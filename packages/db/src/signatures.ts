@@ -162,6 +162,65 @@ export function versionRekeyedStatement(
 }
 
 /*
+ * A version's 32 bytes on the list that closes a file's past key (docs/version-history-design.md 4), or null for
+ * one nobody signed. As packages/crypto's listedVersion has it (fixtures/history-cases.json holds both):
+ * sha256(["hushos/drive/listed", 1, versionId, objectId, contentSuite, sha256(contentKeyEnvelope),
+ *         ["account", signer], sha256(signature)]), of the re-keyer's signature where the row has one.
+ */
+export function listedVersion(version: {
+    versionId: string;
+    objectId: string;
+    contentSuite: number;
+    contentKeyEnvelope: Uint8Array;
+    signerId: string | null;
+    signature: Uint8Array | null;
+    rekeySignature: Uint8Array | null;
+}) {
+    const signature = version.rekeySignature ?? version.signature;
+    if (!signature || !version.signerId) return null;
+    return createHash('sha256')
+        .update(
+            statement([
+                'hushos/drive/listed',
+                1,
+                version.versionId.toLowerCase(),
+                version.objectId.toLowerCase(),
+                version.contentSuite,
+                digest(version.contentKeyEnvelope),
+                ['account', version.signerId.toLowerCase()],
+                digest(signature),
+            ]),
+        )
+        .digest();
+}
+
+/*
+ * ["hushos/drive/sig/history", 1, "written", ["account", userId, keyVersion], workspaceId, nodeId,
+ *  ["key", keyId], count, sha256(listed)]
+ * What the account whose device ends a file's key signs over the versions that stay under it.
+ */
+export function historyListStatement(input: {
+    workspaceId: string;
+    nodeId: string;
+    keyId: Uint8Array;
+    signerId: string;
+    signerKeyVersion: number;
+    listed: Uint8Array;
+}) {
+    return statement([
+        'hushos/drive/sig/history',
+        1,
+        'written',
+        ['account', input.signerId.toLowerCase(), input.signerKeyVersion],
+        input.workspaceId.toLowerCase(),
+        input.nodeId.toLowerCase(),
+        ['key', Buffer.from(input.keyId).toString('base64url')],
+        input.listed.length / 32,
+        digest(input.listed),
+    ]);
+}
+
+/*
  * Version 2, the only one accepted: keys are Base64url here, as the statement
  * names them; the KEM key only by its digest. Signed with the old identity's
  * hybrid signature.

@@ -7,8 +7,8 @@ import java.io.File
 /*
  * Plaintext copies in the cache: files the Files app opened (files/) and edits it is writing back
  * (edits/), thumbnails from before they were piped (thumbnails/), files opened in another app
- * (opened/), from links (links/) or sent through the share sheet (share/), photos taken for upload
- * (camera/), and a copy across drives cut short (copy-*). They don't outlive a day: swept at every
+ * (opened/), from links (links/) or sent through the share sheet (share/), photos an earlier
+ * version took for upload (camera/), and a copy across drives cut short (copy-*). They don't outlive a day: swept at every
  * process start, which is also when the Files app's provider first runs without the app. Kept files
  * (filesDir/offline) are not here. A family file's copy is under opened/family/<workspace>, so a removal
  * deletes every copy of that family folder, those an earlier session opened included; a received share's is under

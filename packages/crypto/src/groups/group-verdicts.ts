@@ -2,10 +2,12 @@ import {
     groupIntegrityOf,
     groupRekeyedIntegrityOf,
     groupWriterTrust,
+    pastKeySigner,
     type GroupIntegrity,
     type GroupReading,
     type GroupWriterTrust,
 } from './group-trust';
+import type { ListSigner } from '../drive/history';
 import { decode } from '../primitives/keys';
 import type { GroupWriter, RecordJudge } from './session-groups';
 import {
@@ -140,7 +142,15 @@ export function recordVerdicts(input: VerdictInput) {
             return { integrity: 'unchecked', via: null };
         }
     };
-    return Object.assign(check, { rekeyed });
+    /* Whose signature closes a past key of a file here (pastKeySigner), this account's own among them. */
+    const listSigner = async (userId: string): Promise<ListSigner> => {
+        const id = userId.toLowerCase();
+        const own = id === me ? trusted.get(id) : undefined;
+        if (own) return { keys: [own.current, ...own.retired], linksLoaded: true };
+        const trust = await trustOf(id).catch(() => null);
+        return pastKeySigner(reading, id, trust ?? { trust: 'unchecked' });
+    };
+    return Object.assign(check, { rekeyed, listSigner });
 }
 export type RecordVerdicts = ReturnType<typeof recordVerdicts>;
 

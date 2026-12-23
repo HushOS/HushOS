@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { cn } from 'cn';
 import { useState } from 'react';
 import { useFamilyArea } from '@/components/drive/family-area';
+import { WaitingLossLine } from '@/components/drive/waiting-loss';
 import { Spinner } from '@/components/shared/motion';
 import {
     AlertDialog,
@@ -17,6 +18,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
 import { clientFor, driveError, driveKeys } from '@/lib/drive/drive';
+import { useWaitingLoss, type WaitingLoss } from '@/lib/drive/waiting-loss';
 import { cue } from '@/lib/platform/sounds';
 
 /*
@@ -55,6 +57,10 @@ export function FrozenNote({ node }: { node: DriveNode }) {
     const queryClient = useQueryClient();
     const [busy, setBusy] = useState<'trying' | 'deleting' | null>(null);
     const [asking, setAsking] = useState(false);
+    // Sent through links to it, or to what is in it, and not added yet: deleted with it.
+    const folder = node.kind === 'folder';
+    const loss = useWaitingLoss(asking && folder, ({ path }) => path.includes(node.id));
+    const lost: WaitingLoss = folder ? loss : { state: 'known', files: 0 };
     if (!shown) return null;
     const client = clientFor(node.workspaceId);
     const deletable = client.opensNowhere(node);
@@ -148,9 +154,13 @@ export function FrozenNote({ node }: { node: DriveNode }) {
                             It and everything in it are deleted. This can’t be undone.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
+                    <WaitingLossLine loss={lost} through="its links" />
                     <AlertDialogFooter>
                         <AlertDialogCancel>Cancel</AlertDialogCancel>
-                        <AlertDialogAction onClick={() => void deleteForever()}>
+                        <AlertDialogAction
+                            disabled={lost.state !== 'known'}
+                            onClick={() => void deleteForever()}
+                        >
                             Delete forever
                         </AlertDialogAction>
                     </AlertDialogFooter>

@@ -42,13 +42,21 @@ export type WaitingFile = { file: WaitingFileView; workspaceId: string } & (
     | { opened?: undefined; error: 'link' | 'file' }
 );
 
-/* What became of one, or `here`: its object is a file's in that drive already, and stays that one's. */
-export type TakenIn = TakenInView | { id: string; status: 'here'; nodeId: string };
+/*
+ * What became of one, or `here`: its object is a file's in that drive already, and stays that one's.
+ * `unsealed`: this device couldn't make a file of it, where it could of others beside it.
+ */
+export type TakenIn =
+    | TakenInView
+    | { id: string; status: 'here'; nodeId: string }
+    | { id: string; status: 'unsealed' };
 
-/* One of a batch's requests. None: whoever sealed them saw it in the drive, which has changed again. */
-function requestOf(sealed: Map<string, TakeInInput>, objectId: string) {
+/* A batch's requests, by object: null for one that couldn't be sealed. */
+type Sealed = Map<string, TakeInInput | null>;
+/* One of them. None: whoever sealed them saw it in the drive, which has changed again. */
+function requestOf(sealed: Sealed, objectId: string) {
     const request = sealed.get(objectId);
-    if (!request) throw new Error('This changed meanwhile. Try again.');
+    if (request === undefined) throw new Error('This changed meanwhile. Try again.');
     return request;
 }
 
@@ -69,7 +77,11 @@ export function createMakersLinks(drive: {
     /* Reads, and writes that name what they seal for: both confirm the drive first (`ready`). */
     api: DriveApi;
     /* One write of the gated api (`sendAdmitted`). */
-    send<T>(workspaceId: string, send: (server: DriveApi) => Promise<T>): Promise<T>;
+    send<T>(
+        workspaceId: string,
+        send: (server: DriveApi) => Promise<T>,
+        check?: () => void,
+    ): Promise<T>;
     /* The account here, once its settings key is open in the worker. `create`: a first one may be made. */
     keyholder(create: boolean): Promise<string>;
     epochs(workspaceId: string, count: number): Promise<number>;
@@ -87,10 +99,15 @@ export function createMakersLinks(drive: {
      * from the first moment, the sealing still to come, so that two batches at once ask for a file in
      * one way, a batch's in one entry. `lost`: those sent of which it isn't known what came.
      */
-    type Asked = { sealed: Promise<Map<string, TakeInInput>>; lost: Set<string> };
+    type Asked = { sealed: Promise<Sealed>; lost: Set<string> };
     let asked = new Map<string, Asked>();
 
-    async function createAddLink(folder: DriveNode, choices: AddLinkChoices) {
+    async function createAddLink(
+        folder: DriveNode,
+        choices: AddLinkChoices,
+        /* Throws to send nothing: asked again where the request leaves. */
+        beforeSend?: () => void,
+    ) {
         const userId = await drive.keyholder(true);
         const { workspaceId } = folder;
         const { id: linkId, seed: linkIdSeed } = await newId('link', workspaceId);
@@ -102,15 +119,18 @@ export function createMakersLinks(drive: {
             password: choices.password,
             title: choices.title,
         });
-        const { link } = await drive.send(workspaceId, (server) =>
-            server.createAddLink(workspaceId, folder.id, {
-                ...seal,
-                linkId,
-                linkIdSeed,
-                token,
-                spaceLimit: decimal(choices.spaceLimit),
-                expiresAt: choices.expiresAt,
-            }),
+        const { link } = await drive.send(
+            workspaceId,
+            (server) =>
+                server.createAddLink(workspaceId, folder.id, {
+                    ...seal,
+                    linkId,
+                    linkIdSeed,
+                    token,
+                    spaceLimit: decimal(choices.spaceLimit),
+                    expiresAt: choices.expiresAt,
+                }),
+            beforeSend,
         );
         return { link, token, secret };
     }
@@ -118,12 +138,12 @@ export function createMakersLinks(drive: {
     const addLinks = (folder: Pick<DriveNode, 'id' | 'workspaceId'>) =>
         api.addLinks(folder.workspaceId, folder.id);
     /* The titles of one's own links, in their order: '' for none, null for a link that doesn't open here. */
-    async function addLinkTitles(workspaceId: string, links: AddLinkView[]) {
+    async function addLinkTitles(links: { workspaceId: string; link: AddLinkView }[]) {
         if (!links.length) return [];
         const userId = await drive.keyholder(false);
         const { titles } = await rpc('driveAddLinkTitles', {
             userId,
-            links: links.map((link) => {
+            links: links.map(({ workspaceId, link }) => {
                 const { at, title } = makers(workspaceId, link);
                 return { ...at, title };
             }),
@@ -188,13 +208,38 @@ export function createMakersLinks(drive: {
     const stopAddLink = (workspaceId: string, linkId: string) =>
         drive.send(workspaceId, (server) => server.stopAddLink(workspaceId, linkId));
     /* Turns it off, deletes what waits and moves what is still the link's alone to the Trash. */
-    const undoAddLink = (workspaceId: string, linkId: string) =>
-        drive.send(workspaceId, (server) => server.undoAddLink(workspaceId, linkId));
+    const undoAddLink = (workspaceId: string, linkId: string, waitingUntil: string | null) =>
+        drive.send(workspaceId, (server) => server.undoAddLink(workspaceId, linkId, waitingUntil));
 
     /* A page of what waits in every drive, opened in the worker, which holds it until it is let go. */
     async function waitingFiles(after?: string) {
         const page = await api.waitingFiles(after);
         return { files: await openWaiting(page), links: page.links, after: page.after };
+    }
+    /*
+     * How many wait for each of this account's links, none opened: for what is said before something
+     * goes that takes them with it.
+     */
+    async function waitingCounts() {
+        const counts = new Map<
+            string,
+            Pick<
+                WaitingFilesView['links'][number],
+                'workspaceId' | 'nodeId' | 'trashed' | 'path'
+            > & {
+                files: number;
+            }
+        >();
+        let after: string | undefined;
+        do {
+            const page = await api.waitingFiles(after);
+            for (const { id, workspaceId, nodeId, trashed, path } of page.links)
+                if (!counts.has(id))
+                    counts.set(id, { workspaceId, nodeId, trashed, path, files: 0 });
+            for (const { linkId } of page.files) counts.get(linkId)!.files++;
+            after = page.after ?? undefined;
+        } while (after);
+        return [...counts.values()];
     }
     async function openWaiting({ links, files }: WaitingFilesView): Promise<WaitingFile[]> {
         if (!files.length) return [];
@@ -224,12 +269,17 @@ export function createMakersLinks(drive: {
     }
     /*
      * Reads the last chunk of a file that waits, which proves its sizes: without it the file isn't
-     * taken in. False for one that is damaged; it throws where it couldn't be told.
+     * taken in. False for one that is damaged; it throws where it couldn't be told. Once proven, it isn't
+     * read again for as long as the worker holds it as it was.
      */
     async function proveWaiting(file: Pick<WaitingFileView, 'objectId' | 'url'>) {
         const reader = `sent:${crypto.randomUUID()}`;
-        const { chunkCount } = await rpc('driveSentRead', { reader, objectId: file.objectId });
+        const { chunkCount, proven } = await rpc('driveSentRead', {
+            reader,
+            objectId: file.objectId,
+        });
         try {
+            if (proven) return true;
             const read = await rpc(
                 'driveDownloadChunk',
                 { reader, url: file.url, index: chunkCount - 1 },
@@ -257,6 +307,8 @@ export function createMakersLinks(drive: {
             photo: Omit<PhotoDetails, 'fingerprint'>;
         }[],
         audience: AudienceDigest,
+        /* Throws to send nothing: asked again where the request leaves. */
+        beforeSend?: () => void,
     ): Promise<TakenIn[]> {
         const { workspaceId } = folder;
         // A lock begins another one: what comes of these then is nobody's any more.
@@ -281,30 +333,38 @@ export function createMakersLinks(drive: {
         };
 
         let filed: Map<string, string>;
-        let sending: TakeInInput[];
+        let requests: Sealed;
         try {
             filed = await filing;
             for (const objectId of held.keys()) if (filed.has(objectId)) held.delete(objectId);
-            sending = await Promise.all(
-                batch.flatMap(({ file, entry }) =>
-                    filed.has(file.objectId)
-                        ? []
-                        : [entry.sealed.then((of) => requestOf(of, file.objectId))],
+            requests = new Map(
+                await Promise.all(
+                    batch
+                        .filter(({ file }) => !filed.has(file.objectId))
+                        .map(async ({ file: { objectId }, entry }) => {
+                            return [objectId, requestOf(await entry.sealed, objectId)] as const;
+                        }),
                 ),
             );
         } catch (error) {
             forget(batch.filter(({ entry }) => entry === mine));
             throw error;
         }
-        const coming = batch.filter(({ file }) => !filed.has(file.objectId));
+        const unsealed = batch.filter(({ file }) => requests.get(file.objectId) === null);
+        forget(unsealed);
+        const coming = batch.filter(({ file }) => requests.get(file.objectId));
+        const sending = coming.map(({ file }) => requests.get(file.objectId)!);
         let answers: TakenInView[] = [];
+        let left = false;
         if (coming.length)
             try {
-                answers = (
-                    await drive.send(workspaceId, (server) => server.takeIn(workspaceId, sending))
-                ).results;
+                const send = (server: DriveApi) => {
+                    left = true;
+                    return server.takeIn(workspaceId, sending);
+                };
+                answers = (await drive.send(workspaceId, send, beforeSend)).results;
             } catch (error) {
-                if (grantRefused(error))
+                if (!left || grantRefused(error))
                     // Nothing came of these, but of one sent before it may have.
                     forget(
                         coming.filter(
@@ -321,30 +381,33 @@ export function createMakersLinks(drive: {
         const said = new Map(coming.map(({ file }, at) => [file.objectId, answers[at]!]));
         forget(coming.filter(({ file }) => said.get(file.objectId)?.status === 'refused'));
         await forgetWaiting(
-            files.filter(({ file }) => said.get(file.objectId)?.status !== 'refused'),
+            files.filter(
+                ({ file }) =>
+                    filed.has(file.objectId) ||
+                    (said.has(file.objectId) && said.get(file.objectId)!.status !== 'refused'),
+            ),
         );
-        return files.map(
-            ({ file }) =>
-                said.get(file.objectId) ?? {
-                    id: file.id,
-                    status: 'here',
-                    nodeId: filed.get(file.objectId)!,
-                },
-        );
+        return files.map(({ file }) => {
+            const nodeId = filed.get(file.objectId);
+            if (nodeId) return { id: file.id, status: 'here', nodeId };
+            return said.get(file.objectId) ?? { id: file.id, status: 'unsealed' };
+        });
     }
     async function sealTakeIn(
         folder: Parameters<typeof takeIn>[0],
         files: Parameters<typeof takeIn>[1],
         audience: AudienceDigest,
-    ): Promise<Map<string, TakeInInput>> {
+    ): Promise<Sealed> {
         if (!files.length) return new Map();
         const { workspaceId } = folder;
         const from = await drive.epochs(workspaceId, files.length);
         // Confirmed before the hold is taken: nothing waits on the server holding a key change up.
         await drive.ready(workspaceId);
         return holdFolder(drive.worker, workspaceId, folder, async () => {
-            const out = new Map<string, TakeInInput>();
-            for (const [at, { file, name, photo }] of files.entries()) {
+            const out: Sealed = new Map();
+            const failed: unknown[] = [];
+            const seal = async (at: number) => {
+                const { file, name, photo } = files[at]!;
                 const [{ id, seed }, version] = [
                     await newId('node', workspaceId),
                     await newId('version', workspaceId),
@@ -376,7 +439,14 @@ export function createMakersLinks(drive: {
                     contentKeyEnvelope,
                     versionSignature,
                 });
-            }
+            };
+            // One that can't be sealed doesn't hold up the others. None can: that is no file's doing.
+            for (const [at, { file }] of files.entries())
+                await seal(at).catch((error: unknown) => {
+                    failed.push(error);
+                    out.set(file.objectId, null);
+                });
+            if (failed.length === files.length) throw failed[0];
             return out;
         });
     }
@@ -385,9 +455,15 @@ export function createMakersLinks(drive: {
         if (objectIds.length) await drive.worker('driveSentForget', { objectIds }).catch(() => {});
     }
     /* Deletes one that waits, for good. */
-    async function deleteWaiting({ file, workspaceId }: Pick<WaitingFile, 'file' | 'workspaceId'>) {
-        await drive.send(workspaceId, (server) =>
-            server.deleteWaiting(workspaceId, file.linkId, file.id),
+    async function deleteWaiting(
+        { file, workspaceId }: Pick<WaitingFile, 'file' | 'workspaceId'>,
+        /* Throws to send nothing: asked again where the request leaves. */
+        beforeSend?: () => void,
+    ) {
+        await drive.send(
+            workspaceId,
+            (server) => server.deleteWaiting(workspaceId, file.linkId, file.id),
+            beforeSend,
         );
         await forgetWaiting([{ file }]);
     }
@@ -401,6 +477,7 @@ export function createMakersLinks(drive: {
         stopAddLink,
         undoAddLink,
         waitingFiles,
+        waitingCounts,
         proveWaiting,
         takeIn,
         deleteWaiting,

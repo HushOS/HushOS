@@ -30,7 +30,9 @@ import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.signOutEnded
+import com.hushos.app.data.transfers.FailedTransfers
 import com.hushos.app.data.transfers.JobNames
+import com.hushos.app.data.transfers.WaitingCopies
 import com.hushos.app.data.vault.OwedPhoto
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.ui.freshCompose
@@ -183,7 +185,7 @@ class PickedNamesTest {
     @Test
     fun aPickIsQueuedWhenItsFolderCantCatchUp() {
         val held = CountDownLatch(1)
-        server.beforeAnswer = { _, _ -> held.await(60, TimeUnit.SECONDS) }
+        server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) held.await(60, TimeUnit.SECONDS) }
         try {
             val slow = model.upload(listOf(Outgoing(picked("Later.txt"), "Later.txt")), trips)
             assertEquals(listOf("Later.txt" to true), model.state.value.transfers.map { it.name to it.waiting })
@@ -192,9 +194,12 @@ class PickedNamesTest {
             eventually("queued with the feed still held") { slow.isCompleted }
             assertEquals(1L, held.count)
             assertTrue("its wait is over", model.state.value.transfers.isEmpty())
+            server.file(trips, "Late.txt", "theirs".toByteArray())
         } finally {
             held.countDown()
         }
+        // The late answer is taken in before the network goes: landing after it, it would say that the server is reachable again.
+        eventually("the late answer is in") { model.state.value.folders.getValue(trips).any { it.name == "Late.txt" } }
         server.beforeAnswer = { _, _ -> throw IOException("no network") }
         val offline = model.upload(listOf(Outgoing(picked("Notes.txt"), "Notes.txt")), trips)
         eventually("queued offline") { offline.isCompleted && model.state.value.unreachable }
@@ -245,6 +250,251 @@ class PickedNamesTest {
         val upload = model.upload(listOf(Outgoing(picked("Notes.txt"), "Notes.txt")), undrawn)
         eventually("queued") { upload.isCompleted }
         assertEquals(listOf("Notes (2).txt") to false, queued() to (undrawn in model.state.value.folders))
+    }
+
+    /*
+     * The screen goes while the first of two picked files is copied, and the app goes on. Fails if the next look at the queue
+     * says nothing of either, or adds an empty file. In a pick after that, one the other app no longer gives has a row and the other goes up.
+     */
+    @Test
+    fun aPickWhoseScreenWentIsSaid() {
+        val copying = CountDownLatch(1)
+        val stopped = CountDownLatch(1)
+        val upload = model.upload(listOf(Outgoing(picked("One.txt") { copying.countDown(); stopped.await(20, TimeUnit.SECONDS) }, "One.txt"), Outgoing(picked("Two.txt"), "Two.txt")), trips)
+        eventually("copying") { copying.count == 0L }
+        upload.cancel()
+        TransferQueue.sweep(app, emptyList())
+        assertEquals("still being copied", emptyList<String>(), FailedTransfers.of(app).all().map { it.name })
+        stopped.countDown()
+        eventually("over") { upload.isCompleted }
+        TransferQueue.sweep(app, emptyList())
+        fun rows() = FailedTransfers.of(app).all().map { it.name to it.sourceGone() }.sortedBy { it.first }
+        assertEquals(listOf("One.txt" to true, "Two.txt" to true), rows())
+        val next = model.upload(listOf(Outgoing(picked("Gone.txt") { throw java.io.FileNotFoundException() }, "Gone.txt"), Outgoing(picked("Here.txt"), "Here.txt")), trips)
+        eventually("done") { next.isCompleted }
+        assertEquals(listOf("Gone.txt" to true, "One.txt" to true, "Two.txt" to true) to listOf("Here.txt"), rows() to queued())
+    }
+
+    private val queue get() = java.io.File(app.filesDir, "queue")
+
+    /* The disk takes nothing new for the queue, nor a row, while `body` runs. */
+    private fun onAFullDisk(body: () -> Unit) {
+        val row = java.io.File(app.filesDir, FailedTransfers.STAGED).apply { assertTrue(mkdirs()) }
+        queue.mkdirs()
+        assertTrue(queue.setWritable(false))
+        try { body() } finally { queue.setWritable(true); row.delete() }
+    }
+
+    private fun taken(name: String) = TransferQueue.capture(app, name).apply { parentFile!!.mkdirs(); writeText("sea") }
+    private fun copies() = queue.walkTopDown().filter { it.name == WaitingCopies.COPY && it.isFile }.map { it.readText() }.sorted().toList()
+
+    /* The server ends the session, and the same account signs in again after `between`. */
+    private fun sessionEndsAndComesBack(between: () -> Unit) {
+        val session = Shared.session(app)!!
+        DriveViewModel::class.java.getDeclaredMethod("leaveSession").apply { isAccessible = true }.invoke(model)
+        between()
+        Shared.writeSession(app, session)
+    }
+
+    /* The session ends while "Scan 1.pdf" is copied, and comes back once it is whole. */
+    private fun endedWhileScanning(meanwhile: () -> Unit) {
+        val copying = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        val upload = model.uploadScan(scan({ copying.countDown(); go.await(20, TimeUnit.SECONDS) }), trips, "Scan 1.pdf")
+        eventually("copying") { copying.count == 0L }
+        sessionEndsAndComesBack {
+            meanwhile()
+            go.countDown()
+            eventually("over") { upload.isCompleted && TransferQueue.taken(app).list()!!.isEmpty() }
+        }
+    }
+
+    /* A shared scan of 100 000 bytes, `midway` run once most of it is on the disk, then `end`. */
+    private fun scan(midway: () -> Unit, end: () -> Int = { -1 }): Uri = Uri.parse("content://scanner/${System.nanoTime()}").also { uri ->
+        shadowOf(app.contentResolver).registerInputStreamSupplier(uri) {
+            object : java.io.InputStream() {
+                private var at = 0
+                override fun read(): Int { if (at == 80_000) midway(); return if (at++ < 100_000) 1 else end() }
+            }
+        }
+    }
+    private fun failed() = model.state.value.transfers.filter { it.failed }
+
+    /*
+     * A photo is taken with no room to queue it, then there is room, and Retry. Fails if the photo is gone (it is nowhere
+     * else), if nothing says so, or if its Retry goes under a second name because the first was never let go of.
+     */
+    @Test
+    fun aPhotoTheQueueRefusesStaysForItsRetry() {
+        val photo = taken("Photo 1.jpg")
+        onAFullDisk {
+            val upload = model.uploadTaken(photo, trips)
+            eventually("tried") { upload.isCompleted }
+        }
+        assertEquals(listOf("Photo 1.jpg" to TransferQueue.NOT_KEPT), failed().map { it.name to it.message })
+        assertEquals("sea" to emptyList<String>(), photo.readText() to queued())
+        failed().single().retry!!()
+        eventually("queued") { queued().isNotEmpty() }
+        assertEquals(listOf("Photo 1.jpg") to emptyList<String>(), queued() to failed().map { it.name })
+        assertTrue("the queue has it", !photo.exists() && queue.walkTopDown().any { it.isFile && it.readText() == "sea" })
+        // Removed by the person: only then does one go without an upload.
+        val other = taken("Photo 2.jpg")
+        onAFullDisk { val upload = model.uploadTaken(other, trips); eventually("tried") { upload.isCompleted } }
+        failed().single().dismiss!!()
+        assertTrue(!other.exists())
+    }
+
+    /* A scan can't be moved out of the scanner's own place. Fails if the scanner's file goes with nothing in its stead. */
+    @Test
+    fun aScanTheDiskRefusesStaysForItsRetry() {
+        val scan = java.io.File(app.cacheDir, "scanner/1.pdf").apply { parentFile!!.mkdirs(); writeText("receipt") }
+        val inTheWay = TransferQueue.taken(app).apply { deleteRecursively(); writeText("") }
+        val upload = model.uploadScan(Uri.fromFile(scan), trips)
+        eventually("tried") { upload.isCompleted }
+        assertEquals("receipt" to 1, scan.readText() to failed().size)
+        inTheWay.delete()
+        failed().single().retry!!()
+        eventually("queued") { queued().size == 1 }
+        assertTrue(!scan.exists() && queue.walkTopDown().any { it.isFile && it.readText() == "receipt" })
+    }
+
+    /* Two scans the disk refused, of one name, retried at once. Fails if one takes the other's place, or its name. */
+    @Test
+    fun twoScansRetriedAtOnceBothArrive() {
+        val inTheWay = TransferQueue.taken(app).apply { deleteRecursively(); writeText("") }
+        val scans = listOf("receipt", "warranty").map { text -> java.io.File(app.cacheDir, "scanner/$text.pdf").apply { parentFile!!.mkdirs(); writeText(text) } }
+        val tried = scans.map { model.uploadScan(Uri.fromFile(it), trips, "Scan 1.pdf") }
+        eventually("tried") { tried.all { it.isCompleted } }
+        inTheWay.delete()
+        assertEquals(2, failed().size)
+        failed().forEach { it.retry!!() }
+        eventually("queued") { queued().size == 2 }
+        assertEquals(listOf("Scan 1 (2).pdf", "Scan 1.pdf") to listOf("receipt", "warranty"), queued() to copies())
+    }
+
+    /* The queue is looked at while a scan is copied, by a process that knows nothing of it, and the scan then breaks off. Fails if half of one is taken for a scan. */
+    @Test
+    fun halfAScanIsNoScan() {
+        val upload = model.uploadScan(scan({
+            WaitingCopies.forgetClaims()
+            TransferQueue.taken(app).listFiles()!!.forEach { assertTrue(it.length() > 0 && it.setLastModified(1_000L)) }
+            TransferQueue.sweep(app, emptyList())
+        }, end = { throw IOException("gone") }), trips)
+        eventually("over") { upload.isCompleted && notices.isNotEmpty() }
+        assertEquals(Triple(emptyList<String>(), emptyList<String>(), emptyList<String>()), Triple(FailedTransfers.of(app).all().map { it.name }, copies(), TransferQueue.taken(app).list()!!.toList()))
+    }
+
+    /*
+     * The session ends while a scan is copied, a photo's row waiting for its Retry, and the same account signs in again. Fails if
+     * either is gone, or has no row.
+     */
+    @Test
+    fun whatWasTakenWaitsForTheAccountToComeBack() {
+        val photo = taken("Photo 1.jpg")
+        onAFullDisk { val upload = model.uploadTaken(photo, trips); eventually("tried") { upload.isCompleted } }
+        endedWhileScanning {}
+        TransferQueue.sweep(app, emptyList())
+        assertEquals(listOf("Photo 1.jpg", "Scan 1.pdf"), FailedTransfers.of(app).all().map { it.name }.sorted())
+        assertEquals(2 to emptyList<String>(), copies().size to queued())
+    }
+
+    /* The account is wiped instead. Fails if the scan is there for whoever signs in next. */
+    @Test
+    fun whatWasTakenGoesWithTheAccount() {
+        endedWhileScanning { com.hushos.app.data.transfers.Reservations.wipe(app.filesDir) }
+        TransferQueue.sweep(app, emptyList())
+        assertEquals(emptyList<String>() to emptyList<String>(), FailedTransfers.of(app).all().map { it.name } to copies())
+    }
+
+    /* An upload is cancelled and the disk keeps its copy. Fails if its row offers a Retry, which "Retry failed" would press. */
+    @Test
+    fun aCancelledUploadOnlyOffersRemove() {
+        val upload = model.upload(listOf(Outgoing(picked("Notes.txt"), "Notes.txt")), trips)
+        eventually("queued") { upload.isCompleted && model.state.value.queued.any { it.name == "Notes.txt" } }
+        val shut = queue.listFiles()!!.toList() + queue
+        shut.forEach { assertTrue(it.setWritable(false)) }
+        try {
+            model.state.value.queued.single { it.name == "Notes.txt" }.cancel!!()
+            eventually("listed") { model.state.value.queued.any { it.failed } }
+        } finally {
+            shut.forEach { it.setWritable(true) }
+        }
+        val row = model.state.value.queued.single { it.failed }
+        assertEquals(listOf("Notes.txt", TransferQueue.CANCELLED, null), listOf(row.name, row.message, row.retry))
+        row.dismiss!!()
+        eventually("removed") { model.state.value.queued.none { it.failed } && copies().isEmpty() }
+    }
+
+    /* A copy whose folder nobody knows is retried, and its session ends while Files is read. Fails if it is queued with no account, or its row goes. */
+    @Test
+    fun aRetryWhoseSessionEndsWaitsForTheAccount() {
+        val dir = java.io.File(queue, java.util.UUID.randomUUID().toString()).apply { mkdirs() }
+        java.io.File(dir, WaitingCopies.COPY).writeText("sea")
+        JobNames.of(app).put(dir.name, "Beach.jpg")
+        TransferQueue.startupSweep(app)
+        eventually("its row") { model.state.value.queued.any { it.failed && it.retry != null } }
+        val asked = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) { asked.countDown(); answer.await(20, TimeUnit.SECONDS) } }
+        model.state.value.queued.single { it.failed }.retry!!()
+        eventually("Files is being read") { asked.count == 0L }
+        sessionEndsAndComesBack {
+            answer.countDown()
+            repeat(25) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200)); Thread.sleep(20) }
+        }
+        assertEquals(emptyList<String>() to listOf("Beach.jpg"), queued() to FailedTransfers.of(app).all().map { it.name })
+    }
+
+    /*
+     * Three files are shared, and Android empties the cache of one before Save. Fails if the sheet closes without a word, if
+     * the others aren't added, or if they can be added a second time.
+     */
+    @Test
+    fun aSharedFileThatWentIsSaid() {
+        val files = listOf("One.txt", "Two.txt", "Three.txt").map { picked(it) }
+        val sheet = SaveViewModel(app)
+        sheet.start(android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, ArrayList(files)))
+        eventually("copied") { sheet.folder != null && sheet.items.size == 3 && sheet.items.all { it.copy != null } }
+        assertTrue(sheet.items[1].copy!!.delete())
+        sheet.save()
+        eventually("saved") { sheet.phase != SaveViewModel.Phase.SAVING }
+        assertEquals("“${sheet.items[1].name}” wasn’t added. Free up some space, then add it again.", sheet.problem)
+        assertEquals(Triple(SaveViewModel.Phase.READY, 2, false), Triple(sheet.phase, queued().size, sheet.canSave))
+        sheet.viewModelScope.cancel()
+    }
+
+    /*
+     * Three picked files on a full disk: the first stops coming halfway, and only the last gets a row, some room being back.
+     * Fails if that isn't said, if the number leaves out the one with a row, or if half a copy stays and takes the rest's room.
+     */
+    @Test
+    fun aPickTheDiskHasNoRoomForIsSaid() {
+        val half = Uri.parse("content://picked/half")
+        shadowOf(app.contentResolver).registerInputStreamSupplier(half) {
+            object : java.io.InputStream() {
+                private var left = 100_000
+                override fun read(): Int = if (left-- > 0) 1 else throw IOException("No space left on device")
+            }
+        }
+        var staged = listOf("not looked")
+        val next = picked("Next.txt") { staged = app.cacheDir.resolve("staged").walkTopDown().filter { it.length() > 4_096 && it.isFile }.map { it.path }.toList() }
+        val last = picked("Last.txt") { app.filesDir.resolve(FailedTransfers.STAGED).delete(); throw java.io.FileNotFoundException() }
+        onAFullDisk {
+            val upload = model.upload(listOf(Outgoing(half, "Half.mov"), Outgoing(next, "Next.txt"), Outgoing(last, "Last.txt")), trips)
+            eventually("tried") { upload.isCompleted && notices.isNotEmpty() }
+        }
+        assertEquals(emptyList<String>(), staged)
+        assertEquals(listOf("Last.txt"), FailedTransfers.of(app).all().map { it.name })
+        assertEquals(listOf("3 files weren’t added. Free up some space, then add them again."), notices)
+        assertEquals(emptyList<String>(), queued())
+    }
+
+    /* The account's files are wiped while its picked file is copied, in vain. Fails if a row then names it to the next account. */
+    @Test
+    fun aFileThatDidNotComeInBeforeASignOutIsNotNamedAfterIt() {
+        val upload = model.upload(listOf(Outgoing(picked("Salary.txt") { com.hushos.app.data.transfers.Reservations.wipe(app.filesDir); FailedTransfers.of(app).forgetWhere { true }; throw java.io.FileNotFoundException() }, "Salary.txt")), trips)
+        eventually("over") { upload.isCompleted }
+        assertEquals(emptyList<String>(), FailedTransfers.of(app).all().map { it.name })
     }
 
     /* A Replace goes up under the name it replaces, saying nothing. Fails if that name counts as taken, by its own file. */
@@ -352,8 +602,8 @@ class PickedNamesTest {
     }
 
     /*
-     * The drive never opens after the app came back with a picked file and a photo: after a minute that is said, the photo's
-     * copy goes, and neither turns up later. Fails if they wait on unsaid, or the photo stays in the cache.
+     * The drive never opens after the app came back with a picked file and a photo: after a minute that is said, the photo,
+     * which is nowhere else, has a row, and neither goes up later by itself. Fails if they wait on unsaid, or the photo goes.
      */
     @Test
     fun whatWasPickedIsGivenUpAloudWhenTheDriveNeverOpens() {
@@ -361,13 +611,14 @@ class PickedNamesTest {
         model = DriveViewModel(app)
         eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
         Menu(null).let { it.answer(it.adder.pickFiles, listOf(picked("Notes.txt"))) }
-        val photo = java.io.File(app.cacheDir, "Photo.jpg").apply { writeText("photo") }
-        model.intoFolder(null, dropped = { photo.delete() }) { model.uploadTaken(photo, it) }
+        val photo = taken("Photo.jpg")
+        val from = model.currentVault
+        model.intoFolder(null, dropped = { model.leaveTaken(photo, from) }) { model.uploadTaken(photo, it) }
         repeat(3) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20)) }
         assertTrue("kept while it waits", photo.exists())
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(TOP_FOLDER_MS))
         assertEquals("Your files didn’t open, so nothing was added. Try again.", model.state.value.notice?.text)
-        assertTrue("its copy is gone", !photo.exists())
+        eventually("its row") { FailedTransfers.of(app).all().map { it.name to java.io.File(it.file!!).readText() } == listOf("Photo.jpg" to "sea") }
         model.loadRoot()
         eventually("the drive opens after all") { model.searchesEverything() }
         assertEquals(emptyList<String>(), queued())

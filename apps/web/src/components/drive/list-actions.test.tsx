@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render } from '@testing-library/react';
 import { useEffect } from 'react';
 import { beforeEach, expect, test, vi } from 'vitest';
+import { createSpaceRegistry } from '@/lib/drive/space-registry';
 
 /*
  * Home lists a folder and a file someone added to it side by side, so both can be selected. What
@@ -15,13 +16,25 @@ const world = vi.hoisted(() => ({
     dialogs: {} as Record<string, string[]>,
     downloaded: [] as string[],
 }));
+/* The app's own registry of family folders, which each test starts afresh. */
+let spaces: ReturnType<typeof createSpaceRegistry<never>>;
+const folder = (accepted = () => true) => ({
+    groupId: 'holm',
+    client: { close() {}, knows: () => false } as never,
+    refuseWrite: () => null,
+    searchable: accepted,
+});
+const newSpaces = () => createSpaceRegistry<never>(() => null as never);
 const idsOf = (nodes: readonly { id: string }[] | null) => (nodes ?? []).map((node) => node.id);
 vi.mock('@/lib/drive/drive', async () => {
     const { outermostOf } = await import('@/lib/drive/trash-batch');
     const above = (node: { id: string }) => world.above[node.id] ?? [];
     return {
         clientFor: () => ({ ancestorsOf: (id: string) => above({ id }), localListing: () => null }),
-        familyAccessOf: () => null,
+        familyAccessOf: (at: { workspaceId: string }) =>
+            at.workspaceId === 'mine' ? null : { writable: true, waiting: false, mayShare: true },
+        folderStands: (at: string) => spaces.stands(at),
+        onSpacesChanged: (heard: () => void) => spaces.subscribe(heard),
         familySpaceOf: () => null,
         outermost: (nodes: DriveNode[]) => outermostOf(nodes, above),
         placeOf: () => [],
@@ -51,16 +64,26 @@ vi.mock('@/components/drive/tags/tag-dialog', () => ({
 vi.mock('@/components/drive/dialogs/folder-colour-dialog', () => ({
     FolderColourDialog: () => null,
 }));
-vi.mock('@/components/drive/dialogs/info-dialog', () => ({ InfoDialog: () => null }));
+vi.mock('@/components/drive/dialogs/info-dialog', () => ({
+    InfoDialog: ({ node }: { node: DriveNode | null }) => {
+        world.dialogs.info = node ? [node.id] : [];
+        return null;
+    },
+}));
 vi.mock('@/components/drive/dialogs/rename-dialog', () => ({ RenameDialog: () => null }));
 vi.mock('@/components/drive/dialogs/report-dialog', () => ({ ReportDialog: () => null }));
 vi.mock('@/components/drive/dialogs/versions-dialog', () => ({ VersionsDialog: () => null }));
-vi.mock('@/components/drive/sharing/share-dialog', () => ({ ShareDialog: () => null }));
+vi.mock('@/components/drive/sharing/share-dialog', () => ({
+    ShareDialog: ({ node }: { node: DriveNode | null }) => {
+        world.dialogs.share = node ? [node.id] : [];
+        return null;
+    },
+}));
 
 const { useListActions } = await import('@/components/drive/list-actions');
 
-const node = (id: string, kind: 'file' | 'folder') =>
-    ({ id, kind, name: id, workspaceId: 'mine', parentId: null }) as unknown as DriveNode;
+const node = (id: string, kind: 'file' | 'folder', workspaceId = 'mine') =>
+    ({ id, kind, name: id, workspaceId, parentId: null }) as unknown as DriveNode;
 
 const letters = node('letters', 'folder');
 const deep = node('deep', 'file');
@@ -80,6 +103,7 @@ beforeEach(() => {
     world.above = { deep: [{ id: 'letters' }, { id: 'old' }], apart: [{ id: 'other' }] };
     world.dialogs = {};
     world.downloaded = [];
+    spaces = newSpaces();
     render(
         <QueryClientProvider client={new QueryClient()}>
             <List />
@@ -119,4 +143,52 @@ test('a file inside a selected folder goes with it when moved, copied or downloa
 test('tags go on everything selected, a file inside a selected folder too', async () => {
     await act(async () => void list.tag(picked));
     expect(world.dialogs.tags).toEqual(['letters', 'deep', 'apart']);
+});
+
+/* Home, Search and Photos list what is in the family's folders beside this person's own. */
+const beach = node('beach', 'file', 'photos');
+test('what is open over a family folder’s item closes as the folder goes, and nothing over anything else', async () => {
+    spaces.register('photos', folder());
+    spaces.register('house', folder());
+    const opens: [string, () => void][] = [
+        ['info', () => list.openInfo(beach)],
+        ['share', () => void list.share(beach)],
+        ['tags', () => void list.tag([beach])],
+        ['move', () => void list.move([beach])],
+    ];
+    for (const [dialog, open] of opens) {
+        spaces.register('photos', folder());
+        await act(async () => open());
+        expect(world.dialogs[dialog], dialog).toEqual(['beach']);
+        await act(async () => spaces.forget('photos'));
+        expect(world.dialogs[dialog]).toEqual([]);
+    }
+    // Another folder's going, and one that only opens now, are not about it.
+    spaces.register('photos', folder());
+    await act(async () => list.openInfo(beach));
+    await act(async () => spaces.forget('house'));
+    await act(async () => spaces.register('new', folder()));
+    expect(world.dialogs.info).toEqual(['beach']);
+    await act(async () => list.openInfo(apart));
+    await act(async () => spaces.forget('photos'));
+    expect(world.dialogs.info).toEqual(['apart']);
+});
+
+test('a family that is no longer accepted here shows nothing more of its files, in a dialog either', async () => {
+    let accepted = true;
+    spaces.register(
+        'photos',
+        folder(() => accepted),
+    );
+    await act(async () => list.openInfo(beach));
+    accepted = false;
+    await act(async () => spaces.changed());
+    expect(world.dialogs.info).toEqual([]);
+});
+
+test('a dialog that waited for something opens over nothing once its folder has gone', async () => {
+    spaces.register('photos', folder());
+    spaces.forget('photos');
+    await act(async () => list.openInfo(beach));
+    expect(world.dialogs.info).toEqual([]);
 });

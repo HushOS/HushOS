@@ -20,6 +20,9 @@ export type Opener = {
     email: string | null;
     /* A person's live shares, as the server names them. */
     shares: string[];
+    /* Which side names it: the server, the device's own lists, or both. */
+    served: boolean;
+    noted: boolean;
 };
 /* An item and whom the device's own list has it shared with: an account's id, or `link:<id>`. */
 export type Noted = { nodeId: string; grantee: string };
@@ -49,7 +52,7 @@ export async function openersOf(
     folders: readonly string[],
     from: {
         shares(nodeId: string): Promise<Pick<ShareView, 'id' | 'grantee'>[]>;
-        links(nodeId: string): Promise<Pick<LinkView, 'id'>[]>;
+        links(nodeId: string): Promise<Pick<LinkView, 'id' | 'ended'>[]>;
         /* The device's own list for this drive. It throws when it isn't to be gone by. */
         noted(): Promise<Noted[]>;
     },
@@ -59,20 +62,47 @@ export async function openersOf(
         ...folders.map((id) => Promise.all([from.shares(id), from.links(id)])),
     ]);
     const openers = new Map<string, Opener>();
-    const add = (kind: Opener['kind'], id: string, email: string | null = null, share?: string) => {
+    const add = (
+        by: 'served' | 'noted',
+        kind: Opener['kind'],
+        id: string,
+        email: string | null = null,
+        share?: string,
+    ) => {
         const key = `${kind}:${id.toLowerCase()}`;
-        const opener = openers.get(key) ?? { kind, id: id.toLowerCase(), email, shares: [] };
+        const opener = openers.get(key) ?? {
+            kind,
+            id: id.toLowerCase(),
+            email,
+            shares: [],
+            served: false,
+            noted: false,
+        };
         openers.set(key, opener);
+        opener[by] = true;
         if (share) opener.shares.push(share);
     };
     for (const [shares, links] of served) {
-        for (const { id, grantee } of shares) add('person', grantee.id, grantee.email, id);
-        for (const { id } of links) add('link', id);
+        for (const { id, grantee } of shares)
+            add('served', 'person', grantee.id, grantee.email, id);
+        // One past its end opens nothing, and the server doesn't count it (audienceAt).
+        for (const { id, ended } of links) if (!ended) add('served', 'link', id);
     }
     for (const { nodeId, grantee } of noted) {
         if (!folders.includes(nodeId)) continue;
-        if (grantee.startsWith('link:')) add('link', grantee.slice('link:'.length));
-        else add('person', grantee);
+        if (grantee.startsWith('link:')) add('noted', 'link', grantee.slice('link:'.length));
+        else add('noted', 'person', grantee);
     }
     return [...openers.values()];
 }
+
+/* As the server spells one (audienceAt in packages/db/src/drive.ts). */
+export const openerEntry = ({ kind, id }: Pick<Opener, 'kind' | 'id'>) => `${kind}:${id}`;
+/*
+ * What a request says of who can open a folder: everyone the server names, since that is what it is
+ * held against, and the family whose folder it is.
+ */
+export const audienceSaid = (openers: readonly Opener[], groupId: string | null) => [
+    ...openers.filter(({ served }) => served).map(openerEntry),
+    ...(groupId ? [`family:${groupId}`] : []),
+];

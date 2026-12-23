@@ -164,7 +164,7 @@ fun Vault.tags(ws: String = workspaceId): Pair<TagRegistry, Int> {
     // Kept sealed in the mirror, so the registry reads without network too.
     val key = "tags:$ws"
     val document = try {
-        api.document(ws, TAGS_KIND).also { fetched ->
+        ofDrive { api.document(ws, TAGS_KIND) }.also { fetched ->
             keepDocument(key, org.json.JSONObject().put("envelope", fetched?.first ?: org.json.JSONObject.NULL).put("version", fetched?.second ?: 0).toString())
         }
     } catch (error: Unreachable) {

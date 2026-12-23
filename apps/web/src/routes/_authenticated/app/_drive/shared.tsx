@@ -19,16 +19,19 @@ import { useContactFlow } from '@/components/drive/sharing/contact-flow';
 import { useDrive } from '@/components/drive/drive-shell';
 import { EmptyState, RowMenuButton, SkeletonRows } from '@/components/drive/file-list';
 import { FileMark } from '@/components/drive/file-mark';
+import { useMyAddLinks } from '@/components/drive/sharing/add-link';
+import { describeAddLink, tellApart, whichLink } from '@/components/drive/sharing/add-link-words';
 import { describeLink } from '@/components/drive/sharing/link-row';
 import { Preview } from '@/components/drive/viewers/preview';
 import { useListActions } from '@/components/drive/list-actions';
 import { NodeMoreMenu, type MenuEntry } from '@/components/drive/node-actions';
 import {
+    outgoingWords,
     opensStill,
     outgoingItems,
-    sharedWith,
     shortNames,
     type Outgoing,
+    type OutgoingAddLink,
     type OutgoingLink,
     type OutgoingShare,
 } from '@/components/drive/sharing/outgoing';
@@ -66,6 +69,7 @@ import {
     formatBytes,
     formatWhen,
     groupOfSpace,
+    myAddLinksQueryOptions,
     mySharingQueryOptions,
     openOutgoing,
     nodeSize,
@@ -74,8 +78,11 @@ import {
 import { downloadNodes } from '@/lib/drive/transfers/downloads';
 import { afterTrustChanged } from '@/lib/trust/integrity';
 import { rotateAfterRevoke } from '@/lib/drive/rotation';
+import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
 import { useClosesWithShare } from '@/lib/drive/share-ended';
 import { cue } from '@/lib/platform/sounds';
+import { folderTarget } from '@/lib/drive/everywhere';
+import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 import { NOT_UNLISTED } from '@/lib/families/family-share-words';
 import { copySecret } from '@/lib/platform/clipboard';
 import { segmentOn, segmentTrack } from '@/components/ui/segment';
@@ -159,18 +166,28 @@ function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
 }
 
 /* A shared item's name: a folder opens as a folder, a file in the viewer. */
-function ItemName({ node, onPreview }: { node: DriveNode; onPreview: (node: DriveNode) => void }) {
+function ItemName({
+    node,
+    onPreview,
+    family = groupOfSpace(node.workspaceId) !== null,
+}: {
+    node: DriveNode;
+    onPreview: (node: DriveNode) => void;
+    /* In a family's folder. By me passes it: such a folder may not have opened here yet. */
+    family?: boolean;
+}) {
     const className = 'truncate text-left text-[15px] font-medium hover:underline';
     return node.kind === 'folder' ? (
-        node.parentId === null ? (
-            <Link to="/app/drive" className={className}>
-                {displayName(node)}
-            </Link>
-        ) : (
-            <Link to="/app/drive/f/$folderId" params={{ folderId: node.id }} className={className}>
-                {node.name}
-            </Link>
-        )
+        <Link
+            {...folderTarget(node.id, {
+                // Only one's own top folder is My files; a family's is a folder of the family.
+                rootId: node.parentId === null ? node.id : null,
+                family,
+            })}
+            className={className}
+        >
+            {displayName(node)}
+        </Link>
     ) : (
         <button
             type="button"
@@ -487,7 +504,10 @@ function WithMeRow({
     );
 }
 
-type Stop = { kind: 'share'; share: OutgoingShare } | { kind: 'link'; link: OutgoingLink };
+type Stop =
+    | { kind: 'share'; share: OutgoingShare }
+    | { kind: 'link'; link: OutgoingLink }
+    | { kind: 'add-link'; link: OutgoingAddLink };
 
 function ByMe() {
     const queryClient = useQueryClient();
@@ -495,16 +515,54 @@ function ByMe() {
     // Fetched again each time the page opens: an item trashed a moment ago leaves the list,
     // without waiting for the feed's next poll.
     const mine = useQuery({ ...mySharingQueryOptions, refetchOnMount: 'always' });
+    const capabilities = useQuery(capabilitiesQueryOptions);
+    const offered = capabilities.data?.addLinks === true;
+    const adding = useMyAddLinks(offered);
     const [previewing, setPreviewing] = useState<DriveNode | null>(null);
     const [sharing, setSharing] = useState<DriveNode | null>(null);
-    const [stopping, setStopping] = useState<Stop | null>(null);
+    const [asked, setStopping] = useState<Stop | null>(null);
+    // Switched off meanwhile, a question about a link to add files goes with it.
+    const stopping = asked?.kind === 'add-link' && !offered ? null : asked;
     const [busy, setBusy] = useState<string | null>(null);
+    useClosesWithFolder(
+        [
+            previewing,
+            sharing,
+            stopping?.kind === 'share' ? stopping.share.node : stopping?.link.node,
+        ].filter((node) => node != null),
+        () => {
+            setPreviewing(null);
+            setSharing(null);
+            setStopping(null);
+        },
+    );
 
     /* Its sheet, for the item as its own folder's client opens it: a family's folder may have opened since the list was read. */
     async function openSharing(node: DriveNode) {
         setSharing(node.openError ? await openOutgoing(node) : node);
     }
+    /* What it brought stays: to undo that too is offered in the folder's sheet, also after this. */
+    async function stopAdding({ node, id }: OutgoingAddLink) {
+        setBusy(id);
+        try {
+            await clientFor(node.workspaceId).stopAddLink(node.workspaceId, id);
+            cue('close');
+            toast.add({ type: 'success', title: 'Link turned off' });
+        } catch (cause) {
+            cue('error');
+            toast.add({
+                type: 'error',
+                title: 'Couldn’t turn the link off',
+                description: driveError(cause),
+            });
+        } finally {
+            await queryClient.invalidateQueries({ queryKey: myAddLinksQueryOptions.queryKey });
+            void queryClient.invalidateQueries({ queryKey: [...driveKeys.all, 'links', node.id] });
+            setBusy(null);
+        }
+    }
     async function stop(target: Stop) {
+        if (target.kind === 'add-link') return stopAdding(target.link);
         const node = target.kind === 'share' ? target.share.node : target.link.node;
         setBusy(target.kind === 'share' ? target.share.id : target.link.id);
         try {
@@ -549,13 +607,14 @@ function ByMe() {
             setBusy(null);
         }
     }
-    async function copy(link: OutgoingLink) {
+    async function copy(link: OutgoingLink | OutgoingAddLink) {
         try {
-            const url = await clientFor(link.node.workspaceId).linkUrl(
-                link.node,
-                link,
-                window.location.origin,
-            );
+            const { node } = link;
+            const client = clientFor(node.workspaceId);
+            const { origin } = window.location;
+            const url = await ('maker' in link
+                ? client.addLinkUrl(node.workspaceId, link, origin)
+                : client.linkUrl(node, link, origin));
             if (!url) throw new Error('This older link can’t be shown again. Make a new one.');
             await copySecret(url);
             cue('success', { volume: 0.4 });
@@ -570,9 +629,15 @@ function ByMe() {
         }
     }
 
-    if (mine.isPending) return <SkeletonRows />;
-    if (mine.isError) return <Failed error={mine.error} onRetry={() => void mine.refetch()} />;
-    if (mine.data.shares.length === 0 && mine.data.links.length === 0)
+    if (mine.isPending || capabilities.isPending || adding.isLoading) return <SkeletonRows />;
+    // Without either list, or whether there is a second, the page would leave somebody out.
+    const failed =
+        [mine, adding].find((list) => list.isError) ??
+        (capabilities.data ? undefined : capabilities);
+    if (failed || !mine.data)
+        return <Failed error={failed?.error} onRetry={() => void failed?.refetch()} />;
+    const items = outgoingItems({ ...mine.data, adding: adding.data });
+    if (items.length === 0)
         return (
             <EmptyState
                 icon={Share2Icon}
@@ -580,7 +645,6 @@ function ByMe() {
                 body="Choose Share on a file or folder."
             />
         );
-    const items = outgoingItems(mine.data);
     const files = items.flatMap(({ node }) => (node.kind === 'file' ? [node] : []));
     return (
         <>
@@ -633,7 +697,7 @@ function ByMe() {
                 <AlertDialogContent>
                     <AlertDialogHeader>
                         <AlertDialogTitle>
-                            {stopping?.kind === 'link'
+                            {stopping && stopping.kind !== 'share'
                                 ? 'Turn off this link?'
                                 : stopping
                                   ? `Stop sharing “${displayName(stopping.share.node)}”?`
@@ -642,9 +706,11 @@ function ByMe() {
                         <AlertDialogDescription>
                             {stopping?.kind === 'link'
                                 ? `“${displayName(stopping.link.node)}” stops opening for everyone who has this link.`
-                                : stopping
-                                  ? `${stopping.share.grantee.name} can’t open “${displayName(stopping.share.node)}” any more. Copies they saved stay with them.`
-                                  : ''}
+                                : stopping?.kind === 'add-link'
+                                  ? `Nobody can add files to “${displayName(stopping.link.node)}” with ${whichLink(stopping.link.title, apartOf(stopping.link, adding.data ?? []))} any more. What it brought stays.`
+                                  : stopping
+                                    ? `${stopping.share.grantee.name} can’t open “${displayName(stopping.share.node)}” any more. Copies they saved stay with them.`
+                                    : ''}
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
@@ -657,7 +723,7 @@ function ByMe() {
                                 if (target) void stop(target);
                             }}
                         >
-                            {stopping?.kind === 'link' ? 'Turn off link' : 'Stop sharing'}
+                            {stopping?.kind === 'share' ? 'Stop sharing' : 'Turn off link'}
                         </Button>
                     </AlertDialogFooter>
                 </AlertDialogContent>
@@ -685,27 +751,33 @@ function OutgoingRow({
     busy: boolean;
     onPreview: (node: DriveNode) => void;
     onOpenSharing: () => void;
-    onCopy: (link: OutgoingLink) => void;
+    onCopy: (link: OutgoingLink | OutgoingAddLink) => void;
     onStop: (stop: Stop) => void;
 }) {
-    const { node, shares, links } = item;
+    const { node, shares, links, adding } = item;
+    const { workspaceId } = useDrive();
     const nameOf = shortNames(shares);
     const live = links.filter((link) => opensStill(link));
     // The menu's: those that open first, then ended ones, which can only be turned off.
     const listed = [...live, ...links.filter((link) => !live.includes(link))].slice(0, NAMED);
+    const addListed = adding.slice(0, NAMED);
     // Nothing but links past their end: nobody has it from here, and the menu still turns them off.
     const ended = links.length === 1 ? 'Its link has ended' : 'Its links have ended';
-    const words = sharedWith(item);
-    const all = sharedWith(item, { most: Infinity });
-    const several = shares.length + links.length > 1;
+    const { shared: words, links: byLink } = outgoingWords(item);
+    const { shared: all } = outgoingWords(item, { most: Infinity });
+    const capital = (text: string) => text.replace(/^a/, 'A');
+    const whole = [all && `Shared with ${all}`, byLink].filter(Boolean).join('. ');
+    const several = shares.length + links.length + adding.length > 1;
     // Told apart by when they were made, as in the Share window.
     const about = (link: OutgoingLink) =>
         links.length > 1
             ? `Made ${formatWhen(link.createdAt, { lower: true })} · ${describeLink(link)}`
             : describeLink(link);
+    const aboutAdding = (link: OutgoingAddLink) =>
+        describeAddLink(link, true, apartOf(link, adding));
     const more = [
         [shares.length - NAMED, 'person', 'people'] as const,
-        [links.length - listed.length, 'link', 'links'] as const,
+        [links.length - listed.length + adding.length - addListed.length, 'link', 'links'] as const,
     ]
         .filter(([count]) => count > 0)
         .map(([count, one, many]) => `${count} more ${count === 1 ? one : many}`)
@@ -717,15 +789,20 @@ function OutgoingRow({
                 shares.length ? shares.map((share) => share.grantee.email).join(' ') : undefined
             }
             data-links={links.length}
+            data-add-links={adding.length || undefined}
             className={cn(BY_ME, 'min-h-14 border-b border-rule py-2 hover:bg-hover')}
         >
             <span className="flex size-10 items-center justify-center">
                 <FileMark node={node} size="list" />
             </span>
             <span className="flex min-w-0 flex-col">
-                <ItemName node={node} onPreview={onPreview} />
-                <span className="line-clamp-2 text-[13px] text-muted-foreground md:hidden">
-                    {words ? `Shared with ${words}` : ended}
+                <ItemName
+                    node={node}
+                    onPreview={onPreview}
+                    family={node.workspaceId !== workspaceId}
+                />
+                <span className="line-clamp-3 text-[13px] text-muted-foreground md:hidden">
+                    {[words && `Shared with ${words}`, byLink].filter(Boolean).join('. ') || ended}
                 </span>
             </span>
             <span className="flex min-w-0 items-center gap-2 text-[13px] max-md:hidden">
@@ -742,18 +819,20 @@ function OutgoingRow({
                         ))}
                     </span>
                 )}
-                {live.length > 0 && (
+                {(live.length > 0 || byLink) && (
                     <Link2Icon
                         className="size-3.5 shrink-0 text-primary"
                         strokeWidth={2.4}
                         aria-hidden="true"
                     />
                 )}
-                <span className="line-clamp-2" title={all ? `Shared with ${all}` : ended}>
+                <span className="line-clamp-2" title={whole || ended}>
                     {/* The column's header says it for the eye alone. */}
                     {words && <span className="sr-only">Shared with </span>}
                     {/* "Anyone with the link" on its own starts the cell. */}
-                    {words && shares.length === 0 ? words.replace(/^a/, 'A') : (words ?? ended)}
+                    {[words && (shares.length ? words : capital(words)), byLink]
+                        .filter(Boolean)
+                        .join('. ') || ended}
                 </span>
             </span>
             <span className="text-[13px] text-muted-foreground tabular-nums max-sm:hidden">
@@ -781,6 +860,19 @@ function OutgoingRow({
                                         icon={<CopyIcon aria-hidden="true" />}
                                         label="Copy link"
                                         about={about(link)}
+                                        onClick={() => onCopy(link)}
+                                    />
+                                ))}
+                            {addListed
+                                .filter((link) => opensStill(link))
+                                .map((link) => (
+                                    <Entry
+                                        key={link.id}
+                                        icon={<CopyIcon aria-hidden="true" />}
+                                        label={
+                                            link.title ? `Copy link “${link.title}”` : 'Copy link'
+                                        }
+                                        about={aboutAdding(link)}
                                         onClick={() => onCopy(link)}
                                     />
                                 ))}
@@ -813,8 +905,24 @@ function OutgoingRow({
                                     destructive
                                     icon={<Link2OffIcon aria-hidden="true" />}
                                     label="Turn off link"
-                                    about={links.length > 1 ? about(link) : ''}
+                                    about={links.length + adding.length > 1 ? about(link) : ''}
                                     onClick={() => onStop({ kind: 'link', link })}
+                                />
+                            ))}
+                            {addListed.map((link) => (
+                                <Entry
+                                    key={link.id}
+                                    destructive
+                                    icon={<Link2OffIcon aria-hidden="true" />}
+                                    label={
+                                        link.title
+                                            ? `Turn off link “${link.title}”`
+                                            : 'Turn off link'
+                                    }
+                                    about={
+                                        links.length + adding.length > 1 ? aboutAdding(link) : ''
+                                    }
+                                    onClick={() => onStop({ kind: 'add-link', link })}
                                 />
                             ))}
                         </DropdownMenuGroup>
@@ -823,6 +931,12 @@ function OutgoingRow({
             </span>
         </li>
     );
+}
+
+/* What tells a link to add files from another of this person's in the folder just like it. */
+function apartOf(link: OutgoingAddLink, all: readonly OutgoingAddLink[]) {
+    const at = (one: OutgoingAddLink) => ({ link: one, title: one.title });
+    return tellApart(at(link), all.filter(({ node }) => node.id === link.node.id).map(at));
 }
 
 /* One of the row's menu: the verb, and under it which person or link it is about. */

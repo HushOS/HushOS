@@ -2562,8 +2562,8 @@ pub fn heif_exif(data: &[u8]) -> Value {
 }
 
 /// Any bytes as an image whose metadata may name a place (`image_has_location`: EXIF GPS, an XMP
-/// place, IPTC location datasets, PNG metadata it can't read). The web's verdict (`hasLocation`,
-/// apps/web/src/lib/images/location.ts) is the same JSON. Invariant: no panic.
+/// place, IPTC location datasets, PNG metadata it can't read, or anything not known to name none). The
+/// web's verdict (`hasLocation`, apps/web/src/lib/images/photo-info.ts) is the same JSON. Invariant: no panic.
 pub fn image_location(data: &[u8]) -> Value {
     ok(json!({ "location": fuzzing::image_location(data) }))
 }

@@ -28,6 +28,7 @@ import {
     limitReports,
     linkExpiry,
     linkGone,
+    nodeView,
     notFound,
     notYours,
     reportFiled,
@@ -161,12 +162,19 @@ export async function listAddLinks(
     const undo = await undoLinkRepository.listUndo(workspaceId, nodeId, userId);
     return {
         links: links.map(addLinkView),
-        undo: undo.map(({ makerUserId, endedAt, ...counts }) => ({
+        undo: undo.map(({ makerUserId, endedAt, waitingUntil, ...counts }) => ({
             ...counts,
             madeById: makerUserId,
             endedAt: endedAt?.toISOString() ?? null,
+            waitingUntil: waitingUntil?.toISOString() ?? null,
         })),
     };
+}
+
+/* Every live link the caller made, with its folder, for the Shared page's "by me" view. */
+export async function listMyAddLinks(userId: string) {
+    const rows = await addLinksRepository.listAddLinksByMaker(userId);
+    return { links: rows.map((row) => ({ ...addLinkView(row), node: nodeView(row.node) })) };
 }
 
 export async function updateAddLink(
@@ -226,13 +234,20 @@ export async function stopAddLink(userId: string, workspaceId: string, linkId: s
 
 /*
  * Turns a link off, or takes one that is off already, and undoes what it did, in batches. If this is
- * cut off, the link is off and asking again goes on.
+ * cut off, the link is off and asking again goes on. Of what waits, only what came by `waitingUntil` is
+ * deleted, which is what the list told the person of.
  */
-export async function undoAddLink(userId: string, workspaceId: string, linkId: string) {
+export async function undoAddLink(
+    userId: string,
+    workspaceId: string,
+    linkId: string,
+    waitingUntil: string | null,
+) {
     await requireMember(userId, workspaceId);
+    const until = waitingUntil === null ? null : new Date(waitingUntil);
     const done = { trashed: 0, deleted: 0 };
     for (;;) {
-        const batch = await undoLinkRepository.undoLink(workspaceId, linkId, userId);
+        const batch = await undoLinkRepository.undoLink(workspaceId, linkId, userId, until);
         if (batch.status === 'not-found') throw linkEnded();
         if (batch.status === 'forbidden') throw notYours();
         done.trashed += batch.trashed;

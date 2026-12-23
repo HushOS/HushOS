@@ -12,6 +12,7 @@ import { nodeEntries, type MenuEntry, type NodeActions } from '@/components/driv
 import { ShareDialog } from '@/components/drive/sharing/share-dialog';
 import { TagDialog } from '@/components/drive/tags/tag-dialog';
 import { toast } from '@/components/ui/toast';
+import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
 import {
     clientFor,
     driveError,
@@ -29,6 +30,7 @@ import {
 } from '@/lib/drive/folder-capabilities';
 import { toolRunRows } from '@/lib/drive/runs/tool-run-rows';
 import { saveCopy } from '@/lib/drive/save-copy';
+import { mayReport } from '@/lib/drive/sent-by';
 import { trashSelection } from '@/lib/drive/trash-selection';
 import { downloadNodes } from '@/lib/drive/transfers/downloads';
 import { DESTINATION_MISMATCH, isArchiveFolder } from '@/lib/extract/entry';
@@ -325,7 +327,7 @@ export function useListActions({
             onColour: may.change ? setColouring : null,
             onShare: may.share ? setSharing : null,
             onSaveCopy: may.saveCopy ? (nodes) => void saveToMine(nodes) : null,
-            onReport: may.report ? setReporting : null,
+            onReport: may.report || mayReport(targets) ? setReporting : null,
             onTrash: may.trash ? (nodes) => void trash(nodes) : null,
             // A result is a new file beside the items: only where their folder takes one.
             onImagesPdf: may.tools
@@ -402,6 +404,7 @@ export function useListActions({
         ])
             set(null);
     }
+    useClosesWithFolder(about, close);
 
     /* A tool started: the selection it ran on is let go, and a lock while it loads drops it. */
     function start<M>(load: () => Promise<M>, run: (module: M) => void) {

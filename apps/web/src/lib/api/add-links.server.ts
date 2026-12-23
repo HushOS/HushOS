@@ -17,6 +17,7 @@ import {
     cancelledResponse,
     deletedWaitingResponse,
     fileReportResponse,
+    myAddLinksResponse,
     openAddLinkResponse,
     partUrlsResponse,
     receivedResponse,
@@ -253,6 +254,11 @@ const routes = new Elysia()
                 async ({ user, params, query }) =>
                     addLinks.listAddLinks(user.id, query.workspaceId, params.id),
             )
+            .get(
+                '/drive/add-links/mine',
+                { response: { 200: myAddLinksResponse } },
+                async ({ user }) => addLinks.listMyAddLinks(user.id),
+            )
             .patch(
                 '/drive/add-links/:id',
                 {
@@ -285,11 +291,14 @@ const routes = new Elysia()
                 '/drive/add-links/:id/undo',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    body: t.Object({ workspaceId: uuidSchema }),
+                    body: t.Object({
+                        workspaceId: uuidSchema,
+                        waitingUntil: t.Nullable(endSchema),
+                    }),
                     response: { 200: undoneResponse },
                 },
                 async ({ user, params, body }) =>
-                    addLinks.undoAddLink(user.id, body.workspaceId, params.id),
+                    addLinks.undoAddLink(user.id, body.workspaceId, params.id, body.waitingUntil),
             )
             // What was sent, for the link's maker: to take in, or to delete.
             .get(

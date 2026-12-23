@@ -41,6 +41,20 @@ struct ErrorWordsTests {
         }
     }
 
+    /*
+     * The server refuses the drive as a person saves a copy: they are told the copy wasn't saved. A folder gone meanwhile keeps
+     * the server's own sentence. Fails if the refusal is told in words about loading files, which nobody asked for there, or
+     * if an item's not-found is taken for the drive's.
+     */
+    @Test func aRefusedDriveSaysWhatWasNotDone() async throws {
+        let words = "Couldn’t save a copy. Try again."
+        let refused = await #expect(throws: DriveAPIError.self) {
+            try await DriveAPIError.ofDrive { throw DriveAPIError.notFound("Finish account setup to open Drive.") }
+        }
+        #expect(ErrorWords.say(try #require(refused), otherwise: words) == words)
+        #expect(ErrorWords.say(DriveAPIError.notFound("This folder is gone."), otherwise: words) == "This folder is gone.")
+    }
+
     @Test func aRefusalWithoutAMessageIsSaidInPlainWords() async {
         do {
             _ = try await api(BadGatewayProtocol.self).workspace()

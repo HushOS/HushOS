@@ -1,15 +1,13 @@
 import { heifExtras } from './heif';
 
 /*
- * Whether an image may carry a location, in any of the metadata an edit drops: the web's twin of
- * the core's `image_has_location` (crates/hushos-core/src/tools/image_edit.rs), held to the same
- * table (e2e/fixtures/images/edit/edit.json, `locations`) and fuzzed against it
- * (differential.ts --target location). Its EXIF (JPEG, PNG, WebP or HEIF, as the core's
+ * Whether an image has a location where one usually is: the first half of `hasLocation`
+ * (photo-info.ts), which asks for more than this, since nothing found here says nothing of the rest.
+ * Its EXIF (JPEG, PNG, WebP or HEIF, as the core's
  * `image_exif` reads it) points at a GPS directory with at least one entry; an XMP packet anywhere in
  * the file names GPS coordinates or a place; a JPEG's IPTC names a city, sub-location, state,
  * country or content location; or a PNG holds metadata this doesn't read (a compressed XMP packet, a
- * "Raw profile type" text), taken to hold one. Conservative by design: a false yes asks a question,
- * a false no leaves a place in a shared file's history. Imports only the HEIF reader, so it runs in
+ * "Raw profile type" text), taken to hold one. Imports only the HEIF reader, so it runs in
  * the image worker on the file's own bytes before anything is decoded.
  */
 
@@ -136,7 +134,7 @@ const XMP_MARKS = [
  * The namespaces whose properties hold a place, by URI, each with its place properties' local
  * names: GPS coordinates (EXIF's), a city, state or country (Photoshop's), a location (IPTC's).
  */
-const XMP_PLACES = [
+export const XMP_PLACES = [
     [
         'http://ns.adobe.com/exif/1.0/',
         [
@@ -275,7 +273,7 @@ export function pngUnreadMetadata(bytes: Uint8Array) {
 const locationBesideExif = (bytes: Uint8Array) =>
     xmpLocation(bytes) || jpegIptcLocation(bytes) || pngUnreadMetadata(bytes);
 
-export function hasLocation(bytes: Uint8Array) {
+export function findsLocation(bytes: Uint8Array) {
     // The EXIF block whole, however large: its directories are walked within it.
     const tiff = exifBlock(bytes);
     return (tiff !== null && tiffHasGps(tiff)) || locationBesideExif(bytes);

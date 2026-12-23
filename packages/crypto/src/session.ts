@@ -69,6 +69,7 @@ import {
     type SentHash,
 } from './drive/file-hash';
 import { openPhoto, sealPhoto, type OpenedPhoto, type PhotoDetails } from './drive/photo';
+import { openPhotoIndex, sealPhotoIndex, type PhotoIndexPlace } from './drive/photo-index-seal';
 import {
     BACKUP_DOCUMENT,
     backupSeen,
@@ -207,6 +208,7 @@ import {
     sealDocument,
     openDocument,
 } from './drive/drive';
+import type { ListSigner } from './drive/history';
 import { READ_HEARTBEAT_MS, readRange, slots } from './drive/store-read';
 import { client, ready } from '@serenity-kit/opaque';
 import { encryptKey, decryptKey } from './primitives/aead';
@@ -1015,6 +1017,12 @@ type BaseRequests = {
     /* What a workspace's drafts are filed under, so a family's removal finds them unopened. */
     driveDraftWorkspaceTag: Omit<DraftPlace, 'nodeId'>;
     /*
+     * A space's photo index (photo-index.ts) as this device keeps it, sealed and opened here under a
+     * key derived from the account root. Open answers null for one that doesn't open: it is built again.
+     */
+    drivePhotoIndexSeal: PhotoIndexPlace & { body: Uint8Array };
+    drivePhotoIndexOpen: PhotoIndexPlace & { sealed: Uint8Array };
+    /*
      * The contact guard (contact-guard.ts), sealed and opened here under a key
      * derived from the settings key, so a locked browser holds only
      * ciphertext. Each needs the settings key open for `userId`. Ids find a
@@ -1342,6 +1350,8 @@ type BaseResults = {
     /* `hashed`: the value names the file's hash. */
     driveUploadPhoto: { photo: string; hashed: boolean };
     driveOpenPhotos: { photos: (OpenedPhoto | null)[] };
+    drivePhotoIndexSeal: { sealed: Uint8Array<ArrayBuffer> };
+    drivePhotoIndexOpen: { body: Uint8Array<ArrayBuffer> | null };
     driveUploadReopen: { chunkCount: number; ciphertextSize: number };
     driveSentTakeIn: {
         keyEnvelope: string;
@@ -2336,6 +2346,25 @@ export function createCryptoSession() {
             );
     }
     /*
+     * Whose signature is taken for the list of a past key that comes without its entry (ring.ts): of somebody who is
+     * on the family's member list now, in a drive of one's own nobody's but the owner's.
+     */
+    type Closer = (userId: string) => ListSigner | Promise<ListSigner>;
+    function personalCloser(trusted: Map<string, TrustedSigner>): Closer {
+        const me = identityKey!.userId.toLowerCase();
+        const own = trusted.get(me)!;
+        return (userId) =>
+            userId.toLowerCase() === me
+                ? { keys: [own.current, ...own.retired], linksLoaded: true }
+                : null;
+    }
+    function familyCloser(workspaceId: string, group: GroupRotationTrust): Closer {
+        return (userId) => {
+            const { verdicts, active } = groups.writersOf(workspaceId, group);
+            return active(userId) ? verdicts.listSigner(userId) : null;
+        };
+    }
+    /*
      * One node re-keyed from `old` to `fresh` (rotation-records.ts), signed by
      * the open identity, in the form its workspace's owner calls for (rekeyedFor).
      */
@@ -2347,11 +2376,14 @@ export function createCryptoSession() {
         judge: RecordJudge;
         old: Uint8Array;
         others?: readonly Uint8Array[];
+        earlier?: readonly { key: Uint8Array; epoch: number }[];
         parts?: CarriedParts | null;
         replaced?: PutBackRecords | null;
         fresh: Uint8Array;
         parentKey: Uint8Array;
         carried?: ReadonlySet<string>;
+        closer: Closer;
+        goesBack?: boolean;
     }) {
         return rekeyNodeRecords({
             ...input,
@@ -2498,7 +2530,8 @@ export function createCryptoSession() {
         forLinks = false,
     ) {
         const taken = new Set<Uint8Array>();
-        for (const { node } of [...page.above, ...page.items]) {
+        const own = new Set(page.items.map(({ node }) => node.id));
+        for (const { node, keys } of [...page.above, ...page.items]) {
             const first = judged.right.get(node.id) ?? judged.present.get(node.id);
             for (const epoch of new Set([node.keyEpoch, node.prevKeyEpoch ?? 0])) {
                 const held = judged.keys.get(keptRef(node.id, epoch)) ?? [];
@@ -2512,6 +2545,18 @@ export function createCryptoSession() {
                     forLinks,
                 );
             }
+            // At epochs before: a file's past keys may still be sealed under one (ring.ts).
+            if (own.has(node.id))
+                for (const epoch of new Set(keys.map((key) => key.keyEpoch))) {
+                    if (epoch === node.keyEpoch) continue;
+                    const held = judged.keys.get(keptRef(node.id, epoch)) ?? [];
+                    ledger.holdEarlier(
+                        workspaceId,
+                        node.id,
+                        epoch,
+                        held.map(({ key }) => key.slice()),
+                    );
+                }
             if (forLinks) continue;
             const now = judged.present.get(node.id);
             if (now)
@@ -2556,6 +2601,7 @@ export function createCryptoSession() {
         granterUserId: string | null,
         node: RotateNodeInput,
         judge: RecordJudge,
+        closer: Closer,
         keyed: { opened: boolean },
         carried?: ReadonlySet<string>,
         /* A holder's walk: a child is tried with its folder's present key as well (ledger.rotateKey). */
@@ -2569,7 +2615,7 @@ export function createCryptoSession() {
             workspaceId,
             node,
             epoch,
-            async ({ old, others, fresh, parentKey, relabeled, correctedPrev }) => {
+            async ({ old, others, earlier, fresh, parentKey, relabeled, correctedPrev }) => {
                 // Opened only by its folder's present key: it counts only if all of it opens with
                 // that, a marked part never does, and nothing is carried for it.
                 if (relabeled) {
@@ -2581,6 +2627,7 @@ export function createCryptoSession() {
                         granterUserId,
                         node,
                         judge,
+                        closer,
                         old,
                         others: [],
                         parts: null,
@@ -2603,8 +2650,11 @@ export function createCryptoSession() {
                     granterUserId,
                     node,
                     judge,
+                    closer,
                     old,
+                    goesBack: !!due?.key,
                     others,
+                    earlier,
                     parts: due ? rest : looks,
                     replaced: due,
                     fresh,
@@ -3584,6 +3634,10 @@ export function createCryptoSession() {
                 const judge = message.input.group
                     ? await groups.rotationJudge(workspaceId, message.input.group)
                     : personalJudge(trusted);
+                const { group } = message.input;
+                const closer: Closer = group
+                    ? familyCloser(workspaceId, group)
+                    : personalCloser(trusted);
                 // A family folder's shares and links: carried only when the record verifies and
                 // the folder's list names it (docs/family-sharing-design.md 3); the rest are left
                 // out, and end when the node moves to its new key.
@@ -3670,6 +3724,7 @@ export function createCryptoSession() {
                                 granterUserId,
                                 sent,
                                 judge,
+                                closer,
                                 keyed,
                                 carried,
                                 message.input.relabel === true,
@@ -4788,7 +4843,7 @@ export function createCryptoSession() {
                     slot: slots(CHUNKS_OUT),
                     whole: (opened) => addLinks.proved(file, opened),
                 });
-                return { chunkCount: chunks };
+                return { chunkCount: chunks, proven: file.proven };
             }
             case 'driveSentTakeIn': {
                 const { workspaceId, objectId, versionId, node, name, photo } = message.input;
@@ -4935,6 +4990,16 @@ export function createCryptoSession() {
                 } catch {
                     return { draft: null };
                 }
+            }
+            case 'drivePhotoIndexSeal':
+            case 'drivePhotoIndexOpen': {
+                const { userId, workspaceId } = message.input;
+                if (!accountKey || unlockedUserId !== userId)
+                    throw new CryptoError('Unlock your account first.');
+                const where = { userId, workspaceId };
+                return message.operation === 'drivePhotoIndexSeal'
+                    ? { sealed: await sealPhotoIndex(accountKey, where, message.input.body) }
+                    : { body: await openPhotoIndex(accountKey, where, message.input.sealed) };
             }
             case 'contactGuardIds':
             case 'contactGuardSeal':

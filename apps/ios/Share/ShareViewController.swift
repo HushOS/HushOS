@@ -9,7 +9,9 @@ final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         Theme.configureAppearance()
-        overrideUserInterfaceStyle = Appearance.current.style
+        dress()
+        // Left open while HushOS's own setting changed: dressed again on the way back.
+        NotificationCenter.default.addObserver(self, selector: #selector(dress), name: .NSExtensionHostWillEnterForeground, object: nil)
         let host = UIHostingController(rootView: SaveView(model: model) { [weak self] in self?.finish() })
         addChild(host)
         host.view.frame = view.bounds
@@ -21,6 +23,8 @@ final class ShareViewController: UIViewController {
         model.saved = { [weak self] in self?.finish() }
         Task { await model.open(items) }
     }
+
+    @objc private func dress() { overrideUserInterfaceStyle = Appearance.current.style }
 
     private func finish() {
         model.close()
