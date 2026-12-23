@@ -7,6 +7,7 @@ import {
     openIdentity,
     readSettingsForFamilies,
 } from '@/lib/trust/contacts';
+import { servedIdentities } from '@/lib/trust/served-identities';
 import { groupsApi } from './api';
 import { forgetCopies } from './forget-copies';
 import { familyGuardOf, groupWriteLock, type GroupContext, type RotationSource } from './context';
@@ -66,13 +67,7 @@ export function groupContext(userId: string): GroupContext {
         lock: groupWriteLock,
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
         now: () => new Date(),
-        identities: async () => {
-            const [{ identity }, { identities: history }] = await Promise.all([
-                authClient.identity(),
-                authClient.identityHistory(),
-            ]);
-            return { identity, history };
-        },
+        identities: () => servedIdentities(authClient),
         openIdentity: () => openIdentity(userId, true),
         // Loaded with the first wipe only: it brings the uploads and the editor's drafts with it.
         forgetFolders: async (workspaceIds) =>

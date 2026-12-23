@@ -17,10 +17,10 @@ import { setFamilyWork } from '@/lib/families/family-work-state';
 export { useFamilyWork, type FamilyWork } from '@/lib/families/family-work-state';
 
 /*
- * What a family page does on its own after each sync (1c step 7): what route
- * 3 says is due (grants for everyone; for those who manage the family,
- * departures marked left, fold-ins, folders owed new keys, a previous
- * top-folder key to repair), then the removals that stopped part way, then
+ * What a family page does on its own after each sync (1c step 7): first the
+ * removals that stopped part way, then what route 3 says is due (grants for
+ * everyone; for those who manage the family, departures marked left,
+ * fold-ins, folders owed new keys, a previous top-folder key to repair), then
  * every key change still walking a folder, in the background. One pass per
  * family at a time; the latest sync that came while one ran starts the next.
  * Loaded with the family pages only.
@@ -32,8 +32,8 @@ const queued = new Map<string, () => void>();
 
 /*
  * After a sync of the family: what is due, then the walks. `onChanged` runs
- * when what was due moved something (a roster landed), so the pages sync again
- * and show it; a walk that ends says so itself (walks.ts familyWalkEndings).
+ * when a removal ended or what was due moved something (a roster landed), so
+ * the pages sync again and show it; a walk that ends says so itself (walks.ts familyWalkEndings).
  */
 export function startFamilyWork(
     userId: string,
@@ -62,12 +62,13 @@ export function startFamilyWork(
             // A removal confirmed here that stopped part way goes on, before anything else that is due.
             // Asked on every device: one kept by someone who doesn't manage the family now is let go of.
             const removed = await continueRemovals(ctx, groupId, options.family);
+            if (removed) options.onChanged();
             const report = await runDue(ctx, groupId, {
                 manager: options.manager,
                 areas: result.areas,
             });
             setFamilyWork(groupId, { error: null, needsCheck: report.needsCheck });
-            if (report.done.length > 0 || removed) options.onChanged();
+            if (report.done.length > 0) options.onChanged();
             // What is shared now, seen at every check, on every member's device: any of them may walk
             // the key change after someone leaves, and carries what that person shared only if it
             // saw it listed while they were here.
