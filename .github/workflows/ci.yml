@@ -569,6 +569,23 @@ jobs:
               if: matrix.part == 'app' || (github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true')
               working-directory: apps/android
               run: ./gradlew :app:assembleDebug :app:compileDebugAndroidTestKotlin -PcoreAbis=arm64-v8a
+            # For a look at the pull request without building it again. Signed with a debug key this runner made
+            # up. Not from a fork: nobody here has read what is in that one.
+            - name: Keep the debug app
+              if: matrix.part == 'app' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+              uses: actions/upload-artifact@v7
+              with:
+                  name: hushos-android-debug-${{ github.event.pull_request.head.sha }}
+                  path: apps/android/app/build/outputs/apk/debug/app-debug.apk
+                  if-no-files-found: error
+                  overwrite: true
+                  compression-level: 0
+                  retention-days: 3
+            - name: Say where it is
+              if: matrix.part == 'app' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+              env:
+                  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+              run: echo "The debug app (arm64) of $HEAD_SHA, merged with its base, is among this run's artifacts for three days." >> "$GITHUB_STEP_SUMMARY"
             # hostCore would build the library restored above again. A failure's message and trace are in this
             # step's log (testLogging in app/build.gradle.kts).
             - name: Unit tests
