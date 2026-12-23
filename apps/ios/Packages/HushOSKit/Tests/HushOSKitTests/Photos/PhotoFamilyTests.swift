@@ -49,7 +49,7 @@ extension OnFakeDrive {
         func finder() async throws -> PhotoFinder {
             try await PhotoFinder(phone.vault, Phone(text: text), PhotoTarget(space: family.workspaceId, folder: family.rootId, open: true), key: key, families: phone.sync) { [self] in clock }
         }
-        func look() async throws -> PhotoFound { try #require(try await finder().find([PhotoFamilyTests.one]).first) }
+        func look(_ photo: PhotoRef = PhotoFamilyTests.one) async throws -> PhotoFound { try #require(try await finder().find([photo]).first) }
         func month() async throws -> Int { clock += 31 * 24 * 60 * 60; return try await finder().recheck() }
         /* The app as its next launch finds this phone: what is on disk, the family let go of. */
         func launchWithoutTheFamily() async throws {
@@ -111,17 +111,47 @@ extension OnFakeDrive {
         #expect(try await here.look() == .settled(Self.one))
     }
 
-    /* The feed doesn't name a folder again that a page left out: only read from its beginning it does. Fails if the photo in it goes up once more. */
-    @Test func aFolderThisPhoneMissedIsReadAfresh() async throws {
+    /*
+     * The feed never named the folder her photo is in, read from its beginning too: such a row isn't even handed out to be
+     * opened. Fails if the photo goes up once more, for nothing in the index speaks of it.
+     */
+    @Test func aPhotoInAFolderNobodyToldOfMayBeThere() async throws {
         let here = try await Here()
         defer { here.phone.done() }
         here.server.rotations.feedBySequence = true
         let folder = try await here.other.vault.createFolder(in: here.family.rootId, name: "2026").id
         here.server.rotations.unlisted = [folder]
         try await here.sendFromOther(in: folder)
-        _ = try await here.phone.vault.pullArea(here.family.workspaceId.lowercased())
+        #expect(try await here.look() == .mayBeThere(Self.one))
         here.server.rotations.unlisted = []
+        here.server.lock.withLock { here.server.change(folder) { _ in } }
         #expect(try await here.look() == .settled(Self.one))
+    }
+
+    /*
+     * The rows of the folder stay on this phone, and her photo was deleted for good since. Fails if the next launch goes by what
+     * was kept: before the family was checked, before the feed was read to its end, or after.
+     */
+    @Test func whatThisPhoneKeptIsNoAnswer() async throws {
+        let here = try await Here()
+        defer { here.phone.done() }
+        here.server.rotations.feedBySequence = true
+        let id = try await here.sendFromOther()
+        #expect(try await here.look() == .settled(Self.one))
+        here.server.lock.withLock {
+            here.server.rotations.seq += 1
+            here.server.tree[id] = nil
+            here.server.rotations.tombstones = [(id, here.server.rotations.seq)]
+        }
+        try await here.launchWithoutTheFamily()
+        let two = PhotoRef(id: "2")
+        here.server.groupsFail = true
+        #expect(try await here.look(two) == .waits(two), "the family isn't checked")
+        here.server.groupsFail = false
+        here.server.rotations.feedFails = true
+        #expect(try await here.look(two) == .waits(two), "the feed isn't read")
+        here.server.rotations.feedFails = false
+        guard case .goes = try await here.look(two) else { Issue.record("it isn't there any more"); return }
     }
 
     /*

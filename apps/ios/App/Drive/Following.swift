@@ -118,7 +118,7 @@ extension DriveStore {
      * `asking`: a row it doesn't hold may be looked for in its folder's listing, which asks the server.
      */
     private func held(_ id: String, asking: Bool = true) async -> Sought? {
-        guard let item = await row(id, asking: asking) else { return nil }
+        guard let item = await row(id, asking: asking), await !vault.unplaced(item.ref) else { return nil }
         // Taken away or in the Trash, itself or with a folder above it: a folder that isn't here any more ends no share's path.
         switch await vault.standing(of: item.ref) {
         case .held, .removed: return .trashed

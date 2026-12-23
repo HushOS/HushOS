@@ -414,7 +414,7 @@ The web's page the same day, on the built app: 50,000 photos in the real databas
 
 The last two were measured together, from the first request for the list. Without asking for the newest beside it, the first photos came after 2 to 2.5 s at 5,000 and 10,000, and after 5.5 to 7 s at 50,000 (14 to 33 s on a busy computer).
 
-The 17 seconds are the whole list, before anything else can be done with it: 5 s to fetch 114 MB in 101 requests one after the other, 9 s to open and check 50,000 files, and 3 s to read what their records say of the photos. My files' search and Home's Recent wait for the first two as well.
+The 17 seconds are the whole list, before anything else can be done with it: 5 s to fetch 114 MB in 101 requests one after the other, 9 s to open and check 50,000 files (5 s since their batches overlap, `docs/fast-open-design.md` rule 6), and 3 s to read what their records say of the photos. My files' search and Home's Recent wait for the first two as well.
 
 ### 4.3 Albums are folders
 
@@ -454,7 +454,7 @@ Select shows as in Files: the iPhone's bar at the bottom, Android's at the top. 
 - **Press and hold, then drag** also works outside Select and starts it. On the iPhone, holding still opens the photo's menu, and moving away closes it and selects. Whether the system lets go of its own menu and drag cleanly has to be tried; if not, the iPhone drags in Select only.
 - **At the top or bottom edge the grid scrolls by itself,** faster closer to the edge, and goes on selecting. It stops when the finger lifts or returns.
 - **The system's gestures win.** A drag that starts in the strip at the screen's side that the system uses for Back is Back's, and we don't ask Android to give the strip up. iOS 26 also lets a swipe anywhere go back; that is off while Select is on, and the strip still works. The year handle isn't shown in Select unless the grid scrolls, and a drag that starts on it is the handle's.
-- **On the web:** drag from a photo's corner or the space between, Shift and a click for a range, Shift and the arrows.
+- **On the web:** drag from a photo's corner or the space between, Shift and a click for a range, Shift and the arrows. A drag from a corner selects in My files, Recent, From others and the Trash too, and never moves what is dragged over.
 - **Without dragging:** each photo is a switch that says "Selected". Every month's heading has **Select all** while selecting. A photo's menu has **Select up to here**, from the last one pressed. Both are actions a screen reader lists. Together they reach every selection a drag can.
 - The count is said when a drag ends, not at every photo.
 - **What goes along with a photo** that is moved, copied, downloaded or deleted: a Live Photo's video, a JPEG's RAW, and only what is certainly its own. A video left behind is a small thing; another photo's video in the Trash isn't. The rule, the same on every client:

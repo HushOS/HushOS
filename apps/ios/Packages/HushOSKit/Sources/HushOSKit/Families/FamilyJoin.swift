@@ -167,7 +167,7 @@ extension FamilySync {
                                                  served: served, guard: await vault.heldFamilyGuard(groupId), now: Self.checkTime(now()))
             switch joined {
             case .recordUnreadable:
-                await dropUnreadableRecord(groupId)
+                try await dropUnreadableRecord(groupId)
                 continue
             case .notAdmitted:
                 // Active on route 2 but not on the member list it serves yet: still waiting.
@@ -258,7 +258,7 @@ extension FamilySync {
             if case .accepted = result {} else { await vault.familyGuardKept(debt) }
             switch result {
             case .recordUnreadable:
-                await dropUnreadableRecord(groupId)
+                try await dropUnreadableRecord(groupId)
                 continue
             case .overtaken(let split):
                 // Another acceptance moved the family on meanwhile: read the member list again, as a sync does.

@@ -9,7 +9,7 @@ import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.drive.pullForWrite
 import com.hushos.app.data.drive.shutRows
 import com.hushos.app.data.drive.stands
-import com.hushos.app.data.drive.wholeArea
+import com.hushos.app.data.drive.areaHeld
 import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.families.GroupsApiError
 import com.hushos.app.data.transfers.rethrowIfCancelled
@@ -320,10 +320,7 @@ class PhotoFinder internal constructor(
         fun opens() = vault.areaLedger.isArea(place.space.lowercase())
         if ((vault.familyState.acceptedCheck(group) == null || !opens()) &&
             (vault.families.list().none { it.id.equals(group, ignoreCase = true) && vault.families.sync(it) is FamilyState.Accepted } || !opens())) return null
-        val index = vault.wholeArea(place.space, group)
-        if (!vault.stands(index) || index.check == null) return null
-        val files = index.ids.keys.filter { !vault.removed(place.space, it) }.map { vault.nodes.row(place.space, it) ?: return null }
-        return There(files, index.pending.values.toList())
+        return vault.areaHeld(place.space, group)?.let { There(it.open, it.shut) }
     }
 
     /* Whether this account made the version there now: after a key change that is who first wrote it, not who sealed it again. */
@@ -431,9 +428,9 @@ class PhotoFinder internal constructor(
         }
     }
 
-    /* Where the tree has the file; null when it hasn't, or has a newer row of it that doesn't open. */
+    /* Where the tree has the file; null when it hasn't, or has a newer row of it, or of a folder above it, that doesn't open. */
     private fun stands(copy: Copy): PhotoStands? {
-        if (vault.areaIndexes[place.space.lowercase()]?.pending?.containsKey(copy.id) == true || vault.nodes.unread(place.space, copy.id) != null) return null
+        if (vault.unplaced(place.space, copy.id) || vault.nodes.unread(place.space, copy.id) != null) return null
         val file = vault.nodes.row(place.space, copy.id) ?: return null
         return PhotoStands(inFolder(file), file.node.currentVersion?.id.equals(copy.versionId, ignoreCase = true), mine(file.node))
     }

@@ -70,6 +70,7 @@ import com.hushos.app.data.account.AuthFailure
 import com.hushos.app.data.account.DeviceApprovals
 import com.hushos.app.data.account.DeviceAsk
 import com.hushos.app.data.account.DeviceEnrolment
+import com.hushos.app.data.account.DeviceRegistrations
 import com.hushos.app.data.vault.KitScan
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.account.OpenedValues
@@ -650,9 +651,12 @@ internal class ApprovalInbox(
     private val notify: (said: String, important: Boolean) -> Unit,
     /* What this phone opened requests with, in this process and under this account. */
     private val opened: OpenedValues = OpenedValues(),
+    /* Returns once no registration of this phone is out for the session: its device key comes with that. Off the main thread. */
+    private val registered: (Shared.Session) -> Unit = {},
 ) {
     constructor(context: Context, scope: CoroutineScope, sessionEnded: (Shared.Session?) -> Unit, notify: (said: String, important: Boolean) -> Unit) :
-        this(scope, { Shared.session(context) }, { Shared.deviceIdentity(context) }, ApprovalWire::signedIn, { PromptLimit.stored(context) }, sessionEnded, notify)
+        this(scope, { Shared.session(context) }, { Shared.deviceIdentity(context) }, ApprovalWire::signedIn, { PromptLimit.stored(context) }, sessionEnded, notify,
+            registered = DeviceRegistrations::settled)
 
     var prompts by mutableStateOf<List<ApprovalPrompt>>(emptyList())
         private set
@@ -663,6 +667,8 @@ internal class ApprovalInbox(
 
     /* The session a list is out for: one look at a time for each. */
     private var loading: Shared.Session? = null
+    /* The session whose registration a look waits for. */
+    private var waiting: Shared.Session? = null
     /* The session the list is for: another account's requests are never shown under this one. */
     private var owner: Shared.Session? = null
     /* Each request as it was first listed, before this phone opened it: what its reveal is checked against. */
@@ -675,8 +681,19 @@ internal class ApprovalInbox(
 
     suspend fun loadNow() {
         val session = withContext(Dispatchers.IO) { held() }
-        // A phone with no device key for this account can approve nothing, and asks nothing.
-        val own = withContext(Dispatchers.IO) { DeviceApprovals.identity(session, key()) }
+        // A phone with no device key for this account can approve nothing, and asks nothing. Just signed in, its key is on its way.
+        var own = withContext(Dispatchers.IO) { DeviceApprovals.identity(session, key()) }
+        if (session != null && own == null && waiting != session) {
+            clear()
+            waiting = session
+            try {
+                own = withContext(Dispatchers.IO) { registered(session); if (held() == session) DeviceApprovals.identity(session, key()) else null }
+            } finally {
+                if (waiting == session) waiting = null
+            }
+            // Another session's list may have been read meanwhile: it stays.
+            if (own == null && owner != null) return
+        }
         // Whose list this is comes first, ahead of the look already out: what was held for another session goes now,
         // not when that look comes back, and its answer then finds another owner and shows nothing.
         if (session == null || own == null) { clear(); return }

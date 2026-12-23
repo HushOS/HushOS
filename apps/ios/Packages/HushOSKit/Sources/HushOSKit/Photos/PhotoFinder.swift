@@ -445,7 +445,7 @@ extension DriveAPI {
 }
 
 extension Vault {
-    func photoStore() -> (url: URL, stands: @Sendable () -> Bool)? { mirror.map { ($0.url, $0.stands) } }
+    func photoStore() -> (url: URL, stands: @Sendable () -> Bool)? { mirror.map { (URL(fileURLWithPath: $0.path), $0.stands) } }
 
     /*
      * What the place has now, those in the Trash too, or a photo the person deleted would come back; nil unless the tree was brought
@@ -483,13 +483,7 @@ extension Vault {
         try await families.ensureOpen(family)
         // Without its keys no row opens, and the folder would look empty.
         guard isFamilyWorkspace(space), areaLedger.isArea(workspaceId: space) else { return nil }
-        guard let index = try await wholeArea(space) else { return nil }
-        var files: [Opened] = []
-        for id in index.ids where !removedRows.contains(NodeRef(workspaceId: space, nodeId: id)) {
-            guard let row = trustedRow(NodeRef(workspaceId: space, nodeId: id)) else { return nil }
-            files.append(row)
-        }
-        return PhotoTree(files: files, shut: Array(index.waiting.values))
+        return try await areaHeld(space).map { PhotoTree(files: $0.open, shut: $0.shut) }
     }
 
     /* Whether this account made the version there now: after a key change that is who first wrote it, not who sealed it again. */
@@ -498,10 +492,10 @@ extension Vault {
         return (version.rekey == nil ? version.signer : version.rekey?.origin.signer)?.id.lowercased() == session.userId.lowercased()
     }
 
-    /* Where the tree has the file; nil when it hasn't, or has a newer row of it that doesn't open. */
+    /* Where the tree has the file; nil when it hasn't, or has a newer row of it, or of a folder above it, that doesn't open. */
     func photoStands(_ copy: PhotoCopy, in place: PhotoTarget) -> PhotoStands? {
         let ref = NodeRef(workspaceId: place.space, nodeId: copy.id)
-        guard areaIndexes[place.space]?.waiting[copy.id.lowercased()] == nil, catalogueClosed[ref] == nil, let file = trustedRow(ref) else { return nil }
+        guard !unplaced(NodeRef(workspaceId: place.space, nodeId: copy.id.lowercased())), catalogueClosed[ref] == nil, let file = trustedRow(ref) else { return nil }
         var above = file.node.parentId?.lowercased()
         var inFolder = false
         for _ in 0 ..< 256 {

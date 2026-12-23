@@ -22,6 +22,9 @@ import org.json.JSONObject
  * it clears the mirror), and every write goes through `write`, which checks that generation inside its own transaction on
  * the one connection the wipe's clear takes too: a write either commits before the clear, which then removes it, or is
  * refused with NotAuthenticated, so a build or sync still running at a sign-out writes nothing after the wipe.
+ *
+ * `nodes`, `cursors`, `purged` and `resets` are this account's own drive. The family folders have tables of their own in
+ * the same file (FamilyMirror), written through the same `write` and emptied by the same `clear`.
  */
 class Mirror private constructor(private val store: Store, val accountGeneration: Long?) {
     private class Store(context: Context) : SQLiteOpenHelper(context, "mirror.db", null, 1) {
@@ -50,6 +53,7 @@ class Mirror private constructor(private val store: Store, val accountGeneration
             val placed = db.rawQuery("PRAGMA table_info(thumbnails)", null).use { columns -> generateSequence { if (columns.moveToNext()) columns.getString(1) else null }.any { it == "workspace_id" } }
             if (!placed) db.execSQL("ALTER TABLE thumbnails ADD COLUMN workspace_id TEXT")
             PhotoList.TABLES.forEach(db::execSQL)
+            FamilyMirror.create(db)
         }
     }
 
@@ -66,14 +70,14 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         fun forAccount(context: Context, generation: Long): Mirror = Mirror(store(context), generation)
     }
 
-    private val readableDatabase: SQLiteDatabase get() = store.readableDatabase
+    internal val readableDatabase: SQLiteDatabase get() = store.readableDatabase
 
     /*
      * Every write, in one transaction that first checks this handle's account is still the one on the phone. Nested in an
      * outer one, it joins it. `since`: how many refusals there were (`refusals`) when what it writes was asked for; one heard
      * since, by any handle, refuses it.
      */
-    private fun <T> write(since: Int? = null, body: (SQLiteDatabase) -> T): T {
+    internal fun <T> write(since: Int? = null, body: (SQLiteDatabase) -> T): T {
         val db = store.writableDatabase
         db.beginTransaction()
         try {
@@ -275,7 +279,7 @@ class Mirror private constructor(private val store: Store, val accountGeneration
     fun clear(workspaceId: String? = null) {
         if (workspaceId == null) {
             write { db ->
-                for (table in listOf("nodes", "cursors", "thumbnails", "documents", "purged", "resets") + PhotoList.NAMES) db.delete(table, null, null)
+                for (table in listOf("nodes", "cursors", "thumbnails", "documents", "purged", "resets") + PhotoList.NAMES + FamilyMirror.TABLES) db.delete(table, null, null)
             }
             // An account leaving the phone: its rows don't linger in the file's free pages either.
             store.writableDatabase.execSQL("VACUUM")

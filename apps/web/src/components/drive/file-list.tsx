@@ -19,6 +19,7 @@ import {
 import type { DriveNode } from '@hushos/drive/client';
 import { FirstPaintContext, useHoldFirstPaint } from '@/components/drive/first-paint';
 import { FrozenLine, useFrozen } from '@/components/drive/frozen-line';
+import { onEachPress, useRangeDrag } from '@/components/drive/range-drag';
 import { LineWithTags, RestoredLine, useRestoredLine } from '@/components/drive/restored-line';
 import { SentLine } from '@/components/drive/sent-line';
 import { sentOf } from '@/lib/drive/sent-by';
@@ -75,7 +76,8 @@ const OWN_PRESS =
  * Desktop selection over items marked `data-node-id` inside `root`: a click picks one,
  * Mod-click adds or removes, Shift-click stretches from where the last pick began,
  * a drag draws a box and picks what it touches, unless it began on a control or on a
- * row that drags to move (My files'), a click on empty space lets go. On a touch
+ * row that drags to move (My files'), a click on empty space lets go. A drag that begins on
+ * an item's check picks every item up to the pointer, beside what was selected. On a touch
  * screen every tap adds or removes, as there is no modifier to hold. Arrows move the
  * one picked item; with Shift they stretch. A list that draws only the items near the
  * screen says which a box touches (`itemsIn`); otherwise they are read from the page.
@@ -86,6 +88,8 @@ export function useListSelection(
     ids: string[],
     root: RefObject<HTMLElement | null>,
     itemsIn?: RefObject<ItemsIn | null>,
+    /* Every row in the order drawn, with those that can't be picked yet (an upload on its way). */
+    drawnIds: readonly string[] = ids,
 ) {
     const coarse = useCoarsePointer();
     const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -225,6 +229,69 @@ export function useListSelection(
 
     /* What may be picked as it is now: a row drawn but not in `ids` (Home's, not yet settled) is not. */
     const selectable = useMemo(() => new Set(ids), [ids]);
+    const drawnAt = useMemo(() => new Map(drawnIds.map((id, at) => [id, at])), [drawnIds]);
+
+    /*
+     * The items from the check pressed up to the pointer, beside what was selected then, going back
+     * with it. The places are the rows', as an item drawn twice has two.
+     */
+    const range = useRef<{ from: Place; base: Set<string> } | null>(null);
+    useRangeDrag(root, {
+        checks: '[data-node-id] input[type=checkbox]',
+        itemAt: (x, y) => {
+            // A list scrolled far at once hasn't drawn what is under the pointer yet: it says.
+            const [under] = itemsIn?.current?.({ left: x, top: y, right: x, bottom: y }) ?? [];
+            let place: Place | null = under === undefined ? null : { id: under, nth: 0 };
+            let least = Infinity;
+            for (const row of under === undefined && root.current
+                ? root.current.querySelectorAll<HTMLElement>('[data-node-id], [data-pending-row]')
+                : []) {
+                const id = row.dataset.nodeId ?? row.dataset.pendingRow!;
+                if (!drawnAt.has(id)) continue;
+                const { left, right, top, bottom } = row.getBoundingClientRect();
+                const away = Math.hypot(
+                    Math.max(left - x, 0, x - right),
+                    Math.max(top - y, 0, y - bottom),
+                );
+                if (away >= least) continue;
+                least = away;
+                place = row.dataset.nodeId ? placeOf(root.current!, row) : { id, nth: 0 };
+            }
+            if (place && !selectable.has(place.id)) {
+                // Over one that can't be picked: up to the last before it that can, however far off the screen.
+                const start = range.current ? (drawnAt.get(range.current.from.id) ?? -1) : -1;
+                let at = drawnAt.get(place.id) ?? -1;
+                if (start === -1 || at === -1) return null;
+                while (at !== start && !selectable.has(drawnIds[at]!)) at += Math.sign(start - at);
+                place = { id: drawnIds[at]!, nth: 0 };
+            }
+            return place && JSON.stringify(place);
+        },
+        onBegin(item) {
+            const from = JSON.parse(item) as Place;
+            range.current = { from, base: selected };
+            setAnchor(from);
+            // Kept drawn while it scrolls away: a finger's drag is its check's.
+            setFocused(from);
+            setKeyed(false);
+        },
+        onReach(item) {
+            const { from, base } = range.current!;
+            const first = placeIn(ids, from);
+            const last = placeIn(ids, JSON.parse(item) as Place);
+            // One of them left the list meanwhile: what is picked stays.
+            if (first === -1 || last === -1) return;
+            const [start, end] = first < last ? [first, last] : [last, first];
+            setSelected(new Set([...base, ...ids.slice(start, end + 1)]));
+        },
+        onEnd(item) {
+            range.current = null;
+            const last = JSON.parse(item) as Place;
+            // The arrows go on from there, unless it left the list.
+            if (placeIn(ids, last) !== -1) setFocused(last);
+        },
+    });
+
     const latest = useRef({ ids, selectable, selected, select });
     useEffect(() => {
         latest.current = { ids, selectable, selected, select };
@@ -389,41 +456,19 @@ export function useListSelection(
                 setFocused(null);
             }
         };
-        // WebKit drops the pointerdown of the first press after a drag and drop, sending the
-        // mousedown alone; that press starts here instead. A pointerdown and its mousedown
-        // come from the same input, a few milliseconds apart at most, and a touch sends a
-        // mousedown after its pointerup for the same tap. (A drag in WebKit ends without a
-        // pointerup, so no press can be held open between the two.)
-        let lastPointerDown = -Infinity;
-        let lastTouchUp = -Infinity;
-        const onPointerDown = (event: PointerEvent) => {
-            lastPointerDown = event.timeStamp;
-            onDown(event);
-        };
-        const onMouseDown = (event: globalThis.MouseEvent) => {
-            if (event.timeStamp - lastPointerDown < 50 || event.timeStamp - lastTouchUp < 1000)
-                return;
-            onDown(event);
-        };
-        const onPointerUp = (event: PointerEvent) => {
-            if (event.pointerType === 'touch') lastTouchUp = event.timeStamp;
-            onUp(event);
-        };
-        element.addEventListener('pointerdown', onPointerDown);
-        element.addEventListener('mousedown', onMouseDown);
+        const unpress = onEachPress(element, onDown);
         element.addEventListener('dblclick', onDouble);
         window.addEventListener('pointermove', onMove);
-        window.addEventListener('pointerup', onPointerUp);
-        window.addEventListener('pointercancel', onPointerUp);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
         // Whatever scrolls the list: the page on a phone, the app's sheet on a desk.
         window.addEventListener('scroll', draw, { capture: true, passive: true });
         return () => {
-            element.removeEventListener('pointerdown', onPointerDown);
-            element.removeEventListener('mousedown', onMouseDown);
+            unpress();
             element.removeEventListener('dblclick', onDouble);
             window.removeEventListener('pointermove', onMove);
-            window.removeEventListener('pointerup', onPointerUp);
-            window.removeEventListener('pointercancel', onPointerUp);
+            window.removeEventListener('pointerup', onUp);
+            window.removeEventListener('pointercancel', onUp);
             window.removeEventListener('scroll', draw, { capture: true });
         };
     }, [root, itemsIn]);
@@ -637,7 +682,7 @@ export function CornerCheck({
                     onToggle(event);
                 }}
                 onDoubleClick={(event) => event.stopPropagation()}
-                className="absolute -inset-2 cursor-pointer appearance-none rounded-full outline-none"
+                className="absolute -inset-2 cursor-pointer touch-none appearance-none rounded-full outline-none"
             />
             {checked && (
                 <CheckIcon

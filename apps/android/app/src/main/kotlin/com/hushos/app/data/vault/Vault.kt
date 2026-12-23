@@ -412,11 +412,20 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private var workspaceKey: ByteArray? = null
     /* The tree mirror on disk and the catalogue built from it (see Catalogue.kt); nothing is written once the account left (Mirror.write). */
     internal val mirror = Mirror.forAccount(context, api.session.generation)
+    /* The family folders' part of it. */
+    internal val familyMirror = com.hushos.app.data.drive.FamilyMirror(mirror)
+    /* Family folders let go of whose sealed rows the mirror couldn't delete yet (`rowsGone`). Under `familyCopiesLock`. */
+    internal val rowsOwed = HashSet<String>()
     @Volatile internal var catalogueState: CatalogueState = CatalogueState.IDLE
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
     internal var rotationPartBytes = ROTATION_REQUEST_BYTES
-    /* The catalogue holds what the server sent this session, not only what the phone had: a node missing from it is gone. */
-    @Volatile internal var cataloguePulled = false
+    /*
+     * Set while the catalogue holds everything the feed brought, read to its head in this session: null from the moment a
+     * page brings a change until that is filed, and another object after each filing, so a list read across one is told.
+     */
+    @Volatile internal var catalogueFiled: Any? = null
+    /* Batches of the Trash the server was asked to empty: what one took is in the catalogue until a pull begun after it is filed. */
+    internal val emptyings = java.util.concurrent.atomic.AtomicInteger()
     /* Where this vault's catalogue stands in the feed: its own, since other vaults in this process share the mirror. */
     @Volatile internal var catalogueCursor = 0
     /* The mirror generation that cursor was taken under (Mirror.FeedState): 0, none, until the catalogue is built. */
@@ -886,7 +895,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                     workspaceConfirmed = false
                     catalogueState = CatalogueState.FAILED
                     // Nothing was served by this drive any more: a row missing here never reads as one that is gone.
-                    cataloguePulled = false
+                    catalogueFiled = null
                     catalogueCursor = 0
                     catalogueGeneration = 0L
                     catalogueChildren.clear()
@@ -3074,13 +3083,18 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /* This account's own Trash, with what in it doesn't open here said to be missing (`unread`), as a family's is. */
     fun ownTrash(): TrashList {
-        catalogueTrash()?.let { return TrashList(it, unread = catalogueUnreadTrash()) }
+        // Only once this vault read the feed to its end and filed what it brought, and only if nothing more came while the list
+        // was made: Empty Trash deletes everything the server holds, what was trashed on another device since among it.
+        catalogueFiled?.let { at ->
+            val list = catalogueTrash()?.let { TrashList(it, unread = catalogueUnreadTrash()) }
+            if (list != null && catalogueFiled === at) return list
+        }
         val ws = workspaceId
         var after: String? = null
         val result = ArrayList<TrashItem>()
         val unread = ArrayList<UnreadTrash>()
         do {
-            val page = api.trashListing(ws, after)
+            val page = askingDrive(ws) { api.trashListing(ws, after) }
             for (entry in page.items) {
                 // Another workspace's row is none of this Trash's, whatever the server lists: deleting it from here would
                 // delete it there (a family's file, for everyone in it).
@@ -3752,8 +3766,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
         remove(ws, item.id)
     }
 
-    /* One batch of this account's own Trash; `gate` as purge's. */
-    fun emptyTrash(gate: TrashGate): EmptyTrashResult = api.emptyTrash(workspaceId) { requireAllowed(gate) }
+    /* One batch of this account's own Trash; `gate` as purge's. The catalogue lists what went until the feed says so: the server is asked meanwhile. */
+    fun emptyTrash(gate: TrashGate): EmptyTrashResult = try { api.emptyTrash(workspaceId) { requireAllowed(gate) } } finally {
+        emptyings.incrementAndGet()
+        catalogueFiled = null
+    }
 
     /*
      * An earlier version made current again: one swap on the server, nothing sealed. In a family folder as the family's

@@ -132,18 +132,33 @@ class PhotoFamilyTest {
         server.missedByFeed += folder
         Phone.text = "b photo"
         server.fileAs(server.me, folder, "IMG_2.jpg", "b photo".toByteArray())
-        vault.areaNow(family.workspaceId, family.groupId)
-        // Its feed doesn't name the folder again: only read from its beginning it does.
-        server.missedByFeed.clear()
         val two = PhotoRef("2")
+        // The feed read from its beginning doesn't name the folder either, so the row in it isn't even handed out to be opened.
+        assertEquals(PhotoFound.MayBeThere(two), look(two))
+        server.missedByFeed.clear()
+        server.touch(folder)
         assertEquals(PhotoFound.Settled(two), look(two))
-        // Read afresh once, and this one isn't named even so.
-        val other = server.folder(family.rootId, "2027")
-        server.missedByFeed += other
-        Phone.text = "c photo"
-        server.fileAs(server.me, other, "IMG_3.jpg", "c photo".toByteArray())
-        val three = PhotoRef("3")
-        assertEquals(PhotoFound.MayBeThere(three), look(three))
+    }
+
+    /*
+     * The rows of the folder stay on this phone, and her photo was deleted for good since. Fails if the next launch goes by what
+     * was kept: before the family was checked, before the feed was read to its end, or after.
+     */
+    @Test
+    fun whatThisPhoneKeptIsNoAnswer() {
+        val hers = server.fileAs(server.me, family.rootId, "IMG_1.jpg", "a photo".toByteArray())
+        assertEquals(PhotoFound.Settled(one), look())
+        server.bury(hers)
+        vault = family.phone().vault
+        vault.familyState.noneChecked()
+        val two = PhotoRef("2")
+        family.groupsFail = true
+        assertEquals("the family isn't checked", PhotoFound.Waits(two), look(two))
+        family.groupsFail = false
+        server.changePagesLeft = 0
+        assertEquals("the feed isn't read", PhotoFound.Waits(two), look(two))
+        server.changePagesLeft = null
+        assertTrue("it isn't there any more", look(two) is PhotoFound.Goes)
     }
     /*
      * The folder was deleted in the family, or the person isn't in it any more: her photos there are lost, and that is said. Fails

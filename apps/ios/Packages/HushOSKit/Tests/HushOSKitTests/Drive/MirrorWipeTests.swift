@@ -24,7 +24,7 @@ import Testing
         try files.putDocument("tags", Data([1]), gate: gate)
         try #require(Mirror(url: file)).wipe()
         #expect(throws: CancellationError.self) { try files.putDocument("tags", Data([1]), gate: gate) }
-        #expect(throws: CancellationError.self) { try files.putThumbnail("v", of: "w", Data([1]), gate: gate, asked: files.letGoes) }
+        #expect(throws: CancellationError.self) { try files.putThumbnail("v", of: "w", Data([1]), gate: gate, asked: files.letGoes(of: "w")) }
         #expect(files.commit("w", batch) == .failed)
         let next = try #require(Mirror(url: file))
         #expect(next.document("tags") == nil && next.thumbnail("v") == nil && next.state("w")?.cursor == 0)
@@ -35,11 +35,11 @@ import Testing
     /* Fails if a thumbnail the extension asked for before the app let go of its family is kept after. */
     @Test func aThumbnailOfAFamilyAnotherProcessLetGoOfIsntKept() throws {
         let files = try #require(Mirror(url: file))
-        let asked = files.letGoes
-        try #require(Mirror(url: file)).dropThumbnails(of: ["w"])
+        let asked = files.letGoes(of: "w")
+        try #require(Mirror(url: file)).letGo(of: ["w"])
         try files.putThumbnail("v", of: "w", Data([1]), gate: gate, asked: asked)
         #expect(files.thumbnail("v") == nil)
-        try files.putThumbnail("v", of: "w", Data([1]), gate: gate, asked: files.letGoes)
+        try files.putThumbnail("v", of: "w", Data([1]), gate: gate, asked: files.letGoes(of: "w"))
         #expect(files.thumbnail("v") != nil)
     }
 
@@ -68,7 +68,7 @@ import Testing
         try #require(sqlite3_exec(other, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
         let mirror = try #require(Mirror(url: file))
         try #require(sqlite3_exec(other, "COMMIT", nil, nil, nil) == SQLITE_OK)
-        try mirror.putThumbnail("v", of: "w", Data([1]), gate: gate, asked: mirror.letGoes)
+        try mirror.putThumbnail("v", of: "w", Data([1]), gate: gate, asked: mirror.letGoes(of: "w"))
         #expect(mirror.thumbnail("v") == Data([1]))
     }
 

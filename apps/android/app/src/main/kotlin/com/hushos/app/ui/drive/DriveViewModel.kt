@@ -6,6 +6,7 @@ import com.hushos.app.data.families.familyItemNamed
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.asAndroidBitmap
 import android.app.Application
 import android.content.Context
 import android.net.Uri
@@ -32,6 +33,7 @@ import com.hushos.app.data.drive.olderThan
 import com.hushos.app.data.drive.areaAll
 import com.hushos.app.data.drive.areaGroup
 import com.hushos.app.data.drive.areaPath
+import com.hushos.app.data.drive.unplaced
 import com.hushos.app.data.drive.familyFileStale
 import com.hushos.app.data.drive.familyFolderStale
 import com.hushos.app.data.drive.keepKey
@@ -73,6 +75,7 @@ import com.hushos.app.data.drive.confirmedGone
 import com.hushos.app.data.drive.listFromDevice
 import com.hushos.app.data.drive.openFromDevice
 import com.hushos.app.data.drive.openRecentFromDevice
+import com.hushos.app.data.drive.tagsFromDevice
 import com.hushos.app.data.drive.notReplaceableIn
 import com.hushos.app.data.drive.requireAtHead
 import com.hushos.app.data.platform.WriteMarks
@@ -467,6 +470,8 @@ data class DriveState(
             ahead = ahead.mapValues { (_, rows) -> rows.filterNot { its(it.row) } }.filterValues { it.isNotEmpty() },
             recents = left, latest = latest.filterNot(its), recentsRead = if (left.isEmpty()) false else recentsRead,
             trashes = trashes - TrashPlace.Mine,
+            // The list this phone kept, shown until the server's was read.
+            tags = if (tagsRead == true) tags else TagRegistry.empty(),
             thumbnails = thumbnails.filterKeys { thumbnailItem(it) !in ids },
         )
     }
@@ -521,6 +526,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private var sharesEnded: Set<ShareCopies.Place> = emptySet()
     /* Those of them the app has told of, and what it named: whatever else was open through that share closes without a second notice. */
     private var endedTold: Set<ShareCopies.Place> = emptySet()
+    /* The person's own pictures opened last; they go with the vault or the drive, and when the app leaves the screen. */
+    private val lastPictures = com.hushos.app.ui.viewers.LastPictures<androidx.compose.ui.graphics.ImageBitmap>()
+    private val leavesScreen = object : android.content.ComponentCallbacks2 {
+        override fun onTrimMemory(level: Int) { if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) lastPictures.clear() }
+        override fun onConfigurationChanged(newConfig: android.content.res.Configuration) = Unit
+        @Deprecated("Deprecated in Java") override fun onLowMemory() = lastPictures.clear()
+    }
     private var vault: Vault? = null
         set(value) {
             // Its session ended or was replaced: the drive's load of it stops, and nothing here holds it (its keys, its tree,
@@ -532,6 +544,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 sharesEnded = emptySet()
                 endedTold = emptySet()
                 endQuestions = EndQuestions()
+                lastPictures.clear()
                 _state.update { it.copy(adding = emptyList(), creating = emptyList(), ahead = emptyMap()) }
             }
             field = value
@@ -678,7 +691,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                     // A session from before devices describes this phone and gets its key.
                     (check.getOrNull() as? com.hushos.app.data.account.SessionCheck.SignedIn)?.device?.let { device ->
                         val signed = user.getOrNull()!!
-                        launch(Dispatchers.IO) { runCatching { Auth.registerDevice(context, device, signed.id, signed.email, session = stored) } }
+                        stored?.let { com.hushos.app.data.account.DeviceRegistrations.begin(it) { Auth.registerDevice(context, device, signed.id, signed.email, session = it) } }
                     }
                 }
                 user.isFailure && withContext(Dispatchers.IO) { Shared.session(context) } != null -> {
@@ -1291,6 +1304,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* A step for a change this session makes, naming what this phone can answer to a server that reads it (StepNames.atChange). */
     suspend fun stepChallenge(purpose: com.hushos.app.data.account.StepPurpose): Result<com.hushos.core.StepChallenge?> =
         twoStep {
+            com.hushos.app.data.account.DeviceRegistrations.settled(it)
             // Another device is named only by a phone that holds this account's device key: it asks with that key.
             val device = com.hushos.app.data.account.DeviceApprovals.ownKey(it, Shared.deviceIdentity(context)) != null
             com.hushos.app.data.account.TwoStep.challenge(it, purpose, com.hushos.app.data.account.StepAdverts.stored(context), device = device)
@@ -1429,7 +1443,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* How many other devices are signed in, for the words under "Remove my other devices" only; null when that can't be told. */
-    suspend fun otherDevices(): Int? = withContext(Dispatchers.IO) { runCatching { Auth.devices(context).count { !it.current } }.getOrNull() }
+    suspend fun otherDevices(): Int? {
+        val asked = Shared.session(context) ?: return null
+        val others = withContext(Dispatchers.IO) { runCatching { Auth.devices(asked).count { !it.current } }.getOrNull() }
+        return others.takeIf { Auth.stillSignedIn(Shared.session(context), asked) }
+    }
 
     /*
      * Removes the other devices after the step was turned on with the box ticked. In the view model's
@@ -1526,7 +1544,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 if (answer is com.hushos.app.data.account.SessionCheck.SignedIn) {
                     val signed = answer.user
                     if (state.value.user?.id == signed.id) confirmed(signed) else _state.update { it.copy(sessionPending = false) }
-                    answer.device?.let { device -> viewModelScope.launch(Dispatchers.IO) { runCatching { Auth.registerDevice(context, device, signed.id, signed.email, session = asked) } } }
+                    answer.device?.let { device -> com.hushos.app.data.account.DeviceRegistrations.begin(asked) { Auth.registerDevice(context, device, signed.id, signed.email, session = asked) } }
                 } else _state.update { it.copy(sessionPending = false) }
                 // The drive stays open under it: a link that waited for this answer opens now.
                 routePendingLink()
@@ -1603,12 +1621,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         _state.update { if (it.gate == Gate.SIGNED_OUT) it.copy(signedOutNotice = true, removed = true) else it }
     }
 
-    /* The account's devices, for Settings › Devices. A failure is a message to show; a lost session signs out. */
+    /* The account's devices, for Settings › Devices. A failure is a message to show, a session replaced meanwhile among them; a lost session signs out. */
     fun loadDevices(done: (List<com.hushos.app.data.account.AccountDevice>?, String?) -> Unit) = viewModelScope.launch {
-        val asked = Shared.session(context)
-        val result = withContext(Dispatchers.IO) { runCatching { Auth.devices(context) } }
+        val asked = Shared.session(context) ?: run { done(null, Auth.DEVICES_UNREAD); return@launch }
+        val result = withContext(Dispatchers.IO) { runCatching { Auth.devices(asked) } }
+        // Another session is in use by now: this list is not its own. The same one with a new e-mail address is the same.
+        if (!Auth.stillSignedIn(Shared.session(context), asked)) { done(null, Auth.DEVICES_UNREAD); return@launch }
         result.onSuccess { devices ->
-            if (Shared.session(context) == asked) _state.update { it.copy(deviceCount = devices.size) }
+            _state.update { it.copy(deviceCount = devices.size) }
             done(devices, null)
         }.onFailure { failure ->
             if (failure is NotAuthenticated) sessionEnded(asked) else done(null, com.hushos.app.data.platform.Problems.say(failure, com.hushos.app.data.platform.Problems.SERVER))
@@ -1632,6 +1652,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // The model going (not a rotation, which keeps it): the editor's session closes, its text and its work with it.
         endTextEdit()
         runCatching { connectivity.unregisterNetworkCallback(network) }
+        context.unregisterComponentCallbacks(leavesScreen)
         super.onCleared()
     }
 
@@ -1818,7 +1839,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* The server refused this account's drive (Vault.dropDrive, on whichever thread heard it): its rows leave the screens. */
     private fun driveRefused(from: Vault, workspaceId: String, items: Set<String>) {
         val at = DriveState.stamp()
-        viewModelScope.launch { if (vault === from) _state.update { it.withoutDrive(workspaceId, items, at) } }
+        viewModelScope.launch {
+            if (vault !== from) return@launch
+            lastPictures.clear()
+            _state.update { it.withoutDrive(workspaceId, items, at) }
+        }
     }
 
     private var indexingAreas = false
@@ -3090,6 +3115,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             }
             val item = row(id) ?: return@quietly null
             val ws = item.node.workspaceId
+            if (vault.unplaced(ws, id)) return@quietly null
             // In the Trash or taken away, itself or with a folder above it, whether or not that folder opens here.
             if (vault.liveItem(id, ws) == null) return@quietly if (vault.holds(id, ws)) Sought.Trashed else null
             val above = ArrayList<Opened>()
@@ -3193,17 +3219,32 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val session = families.begin() ?: return
         if (place is TrashPlace.Family) { families.refreshTrash(place.groupId, session); return }
         val failed = { words: String -> updateTrash(place) { it.copy(problem = words) } }.takeIf { state.value.trashes[place]?.loaded != true }
+        // Beside the read, never before it: a large drive's copy may open after the server has answered.
+        if (failed != null) viewModelScope.launch {
+            // Opened right after a start, before the drive has read the phone's copy: there is nothing to show until then.
+            loadRoot()
+            deviceFolders?.await()
+            families.showTrashFromDevice(session)
+        }
         families.refreshOwnTrash(session) { if (it is DriveRefused) unloaded(session.owner) else requestFailed(it, failed) }
     }
 
     /* This account's tags, then each family folder's that this phone can open (`familyTagPlaces`). */
     fun refreshTags() = viewModelScope.launch {
         val from = vault
-        val read = load { it.tags().first }
+        // My files' as this phone kept them, while the server is asked.
+        if (from != null && state.value.tagsRead == null) {
+            val kept = withContext(Dispatchers.IO) { runCatching { from.tagsFromDevice() }.getOrNull() }
+            if (kept != null && vault === from) _state.update { if (it.tagsRead == null && !it.unloaded) it.copy(tags = kept) else it }
+        }
+        val read = load { it.tags() }
         // An account since left has no tags to show here.
         if (vault !== from) return@launch
-        // A failure never over a list already shown.
-        _state.update { if (read != null) it.copy(tags = read, tagsRead = true) else it.copy(tagsRead = it.tagsRead ?: false) }
+        // A failure, or this phone's copy for want of an answer, never over a list the server gave.
+        _state.update {
+            if (read?.fromServer == true) it.copy(tags = read.registry, tagsRead = true)
+            else it.copy(tags = read?.registry?.takeIf { _ -> it.tagsRead != true } ?: it.tags, tagsRead = it.tagsRead ?: false)
+        }
         refreshFamilyTags()
     }
 
@@ -3242,6 +3283,20 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 else -> FamiliesModel.TagSave.Failed
             }
         }
+    }
+
+    /* Whether a place's list is the one the server gave, not only this phone's copy of it: until then its tags are only looked at. */
+    fun tagsRead(workspaceId: String?): Boolean =
+        workspaceId?.takeIf { families.isFamilyWorkspace(it) }?.let { state.value.tagsIn(it) != null } ?: (state.value.tagsRead == true)
+
+    /* Rename, colour, remove or tick a tag that is listed: never from this phone's copy, whose names and numbers may be old. */
+    fun changeTag(workspaceId: String?, change: (TagRegistry) -> Unit): kotlinx.coroutines.Job? = if (tagsRead(workspaceId)) editTags(workspaceId, change) else null
+
+    /* Removes a tag the question said is on `count` items. On more by now, nothing is removed: said, and the list read again. */
+    fun removeTag(workspaceId: String?, tagId: String, count: Int) = viewModelScope.launch {
+        changeTag(workspaceId) { it.remove(tagId, count) }?.join() ?: return@launch
+        val list = if (workspaceId == null) state.value.tags else state.value.tagsIn(workspaceId)
+        if (list?.tags.orEmpty().any { it.id == tagId }) refreshTags()
     }
 
     /*
@@ -3404,7 +3459,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (contacts != null && answered("contacts", ask, asked)) _state.update { it.copy(contactCount = contacts) }
         }
         launch {
-            val devices = withContext(Dispatchers.IO) { runCatching { Auth.devices(context, session).size }.getOrNull() }
+            val devices = withContext(Dispatchers.IO) { runCatching { Auth.devices(session).size }.getOrNull() }
             if (devices != null && answered("devices", ask, asked)) _state.update { it.copy(deviceCount = devices) }
         }
         launch { askInvite(asked, ask) }
@@ -4506,6 +4561,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      */
     private val viewerMarks = java.util.concurrent.ConcurrentLinkedQueue<Pair<Long, com.hushos.app.data.vault.ViewerMark>>()
 
+    /* This file's picture as this row has it, if it is the person's own and was among the last opened. */
+    fun lastPicture(item: Opened, viewing: com.hushos.app.ui.viewers.Viewing): androidx.compose.ui.graphics.ImageBitmap? =
+        if (com.hushos.app.ui.viewers.ViewerPages.key(item) in viewing.fromKept) null else lastPictures.of(item, vault?.ownWorkspaceId)
+
+    /* Taken before a page is read, for keepPicture: null for a picture that isn't kept. */
+    fun readingPicture(item: Opened, viewing: com.hushos.app.ui.viewers.Viewing): com.hushos.app.ui.viewers.LastPictures.Reading? =
+        if (com.hushos.app.ui.viewers.ViewerPages.key(item) in viewing.fromKept) null else lastPictures.reading(item, vault?.ownWorkspaceId)
+
+    fun keepPicture(reading: com.hushos.app.ui.viewers.LastPictures.Reading, image: androidx.compose.ui.graphics.ImageBitmap) =
+        lastPictures.keep(reading, image, image.asAndroidBitmap().allocationByteCount.toLong())
+
     /* The session's revocations (a proof, a forget, the end), whichever vault recorded them: the viewer listens. */
     fun familyRevocations(): kotlinx.coroutines.flow.StateFlow<Long>? = vault?.familyState?.revocations
 
@@ -5433,9 +5499,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (stands(run)) readTrash(run.place)
     }
 
+    /* Of the rows asked for, those a run may take: read from the server, never this phone's own copy, and not under way. */
+    private fun forRun(place: TrashPlace, asked: List<TrashItem>): List<TrashItem> =
+        state.value.trashes[place]?.takeIf { it.loaded }?.let { now -> asked.filter { it.item.id !in now.working } }.orEmpty()
+
     /* Restores rows, one or several: one that fails is said in a notice; of several, those that didn't come back stay in the banner. */
     fun restoreTrash(place: TrashPlace, asked: List<TrashItem>) = viewModelScope.launch {
-        val rows = asked.filter { it.item.id !in state.value.trashes[place]?.working.orEmpty() }
+        val rows = forRun(place, asked)
         val run = beginTrash(place) ?: return@launch
         if (rows.isEmpty()) return@launch
         val ids = rows.map { it.item.id }.toSet()
@@ -5462,7 +5532,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* Deletes rows forever, one or several; what sits inside a picked folder goes with it, so it is not asked for twice. */
     fun purgeTrash(place: TrashPlace, asked: List<TrashItem>) = viewModelScope.launch {
-        val rows = asked.filter { it.item.id !in state.value.trashes[place]?.working.orEmpty() }
+        val rows = forRun(place, asked)
         val run = beginTrash(place) ?: return@launch
         if (rows.isEmpty()) return@launch
         val ids = rows.map { it.item.id }.toSet()
@@ -5484,7 +5554,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /*
      * Empty Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
      * bar can say "3 of 12". In My files the server's batches then take whatever the list didn't show, again until nothing
-     * is left or nothing moves; in the family's nothing is asked for that isn't listed here.
+     * is left or nothing moves; in the family's nothing is asked for that isn't listed here. Before My files' list was read
+     * (the storage-full sheet asks too), the server's batches take all of it: this phone's copy says nothing of what to delete.
      */
     fun emptyTrash(place: TrashPlace = TrashPlace.Mine) = viewModelScope.launch {
         if (state.value.trashes[place]?.emptying != null) return@launch
@@ -5497,6 +5568,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         ) { row -> sendTrash(run, row) { vault, gate -> vault.purge(row.item, gate); markRestored(vault) { it.without(row.item.node.workspaceId, listOf(row.item.id)) } } }
         var left = result.gone.size < plan.going.size
         if (place == TrashPlace.Mine && !left && !result.stopped) left = families.drainOwnTrash(run.session) { requestFailed(it, null) }
+        // Said by the server, so it stands before anything is read again, and if that fails.
+        if (place == TrashPlace.Mine && !left && !result.stopped && stands(run)) families.ownTrashEmptied()
         if (!result.stopped) settleTrash(run)
         if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(working = emptySet(), emptying = null) }
         if (result.stopped || !stands(run)) return@launch
@@ -6243,7 +6316,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * before this constructor returns (the main dispatcher can run its continuation in place), so every property it touches
      * must be set up first. Here, after all of them.
      */
-    init { checkSession() }
+    init { context.registerComponentCallbacks(leavesScreen); checkSession() }
 }
 
 /*

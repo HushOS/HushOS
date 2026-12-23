@@ -369,9 +369,9 @@ public final class DriveAPI: Sendable {
         try await perform(try request("/nodes/\(nodeId)/versions", query: query(workspaceId)), as: VersionsResponse.self, certain: certain).versions
     }
 
-    public func trashListing(workspaceId: String, after: String?) async throws -> TrashListing {
+    public func trashListing(workspaceId: String, after: String?, certain: Bool = false) async throws -> TrashListing {
         let query = after.map { [URLQueryItem(name: "after", value: $0)] } ?? []
-        return try await perform(try request("/workspaces/\(workspaceId)/trash", query: query), as: TrashListing.self)
+        return try await perform(try request("/workspaces/\(workspaceId)/trash", query: query), as: TrashListing.self, certain: certain)
     }
 
     public func storage(workspaceId: String) async throws -> StorageBreakdown {

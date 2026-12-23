@@ -28,8 +28,8 @@ private enum TagAsk: Identifiable {
 /*
  * Tags: every tag this phone can open in one list, My files' and then each family folder's, each saying where it is used
  * once there is more than one place, with a filter for whose. A tap shows what a tag is on; its menu (and a swipe)
- * renames, recolours and removes it, where this phone may write. `browse` is off over an item's own sheet, where a tap
- * would lead away from it.
+ * renames, recolours and removes it, where this phone may write and once that place's list was read. `browse` is off over
+ * an item's own sheet, where a tap would lead away from it.
  */
 struct TagsView: View {
     @Environment(DriveStore.self) private var store
@@ -58,7 +58,8 @@ struct TagsView: View {
         let places = store.tagPlaces
         let several = places.count > 1
         let rows = shown.flatMap(tags)
-        let broken = shown.filter { failed.contains($0.id) }
+        // Offline with this phone's copy listed, the line above says it: only the changes wait.
+        let broken = shown.filter { failed.contains($0.id) && !(store.offline && $0.workspace == nil && !store.tags.tags.isEmpty) }
         List {
             if store.offline || several {
                 BareSection {
@@ -129,6 +130,8 @@ struct TagsView: View {
         loaded = true
     }
 
+    private func changes(_ placed: PlacedTag) -> Bool { placed.place.writable && store.tagsRead(in: placed.place.workspace) }
+
     @ViewBuilder private func row(_ placed: PlacedTag, several: Bool) -> some View {
         HStack(spacing: Alpine.Space.s1) {
             if browse {
@@ -137,7 +140,7 @@ struct TagsView: View {
             } else {
                 label(placed, several: several)
             }
-            if placed.place.writable {
+            if changes(placed) {
                 Menu { TagMenu(placed: placed, asked: $asked) } label: {
                     Image(systemName: "ellipsis").foregroundStyle(Alpine.inkMuted).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
@@ -148,10 +151,10 @@ struct TagsView: View {
         .itemRow()
         // One action at each edge: Rename from the leading edge, Remove (asked first) from the trailing one.
         .swipeActions(edge: .leading) {
-            if placed.place.writable { SwipeAction("Rename", symbol: "pencil") { TagMenu.rename(placed, store: store) } }
+            if changes(placed) { SwipeAction("Rename", symbol: "pencil") { TagMenu.rename(placed, store: store) } }
         }
         .swipeActions(edge: .trailing) {
-            if placed.place.writable { SwipeAction("Remove tag", symbol: "trash", fill: Alpine.dangerFill) { asked = .remove(placed) } }
+            if changes(placed) { SwipeAction("Remove tag", symbol: "trash", fill: Alpine.dangerFill) { asked = .remove(placed) } }
         }
     }
 
@@ -172,7 +175,7 @@ struct TagsView: View {
     }
 }
 
-/* A tag's verbs: Rename, Colour, Remove tag. Only where this phone may write its list. */
+/* A tag's verbs: Rename, Colour, Remove tag. Only where this phone may write its list, once it was read. */
 private struct TagMenu: View {
     @Environment(DriveStore.self) private var store
     let placed: PlacedTag
@@ -184,7 +187,7 @@ private struct TagMenu: View {
             Button("Rename", systemImage: "pencil") { Self.rename(placed, store: store) }
             Menu("Colour", systemImage: "paintpalette") {
                 ForEach(TagRegistry.offered, id: \.self) { preset in
-                    Button { Task { await store.editTags(in: workspace) { list in list.recolour(tag.id, to: preset) } } } label: {
+                    Button { Task { await store.changeTag(in: workspace) { list in list.recolour(tag.id, to: preset) } } } label: {
                         if tag.colour == preset { Label(TagColour.label(preset), systemImage: "checkmark") } else { Text(TagColour.label(preset)) }
                     }
                 }
@@ -202,7 +205,7 @@ private struct TagMenu: View {
         let others = store.registry(in: workspace).tags.filter { $0.id != tag.id }
         TextPrompt.present(title: "Rename tag", message: nil, text: tag.name, placeholder: "Name", action: "Rename", selectStem: false,
                            validate: { $0.trimmingCharacters(in: .whitespaces).isEmpty ? "Enter a name." : TagName.problem($0, among: others) }) { name in
-            Task { await store.editTags(in: workspace) { list in try list.rename(tag.id, to: name) } }
+            Task { await store.changeTag(in: workspace) { list in try list.rename(tag.id, to: name) } }
         }
     }
 }
@@ -225,7 +228,7 @@ private extension View {
         }
         .alert(removing.map { "Remove “\($0.tag.name)”?" } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { asked.wrappedValue = nil } }), presenting: removing) { placed in
             Button("Cancel", role: .cancel) {}
-            Button("Remove tag", role: .destructive) { Task { await store.editTags(in: placed.place.workspace) { list in list.remove(placed.tag.id) } } }
+            Button("Remove tag", role: .destructive) { Task { await store.removeTag(placed.tag.id, count: placed.count, in: placed.place.workspace) } }
         } message: { placed in
             let list = placed.place.workspace == nil ? "your list" : "the family’s list"
             Text(placed.count == 0 ? "It leaves \(list)." : "It comes off \(placed.items) and leaves \(list).")
@@ -258,7 +261,7 @@ private struct TagColourSheet: View {
                         Button("Save") {
                             let hex = TagColour.hex(custom), tagId = placed.tag.id
                             dismiss()
-                            Task { await store.editTags(in: placed.place.workspace) { list in list.recolour(tagId, to: hex) } }
+                            Task { await store.changeTag(in: placed.place.workspace) { list in list.recolour(tagId, to: hex) } }
                         }
                     }
                 }
@@ -415,7 +418,7 @@ private struct TagItemsView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                if let placed, placed.place.writable {
+                if let placed, placed.place.writable, store.tagsRead(in: placed.place.workspace) {
                     Menu { TagMenu(placed: placed, asked: $asked) } label: { HeaderIcon(symbol: "ellipsis") }
                         .accessibilityLabel("More for \(placed.tag.name)")
                 }
