@@ -62,6 +62,11 @@ const remove = (
         first,
         family: FAMILY,
     });
+const pin = async (device: Device, who: Parameters<typeof pinOf>[0]) => {
+    const { settings, version } = await device.ctx.settings.read();
+    const contacts = { ...settings.contacts, [who.userId]: await pinOf(who) };
+    await device.ctx.settings.write(version, { ...settings, contacts });
+};
 const ends = (device: Device) => {
     const said: string[] = [];
     device.ctx.removalEnded = (words) => void said.push(words);
@@ -120,6 +125,26 @@ describe('a confirmed removal is finished before anything else', () => {
         ]);
     });
 
+    test('one pressed where a departure waits for somebody else’s new keys goes on later', async () => {
+        const f = await family();
+        const said = ends(f.a);
+        await pin(f.a, f.carol);
+        await f.admit(f.carol);
+        await f.a.open(f.groupId);
+        await keptRemoval(f);
+        await f.bob.replaceKeys(f.b);
+        await groups.leave(f.mallory.userId, f.groupId);
+        const { view } = await listed(f.a, f.groupId);
+        expect(await remove(f.a, f.groupId, view, f.carol, 'Carol')).toMatchObject({
+            status: 'pending',
+        });
+        await continueRemovals(f.a.ctx, f.groupId, FAMILY);
+        expect(said).toEqual([
+            `Bob is no longer in ${FAMILY}.`,
+            `Carol is no longer in ${FAMILY}.`,
+        ]);
+    });
+
     test('two that both have new keys can be removed again after they lapsed', async () => {
         const f = await family();
         const said = ends(f.a);
@@ -162,12 +187,7 @@ describe('a confirmed removal is finished before anything else', () => {
 
     test('somebody else’s removal and a departure wait for it too, and so does Continue', async () => {
         const f = await family();
-        const pin = async (who: Parameters<typeof pinOf>[0]) => {
-            const { settings, version } = await f.a.ctx.settings.read();
-            const contacts = { ...settings.contacts, [who.userId]: await pinOf(who) };
-            await f.a.ctx.settings.write(version, { ...settings, contacts });
-        };
-        await pin(f.carol);
+        await pin(f.a, f.carol);
         await f.admit(f.carol);
         await f.a.open(f.groupId);
         await keptRemoval(f);
@@ -175,7 +195,7 @@ describe('a confirmed removal is finished before anything else', () => {
         await groups.leave(f.mallory.userId, f.groupId);
         const sent = [vi.spyOn(f.a.ctx.api, 'postRoster'), vi.spyOn(f.a.ctx.api, 'removeMember')];
         const { view } = await listed(f.a, f.groupId);
-        await pin(await f.carol.startOver());
+        await pin(f.a, await f.carol.startOver());
         await expect(continueFoldIn(f.a.ctx, f.groupId, [f.carol.userId])).rejects.toThrow(
             'Removing Bob isn’t finished. Reload, then try again.',
         );
