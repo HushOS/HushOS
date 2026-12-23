@@ -541,7 +541,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
             onDismissRequest = { removingFolder = null },
             title = { Text("Remove from this phone?") },
             text = { Text("“${kept.name}” and everything in it stay in HushOS.") },
-            confirmButton = { TextButton(onClick = { model.forgetKeptFolder(kept); removingFolder = null; model.notify("Off this phone, still in HushOS.") }) { Text("Remove") } },
+            confirmButton = { TextButton(onClick = { model.forgetKeptFolder(kept); removingFolder = null }) { Text("Remove") } },
             dismissButton = { TextButton(onClick = { removingFolder = null }) { Text("Cancel") } },
         )
     }
@@ -551,7 +551,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
             title = { Text("Remove from this phone?") },
             // Nothing says what they were, so not that they stay in HushOS.
             text = { Text(if (unnamed.count == 1) "1 file that can’t be opened here." else "${unnamed.count} files that can’t be opened here.") },
-            confirmButton = { TextButton(onClick = { model.forgetUnopened(unnamed); removingUnnamed = null; model.notify("Removed from this phone.") }) { Text("Remove") } },
+            confirmButton = { TextButton(onClick = { model.forgetUnopened(unnamed); removingUnnamed = null }) { Text("Remove") } },
             dismissButton = { TextButton(onClick = { removingUnnamed = null }) { Text("Cancel") } },
         )
     }
@@ -560,7 +560,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
             onDismissRequest = { removing = null },
             title = { Text("Remove from this phone?") },
             text = { Text("“${entry.name}” stays in HushOS.") },
-            confirmButton = { TextButton(onClick = { model.forgetOffline(entry); removing = null; model.notify("Off this phone, still in HushOS.") }) { Text("Remove") } },
+            confirmButton = { TextButton(onClick = { model.forgetOffline(entry); removing = null }) { Text("Remove") } },
             dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
         )
     }

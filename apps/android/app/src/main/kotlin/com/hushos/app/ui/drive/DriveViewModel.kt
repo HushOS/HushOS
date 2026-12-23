@@ -2070,7 +2070,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // this session cannot open yet (gone, or in a share not browsed) has nothing to fetch.
             val stale = withContext(Dispatchers.IO) {
                 kept.filter { entry -> if (entry.family != null) vault?.familyFileStale(entry) == true
-                    else vault?.item(entry.id)?.let { !Offline.isHere(context, entry.key, it) && it.node.trashedAt == null } ?: false }
+                    else vault?.item(entry.id)?.let { !Offline.isUpToDate(context, entry, it) && it.node.trashedAt == null } ?: false }
             }
             // One row a file: an earlier failed refresh of it makes way.
             removeTransfers { row -> row.kind == "keep" && row.failed && stale.any { it.id == row.node } }
@@ -5956,7 +5956,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             }
             else {
                 com.hushos.app.data.TransferQueue.stopKeep(context, item.id, family)
-                sayStillHere(withContext(Dispatchers.IO) { Offline.forgetFolder(context, keepKey(item)) })
+                sayRemoved(withContext(Dispatchers.IO) { Offline.forgetFolder(context, keepKey(item)) })
             }
             refreshOffline()
             return@launch
@@ -5970,7 +5970,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             var reason: String? = null
             val ok = io({ reason = it }) { vault -> vault.keepDownloaded(item) { fraction -> progress(ticket, fraction) }; true } ?: false
             finish(ticket, failed = !ok, message = reason)
-        } else sayStillHere(withContext(Dispatchers.IO) { Offline.forget(context, keepKey(item)) })
+        } else sayRemoved(withContext(Dispatchers.IO) { Offline.forget(context, keepKey(item)) })
         refreshOffline()
     }
 
@@ -6051,23 +6051,24 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             familyState = group?.let { families.states[it] })
     }
 
-    /* What a removal couldn't delete goes later: said, as it isn't off this phone yet. */
-    private fun sayStillHere(gone: Boolean) { if (!gone) notify("Something went wrong. Try again.") }
+    /* Said once it is known: what a removal couldn't delete isn't off this phone yet. */
+    private fun sayRemoved(gone: Boolean, words: String = "Off this phone, still in HushOS.") = notify(if (gone) words else "Something went wrong. Try again.")
 
     /* A kept folder off the phone (from one of its files, or On this phone): everything that came with it goes. */
     fun forgetKeptFolder(folder: Offline.Folder) = viewModelScope.launch {
         com.hushos.app.data.TransferQueue.stopKeep(context, folder.id, folder.queued())
-        sayStillHere(withContext(Dispatchers.IO) { Offline.forgetFolder(context, folder.key) })
+        sayRemoved(withContext(Dispatchers.IO) { Offline.forgetFolder(context, folder.key) })
         refreshOffline()
     }
 
     fun forgetUnopened(files: Offline.Unopened.Unnamed) = viewModelScope.launch {
-        sayStillHere(withContext(Dispatchers.IO) { Offline.forget(context, files) })
+        // Nothing says what they were, so not that they are still in HushOS.
+        sayRemoved(withContext(Dispatchers.IO) { Offline.forget(context, files) }, "Removed from this phone.")
         refreshOffline()
     }
 
     fun forgetOffline(entry: Offline.Entry) = viewModelScope.launch {
-        sayStillHere(withContext(Dispatchers.IO) { Offline.forget(context, entry.key) })
+        sayRemoved(withContext(Dispatchers.IO) { Offline.forget(context, entry.key) })
         refreshOffline()
     }
 

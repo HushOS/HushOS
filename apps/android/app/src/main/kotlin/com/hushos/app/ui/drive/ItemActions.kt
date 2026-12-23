@@ -288,7 +288,7 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
                         } else if (arrived) SheetRow("Kept with “${keptWith.name}”", Icons.Outlined.Smartphone, enabled = false) {}
                         else SheetRow("Keeping with “${keptWith.name}”…", Icons.Outlined.DownloadForOffline, enabled = false) {}
                         SheetRow("Remove “${keptWith.name}” from this phone", Icons.Outlined.RemoveCircleOutline) {
-                            model.forgetKeptFolder(keptWith); model.notify("Off this phone, still in HushOS."); dismiss()
+                            model.forgetKeptFolder(keptWith); dismiss()
                         }
                     }
                     fetching != null -> {
@@ -297,11 +297,11 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
                         fetching.cancel?.let { cancel -> SheetRow("Stop downloading", Icons.Outlined.StopCircle) { cancel(); dismiss() } }
                     }
                     item.isFolder && state.keptFolders.any(key::names) -> SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
-                        model.setKeptDownloaded(item, false); model.notify("Off this phone, still in HushOS."); dismiss()
+                        model.setKeptDownloaded(item, false); dismiss()
                     }
                     mine != null -> SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
-                        // The file stays in HushOS, so this acts at once and says so.
-                        model.setKeptDownloaded(item, false); model.notify("Off this phone, still in HushOS."); dismiss()
+                        // The file stays in HushOS, so this acts at once.
+                        model.setKeptDownloaded(item, false); dismiss()
                     }
                     else -> SheetRow("Keep on this phone", Icons.Outlined.DownloadForOffline) { model.setKeptDownloaded(item, true); dismiss() }
                 }

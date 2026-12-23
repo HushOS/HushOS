@@ -1341,6 +1341,30 @@ class DriveViewModelTest {
     }
 
     /*
+     * A kept file that can't be opened here is removed: said once it is gone, and not while the disk keeps it. Fails if a file
+     * that is still on the phone is said to be off it.
+     */
+    @Test
+    fun aRemovalIsSaidOnceItIsDone() {
+        val app = RuntimeEnvironment.getApplication()
+        val vault = model.currentVault!!
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { vault.keepDownloaded(vault.resolve(photo)) }
+        val kept = java.io.File(app.filesDir, "kept")
+        java.io.File(kept, "list").delete()
+        kept.walk().single { it.name == "card" }.writeText("[]")
+        com.hushos.app.data.drive.KeptLists.clear()
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { runCatching { vault.startKept() } }
+        val files = com.hushos.app.data.drive.Offline.unopened(app).unnamed.single()
+        read()
+        val version = kept.walk().single { it.name == "card" }.parentFile!!
+        fun remove(): List<String> { val asked = model.forgetUnopened(files); eventually("it was tried") { asked.isCompleted }; return read() }
+        assertTrue(version.setWritable(false))
+        try { assertEquals(listOf("Something went wrong. Try again."), remove()) } finally { version.setWritable(true) }
+        assertEquals(listOf("Removed from this phone."), remove())
+        assertTrue(kept.walk().none { it.name == "card" })
+    }
+
+    /*
      * A file was opened, then saved here as a new version, and is handed on from a row no listing has drawn again yet: what
      * goes out is the new version, though the old one's copy is still on disk. Fails if a photo whose location was just
      * removed is sent with it.

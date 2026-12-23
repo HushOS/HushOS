@@ -293,7 +293,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                         val key = model.keepKey(root)
                         val kept = if (root.isFolder) state.keptFolders.any(key::names) else state.offline.any(key::names)
                         if (kept) SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
-                            received = null; model.setKeptDownloaded(root, false); model.notify("Off this phone, still in HushOS.")
+                            received = null; model.setKeptDownloaded(root, false)
                         } else SheetRow("Keep on this phone", Icons.Outlined.DownloadForOffline) { received = null; model.setKeptDownloaded(root, true) }
                     }
                     if (can.item.saveCopy) SheetRow("Save a copy to my files", Icons.Outlined.LibraryAdd) { received = null; model.saveCopy(listOf(root)) }
