@@ -1,0 +1,39 @@
+apps/web/src/lib/api.server.ts
+  s_4677cab5ae2f49::t_963d0c06bd435c 10,13-18,110-114
+apps/web/src/lib/api/add-links-off.test.ts
+  s_4677cab5ae2f49::t_ed81ee69ed0904 4,15-18,52
+apps/web/src/lib/platform/server/body-caps.test.ts
+  s_4677cab5ae2f49::t_e709f0084379e1 126-131
+apps/web/src/lib/platform/server/body-caps.ts
+  s_4677cab5ae2f49::t_5484d40976570a 35-36,38,40-47,62-68,86,94,128-133,135,138,158,161
+packages/db/src/sent-files.ts
+  s_4677cab5ae2f49::t_51b53c8ff09785 79-81
+packages/drive/src/add-links-client.test.ts
+  s_4677cab5ae2f49::t_44f00b674b6339 129-131,139-142,147,162-169,172-196,210-234
+packages/drive/src/add-links-client.ts
+  s_4677cab5ae2f49::t_d0fce3588c0369 21,48-54,86-88,90-91,262-299,307-318,322,339-340,346,369,409
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_43abe17b40a894 380
+packages/drive/src/sent-files.test.ts
+  s_4677cab5ae2f49::t_31e18b5498db23 211-222,229-246
+packages/drive/src/sent-files.ts
+  s_4677cab5ae2f49::t_93f13d76526b4f 106-107,109-112,114-125,127,161,164,177,188
+packages/drive/src/write-gate.ts
+  s_4677cab5ae2f49::t_800e08f6d25997 1,50-64
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ec92d819821aa025d1702e11814a081ea2f99192",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
