@@ -9,7 +9,8 @@ import java.io.File
  * name). Cancelling the job itself instead ended it CANCELLED, so the panel hid it, and for a keep queued with
  * APPEND_OR_REPLACE it cancelled the run queued behind it too. So the run that landed leaves a mark under its own job
  * id, and a rerun of that id finds it first and ends at once as a success, touching nothing; any other job (the next
- * keep in the chain) has no mark and runs as usual.
+ * keep in the chain) has no mark and runs as usual. A failed upload another one was made from (TransferQueue.ofItsOwn) is
+ * marked too: over, as one that landed is.
  */
 class LandedJobs(private val dir: File) {
     /*
