@@ -1,14 +1,16 @@
 package com.hushos.app
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import com.hushos.app.ui.drive.DriveViewModel
+import com.hushos.app.ui.Appearance
 import com.hushos.app.ui.HushOSApp
 import com.hushos.app.ui.HushOSTheme
+import com.hushos.app.ui.drive.DriveViewModel
 
 private const val SHORTCUT = "com.hushos.app.shortcut."
 
@@ -28,6 +30,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private val model: DriveViewModel by viewModels()
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase)
+        Appearance.attach(this)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()

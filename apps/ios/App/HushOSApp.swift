@@ -22,6 +22,7 @@ struct HushOSApp: App {
         // Relay handles a sign-out or a replaced token left to delete, until the relay confirms.
         PhonePush.shared.started()
         Theme.configureAppearance()
+        AppearanceWindows.follow()
     }
 
     var body: some Scene {

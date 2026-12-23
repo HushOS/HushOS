@@ -62,6 +62,10 @@ extension Vault {
         if areaIndexes[workspaceId] == nil { areaIndexes[workspaceId] = AreaIndex() }
         guard let start = areaIndexes[workspaceId] else { return [] }
         let token = start.token
+        // The first read of the whole feed only: what a pull brings later is a few rows.
+        let building = start.pulled ? nil : FamilyMarks.marks.beginInterval("Build family index", id: FamilyMarks.marks.makeSignpostID())
+        var built = "failed"
+        defer { if let building { FamilyMarks.marks.endInterval("Build family index", building, "\(built, privacy: .public)") } }
         var cursor = start.cursor
         var arrived: [NodeChange] = []
         // A cursor the server no longer remembers starts over from nothing, which names no deletion (the catalogue's rule).
@@ -84,6 +88,7 @@ extension Vault {
             cursor = page.nextCursor
             if !page.hasMore { break }
         }
+        if building != nil { FamilyMarks.marks.emitEvent("Family feed read", "\(arrived.count) changes") }
         guard var index = areaIndexes[workspaceId], index.token == token, isFamilyWorkspace(workspaceId) else { return [] }
         if index.filed != start.filed { return try await pullArea(workspaceId) }
         var touched: Set<String> = []
@@ -144,6 +149,7 @@ extension Vault {
         index.filed += 1
         index.untold.formUnion(touched)
         areaIndexes[workspaceId] = index
+        built = "\(index.ids.count) rows, \(index.waiting.count) waiting"
         return touched
     }
 

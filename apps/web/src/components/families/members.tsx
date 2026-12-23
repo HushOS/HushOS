@@ -914,7 +914,12 @@ export function MemberList({
             const failed = stageFailure(staged, { family, person: who, names });
             if (failed) throw new Error(failed);
             cue('success');
-            toast.add({ type: 'success', title: `${who} has the family folders again` });
+            toast.add({
+                type: 'success',
+                title: hasLeft(staged, member.userId)
+                    ? `${who} left the family`
+                    : `${who} has the family folders again`,
+            });
         } catch (cause) {
             cue('error');
             toast.add({
@@ -1258,9 +1263,12 @@ export function ChangedMembers({
                 staged.status === 'sent' && staged.outcome.status === 'landed'
                     ? staged.outcome.sync
                     : null;
+            const back = list.filter((member) => !hasLeft(staged, member.userId));
+            const theirs = namesInWords(back.map((member) => firstName(member.name)));
             const waiting = managed
                 .filter(
                     (member) =>
+                        back.includes(member) &&
                         !(
                             kept?.status === 'accepted' &&
                             kept.view.members
@@ -1272,7 +1280,10 @@ export function ChangedMembers({
             cue('success');
             toast.add({
                 type: 'success',
-                title: `${who} ${list.length === 1 ? 'has' : 'have'} the family folders again`,
+                title:
+                    back.length === 0
+                        ? `${who} left the family`
+                        : `${theirs} ${back.length === 1 ? 'has' : 'have'} the family folders again`,
                 description:
                     waiting.length === 1
                         ? `You can let ${waiting[0]} manage again from their row.`
@@ -1321,6 +1332,15 @@ export function ChangedMembers({
         </>
     );
 }
+
+/* Whether they left before a change that landed, which marked them so. */
+const hasLeft = (staged: StageOutcome, userId: string) =>
+    staged.status === 'sent' &&
+    staged.outcome.status === 'landed' &&
+    staged.outcome.sync?.status === 'accepted' &&
+    staged.outcome.sync.view.members.some(
+        (entry) => entry.userId === userId && entry.status === 'left',
+    );
 
 /* What a stageChange gave, as a sentence when it did not land. */
 export function stageFailure(staged: StageOutcome, ctx: Parameters<typeof outcomeCopy>[1]) {

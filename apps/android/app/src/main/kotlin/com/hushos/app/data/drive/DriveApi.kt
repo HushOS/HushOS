@@ -952,8 +952,17 @@ class DriveApi(val session: Shared.Session) : RootApi {
         get("/uploads/$uploadId/parts" + q("workspaceId" to workspaceId, "from" to from.toString(), "count" to "64"))
             .getJSONArray("parts").objects().map { PartUrl(it.getInt("partNumber"), it.getString("url")) }
 
-    fun completeUpload(uploadId: String, workspaceId: String, parts: JSONArray): NodeView? =
-        write(workspaceId, "/uploads/$uploadId/complete", JSONObject().put("workspaceId", workspaceId).put("parts", parts)).optJSONObject("node")?.let(NodeView::from)
+    /* `name`: the file's record, put in with its version in one step (docs/drive-design.md, "Complete"). */
+    fun completeUpload(uploadId: String, workspaceId: String, parts: JSONArray, name: CompletedName? = null): NodeView? =
+        write(workspaceId, "/uploads/$uploadId/complete", JSONObject().put("workspaceId", workspaceId).put("parts", parts)
+            .apply { if (name != null) put("name", name.wire()) }).optJSONObject("node")?.let(NodeView::from)
+
+    /* A file's name record as it is put in with a new version: as a rename's (`rename`), over the one it was read at. */
+    data class CompletedName(val metadataVersion: ULong, val keyEpoch: ULong, val metadataEnvelope: String, val metadataSignature: String, val changeSeq: Int?) {
+        fun wire(): JSONObject = JSONObject().put("metadataVersion", metadataVersion.toLong()).put("keyEpoch", keyEpoch.toLong())
+            .put("metadataEnvelope", metadataEnvelope).put("metadataSignature", metadataSignature)
+            .apply { if (changeSeq != null) put("changeSeq", changeSeq) }
+    }
 
     /*
      * Releases an upload's reservation, saying exactly what the server's answer means (packages/drive/src/server.ts

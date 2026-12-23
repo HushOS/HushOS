@@ -449,6 +449,12 @@ class SaveRefused(val reason: Reason, message: String, val needed: ULong? = null
 }
 
 /*
+ * A new version that takes something out of the file's record (a photo's place), while whom to trust with that record can't be
+ * asked. Refused before anything is sent: the record would go on saying it.
+ */
+class SaveUnchecked : com.hushos.app.data.drive.Refused("Nothing was saved", SaveRuns.UNCHECKED)
+
+/*
  * Why a run stopped after it started, what its clean-up did, how many new versions had landed and were kept, and how many
  * may have (no answer to their abort, or still finishing: they may land yet).
  */
@@ -474,6 +480,7 @@ object SaveRuns {
     const val NO_ROOM_SHARED = "$SHARED_FULL Nothing was saved."
     const val CANCELLED = "Cancelled. Nothing was saved."
     const val FAILED = "This couldn’t be saved, so nothing was kept."
+    const val UNCHECKED = "Nothing was saved. Check your connection and try again."
     const val UNRECORDED = "This device couldn’t keep a record of this save."
     /*
      * A failure's reason as the person reads it: the app's or the server's own sentence (written for people), never an
@@ -481,7 +488,7 @@ object SaveRuns {
      */
     fun reason(error: Throwable): String? = when (error) {
         is ApiError, is NotFound, is Unreachable, is NotAuthenticated, is FamilyFailure, is SaveRefused, is SaveRunRefusal, is SaveRunStopped, is SaveStale,
-        is SaveRecordNotUpdated, is RunBusy -> error.message
+        is SaveRecordNotUpdated, is RunBusy, is SaveUnchecked -> error.message
         else -> null
     }
 
@@ -533,13 +540,15 @@ object SaveRuns {
             SaveCleanup.PUT_BACK -> " Some of it was put back from the Trash."
             else -> ""
         }
+        val nothing = kept == 0 && uncertain == 0 && left.isEmpty()
+        if (failure == UNCHECKED) return if (nothing) UNCHECKED else words(reason, shared, "This couldn’t be saved. Check your connection and try again.", kept, uncertain, remains, held)
         val opening = when (reason) {
             SaveRunStopped.Reason.CANCELLED -> "Cancelled."
             SaveRunStopped.Reason.NO_ROOM -> if (shared) SHARED_FULL else "There isn’t enough room for this."
             SaveRunStopped.Reason.SIGNED_OUT -> "You signed out before this was saved."
             SaveRunStopped.Reason.FAILED -> sentence(failure ?: "This couldn’t be saved.")
         }
-        if (kept == 0 && uncertain == 0 && left.isEmpty()) return if (reason == SaveRunStopped.Reason.FAILED && failure == null) FAILED else "$opening Nothing was saved."
+        if (nothing) return if (reason == SaveRunStopped.Reason.FAILED && failure == null) FAILED else "$opening Nothing was saved."
         val versions = when (kept) {
             0 -> ""
             1 -> " The new version saved before that was kept."

@@ -1,6 +1,6 @@
 ---
 title: Privacy Policy
-updated: 2026-12-22
+updated: 2026-12-23
 summary: HushOS is designed so the Service holds as little about you as it can. This page lists exactly what is stored, what is never stored, and how long it is kept.
 ---
 
@@ -133,7 +133,7 @@ Anyone who can see an item through a share or a link can report it. When they do
 - Sessions are removed when they expire or when you sign out. Password changes, password recovery, and key rotation revoke all existing sessions.
 - Server logs are rotated on a short schedule set by the Operator.
 - Files you delete go to the trash and are purged after 30 days, or at once if you delete them forever; a replaced version is kept for 30 days. Encrypted bytes named by an open report are kept until it is closed.
-- Stopped shares and links are removed at once; link use counts go with them.
+- Stopped shares and links stop working at once, and their keys, end dates and use counts are deleted. A record of what was shared, by whom, with whom and when stays until about 90 days after the item is deleted for good. It goes sooner if either person deletes their account, but in a family folder it can stay without the name of the person who shared it.
 - Requests to approve a sign-in on another device are removed after two days. The asking device’s rough location goes sooner, when the request ends; for a request nobody answers, it goes with the request. Entries in the two-step log are removed after 90 days.
 - Notification events are removed after 30 days. A device’s push registration is removed when you turn notifications off for it, sign out of it, or remove it.
 - Report records are kept while the report is open or on hold, and after that for as long as the Operator's obligations require; evidence copies follow the retention set on the evidence store.

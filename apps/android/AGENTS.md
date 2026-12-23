@@ -216,6 +216,7 @@ The same four tabs as iOS: Home, Files, Shared and Settings.
 - A landed upload pulls the feed once and lists only the folders `landingFolders` names: a job's own folder, and for a family folder's new version every family folder drawn (another member may have moved the file, and the job doesn't say where it went). A job without the tag (a keep, a save from another app, one queued by an earlier version) still redraws every folder, and is waited for. Nothing of it lands in a session that replaced the one it began in.
 - New nodes' key epochs (`Vault.newEpoch`): 1 in this account's own drive, without a request (a personal drive answers 1 to n and takes any epoch to `LOW_EPOCH_MAX`); a family folder or a share still asks just before each node is made. No pool: an epoch held ahead could predate a key change another device has begun. Tests: `NewNodeEpochsTest`, `WritesShownTest`, `FamilyPendingRowsTest`.
 - `adb logcat -s HushOS.write` (`WriteMarks`): `create:submitted`, `create:row-shown`, `create:confirmed`; `upload:queued`, `upload:row-shown`, `upload:begin`, `upload:completed`, each with the time since the first. `row-shown` is said once per row, when the row is placed in view (`Modifier.pendingShown`: a lazy list composes and measures rows ahead of its viewport but places only those in view), and may be said again only for a new row (`rowRetired`). A span ends on every end: confirmed or failed, completed or failed (the worker), cancelled (`TransferQueue.cancel`, or the queue seen cancelled or failed).
+- `adb logcat -s HushOS.family` (`FamilyMarks`), each with its time: `Family rows`, from a family folder's screen to its rows (`held` when they were in memory); `Build family index`, its feed read from the start and opened; `Check family`, one check. The same spans are in a trace. They never name a family or a folder.
 
 ### A version no longer served
 
@@ -392,11 +393,12 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
 
 ### Settings and plan
 
-- `SettingsScreen` (`ui/account/AccountScreen.kt`) is the first page; Profile, Sign-in and security, Advanced, Transfers in the background and About are in `SettingsPages.kt`, Notifications in `NotificationsScreen.kt`. DESIGN.md, Phones, has the order, the same as iOS.
+- `SettingsScreen` (`ui/account/AccountScreen.kt`) is the first page; Profile, Sign-in and security, Appearance, Advanced, Transfers in the background and About are in `SettingsPages.kt`, Notifications in `NotificationsScreen.kt`. DESIGN.md, Phones, has the order, the same as iOS.
 - `Page` names every page and its `parent`, which Back leads to. State a row and its page both show (`rememberNotifications`), and the list's scroll position, are remembered above the pages.
 - Rows are `SettingsRow` in a `SettingsGroup`: the label, what it is now, an arrow. The value goes under the label where the two don't fit on a line.
 - Plan and storage are read only, with no way to buy.
 - Invite friends (`InviteScreen`; the rules and the words are `data/account/Invite.kt`, the iPhone's twin `Invite.swift`) says only what the server gives, and offers space for a plan only where `/api/billing` says plans are sold (`enabled`). Nothing on it opens a page about buying (Google Play's payments policy). No row on a server that answers 404. The seats last shown are with the account's recent searches, and go with them.
+- Appearance (`ui/Appearance.kt`) is kept in preferences of its own, for this phone, through a sign-out. From Android 12 the system carries it (`setApplicationNightMode`), and the app is made again as for the phone's own switch; before that every activity calls `Appearance.attach` in `attachBaseContext`, a new one too.
 - The phone's own settings are "phone settings" (`OPEN_PHONE_SETTINGS`), never "Settings" alone.
 - `PlanDisplay` in `data/account/Auth.kt` decides what Plan and storage shows:
     - While `/api/auth/storage` names a `pool`, the card is the family's plan, "Shared with <family>", with the pool's figures.

@@ -1,8 +1,10 @@
 //! Groups: the group core, area ledgers and grants, joins, roster calls, rotations and successions.
 
+pub(crate) mod area_batch;
 pub(crate) mod area_ledger;
 pub(crate) mod area_open;
 pub(crate) mod device_ledger;
+pub(crate) mod device_people;
 pub(crate) mod family_shares;
 #[cfg(test)]
 mod family_v3_cases_tests;

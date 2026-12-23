@@ -6,9 +6,8 @@ import Foundation
  * tabs' controllers: what they presented is torn down, with no chance to save anything on the way out, and
  * SwiftUI presents the viewer again, new. The viewer finds the editor's work here and presents it again;
  * the editor takes the same text view back, with its text, cursor, scroll and undo. Only in memory, only
- * for the session (the vault) it was held under, and until this person's access to the file is confirmed lost: a
- * Close, a sign-out, another session or a loss of access (a family's removal, a share revoked) lets it go
- * (DriveStore), and nothing is kept on the phone. One editor's work at a time: a new one is never opened
+ * for the session (the vault) it was held under, and until this person's access to the file is lost (EditAccess): a
+ * Close, a sign-out, another session or a family's removal lets it go (DriveStore), and nothing is kept on the phone. One editor's work at a time: a new one is never opened
  * over work not yet taken back (the viewer presents that one first).
  */
 @MainActor public final class EditorParking<Owner: AnyObject, Value: AnyObject> {
@@ -60,8 +59,8 @@ import Foundation
     }
 
     /*
-     * Access changed (a family's removal, a share revoked, or a refresh that couldn't tell): work whose access is
-     * confirmed lost goes now, on screen or parked; work whose access couldn't be confirmed stays, text and all.
+     * Access changed (a family's removal, a share ended, or a refresh that couldn't tell): work whose access is
+     * lost goes now, on screen or parked; any other stays, text and all.
      * Returns what went and whether its editor was on screen (which must then end; parked, its close is the
      * caller's to finish).
      */
@@ -140,14 +139,17 @@ import Foundation
 }
 
 /*
- * Whether held editor work may stay, as this phone knows access now. Only a confirmed loss empties it: the share that
- * let this person edit is gone from a listing that answered, or now a viewer's; the file's family removed. A refresh
- * that couldn't tell (the share listed but its folder not opened, its guard unreadable, a network error, a family
+ * Whether held editor work may stay, as this phone knows access now. A family's removal empties it (`lost`). A share that
+ * ended, or that is a viewer's now, only stops the saves while the person has something unsaved: their own words are never
+ * thrown away unasked. With nothing unsaved it is a loss too, and the editor closes. A refresh that couldn't tell (the share listed but its folder not opened, its guard unreadable, a network error, a family
  * folder not writable here right now) keeps the text and stops saves until access is confirmed again.
  */
 public enum EditAccess: Sendable, Equatable {
     case allowed
     case uncertain
+    /* The share is gone from a listing that answered, or is a viewer's, and there is something unsaved. */
+    case ended
+    case viewOnly
     case lost
 
     /* One share as the last listing that answered had it: its id, its role, and whether its folder opened. */
@@ -164,13 +166,14 @@ public enum EditAccess: Sendable, Equatable {
 
     /*
      * A file edited through the share `grant` (nil when none was recorded). `listing`: the shares the last listing that
-     * answered held, nil before one has.
+     * answered held, nil before one has. `unsaved`: the person has something in the editor that no save or draft answer
+     * has settled.
      */
-    public static func share(grant: String?, listing: [Grant]?) -> EditAccess {
+    public static func share(grant: String?, listing: [Grant]?, unsaved: Bool) -> EditAccess {
         guard let grant, let listing else { return .uncertain }
-        guard let held = listing.first(where: { $0.id == grant }) else { return .lost }
+        guard let held = listing.first(where: { $0.id == grant }) else { return unsaved ? .ended : .lost }
         guard held.opened else { return .uncertain }
-        return held.role == "editor" ? .allowed : .lost
+        return held.role == "editor" ? .allowed : unsaved ? .viewOnly : .lost
     }
 
     /*

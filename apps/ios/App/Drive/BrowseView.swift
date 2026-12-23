@@ -338,6 +338,11 @@ struct FolderView: View {
         .onChange(of: folderId == store.rootId && !children.isEmpty, initial: true) { _, shown in
             if shown { FirstRows.shown("Files") }
         }
+        // A family folder's own time to its rows; on the screen again after another, it opens again.
+        .onAppear { if family { FamilyMarks.opened(folderId, rows: store.folders[folderId]?.count) } }
+        .onChange(of: family) { _, now in if now { FamilyMarks.opened(folderId, rows: store.folders[folderId]?.count) } }
+        .onChange(of: store.folders[folderId]?.count) { _, rows in if let rows { FamilyMarks.shown(folderId, rows: rows) } }
+        .onDisappear { FamilyMarks.left(folderId) }
         .alpineGrouped()
         .screenChrome(title: headerTitle, root: isRoot) { headerActions }
         // "Search in Lisbon 2026": this folder and the ones inside it, in the system's field under the bar as in
