@@ -1,0 +1,21 @@
+.github/undo.py
+  s_caaa88ed34fba9::t_c85e3674fe2d47 1-44
+.github/workflows/cases.yml
+  s_caaa88ed34fba9::t_661c72dcd5a39b 1-72
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3aadb6ed0c9fad684ed79d5cd4219dc82c12881f",
+  "prompts": {},
+  "sessions": {
+    "s_caaa88ed34fba9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a0f9-12f9-70b2-b870-e3456d30629c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
