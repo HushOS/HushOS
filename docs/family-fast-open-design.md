@@ -366,6 +366,9 @@ The web goes first: it already has a copy of each family folder and the write ga
     - Not in it: who wrote a row, judged by the kept list. It comes with the members' keys and names (10), which it needs.
     - The core won't keep a folder's key unless the app hands it the guard it stored, and that guard covers the accepted list.
 9. `AreaLedger::open_batch`, with the TypeScript twin, fixtures and fuzz.
+    - Built (`crates/hushos-core/src/groups/area_batch.rs`), with `read_device_batch` for a family read from the device. Nothing calls them yet.
+    - It decides nothing of its own. Every row goes through `open_listed_node`, in the batch's order and under one hold of the ledger. What runs in parallel before that is only the opening of each envelope under the parent key it is likely wrapped under, and the ledger takes the result only where it comes to the same parent key. So the cache, the roots, the previous keys and a walk's pending keys follow the serial rules without a second copy of them.
+    - The web has no batch: libsodium runs on the worker's one thread, so there is nothing to spread. Its twin is the same rows opened one at a time, in shared scenarios and in the fuzz target (`openBatch` in `area-ledger-scenarios.json`).
 
 **The phones,** after the sealed kept files are in:
 

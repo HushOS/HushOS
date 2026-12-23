@@ -3857,6 +3857,844 @@
                     }
                 }
             ]
+        },
+        {
+            "name": "rows opened in one call open under one another, and a folder after what it holds opens it no earlier",
+            "steps": [
+                {
+                    "op": "commit",
+                    "chain": "f2-v1",
+                    "expect": "ok"
+                },
+                {
+                    "op": "openArea",
+                    "version": 1,
+                    "served": 1
+                },
+                {
+                    "op": "openBatch",
+                    "rows": [
+                        {
+                            "node": "B",
+                            "parent": "A",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:2",
+                            "under": "k:1"
+                        },
+                        {
+                            "node": "ROOT",
+                            "parent": "WS",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "root:1",
+                            "under": "area:1"
+                        },
+                        {
+                            "node": "A",
+                            "parent": "ROOT",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:1",
+                            "under": "root:1"
+                        },
+                        {
+                            "node": "C",
+                            "parent": "B",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:3",
+                            "under": "k:2"
+                        },
+                        {
+                            "node": "B",
+                            "parent": "A",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:2",
+                            "under": "k:1"
+                        }
+                    ],
+                    "expect": {
+                        "rows": [
+                            {
+                                "error": "open-parent"
+                            },
+                            {
+                                "key": "root:1",
+                                "name": "item ROOT"
+                            },
+                            {
+                                "key": "k:1",
+                                "name": "item A"
+                            },
+                            {
+                                "error": "open-parent"
+                            },
+                            {
+                                "key": "k:2",
+                                "name": "item B"
+                            }
+                        ]
+                    }
+                },
+                {
+                    "op": "openBatch",
+                    "rows": [
+                        {
+                            "node": "C",
+                            "parent": "B",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:3",
+                            "under": "k:2"
+                        }
+                    ],
+                    "expect": {
+                        "rows": [
+                            {
+                                "key": "k:3",
+                                "name": "item C"
+                            }
+                        ]
+                    }
+                },
+                {
+                    "op": "writable",
+                    "node": "C",
+                    "expect": {
+                        "key": "k:3",
+                        "epoch": 1
+                    }
+                }
+            ]
+        },
+        {
+            "name": "in one call, what a key change hasn’t reached opens under the top level’s previous key and takes no write",
+            "steps": [
+                {
+                    "op": "commit",
+                    "chain": "f2-v2",
+                    "expect": "ok"
+                },
+                {
+                    "op": "openArea",
+                    "version": 2,
+                    "served": 2
+                },
+                {
+                    "op": "openBatch",
+                    "rows": [
+                        {
+                            "node": "ROOT",
+                            "parent": "WS",
+                            "parentKeyEpoch": 2,
+                            "keyEpoch": 2,
+                            "key": "root:2",
+                            "under": "area:2",
+                            "prev": {
+                                "key": "root:1",
+                                "under": "area:2",
+                                "parentKeyEpoch": 2,
+                                "keyEpoch": 1,
+                                "label": "previous-root"
+                            }
+                        },
+                        {
+                            "node": "A",
+                            "parent": "ROOT",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:1",
+                            "under": "root:1"
+                        },
+                        {
+                            "node": "B",
+                            "parent": "A",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:2",
+                            "under": "k:1"
+                        },
+                        {
+                            "node": "D",
+                            "parent": "ROOT",
+                            "parentKeyEpoch": 2,
+                            "keyEpoch": 1,
+                            "key": "k:4",
+                            "under": "root:2"
+                        }
+                    ],
+                    "expect": {
+                        "rows": [
+                            {
+                                "key": "root:2",
+                                "name": "item ROOT"
+                            },
+                            {
+                                "key": "k:1",
+                                "name": "item A"
+                            },
+                            {
+                                "key": "k:2",
+                                "name": "item B"
+                            },
+                            {
+                                "key": "k:4",
+                                "name": "item D"
+                            }
+                        ]
+                    }
+                },
+                {
+                    "op": "writable",
+                    "node": "A",
+                    "expect": "key-change-pending"
+                },
+                {
+                    "op": "writable",
+                    "node": "B",
+                    "expect": "key-change-pending"
+                },
+                {
+                    "op": "writable",
+                    "node": "D",
+                    "expect": {
+                        "key": "k:4",
+                        "epoch": 1
+                    }
+                },
+                {
+                    "op": "keyAt",
+                    "node": "ROOT",
+                    "epoch": 1,
+                    "expect": {
+                        "key": "root:1"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "a row whose name doesn’t open leaves its key held, and what is in it opens",
+            "steps": [
+                {
+                    "op": "commit",
+                    "chain": "f2-v1",
+                    "expect": "ok"
+                },
+                {
+                    "op": "openArea",
+                    "version": 1,
+                    "served": 1
+                },
+                {
+                    "op": "openBatch",
+                    "rows": [
+                        {
+                            "node": "ROOT",
+                            "parent": "WS",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "root:1",
+                            "under": "area:1"
+                        },
+                        {
+                            "node": "A",
+                            "parent": "ROOT",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:1",
+                            "under": "root:1",
+                            "damaged": true
+                        },
+                        {
+                            "node": "B",
+                            "parent": "A",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:2",
+                            "under": "k:1"
+                        }
+                    ],
+                    "expect": {
+                        "rows": [
+                            {
+                                "key": "root:1",
+                                "name": "item ROOT"
+                            },
+                            {
+                                "error": "refused"
+                            },
+                            {
+                                "key": "k:2",
+                                "name": "item B"
+                            }
+                        ]
+                    }
+                },
+                {
+                    "op": "nodeKey",
+                    "node": "A",
+                    "expect": {
+                        "key": "k:1",
+                        "epoch": 1
+                    }
+                }
+            ]
+        },
+        {
+            "name": "in one call, a top level that is not the committed one opens nothing, nor what is under it",
+            "steps": [
+                {
+                    "op": "commit",
+                    "chain": "f2-v2",
+                    "expect": "ok"
+                },
+                {
+                    "op": "openArea",
+                    "version": 2,
+                    "served": 2
+                },
+                {
+                    "op": "openBatch",
+                    "rows": [
+                        {
+                            "node": "ROOT",
+                            "parent": "WS",
+                            "parentKeyEpoch": 2,
+                            "keyEpoch": 2,
+                            "key": "k:5",
+                            "under": "area:2"
+                        },
+                        {
+                            "node": "A",
+                            "parent": "ROOT",
+                            "parentKeyEpoch": 2,
+                            "keyEpoch": 1,
+                            "key": "k:1",
+                            "under": "k:5"
+                        },
+                        {
+                            "node": "E",
+                            "parent": "WS",
+                            "parentKeyEpoch": 2,
+                            "keyEpoch": 1,
+                            "key": "k:6",
+                            "under": "area:2"
+                        }
+                    ],
+                    "expect": {
+                        "rows": [
+                            {
+                                "error": "not-committed-root"
+                            },
+                            {
+                                "error": "open-parent"
+                            },
+                            {
+                                "error": "not-committed-root"
+                            }
+                        ]
+                    }
+                },
+                {
+                    "op": "requireWritable",
+                    "expect": "keys-changed"
+                }
+            ]
+        },
+        {
+            "name": "in one call, a held item answers though its folder isn’t open, and one served at another epoch doesn’t",
+            "steps": [
+                {
+                    "op": "commit",
+                    "chain": "f2-v1",
+                    "expect": "ok"
+                },
+                {
+                    "op": "openArea",
+                    "version": 1,
+                    "served": 1
+                },
+                {
+                    "op": "openBatch",
+                    "rows": [
+                        {
+                            "node": "ROOT",
+                            "parent": "WS",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "root:1",
+                            "under": "area:1"
+                        },
+                        {
+                            "node": "A",
+                            "parent": "ROOT",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:1",
+                            "under": "root:1"
+                        }
+                    ],
+                    "expect": {
+                        "rows": [
+                            {
+                                "key": "root:1",
+                                "name": "item ROOT"
+                            },
+                            {
+                                "key": "k:1",
+                                "name": "item A"
+                            }
+                        ]
+                    }
+                },
+                {
+                    "op": "openBatch",
+                    "rows": [
+                        {
+                            "node": "A",
+                            "parent": "G",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:1",
+                            "under": "k:9"
+                        }
+                    ],
+                    "expect": {
+                        "rows": [
+                            {
+                                "key": "k:1",
+                                "name": "item A"
+                            }
+                        ]
+                    }
+                },
+                {
+                    "op": "openBatch",
+                    "rows": [
+                        {
+                            "node": "A",
+                            "parent": "G",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 2,
+                            "key": "k:1",
+                            "under": "k:9"
+                        }
+                    ],
+                    "expect": {
+                        "rows": [
+                            {
+                                "error": "open-parent"
+                            }
+                        ]
+                    }
+                },
+                {
+                    "op": "nodeKey",
+                    "node": "A",
+                    "expect": {
+                        "key": "k:1",
+                        "epoch": 1
+                    }
+                }
+            ]
+        },
+        {
+            "name": "in one call, a held top level is opened again under another folder key, and its own old key outranks a served one",
+            "steps": [
+                {
+                    "op": "commit",
+                    "chain": "f2-v1",
+                    "expect": "ok"
+                },
+                {
+                    "op": "openArea",
+                    "version": 1,
+                    "served": 1
+                },
+                {
+                    "op": "openBatch",
+                    "rows": [
+                        {
+                            "node": "ROOT",
+                            "parent": "WS",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "root:1",
+                            "under": "area:1"
+                        },
+                        {
+                            "node": "A",
+                            "parent": "ROOT",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:1",
+                            "under": "root:1"
+                        }
+                    ],
+                    "expect": {
+                        "rows": [
+                            {
+                                "key": "root:1",
+                                "name": "item ROOT"
+                            },
+                            {
+                                "key": "k:1",
+                                "name": "item A"
+                            }
+                        ]
+                    }
+                },
+                {
+                    "op": "commit",
+                    "chain": "f2-v2",
+                    "expect": "ok"
+                },
+                {
+                    "op": "openArea",
+                    "version": 2,
+                    "served": 2
+                },
+                {
+                    "op": "openBatch",
+                    "rows": [
+                        {
+                            "node": "ROOT",
+                            "parent": "WS",
+                            "parentKeyEpoch": 2,
+                            "keyEpoch": 2,
+                            "key": "root:2",
+                            "under": "area:2",
+                            "prev": {
+                                "key": "k:7",
+                                "under": "area:2",
+                                "parentKeyEpoch": 2,
+                                "keyEpoch": 1,
+                                "label": "previous-root"
+                            }
+                        },
+                        {
+                            "node": "B",
+                            "parent": "ROOT",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:2",
+                            "under": "root:1"
+                        }
+                    ],
+                    "expect": {
+                        "rows": [
+                            {
+                                "key": "root:2",
+                                "name": "item ROOT"
+                            },
+                            {
+                                "key": "k:2",
+                                "name": "item B"
+                            }
+                        ]
+                    }
+                },
+                {
+                    "op": "keyAt",
+                    "node": "ROOT",
+                    "epoch": 1,
+                    "expect": {
+                        "key": "root:1"
+                    }
+                },
+                {
+                    "op": "writable",
+                    "node": "B",
+                    "expect": "key-change-pending"
+                }
+            ]
+        },
+        {
+            "name": "in one call, rows under a folder a walk is re-keying open under the key before and the key after",
+            "steps": [
+                {
+                    "op": "commit",
+                    "chain": "f2-v2",
+                    "expect": "ok"
+                },
+                {
+                    "op": "openArea",
+                    "version": 2,
+                    "served": 2
+                },
+                {
+                    "op": "openBatch",
+                    "rows": [
+                        {
+                            "node": "ROOT",
+                            "parent": "WS",
+                            "parentKeyEpoch": 2,
+                            "keyEpoch": 2,
+                            "key": "root:2",
+                            "under": "area:2",
+                            "prev": {
+                                "key": "root:1",
+                                "under": "area:2",
+                                "parentKeyEpoch": 2,
+                                "keyEpoch": 1,
+                                "label": "previous-root"
+                            }
+                        },
+                        {
+                            "node": "A",
+                            "parent": "ROOT",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:1",
+                            "under": "root:1"
+                        }
+                    ],
+                    "expect": {
+                        "rows": [
+                            {
+                                "key": "root:2",
+                                "name": "item ROOT"
+                            },
+                            {
+                                "key": "k:1",
+                                "name": "item A"
+                            }
+                        ]
+                    }
+                },
+                {
+                    "op": "rotate",
+                    "node": "A",
+                    "parent": "ROOT",
+                    "parentKeyEpoch": 2,
+                    "target": 2,
+                    "served": {
+                        "key": "k:1",
+                        "under": "root:1",
+                        "parentKeyEpoch": 1,
+                        "keyEpoch": 1
+                    }
+                },
+                {
+                    "op": "openBatch",
+                    "rows": [
+                        {
+                            "node": "B",
+                            "parent": "A",
+                            "parentKeyEpoch": 2,
+                            "keyEpoch": 1,
+                            "key": "k:2",
+                            "under": "made:A@2"
+                        },
+                        {
+                            "node": "C",
+                            "parent": "A",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:3",
+                            "under": "k:1"
+                        }
+                    ],
+                    "expect": {
+                        "rows": [
+                            {
+                                "key": "k:2",
+                                "name": "item B"
+                            },
+                            {
+                                "key": "k:3",
+                                "name": "item C"
+                            }
+                        ]
+                    }
+                },
+                {
+                    "op": "writable",
+                    "node": "C",
+                    "expect": "key-change-pending"
+                }
+            ]
+        },
+        {
+            "name": "in one call after a refusal, nothing opens until a member list is committed again",
+            "steps": [
+                {
+                    "op": "commit",
+                    "chain": "f2-v1",
+                    "expect": "ok"
+                },
+                {
+                    "op": "openArea",
+                    "version": 1,
+                    "served": 1
+                },
+                {
+                    "op": "openBatch",
+                    "rows": [
+                        {
+                            "node": "ROOT",
+                            "parent": "WS",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "root:1",
+                            "under": "area:1"
+                        },
+                        {
+                            "node": "A",
+                            "parent": "ROOT",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:1",
+                            "under": "root:1"
+                        }
+                    ],
+                    "expect": {
+                        "rows": [
+                            {
+                                "key": "root:1",
+                                "name": "item ROOT"
+                            },
+                            {
+                                "key": "k:1",
+                                "name": "item A"
+                            }
+                        ]
+                    }
+                },
+                {
+                    "op": "uncommit",
+                    "expect": "ok"
+                },
+                {
+                    "op": "openBatch",
+                    "rows": [
+                        {
+                            "node": "ROOT",
+                            "parent": "WS",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "root:1",
+                            "under": "area:1"
+                        },
+                        {
+                            "node": "A",
+                            "parent": "ROOT",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:1",
+                            "under": "root:1"
+                        },
+                        {
+                            "node": "B",
+                            "parent": "A",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:2",
+                            "under": "k:1"
+                        }
+                    ],
+                    "expect": {
+                        "rows": [
+                            {
+                                "error": "no-chain"
+                            },
+                            {
+                                "error": "no-chain"
+                            },
+                            {
+                                "error": "no-chain"
+                            }
+                        ]
+                    }
+                },
+                {
+                    "op": "commit",
+                    "chain": "f2-v1",
+                    "expect": "ok"
+                },
+                {
+                    "op": "openBatch",
+                    "rows": [
+                        {
+                            "node": "ROOT",
+                            "parent": "WS",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "root:1",
+                            "under": "area:1"
+                        },
+                        {
+                            "node": "A",
+                            "parent": "ROOT",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:1",
+                            "under": "root:1"
+                        },
+                        {
+                            "node": "B",
+                            "parent": "A",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:2",
+                            "under": "k:1"
+                        }
+                    ],
+                    "expect": {
+                        "rows": [
+                            {
+                                "key": "root:1",
+                                "name": "item ROOT"
+                            },
+                            {
+                                "key": "k:1",
+                                "name": "item A"
+                            },
+                            {
+                                "key": "k:2",
+                                "name": "item B"
+                            }
+                        ]
+                    }
+                },
+                {
+                    "op": "forget",
+                    "expect": "ok"
+                },
+                {
+                    "op": "openBatch",
+                    "rows": [
+                        {
+                            "node": "ROOT",
+                            "parent": "WS",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "root:1",
+                            "under": "area:1"
+                        },
+                        {
+                            "node": "A",
+                            "parent": "ROOT",
+                            "parentKeyEpoch": 1,
+                            "keyEpoch": 1,
+                            "key": "k:1",
+                            "under": "root:1"
+                        }
+                    ],
+                    "expect": {
+                        "rows": [
+                            {
+                                "error": "open-drive"
+                            },
+                            {
+                                "error": "open-parent"
+                            }
+                        ]
+                    }
+                }
+            ]
         }
     ]
 }

@@ -53,7 +53,10 @@ fn id(name: &str) -> String {
 
 /* The codes a refusal is compared by: the ledger's own messages, anything else "refused". */
 pub fn code_of(error: &CoreError) -> &'static str {
-    let message = error.to_string();
+    code_of_words(&error.to_string())
+}
+
+fn code_of_words(message: &str) -> &'static str {
     let codes: &[(&str, &str)] = &[
         (KEY_CHANGE_PENDING, "key-change-pending"),
         (NOT_CARRIED, "not-carried"),
@@ -273,6 +276,28 @@ fn wrapped_of(value: &Value) -> Option<Wrapped> {
     })
 }
 
+/* A row as a listing serves it. */
+#[derive(Clone, Debug)]
+pub struct Listed {
+    node: String,
+    parent: String,
+    envelope: Wrapped,
+    prev: Option<Wrapped>,
+}
+
+fn listed_of(value: &Value) -> Option<Listed> {
+    let prev = match value.get("prev") {
+        None => None,
+        Some(value) => Some(wrapped_of(value)?),
+    };
+    Some(Listed {
+        node: node_of(value.get("node")?)?,
+        parent: parent_of(value.get("parent")?)?,
+        envelope: wrapped_of(value)?,
+        prev,
+    })
+}
+
 #[derive(Clone, Debug)]
 pub enum Step {
     Commit(String),
@@ -280,7 +305,9 @@ pub enum Step {
     Uncommit(String, bool),
     Forget(String),
     OpenArea { group: String, version: u64, served: u64, key: String, id_seed: String },
-    List { node: String, parent: String, envelope: Wrapped, prev: Option<Wrapped> },
+    List(Listed),
+    /* `open_batch`: rows listed in one call, each opened to its name too (`damaged`: one that doesn't open). */
+    OpenBatch(Vec<(Listed, bool)>),
     Create { node: String, parent: String, parent_key_epoch: u64, key_epoch: u64 },
     Writable(String),
     RequireWritable,
@@ -354,17 +381,21 @@ pub fn read_step(value: &Value) -> Option<Step> {
             };
             Step::OpenArea { group, version, served, key, id_seed }
         }
-        "list" => {
-            let prev = match object.get("prev") {
-                None => None,
-                Some(value) => Some(wrapped_of(value)?),
-            };
-            Step::List {
-                node: node_of(field("node"))?,
-                parent: parent_of(field("parent"))?,
-                envelope: wrapped_of(value)?,
-                prev,
+        "list" => Step::List(listed_of(value)?),
+        "openBatch" => {
+            let rows = field("rows").as_array()?;
+            if rows.len() > 16 {
+                return None;
             }
+            let row = |row: &Value| {
+                let damaged = match row.get("damaged") {
+                    None => false,
+                    Some(Value::Bool(damaged)) => *damaged,
+                    Some(_) => return None,
+                };
+                Some((listed_of(row)?, damaged))
+            };
+            Step::OpenBatch(rows.iter().map(row).collect::<Option<_>>()?)
         }
         op @ ("create" | "rewrap") => {
             let (node, parent) = (node_of(field("node"))?, parent_of(field("parent"))?);
@@ -608,6 +639,14 @@ impl Runner {
         Some(sealed.unwrap_or_else(|| vec![0; 72]))
     }
 
+    /* A listed row's key envelope, and its previous one when it has one. */
+    fn envelopes_of(&self, listed: &Listed) -> CoreResult<(Vec<u8>, Option<Vec<u8>>)> {
+        let sealed = |wrapped: &Wrapped| {
+            self.envelope_of(&listed.node, &listed.parent, wrapped).ok_or_else(unknown_key)
+        };
+        Ok((sealed(&listed.envelope)?, listed.prev.as_ref().map(sealed).transpose()?))
+    }
+
     fn parent_key_of(&self, parent: &str, epoch: u64) -> Option<Vec<u8>> {
         if parent == "WS" {
             return None;
@@ -682,12 +721,9 @@ impl Runner {
                 self.opened_by.insert(group.clone());
                 json!({ "version": opened.version, "writable": opened.writable, "reason": opened.reason.map(AreaBlock::name) })
             }
-            Step::List { node, parent, envelope, prev } => {
-                let key_envelope = self.envelope_of(node, parent, envelope).ok_or_else(unknown_key)?;
-                let prev_envelope = match prev {
-                    None => None,
-                    Some(prev) => Some(self.envelope_of(node, parent, prev).ok_or_else(unknown_key)?),
-                };
+            Step::List(listed) => {
+                let (key_envelope, prev_envelope) = self.envelopes_of(listed)?;
+                let Listed { node, parent, envelope, prev } = listed;
                 let key = ledger.open_listed_node(
                     AREA.into(),
                     ServedNodeKey {
@@ -702,6 +738,53 @@ impl Runner {
                     },
                 )?;
                 json!({ "key": self.name_of(&key) })
+            }
+            Step::OpenBatch(listed) => {
+                let mut rows = vec![];
+                for (listed, damaged) in listed {
+                    let (key_envelope, prev_envelope) = self.envelopes_of(listed)?;
+                    let Listed { node, parent, envelope, prev } = listed;
+                    let context =
+                        MetadataContext { workspace_id: AREA.into(), node_id: id(node), metadata_version: 1 };
+                    let name = NodeMetadata {
+                        name: format!("item {node}"),
+                        mime: None,
+                        size: None,
+                        modified: None,
+                        attributes: Default::default(),
+                    };
+                    let key = self.resolve(&envelope.key).ok_or_else(unknown_key)?;
+                    let mut metadata = metadata_seal(context, key, name)?;
+                    if *damaged {
+                        *metadata.last_mut().expect("a sealed name") ^= 1;
+                    }
+                    rows.push(AreaRow {
+                        node_id: id(node),
+                        parent_id: (parent != "WS").then(|| id(parent)),
+                        key_epoch: envelope.key_epoch,
+                        parent_key_epoch: envelope.parent_key_epoch,
+                        key_envelope: base64url_encode(key_envelope),
+                        metadata_version: 1,
+                        metadata_envelope: base64url_encode(metadata),
+                        version: None,
+                        previous: prev_envelope.zip(prev.as_ref()).map(|(envelope, prev)| BatchPrevious {
+                            envelope: base64url_encode(envelope),
+                            key_epoch: prev.key_epoch,
+                            parent_key_epoch: prev.parent_key_epoch,
+                        }),
+                    });
+                }
+                let opened = ledger.open_batch(AREA.into(), rows, 0);
+                let said: Vec<Value> = opened
+                    .iter()
+                    .map(|row| match row {
+                        AreaRowOpened::Opened { key, metadata, .. } => {
+                            json!({ "key": self.name_of(key), "name": metadata.name })
+                        }
+                        AreaRowOpened::Failed { reason } => json!({ "error": code_of_words(reason) }),
+                    })
+                    .collect();
+                json!({ "rows": said })
             }
             Step::Create { node, parent, parent_key_epoch, key_epoch } => {
                 // The parent's key as it was before the step (a node may be made under its own id).
