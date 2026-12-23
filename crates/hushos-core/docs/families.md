@@ -229,6 +229,9 @@ The model: every device verifies the roster chain from version 1, or continues f
 - Key versions are a holder's claim.
     - Chains are followed from an entry's keys with no key-version floor (`pinned_of` has `key_version: None`).
 - `links_loaded` false (served identity or links not loaded) turns `BadSignature` into `Unchecked`.
+- `gone` (`GroupWriter`, `group_writer_trust`): the server answered and has no identity for the writer.
+    - The links then count as loaded, and a pin the entry disagrees with is `KeyConflict`, never `Roster`.
+    - The apps set it from each answer and store it nowhere; `keep_people` leaves it out. It is ignored when an identity was served.
 
 ### Checking the next statement
 
@@ -263,7 +266,7 @@ The model: every device verifies the roster chain from version 1, or continues f
 
 ## Writer trust
 
-- `group_writer_trust(group_id, areas, reading, workspace_id, writer_user_id, pinned: Option<WriterPin>, served, links, cache: Option<Arc<SuccessionCache>>)`.
+- `group_writer_trust(group_id, areas, reading, workspace_id, writer_user_id, pinned: Option<WriterPin>, served, links, gone, cache: Option<Arc<SuccessionCache>>)`.
 - `WriterPin` carries the keys and `trusted_via` together.
     - An empty `trusted_via` reads `Unchecked`.
     - A pin that agrees returns its `trusted_via` as `via`.
@@ -602,6 +605,30 @@ The core's part of [the family folder draw](../../../docs/family-fast-open-desig
     - After a refused list, a fork or not, nothing of the family opens from the device until a list is accepted (`State::refused`): the kept one is from before the refusal and would still agree with the guard.
     - An accepted newer list ends nothing by itself. The app calls `close_device` for a folder that list re-keyed or deleted.
 - Fixtures: `fixtures/device-ledger-cases.json`, with members on identity versions 2 and 3 side by side and a family key of either set. Both twins read it. `core-device-ledger.json` is what the core kept, for the web to open.
+
+## Where the account stands with a family (`stored_family.rs`)
+
+The row a phone stores beside the family's record, so the next launch knows before it draws anything whether the family was refused, left or let go of. No app calls it yet.
+
+- The row is the sealed state (the store `states`), the folders' ids in the clear and their sealed keys (`KeptArea`). The ids are in the clear so the copies can be deleted while the account is locked.
+- `AreaLedger::change_family` makes the next row from the stored one and what happened. The app reads, asks and writes under one lock, and writes before it does what follows.
+    - `Suspended`, `Removed` and `Leaving` take the keys with them. On a locked account the sealed state goes too, and a row without one shows nothing.
+    - `Accepted` takes the member list and the opened folders from the ledger. A key stays only at the version this session opened. A folder the list says was deleted is retired, and `Cleared` forgets it once its copy has gone; one the list never had counts for nothing, whoever named it.
+    - `Accepted` doesn't end a leave, since the check may have begun before the leave was sent. Only `Stays` does, or the removal. On the web a check under the family's lock ends it too, since that one began after the leave was answered or given up.
+    - After a refusal there is no committed list, so a check that ends late writes nothing.
+- `AreaLedger::family_standing` says what a row allows: the keys for `open_device`, and what is left to clean up.
+
+## Who wrote a row read from the device (`device_people.rs`)
+
+What the last accepted check judged by, kept for the next launch: each member as `record_verdict` takes them, with this person's pin, this account's own signing keys and the names. No app calls it yet.
+
+- `AreaLedger::keep_people` seals it like the chain record, in the store `people`, once the stored guard covers the committed list.
+- `AreaLedger::open_people` opens it beside `open_device`, only for the same list (its digest), the same `contacts` word and the same account signing key.
+- `AreaLedger::device_verdicts` judges as `record_verdict` does, with two differences:
+    - a signature that fits none of the kept keys is `Unchecked`, never `BadSignature` or `UnknownSigner`: its writer may have new keys since;
+    - anybody the list doesn't name is `Unchecked`, whoever this person checked.
+- An accepted list closes it, and it can't be opened after one (`State::commit`, `hold_people`). All that closes the device ledger closes it too.
+- `contacts` is the app's: anything that changes with the contacts this device goes by.
 
 ## Joining (`join.rs`)
 

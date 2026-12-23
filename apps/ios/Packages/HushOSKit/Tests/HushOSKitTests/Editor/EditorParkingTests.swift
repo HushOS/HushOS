@@ -193,36 +193,59 @@ import Testing
         parking.hold(work, key: shared.ref, owner: session)
         // The listing answered with the grant, but its folder couldn't be opened this time.
         let listing = [EditAccess.Grant(id: "grant-1", role: "editor", opened: false)]
-        #expect(parking.check { _, _ in EditAccess.share(grant: "grant-1", listing: listing) } == nil)
+        #expect(parking.check { _, _ in EditAccess.share(grant: "grant-1", listing: listing, unsaved: true) } == nil)
         #expect(work.text == "typed into their file, not saved")
         #expect(parking.presented)
         // Parked by an unfold, then a restore while still unsure: handed over, not emptied.
         parking.park(key: shared.ref)
         var emptied: Work?
         let back = parking.held(key: shared.ref, owner: session,
-                                access: { _, _ in EditAccess.share(grant: "grant-1", listing: listing) },
+                                access: { _, _ in EditAccess.share(grant: "grant-1", listing: listing, unsaved: true) },
                                 dropped: { emptied = $0 })
         #expect(back === work)
         #expect(emptied == nil)
-        // The next listing that answers without the grant: confirmed revoked, and only now it goes.
-        let gone = parking.check { _, _ in EditAccess.share(grant: "grant-1", listing: []) }
-        #expect(gone?.value === work)
-        #expect(parking.isEmpty)
+    }
+
+    /*
+     * The share ends, or becomes a viewer's, over text nobody saved: it stays, on screen, parked and across a rebuild, with
+     * saves off. With nothing unsaved the editor goes, and a family's removal takes the text whatever is unsaved.
+     */
+    @Test func unsavedTextOutlivesItsShareButNotItsFamily() {
+        let parking = EditorParking<Session, Work>()
+        let session = Session()
+        let shared = file("notes", workspace: "theirs")
+        let work = Work("typed into their file, not saved")
+        let viewers = [EditAccess.Grant(id: "grant-1", role: "viewer", opened: true)]
+        for listing in [[], viewers] {
+            parking.hold(work, key: shared.ref, owner: session)
+            #expect(parking.check { _, _ in .share(grant: "grant-1", listing: listing, unsaved: true) } == nil)
+            #expect(parking.presented)
+            #expect(EditAccess.share(grant: "grant-1", listing: listing, unsaved: true) != .allowed)
+            parking.park(key: shared.ref)
+            #expect(parking.held(key: shared.ref, owner: session,
+                                 access: { _, _ in .share(grant: "grant-1", listing: listing, unsaved: true) }) === work)
+            // Saved, or typed and undone.
+            let gone = parking.check { _, _ in .share(grant: "grant-1", listing: listing, unsaved: false) }
+            #expect(gone?.value === work)
+            #expect(parking.isEmpty)
+        }
+        parking.hold(work, key: shared.ref, owner: session)
+        #expect(parking.check { _, _ in .family(removed: true, writable: true) }?.value === work)
     }
 
     /* What counts as a confirmed loss of a share, and what only couldn't be checked. */
     @Test func aShareIsLostOnlyWhenAListingSaysSo() {
         let editor = EditAccess.Grant(id: "g", role: "editor", opened: true)
-        #expect(EditAccess.share(grant: "g", listing: [editor]) == .allowed)
+        #expect(EditAccess.share(grant: "g", listing: [editor], unsaved: false) == .allowed)
         // Revoked: a listing that answered no longer has it.
-        #expect(EditAccess.share(grant: "g", listing: [EditAccess.Grant(id: "other", role: "editor", opened: true)]) == .lost)
+        #expect(EditAccess.share(grant: "g", listing: [EditAccess.Grant(id: "other", role: "editor", opened: true)], unsaved: false) == .lost)
         // Made a viewer's.
-        #expect(EditAccess.share(grant: "g", listing: [EditAccess.Grant(id: "g", role: "viewer", opened: true)]) == .lost)
+        #expect(EditAccess.share(grant: "g", listing: [EditAccess.Grant(id: "g", role: "viewer", opened: true)], unsaved: false) == .lost)
         // Listed but not opened (the guard unreadable, the granter not checked): can't tell.
-        #expect(EditAccess.share(grant: "g", listing: [EditAccess.Grant(id: "g", role: "editor", opened: false)]) == .uncertain)
+        #expect(EditAccess.share(grant: "g", listing: [EditAccess.Grant(id: "g", role: "editor", opened: false)], unsaved: false) == .uncertain)
         // No listing has answered yet, or no grant was recorded: can't tell.
-        #expect(EditAccess.share(grant: "g", listing: nil) == .uncertain)
-        #expect(EditAccess.share(grant: nil, listing: [editor]) == .uncertain)
+        #expect(EditAccess.share(grant: "g", listing: nil, unsaved: false) == .uncertain)
+        #expect(EditAccess.share(grant: nil, listing: [editor], unsaved: false) == .uncertain)
     }
 
     /* A family folder: removal is a loss; a folder not writable here right now only stops saves (never offered Save back). */

@@ -1,4 +1,5 @@
 import type { DriveNode } from '@hushos/drive/client';
+import { RECORD_UNSURE, type NodeIntegrity } from '@hushos/drive/trust';
 import type { QueryClient } from '@tanstack/react-query';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
@@ -12,6 +13,9 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 
 const world = vi.hoisted(() => ({
     made: [] as { name: string; attributes: unknown }[],
+    /* What each source verifies as when it is asked for certain; null: the check can't run. */
+    checks: { metadata: 'verified', version: 'verified' } as NodeIntegrity | null,
+    signed: [] as unknown[],
     queued: [] as { name?: string; attributes?: unknown; move?: unknown }[],
     /* The write state either end has as each item goes: a family sync may change it mid-move. */
     refusal: null as string | null,
@@ -43,6 +47,10 @@ const folder = {
 
 vi.mock('@/lib/drive/drive', () => ({
     clientFor: (workspaceId: string) => ({
+        checkToSign: async () => {
+            if (!world.checks) throw new Error(RECORD_UNSURE);
+            return world.checks;
+        },
         photoOf: async ({ id }: DriveNode) => ({ of: id, from: workspaceId }),
         listFolder: async (id: string) => ({
             children: id === 'source-folder' && !world.left ? [file] : [],
@@ -50,8 +58,9 @@ vi.mock('@/lib/drive/drive', () => ({
         createFolderPath: async (
             _parent: DriveNode,
             [name]: string[],
-            options: { attributes?: unknown },
+            options: { attributes?: unknown; signAs?: unknown },
         ) => {
+            world.signed.push(options.signAs);
             world.made.push({ name: name!, attributes: options.attributes });
             return [{ id: `made-${name}`, name, workspaceId: 'family' } as DriveNode];
         },
@@ -121,6 +130,25 @@ describe('a move across spaces', () => {
                 },
             },
         ]);
+    });
+
+    test('nothing moves while who wrote it can’t be checked, and once it can, it is signed by that', async () => {
+        world.made.length = world.queued.length = world.signed.length = 0;
+        world.checks = null;
+        // What their rows last said doesn't count: it may be from before the settings were out of reach.
+        const listed = { integrity: { metadata: 'verified', version: 'verified' } };
+        for (const node of [file, folder])
+            await expect(
+                moveAcross(queryClient, [{ ...node, ...listed } as DriveNode], destination),
+            ).rejects.toThrow(RECORD_UNSURE);
+        expect([world.made, world.queued]).toEqual([[], []]);
+        world.checks = { metadata: 'verified', version: 'retired-key' };
+        await moveAcross(queryClient, [folder], destination);
+        expect(world.signed).toEqual(['ordinary']);
+        expect(world.queued).toMatchObject([
+            { signAs: { metadata: 'ordinary', version: 'resealed' } },
+        ]);
+        world.checks = { metadata: 'verified', version: 'verified' };
     });
 
     test('never takes anything out of someone else’s drive, nor into it, whatever was picked', async () => {

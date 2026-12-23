@@ -96,7 +96,7 @@ fn kept_of(bytes: &[u8]) -> CoreResult<Kept> {
 }
 
 /* Whether the stored guard has reached the list: its roster and its family key, digests included. */
-fn covers(group_id: &str, guard: &GroupPin, chain: &Arc<AcceptedRosters>) -> CoreResult<bool> {
+pub(crate) fn covers(group_id: &str, guard: &GroupPin, chain: &Arc<AcceptedRosters>) -> CoreResult<bool> {
     let pin = pin_after(vec![], Arc::clone(chain), guard.checked_at.clone())?;
     let after = guard_after(group_id, Some(guard), &pin, PinHistory::of(chain)?, vec![])?;
     Ok(after == GuardAfter::Covered)

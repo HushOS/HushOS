@@ -945,7 +945,7 @@ impl AreaLedger {
     }
 
     /* The unlocked account, or refused before anything is read or sealed. */
-    fn account_for_records(&self) -> CoreResult<ServedAccount> {
+    pub(crate) fn account_for_records(&self) -> CoreResult<ServedAccount> {
         self.served_account().ok_or_else(|| input(NO_ACCOUNT))
     }
 

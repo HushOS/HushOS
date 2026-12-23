@@ -568,18 +568,18 @@ Configuration:
 - A proxy must pass that header through unchanged.
 - A client from before this release used paths with the token in them. Those paths now answer 410 "Update HushOS to open links".
 
-The page itself is still `/s/<token>`, so the token is in the path of that one request. The app's own logs record it as `/s/:token`. Keep `/s/` out of your reverse proxy's access logs too, or log those requests without the path.
+The page itself is still `/s/<token>`, or `/add/<token>` for a link that lets people add files, so the token is in the path of that one request. The app's own logs record it as `/s/:token` and `/add/:token`. Keep `/s/` and `/add/` out of your reverse proxy's access logs too, or log those requests without the path.
 
 With nginx:
 
 ```nginx
-location /s/ {
+location ~ ^/(s|add)/ {
     access_log off;
     proxy_pass http://127.0.0.1:5173;
 }
 ```
 
-With Caddy 2.8 and later: `log_skip /s/*` in the site block.
+With Caddy 2.8 and later: `log_skip /s/*` and `log_skip /add/*` in the site block.
 
 A link page does not ask for the session until the visitor chooses to sign in or save a copy. But the request for the page itself is a top-level navigation. A visitor who is signed in to this instance sends their session cookie with it, and the server could tie that request to their account.
 
@@ -1734,10 +1734,12 @@ Browsers upload to and download from the bucket directly, through presigned URLs
 #### Client minimums
 
 - Format: `web/1.0.0,ios/1.0.0,android/1.0.0`.
-- Every Drive request carries `HushOS-Client: name/version`.
+- Every request carries `HushOS-Client: name/version`.
+- Drive and families ask for it, and so do the account's routes that hand out or take keys: signing in and up, recovery, a new password, contacts, and the settings that keep the contacts. The session check, signing out, devices, approving a sign-in and deleting the account serve every version.
 - A client below its minimum is refused with 426 and told to update. The web app tells the person to reload. Nobody is signed out, and a phone's kept files still open.
-- **Before raising a phone's minimum,** let people finish their uploads. What waits to upload on a phone below it is not sent until the app is updated, and can be lost:
-    - An iPhone upload that was already on its way is lost after 24 hours, and at once in version 1.15 or earlier.
+- **Before raising a phone's minimum,** let people finish their uploads. What waits to upload on a phone below it is not sent until the app is updated:
+    - An iPhone upload that was already on its way goes on by itself after the update, from the start if it took longer than 24 hours. In version 1.15 or earlier it is lost at once.
+    - On Android it stops as failed. The file stays on the phone, and Retry sends it after the update.
     - A phone too old for the update can never send it.
 - Clients from before 1.0.0 sent a protocol number (`ios/3`). They count as older than any product-version minimum.
 - Clients with no entry are served whatever their version.
@@ -2608,6 +2610,19 @@ To roll back to the previous release:
 
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
+
+#### A private note on a link (`20261223032212_link_note`)
+
+- Adds the column `note_envelope` to `drive_links`, empty for every link there is, and clears it with the rest when a link ends. No row is read or rewritten. It waits at most five seconds for its lock (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
+- No app writes a note yet. A container of the previous release neither shows a note nor changes one.
+- Rolling back can leave the column.
+
+#### Ended shares and links (`20261223024606_ended_grants`)
+
+- **Take a backup first.** The migration clears the shares and links that ended before it for good: sealed keys, salts, password marks, dates, use counts and signed records. Only their ids, who and when they ended stay. What is cleared is still in backups from before, and in the database's files until Postgres vacuums the two tables, which it does by itself.
+- One that ends from now on is cleared as it ends. It keeps its ids, who, when it was made and when it ended. Triggers on `drive_shares` and `drive_links` do it, so it holds for containers of the previous release too, which run beside the new ones unchanged.
+- Both tables are locked, reads included, from when the migration reaches them until it commits. Each is read once for its checks, and its ended rows are written: 2.5 s for `drive_shares` and 0.3 s for `drive_links` with 20,000 ended ones and 5,000 live ones each, measured on a busy laptop. It waits at most five seconds for each lock (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
+- The previous release runs on the migrated database, so rolling back needs no script.
 
 #### Reports of a link's page (`20261223002032_report_pages`)
 

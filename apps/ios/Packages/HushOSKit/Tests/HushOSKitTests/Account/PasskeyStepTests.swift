@@ -577,42 +577,35 @@ final class AdvertMemory: @unchecked Sendable {
         let day: (Date) -> String = { _ in "14 Nov" }
         #expect(read.keys[0].line(day: day) == "Added 14 Nov")
         #expect(read.keys[1].line(day: day) == "Saved in a password manager · Added 14 Nov · Last used 14 Nov")
-        // The app's row says one fact: last used, or added when it never was, or nothing without a date.
-        #expect(read.app?.latest(day: day) == "Added 14 Nov")
-        #expect(read.keys[1].latest(day: day) == "Last used 14 Nov")
-        #expect(TwoStepStatus.Method(id: "a", kind: "totp", name: nil, createdAt: nil, lastUsedAt: nil).latest(day: day) == "")
         #expect(read.keys[0].shownName == "Desk key")
         #expect(TwoStepStatus.Method(id: "k", kind: "webauthn", name: nil, createdAt: nil, lastUsedAt: nil).shownName == "Security key")
         // A server from before the default names none; nothing is guessed.
         #expect(try status(app: true).defaultKind == nil)
     }
 
-    @Test func theDefaultBadgeFollowsTheServersDefaultAndIsThereOnlyWithBothKinds() throws {
+    @Test func whatIsAskedFirstFollowsTheServerAndIsOfferedOnlyWhileThereIsAChoice() throws {
         let keyFirst = try status(keys: 1, app: true, defaultKind: "webauthn")
-        #expect(keyFirst.isDefault(.webauthn) && !keyFirst.isDefault(.totp))
-        #expect(keyFirst.canMakeDefault(.totp) && !keyFirst.canMakeDefault(.webauthn))
+        #expect(keyFirst.asksFirst(.webauthn) && !keyFirst.asksFirst(.totp))
+        #expect(keyFirst.canAskFirst(.totp) && !keyFirst.canAskFirst(.webauthn))
         let appFirst = try status(keys: 2, app: true, defaultKind: "totp")
-        #expect(appFirst.isDefault(.totp) && !appFirst.isDefault(.webauthn))
-        #expect(appFirst.canMakeDefault(.webauthn) && !appFirst.canMakeDefault(.totp))
-        // One kind: nothing to choose, so neither a badge nor a button, whatever the default says.
-        for one in [try status(keys: 2, defaultKind: "webauthn"), try status(app: true, defaultKind: "totp")] {
-            #expect(!one.choosing)
-            for kind in [StepKind.webauthn, .totp] { #expect(!one.isDefault(kind) && !one.canMakeDefault(kind)) }
+        #expect(appFirst.asksFirst(.totp) && !appFirst.asksFirst(.webauthn))
+        #expect(appFirst.canAskFirst(.webauthn) && !appFirst.canAskFirst(.totp))
+        // One kind: it is what is asked, whatever the server names, and there is nothing to choose.
+        for (one, kind, other) in [(try status(keys: 2), StepKind.webauthn, StepKind.totp), (try status(app: true, defaultKind: "webauthn"), .totp, .webauthn)] {
+            #expect(!one.choosing && one.value(kind) == "Asked first" && one.value(other) == "Not added")
+            #expect(!one.canAskFirst(kind) && !one.canAskFirst(other))
         }
-        // A default this build cannot show (another device): no badge here, and either kind can be made the default.
+        #expect(keyFirst.value(.webauthn) == "Asked first" && keyFirst.value(.totp) == "Added")
+        // A default the account has no method of here (another device): neither is said to be first, and either can be.
         let device = try status(keys: 1, app: true, defaultKind: "device")
-        for kind in [StepKind.webauthn, .totp] { #expect(!device.isDefault(kind) && device.canMakeDefault(kind)) }
-        #expect(StepKind.webauthn.nowFirst == "Passkey or security key is now the default.")
-        #expect(StepKind.totp.nowFirst == "Authenticator app is now the default.")
+        for kind in [StepKind.webauthn, .totp] { #expect(!device.asksFirst(kind) && device.canAskFirst(kind)) }
+        #expect(StepKind.webauthn.nowFirst == "Passkey is now asked first")
+        #expect(StepKind.totp.nowFirst == "Authenticator app is now asked first")
     }
 
     @Test func theLastMethodIsTurnedOffAndAnyOtherIsRemoved() throws {
-        #expect(try status(keys: 1).removeWords == "Turn off")
-        #expect(try status(app: true).removeWords == "Turn off")
-        #expect(try status(keys: 1, app: true).removeWords == "Remove")
-        #expect(try status(keys: 2).removeWords == "Remove")
-        #expect(try status(keys: 1).removesLast)
-        #expect(try !status(keys: 2).removesLast)
+        #expect(try status(keys: 1).removesLast && status(app: true).removesLast)
+        #expect(try !status(keys: 2).removesLast && !status(keys: 1, app: true).removesLast)
         // What is said afterwards follows the server's answer, not the guess made before.
         #expect(TwoStep.removedWords(kind: "webauthn", on: true) == "Passkey or security key removed.")
         #expect(TwoStep.removedWords(kind: "totp", on: true) == "Authenticator app removed.")
@@ -632,7 +625,7 @@ final class AdvertMemory: @unchecked Sendable {
     }
 
     @Test func theOnlyNotesUnderTheKeysSayWhyAddIsNotThere() throws {
-        let ten = "You have ten, the most an account can have."
+        let ten = "10, the most an account can have."
         // Add is there: nothing is said, with one key or several, synced or not, beside an app or not.
         #expect(try status(keys: 1).keyNotes(passkeys: true) == [])
         #expect(try status(keys: 1, synced: true).keyNotes(passkeys: true) == [])
@@ -643,13 +636,6 @@ final class AdvertMemory: @unchecked Sendable {
         #expect(try !status(keys: 10).canAddKey(passkeys: true))
         #expect(try status(keys: 1, app: true, synced: true).keyNotes(passkeys: false) == [StepWords.keysInBrowser])
         #expect(try status(keys: 10).keyNotes(passkeys: false) == [ten, StepWords.keysInBrowser])
-    }
-
-    @Test func addReadsAsAnotherOnceThereIsAKey() throws {
-        #expect(try status().addKeyWords == "Add")
-        #expect(try status(app: true).addKeyWords == "Add")
-        #expect(try status(keys: 1).addKeyWords == "Add another")
-        #expect(try status(keys: 3, app: true).addKeyWords == "Add another")
     }
 
     @Test func aKeysNameIsCheckedHereAsTheServerCountsIt() {

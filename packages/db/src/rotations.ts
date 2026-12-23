@@ -1530,6 +1530,7 @@ export async function rotateNodeIn(
                     eq(driveLinks.id, link.id),
                     eq(driveLinks.nodeId, item.id),
                     knownLink,
+                    isNull(driveLinks.revokedAt),
                     or(
                         isNotNull(driveLinks.record),
                         grantedByMember(driveLinks.granterUserId, driveLinks.workspaceId),

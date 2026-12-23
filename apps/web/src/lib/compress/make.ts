@@ -3,6 +3,7 @@ import { endRun, MAY_ASK_AGAIN, type SaveRun } from '@hushos/drive/save-runs';
 import { UploadFeed } from '@hushos/drive/upload-feed';
 import type { QueryClient } from '@tanstack/react-query';
 import { openStorageFull } from '@/components/drive/dialogs/storage-full-dialog';
+import { checkedSources } from '@/lib/drive/checked';
 import { folderQueryOptions } from '@/lib/drive/drive';
 import { RunStopped, SaveRefused, startSaveRun } from '@/lib/drive/runs/save-runs';
 import { toolRunRows } from '@/lib/drive/runs/tool-run-rows';
@@ -137,6 +138,7 @@ export async function compressSelection(queryClient: QueryClient, job: CompressJ
             )
         )
             throw new Error(compressWords.mixedFolders);
+        const sources = await checkedSources(walked.sources, walked.nodes);
         save = await startSaveRun(queryClient, {
             targets: [job.folder],
             results: [{ size: walked.plan.most, thumbnail: false }],
@@ -160,7 +162,7 @@ export async function compressSelection(queryClient: QueryClient, job: CompressJ
                 name: job.name,
                 bytes,
                 mime: 'application/zip',
-                sources: walked.sources,
+                sources,
                 thumbnail: null,
                 into: job.folder,
                 onQueued: (uploadId) => row.update({ phase: 'saving', line: 'Saving', uploadId }),

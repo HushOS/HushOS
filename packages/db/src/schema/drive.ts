@@ -584,8 +584,16 @@ const SHARE_ENVELOPES = oneOf(
  * keys (1), 1160 with an ML-KEM-768 ciphertext beside it (2), 1256 with an
  * ephemeral X25519 key and the granter's Ed25519 signature (3), and 4565 with
  * the granter's hybrid signature (4, the only one written or served now; see
- * docs/identity-pq-design.md). The server holds only public halves. Revocation is a timestamp the walk consults live; the previous envelope
- * exists for rotations, which re-seal the remaining shares under both keys.
+ * docs/identity-pq-design.md). The server holds only public halves. The previous envelope exists
+ * for rotations, which re-seal the remaining shares under both keys.
+ *
+ * Ending is a timestamp the walk consults live, and it empties the row: the database clears a share or
+ * link in the write that sets `revoked_at` (the triggers drive_shares_end and drive_links_end),
+ * whichever path that is, and refuses an ended row that holds more. What is left is its ids, who, and
+ * when it was made and ended: a try to end it whose answer was lost is told it has ended (revokeShare, revokeLink), and a
+ * recipient following the share that it is over (listShareChanges), and a report whether a folder was
+ * shared since a file came through a link (reports.ts). A link past its end date hasn't
+ * ended: its maker can still move the date. A new column on either table goes in its trigger too.
  */
 export const driveShares = pgTable(
     'drive_shares',
@@ -639,7 +647,11 @@ export const driveShares = pgTable(
         ),
         check(
             'drive_shares_envelopes_valid',
-            sql`${table.keyEpoch} >= 1 and octet_length(${table.shareEnvelope}) ${SHARE_ENVELOPES} and (${table.prevShareEnvelope} is null) = (${table.prevKeyEpoch} is null) and (${table.prevShareEnvelope} is null or octet_length(${table.prevShareEnvelope}) ${SHARE_ENVELOPES})`,
+            sql`${table.revokedAt} is not null or (${table.keyEpoch} >= 1 and octet_length(${table.shareEnvelope}) ${SHARE_ENVELOPES} and (${table.prevShareEnvelope} is null) = (${table.prevKeyEpoch} is null) and (${table.prevShareEnvelope} is null or octet_length(${table.prevShareEnvelope}) ${SHARE_ENVELOPES}))`,
+        ),
+        check(
+            'drive_shares_ended_empty',
+            sql`${table.revokedAt} is null or (${table.shareEnvelope} = ''::bytea and ${table.prevShareEnvelope} is null and ${table.prevKeyEpoch} is null and ${table.record} is null)`,
         ),
     ],
 );
@@ -669,12 +681,19 @@ export const driveLinks = pgTable(
             .notNull()
             .references(() => users.id, { onDelete: 'cascade' }),
         role: text().notNull().default('viewer').$type<LinkRole>(),
-        tokenHash: bytea('token_hash').notNull().unique(),
+        // Null once it has ended (above), and never on one that is live.
+        tokenHash: bytea('token_hash').unique(),
         keyEpoch: integer('key_epoch').notNull(),
         linkEnvelope: bytea('link_envelope').notNull(),
         linkSalt: bytea('link_salt').notNull(),
         // The secret and token sealed under the node key: the owner's way to show the link again or change it.
         secretEnvelope: bytea('secret_envelope'),
+        /*
+         * What its maker wrote about it for themselves, sealed under their settings key
+         * (@hushos/crypto/link-note); null for none. Served to nobody else, a family's managers
+         * included. It names no key epoch, so a key change leaves it as it is.
+         */
+        noteEnvelope: bytea('note_envelope'),
         hasPassword: boolean('has_password').notNull().default(false),
         // How the link key is derived (see @hushos/crypto/links): 1 before the labelled derivation.
         kdfVersion: smallint('kdf_version').notNull().default(2),
@@ -693,12 +712,20 @@ export const driveLinks = pgTable(
         index('drive_links_node_idx').on(table.workspaceId, table.nodeId),
         check('drive_links_role_valid', sql`${table.role} in ('viewer', 'editor')`),
         check(
+            'drive_links_note_valid',
+            sql`${table.noteEnvelope} is null or octet_length(${table.noteEnvelope}) = ${bytes(SIZES.linkNote)}`,
+        ),
+        check(
             'drive_links_record_valid',
             sql`(${table.record} is null) = (${table.recordSignature} is null) and (${table.record} is null) = (${table.recordMlDsaKey} is null) and (${table.record} is null or (octet_length(${table.record}) <= 1024 and ${personSignature(table.recordMlDsaKey, table.recordSignature)}))`,
         ),
         check(
             'drive_links_valid',
-            sql`${table.keyEpoch} >= 1 and octet_length(${table.tokenHash}) = 32 and octet_length(${table.linkEnvelope}) = ${bytes(SIZES.keyEnvelope)} and octet_length(${table.linkSalt}) = 16 and (${table.secretEnvelope} is null or octet_length(${table.secretEnvelope}) in (104, 136)) and ${table.useCount} >= 0`,
+            sql`${table.revokedAt} is not null or (${table.keyEpoch} >= 1 and ${table.tokenHash} is not null and octet_length(${table.tokenHash}) = 32 and octet_length(${table.linkEnvelope}) = ${bytes(SIZES.keyEnvelope)} and octet_length(${table.linkSalt}) = 16 and (${table.secretEnvelope} is null or octet_length(${table.secretEnvelope}) in (104, 136)) and ${table.useCount} >= 0)`,
+        ),
+        check(
+            'drive_links_ended_empty',
+            sql`${table.revokedAt} is null or (${table.tokenHash} is null and ${table.linkEnvelope} = ''::bytea and ${table.linkSalt} = ''::bytea and ${table.secretEnvelope} is null and not ${table.hasPassword} and ${table.expiresAt} is null and ${table.useCount} = 0 and ${table.lastUsedAt} is null and ${table.noteEnvelope} is null and ${table.record} is null)`,
         ),
     ],
 );

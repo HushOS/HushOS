@@ -7,6 +7,7 @@ import type { PhotoInfo } from './photo-info';
 /*
  * What a new file's record says of it (docs/photos-design.md 5.2), from its own bytes alone: the same
  * reading Info shows. A video's time, place and length, and a RAW's, aren't read on the web yet: not known.
+ * The phones' twin is crates/hushos-core/src/tools/photo_said.rs; e2e/fixtures/images/said.json holds both.
  */
 export const readPhoto: ReadPhoto = async ({ name, type }, bytes) => {
     const { fingerprint: _, ...nothing } = UNKNOWN_PHOTO;
@@ -31,7 +32,7 @@ const PICTURES = names(
     'heic heif hif jpe jfif jxl tif tiff psd dng cr2 cr3 crw nef nrw arw srf sr2 raf orf rw2 pef srw x3f raw rwl iiq 3fr erf',
 );
 const VIDEOS = names('avi mkv 3gp 3g2 mts m2ts mpg mpeg wmv flv');
-function kindOf(name: string, type: string): PhotoDetails['kind'] {
+export function kindOf(name: string, type: string): PhotoDetails['kind'] {
     const kind = previewKindOf(name, type);
     const extension = extensionOf(name);
     if (kind === 'image' || PICTURES.has(extension)) return 'picture';

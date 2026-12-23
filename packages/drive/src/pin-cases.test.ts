@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 import { readOutboxEntry } from '@hushos/crypto';
 import { guardAgrees } from '@hushos/crypto/first-seen';
+import { keyDigest } from '@hushos/crypto/fingerprint';
+import { followIdentityLinks, verifyServedContact } from '@hushos/crypto/identity-v3';
 import { keyCommitment, keysAt, pinKeysOfServed, pinTrust, pinVerified } from '@hushos/crypto/pins';
 import { comparePin } from './trust';
 
@@ -17,6 +19,13 @@ type Json = any;
 const cases: Json = JSON.parse(
     readFileSync(
         new URL('../../../crates/hushos-core/fixtures/pin-cases.json', import.meta.url),
+        'utf8',
+    ),
+);
+
+const people: Json = JSON.parse(
+    readFileSync(
+        new URL('../../../crates/hushos-core/fixtures/web-identity-v3.json', import.meta.url),
         'utf8',
     ),
 );
@@ -44,6 +53,26 @@ describe('the shared pin cases', () => {
 
     test.each(named(cases.versions))('keys at a version: %s', (_, c: Json) => {
         expect(keysAt(c.pin, c.keyVersion)).toEqual(c.expected);
+    });
+
+    test.each(named(cases.links))('links: %s', async (_, c: Json) => {
+        const first = { ...people.links.succession, ...c.set };
+        for (const field of c.drop ?? []) delete first[field];
+        const { third } = people.identities;
+        const held = people.identities[c.pinned ?? 'second'];
+        const pinned = {
+            ...held,
+            mlDsaPublicKeyHash: await keyDigest(Buffer.from(held.mlDsaPublicKey, 'base64url')),
+        };
+        const links = [first, people.links.upgrade];
+        expect(await followIdentityLinks(people.userId, pinned, third, links)).toEqual(c.followed);
+    });
+
+    test.each(named(cases.servedIdentities))('served identity: %s', async (_, c: Json) => {
+        const identity = { ...people.identities[c.identity] };
+        if (c.keysSignatureOf)
+            identity.keysSignature = people.identities[c.keysSignatureOf].keysSignature;
+        expect(await verifyServedContact(people.userId, identity, c.identityVersion)).toBe(c.holds);
     });
 
     test.each(named(cases.admissions))('kept admission: %s', (_, c: Json) => {

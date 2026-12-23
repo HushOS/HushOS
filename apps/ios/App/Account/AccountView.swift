@@ -18,6 +18,7 @@ struct SettingsView: View {
     @State private var showingPeople = false
     @State private var signingOut = false
     @State private var notifications = NotificationSettings()
+    @State private var twoStep = TwoStepSettings()
     @State private var appearance = Appearance.current
     @Environment(\.scenePhase) private var scenePhase
     /* Settings has finished appearing: a link may push onto its stack. */
@@ -134,6 +135,7 @@ struct SettingsView: View {
                 await store.refreshFamilies()
             }
         }
+        .twoStepSheets(twoStep, email: model.user?.email ?? "", store: store)
         // On the stack and not on its first page, so they go on while any page in it is open.
         .onChange(of: store.route, initial: true) { _, link in openTrash(link) }
         .onChange(of: onScreen) { _, _ in openTrash(store.route); openFamily(store.familyToOpen); openDevices(PhonePush.shared.opening) }
@@ -161,7 +163,11 @@ struct SettingsView: View {
         case .plan: PlansView()
         case .trash: TrashView()
         case .security: SecurityView()
-        case .twoStep: TwoStepView().onDisappear { Task { await store.loadTwoStep() } }
+        case .twoStep: TwoStepView(settings: twoStep).onDisappear { Task { await store.loadTwoStep() } }
+        case .twoStepWay(let kind): TwoStepWayView(settings: twoStep, kind: kind)
+        case .twoStepKey(let id): TwoStepWayView(settings: twoStep, kind: .webauthn, keyId: id)
+        case .backupCodes: BackupCodesView(settings: twoStep)
+        case .twoStepActivity: TwoStepActivityView(settings: twoStep)
         case .devices: DevicesView()
         case .notifications: NotificationsView(model: notifications)
         case .appearance: AppearanceView(chosen: $appearance)

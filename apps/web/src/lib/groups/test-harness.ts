@@ -242,7 +242,12 @@ export function harness(
         groupOpenSeal: () => ({ groupKeyVersion: 1 }),
         groupAccept: () => ({
             status: 'accepted',
-            view: { rosterVersion: server.head, areas: { [AREA]: 1 }, members: [] },
+            view: {
+                rosterVersion: server.head,
+                areas: { [AREA]: 1 },
+                retiredAreas: [],
+                members: [],
+            },
             record: `record-${server.head}`,
             pin: pinAt(server.head),
             history: historyOf(pinAt(server.head)),

@@ -248,6 +248,7 @@ describe('a key change', () => {
         expect(await send([{ id: made.id, shareEnvelope: randomBytes(LENGTHS['2-2']) }])).toBe(
             'ok',
         );
-        expect((await stored(made.id)).shareEnvelope).toEqual(made.shareEnvelope);
+        // Cleared as it ended, and nothing sealed goes into it again.
+        expect((await stored(made.id)).shareEnvelope).toHaveLength(0);
     });
 });

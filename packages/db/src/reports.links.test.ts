@@ -148,28 +148,33 @@ test('a report says of each file whether a link wrote what it holds, and who tou
     expect((await marks(reportId)).get(untouched.id)).toMatchObject({ linkAlone: true });
 });
 
-test('a file counts as shared since when a folder it is in was, but not by a share from before it came', async () => {
-    const guest = await createTestAccount();
-    await createTestIdentity(guest.userId);
-    const [before, after] = [await sentIn(), await sentIn()];
-    const share = async ({ id, keyEpoch }: Item) => {
-        const { status } = await drive.createShare({
-            workspaceId,
-            nodeId: id,
-            granterUserId: userId,
-            granteeUserId: guest.userId,
-            role: 'viewer',
-            keyEpoch,
-            shareEnvelope: randomBytes(4565),
-        });
-        expect(status).toBe('ok');
-    };
-    await share(d.inbox);
-    const later = await sentIn();
-    const said = await marks(await report(d.inbox));
-    for (const { id } of [before, after]) expect(said.get(id)!.linkAlone).toBe(false);
-    expect(said.get(later.id)!.linkAlone).toBe(true);
-});
+test.each([false, true])(
+    'a file counts as shared since when a folder it is in was, but not by a share from before it came, ended since: %s',
+    async (ended) => {
+        const guest = await createTestAccount();
+        await createTestIdentity(guest.userId);
+        const [before, after] = [await sentIn(), await sentIn()];
+        const share = async ({ id, keyEpoch }: Item) => {
+            const made = await drive.createShare({
+                workspaceId,
+                nodeId: id,
+                granterUserId: userId,
+                granteeUserId: guest.userId,
+                role: 'viewer',
+                keyEpoch,
+                shareEnvelope: randomBytes(4565),
+            });
+            if (made.status !== 'ok') throw new Error(made.status);
+            return made.share.id;
+        };
+        const id = await share(d.inbox);
+        const later = await sentIn();
+        if (ended) await drive.revokeShare(workspaceId, id, userId);
+        const said = await marks(await report(d.inbox));
+        for (const { id } of [before, after]) expect(said.get(id)!.linkAlone).toBe(false);
+        expect(said.get(later.id)!.linkAlone).toBe(true);
+    },
+);
 
 test('whose Drive it is may report what a link wrote, not what they wrote over it themselves', async () => {
     const file = await sentIn();

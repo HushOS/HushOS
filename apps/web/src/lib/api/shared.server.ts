@@ -24,6 +24,7 @@ import {
     checkClient,
     legacyMinimums,
     parseMinimums,
+    UPDATE_WORDS,
 } from '@hushos/drive/protocol';
 import { REPORT_CATEGORIES } from '@hushos/drive/api';
 import * as drive from '@hushos/drive/server';
@@ -333,6 +334,28 @@ export function requireClient(
             check.status,
         );
     return check.client;
+}
+
+/*
+ * The same for the account's routes that hand out or take keys: signing in or up, recovery, a new password,
+ * this account's identity, its contacts' and the settings that keep those. An app too old for the keys served
+ * here would say that a contact's account changed, or that its own keys don't work, so it is told to update
+ * instead. Asked only where the operator has set a minimum: without one these routes serve a request that names
+ * no client, as they always did.
+ *
+ * Never on a route somebody on an old app needs to get out or stay safe: the session check, signing out,
+ * devices, approving a sign-in elsewhere, deleting the account.
+ */
+export function requireCurrentClient(
+    request: Request,
+    minimums: ReadonlyMap<string, string> = clientMinimums,
+) {
+    if (minimums.size === 0) return;
+    const check = checkClient(request.headers.get(CLIENT_HEADER), minimums);
+    if (check.ok) return;
+    throw new auth.AuthError(check.status === 426 ? check.message : UPDATE_WORDS, 426, {
+        code: 'unsupported',
+    });
 }
 
 export const uuidSchema = t.String({
@@ -961,6 +984,7 @@ const SIGN_IN = {
  * - groups: the server offers groups (GROUPS_ENABLED), or 501.
  * - mutation: a write (POST, PUT, PATCH, DELETE) carries this app's Origin and JSON, or 403/400.
  * - client: a named client at or above the server's minimums, or 426.
+ * - currentClient: on the account's routes that hand out or take keys, what `client` asks, once a minimum is set.
  * - groupWrite: a client at or above the family-change floor (docs/optional-verification.md 7.3),
  *   or 426, before the handler reads or stores anything.
  * - session: a signed-in account, as `user`, or 401 in the feature's words.
@@ -982,6 +1006,12 @@ export const guards = new Elysia({ name: 'hushos-api-guards' }).use(requestConte
     client: {
         derive: function namedClient({ request }) {
             return { client: requireClient(request) };
+        },
+    },
+    currentClient: {
+        derive: function servedClient({ request }) {
+            requireCurrentClient(request);
+            return {};
         },
     },
     groupWrite: {

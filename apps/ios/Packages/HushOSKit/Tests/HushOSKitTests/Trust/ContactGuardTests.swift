@@ -1636,6 +1636,8 @@ final class ContactServer: @unchecked Sendable {
     var onSettingsPut: (() -> Void)?
     /* What `/shares/mine` lists, and the envelopes put back by share id. */
     var sharesMine: [[String: Any]] = []
+    /* Requests for somebody's links. */
+    var linksAsked = 0
     /* Requests counted: contact lookups and settings reads. */
     var lookups = 0
     var settingsReads = 0
@@ -1730,6 +1732,7 @@ final class ContactServer: @unchecked Sendable {
             }
             if path.hasPrefix("/api/auth/contacts/"), path.hasSuffix("/succession") {
                 let id = path.split(separator: "/")[3]
+                linksAsked += 1
                 return (200, ["links": links[String(id)] ?? []])
             }
             if let answered = routes?(request.httpMethod ?? "GET", path, json) { return answered }

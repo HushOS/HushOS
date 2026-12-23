@@ -3,7 +3,7 @@
  * server's CSP can ask the same question without the server-function import.
  */
 
-/* Under these paths nothing is measured: the app, every way in or back in, set-up, and shared links. */
+/* Under these paths nothing is measured: the app, every way in or back in, set-up, and links people were sent. */
 const PRIVATE = [
     '/app',
     '/setup',
@@ -11,6 +11,7 @@ const PRIVATE = [
     '/register',
     '/recover',
     '/s',
+    '/add',
     '/account-deleted',
     '/hushos-download',
     '/api',

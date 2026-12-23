@@ -85,10 +85,20 @@ export type PhotoReader = {
 
 /*
  * A photo's details, read through `reader` by range. Rejects as a read does (offline, closed); a file
- * that isn't a photo, or whose metadata can't be read, has none, and may name a place.
+ * that isn't a photo, or whose metadata can't be read, has none, and may name a place. `most`: how much
+ * of it may be read, more than of one far away where its bytes are here.
  */
-export async function readPhotoInfo(reader: PhotoReader): Promise<PhotoInfo> {
-    return described(await look(reader));
+export async function readPhotoInfo(reader: PhotoReader, most = READ_MAX): Promise<PhotoInfo> {
+    return described(await look(reader, false, most));
+}
+
+/*
+ * Whether a photo is known to name no place, all of it read: nor has any EXIF block in it, another beside
+ * the photo's own or its thumbnail's, a GPS directory, though that says no more than how high it was.
+ */
+export async function readsNoPlace(bytes: Uint8Array) {
+    const { clean, hasGps } = await look(readerOf(bytes), false, Infinity);
+    return clean && !hasGps;
 }
 
 /* A place's coordinates as text, latitude first: "51.507361, -0.127500". */
@@ -121,10 +131,13 @@ class Window {
     private start = 0;
     private bytes: Uint8Array = new Uint8Array(0);
     private spent = 0;
-    constructor(private readonly reader: PhotoReader) {}
+    constructor(
+        private readonly reader: PhotoReader,
+        private readonly most: number,
+    ) {}
     /* Whether more was asked for than is read of one file. */
     get over() {
-        return this.spent > READ_MAX;
+        return this.spent > this.most;
     }
     get size() {
         return this.reader.size;
@@ -204,24 +217,35 @@ function joined(...parts: readonly Uint8Array[]) {
 }
 
 /* What the walk found. */
-type Found = { header: Uint8Array; details: PhotoDetails | null; clean: boolean };
+type Found = {
+    header: Uint8Array;
+    details: PhotoDetails | null;
+    clean: boolean;
+    /* An EXIF block it met, a thumbnail's too, has something in its GPS directory. */
+    hasGps: boolean;
+};
+
+const readerOf = (bytes: Uint8Array): PhotoReader => ({
+    size: bytes.length,
+    read: (offset, length) => Promise.resolve(bytes.subarray(offset, offset + length)),
+});
 
 /*
  * Whether a whole JPEG inside a photo, its thumbnail, is known to name no place: it may have EXIF and XMP of
  * its own. Its place wouldn't be the photo's, so it is never shown.
  */
-async function thumbnailNamesNoPlace(jpeg: Uint8Array) {
-    if (jpeg[0] !== 0xff || jpeg[1] !== 0xd8 || jpeg[2] !== 0xff) return false;
-    const read = (offset: number, length: number) =>
-        Promise.resolve(jpeg.subarray(offset, offset + length));
-    const { clean, details } = await look({ size: jpeg.length, read }, true);
+async function readThumbnail(jpeg: Uint8Array) {
+    if (jpeg[0] !== 0xff || jpeg[1] !== 0xd8 || jpeg[2] !== 0xff)
+        return { namesNoPlace: false, hasGps: false };
+    const { clean, details, hasGps } = await look(readerOf(jpeg), true);
     const has = (tag: number) => valueOf(details?.place ?? [], tag) !== undefined;
-    return clean && ![LATITUDE, LONGITUDE, TO_LATITUDE, TO_LONGITUDE].some(has);
+    const named = [LATITUDE, LONGITUDE, TO_LATITUDE, TO_LONGITUDE].some(has);
+    return { namesNoPlace: clean && !named, hasGps };
 }
 
 /* `inner`: a picture inside another, a thumbnail, which isn't looked into for one of its own. */
-async function look(reader: PhotoReader, inner = false): Promise<Found> {
-    const walk = new Walk(new Window(reader), inner);
+async function look(reader: PhotoReader, inner = false, most = READ_MAX): Promise<Found> {
+    const walk = new Walk(new Window(reader, most), inner);
     const head = (await walk.window.get(0, Math.min(reader.size, 16))) ?? NOTHING;
     // Whether the walk got to the end of the file, everything in its place.
     let ended = false;
@@ -249,6 +273,7 @@ class Walk implements Found {
      * too large, in pieces that don't fit, unreadable or not known goes through `unknown`.
      */
     clean = true;
+    hasGps = false;
     constructor(
         readonly window: Window,
         private readonly inner: boolean,
@@ -266,6 +291,14 @@ class Walk implements Found {
         return found?.slice() ?? null;
     }
 
+    /* Whether a picture in this one is known to name no place. One inside another isn't looked into. */
+    private async thumbnailNamesNoPlace(jpeg: Uint8Array) {
+        if (this.inner) return false;
+        const { namesNoPlace, hasGps } = await readThumbnail(jpeg);
+        this.hasGps ||= hasGps;
+        return namesNoPlace;
+    }
+
     /* An EXIF block: the picture's `own`, or another one beside it, whose place isn't this picture's. */
     private async exif(tiff: Uint8Array, own: boolean) {
         const details = readDetails(isTiff(tiff) ? tiff : null);
@@ -274,6 +307,7 @@ class Walk implements Found {
             this.details = details;
         }
         if (!details) return this.unknown();
+        this.hasGps ||= details.hasGps;
         const has = (tag: number) => valueOf(details.place, tag) !== undefined;
         const unread = [[LATITUDE, LONGITUDE] as const, [TO_LATITUDE, TO_LONGITUDE] as const].some(
             ([north, east]) =>
@@ -281,7 +315,7 @@ class Walk implements Found {
         );
         // The JPEG beside a camera's block, in nearly every photo: walked like any other.
         const { thumbnail } = details;
-        const bare = !thumbnail || (!this.inner && (await thumbnailNamesNoPlace(thumbnail)));
+        const bare = !thumbnail || (await this.thumbnailNamesNoPlace(thumbnail));
         if (unread || details.placeUnread || !bare) this.unknown();
     }
 
@@ -368,7 +402,8 @@ class Walk implements Found {
             if (body) this.extend(body.subarray(XMP_EXTENSION.length));
         } else if (marker === 0xed && named('Photoshop 3.0\0')) {
             const body = await this.item(at + 14, length - 14);
-            if (body && !(await photoshopNamesNoPlace(body, this.inner))) this.unknown();
+            const bare = (jpeg: Uint8Array) => this.thumbnailNamesNoPlace(jpeg);
+            if (body && !(await photoshopNamesNoPlace(body, bare))) this.unknown();
         } else if (!(
             (marker === 0xe2 && named('ICC_PROFILE\0', 'MPF\0', 'urn:iso:std:iso:ts:21496:-1\0')) ||
             (marker === 0xec && named('Ducky')) ||
@@ -872,10 +907,13 @@ export class XmpReader {
 
 /*
  * Photoshop's image resources ("8BIM", an id, a padded name, a size, padded data), read to their end: IPTC
- * without a place, no EXIF or XMP of their own, and a thumbnail (28 bytes, then the picture) that has none
- * either. `inner`: they are a thumbnail's already.
+ * without a place, no EXIF or XMP of their own, and a thumbnail (28 bytes, then the picture) that is `bare`
+ * of one.
  */
-async function photoshopNamesNoPlace(resources: Uint8Array, inner: boolean) {
+async function photoshopNamesNoPlace(
+    resources: Uint8Array,
+    bare: (jpeg: Uint8Array) => Promise<boolean>,
+) {
     let at = 0;
     while (ascii(resources, at, 4) === '8BIM') {
         if (at + 7 > resources.length) return false;
@@ -891,11 +929,10 @@ async function photoshopNamesNoPlace(resources: Uint8Array, inner: boolean) {
         if (id === 0x0409 || id === 0x040c) {
             // Its kind, 0 for pixels or 1 for a JPEG, and how many bytes of one there are.
             const kind = body.length < 4 ? 2 : be32(body, 0);
-            if (kind > 1 || (kind === 1 && (inner || body.length < 28))) return false;
+            if (kind > 1 || (kind === 1 && body.length < 28)) return false;
             const length = kind === 1 ? be32(body, 20) : 0;
             if (kind === 1 && body.length < 28 + length) return false;
-            if (kind === 1 && !(await thumbnailNamesNoPlace(body.subarray(28, 28 + length))))
-                return false;
+            if (kind === 1 && !(await bare(body.subarray(28, 28 + length)))) return false;
         }
         at = data + size + (size & 1);
     }

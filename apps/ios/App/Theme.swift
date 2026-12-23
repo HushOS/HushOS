@@ -274,6 +274,18 @@ extension EmptyStateView where Actions == EmptyView {
     }
 }
 
+/* A word on its soft fill beside a name: "Easiest", or "On" in green (`good`). */
+struct WordBadge: View {
+    let text: String
+    var good = false
+
+    var body: some View {
+        Text(text).font(Theme.Text.footnote.weight(.semibold)).foregroundStyle(good ? Alpine.success : Alpine.onTint).lineLimit(1).fixedSize()
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(good ? Alpine.successSoft : Alpine.tint, in: RoundedRectangle(cornerRadius: Alpine.Radius.chip, style: .continuous))
+    }
+}
+
 /* The filled primary capsule the board draws for an empty state's action. */
 struct PrimaryCapsuleStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { Capsule_(configuration: configuration) }
@@ -389,14 +401,16 @@ extension View {
         modifier(ScreenChrome(title: title, root: root, actions: actions))
     }
 
-    func screenChrome(title: String, root: Bool = false) -> some View {
-        modifier(ScreenChrome(title: title, root: root, actions: { EmptyView() }))
+    /* `badge`: what the page's thing is now, beside its title ("On"). */
+    func screenChrome(title: String, root: Bool = false, badge: String? = nil) -> some View {
+        modifier(ScreenChrome(title: title, root: root, badge: badge, actions: { EmptyView() }))
     }
 }
 
 private struct ScreenChrome<Actions: View>: ViewModifier {
     let title: String
     let root: Bool
+    var badge: String?
     let actions: () -> Actions
     @State private var width: CGFloat = 0
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -417,8 +431,11 @@ private struct ScreenChrome<Actions: View>: ViewModifier {
                 if !root {
                     // Sized as Apple's Files sizes a folder's title beside Back; the system's own inline title is 17pt.
                     ToolbarItem(placement: .title) {
-                        Text(title).font(.title3.weight(.bold)).foregroundStyle(Alpine.ink).lineLimit(1)
-                            .accessibilityAddTraits(.isHeader)
+                        HStack(spacing: Alpine.Space.s2) {
+                            Text(title).font(.title3.weight(.bold)).foregroundStyle(Alpine.ink).lineLimit(1)
+                            if let badge { WordBadge(text: badge, good: true) }
+                        }
+                        .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) { actions() }

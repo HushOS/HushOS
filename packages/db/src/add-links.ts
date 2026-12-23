@@ -164,6 +164,7 @@ export async function listAddLinks(workspaceId: string, nodeId: string, userId: 
  *
  * Its maker alone, who alone can seal any of it. `generation` is the one they saw: sealed under
  * another, a title would open for no visitor, so a link whose password changed meanwhile is `stale`.
+ * So is one with another title than `titleWas`, which a new password would otherwise put back.
  */
 export async function updateAddLink(input: {
     userId: string;
@@ -172,6 +173,7 @@ export async function updateAddLink(input: {
     generation: number;
     seal?: AddLinkSeal;
     title?: Buffer;
+    titleWas?: Buffer;
     expiresAt?: Date;
     spaceLimit?: bigint | null;
 }) {
@@ -185,6 +187,7 @@ export async function updateAddLink(input: {
                 makerUserId: driveAddLinks.makerUserId,
                 generation: driveAddLinks.generation,
                 spaceLimit: driveAddLinks.spaceLimit,
+                title: driveAddLinks.title,
             })
             .from(driveAddLinks)
             .where(
@@ -198,6 +201,8 @@ export async function updateAddLink(input: {
         if (!link) return { status: 'not-found' as const };
         if (link.makerUserId !== input.userId) return { status: 'forbidden' as const };
         if (link.generation !== input.generation) return { status: 'stale' as const };
+        if (input.titleWas && !link.title?.equals(input.titleWas))
+            return { status: 'stale' as const };
         const [row] = await tx
             .update(driveAddLinks)
             .set({

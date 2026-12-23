@@ -736,7 +736,9 @@ public actor FamilySync: FamilyJudge {
         let groupId = summary.id
         guard FamilyRecords.valid(groupId) else { return .failed("Please try again.") }
         unlisted[groupId] = nil
+        let mark = FamilyMarks.marks.beginInterval("Check family", id: FamilyMarks.marks.makeSignpostID())
         let state = await check(summary)
+        if case .accepted = state { FamilyMarks.marks.endInterval("Check family", mark, "accepted") } else { FamilyMarks.marks.endInterval("Check family", mark, "not accepted") }
         if case .accepted = state { await endedAccepted(groupId) } else { checkedAccepted.remove(groupId.lowercased()) }
         return state
     }
@@ -1487,6 +1489,11 @@ public actor FamilySync: FamilyJudge {
     public func mayShare(in workspaceId: String) async -> Bool {
         guard let groupId = groupsOf[workspaceId.lowercased()], let chain = acceptedChain(groupId) else { return false }
         return chain.mayShare(userId: userId.lowercased())
+    }
+
+    public func manages(in workspaceId: String) async -> Bool? {
+        guard let groupId = groupsOf[workspaceId.lowercased()], let chain = acceptedChain(groupId) else { return nil }
+        return chain.roster().members.contains { $0.userId.lowercased() == userId.lowercased() && $0.status == .active && $0.roles.contains(.members) }
     }
 
     public func mayShareNow(in workspaceId: String) async throws -> Bool {

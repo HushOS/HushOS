@@ -1331,6 +1331,11 @@ let own = SaveSources.ownWriting
         let stopped = await #expect(throws: SaveRunStopped.self) { _ = try await run.folder("Out", sources: own) }
         #expect(stopped?.message.contains("/private") == false)
         #expect(stopped?.message == SaveRuns.words(.failed, shared: false, failure: nil, kept: 0))
+        // One that says itself that nothing was saved says it once, and not beside a version that was.
+        let said = SaveRuns.reason(SaveUnchecked())
+        #expect(SaveRuns.words(.failed, shared: false, failure: said, kept: 0) == "Nothing was saved. Check your connection and try again.")
+        #expect(SaveRuns.words(.failed, shared: false, failure: said, kept: 1)
+            == "This couldn’t be saved. Check your connection and try again. The new version saved before that was kept. Nothing else was saved.")
         // Its words are read as the app's own (WordedError), never lost to a generic line.
         #expect(ErrorWords.say(stopped!) == stopped!.message)
         #expect(ErrorWords.say(SaveRunRefusal(message: SaveRuns.outsideRun)) == SaveRuns.outsideRun)
@@ -2419,10 +2424,10 @@ extension OnFakeDrive {
         }
 
         /*
-         * A tool's new version leaves the file's name record as it is (docs/editing-design.md section 3, as the web
-         * does): nothing signed again, and nothing waits on whom to trust. A vault with no trust set loaded still saves.
+         * A tool's new version brings the file's record again only where it can be signed as the one there is judged: a vault
+         * with no trust set loaded still saves, under the record as it was.
          */
-        @Test func aToolsNewVersionLeavesTheNameRecordAndNeedsNoTrustSet() async throws {
+        @Test func aToolsNewVersionNeedsNoTrustSet() async throws {
             let server = try FakeDrive()
             FakeDrive.current = server
             let vault = Vault(api: DriveAPI(session: server.session, configuration: FakeDrive.configuration), session: server.session, account: CopyEpoch())

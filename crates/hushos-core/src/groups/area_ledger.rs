@@ -55,6 +55,7 @@ use crate::drive::kept::{judge_kept_in, KeptFamily, KeptKeys, KeptWorkspaceKey};
 use crate::drive::look::{judge_look_in, KeptLook, LookPaths};
 use crate::drive::walk_looks::{LookStep, WalkLooks};
 use crate::groups::area_batch::{AheadKeys, Unwrapped};
+use crate::groups::device_people::DevicePeople;
 use crate::groups::family_shares::{EndedShare, FamilyCarry};
 use crate::groups::group_trust::{AcceptedRosters, GroupPin};
 use crate::groups::group_trust::{GroupReading, GroupVerdict, SuccessionCache};
@@ -447,6 +448,8 @@ struct State {
 #[derive(Default)]
 struct Device {
     ledger: Option<Arc<AreaLedger>>,
+    /* Its writers as they were kept (device_people.rs), none until they are open too. */
+    people: Option<DevicePeople>,
     closed: u64,
 }
 
@@ -458,6 +461,16 @@ pub(crate) struct AreaToKeep {
     pub(crate) version: u64,
     pub(crate) id_seed: String,
     pub(crate) key: Zeroizing<Vec<u8>>,
+}
+
+/* A family as its accepted member list and this session have it (stored_family.rs). */
+pub(crate) struct FamilyNow {
+    pub(crate) account: ServedAccount,
+    pub(crate) member: bool,
+    /* The folders the list names now, those deleted from it, and those opened here at the version they are written under. */
+    pub(crate) listed: Vec<String>,
+    pub(crate) retired: Vec<String>,
+    pub(crate) opened: HashMap<String, u64>,
 }
 
 /* What an opening from the device began with: the account, and how often the family was taken back. */
@@ -786,6 +799,10 @@ impl State {
         // Seeds of keys the family has replaced sign nothing any more.
         let current = chain.group_key_version;
         self.seeds.retain(|(group, version), _| *group != group_id || *version >= current);
+        // The check has answered: from here on its word says who wrote what, not the device's (device_people.rs).
+        if let Some(device) = self.devices.get_mut(&group_id) {
+            device.people = None;
+        }
         self.chains.insert(group_id, chain);
         Ok(())
     }
@@ -794,6 +811,7 @@ impl State {
     fn close_device(&mut self, group_id: &str) {
         let device = self.devices.entry(group_id.to_string()).or_default();
         device.ledger = None;
+        device.people = None;
         device.closed += 1;
     }
 
@@ -1478,6 +1496,12 @@ impl State {
 }
 
 impl State {
+    fn served_account(&self) -> Option<ServedAccount> {
+        let (user_id, signing_public_key) = self.account.clone()?;
+        let store_key = self.store_key.clone()?;
+        Some(ServedAccount { user_id, signing_public_key, store_key, generation: self.generation })
+    }
+
     /*
      * The verdict glue's view of a family (the worker's verdicts): its
      * committed chain, or the fork its last acceptance was, or nothing; the
@@ -2187,27 +2211,7 @@ impl AreaLedger {
                 record.key_epoch.and_then(|epoch| state.key_at_epoch(workspace_id, node_id, epoch));
             (state.judge(&group_id, workspace_id, reader, writers, cache), node_key)
         };
-        let node_key = node_key.map(Zeroizing::new);
-        Ok(match &record.rekey {
-            Some(rekey) => RecordVerdict::Rekeyed {
-                verdict: judge.rekeyed(
-                    &record.statement,
-                    record.key_epoch.unwrap_or(0),
-                    &record.envelope,
-                    rekey,
-                    record.signer.as_deref(),
-                    node_key.as_ref().map(|key| key.to_vec()),
-                ),
-            },
-            None => RecordVerdict::Signed {
-                verdict: judge.signed(
-                    &record.statement,
-                    &record.envelope,
-                    record.signer.as_deref(),
-                    record.signature.as_deref(),
-                ),
-            },
-        })
+        Ok(judge.record(&record, node_key.map(Zeroizing::new)))
     }
 
     /// How a copy of `record` out of a family folder signs it: the prior to
@@ -2985,10 +2989,7 @@ impl State {
 impl AreaLedger {
     /* The unlocked account as an acceptance runs for it: user id, signing key, store key and generation. */
     pub(crate) fn served_account(&self) -> Option<ServedAccount> {
-        let state = self.lock();
-        let (user_id, signing_public_key) = state.account.clone()?;
-        let store_key = state.store_key.clone()?;
-        Some(ServedAccount { user_id, signing_public_key, store_key, generation: state.generation })
+        self.lock().served_account()
     }
 
     /*
@@ -3250,6 +3251,26 @@ impl AreaLedger {
         })
     }
 
+    /* The family as it is after an accepted check: refused without one, or once a list was refused since. */
+    pub(crate) fn family_now(&self, group_id: &str) -> CoreResult<FamilyNow> {
+        let state = self.lock();
+        let account = state.served_account().ok_or_else(|| refused(NO_ACCOUNT))?;
+        // A refusal let go of the list (uncommit).
+        let chain = state.chains.get(group_id).ok_or_else(|| refused(NO_CHAIN))?;
+        let versions = (chain.area_keys.keys())
+            .filter_map(|id| Some((id.clone(), area_write_version_of(chain, id)?)))
+            .collect::<HashMap<_, _>>();
+        let listed = versions.keys().cloned().collect();
+        let opened = (versions.into_iter())
+            .filter(|(id, version)| {
+                state.opened.get(group_id).is_some_and(|areas| areas.contains_key(id))
+                    && state.workspace_keys.get(id).is_some_and(|held| held.keys.contains_key(version))
+            })
+            .collect();
+        let member = chain.roster.entry(&account.user_id).is_some_and(|entry| entry.active_with(None));
+        Ok(FamilyNow { account, member, listed, retired: chain.retired_areas.clone(), opened })
+    }
+
     /*
      * An opening from the device begins: what was open of the family from before goes, whatever this
      * one comes to. Refused for a family whose last list was.
@@ -3295,6 +3316,75 @@ impl AreaLedger {
         let state = self.lock();
         let device = state.devices.get(group_id).and_then(|device| device.ledger.as_ref());
         read(device.ok_or_else(|| refused(DEVICE_CLOSED))?)
+    }
+
+    /* The accepted list a family's writers are kept beside, and the account, whose reader it has to be. */
+    pub(crate) fn list_to_keep(
+        &self,
+        group_id: &str,
+        reader: &RecordReader,
+    ) -> CoreResult<(ServedAccount, Arc<AcceptedRosters>)> {
+        let account = self.served_account().ok_or_else(|| refused(NO_ACCOUNT))?;
+        let state = self.lock();
+        state.check_reader(reader)?;
+        let chain = state.chains.get(group_id).filter(|_| state.generation == account.generation);
+        Ok((account, chain.cloned().ok_or_else(|| refused(NO_CHAIN))?))
+    }
+
+    /* The writers held beside the family's device ledger, for the list `roster` only, and this account as it is. */
+    pub(crate) fn hold_people(
+        &self,
+        group_id: &str,
+        account: &ServedAccount,
+        roster: &str,
+        people: DevicePeople,
+    ) -> CoreResult<()> {
+        let mut state = self.lock();
+        state.check_reader(&people.reader)?;
+        let waits = state.generation == account.generation && !state.chains.contains_key(group_id);
+        let device = state.devices.get_mut(group_id).filter(|_| waits);
+        let open = device.filter(|device| {
+            device.ledger.as_ref().is_some_and(|ledger| {
+                ledger.lock().chains.get(group_id).is_some_and(|chain| chain.roster_digest == roster)
+            })
+        });
+        open.ok_or_else(|| refused(DEVICE_CLOSED))?.people = Some(people);
+        Ok(())
+    }
+
+    /* What records of a folder open from the device are judged with, and the ledger that has their keys. */
+    pub(crate) fn device_judge(
+        &self,
+        group_id: &str,
+        workspace_id: &str,
+    ) -> CoreResult<(Arc<AreaLedger>, Judge)> {
+        let state = self.lock();
+        let device = state.devices.get(group_id);
+        let (Some(ledger), Some(people)) = (
+            device.and_then(|device| device.ledger.as_ref()),
+            device.and_then(|device| device.people.as_ref()),
+        ) else {
+            return Err(refused(DEVICE_CLOSED));
+        };
+        let held = ledger.lock();
+        held.check_family(group_id, workspace_id)?;
+        let cache = Some(Arc::clone(&people.cache));
+        let judge = held.judge(group_id, workspace_id, people.reader.clone(), people.writers.clone(), cache);
+        Ok((Arc::clone(ledger), judge))
+    }
+
+    /* The key a record of `workspace_id` was re-keyed under, if this ledger holds it; refused for another folder's. */
+    pub(crate) fn record_key(
+        &self,
+        workspace_id: &str,
+        record: &ServedRecord,
+    ) -> CoreResult<Option<Zeroizing<Vec<u8>>>> {
+        let (named, node_id) = record_node(&record.statement);
+        if named != workspace_id {
+            return Err(refused(NOT_THIS_FAMILYS));
+        }
+        let key = record.key_epoch.and_then(|epoch| self.lock().key_at_epoch(named, node_id, epoch));
+        Ok(key.map(Zeroizing::new))
     }
 
     /* The family's device ledger, to read many rows of without this one held (area_batch.rs). */
@@ -4272,6 +4362,7 @@ pub(crate) mod tests {
                         }),
                         links: Some(vec![]),
                         personal: Some(self.keys(n)),
+                        gone: false,
                     }
                 })
                 .collect()
@@ -5384,6 +5475,18 @@ pub(crate) mod tests {
             trusted_via: Some(String::new()),
         });
         assert!(form(&records[1], unsure).is_err());
+        // A key nobody can place: refused while their links may still come, re-sealed once the server
+        // says the account is gone, and refused again if it said so wrongly and only fails to answer now.
+        let writers = |gone: bool| {
+            let mut writers = f.writers();
+            writers[1] = GroupWriter { served: None, links: None, gone, ..writers[1].clone() };
+            writers
+        };
+        let replaced = plain(&f, 7, Some(2), Some(3));
+        assert!(form(&replaced, writers(false)).is_err());
+        assert_eq!(form(&replaced, writers(true)), Ok(Integrity::Resealed));
+        assert!(form(&replaced, writers(false)).is_err());
+        assert_eq!(form(&records[1], writers(true)), Ok(Integrity::Verified), "the listed keys");
         // Only out of a folder this family's chain lists and this device opened under it.
         assert_eq!(
             message(reading.copy_form(

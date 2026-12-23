@@ -183,7 +183,7 @@ extension OnFakeDrive {
         let replaced = try await record(server.g, server, vault)
         #expect(server.nodes[server.g]?.metadataVersion == 2)
         #expect(replaced.size == 300)
-        #expect(replaced.attributes == FakeDrive.attributes["g.txt"])
+        #expect(replaced.attributes.filter { $0.key != photoAttribute() } == FakeDrive.attributes["g.txt"])
 
         // Sealed for the background queue, kept across a launch as JSON, finished by a fresh process.
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("sealed-" + UUID().uuidString, isDirectory: true)
@@ -198,7 +198,7 @@ extension OnFakeDrive {
         let finished = try await record(server.g, server, relaunched)
         #expect(server.nodes[server.g]?.metadataVersion == 3)
         #expect(finished.size == 500)
-        #expect(finished.attributes == FakeDrive.attributes["g.txt"])
+        #expect(finished.attributes.filter { $0.key != photoAttribute() } == FakeDrive.attributes["g.txt"])
     }
 }
 }

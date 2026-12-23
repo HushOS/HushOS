@@ -174,6 +174,8 @@ const linkFields = {
     useCount: t.Integer(),
     lastUsedAt: t.Nullable(t.String()),
     createdAt: t.String(),
+    /* The maker's private note, sealed, or null for none; served to its maker alone. */
+    noteEnvelope: t.Optional(t.Nullable(t.String())),
     sharedById: t.Optional(t.Nullable(t.String())),
     recordDigest: t.Optional(t.Nullable(t.String())),
     record: t.Optional(t.Nullable(shareRecord)),
@@ -693,6 +695,7 @@ export const capabilitiesResponse = t.Object({
     // Absent while off, so that an app from before them is told nothing new.
     identityV3: t.Optional(t.Literal(true)),
     filesV4: t.Optional(t.Literal(true)),
+    addLinks: t.Optional(t.Literal(true)),
 });
 
 /* POST /drive/workspaces/:id/epochs: the epochs reserved, both ends included. */

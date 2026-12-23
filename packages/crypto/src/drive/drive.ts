@@ -100,6 +100,12 @@ export type NodeAttributes = Record<string, string>;
  * worked out again from the file; an upload or a new name must never fail for it.
  */
 export const PHOTO_ATTRIBUTE = 'photo';
+/*
+ * On a file somebody sent through a link that lets people add files (docs/editable-links-design.md 17):
+ * the link's id, and the name its sender typed, which nobody has checked.
+ */
+export const SENT_LINK_ATTRIBUTE = 'sent-link';
+export const SENT_NAME_ATTRIBUTE = 'sent-name';
 
 export type NodeMetadata = {
     name: string;

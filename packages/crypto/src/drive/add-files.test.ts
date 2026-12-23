@@ -7,8 +7,6 @@ import {
     addFilesKeys,
     addFilesPass,
     addFilesSecret,
-    cleanLinkTitle,
-    cleanSenderName,
     DROP_BODY_MAX_BYTES,
     DROP_BODY_MIN_BYTES,
     generateAddFilesSeed,
@@ -21,6 +19,7 @@ import {
     sealLinkTitle,
     sealMakerRecord,
 } from './add-files';
+import { cleanLinkTitle, cleanSenderName } from './short-text';
 import { linkKeyFrom, passwordKey } from './links';
 
 const random = (bytes: number) => crypto.getRandomValues(new Uint8Array(bytes));

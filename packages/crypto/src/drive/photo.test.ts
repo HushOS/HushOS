@@ -14,6 +14,8 @@ import {
 } from './drive';
 import {
     openPhoto,
+    photoTaggedBefore,
+    photoTagKey,
     refillPhoto,
     sealPhoto,
     UNKNOWN_PHOTO,
@@ -86,6 +88,33 @@ describe('the sealed photo value', () => {
             JSON.stringify(['hushos/drive/photo', 1, ctx.workspaceId, ctx.objectId]),
         );
         await expect(openEnvelopeBytes(sealed, key, context)).rejects.toThrow();
+    });
+
+    it('knows a tag from before the account key was replaced by its key alone', async () => {
+        const kept = await photoTagKey(owner);
+        expect(encode(kept)).toBe(shared.tagKey);
+        const now = { ...other, userId: owner.userId };
+        const own = await photoTagKey(now);
+        const print = { ...UNKNOWN_PHOTO, fingerprint: details(full).fingerprint };
+        const value = await sealPhoto(print, key, ctx, owner);
+        expect(await photoTaggedBefore(value, key, ctx, [own, kept])).toBe(true);
+        expect(await photoTaggedBefore(value, key, ctx, [own])).toBe(false);
+        expect(await photoTaggedBefore(value, key, ctx, [])).toBe(false);
+        // Under the present key it is nobody's: only who asks for the keys before hears of them.
+        expect(await openPhoto(value, key, ctx, now)).toMatchObject({ state: 'open', own: false });
+        // Taken from another file; or changed by somebody without the key.
+        const at = { ...ctx, objectId: elsewhere };
+        const theirs = await valueOf(await bodyOf(await sealPhoto(print, key, at, owner), at));
+        expect(await photoTaggedBefore(theirs, key, ctx, [kept])).toBe(false);
+        const body = await bodyOf(value);
+        body[46]! ^= 1;
+        expect(await photoTaggedBefore(await valueOf(body), key, ctx, [kept])).toBe(false);
+        await expect(photoTaggedBefore(value, key, ctx, [kept.slice(1)])).rejects.toThrow();
+        // A later app's value says nothing here, and a wrong content key is a mistake with that one too.
+        expect(await photoTaggedBefore('2.', key, ctx, [kept])).toBe(false);
+        await expect(photoTaggedBefore('2.', key.slice(1), ctx, [kept])).rejects.toThrow(
+            'content key',
+        );
     });
 
     it('is one’s own only under one’s own tag for this object', async () => {

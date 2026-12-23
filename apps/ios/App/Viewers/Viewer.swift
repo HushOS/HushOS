@@ -244,8 +244,8 @@ struct FileViewer: View {
             if let through {
                 seenShared = (item.ref, through, Offline.isKept(store.keptID(item)))
             } else if let seen = seenShared, seen.ref == item.ref, await store.shareEnded(seen.share, holding: item), !Task.isCancelled {
-                // What was kept is told of as it is removed (DriveStore.dropUnshared).
-                if !seen.kept { store.notify("“\(item.name)” is no longer shared with you.", important: true) }
+                // What was kept is told of as it is removed (DriveStore.dropUnshared), and an editor that stays says so itself.
+                if !seen.kept, !editorSaysEnded(item) { store.notify("“\(item.name)” is no longer shared with you.", important: true) }
                 shareEnded = true
                 if editing == nil, imageEditing == nil { dismiss() }
             }
@@ -345,6 +345,12 @@ struct FileViewer: View {
         store.editorOpen = true
         imageEditing = work.file
         return true
+    }
+
+    /* Whether an editor open over `item`, kept for what is unsaved in it, says that its share ended (EditorWords.ended). */
+    private func editorSaysEnded(_ item: Opened) -> Bool {
+        store.editorWork.held(key: item.ref, owner: store.vault).map(store.editAccess) == .ended
+            || store.imageWork.held(key: item.ref, owner: store.vault).map(store.imageAccess) == .ended
     }
 
     private func sniffKey(_ item: Opened) -> String { "\(item.pageKey)-\(item.node.currentVersion?.id ?? "")" }

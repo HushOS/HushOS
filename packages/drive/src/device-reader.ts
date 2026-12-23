@@ -1,5 +1,5 @@
 import type { CryptoRequests, CryptoResults } from '@hushos/crypto';
-import type { DriveApi, NodeView } from './api';
+import { DriveApiError, type DriveApi, type NodeView } from './api';
 import { createDriveClient, type DriveClient, type FolderListing, type Rpc } from './client';
 import { createMemoryMirror } from './mirror';
 
@@ -30,7 +30,7 @@ export function createDeviceReader(
     /* The top folder's id and name, opened alone; null when it doesn't open. */
     top(): Promise<{ id: string; name: string } | null>;
 } {
-    const refuse = () => Promise.reject(new Error(refusal));
+    const refuse = () => Promise.reject(new DriveApiError(refusal, 'unavailable', 503));
     const byId = new Map(rows.map((row) => [row.id, row]));
     const childrenOf = new Map<string, NodeView[]>();
     for (const row of rows) {

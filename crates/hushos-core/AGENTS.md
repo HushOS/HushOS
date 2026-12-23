@@ -140,6 +140,8 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
 | `groups/group_verdicts.rs`       | `recordVerdicts`/`judgeWith` in `packages/crypto/src/groups/group-verdicts.ts`                                                 | Record verdicts in family folders                                                                                                                         |
 | `account/device_record.rs`       | The worker's device store and `accept` (`session-groups.ts`), `record-acceptance.ts`, `packages/crypto/src/trust/pins.ts`      | The chain record, the floor, the guard                                                                                                                    |
 | `groups/device_ledger.rs`        | `groupKeepArea`, `groupOpenDevice`, `groupReadDevice` (`session-groups.ts`), `packages/crypto/src/groups/device-ledgers.ts`    | A family read from what the device kept                                                                                                                   |
+| `groups/stored_family.rs`        | `apps/web/src/lib/groups/kept-state.ts`, `keepState` in `sync.ts`                                                              | Where the account stands with a family, kept for the next launch                                                                                          |
+| `groups/device_people.rs`        | none, on purpose: the web shows no mark until its check has answered                                                           | Who a family's members are, kept to say who wrote a row before the check                                                                                  |
 | `groups/join.rs`                 | The worker's join (`session-groups.ts`), `packages/crypto/src/groups/join-session.ts`                                          | Joining a family, pair codes, first use                                                                                                                   |
 | `account/consent.rs`             | `consent-due.ts`, the worker's `identityConsent`                                                                               | Successor consent                                                                                                                                         |
 | `groups/roster_calls.rs`         | The worker's `groupStage`, `groupOpenSeal`, `groupGrants`, `groupJoinCode`; `packages/crypto/src/groups/outbox.ts`             | Staged roster calls and the outbox                                                                                                                        |
@@ -528,13 +530,13 @@ Design: docs/identity-pq-design.md.
     - `contact_keys_at` answers whose keys a person signed with under one key version. None is "not known", never "never had".
     - `replaced_keys_with` notes the identity a pin leaves with no chain (Continue).
     - `identity_links_read` reads the server's links for both phones. A kind it doesn't know refuses them all.
-    - `served_identity_verify` checks the keys statement of a version 2 or 3 identity.
+    - `served_identity_verify` checks the keys statement of a version 2 or 3 identity. One the server calls version 1 never holds, whatever keys come with it.
 - The guard's rule (design 2.8):
     - `GuardEntry`, `GuardState`. `Absent` is first use; `Unreadable` never is.
     - `guard_agrees` checks the chain from the guard's own keys with `follow_identity_links`, never from the pin's or a link's.
     - `guard_entry_next`.
     - The guard's store is the app's.
-- Fixtures: `fixtures/pin-cases.json` covers trust and commitment, comparisons, pins of served keys, guards without a chain, kept admissions, and the 0.10.0 apps' pin readers by their JSON shapes. No fuzz kind yet.
+- Fixtures: `fixtures/pin-cases.json` covers trust and commitment, comparisons, pins of served keys, guards without a chain, which links can be read, which served identities hold, kept admissions, and the 0.10.0 apps' pin readers by their JSON shapes. No fuzz kind yet.
 
 ### Settings document
 

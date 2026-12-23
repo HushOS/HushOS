@@ -299,6 +299,8 @@ class FakeDrive : AutoCloseable {
     private val nodes = LinkedHashMap<String, Node>()
     private val objects = HashMap<String, ByteArray>()
     private val workspaceKeys = HashMap<String, ByteArray>()
+    /* What the account's own documents are sealed under. */
+    val workspaceKey: ByteArray get() = synchronized(lock) { workspaceKeys.getValue(workspace) }
     private val owners = HashMap<String, Person>()
     private var nextEpoch = 10L
     /* Epochs are drawn past `epoch` from now, as they are once a change ran to it. */
@@ -384,11 +386,11 @@ class FakeDrive : AutoCloseable {
     }
 
     /* Its workspace's owner renames `id`, as another member's device would: the name sealed one metadata version up and signed. */
-    fun renameAs(id: String, name: String) = synchronized(lock) {
+    fun renameAs(id: String, name: String, attributes: Map<String, String> = emptyMap()) = synchronized(lock) {
         val node = node(id)
         val ws = node.workspaceId
         val version = node.metadataVersion + 1
-        val sealed = metadataSeal(MetadataContext(ws, id, version.toULong()), keyOf(id), NodeMetadata(name, "text/plain", null, "2026-10-31T12:00:00Z", emptyMap()))
+        val sealed = metadataSeal(MetadataContext(ws, id, version.toULong()), keyOf(id), NodeMetadata(name, "text/plain", null, "2026-10-31T12:00:00Z", attributes))
         node.metadataEnvelope = base64urlEncode(sealed)
         node.signature = base64urlEncode(metadataSign(owners.getValue(ws).keys.signingSeed, MetadataStatement(ws, id, NodeKind.FILE, version.toULong()), sealed))
         node.signer = owners.getValue(ws).id
@@ -537,6 +539,8 @@ class FakeDrive : AutoCloseable {
     private data class Share(val id: String, val node: String, val envelope: String, val keyEpoch: Long, val granter: Person? = null,
         val before: Pair<String, Long>? = null)
     private val shares = ArrayList<Share>()
+    /* The role every share with the account is listed with. */
+    @Volatile var shareRole = "editor"
     /* Grace shares `nodeId` (in her drive) with the account, sealed to its identity in suite 4. */
     fun shareWithMe(nodeId: String, servedAs: Person? = null) = synchronized(lock) {
         val node = node(nodeId)
@@ -646,6 +650,11 @@ class FakeDrive : AutoCloseable {
     /* Uploads that completed (to their node) or were aborted: the server keeps their rows, and answers by them. */
     private val completedUploads = HashMap<String, String>()
     private val abortedUploads = HashSet<String>()
+    /* The records completions brought along, taken or not; and whether the server leaves the one there (someone else's file). */
+    val completedNames = ArrayList<JSONObject>()
+    @Volatile var keepsNames = false
+    /* What every rename is refused with, when set. */
+    @Volatile var refusesRenames: Pair<Int, JSONObject>? = null
     /* When begin says an upload expires (packages/drive/src/protocol.ts UPLOAD_TTL_HOURS). */
     @Volatile var uploadExpiresAt: () -> java.time.Instant = { java.time.Instant.now().plusSeconds(24 * 3600) }
     private class Rotation(val ws: String, val target: Long, val applied: HashSet<String> = HashSet(), var finished: Boolean = false, var frozen: Boolean = false)
@@ -1118,6 +1127,7 @@ class FakeDrive : AutoCloseable {
             }
             post && at("drive", "nodes", "*", "metadata") -> {
                 val node = node(segments[2])
+                refusesRenames?.let { return it }
                 if (body.getLong("metadataVersion") != node.metadataVersion) return conflict("Changed since you read it")
                 if (body.getLong("keyEpoch") != node.keyEpoch) return conflict("Wrong key epoch")
                 val seen = asSeen(node, body) ?: return 409 to JSONObject().put("code", "stale").put("message", "This item changed.")
@@ -1235,6 +1245,17 @@ class FakeDrive : AutoCloseable {
                         (existing.parentId != n.getString("expectedParentId") || existing.trashedAt != null || above(existing).any { it.trashedAt != null }))
                         return 409 to JSONObject().put("code", "conflict").put("message", "This file changed while it was uploading.")
                             .put("data", JSONObject().put("conflicted", true).put("currentVersionId", JSONObject.NULL))
+                    // Under the record it brought, if the one there is still the one that replaces and it is this person's to
+                    // replace (packages/db nameToPublish); else under the record as it was.
+                    body.optJSONObject("name")?.let { name ->
+                        completedNames.add(name)
+                        if (!keepsNames && name.getLong("metadataVersion") == existing.metadataVersion && name.getLong("keyEpoch") == existing.keyEpoch && asSeen(existing, name) != null) {
+                            existing.metadataEnvelope = name.getString("metadataEnvelope")
+                            existing.signature = name.getString("metadataSignature")
+                            existing.signer = userId
+                            existing.metadataVersion++
+                        }
+                    }
                     existing.also { bump(it) }
                 } else if (nodes[n.getString("parentId")]?.keyEpoch?.let { it != n.getLong("parentKeyEpoch") } == true) {
                     // A new file whose folder was re-keyed since begin: `conflicted`, as packages/db finishCompleting answers.
@@ -1404,7 +1425,7 @@ class FakeDrive : AutoCloseable {
                     .put("useCount", 0).put("lastUsedAt", JSONObject.NULL).put("createdAt", "2026-10-01T00:00:00Z").put("node", node(id).json())
             })))
             get && at("drive", "shares") -> ok(JSONObject().put("shares", JSONArray(shares.map { share ->
-                JSONObject().put("id", share.id).put("workspaceId", node(share.node).workspaceId).put("role", "editor").put("createdAt", "2026-10-01T00:00:00Z")
+                JSONObject().put("id", share.id).put("workspaceId", node(share.node).workspaceId).put("role", shareRole).put("createdAt", "2026-10-01T00:00:00Z")
                     .put("keyEpoch", share.keyEpoch).put("shareEnvelope", share.envelope)
                     .put("prevShareEnvelope", share.before?.first ?: JSONObject.NULL).put("prevKeyEpoch", share.before?.second ?: JSONObject.NULL)
                     .put("granter", (share.granter ?: grace).served.toJson().put("id", grace.id).put("name", "Grace").put("email", "grace@example.org"))

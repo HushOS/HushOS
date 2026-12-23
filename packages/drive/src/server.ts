@@ -122,6 +122,7 @@ export function capabilities(): Capabilities {
         // The larger keys and the signed form of files (docs/identity-v3-design.md 8): said only when on.
         ...(identityV3.identity ? { identityV3: true as const } : {}),
         ...(identityV3.files ? { filesV4: true as const } : {}),
+        ...(storageEnv.DRIVE_ADD_LINKS_ENABLED ? { addLinks: true as const } : {}),
     };
 }
 
@@ -430,6 +431,9 @@ const metadataEnvelope = (value: string) =>
 const documentEnvelope = (value: string) =>
     paddedEnvelope(value, DOCUMENT_ENVELOPE_MAX_BYTES, documentPadStep);
 const DOCUMENT_KIND = /^[a-z][a-z0-9-]{0,31}$/;
+
+/* An input as a request brings it: a seed it left out is refused as a wrong one is, below. */
+export type Unproven<T, Seed extends keyof T> = Omit<T, Seed> & { [K in Seed]?: T[K] };
 
 /*
  * Every id a client makes comes with the seed it was derived from, and the
@@ -1575,7 +1579,7 @@ export async function listSharedByMe(userId: string) {
             node: nodeView(row.node),
             granteeIdentity: publicIdentity(row.granteeIdentity),
         })),
-        links: links.map((row) => ({ ...linkView(row), node: nodeView(row.node) })),
+        links: links.map((row) => ({ ...linkView(row, userId), node: nodeView(row.node) })),
     };
 }
 
@@ -2778,9 +2782,10 @@ async function presignDownload(workspaceId: string, versionId: string, ttl: numb
 export const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 export const hashToken = (token: string | Buffer) => createHash('sha256').update(token).digest();
 
+/* `viewerId`: whom it is served to. Only the link's maker is served its private note, or null for none. */
 function linkView(
-    row: Omit<Awaited<ReturnType<typeof driveRepository.listNodeLinks>>[number], 'sharedById'> &
-        ({ sharedById: string | null } | { sharedBy: string | null }),
+    row: Awaited<ReturnType<typeof driveRepository.listNodeLinks>>[number],
+    viewerId: string,
 ) {
     return {
         id: row.id,
@@ -2792,7 +2797,10 @@ function linkView(
         useCount: row.useCount,
         lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
         createdAt: row.createdAt.toISOString(),
-        sharedById: 'sharedById' in row ? row.sharedById : (row.sharedBy ?? null),
+        ...(row.makerId === viewerId
+            ? { noteEnvelope: row.noteEnvelope && b64(row.noteEnvelope) }
+            : {}),
+        sharedById: row.sharedById,
         recordDigest: recordDigestOf(row.record ?? null),
         record: storedRecord(row),
     };
@@ -2867,8 +2875,10 @@ export async function createLink(
             );
         case 'family-sharing':
             throw familySharing();
-        case 'ok':
-            return { link: linkView(result.link), changeSeq: result.changeSeq };
+        case 'ok': {
+            const made = { ...result.link, sharedById: result.link.sharedBy, makerId: userId };
+            return { link: linkView(made, userId), changeSeq: result.changeSeq };
+        }
     }
 }
 
@@ -2884,7 +2894,10 @@ export function linkExpiry(value: string | null | undefined) {
     return expiresAt;
 }
 
-/* Owners change a link's password (a fresh seal of the same secret) or expiry; the link stays the same. */
+/*
+ * Owners change a link's password (a fresh seal of the same secret) or expiry, and its maker what they
+ * noted about it; the link stays the same.
+ */
 export async function updateLink(
     userId: string,
     workspaceId: string,
@@ -2898,6 +2911,7 @@ export async function updateLink(
             secretEnvelope?: string;
         };
         expiresAt?: string | null;
+        noteEnvelope?: string | null;
     },
 ) {
     await requireMember(userId, workspaceId);
@@ -2917,6 +2931,10 @@ export async function updateLink(
               }
             : undefined,
         expiresAt: input.expiresAt === undefined ? undefined : linkExpiry(input.expiresAt),
+        noteEnvelope:
+            typeof input.noteEnvelope === 'string'
+                ? decodeEnvelope(input.noteEnvelope, SIZES.linkNote)
+                : input.noteEnvelope,
     });
     switch (result.status) {
         case 'not-found':
@@ -2930,13 +2948,14 @@ export async function updateLink(
         case 'forbidden':
             throw notYours();
         case 'ok':
-            return { link: linkView(result.link), changeSeq: result.changeSeq };
+            return { link: linkView(result.link, userId), changeSeq: result.changeSeq };
     }
 }
 
 export async function listNodeLinks(userId: string, workspaceId: string, nodeId: string) {
     await requireMember(userId, workspaceId);
-    return { links: (await driveRepository.listNodeLinks(workspaceId, nodeId)).map(linkView) };
+    const links = await driveRepository.listNodeLinks(workspaceId, nodeId);
+    return { links: links.map((row) => linkView(row, userId)) };
 }
 
 export async function revokeLink(userId: string, workspaceId: string, linkId: string) {
