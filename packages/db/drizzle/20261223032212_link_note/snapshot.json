@@ -1,0 +1,100 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "4148d82e-a950-4ef5-a19a-111b92b6d49e",
+    "prevIds": ["7c931cdf-0c1f-4869-9766-42abaf3e0336"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_links", "note_envelope"],
+            "writes": [
+                "s|col|public.drive_links.note_envelope",
+                "n|col|public.drive_links.note_envelope",
+                "e|col|public.drive_links.note_envelope"
+            ],
+            "reads": ["n|tbl|public.drive_links", "n|sch|public"]
+        },
+        {
+            "statementType": "add_check",
+            "statementTarget": ["table", "public", "drive_links"],
+            "writes": [
+                "s|ck|public.drive_links.drive_links_note_valid",
+                "n|ck|public.drive_links.drive_links_note_valid",
+                "e|ck|public.drive_links.drive_links_note_valid",
+                "n|con|public.drive_links.drive_links_note_valid"
+            ],
+            "reads": [
+                "n|tbl|public.drive_links",
+                "n|sch|public",
+                "n|col|public.drive_links.note_envelope"
+            ]
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "drive_links"],
+            "writes": ["s|ck|public.drive_links.drive_links_ended_empty"],
+            "reads": [
+                "n|tbl|public.drive_links",
+                "n|sch|public",
+                "n|col|public.drive_links.revoked_at",
+                "n|col|public.drive_links.token_hash",
+                "n|col|public.drive_links.link_envelope",
+                "n|col|public.drive_links.link_salt",
+                "n|col|public.drive_links.secret_envelope",
+                "n|col|public.drive_links.has_password",
+                "n|col|public.drive_links.expires_at",
+                "n|col|public.drive_links.use_count",
+                "n|col|public.drive_links.last_used_at",
+                "n|col|public.drive_links.note_envelope",
+                "n|col|public.drive_links.record",
+                "e|col|public.drive_links.revoked_at",
+                "e|col|public.drive_links.token_hash",
+                "e|col|public.drive_links.link_envelope",
+                "e|col|public.drive_links.link_salt",
+                "e|col|public.drive_links.secret_envelope",
+                "e|col|public.drive_links.has_password",
+                "e|col|public.drive_links.expires_at",
+                "e|col|public.drive_links.use_count",
+                "e|col|public.drive_links.last_used_at",
+                "e|col|public.drive_links.record"
+            ],
+            "sqlHash": "59fb18d1b1a911db"
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_links",
+                "name": "note_envelope",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_links",
+                "name": "drive_links_note_valid",
+                "value": "\"note_envelope\" is null or octet_length(\"note_envelope\") = 442",
+                "entityType": "checks"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"drive_links\",\"drive_links_ended_empty\"]",
+            "set": {
+                "value": "\"revoked_at\" is null or (\"token_hash\" is null and \"link_envelope\" = ''::bytea and \"link_salt\" = ''::bytea and \"secret_envelope\" is null and not \"has_password\" and \"expires_at\" is null and \"use_count\" = 0 and \"last_used_at\" is null and \"note_envelope\" is null and \"record\" is null)"
+            }
+        }
+    ]
+}

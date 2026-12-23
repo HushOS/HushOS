@@ -1374,6 +1374,7 @@ public actor FamilySync: FamilyJudge {
         forked.remove(groupId.lowercased())
         acceptedFamilies.remove(groupId.lowercased())
         checkedAccepted.remove(groupId.lowercased())
+        await vault.familyChecked(groupId, accepted: false)
         sweepCopies()
     }
 

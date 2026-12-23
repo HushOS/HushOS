@@ -23,4 +23,5 @@ pub(crate) mod policies;
 pub(crate) mod replaced_look;
 pub(crate) mod roster_calls;
 pub(crate) mod rotation_records;
+pub(crate) mod stored_family;
 pub(crate) mod succession_path;

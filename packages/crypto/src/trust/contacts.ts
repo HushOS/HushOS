@@ -160,7 +160,7 @@ export const EMPTY_SETTINGS: Settings = { version: 2, contacts: {} };
  */
 export type SettingsKeyEnvelope = { nonce: string; ciphertext: string };
 
-async function hkdf(ikm: Uint8Array<ArrayBuffer>, info: string) {
+export async function hkdf(ikm: Uint8Array<ArrayBuffer>, info: string) {
     const key = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
     return new Uint8Array(
         await crypto.subtle.deriveBits(

@@ -5204,11 +5204,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         });
         return `${origin}/s/${token}#${secret}`;
     }
-    /* Changes a link's password (a fresh seal of the same secret) or its expiry; the URL stays the same. */
+    /*
+     * Changes a link's password (a fresh seal of the same secret), its expiry or its maker's private
+     * note, sealed already (it is under the account's key, not the drive's); the URL stays the same.
+     */
     async function updateLink(
         node: DriveNode,
         link: LinkView,
-        input: { password?: string | null; expiresAt?: string | null },
+        input: {
+            password?: string | null;
+            expiresAt?: string | null;
+            noteEnvelope?: string | null;
+        },
     ) {
         let seal:
             | {
@@ -5245,6 +5252,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         keyEpoch: link.keyEpoch,
                         seal,
                         expiresAt: input.expiresAt,
+                        ...(input.noteEnvelope === undefined
+                            ? {}
+                            : { noteEnvelope: input.noteEnvelope }),
                     }),
                 { waits: !seal },
             )

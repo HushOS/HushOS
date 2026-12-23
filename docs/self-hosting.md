@@ -2609,6 +2609,12 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
+#### A private note on a link (`20261223032212_link_note`)
+
+- Adds the column `note_envelope` to `drive_links`, empty for every link there is, and clears it with the rest when a link ends. No row is read or rewritten. It waits at most five seconds for its lock (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
+- No app writes a note yet. A container of the previous release neither shows a note nor changes one.
+- Rolling back can leave the column.
+
 #### Ended shares and links (`20261223024606_ended_grants`)
 
 - **Take a backup first.** The migration clears the shares and links that ended before it for good: sealed keys, salts, password marks, dates, use counts and signed records. Only their ids, who and when they ended stay. What is cleared is still in backups from before, and in the database's files until Postgres vacuums the two tables, which it does by itself.

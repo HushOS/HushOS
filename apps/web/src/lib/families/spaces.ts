@@ -541,7 +541,7 @@ function walkFolder(
         show({ groupId, workspaceId, done: 0, error: null, unopened: null, retry: null });
         let area = areas.get(workspaceId);
         if (!area || area.groupId !== groupId) {
-            await syncLocked(familyContext(userId), groupId, { flush: false });
+            await syncLocked(familyContext(userId), groupId, { flush: false, unheld: true });
             area = areas.get(workspaceId);
         }
         if (!area || area.groupId !== groupId)
