@@ -1,0 +1,340 @@
+package com.hushos.app.data.vault
+
+import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.NewerFormat
+import com.hushos.app.data.drive.NotAuthenticated
+import com.hushos.app.data.drive.NotFound
+import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.families.familySharesDoc
+import com.hushos.app.data.families.familyUserIdOrNull
+import com.hushos.app.data.families.readToldList
+import com.hushos.app.data.families.servedRosters
+import com.hushos.app.data.transfers.rethrowIfCancelled
+import com.hushos.core.BackupAsked
+import com.hushos.core.BackupChange
+import com.hushos.core.BackupDevice
+import com.hushos.core.BackupMark
+import com.hushos.core.BackupPlace
+import com.hushos.core.BackupReading
+import com.hushos.core.BackupRow
+import com.hushos.core.BackupState
+import com.hushos.core.BackupVerdict
+import com.hushos.core.DocumentContext
+import com.hushos.core.backupRecordRead
+import com.hushos.core.base64urlDecode
+import com.hushos.core.base64urlEncode
+import com.hushos.core.documentOpen
+import com.hushos.core.documentSeal
+import java.util.UUID
+
+private const val BACKUP_KIND = "backup"
+private const val BACKUP_TRIES = 3
+
+/*
+ * The `backup` record of this account's own drive (docs/photos-design.md 3.3) as a phone uses it: which devices back photos up,
+ * to which folders, and who the person said may see what arrives there. Only it and Tags.kt write a document of the drive; what
+ * the record's changes mean is the core's.
+ *
+ * Each write is one set of changes made on the newest record there is, and made again on the next one when another device
+ * wrote first. None is prepared earlier and none waits on the phone: an answer the server didn't take is asked for again.
+ */
+class Backup internal constructor(private val vault: Vault) {
+    /* This device's id in the account, in place of the stored one: a test's own. */
+    internal var deviceId: String? = null
+    /* A yes is written right after the share it is for, so a look in between finds the share alone: the rest before the second. */
+    internal var rest: () -> Unit = { Thread.sleep(5_000) }
+
+    // Looking.
+
+    /*
+     * Whether photos may go up, for each spot this phone is about to send to: asked before a batch begins and again before one
+     * is finished. Somebody without a yes is looked at twice, some seconds apart, before anything is asked.
+     *
+     * Where the record is new to this phone, its other folders are looked at too, since the one question is about them all.
+     */
+    fun check(spots: List<BackupSpot>): BackupCheck {
+        val first = look(spots)
+        if (first.decisions.values.none { it == BackupDecision.Ask || it == BackupDecision.Wait(BackupState.AGAIN) }) return first
+        rest()
+        val second = look(spots)
+        return BackupCheck(second.decisions, second.question, first.restartedBy ?: second.restartedBy)
+    }
+
+    private fun look(wanted: List<BackupSpot>): BackupCheck {
+        var reading = read()
+        val restartedBy = if (reading.restarted()) reading.startedBy().orEmpty() else null
+        // Started again elsewhere, or tidied away by mistake: a phone that still backs up puts its own entry back.
+        val own = kept().let { kept -> kept.name?.takeIf { kept.to.isNotEmpty() }?.let { BackupChange.Device(it, kept.to) } }
+        if (reading.state() == BackupState.READY && own != null && entry(reading) == null) {
+            write { listOf(own) }
+            reading = read()
+        }
+        val met = reading.state() == BackupState.READY && reading.mark()?.agreed != true
+        val others = if (met) entry(reading)?.to.orEmpty().filter { place -> wanted.none { it.place == place } }.map { BackupSpot(it) } else emptyList()
+
+        val shown = reading.asked()
+        // An answer saved while this look runs counts from the next: a batch has one before it begins and one before it is finished.
+        val kept = kept()
+        val decisions = LinkedHashMap<BackupSpot, BackupDecision>()
+        val folders = ArrayList<BackupQuestion.Folder>()
+        val seen = ArrayList<BackupChange>()
+        for (spot in wanted + others) {
+            val sharing = sharing(spot)
+            fun without(folder: String) = sharing.openers(folder).filterNot { kept.hasAnswer(it, spot.place, shown) }
+            val everyone = sharing.openers(spot.into)
+            val open = without(spot.into)
+            decisions[spot] = when (val verdict = reading.check(spot.place, open.map { it.viewer })) {
+                is BackupVerdict.Go -> {
+                    // Named in the yes only by a look at the backup folder itself: a share of one year's would else lend its yes to one on them all.
+                    (reading.check(spot.place, without(spot.place.folder).map { it.viewer }) as? BackupVerdict.Go)?.let { seen += it.seen }
+                    BackupDecision.Go(everyone.filter { it.served }.map { it.who }.sorted())
+                }
+                is BackupVerdict.Ask -> {
+                    val asked = verdict.who.map { it.who }.toSet()
+                    folders += BackupQuestion.Folder(spot.place, if (verdict.first) everyone else open.filter { it.who in asked })
+                    BackupDecision.Ask
+                }
+                is BackupVerdict.Wait -> BackupDecision.Wait(verdict.state)
+                BackupVerdict.WaitUnknown -> BackupDecision.WaitUnknown
+            }
+        }
+        // Not worth failing over: the next look names them again.
+        if (seen.isNotEmpty()) try { write { seen } } catch (error: Exception) { error.rethrowIfCancelled() }
+        return BackupCheck(decisions, folders.takeIf { it.isNotEmpty() }?.let { BackupQuestion(it, shown, met) }, restartedBy)
+    }
+
+    /*
+     * The folders this phone backs up to, by its own entry in the record: another device may have moved one, and nothing here
+     * puts the old one back. As last seen while the record can't be gone by.
+     */
+    fun places(): List<BackupPlace> = entry(read())?.to ?: kept().to
+
+    /* Who can open a folder before this phone backs up to it; null for one nobody else can. */
+    fun questionAdding(place: BackupPlace): BackupQuestion? {
+        val reading = read()
+        val who = sharing(BackupSpot(place)).openers(place.folder)
+        return if (who.isEmpty()) null else BackupQuestion(listOf(BackupQuestion.Folder(place, who)), reading.asked(), first = false)
+    }
+
+    // Answering.
+
+    /* "Keep backing up here", to everything `question` named. */
+    fun answer(question: BackupQuestion): BackupSaved {
+        val saved = write(whole = true) { yeses(question) + if (question.first) listOf(BackupChange.Agree(question.asked)) else emptyList() }
+        if (saved == BackupSaved.Saved) keepAnswers(question)
+        return saved
+    }
+
+    /*
+     * The person changed where this phone backs up to: `change` is made on its entry as the record has it now. A folder others
+     * can open is added with the answer to `questionAdding`, in the one write. It counts as chosen once this says Saved.
+     */
+    fun choose(name: String, answering: BackupQuestion? = null, change: (List<BackupPlace>) -> List<BackupPlace>): BackupSaved {
+        val saved = write(whole = true, starts = true) { reading ->
+            val before = entry(reading)?.to ?: if (reading.state() == BackupState.READY) kept().to else emptyList()
+            val to = change(before)
+            if (to.isEmpty()) listOf(BackupChange.DropDevice(me()))
+            // The first folder's answer is about all there is, so meeting the record needs no second question.
+            else listOf(BackupChange.Device(name, to)) + answering?.let(::yeses).orEmpty() +
+                listOfNotNull(answering?.takeIf { before.isEmpty() }?.let { BackupChange.Agree(it.asked) })
+        }
+        if (saved == BackupSaved.Saved && answering != null) keepAnswers(answering)
+        return saved
+    }
+
+    /*
+     * The yes that letting somebody in was, written once the share or link is there: `who` is the person or the link, `share`
+     * the share that was made. `asked`: what the record said when the dialog was shown. Where it can't be saved, the person is
+     * asked before the next photo goes.
+     */
+    fun agreeTo(who: String, share: String?, at: List<BackupPlace>, asked: BackupAsked): BackupSaved {
+        if (!who.startsWith("link:") && share == null) throw BackupUntold()
+        return write(whole = true) { at.map { BackupChange.Yes(it, who.lowercase(), listOfNotNull(share?.lowercase()), asked) } }
+    }
+
+    /*
+     * "Choose again", for a record that can't be used: a new one in its place, with this phone's own entry and no yes, so every
+     * device asks again. The core refuses it before two looks agreed.
+     */
+    fun startAgain(name: String): BackupSaved {
+        val to = kept().to
+        return write(whole = true) { reading ->
+            if (reading.state() != BackupState.OLDER && reading.state() != BackupState.BROKEN) emptyList()
+            else listOf(BackupChange.Start(UUID.randomUUID().toString())) + if (to.isEmpty()) emptyList() else listOf(BackupChange.Device(name, to))
+        }
+    }
+
+    /* Somebody without a share is known to this phone alone: no yes in the record could name one (`keepAnswers`). */
+    private fun yeses(question: BackupQuestion): List<BackupChange> = question.folders.flatMap { folder ->
+        folder.who.filterNot { it.unlisted }.map { BackupChange.Yes(folder.place, it.who, it.shares, question.asked) }
+    }
+
+    @Synchronized
+    private fun keepAnswers(question: BackupQuestion) {
+        val kept = kept()
+        // Of this record, at this count: whatever is older holds nothing any more. A first record's id is the write's own.
+        val record = question.asked.record ?: kept.mark?.id
+        val undone = question.asked.undone
+        val now = question.folders.flatMap { folder -> folder.who.filter { it.unlisted }.map { BackupKept.Answered(folder.place, it.who, record, undone) } }
+        keep(kept.copy(answered = (kept.answered.filter { it.record == record && it.undone == undone } + now).distinct()))
+    }
+
+    // The record.
+
+    /* The device this phone is in the account. */
+    private fun me(): String = (deviceId ?: Shared.deviceIdentity(vault.context)?.takeIf { it.userId.equals(vault.api.session.userId, ignoreCase = true) }?.deviceId)
+        ?.lowercase() ?: throw NotAuthenticated()
+
+    private fun entry(reading: BackupReading): BackupDevice? = me().let { me -> reading.devices().firstOrNull { it.id == me } }
+
+    /* The record as the server has it now, judged by what this phone saw before. No answer is that, and nothing else. */
+    internal fun read(): BackupReading {
+        val row = row()
+        return synchronized(this) {
+            val kept = kept()
+            val reading = backupRecordRead(row, kept.mark, me())
+            val mark = reading.mark()
+            if (mark != null && BackupKept.follows(kept.mark, mark)) {
+                val entry = entry(reading)
+                keep(if (entry == null) kept.copy(mark = mark) else kept.copy(mark = mark, name = entry.name, to = entry.to))
+            }
+            reading
+        }
+    }
+
+    private fun row(): BackupRow {
+        val (envelope, version) = try {
+            vault.api.document(vault.workspaceId, BACKUP_KIND) ?: return BackupRow.Missing
+        } catch (_: Unreachable) {
+            return BackupRow.NoAnswer
+        } catch (error: ApiError) {
+            if (error.status >= 500) return BackupRow.NoAnswer
+            throw error
+        } catch (_: NewerFormat) {
+            // Sealed as only a later app reads it: waited for, never taken for broken, which could be written over.
+            return BackupRow.NoAnswer
+        }
+        // Not opened: the core says what that means. No age: nothing writes a yes before its share, so nothing waits to be tidied.
+        val opened = runCatching { documentOpen(context(vault.workspaceId, version.toULong()), vault.workspaceKey(), base64urlDecode(envelope)) }.getOrNull()
+        return BackupRow.Served(version.toULong(), opened, null)
+    }
+
+    private fun context(drive: String, version: ULong) = DocumentContext(drive, BACKUP_KIND, version)
+
+    /*
+     * Makes `changes` on the newest record and sends it, and again on the next one when another device wrote first. `whole`: all
+     * of them stand or nothing is sent. `starts`: begins the account's first record where there is none.
+     */
+    private fun write(whole: Boolean = false, starts: Boolean = false, changes: (BackupReading) -> List<BackupChange>): BackupSaved = vault.writing {
+        val drive = vault.workspaceId
+        repeat(BACKUP_TRIES) {
+            val reading = read()
+            val state = reading.state()
+            val begins = starts && state == BackupState.NEW
+            val write = reading.change((if (begins) listOf(BackupChange.Start(UUID.randomUUID().toString())) else emptyList()) + changes(reading))
+            if (write.full) return@writing BackupSaved.Full
+            if (whole && false in write.applied) return@writing if (state == BackupState.READY || begins) BackupSaved.AskAgain else BackupSaved.Wait(state)
+            val document = write.document
+            if (document == null) {
+                // Nothing to send, so its mark counts at once.
+                write.mark?.let { keepWrite(it, null) }
+                return@writing if (state == BackupState.READY || state == BackupState.NEW) BackupSaved.Saved else BackupSaved.Wait(state)
+            }
+            val envelope = documentSeal(context(drive, write.over + 1uL), vault.workspaceKey(), document)
+            try {
+                vault.api.putDocument(drive, BACKUP_KIND, write.over.toInt(), base64urlEncode(envelope))
+            } catch (error: ApiError) {
+                if (error.status != 409 || error.code != "stale") throw error
+                return@repeat
+            }
+            // Only now that the server took it: kept after a stale one, it would say the person agreed to a record that was never written.
+            write.mark?.let { keepWrite(it, document) }
+            return@writing BackupSaved.Saved
+        }
+        BackupSaved.AskAgain
+    }
+
+    /* The mark of a write, and this phone's entry as it was written: read back from the document, as any device will. */
+    @Synchronized
+    private fun keepWrite(mark: BackupMark, document: String?) {
+        val kept = kept()
+        if (!BackupKept.follows(kept.mark, mark)) return
+        if (document == null) return keep(kept.copy(mark = mark))
+        val entry = entry(backupRecordRead(BackupRow.Served(mark.version, document, null), null, me()))
+        keep(kept.copy(mark = mark, name = entry?.name, to = entry?.to.orEmpty()))
+    }
+
+    // What this phone keeps.
+
+    private val key get() = "backup:${vault.api.session.userId}"
+
+    /* Held here as well, so a phone whose disk refuses goes by what it saw until it stops. */
+    private var held: BackupKept? = null
+
+    @Synchronized
+    private fun kept(): BackupKept = held ?: (vault.mirror.document(key)?.let { runCatching { BackupKept.of(it) }.getOrNull() } ?: BackupKept()).also { held = it }
+
+    private fun keep(kept: BackupKept) {
+        if (kept == held) return
+        held = kept
+        vault.keepDocument(key, kept.json())
+    }
+
+    // Who can open it.
+
+    /*
+     * The sharing of `spot`'s folder and of everything above it, as the server says now, and by this phone's own sealed list
+     * beside it: a server that leaves somebody out must not make the list shorter. Thrown where it can't be told.
+     */
+    private fun sharing(spot: BackupSpot): FolderSharing {
+        val space = spot.place.space
+        val page = vault.api.children(spot.into, space, null)
+        val rows = page.ancestors + page.folder
+        val path = FolderSharing.path(spot.into, rows)
+        // Opened, each under the one above it, or the server could name any folders it likes.
+        val known = knownAbove(spot.into)
+        vault.openFolder(page, space)
+        for (row in rows) {
+            val held = vault.item(row.workspaceId, row.id)
+            if (held == null || !row.workspaceId.equals(space, ignoreCase = true) || !held.node.parentId.equals(row.parentId, ignoreCase = true)) throw BackupUntold()
+        }
+        val shares = HashMap<String, List<com.hushos.app.data.trust.OwnedShare>>()
+        val links = HashMap<String, List<com.hushos.app.data.drive.LinkView>>()
+        for (id in path + (known - path.toSet())) try {
+            shares[id] = vault.api.shares(id, space)
+            links[id] = vault.api.links(id, space)
+        } catch (gone: NotFound) {
+            // One that is above it on this phone alone, and there no more, has none.
+            if (id in path) throw gone
+        }
+        return FolderSharing(path, known, shares, links, noted(space), vault.familyOf(space))
+    }
+
+    /* The folders above `id` by this phone's own copy of the tree. */
+    private fun knownAbove(id: String): List<String> {
+        val above = ArrayList<String>()
+        var at = vault.parents[id]?.lowercase()
+        while (at != null && at !in above) {
+            above += at
+            at = vault.parents[at]?.lowercase()
+        }
+        return above
+    }
+
+    /* Whom the account's own sealed list has the drive's items shared with: the settings' ledger, or the family folder's list. */
+    private fun noted(space: String): List<FolderSharing.Noted> {
+        if (vault.isFamilyWorkspace(space)) {
+            val ws = space.lowercase()
+            val group = vault.familyOf(ws) ?: throw BackupUntold()
+            val user = vault.familyUserIdOrNull() ?: throw BackupUntold()
+            val read = vault.readToldList(ws, vault.familySharesDoc(ws) { vault.families.servedRosters(group) }) { vault.familyShares.read(user, ws).mark }
+            vault.familyShares.keepMark(user, ws, read.checked.mark)
+            return read.checked.list?.entries.orEmpty().map { FolderSharing.Noted(it.nodeId, it.grantee) }
+        }
+        if (!space.equals(vault.workspaceId, ignoreCase = true)) throw BackupUntold()
+        val ledger = vault.loadSettings().ledger
+        return ledger.shares.flatMap { (node, people) -> people.map { FolderSharing.Noted(node, it) } } +
+            ledger.links.map { (link, node) -> FolderSharing.Noted(node, "link:$link") }
+    }
+}

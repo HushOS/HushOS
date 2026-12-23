@@ -173,6 +173,25 @@ const PHONE: &str = "11111111-0000-4000-8000-000000000001";
 const SPACE: &str = "77777777-0000-4000-8000-000000000001";
 const FOLDER: &str = "88888888-0000-4000-8000-000000000001";
 
+/// A device follows its entry here when another one moved the folder. One that
+/// can't be gone by names nobody: a phone that took its folders from it would
+/// follow a record that was replaced.
+#[test]
+fn the_devices_are_those_of_a_record_that_can_be_gone_by() {
+    let to = vec![BackupPlace { space: SPACE.into(), folder: FOLDER.into() }];
+    let start = BackupChange::Start { id: FOLDER.into() };
+    let device = BackupChange::Device { name: "Maya’s phone".into(), to: to.clone() };
+    let first = backup_record_read(BackupRow::Missing, None, PHONE.into());
+    assert_eq!((first.devices(), first.asked().record), (vec![], None));
+    let document = first.change(vec![start, device]).expect("a write").document;
+    let served = BackupRow::Served { version: 1, document, age: None };
+    let read = backup_record_read(served.clone(), None, SPACE.into());
+    let entry = BackupDevice { id: PHONE.into(), name: "Maya’s phone".into(), to };
+    assert_eq!((read.devices(), read.asked().record), (vec![entry], Some(FOLDER.into())));
+    let seen = BackupMark { version: 9, id: Some(FOLDER.into()), agreed: true, past: vec![], unread: None };
+    assert_eq!(backup_record_read(served, Some(seen), PHONE.into()).devices(), vec![]);
+}
+
 /// In bytes, not letters: an ä is two.
 #[test]
 fn a_record_of_exactly_the_document_s_limit_is_written_and_one_byte_more_is_not() {

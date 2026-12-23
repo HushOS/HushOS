@@ -299,6 +299,8 @@ class FakeDrive : AutoCloseable {
     private val nodes = LinkedHashMap<String, Node>()
     private val objects = HashMap<String, ByteArray>()
     private val workspaceKeys = HashMap<String, ByteArray>()
+    /* What the account's own documents are sealed under. */
+    val workspaceKey: ByteArray get() = synchronized(lock) { workspaceKeys.getValue(workspace) }
     private val owners = HashMap<String, Person>()
     private var nextEpoch = 10L
     /* Epochs are drawn past `epoch` from now, as they are once a change ran to it. */
