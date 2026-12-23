@@ -934,18 +934,18 @@ changed(
     },
 );
 
-/* ---- The keys photo tags were made with ---- */
+/* ---- The keys photo tags were made with before ---- */
 
-const addKey = (n: number): BackupChange => ({ do: 'key', key: photoKey(n) });
+/* `n` was replaced: 99 is the one in use. */
+const addKey = (n: number): BackupChange => ({
+    do: 'old-key',
+    key: photoKey(n),
+    now: photoKey(99),
+});
 const keys = (...ns: number[]) => ({ keys: ns.map(photoKey) });
-changed('the first key of photo tags', {}, [addKey(1)], keys(1));
-changed('a new account key, and the one before stays', keys(1), [addKey(2)], keys(1, 2));
-changed(
-    'a device that has yet to hear of the new account key changes nothing',
-    keys(1, 2),
-    [addKey(1)],
-    null,
-);
+changed('the first key of photo tags that was replaced', {}, [addKey(1)], keys(1));
+changed('another was replaced, and the one before stays', keys(1), [addKey(2)], keys(1, 2));
+changed('a key another device added already changes nothing', keys(1, 2), [addKey(1)], null);
 changed(
     'eight are kept, and the oldest goes',
     keys(1, 2, 3, 4, 5, 6, 7),
@@ -965,6 +965,13 @@ cases.push(
         mark: mark(5),
         reading: reading('ready', mark(5)),
         keys: keys(1, 2).keys,
+    },
+    {
+        name: 'the newest eight of a record of an app that keeps more',
+        row: row(5, record(keys(1, 2, 3, 4, 5, 6, 7, 8, 9, 10))),
+        mark: mark(5),
+        reading: reading('ready', mark(5)),
+        keys: keys(3, 4, 5, 6, 7, 8, 9, 10).keys,
     },
     {
         name: 'no keys from a record that can’t be gone by',

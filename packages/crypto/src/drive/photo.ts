@@ -205,7 +205,7 @@ function read(body: Uint8Array): PhotoDetails {
 
 /*
  * The key `owner`'s tags are made with, which leads back to nothing: not to the account key it comes from.
- * A new account key ends every tag, so the sealed `backup` record keeps these (its `key` change).
+ * A new account key ends every tag, so the sealed `backup` record keeps the ones before (`old-key`).
  */
 export function photoTagKey(owner: PhotoOwner) {
     const userId = owner.userId.toLowerCase();
@@ -277,6 +277,8 @@ async function sealBody(
 }
 /* The body, `later` for one a later app sealed, or null for one that isn't this object's. */
 async function openBody(value: string, contentKey: Uint8Array, ctx: PhotoContext) {
+    // Before the value is looked at, as in the core: a wrong key is a mistake whatever it says.
+    if (contentKey.length !== 32) throw new CryptoError('Invalid content key.');
     if (/^[1-9]\d*\./.test(value) && !value.startsWith(PREFIX)) return 'later' as const;
     if (value.length !== PREFIX.length + base64urlLength(SEALED_BYTES) || !value.startsWith(PREFIX))
         return null;

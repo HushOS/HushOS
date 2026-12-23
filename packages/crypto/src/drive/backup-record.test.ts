@@ -447,6 +447,7 @@ test('it is sealed for its own drive, kind and version', async () => {
 });
 
 test('a change that names nobody, or nothing, is a mistake of the app’s', () => {
+    const tagKey = (n: number) => encode(new Uint8Array(32).fill(n));
     const { phone } = both();
     const place = { ...SUMMER };
     const asked = phone.asks();
@@ -458,12 +459,16 @@ test('a change that names nobody, or nothing, is a mistake of the app’s', () =
         yes(SAM, { ...asked, record: 'record' }),
         { do: 'take-back', space: place.space, folder: 'Summer', who: SAM },
         { do: 'drop-device', id: 'phone' },
-        { do: 'key', key: encode(new Uint8Array(31)) },
+        { do: 'old-key', key: encode(new Uint8Array(31)), now: tagKey(1) },
+        { do: 'old-key', key: tagKey(1), now: encode(new Uint8Array(31)) },
+        // The one in use.
+        { do: 'old-key', key: tagKey(1), now: tagKey(1) },
         { do: 'moved', from: place, to: { ...place, folder: 'Summer' } },
         { do: 'moved', from: { ...place, space: '' }, to: place },
         { do: 'device', name: 'a', to: [{ ...place, space: '' }] },
         { do: 'told', family: uuid(1), add: ['Nora'], gone: [] },
     ];
-    for (const change of wrong) expect(() => phone.write([change])).toThrow(/backup|yes names|key of photo tags/);
+    for (const change of wrong)
+        expect(() => phone.write([change])).toThrow(/backup|yes names|key of photo tags/);
     expect(() => changeBackupRecord(readBackupRecord(null, null, 'phone'), [])).toThrow(/backup/);
 });

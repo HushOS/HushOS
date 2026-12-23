@@ -317,7 +317,7 @@ fn associated(domain: &str, ctx: &PhotoContext, more: &[&str]) -> CoreResult<Vec
 
 /// The key `owner`'s tags are made with, which leads back to nothing: not to
 /// the account key it comes from. A new account key ends every tag, so the
-/// sealed `backup` record keeps these ([`crate::BackupChange::Key`]).
+/// sealed `backup` record keeps the ones before ([`crate::BackupChange::OldKey`]).
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn photo_tag_key(owner: PhotoOwner) -> CoreResult<SecretBytes> {
     tag_key(&owner)
@@ -726,7 +726,12 @@ mod tests {
         assert!(!by(&seal_body(&body, &key, &at, &random(NONCE_BYTES)).unwrap(), &at, &[&kept]));
         body[PRINT] ^= 1;
         assert!(!by(&seal_body(&body, &key, &ctx, &random(NONCE_BYTES)).unwrap(), &ctx, &[&kept]));
-        assert!(photo_tagged_before(value, key, ctx, vec![SecretBytes::new(vec![0; 31])]).is_err());
+        assert!(photo_tagged_before(value, key.clone(), ctx.clone(), vec![SecretBytes::new(vec![0; 31])])
+            .is_err());
+        // A later app's value says nothing here, and a wrong content key is a mistake with that one too.
+        let later = || "2.".to_owned();
+        assert!(!by(&later(), &ctx, &[&kept]));
+        assert!(photo_tagged_before(later(), key[1..].to_vec(), ctx, vec![kept]).is_err());
     }
 
     #[test]

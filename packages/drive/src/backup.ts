@@ -3,22 +3,19 @@ import { DriveApiError } from './api';
 import type { DriveNode, Rpc } from './client';
 import {
     BACKUP_DOCUMENT,
-    changeBackupRecord,
     isBackupId,
-    readBackupRecord,
     type BackupAsked,
     type BackupChange,
     type BackupMark,
     type BackupPlace,
-    type BackupReading,
-    type BackupRow,
 } from '@hushos/crypto/backup-record';
 
 /*
  * The `backup` record (docs/photos-design.md 3.3) as a browser uses it. A browser backs nothing up. It
  * says who will see new photos before somebody is let into a folder a phone backs up to, and writes the
  * answer into the record, so the phone doesn't ask again. What is in the record, and what of it counts,
- * is decided in packages/crypto/src/drive/backup-record.ts.
+ * is decided in packages/crypto/src/drive/backup-record.ts, in the crypto worker: keys are in the record,
+ * so the page is told of folders and devices alone.
  *
  * The yes is written once, right after the share or link was made, and names it. Never before: only the
  * device that shares goes by a yes without its share, and this one sends no photos. So nothing is left
@@ -49,6 +46,8 @@ export type FolderPath = { name: string; above: string[] };
 /* The folder a phone makes in the backup folder for each year. */
 const YEAR = /^\d{4}$/;
 const TRIES = 3;
+/* What a page may change: it has no keys. */
+type PageChange = Exclude<BackupChange, { do: 'old-key' }>;
 /* Two phones of one name are said once. */
 const name = (devices: string[], device: string) => {
     if (!devices.includes(device)) devices.push(device);
@@ -84,24 +83,17 @@ export function createBackupRecord(deps: {
         if (follows(marks.read(), mark)) marks.write(mark);
     };
 
-    async function row(): Promise<BackupRow> {
-        const drive = deps.drive();
-        const { document } = await api.document(drive, BACKUP_DOCUMENT);
-        if (!document) return null;
-        const { version, envelope } = document;
-        const opened = await rpc('driveOpenDocument', {
-            workspaceId: drive,
-            kind: BACKUP_DOCUMENT,
-            version,
-            envelope,
-        }).catch(() => null);
-        // No age: a browser leaves the clearing up to the phones.
-        return { version, document: opened?.document ?? null, age: null };
+    /* The record as the server has it now, and what this browser knows of it, for the worker. */
+    async function row(me: string) {
+        const workspaceId = deps.drive();
+        const { document } = await api.document(workspaceId, BACKUP_DOCUMENT);
+        const row = document && { version: document.version, envelope: document.envelope };
+        return { workspaceId, row, mark: marks.read(), me };
     }
-    async function look(me: string): Promise<BackupReading> {
-        const reading = readBackupRecord(await row(), marks.read(), me);
-        if (reading.mark) keep(reading.mark);
-        return reading;
+    async function look() {
+        const seen = await rpc('driveReadBackup', await row(''));
+        if (seen.mark) keep(seen.mark);
+        return seen;
     }
 
     /*
@@ -116,7 +108,7 @@ export function createBackupRecord(deps: {
     ): Promise<BackupSaid | null> {
         const among = [items].flat().filter(({ kind }) => kind === 'folder');
         if (!among.length) return null;
-        const { record } = await marks.alone(() => look(''));
+        const { record } = await marks.alone(look);
         if (!record) return null;
         const folders: BackupFolder[] = [];
         for (const { name: device, to } of record.devices)
@@ -149,7 +141,7 @@ export function createBackupRecord(deps: {
 
     /* The folders this account's devices back up to in a family's spaces, for leaving it. */
     async function inside(space: (id: string) => boolean): Promise<BackupFolder[]> {
-        const { record } = await marks.alone(() => look(''));
+        const { record } = await marks.alone(look);
         const folders: BackupFolder[] = [];
         for (const { name: device, to } of record?.devices ?? [])
             for (const place of to) {
@@ -166,24 +158,19 @@ export function createBackupRecord(deps: {
     }
 
     /* Makes `changes` on the newest record there is, and again on the next one when another device wrote first. */
-    function change(changes: readonly BackupChange[]): Promise<boolean[]> {
+    function change(changes: readonly PageChange[]): Promise<boolean[]> {
         return marks.alone(async () => {
-            const drive = deps.drive();
             const me = idOf(await deps.device());
             for (let tries = 0; tries < TRIES; tries++) {
-                const reading = await look(me);
-                if (!reading.record) break;
-                const write = changeBackupRecord(reading, changes);
-                if (!write.document) return write.applied;
-                const { envelope, workspaceKeyVersion } = await rpc('driveSealDocument', {
-                    workspaceId: drive,
-                    kind: BACKUP_DOCUMENT,
-                    version: write.over + 1,
-                    document: write.document,
-                });
+                const at = await row(me);
+                const { mark, write } = await rpc('driveChangeBackup', { ...at, changes });
+                if (mark) keep(mark);
+                if (!write) break;
+                if (!write.sealed) return write.applied;
+                const { over, envelope, workspaceKeyVersion } = write.sealed;
                 try {
-                    await api.putDocument(drive, BACKUP_DOCUMENT, {
-                        version: write.over,
+                    await api.putDocument(at.workspaceId, BACKUP_DOCUMENT, {
+                        version: over,
                         envelope,
                         keyVersion: workspaceKeyVersion,
                     });
@@ -233,10 +220,10 @@ export function createBackupRecord(deps: {
         const now = (place: BackupPlace) =>
             folders.find(({ from }) => from.space === place.space && from.folder === place.folder)
                 ?.to ?? (folders.length ? null : place);
-        const yeses = (said?.folders ?? []).flatMap(({ place }): BackupChange[] => {
+        const yeses = (said?.folders ?? []).flatMap(({ place }): PageChange[] => {
             const at = now(place);
             if (!at) return [];
-            return open.flatMap(({ who, shares }): BackupChange[] => {
+            return open.flatMap(({ who, shares }): PageChange[] => {
                 const [kind, id] = who.split(':') as [string, string];
                 if (kind === 'person' && !shares.length) return [];
                 return [
@@ -252,7 +239,7 @@ export function createBackupRecord(deps: {
         });
         if (!folders.length && !yeses.length) return true;
         const applied = await change([
-            ...folders.map(({ from, to }): BackupChange => ({ do: 'moved', from, to })),
+            ...folders.map(({ from, to }): PageChange => ({ do: 'moved', from, to })),
             ...yeses,
         ]).catch(() => null);
         return applied !== null && applied.slice(folders.length).every(Boolean);

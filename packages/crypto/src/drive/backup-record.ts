@@ -27,7 +27,7 @@ const VERSION = 1;
  */
 export const BACKUP_SHARE_WAIT_SECONDS = 600;
 /*
- * How many keys of photo tags the record keeps, the oldest going first. Files tagged under one that went
+ * How many earlier keys of photo tags count, the oldest going first. Files tagged under one that went
  * are compared by what is in them.
  */
 const KEYS_MOST = 8;
@@ -129,11 +129,11 @@ export type BackupChange =
     /* Members the person has been told of, and ones who are in the family no more. */
     | { do: 'told'; family: string; add: readonly string[]; gone: readonly string[] }
     /*
-     * The key this account's photo tags are made with now (photoTagKey). A new account key ends every tag,
-     * and with it the record tells which files are the person's own all the same. Each device that backs up
-     * adds its own.
+     * A key this account's photo tags were made with before its account key was replaced (photoTagKey), so
+     * that its own files are known all the same. Never `now`, the one in use: a new account key keeps the
+     * workspace key, so whoever had the old one can still open this record.
      */
-    | { do: 'key'; key: string }
+    | { do: 'old-key'; key: string; now: string }
     /*
      * Drops the devices that aren't among `devices`, the account's own (null if not known), and each yes
      * whose share never came: after any `seen` of the same write, which names one.
@@ -171,7 +171,7 @@ export type BackupRecord = {
     devices: Device[];
     folders: Folder[];
     families: Family[];
-    /* The keys photo tags were made with, oldest first, in base64url. */
+    /* The keys photo tags were made with before, oldest first, in base64url. */
     keys?: string[];
 };
 
@@ -318,11 +318,30 @@ export function readBackupRecord(
 }
 
 /*
- * The keys this account's photo tags were made with, for photoTaggedBefore; none without a record that can
- * be gone by.
+ * The keys this account's photo tags were made with before, for photoTaggedBefore: the newest eight,
+ * whatever another app kept. None without a record that can be gone by.
  */
 export const backupPhotoKeys = ({ record }: BackupReading) =>
-    (record?.keys ?? []).map((key) => decode(key, 32));
+    (record?.keys ?? []).slice(-KEYS_MOST).map((key) => decode(key, 32));
+
+/*
+ * What a page is told of the record: which folders the person's devices back up to, and what an answer
+ * names it by. The whole record stays in the crypto worker, for keys are in it.
+ */
+export type BackupSeen = {
+    /* What to keep, as in BackupReading. */
+    mark: BackupMark | null;
+    /* Null when there is none to go by. */
+    record: Pick<BackupRecord, 'id' | 'undone' | 'devices'> | null;
+};
+export const backupSeen = ({ mark, record }: BackupReading): BackupSeen => ({
+    mark,
+    record: record && {
+        id: record.id,
+        undone: record.undone,
+        devices: record.devices.map(({ id, name, to }) => ({ id, name, to: to.map(pick) })),
+    },
+});
 
 const samePlace = (a: BackupPlace) => (b: BackupPlace) =>
     a.space === b.space && a.folder === b.folder;
@@ -483,11 +502,14 @@ function apply(
             family.told = union(family.told, change.add).filter((id) => !change.gone.includes(id));
             return true;
         }
-        case 'key': {
-            if (!isPhotoKey(change.key)) throw new CryptoError('This isn’t a key of photo tags.');
+        case 'old-key': {
+            if (!isPhotoKey(change.key) || !isPhotoKey(change.now))
+                throw new CryptoError('This isn’t a key of photo tags.');
+            if (change.key === change.now)
+                throw new CryptoError('This key of photo tags is still in use.');
             const keys = record.keys ?? [];
-            // Where it is already it stays: two devices of which one has yet to hear of the new account key
-            // would write in turns for ever.
+            // Where it is already it stays: the device that replaced the account key adds it, and so does
+            // every other as it finds the new one.
             if (!keys.includes(change.key)) record.keys = [...keys, change.key].slice(-KEYS_MOST);
             return true;
         }

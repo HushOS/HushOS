@@ -1,4 +1,5 @@
 import {
+    backupSeen,
     changeBackupRecord,
     checkBackupFolder,
     readBackupRecord,
@@ -88,19 +89,34 @@ function setup() {
             return { document: {} as DocumentView };
         },
     };
+    /* The crypto worker without its seal: the real one is in packages/crypto (session.ts). */
     const rpc = (async (
         operation: string,
-        input: { version: number; envelope: string; document: unknown },
+        input: {
+            row: { version: number; envelope: string } | null;
+            mark: BackupMark | null;
+            me: string;
+            changes: BackupChange[];
+        },
     ) => {
-        if (operation === 'driveSealDocument')
-            return {
-                envelope: JSON.stringify({ version: input.version, document: input.document }),
-                workspaceKeyVersion: 1,
-            };
-        const { version, document } = JSON.parse(input.envelope) as Row;
+        const served = input.row && (JSON.parse(input.row.envelope) as Row);
         // As the seal does: another version's bytes don't open.
-        if (version !== input.version) throw new Error('This document could not be opened.');
-        return { document };
+        const opens = served?.version === input.row?.version;
+        const read = readBackupRecord(
+            served && {
+                version: input.row!.version,
+                document: opens ? served.document : null,
+                age: null,
+            },
+            input.mark,
+            input.me,
+        );
+        if (operation === 'driveReadBackup') return backupSeen(read);
+        if (!read.record) return { ...backupSeen(read), write: null };
+        const { document, over, applied, mark } = changeBackupRecord(read, input.changes);
+        const envelope = JSON.stringify({ version: over + 1, document });
+        const sealed = document && { over, envelope, workspaceKeyVersion: 1 };
+        return { ...backupSeen(read), write: { applied, sealed, mark } };
     }) as unknown as Rpc;
     const browser = createBackupRecord({
         api: api as never,
@@ -209,11 +225,15 @@ describe('the yes', () => {
     });
 
     test('falls away when a phone took one back after the dialog was opened', async () => {
-        const { browser, phone, asks } = backingUp();
+        const { browser, server, phone, asks } = backingUp();
         const said = (await browser.said(summer))!;
+        const old = server.row!;
         phone([{ do: 'take-back', ...place, who: `person:${SAM}` }]);
         expect(await browser.agreed(said, 'person', SAM, SHARE)).toBe(false);
         expect(asks(`person:${SAM}`, [SHARE])).toBe('ask');
+        // Nothing was written, and the record it was asked of is remembered all the same.
+        server.onRead = () => old;
+        expect(await browser.said(summer)).toBeNull();
     });
 
     test('that the server never took leaves the record as readable as before', async () => {

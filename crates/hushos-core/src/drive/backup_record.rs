@@ -33,7 +33,7 @@ const SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 /// is cleared away after this long. Only tidying: the time is the server's word.
 const SHARE_WAIT_SECONDS: u64 = 600;
 
-/// How many keys of photo tags the record keeps, the oldest going first. Files
+/// How many earlier keys of photo tags count, the oldest going first. Files
 /// tagged under one that went are compared by what is in them.
 const KEYS_MOST: usize = 8;
 
@@ -203,12 +203,13 @@ pub enum BackupChange {
         add: Vec<String>,
         gone: Vec<String>,
     },
-    /// The key this account's photo tags are made with now
-    /// ([`crate::photo_tag_key`]). A new account key ends every tag, and with
-    /// it the record tells which files are the person's own all the same. Each
-    /// device that backs up adds its own.
-    Key {
+    /// A key this account's photo tags were made with before its account key
+    /// was replaced ([`crate::photo_tag_key`]), so that its own files are known
+    /// all the same. Never `now`, the one in use: a new account key keeps the
+    /// workspace key, so whoever had the old one can still open this record.
+    OldKey {
         key: SecretBytes,
+        now: SecretBytes,
     },
     /// Drops the devices that aren't among `devices`, the account's own (none
     /// if not known), and each yes whose share never came: after any `Seen` of
@@ -556,12 +557,12 @@ impl BackupReading {
             .collect()
     }
 
-    /// The keys this account's photo tags were made with, for
-    /// [`crate::photo_tagged_before`]; none without a record that can be gone by.
+    /// The keys this account's photo tags were made with before, for
+    /// [`crate::photo_tagged_before`]: the newest eight, whatever another app
+    /// kept. None without a record that can be gone by.
     pub fn photo_keys(&self) -> Vec<SecretBytes> {
-        self.record
-            .as_ref()
-            .map_or_else(Vec::new, |record| list(record, "keys").iter().filter_map(photo_key).collect())
+        let keys = self.record.as_ref().map_or(&[][..], |record| list(record, "keys"));
+        keys[keys.len().saturating_sub(KEYS_MOST)..].iter().filter_map(photo_key).collect()
     }
 
     /// What a question shown now is an answer to.
@@ -886,14 +887,17 @@ fn apply(
             families[at]["told"] = json!(told);
             Ok(true)
         }
-        BackupChange::Key { key } => {
-            if key.len() != KEY_BYTES {
+        BackupChange::OldKey { key, now } => {
+            if key.len() != KEY_BYTES || now.len() != KEY_BYTES {
                 return Err(input("This isn’t a key of photo tags."));
+            }
+            if key == now {
+                return Err(input("This key of photo tags is still in use."));
             }
             let key = json!(encode(&key));
             let keys = list_mut(record, "keys");
-            // Where it is already it stays: two devices of which one has yet to hear of the new account key
-            // would write in turns for ever.
+            // Where it is already it stays: the device that replaced the account key adds it, and so does every
+            // other as it finds the new one.
             if !keys.contains(&key) {
                 keys.push(key);
                 keys.drain(..keys.len().saturating_sub(KEYS_MOST));

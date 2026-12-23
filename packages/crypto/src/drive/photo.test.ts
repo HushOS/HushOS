@@ -110,6 +110,11 @@ describe('the sealed photo value', () => {
         body[46]! ^= 1;
         expect(await photoTaggedBefore(await valueOf(body), key, ctx, [kept])).toBe(false);
         await expect(photoTaggedBefore(value, key, ctx, [kept.slice(1)])).rejects.toThrow();
+        // A later app's value says nothing here, and a wrong content key is a mistake with that one too.
+        expect(await photoTaggedBefore('2.', key, ctx, [kept])).toBe(false);
+        await expect(photoTaggedBefore('2.', key.slice(1), ctx, [kept])).rejects.toThrow(
+            'content key',
+        );
     });
 
     it('is one’s own only under one’s own tag for this object', async () => {

@@ -56,6 +56,8 @@ import { openRecovery } from '../src/account/recovery';
 import {
     openPhoto,
     PHOTO_BODY_BYTES,
+    photoTaggedBefore,
+    photoTagKey,
     refillPhoto,
     sealPhoto,
     UNKNOWN_PHOTO,
@@ -2197,16 +2199,35 @@ export async function verdict(target: Target, data: Uint8Array): Promise<Verdict
  * The sealed `photo` value (src/drive/photo.ts). Starting with a printable byte, or empty: the value's own
  * text, a character a byte. Anything else is a body, cut or filled with zeros to its 131 bytes, sealed as a
  * writer would and opened. Nothing is skipped. Invariants: whatever the body says, it opens;
- * what was read seals and reads the same again; filling in nothing leaves every byte.
+ * what was read seals and reads the same again; filling in nothing leaves every byte; the owner's key among
+ * the ones before knows exactly the owner's own; and a content key too short is refused whatever the value says.
  */
 async function photo(data: Uint8Array): Promise<Verdict> {
     const cases = photoCases();
     const key = decode(cases.contentKey, 32);
     const ctx = { workspaceId: cases.workspaceId, objectId: cases.objectId };
     const owner = { userId: cases.userId, accountKey: decode(cases.accountKey, 32) };
+    const tagKeys = [new Uint8Array(32).fill(7), await photoTagKey(owner)];
+    const open = async (value: string) => {
+        const short = key.slice(1);
+        const refused = (work: Promise<unknown>) =>
+            work.then(
+                () => false,
+                () => true,
+            );
+        invariant(await refused(openPhoto(value, short, ctx, owner)), 'a short key is refused');
+        invariant(
+            await refused(photoTaggedBefore(value, short, ctx, tagKeys)),
+            'a short key is refused',
+        );
+        const read = await openPhoto(value, key, ctx, owner);
+        const tagged = await photoTaggedBefore(value, key, ctx, tagKeys);
+        invariant(tagged === (read.state === 'open' && read.own), 'known by its key');
+        return read;
+    };
     if (!data.length || data[0]! >= 0x20) {
         const text = Array.from(data, (byte) => String.fromCharCode(byte)).join('');
-        const read = await openPhoto(text, key, ctx, owner);
+        const read = await open(text);
         return ok(read.state === 'open' ? { details: read.details, own: read.own } : read.state);
     }
     await sodium.ready;
@@ -2219,10 +2240,10 @@ async function photo(data: Uint8Array): Promise<Verdict> {
     const nonce = new Uint8Array(24);
     const sealed = await encryptKey(body, subkey, nonce, context);
     const value = `1.${encode(new Uint8Array([...nonce, ...sealed]))}`;
-    const opened = await openPhoto(value, key, ctx, owner);
+    const opened = await open(value);
     if (opened.state === 'later') return ok('later');
     invariant(opened.state === 'open', 'a sealed body opens');
-    const again = await openPhoto(await sealPhoto(opened.details, key, ctx, null), key, ctx, owner);
+    const again = await open(await sealPhoto(opened.details, key, ctx, null));
     invariant(
         isDeepStrictEqual(again, { ...opened, own: false }),
         'what was read seals and reads the same again',

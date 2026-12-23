@@ -35,12 +35,16 @@ One sealed document of the person's own drive, kind `backup` (`docs/drive-design
         }
     ],
     "families": [{ "id": "<group>", "told": ["<account>"] }],
-    "keys": ["<a key of photo tags>"]
+    "keys": ["<an earlier key of photo tags>"]
 }
 ```
 
 - Ids are lowercase UUIDs. `who` is spelled as the server's audience is, so the digest an upload names comes straight from it.
-- `keys` are what this account's `photo` tags were made with (`photo_tag_key`), oldest first: 32 bytes each in base64url, derived from an account key and never one itself. A record without the field has none. `key` adds one at the end if it isn't there yet, and past eight the first goes. Where a tag under an earlier one counts is in `docs/photos-design.md` 5.2. They are secrets: no app prints the record or what it writes.
+- `keys` are what this account's `photo` tags were made with before (`photo_tag_key`), oldest first: 32 bytes each in base64url, derived from an account key and never one itself. A record without the field has none.
+    - **The key in use is never among them.** A new account key keeps the workspace key this record is sealed under, so whoever had the old one can still open the record. `old-key` names the key in use beside the one it adds, and is refused if they are the same.
+    - It adds the key at the end if it isn't there yet, and past eight the first goes. Only the last eight are read, however many another app kept.
+    - Where a tag under one counts is in `docs/photos-design.md` 5.2.
+    - They are secrets: no app prints the record or what it writes, and in a browser they stay in the crypto worker.
 - A field an app doesn't know is kept when it writes. So is a yes to a `who` it doesn't know, which counts for nothing. Anything an older app would get wrong raises `version`.
 - The limit is the document's own, 1 MiB. A write that would pass it changes nothing and says `full`.
 
