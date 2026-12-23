@@ -589,7 +589,7 @@ Each fails on something a person, an operator or an attacker would notice.
     - Up to 50 files a request, each in its own transaction, so one that is refused holds up none beside it. The server asks again, as the file goes in: that the link is this maker's, that they may still write there, that the folder is there, outside the Trash, not frozen or in a key change, and has the key the device sealed under. Whatever the refusal, the file goes on waiting. The device names a folder, so it can name another one in the same drive.
     - Both records are signed as saved from a link, and the server takes no other form, so nobody in the folder reads the file as the maker's own writing. Nor can a copy of it, a move to another drive, a new name or a key change be signed as somebody's own, nor a copy of that copy (docs/integrity-design.md, "What the server enforces").
     - **Who can open the folder** is part of the request, as for an upload. If somebody the device didn't know of can, it is refused with the list, and the device asks its person.
-    - Of two devices the second hears `gone`. The first, asking again because the answer was lost, sends the same request as before and hears what it was told then, known by the version's id.
+    - Of two devices the second hears `gone`. The first, asking again because the answer was lost, sends the same request as before and hears what it was told then, known by the version's id. Where the person chose another folder meanwhile, the device reads the drive to its head first. If nothing came of the first request, it makes a new one for that folder.
     - No byte moves and none is charged: they have counted since the file was sent. So a full drive can still take in what waits.
     - `file_versions.writer_link` says which link a version came through. The account beside it is the maker's, whose device signed. A copy of the file, and what a person saves on top, is a person's and has none.
     - **The link's space and its 1,000 files count everything it brought that is stored**: on its way, waiting, taken in, an earlier version, in the Trash. Only deleting it for good gives room again.
@@ -659,7 +659,7 @@ Each fails on something a person, an operator or an attacker would notice.
         - An app looks for what waits once a minute while it is in front and unlocked. Nothing is taken in in the background.
         - In a family folder, a link is turned off or undone only while the folder can be changed from that phone.
         - On the iPhone, a long name that is already taken gets its number without being cut, as any upload's does there.
-        - The question before a file that can run is asked where HushOS itself opens it elsewhere, saves it or sends a copy. An app that reads it through Files asks nothing.
+        - The question before a file that can run is asked where HushOS itself opens it elsewhere, saves it or sends a copy. An app that reads it through Files asks nothing. It is about the file as it leaves: the name and version that came down, or that were kept. A copy kept offline notes how it came; one kept before that was noted asks when its name can run.
         - Which names can run is one list in the core for both phones, held to the web's by `crates/hushos-core/fixtures/can-run-cases.json`.
         - A notice on a phone names neither the link nor the folder, and a tap opens the folder.
         - The Mac app has no screen where any of this would show. What was taken in is a file in Finder like any other.

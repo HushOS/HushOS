@@ -188,9 +188,13 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
             val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
             LaunchedEffect(lifecycle) {
                 lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
-                    // Back in front: kept folders (shared ones too) are looked at now, not at the next tick.
-                    model.onForeground()
-                    while (true) { kotlinx.coroutines.delay(10_000); model.liveSync() }
+                    // What came through links is taken in only while the app is on screen.
+                    model.addLinks.takingIn.inFront = true
+                    try {
+                        // Back in front: kept folders (shared ones too) are looked at now, not at the next tick.
+                        model.onForeground()
+                        while (true) { kotlinx.coroutines.delay(10_000); model.liveSync() }
+                    } finally { model.addLinks.takingIn.inFront = false }
                 }
             }
             Main(model, state)
@@ -217,7 +221,7 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
         // on the screen beneath, which the viewer would otherwise cover.
         MarkdownViewer(reading, close = model::closeReading, openElsewhere = {
             model.closeReading()
-            openElsewhere(context, reading.uri, reading.mime, model, reading.name)
+            openElsewhere(context, reading.uri, reading.file, model)
         })
     }
     state.olderAsk?.let { copy ->
@@ -226,7 +230,7 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
             onDismissRequest = model::closeOlderAsk,
             title = { Text("Open “${copy.name}”?") },
             text = { Text(OLDER_COPY) },
-            confirmButton = { TextButton(onClick = { model.closeOlderAsk(); openElsewhere(context, copy.uri, copy.mime, model, copy.name) }) { Text("Open") } },
+            confirmButton = { TextButton(onClick = { model.closeOlderAsk(); openElsewhere(context, copy.uri, copy.file, model) }) { Text("Open") } },
             dismissButton = { TextButton(onClick = model::closeOlderAsk) { Text("Cancel") } },
         )
     }

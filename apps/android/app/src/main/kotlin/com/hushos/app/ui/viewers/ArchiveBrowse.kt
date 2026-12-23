@@ -1,5 +1,7 @@
 package com.hushos.app.ui.viewers
 
+import com.hushos.app.ui.drive.leaving
+import com.hushos.app.ui.drive.Leaving
 import android.content.ContentResolver
 import android.net.Uri
 import androidx.compose.runtime.getValue
@@ -50,7 +52,12 @@ data class ArchiveSubject(
     val mime: String? = item?.metadata?.mime,
     /* A kept copy older than the file is now, shown while the server can't be reached. */
     val older: Boolean = false,
+    /* What it goes to another app as, and by which what is in it is asked about. Unknown, it is asked about. */
+    val leaving: Leaving = item?.leaving() ?: Leaving(name, mime, id, null, null),
 ) {
+    /* An item of it, on its way out by itself: it came as the archive did. */
+    fun leaving(entry: ArchiveEntry) = Leaving(entry.saveName, null, id, "${leaving.version}/${entry.index}", leaving.byLink)
+
     /* A tar or tar.gz, by its name or type: listing reads all of it. */
     val tar: Boolean get() = com.hushos.app.data.transfers.ArchiveTree.isTar(name, mime)
 

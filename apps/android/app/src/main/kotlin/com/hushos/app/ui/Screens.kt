@@ -1,5 +1,8 @@
 package com.hushos.app.ui
 
+import com.hushos.app.ui.sharing.RunAsk
+import com.hushos.app.ui.drive.Leaving
+import com.hushos.app.ui.drive.Fetched
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.runtime.retain.retain
@@ -130,21 +133,23 @@ import com.hushos.app.data.trust.SharedByMe
 import kotlinx.coroutines.launch
 
 /* Opens a decrypted file with whatever app handles its type. */
-fun openWith(context: android.content.Context, uri: android.net.Uri, mime: String?, model: DriveViewModel? = null, name: String? = null, node: String? = null, workspace: String? = null) {
-    val type = name?.let { mimeFor(it, mime) } ?: mime
+fun openWith(context: android.content.Context, uri: android.net.Uri, file: Leaving, model: DriveViewModel, workspace: String? = null) {
+    val (name, type) = file
     // Markdown opens in HushOS's own viewer, as on the web and iPhone: Android has no viewer of its own, and a
     // text editor shows the raw marks. Past the web's limit it goes to another app as before.
-    if (model != null && name != null && com.hushos.app.data.editor.MarkdownDocument.handles(name, type) && sizeOf(context, uri)?.let { it <= com.hushos.app.data.editor.MarkdownDocument.LIMIT } == true) {
-        model.read(name, uri, type, node, workspace)
+    if (com.hushos.app.data.editor.MarkdownDocument.handles(name, type) && sizeOf(context, uri)?.let { it <= com.hushos.app.data.editor.MarkdownDocument.LIMIT } == true) {
+        model.read(uri, file, workspace)
         return
     }
     // Text, code and tables too (an earlier version, a file behind a link): few phones have an app for them.
-    if (model != null && name != null && sizeOf(context, uri)?.let { com.hushos.app.ui.viewers.Reader.takes(name, type, it) } == true) {
-        model.read(name, uri, type, node, workspace)
+    if (sizeOf(context, uri)?.let { com.hushos.app.ui.viewers.Reader.takes(name, type, it) } == true) {
+        model.read(uri, file, workspace)
         return
     }
-    openElsewhere(context, uri, type, model, name)
+    openElsewhere(context, uri, file, model)
 }
+
+fun openWith(context: android.content.Context, copy: Fetched, model: DriveViewModel) = openWith(context, copy.uri, copy.file, model, copy.row.node.workspaceId)
 
 /* The file's size from its provider, or null when it doesn't say. */
 private fun sizeOf(context: android.content.Context, uri: android.net.Uri): Long? = runCatching {
@@ -153,23 +158,42 @@ private fun sizeOf(context: android.content.Context, uri: android.net.Uri): Long
     }
 }.getOrNull()
 
-/* To another app: the person's default for this type, or Android's own chooser. */
-fun openElsewhere(context: android.content.Context, uri: android.net.Uri, type: String?, model: DriveViewModel? = null, name: String? = null) {
+/* To another app, asked about first where it should be (AddLinksModel.handOver): the person's default for this type, or Android's own chooser. */
+fun openElsewhere(context: android.content.Context, uri: android.net.Uri, file: Leaving, model: DriveViewModel) = model.addLinks.handOver(listOf(file), RunAsk.Way.OPEN) {
+    val type = file.mime
     // Straight to the app Android picks for this type: the person's default, or Android's own
     // "Just once / Always" when there is none, so a default sticks.
+    val from = startsFrom(context)
     val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type ?: "*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    if (context !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    if (from !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     // A kind nobody named (no type, or raw bytes) counts as none: apps that claim raw bytes (Google
     // Wallet's pass importer, for one) take the file and close without a word.
     val unknown = type == null || type == "application/octet-stream"
-    if (model != null && unknown) { model.noApp(name ?: "this file", uri, type); return }
+    if (unknown) return@handOver model.noApp(uri, file)
     try {
-        context.startActivity(intent)
+        from.startActivity(intent)
     } catch (error: android.content.ActivityNotFoundException) {
         // No app for this kind: HushOS says so and offers Send a copy, not the system's bare "No apps can perform this action".
-        model?.noApp(name ?: "this file", uri, type)
+        model.noApp(uri, file)
     }
 }
+
+/* Copies to the share sheet, asked about first where they should be. `still`: whether they may leave now, asked last. */
+fun sendFiles(context: android.content.Context, files: List<Pair<android.net.Uri, Leaving>>, model: DriveViewModel, still: () -> Boolean = { true }) = model.addLinks.handOver(files.map { it.second }, RunAsk.Way.SEND) {
+    if (!still()) return@handOver
+    val from = startsFrom(context)
+    val types = files.map { it.second.mime }
+    val send = if (files.size == 1) Intent(Intent.ACTION_SEND).setType(types[0] ?: "*/*").putExtra(Intent.EXTRA_STREAM, files[0].first)
+    else Intent(Intent.ACTION_SEND_MULTIPLE).setType(types.map { it?.substringBefore('/') }.distinct().singleOrNull()?.let { "$it/*" } ?: "*/*")
+        .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(files.map { it.first }))
+    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    val chooser = shareChooser(from, send, files.singleOrNull()?.second?.name ?: "${files.size} files")
+    if (from !is android.app.Activity) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { from.startActivity(chooser) }
+}
+
+/* The screen it was asked from, or the app where that one is gone since (the phone was turned under a question). */
+private fun startsFrom(context: android.content.Context): android.content.Context = if ((context as? android.app.Activity)?.isDestroyed == true) context.applicationContext else context
 
 /* The swatches the web offers, as round swatches with a check, or a custom colour typed as a hex. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -381,7 +405,7 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
     }
     if (confirmEmpty && TrashWords.empties(plan, place)) {
         // The whole of one's own is emptied by the server, with what this list doesn't show.
-        val loss = com.hushos.app.ui.sharing.rememberLoss(place) { model.addLinks.lossOfTrash(if (place == TrashPlace.Mine) null else plan.going) }
+        val loss = com.hushos.app.ui.sharing.rememberLoss(place to plan.going.map { it.item.id }) { model.addLinks.lossOfTrash(if (place == TrashPlace.Mine) null else plan.going) }
         AlertDialog(
             onDismissRequest = { confirmEmpty = false },
             title = { Text(TrashWords.emptyTitle(place, inFamily = family != null)) },

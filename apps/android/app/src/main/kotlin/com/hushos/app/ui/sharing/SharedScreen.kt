@@ -175,7 +175,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
         if (rows != null) { adding = adds.orEmpty(); mine = rows }
     }
     // Read again when what this account shares changed (a restore, a change from another device, a share stopped) while it is open.
-    LaunchedEffect(byMe, reload, state.accessLoads) { if (byMe) loadMine() }
+    LaunchedEffect(byMe, reload, state.accessLoads, model.addLinks.changes) { if (byMe) loadMine() }
     // A link opened from elsewhere (retyped whole on a link that was cut short).
     LaunchedEffect(state.request) {
         val request = state.request ?: return@LaunchedEffect
@@ -205,7 +205,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
     // The top folder reads as Files, as everywhere else in the app.
     fun nameOf(item: Opened?) = when { item == null -> "Item outside this drive"; item.id == state.rootId -> "Files"; else -> item.name }
     fun open(item: Opened) {
-        if (item.isFolder) openedId = item.id else if (!model.showArchive(item) && !model.showViewer(item, state.shares.orEmpty().mapNotNull { it.root })) scope.launch { model.downloadOpened(item)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) } }
+        if (item.isFolder) openedId = item.id else if (!model.showArchive(item) && !model.showViewer(item, state.shares.orEmpty().mapNotNull { it.root })) scope.launch { model.downloadOpened(item)?.let { openWith(context, it, model) } }
     }
     Scaffold(contentWindowInsets = WindowInsets(0), containerColor = alpine.ground, topBar = {
         DestinationBar("Shared") {
@@ -397,7 +397,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
             confirmButton = { TextButton(onClick = {
                 stopping = null
                 // What it brought stays: to undo that too is offered in the folder's sheet, also after this.
-                if (row.adds != null) scope.launch { model.addLinks.end(row.adds.id, item, undo = null, ended = false); reload++ }
+                if (row.adds != null) scope.launch { model.addLinks.end(row.adds.id, item, undo = null, ended = false) }
                 else scope.launch {
                     val current = model.item(item.id) ?: item
                     val stop = if (row.link != null) model.revokeLink(row.link, current) else model.revokeShares(row.shares, current)

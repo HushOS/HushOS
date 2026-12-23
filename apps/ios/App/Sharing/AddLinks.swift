@@ -203,6 +203,7 @@ struct NewLinkSheet: View {
             do {
                 try await store.vault.requireMayShare(folder)
                 let link = try await store.vault.createAddLink(for: folder, AddLinkChoices(title: title, password: password, spaceLimit: bytes, expiresAt: end))
+                store.addLinkChanges += 1
                 await made(link.link, link.url)
                 if !gone { dismiss() }
             } catch {
@@ -406,6 +407,7 @@ struct AddLinkOptionsSheet: View {
         Task {
             do {
                 _ = try await store.vault.updateAddLink(link, in: workspace, change)
+                store.addLinkChanges += 1
                 await changed()
                 store.notify("Link updated")
                 if !gone { dismiss() }
@@ -426,6 +428,8 @@ struct AddLinkOptionsSheet: View {
 extension DriveStore {
     /* Turns one off, with `undo` what it did too, and says how it went. Nothing it did opens anything, so no key changes with it. */
     func endAddLink(_ linkId: String, of folder: Opened, undo: AddLinkUndo?, ended: Bool) async {
+        // Failed too: an undo that was cut off has turned the link off first.
+        defer { addLinkChanges += 1 }
         do {
             var trashed = 0
             if let undo { trashed = try await vault.undoAddLink(undo, in: folder.node.workspaceId) } else {

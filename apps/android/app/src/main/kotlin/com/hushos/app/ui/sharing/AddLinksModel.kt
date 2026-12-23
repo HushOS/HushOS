@@ -3,11 +3,13 @@ package com.hushos.app.ui.sharing
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.viewModelScope
 import com.hushos.app.data.drive.AddLinkUndo
 import com.hushos.app.data.drive.AddLinkView
 import com.hushos.app.data.drive.AddLinkWords
 import com.hushos.app.data.drive.AsideFile
 import com.hushos.app.data.drive.FolderAt
+import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.TakingIn
 import com.hushos.app.data.families.FamilyFailure
@@ -27,12 +29,12 @@ import com.hushos.app.data.vault.addLinks
 import com.hushos.app.data.vault.addLinksOffered
 import com.hushos.app.data.vault.createAddLink
 import com.hushos.app.data.vault.myAddLinks
-import com.hushos.app.data.vault.sentToRun
 import com.hushos.app.data.vault.stopAddLink
 import com.hushos.app.data.vault.undoAddLink
 import com.hushos.app.data.vault.updateAddLink
 import com.hushos.app.data.vault.waitingCounts
 import com.hushos.app.ui.drive.DriveViewModel
+import com.hushos.app.ui.drive.Leaving
 import com.hushos.app.ui.drive.TrashPlace
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -51,14 +53,25 @@ sealed interface WaitingLoss {
     }
 }
 
-/* Before something that came through a link, and that can run on a computer, leaves HushOS. `sends`: as a copy, not opened in another app. */
-class RunAsk internal constructor(val items: List<Opened>, val sends: Boolean) {
+/* Before something that came through a link, and that can run on a computer, leaves HushOS. */
+class RunAsk internal constructor(val files: List<Leaving>, val way: Way) {
+    enum class Way { OPEN, SEND, DOWNLOAD }
+
     internal val answer = CompletableDeferred<Boolean>()
-    val title: String get() = items.singleOrNull()?.let { if (sends) "Send a copy of “${it.name}”?" else "Open “${it.name}” in another app?" }
-        ?: "Send copies of ${items.size} files that can run?"
-    val words: String get() = if (items.size == 1) "Someone with the link added this. Open it only if you expected it."
-        else "Someone with the link added them. Open them only if you expected them."
-    val action: String get() = if (sends) "Send a copy" else "Open"
+    val title: String get() = files.singleOrNull()?.let {
+        when (way) {
+            Way.OPEN -> "Open “${it.name}” in another app?"
+            Way.SEND -> "Send a copy of “${it.name}”?"
+            Way.DOWNLOAD -> "Download “${it.name}”?"
+        }
+    } ?: "Send copies of ${files.size} files that can run?"
+    val words: String get() = when {
+        files.size > 1 -> "Someone with the link added them. Open them only if you expected them."
+        // Kept before that was written down.
+        files.single().byLink == null -> "Someone with a link may have added this. Open it only if you expected it."
+        else -> "Someone with the link added this. Open it only if you expected it."
+    }
+    val action: String get() = when (way) { Way.OPEN -> "Open"; Way.SEND -> "Send a copy"; Way.DOWNLOAD -> "Download" }
 }
 
 /*
@@ -84,6 +97,10 @@ class AddLinksModel(private val model: DriveViewModel) {
 
     // Links.
 
+    /* How many times one was made, changed or ended here: By me reads its list again. */
+    var changes by mutableStateOf(0)
+        private set
+
     suspend fun offered(): Boolean = ask { it.addLinksOffered() }
     suspend fun linksOf(folder: Opened): FolderAddLinks = ask { it.addLinks(folder) }
     /* None where the server has no such links. */
@@ -91,10 +108,12 @@ class AddLinksModel(private val model: DriveViewModel) {
     suspend fun urlOf(link: AddLinkView, workspaceId: String): String = ask { it.addLinkUrlOf(link, workspaceId) }
 
     suspend fun make(folder: Opened, choices: AddLinkChoices): Pair<AddLinkView, String> = whole {
-        ask { vault -> vault.shareableAsFamily(folder); vault.createAddLink(folder, choices) }
+        ask { vault -> vault.shareableAsFamily(folder); vault.createAddLink(folder, choices) }.also { changes++ }
     }
 
-    suspend fun change(link: AddLinkView, folder: Opened, change: AddLinkChange): AddLinkView = whole { ask { it.updateAddLink(link, folder.node.workspaceId, change) } }
+    suspend fun change(link: AddLinkView, folder: Opened, change: AddLinkChange): AddLinkView = whole {
+        ask { it.updateAddLink(link, folder.node.workspaceId, change) }.also { changes++ }
+    }
 
     /*
      * Turns one off, with `undo` what it did too, and says how it went. `ended`: it was over already. Nothing it did opens
@@ -109,6 +128,7 @@ class AddLinksModel(private val model: DriveViewModel) {
             error.rethrowIfCancelled()
             model.notifyUntilRead((if (ended) "Couldn’t undo it. " else "Couldn’t turn the link off. ") + say(error))
         }
+        changes++
         // As it stands now, done or not: an undo that was cut off has turned the link off first, and may have done part.
         if (undo != null) { model.liveSync(); model.refresh(folder.id) }
         model.refreshAccess()
@@ -186,6 +206,9 @@ class AddLinksModel(private val model: DriveViewModel) {
         return if (folders.isEmpty()) WaitingLoss.Known(0) else loss { one -> one.trashed.any { it in folders } }
     }
 
+    /* With an item that doesn't open here: it is still in its folder, so by the way down to each link's. */
+    suspend fun lossWith(item: NodeView): WaitingLoss = if (item.isFolder) loss { it.isIn(item) } else WaitingLoss.Known(0)
+
     /* In a family's folders, by the family's own list of them: one may not be open on this phone. */
     suspend fun lossOfFamily(groupId: String): WaitingLoss = try {
         val waiting = ask { it.waitingCounts() }
@@ -202,18 +225,23 @@ class AddLinksModel(private val model: DriveViewModel) {
         private set
     private val agreed = HashSet<String>()
 
-    /* Asked before any of them is fetched, once for a version of a file; false: nothing goes on. */
-    suspend fun mayLeave(items: List<Opened>, version: String? = null, sends: Boolean = false): Boolean {
-        fun key(item: Opened) = "${item.id}@${version ?: item.node.currentVersion?.id.orEmpty()}"
-        val asked = items.filter { it.sentToRun && key(it) !in agreed }
+    /*
+     * The one way out of HushOS for a file: `go` hands these to another app once the person said yes to those that ask. They are
+     * the files as they go, so a row fetched as something else than was tapped, or a kept copy, is asked about as what it is.
+     */
+    fun handOver(files: List<Leaving>, way: RunAsk.Way, go: () -> Unit) { model.viewModelScope.launch { if (mayLeave(files, way)) go() } }
+
+    /* Once for a name and version of a file; false: nothing goes on. By itself only ahead of a fetch, to save it: `handOver` asks as they go. */
+    suspend fun mayLeave(files: List<Leaving>, way: RunAsk.Way): Boolean {
+        val asked = files.filter { it.asks && it.key !in agreed }
         if (asked.isEmpty()) return true
-        val question = RunAsk(asked, sends)
+        val question = RunAsk(asked, way)
         // One question at a time: a newer one takes the place of the last, which goes no further.
         running?.answer?.complete(false)
         running = question
         try {
             if (!question.answer.await()) return false
-            asked.mapTo(agreed, ::key)
+            asked.mapTo(agreed) { it.key }
             return true
         } finally { if (running === question) running = null }
     }

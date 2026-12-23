@@ -123,6 +123,8 @@ struct MainView: View {
                 .fileViewer(Binding(get: { store.deepFile }, set: { store.deepFile = $0 }), among: store.deepSiblings, store: store)
                 // Notices sit above the tab bar, and above the transfers bar while it shows.
                 .onChange(of: rows(store).isEmpty, initial: true) { _, empty in NoticeCenter.shared.bottom = empty ? 76 : 124 }
+                // What came through links is taken in only while the app is on screen.
+                .onChange(of: scenePhase) { _, phase in if phase == .background { store.takingIn.stop() } }
                 // While the app is on screen the lists follow the server; in the background nothing polls.
                 .task(id: scenePhase) {
                     // Back from the phone's settings: the lines in Settings › Advanced read them again.

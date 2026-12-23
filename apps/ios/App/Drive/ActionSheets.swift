@@ -307,16 +307,17 @@ struct SendCopySheet: View {
     @State private var attempt = 0
 
     /* It came through a link and can run on a computer: asked before anything of it is fetched. */
-    private var asks: Bool { store.runAgreed.asks(item, version: version?.id) }
+    private var leaving: Leaving { Leaving(item, version: version?.id) }
+    private var asks: Bool { store.runAgreed.asks(leaving) }
 
     var body: some View {
         Group {
             if asks {
                 VStack(spacing: Alpine.Space.s3) {
-                    EmptyStateView(title: "Send a copy of “\(item.name)”?", message: RunAgreed.words)
+                    EmptyStateView(title: WayOut.send.title(item.name), message: RunAgreed.words(leaving))
                     HStack(spacing: Alpine.Space.s2) {
                         Button("Cancel") { dismiss() }.buttonStyle(SecondaryCapsuleStyle())
-                        Button("Send a copy") { store.runAgreed.agree(item, version: version?.id); attempt += 1 }.buttonStyle(PrimaryCapsuleStyle())
+                        Button("Send a copy") { store.runAgreed.agree(leaving); attempt += 1 }.buttonStyle(PrimaryCapsuleStyle())
                     }
                 }
                 .padding(Alpine.Space.s4)
@@ -347,7 +348,10 @@ struct SendCopySheet: View {
         .task(id: attempt) {
             guard !asks else { return }
             do {
-                let ready = try await store.fetch(item, version: version)
+                // The row the copy is of, which may be another by now: it is asked about as it goes.
+                var item = item
+                let ready = try await store.fetch(item, version: version, adopted: { item = $0 })
+                let going = Leaving(item, version: version?.id, file: ready)
                 url = ready
                 // The system share sheet on its own, once this one has gone, rather than a sheet inside a sheet.
                 dismiss()
@@ -357,9 +361,7 @@ struct SendCopySheet: View {
                         try? await Task.sleep(for: .milliseconds(100))
                         if let top = TextPrompt.topController(), !top.isBeingDismissed, !top.isBeingPresented, !(top.presentingViewController != nil && top.view.window == nil) { break }
                     }
-                    // Checked again after the wait: a family let go of meanwhile took its copy with it, and nothing is handed on.
-                    guard FileManager.default.fileExists(atPath: ready.path) else { return }
-                    TextPrompt.topController()?.present(UIActivityViewController(activityItems: [ready], applicationActivities: nil), animated: true)
+                    store.sendCopy(ready, as: going)
                 }
             } catch {
                 failed = true

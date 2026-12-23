@@ -11,7 +11,8 @@ import UIKit
 extension DriveStore {
     /* One look, by itself or as the person asked. Its failure is only the person's to hear when they did. */
     private func takeIn(asked: Bool) async throws {
-        guard let session = beginSession() else { return }
+        // Only while the app is in front; leaving it ends a round that runs (MainView).
+        guard UIApplication.shared.applicationState != .background, let session = beginSession() else { return }
         let vault = vault
         try await takingIn.round(vault, asked: asked, current: { [weak self] in self?.current(session) == true }) { [weak self] folder in
             guard let self, current(session) else { return }
@@ -315,6 +316,11 @@ extension DriveStore {
         return folders.isEmpty ? .known(0) : await waitingLoss { !folders.isDisjoint(with: $0.trashed) }
     }
 
+    /* With an item that doesn't open here: it is still in its folder, so by the way down to each link's. */
+    func waitingLoss(with item: UnreadableItem) async -> WaitingLoss {
+        item.isFolder ? await waitingLoss { $0.isIn(item.id) } : .known(0)
+    }
+
     /* In a family's folders, by the family's own list of them: one may not be open on this phone. */
     func waitingLoss(family groupId: String) async -> WaitingLoss {
         do {
@@ -357,16 +363,53 @@ struct WaitingLossLine: View {
 
 // MARK: A file that can run
 
-/*
- * Before something that came through a link, and that can run on a computer, leaves HushOS. Asked once for a version of a
- * file, for as long as the app runs with this session.
- */
-struct RunAgreed {
-    private var keys: Set<String> = []
-    private static func key(_ item: Opened, _ version: String?) -> String { "\(item.id)@\(version ?? item.node.currentVersion?.id ?? "")" }
+/* How a file leaves HushOS. */
+enum WayOut {
+    case open, send, download
 
-    func asks(_ item: Opened, version: String? = nil) -> Bool { item.sentToRun && !keys.contains(Self.key(item, version)) }
-    mutating func agree(_ item: Opened, version: String? = nil) { keys.insert(Self.key(item, version)) }
+    func title(_ name: String) -> String {
+        switch self {
+        case .open: "Open “\(name)” in another app?"
+        case .send: "Send a copy of “\(name)”?"
+        case .download: "Download “\(name)”?"
+        }
+    }
 
-    static let words = "Someone with the link added this. Open it only if you expected it."
+    var action: String {
+        switch self {
+        case .open: "Open"
+        case .send: "Send a copy"
+        case .download: "Download"
+        }
+    }
+}
+
+extension DriveStore {
+    /*
+     * The one way out of HushOS for a file: `go` hands it to another app, or saves it, once the person said yes where it came
+     * through a link and can run on a computer. `file` is what goes, so a row fetched as something else than was tapped, or a
+     * kept copy, is asked about as what it is.
+     */
+    func handOver(_ file: Leaving, _ way: WayOut, go: @escaping @MainActor () -> Void) {
+        guard runAgreed.asks(file) else { return go() }
+        guard let session = beginSession() else { return }
+        let question = UIAlertController(title: way.title(file.name), message: RunAgreed.words(file), preferredStyle: .alert)
+        question.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        question.addAction(UIAlertAction(title: way.action, style: .default) { [weak self] _ in
+            // Asked under one session, answered under none or another: nothing goes.
+            guard let self, self.current(session) else { return }
+            self.runAgreed.agree(file)
+            go()
+        })
+        TextPrompt.topController()?.present(question, animated: true)
+    }
+
+    /* A copy to the system's share sheet. */
+    func sendCopy(_ copy: URL, as file: Leaving) {
+        handOver(file, .send) {
+            // Looked for as it goes: a family let go of meanwhile took its copy with it, and nothing is handed on.
+            guard FileManager.default.fileExists(atPath: copy.path) else { return }
+            TextPrompt.topController()?.present(UIActivityViewController(activityItems: [copy], applicationActivities: nil), animated: true)
+        }
+    }
 }

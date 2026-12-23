@@ -49,7 +49,7 @@ struct SharedView: View {
     init(visible: Bool = true) { self.visible = visible }
 
     /* What the load is for, and the session it runs in: a load a new session's adoption dropped starts again. */
-    private var loadKey: String { "\(visible ? (byMe ? store.sharingVersion : -1) : -2)-\(store.sessionKey.hashValue)" }
+    private var loadKey: String { "\(visible ? (byMe ? store.sharingVersion + store.addLinkChanges : -1) : -2)-\(store.sessionKey.hashValue)" }
 
     private func handle(_ link: AppLink?) {
         guard onScreen else { return }
@@ -442,8 +442,8 @@ struct SharedView: View {
                 } else if let entry = row.addLink {
                     // What it brought stays: to undo that too is offered in the folder's sheet, also after this.
                     try await store.vault.stopAddLink(entry.id, in: item.node.workspaceId)
+                    store.addLinkChanges += 1
                     store.notify("Link turned off")
-                    await load()
                 }
             } catch let partly as any WholeSentence {
                 // Stopped, or it may be: it says what is left and whose that is.

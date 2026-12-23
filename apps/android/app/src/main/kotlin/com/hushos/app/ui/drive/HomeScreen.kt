@@ -286,7 +286,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                         // Offline, a file that isn't on this phone can't open: it dims and says so.
                         val away = state.unreachable && !item.isFolder && state.offline.none(model.keepKey(item)::names)
                         NodeRow(model, state, item, away = away, recent = true,
-                            onClick = { if (item.isFolder) go(folderScreen(item, model.families.isFamilyItem(item))) else if (!model.showArchive(item) && !model.showViewer(item, rows)) scope.launch { model.downloadOpened(item)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) } } },
+                            onClick = { if (item.isFolder) go(folderScreen(item, model.families.isFamilyItem(item))) else if (!model.showArchive(item) && !model.showViewer(item, rows)) scope.launch { model.downloadOpened(item)?.let { openWith(context, it, model) } } },
                             onLongClick = { selected = item }, onMore = { selected = item })
                     }
                 }
@@ -424,7 +424,7 @@ fun SearchScreen(model: DriveViewModel, state: DriveState, onBack: () -> Unit) {
                 NodeRow(model, state, item, note = model.placeOf(item)?.let { "In $it" },
                     onClick = {
                         model.rememberSearch(query)
-                        if (item.isFolder) folder = item else if (!model.showArchive(item) && !model.showViewer(item, hits)) scope.launch { model.downloadOpened(item)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) } }
+                        if (item.isFolder) folder = item else if (!model.showArchive(item) && !model.showViewer(item, hits)) scope.launch { model.downloadOpened(item)?.let { openWith(context, it, model) } }
                     },
                     onLongClick = { selected = item }, onMore = { selected = item })
             }
@@ -467,10 +467,8 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
         // A kept zip opens as its list, from the kept copy, never in another app; an image or a PDF in the viewer, paging
         // through the loose kept files from their copies.
         if (now != null) model.openReplaced(now)
-        else if (file.exists() && !model.showKeptArchive(entry) && !model.showKeptViewer(entry, looseFiles.filter { replaced(it) == null })) scope.launch {
-            // One that came through a link and can run on a computer is asked about first, as any list asks.
-            if (rowOf(entry.key)?.let { model.addLinks.mayLeave(listOf(it)) } != false) openWith(context, androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file), entry.mime, model, entry.name, entry.id, entry.workspaceId)
-        }
+        else if (file.exists() && !model.showKeptArchive(entry) && !model.showKeptViewer(entry, looseFiles.filter { replaced(it) == null }))
+            openWith(context, androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file), model.leaving(entry), model, entry.workspaceId)
     }
     Column(Modifier.fillMaxSize()) {
         DestinationBar(held?.name ?: "On this phone", onBack = { if (held != null) holding = null else onBack() }) {

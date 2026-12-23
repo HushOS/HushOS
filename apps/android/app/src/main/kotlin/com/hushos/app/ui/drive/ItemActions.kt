@@ -1,5 +1,6 @@
 package com.hushos.app.ui.drive
 
+import com.hushos.app.ui.sendFiles
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.ui.semantics.selected
@@ -358,7 +359,7 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
         // Main shows Info: beside the list when the window has room, otherwise as this same sheet.
         ItemSheet.INFO -> LocalInfo.current?.let { host -> LaunchedEffect(item.id) { host.open(item); dismiss() } }
             ?: InfoSheet(model, state, item, onShare = { sheet = ItemSheet.SHARE }, onTags = { sheet = ItemSheet.TAGS }, dismiss = dismiss)
-        ItemSheet.REPORT -> ReportSheet(item, model.reportsGoTo(state), dismiss, from = if (item.mayReportSent) item.sentBy?.name ?: "Whoever sent it" else null) { category, reason, email -> model.report(item, category, reason, email) }
+        ItemSheet.REPORT -> ReportSheet(item, model.reportsGoTo(state), dismiss, from = if (item.mayReportSent) "Whoever sent it" else null) { category, reason, email -> model.report(item, category, reason, email) }
     }
 }
 
@@ -640,17 +641,15 @@ fun SendCopy(model: DriveViewModel, state: DriveState, items: List<Opened>, dism
         done = 0
         job = scope.launch {
             // One that came through a link and can run is asked about before any is fetched.
-            if (!model.addLinks.mayLeave(items, sends = true)) { dismiss(); return@launch }
-            val uris = ArrayList<Uri>()
+            if (!model.addLinks.mayLeave(items.map { it.leaving() }, com.hushos.app.ui.sharing.RunAsk.Way.SEND)) { dismiss(); return@launch }
             // The rows the copies were made from: a file replaced meanwhile is sent as the type and name it is now.
-            val sent = ArrayList<Opened>()
+            val sent = ArrayList<Pair<Uri, Leaving>>()
             for (item in items) {
-                val (uri, opened) = model.downloadOpened(item, quiet = true) ?: run { failed = item; return@launch }
-                uris.add(uri)
-                sent.add(opened)
+                val copy = model.downloadOpened(item, quiet = true) ?: run { failed = item; return@launch }
+                sent.add(copy.uri to copy.file)
                 done++
             }
-            send(context, sent, uris)
+            sendFiles(context, sent, model)
             dismiss()
         }
     }
@@ -678,14 +677,6 @@ fun SendCopy(model: DriveViewModel, state: DriveState, items: List<Opened>, dism
         confirmButton = {},
         dismissButton = { TextButton(onClick = { job?.cancel(); dismiss() }) { Text("Cancel") } },
     )
-}
-
-private fun send(context: Context, items: List<Opened>, uris: List<Uri>) {
-    val intent = if (uris.size == 1) Intent(Intent.ACTION_SEND).setType(mimeOf(items[0]) ?: "*/*").putExtra(Intent.EXTRA_STREAM, uris[0])
-    else Intent(Intent.ACTION_SEND_MULTIPLE).setType(if (items.map { mimeOf(it)?.substringBefore('/') }.distinct().size == 1) "${mimeOf(items[0])?.substringBefore('/')}/*" else "*/*")
-        .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
-    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    context.startActivity(shareChooser(context, intent, if (items.size == 1) items[0].name else "${items.size} files"))
 }
 
 /*
@@ -746,7 +737,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
                         DropdownMenu(expanded = menu?.id == v.id, onDismissRequest = { menu = null }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
                             DropdownMenuItem(text = { Text("Preview") }, leadingIcon = { Icon(Icons.Outlined.Visibility, null) }, onClick = {
                                 menu = null
-                                scope.launch { model.download(current, v)?.let { openWith(context, it, mimeOf(item), model, item.name, item.id, item.node.workspaceId) } }
+                                scope.launch { model.downloadOpened(current, v)?.let { openWith(context, it, model) } }
                             })
                             if (changes) DropdownMenuItem(text = { Text("Restore") }, leadingIcon = { Icon(Icons.Outlined.Restore, null) }, onClick = {
                                 menu = null; restoring = v.id
@@ -780,7 +771,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
     }
     sending?.let { v ->
         LaunchedEffect(v.id) {
-            if (model.addLinks.mayLeave(listOf(current), v.id, sends = true)) model.download(current, v)?.let { send(context, listOf(item), listOf(it)) }
+            if (model.addLinks.mayLeave(listOf(current.leaving(v.id)), com.hushos.app.ui.sharing.RunAsk.Way.SEND)) model.downloadOpened(current, v)?.let { sendFiles(context, listOf(it.uri to it.file), model) }
             sending = null
         }
     }

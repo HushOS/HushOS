@@ -679,8 +679,9 @@ Design: `docs/editable-links-design.md`; what the phones do otherwise is in sect
 - `TakingIn` decides what goes in and what is set aside, over `TakingInParts`, so its tests need no drive. What the person chose or agreed to lives as long as the app runs unlocked.
 - Whether the drive may be changed, and whether each file is still meant for that folder, is asked again as the request leaves. Keep that check last.
 - A name its sender typed proves nothing. Show it only through `SentBy.words`, which says "by link".
-- Before a deletion that takes waiting files with it, the count is read as the question opens (`WaitingLoss`), and the button waits for it.
-- Anything new that lets a file leave the app asks `mayLeave` first.
+- Before a deletion that takes waiting files with it, the count is read as the question opens (`WaitingLoss`), and the button waits for it. What is deleted is what was counted.
+- A file leaves the app through `AddLinksModel.handOver` only (an archive's item, saved, through `mayLeave`), with a `Leaving`: its name, its version and how it came, as they are at that moment. A kept copy's `byLink` was written down as it was kept; null means that isn't known, and then a name that can run is asked about. `LeavingTest` counts the ways out.
+- A second go after an answer that was lost sends the same request, unless another folder was chosen since. The drive is read to its head first, so what the lost one made is found.
 
 ### Rotation on revoke
 

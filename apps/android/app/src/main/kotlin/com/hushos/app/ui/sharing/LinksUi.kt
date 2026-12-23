@@ -1,5 +1,6 @@
 package com.hushos.app.ui.sharing
 
+import com.hushos.app.ui.drive.leaving
 import androidx.compose.runtime.retain.retain
 import android.content.Context
 import android.content.Intent
@@ -1517,7 +1518,8 @@ internal fun LinkBrowser(model: DriveViewModel, state: DriveState, session: Link
                 opening = null
                 if (!ok) { model.notify("Couldn’t open “${item.name}”. Check your connection and try again."); return@launch }
             }
-            openWith(context, androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file), mimeOf(item), model, item.name)
+            // Somebody who was given the link isn’t asked: what is behind it is whoever’s it is.
+            openWith(context, androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file), item.leaving().copy(id = null, byLink = false), model)
         }
     }
     val top = root
@@ -1536,7 +1538,7 @@ internal fun LinkBrowser(model: DriveViewModel, state: DriveState, session: Link
                             val ok = file.exists() || com.hushos.app.data.transfers.attempt { withContext(Dispatchers.IO) { vault.getOrThrow().download(shown, file) } }.isSuccess
                             if (!ok) { model.notify("Couldn’t prepare “${shown.name}”. Check your connection and try again."); return@launch }
                             val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file)
-                            context.startActivity(shareChooser(context, Intent(Intent.ACTION_SEND).setType(mimeOf(shown) ?: "*/*").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), shown.name))
+                            com.hushos.app.ui.sendFiles(context, listOf(uri to shown.leaving().copy(byLink = false)), model)
                         }
                     })
                     DropdownMenuItem(text = { Text("Report") }, leadingIcon = { Icon(Icons.Outlined.Flag, null) }, onClick = { menu = false; reporting = true })
