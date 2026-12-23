@@ -1,0 +1,45 @@
+apps/web/src/components/drive/family-access.test.tsx
+  s_4677cab5ae2f49::t_d766e627bc4cb6 8,31-32,34-36,54,56-58,68-72,93-94,102,115-127,130-140,203-214,216,222-224,228-229,231-233,236-280
+apps/web/src/components/drive/sharing/add-link-off.tsx
+  s_4677cab5ae2f49::t_a1e1d3771a01a6 9-10,12-24,41-42,57,59-63,65,99-100,124,126-143,148-150,153-154,156-158,179,196,200,212-213,216-222,228-233,235-238,242-243,248-250,260,279,300,302,304-311,315,317-319,321,340-342,346,348-349,351-352,354-355,368-371,374-378
+apps/web/src/components/drive/sharing/add-link-words.ts
+  s_4677cab5ae2f49::t_64f10354efee17 1-129
+apps/web/src/components/drive/sharing/add-link.test.ts
+  s_4677cab5ae2f49::t_82726d4b02ff4a 10
+apps/web/src/components/drive/sharing/add-link.tsx
+  s_4677cab5ae2f49::t_b530a9125bcf09 5-6,8,31,33-37,79-96,247-261,289,320,323-329,433,461,464-469,550-555,557-570
+apps/web/src/components/drive/sharing/share-dialog.test.tsx
+  s_4677cab5ae2f49::t_1e3ebeedc4f1b1 4-5,92,216-221,269-271,278,1560-1658
+apps/web/src/components/drive/sharing/share-dialog.tsx
+  s_4677cab5ae2f49::t_019341ab09dc3f 31,39-40,43-49,869,1814-1815,1892,1906,1908-1910,1914,1929-1930,1938-1939,1945-1946,1960-1963
+apps/web/src/lib/api/add-links.db.test.ts
+  s_4677cab5ae2f49::t_5e708cbe0fd663 14,40-46,596-624
+apps/web/src/routes/_authenticated/app/_drive/shared.tsx
+  s_4677cab5ae2f49::t_7aa10d41c68bbc 22-23,168-177,184,518,694,742,760-761,783-787,859,907,920-925
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_490c96c2919007 603,639
+packages/db/src/sent-files.ts
+  s_4677cab5ae2f49::t_f97d6ba03c0746 280-286
+packages/db/src/undo-link.test.ts
+  s_4677cab5ae2f49::t_c40bb2464d7730 44-45,167-209
+packages/db/src/undo-link.ts
+  s_4677cab5ae2f49::t_2c8701eaa1746f 45-46,64-65,114
+packages/drive/src/add-links.ts
+  s_4677cab5ae2f49::t_6b166afdec82ab 165
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "81ed607cb791562a7a381ce5f690df2c3120a469",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
