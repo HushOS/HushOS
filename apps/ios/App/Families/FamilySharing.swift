@@ -129,14 +129,14 @@ struct FamilySharingSections: View {
 
     @ViewBuilder private func shareRow(_ row: FamilyShareRow) -> some View {
         let name = items[row.id]?.name ?? "An item"
-        let by = row.sharedBy.map { " · shared by \($0.shown)" } ?? ""
+        let by = (row.sharedBy?.shown).map { " · shared by \($0)" } ?? ""
         HStack(spacing: Alpine.Space.s1) {
             HStack(spacing: Alpine.Space.s3) {
                 if let item = items[row.id] { FileMark(item: item) } else { Image(systemName: "questionmark.folder").foregroundStyle(Alpine.inkMuted).frame(width: Theme.mark) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name).foregroundStyle(Alpine.ink).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                     // Whole: this is who can see it.
-                    Text((row.isLink ? "Anyone with the link" : "With \(row.grantee?.shown ?? "someone")") + by).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                    Text((row.isLink ? FamilySharingWords.link(password: row.hasPassword == true) : "With \(row.grantee?.shown ?? "someone")") + by).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
                 }
                 Spacer(minLength: 0)
             }

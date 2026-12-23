@@ -26,6 +26,8 @@ import androidx.compose.ui.unit.dp
 import com.hushos.app.data.account.StorageAllowance
 import com.hushos.app.data.families.FamilyPlan
 import com.hushos.app.data.families.GroupDetail
+import com.hushos.app.data.trust.lineName
+import com.hushos.app.data.trust.writerName
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.account.SettingsGroup
 import com.hushos.app.ui.account.SettingsNote
@@ -51,21 +53,26 @@ data class FamilyPlanLines(val pool: Pool?, val storage: List<Pair<String, Strin
         /*
          * Null when there is nothing to say: no pool, no plan and none that lapsed. `allowance`: this account's own figures.
          * While its files draw from this family's pool they say what is free, uploads in flight taken off, which the
-         * summary's `used` leaves out; otherwise the summary's own arithmetic, as on the web.
+         * summary's `used` leaves out; otherwise the summary's own arithmetic, as on the web. Without a used figure nothing is
+         * said to be free. `roles`: what this account holds in the family now. Each person's use is for `members` or
+         * `billing`, and who pays for `billing` (packages/billing/src/groups.ts, usageFor and the manager's view): one that
+         * lost the role is shown neither from the last answer.
          */
-        fun of(plan: FamilyPlan, groupId: String, me: String, members: List<GroupDetail.Member>?, seats: GroupDetail.Seats?, allowance: StorageAllowance?): FamilyPlanLines? {
+        fun of(plan: FamilyPlan, groupId: String, me: String, roles: List<String>, members: List<GroupDetail.Member>?, seats: GroupDetail.Seats?, allowance: StorageAllowance?): FamilyPlanLines? {
             val quota = plan.quotaBytes?.takeIf { it > 0 }
             if (quota == null && plan.name == null && plan.lapsed == null) return null
             fun member(id: String) = members?.firstOrNull { it.userId.equals(id, ignoreCase = true) }
+            // By the family's list and by its member list, whichever heard of a change first.
+            fun holds(vararg any: String) = any.any { it in roles } && member(me)?.let { mine -> any.any { it in mine.roles } } != false
             val pool = quota?.let {
-                val used = plan.usedBytes ?: 0L
+                val used = plan.usedBytes ?: return@let null
                 Pool(allowance?.takeIf { own -> own.pool?.groupId.equals(groupId, ignoreCase = true) }?.free ?: (it - used).coerceAtLeast(0L), used, it)
             }
             val storage = buildList {
-                val usage = plan.usage?.takeIf { pool != null } ?: return@buildList
-                val people = usage.members
+                val usage = plan.usage?.takeIf { quota != null } ?: return@buildList
+                val people = usage.members?.takeIf { holds("members", "billing") }
                 if (people != null) for (person in people)
-                    add((if (person.userId.equals(me, ignoreCase = true)) "You" else member(person.userId)?.name ?: "Someone in the family") to
+                    add((if (person.userId.equals(me, ignoreCase = true)) "You" else member(person.userId)?.let { lineName(it.name, it.email) } ?: "Someone in the family") to
                         if (person.bytes == 0L) "Under 1 GB" else formatQuota(person.bytes))
                 else usage.ownBytes?.let { add("Your files" to formatSpace(it)) }
                 usage.foldersBytes?.let { add("Family folders" to if (it == 0L) "None" else formatQuota(it)) }
@@ -81,7 +88,7 @@ data class FamilyPlanLines(val pool: Pool?, val storage: List<Pair<String, Strin
                 // Who pays, only as the server named them: the web's "Paid by" (personLine), never guessed from roles.
                 when (val payer = plan.payer) {
                     FamilyPlan.Payer.You -> add("Paid by" to "You")
-                    is FamilyPlan.Payer.Member -> member(payer.userId)?.let { add("Paid by" to if (it.email != null) "${it.name} (${it.email})" else it.name) }
+                    is FamilyPlan.Payer.Member -> member(payer.userId)?.takeIf { holds("billing") }?.let { add("Paid by" to writerName(it.name, it.email)) }
                     null -> {}
                 }
             }

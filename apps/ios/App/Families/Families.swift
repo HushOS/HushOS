@@ -569,6 +569,8 @@ extension DriveStore {
      * opened from them. The folders stay family folders, read only, for the session.
      */
     func clearFamily(_ groupId: String, roots: [String], details: Bool, problem: FolderProblem = .family(FamilyWords.openAgain)) {
+        // Whatever folders it has here, none included.
+        if details { (familyDetails[groupId], familyPlans[groupId]) = (nil, nil) }
         let areas = Set(familyAreaGroups.filter { $0.value == groupId }.map(\.key))
         guard !areas.isEmpty else { return }
         for area in areas { familyGrants[area] = nil }
@@ -611,7 +613,6 @@ extension DriveStore {
         // Its folders' tag lists go with the rest of what this phone opened of them.
         for area in areas { tagLists.drop(area) }
         trashes[.family(groupId)] = nil
-        if details { (familyDetails[groupId], familyPlans[groupId]) = (nil, nil) }
         // Off search and Recent too: nothing of a family that isn't accepted is found or listed.
         dropFamilyIndexed(areas)
     }
@@ -1300,7 +1301,7 @@ struct FamilyPage: View {
     private var plan: FamilyPlanShown {
         let detail = store.familyDetails[groupId]
         return FamilyPlanShown.of(store.familyPlans[groupId]) { read in
-            read.plan.flatMap { FamilyPlanLines.of($0, groupId: groupId, me: me, members: detail?.members, seats: detail?.seats, allowance: read.allowance) }
+            read.plan.flatMap { FamilyPlanLines.of($0, groupId: groupId, me: me, roles: summary?.roles ?? [], members: detail?.members, seats: detail?.seats, allowance: read.allowance) }
         }
     }
     private var parts: [Part] { [.folders, .people, .sharing] + (plan == .nothing ? [] : [.plan]) }
@@ -1565,7 +1566,7 @@ struct FamilyPage: View {
                 Button { part = .people } label: {
                     HStack(spacing: Alpine.Space.s3) {
                         if people.count == 1 { PersonAvatar(name: first.name, seed: first.userId) }
-                        Text(people.count == 1 ? "\(first.name) is waiting to join" : "\(people.count) people are waiting to join").foregroundStyle(Alpine.ink)
+                        Text(people.count == 1 ? "\(lineName(first.name, email: first.email) ?? "Someone") is waiting to join" : "\(people.count) people are waiting to join").foregroundStyle(Alpine.ink)
                         Spacer(minLength: 0)
                         SettingsArrow(symbol: "chevron.right")
                     }

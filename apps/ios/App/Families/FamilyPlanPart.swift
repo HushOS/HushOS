@@ -1,7 +1,7 @@
 import HushOSKit
 import SwiftUI
 
-/* A family's plan as last read here, and this account's own figures beside it (what is free in the family's pool). */
+/* A family's plan as last read here, and this account's own figures from the same round (what is free in the family's pool). */
 struct FamilyPlanRead: Sendable {
     var plan: FamilyPlan?
     var allowance: StorageAllowance?
@@ -23,9 +23,10 @@ extension DriveStore {
             if current(session), !Task.isCancelled { familyPlans[groupId]?.fail(FamilyWords.error(error), to: question) }
             return
         }
-        let own = await allowance
+        // An earlier round's figures never stand beside this plan: the pool may have shrunk or filled since.
+        let read = FamilyPlanRead(plan: plan, allowance: await allowance)
         guard current(session) else { return }
-        familyPlans[groupId]?.answer(FamilyPlanRead(plan: plan, allowance: own ?? familyPlans[groupId]?.value?.allowance), to: question)
+        familyPlans[groupId]?.answer(read, to: question)
     }
 }
 

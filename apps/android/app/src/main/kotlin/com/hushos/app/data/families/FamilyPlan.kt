@@ -43,7 +43,7 @@ data class FamilyPlan(
         data class Person(val userId: String, val bytes: Long)
     }
 
-    /* The plan, and this account's own figures beside it (what is free in the family's pool), as last read. `failed`: it couldn't be, and nothing was read before. */
+    /* The plan, and this account's own figures from the same round (what is free in the family's pool), as last read. `failed`: it couldn't be, and nothing was read before. */
     data class Read(val plan: FamilyPlan?, val allowance: StorageAllowance?, val failed: Boolean = false)
 
     companion object {
@@ -89,8 +89,7 @@ data class FamilyPlan(
         }
 
         /* What the page shows after a read: what it read, none included (billing turned off); what it showed before only when the read failed, or, with nothing to keep, that it failed. */
-        fun after(previous: Read?, read: Result<Read>): Read = read.fold({ it.copy(allowance = it.allowance ?: previous?.allowance) },
-            { previous?.takeIf { !it.failed } ?: Read(null, null, failed = true) })
+        fun after(previous: Read?, read: Result<Read>): Read = read.fold({ it }, { previous?.takeIf { !it.failed } ?: Read(null, null, failed = true) })
 
         /* The family's plan and what is free, read for `session` (a member of the family). */
         fun read(context: android.content.Context, session: Shared.Session, groupId: String): Read {

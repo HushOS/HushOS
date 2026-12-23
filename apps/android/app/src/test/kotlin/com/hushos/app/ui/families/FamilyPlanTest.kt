@@ -26,8 +26,8 @@ class FamilyPlanTest {
     private val sam = GroupDetail.Member("b7a3c9e0-0000-4000-8000-000000000001", "Sam Lindqvist", "sam@example.org", "active", listOf("billing", "members"))
     private val maya = GroupDetail.Member("b7a3c9e0-0000-4000-8000-000000000002", "Maya Lindqvist", "maya@example.org", "active", emptyList())
 
-    private fun lines(json: String, me: String = maya.userId, seats: GroupDetail.Seats? = null, allowance: StorageAllowance? = null) =
-        FamilyPlanLines.of(FamilyPlan.from(JSONObject(json))!!, group, me, listOf(sam, maya), seats, allowance)
+    private fun lines(json: String, me: String = maya.userId, roles: List<String> = listOf(sam, maya).first { it.userId == me }.roles, seats: GroupDetail.Seats? = null, allowance: StorageAllowance? = null) =
+        FamilyPlanLines.of(FamilyPlan.from(JSONObject(json))!!, group, me, roles, listOf(sam, maya), seats, allowance)
 
     /*
      * A member's glance: their own files and the family folders, the plan's tier with the pool's size, the family's places,
@@ -55,12 +55,34 @@ class FamilyPlanTest {
             "seats":{"used":3,"limit":4},"storage":{"usedBytes":"0","quotaBytes":"${800 * gib}"}$sent}"""
         val people = """[{"userId":"${maya.userId}","ownBytesRounded":"${77 * gib}"},{"userId":"${sam.userId.uppercase()}","ownBytesRounded":"0"},
             {"userId":"gone","ownBytesRounded":"$gib"},{"userId":"no-figure"}]"""
-        val all = lines(usage(""","usage":{"ownBytes":"5","foldersBytes":"0","members":$people}"""), sam.userId, GroupDetail.Seats(1, 1))!!
+        val all = lines(usage(""","usage":{"ownBytes":"5","foldersBytes":"0","members":$people}"""), sam.userId, seats = GroupDetail.Seats(1, 1))!!
         assertEquals(listOf("Maya Lindqvist" to "77 GB", "You" to "Under 1 GB", "Someone in the family" to "1 GB", "Family folders" to "None"), all.storage)
         assertEquals("the summary's own places come first", listOf("Plan" to "Family Plus, 800 GB", "Places" to "3 of 4 taken"), all.plan)
         assertEquals(emptyList<Any>(), lines(usage(""))!!.storage)
         assertEquals(emptyList<Any>(), lines(usage(""","usage":{"ownBytes":null}"""))!!.storage)
         assertEquals(listOf("Your files" to "1 GB"), lines(usage(""","usage":{"ownBytes":"$gib"}"""))!!.storage)
+    }
+
+    /*
+     * Each person's use, and who pays, go with the role that may see them, whatever the last answer carried: for one without
+     * `members` or `billing` the page is a member's again, their own files only. A role either list has lost counts as lost.
+     * Fails if somebody else's use stays on the screen of a person who no longer manages the family.
+     */
+    @Test
+    fun othersUseGoesWithTheRole() {
+        val last = """{"enabled":true,"view":"manage","subscription":{"productName":"Family"},"payer":{"userId":"${maya.userId}","you":false},
+            "storage":{"usedBytes":"${9 * gib}","quotaBytes":"${800 * gib}"},"usage":{"ownBytes":"${2 * gib}","foldersBytes":"0",
+            "members":[{"userId":"${maya.userId}","ownBytesRounded":"${7 * gib}"}]}}"""
+        val everyone = listOf("Maya Lindqvist" to "7 GB", "Family folders" to "None")
+        val own = listOf("Your files" to "2 GB", "Family folders" to "None")
+        assertEquals(everyone, lines(last, sam.userId)!!.storage)
+        assertEquals(everyone, lines(last, sam.userId, listOf("members"))!!.storage)
+        // The family's list says it is gone while the member list, read earlier, still has it.
+        val gone = lines(last, sam.userId, emptyList())!!
+        assertEquals(own, gone.storage)
+        assertNull(gone.plan.toMap()["Paid by"])
+        // And the other way round: Maya holds nothing in the member list.
+        assertEquals(own, lines(last, maya.userId, listOf("billing", "members"))!!.storage)
     }
 
     /*
@@ -75,6 +97,13 @@ class FamilyPlanTest {
         assertEquals(580 * gib, lines(json(214, 800), allowance = own(group.uppercase(), 580))!!.pool!!.free)
         assertEquals(586 * gib, lines(json(214, 800), allowance = own("another", 3))!!.pool!!.free)
         assertEquals("a family over its storage showed less than nothing", 0L, lines(json(3, 2))!!.pool!!.free)
+        // No used figure (left out, or none a phone can read): no meter and nothing free, and what else was sent is still said.
+        for (used in listOf("", """"usedBytes":"-1",""", """"usedBytes":"lots",""")) {
+            val unsaid = lines("""{"enabled":true,"view":"member","hasPlan":true,"planName":"Family","storage":{$used"quotaBytes":"${800 * gib}"},"usage":{"ownBytes":"$gib"}}""", allowance = own(group, 800))!!
+            assertNull(unsaid.pool)
+            assertEquals(listOf("Your files" to "1 GB"), unsaid.storage)
+            assertEquals(listOf("Plan" to "Family, 800 GB"), unsaid.plan)
+        }
     }
 
     /*
@@ -84,7 +113,7 @@ class FamilyPlanTest {
     @Test
     fun whoPaysIsOnlyWhomTheServerNames() {
         fun paidBy(payer: String) = lines("""{"enabled":true,"view":"manage","subscription":{"productName":"Family (monthly)"},
-            "storage":{"usedBytes":"0","quotaBytes":"${1024 * gib}"},"payer":$payer}""")!!.plan.toMap()["Paid by"]
+            "storage":{"usedBytes":"0","quotaBytes":"${1024 * gib}"},"payer":$payer}""", sam.userId)!!.plan.toMap()["Paid by"]
         assertEquals("Sam Lindqvist (sam@example.org)", paidBy("""{"userId":"${sam.userId.uppercase()}","you":false}"""))
         assertEquals("You", paidBy("""{"userId":"x","you":true}"""))
         assertNull(paidBy("""{"userId":"someone-else","you":false}"""))
@@ -114,9 +143,9 @@ class FamilyPlanTest {
 
     /*
      * The part is there until the server says there is nothing to show: while it is read, and saying so when it couldn't be;
-     * figures already shown stay through a later read that failed, and billing turned off takes them away. What is free, read
-     * beside the plan, is kept when only it didn't answer. Fails if the part comes and goes with the connection, or an old
-     * plan outlives the answer that there is none.
+     * figures already shown stay through a later read that failed, and billing turned off takes them away. What is free goes with
+     * the plan it was read beside, never on to a later one. Fails if the part comes and goes with the connection, or an old
+     * plan, or its free space, outlives the answer after it.
      */
     @Test
     fun thePartGoesOnlyWhenTheServerSaysThereIsNothing() {
@@ -131,7 +160,7 @@ class FamilyPlanTest {
         assertEquals(FamilyPlanShown.Lines(some), state(FamilyPlan.after(FamilyPlan.after(null, failed), Result.success(shown))))
         assertEquals(FamilyPlanShown.Lines(some), state(FamilyPlan.after(shown, failed)))
         assertEquals(FamilyPlanShown.Nothing, state(FamilyPlan.after(shown, Result.success(FamilyPlan.Read(null, null)))))
-        assertEquals(FamilyPlan.Read(next, free), FamilyPlan.after(shown, Result.success(FamilyPlan.Read(next, null))))
+        assertEquals(FamilyPlan.Read(next, null), FamilyPlan.after(shown, Result.success(FamilyPlan.Read(next, null))))
         assertEquals(shown, FamilyPlan.after(shown, failed))
     }
 

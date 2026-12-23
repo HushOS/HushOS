@@ -17,8 +17,9 @@ import Testing
         FamilyPlan(json: try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]))
     }
 
-    private func lines(_ json: String, me: String = maya.userId, seats: GroupDetail.Seats? = nil, allowance: StorageAllowance? = nil) throws -> FamilyPlanLines? {
-        FamilyPlanLines.of(try #require(try plan(json)), groupId: Self.group, me: me, members: [Self.sam, Self.maya], seats: seats, allowance: allowance)
+    private func lines(_ json: String, me: String = maya.userId, roles: [String]? = nil, seats: GroupDetail.Seats? = nil, allowance: StorageAllowance? = nil) throws -> FamilyPlanLines? {
+        let members = [Self.sam, Self.maya]
+        return FamilyPlanLines.of(try #require(try plan(json)), groupId: Self.group, me: me, roles: roles ?? members.first { $0.userId == me }?.roles ?? [], members: members, seats: seats, allowance: allowance)
     }
 
     private func said(_ rows: [FamilyPlanLines.Row]?) -> [String] { rows?.map { "\($0.label): \($0.value)" } ?? ["nothing"] }
@@ -62,6 +63,23 @@ import Testing
     }
 
     /*
+     * Each person's use, and who pays, go with the role that may see them, whatever the last answer carried: for one without
+     * `members` or `billing` the page is a member's again, their own files only. A role either list has lost counts as lost.
+     * Fails if somebody else's use stays on the screen of a person who no longer manages the family.
+     */
+    @Test func othersUseGoesWithTheRole() throws {
+        let last = #"{"enabled":true,"view":"manage","subscription":{"productName":"Family"},"payer":{"userId":"\#(Self.maya.userId)","you":false},"storage":{"usedBytes":"\#(9 * Self.gib)","quotaBytes":"\#(800 * Self.gib)"},"usage":{"ownBytes":"\#(2 * Self.gib)","foldersBytes":"0","members":[{"userId":"\#(Self.maya.userId)","ownBytesRounded":"\#(7 * Self.gib)"}]}}"#
+        #expect(said(try lines(last, me: Self.sam.userId)?.storage) == ["Maya Lindqvist: 7 GB", "Family folders: None"])
+        #expect(said(try lines(last, me: Self.sam.userId, roles: ["members"])?.storage) == ["Maya Lindqvist: 7 GB", "Family folders: None"])
+        // The family's list says it is gone while the member list, read earlier, still has it.
+        let gone = try lines(last, me: Self.sam.userId, roles: [])
+        #expect(said(gone?.storage) == ["Your files: 2 GB", "Family folders: None"])
+        #expect(gone?.plan.contains { $0.label == "Paid by" } == false)
+        // And the other way round: Maya holds nothing in the member list.
+        #expect(said(try lines(last, me: Self.maya.userId, roles: ["billing", "members"])?.storage) == ["Your files: 2 GB", "Family folders: None"])
+    }
+
+    /*
      * What is free is this account's own figure while its files draw from this family's pool: uploads in flight come off it,
      * and the family's `usedBytes` leaves them out. Another family's figure is never used. Fails if the page promises space
      * an upload would be refused, or another pool's.
@@ -72,6 +90,14 @@ import Testing
         #expect(try lines(json, allowance: allowance(pool: "another", available: 3 * Self.gib))?.pool?.free == 586 * Self.gib)
         let over = #"{"enabled":true,"view":"member","hasPlan":true,"planName":"Family","storage":{"usedBytes":"\#(3 * Self.gib)","quotaBytes":"\#(2 * Self.gib)"}}"#
         #expect(try lines(over)?.pool?.free == 0, "a family over its storage showed less than nothing")
+        // No used figure (left out, or none a phone can read): no meter and nothing free, and what else was sent is still said.
+        for used in ["", #""usedBytes":"-1","#, #""usedBytes":"lots","#] {
+            let unsaid = try lines(#"{"enabled":true,"view":"member","hasPlan":true,"planName":"Family","storage":{\#(used)"quotaBytes":"\#(800 * Self.gib)"},"usage":{"ownBytes":"\#(Self.gib)"}}"#,
+                                   allowance: allowance(pool: Self.group, available: 800 * Self.gib))
+            #expect(unsaid?.pool == nil)
+            #expect(said(unsaid?.storage) == ["Your files: 1 GB"])
+            #expect(said(unsaid?.plan) == ["Plan: Family, 800 GB"])
+        }
     }
 
     /*
@@ -80,7 +106,7 @@ import Testing
      */
     @Test func whoPaysIsOnlyWhomTheServerNames() throws {
         func paidBy(_ payer: String) throws -> String? {
-            try lines(#"{"enabled":true,"view":"manage","subscription":{"productName":"Family (monthly)"},"storage":{"usedBytes":"0","quotaBytes":"\#(1024 * Self.gib)"},"payer":\#(payer)}"#)?
+            try lines(#"{"enabled":true,"view":"manage","subscription":{"productName":"Family (monthly)"},"storage":{"usedBytes":"0","quotaBytes":"\#(1024 * Self.gib)"},"payer":\#(payer)}"#, me: Self.sam.userId)?
                 .plan.first { $0.label == "Paid by" }?.value
         }
         #expect(try paidBy(#"{"userId":"\#(Self.sam.userId.uppercased())","you":false}"#) == "Sam Lindqvist (sam@example.org)")

@@ -290,6 +290,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     val details = mutableStateMapOf<String, GroupDetail>()
     /* Each family's plan as last read here, with this account's own figures for what is free. */
     val plans = mutableStateMapOf<String, com.hushos.app.data.families.FamilyPlan.Read>()
+    /* The newest question about each: only its answer counts. */
+    private val planReads = HashMap<String, Int>()
     val syncing = mutableStateMapOf<String, Boolean>()
     /* Each family's check while it is out, for one that must wait for it to end (catchUp). */
     private val syncDone = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableJob>()
@@ -2110,8 +2112,10 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     /* The family's plan, read for its page; one that couldn't be read leaves what the page showed, or says so (FamilyPlan.after). */
     suspend fun loadPlan(groupId: String, session: FamilySession) {
+        val question = (planReads[groupId] ?: 0) + 1
+        planReads[groupId] = question
         val read = run(session) { sync -> com.hushos.app.data.families.FamilyPlan.read(sync.vault.context, sync.vault.api.session, groupId) } ?: return
-        if (!gate.current(session)) return
+        if (!gate.current(session) || planReads[groupId] != question) return
         plans[groupId] = com.hushos.app.data.families.FamilyPlan.after(plans[groupId], read)
     }
 
@@ -2203,7 +2207,11 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         verdicts.moved(groupId)
         shown.remove(groupId)
         tagPlacesSeen = tagPlaces().map { it.workspaceId.lowercase() }.toSet()
-        if (details) { this.details.remove(groupId); plans.remove(groupId) }
+        if (details) {
+            this.details.remove(groupId); plans.remove(groupId)
+            // A plan still on its way is of the family as it was.
+            planReads[groupId] = (planReads[groupId] ?: 0) + 1
+        }
     }
 
     /*

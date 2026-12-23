@@ -29,6 +29,8 @@ public enum FamilySharingWords {
     /* The family's setting, on its page. */
     public static let whoCan = "Who can share outside the family"
     public static let unknownPolicies = "Update HushOS to change these settings."
+    /* Who opens a link, in the words of the Shared page's own list (Trust/Outgoing.swift). */
+    public static func link(password: Bool) -> String { password ? "Anyone with the link and its password" : "Anyone with the link" }
     public static let narrowTitle = "Change who can share?"
     public static let narrowBody = "Shares and links this setting no longer allows end now."
     public static let endTitle = "End this share?"
@@ -647,7 +649,8 @@ public struct FamilyShareRow: Codable, Sendable, Identifiable, Hashable {
         public let id: String
         public let name: String
         public let email: String
-        public var shown: String { name.isEmpty ? email : name }
+        /* As a sentence says them; nil when nothing of them can be shown. */
+        public var shown: String? { lineName(name, email: email) }
     }
     public let id: String
     public let workspaceId: String

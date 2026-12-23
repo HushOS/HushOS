@@ -289,7 +289,7 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
     // A tapped "waiting to join" notice, with the page already open at another part.
     LaunchedEffect(families.letInOpening) { if (families.letInOpening?.groupId.equals(groupId, ignoreCase = true)) asked = FamilyPart.PEOPLE }
     val plan = FamilyPlanShown.of(families.plans[groupId]) { read ->
-        read.plan?.let { FamilyPlanLines.of(it, groupId, me, families.details[groupId]?.members, families.details[groupId]?.seats, read.allowance) }
+        read.plan?.let { FamilyPlanLines.of(it, groupId, me, summary?.roles.orEmpty(), families.details[groupId]?.members, families.details[groupId]?.seats, read.allowance) }
     }
     val parts = FamilyPart.entries.filter { it != FamilyPart.PLAN || plan != FamilyPlanShown.Nothing }
     val showing = asked.takeIf { it in parts } ?: FamilyPart.FOLDERS
@@ -342,8 +342,9 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
         }
     }) { padding ->
         PullToRefreshBox(isRefreshing = families.syncing[groupId] == true, onRefresh = { scope.launch { families.refreshPage(groupId) } }, modifier = Modifier.padding(padding).fillMaxSize()) {
-            // Each part keeps its own place in its list.
-            Column(Modifier.fillMaxSize().verticalScroll(key(showing) { rememberScrollState() }).padding(top = AlpineSpace.S2, bottom = 88.dp + LocalFootBars.current)) {
+            // Each part keeps its own place in its list, also while another is shown.
+            val places = FamilyPart.entries.map { key(it) { rememberScrollState() } }
+            Column(Modifier.fillMaxSize().verticalScroll(places[showing.ordinal]).padding(top = AlpineSpace.S2, bottom = 88.dp + LocalFootBars.current)) {
                 when {
                     joining -> JoinContent(model, groupId, name, title = { waitTitle = it }, onJoined = {})
                     view != null -> {
@@ -485,7 +486,7 @@ private fun KeyChanges(model: DriveViewModel, groupId: String, view: FamilyView)
 @Composable
 private fun WaitingNotice(people: List<com.hushos.app.data.families.PendingPerson>, open: () -> Unit) {
     val first = people.firstOrNull() ?: return
-    if (people.size == 1) SettingsGroup { SettingsRow("${first.name} is waiting to join", leading = { PersonAvatar(first.name, first.userId, 36.dp) }, onClick = open) }
+    if (people.size == 1) SettingsGroup { SettingsRow("${com.hushos.app.data.trust.lineName(first.name, first.email) ?: "Someone"} is waiting to join", leading = { PersonAvatar(first.name, first.userId, 36.dp) }, onClick = open) }
     else SettingsGroup { SettingsRow("${people.size} people are waiting to join", icon = Icons.Outlined.Group, onClick = open) }
 }
 

@@ -129,7 +129,7 @@ internal fun SharedOutside(model: DriveViewModel, groupId: String, view: FamilyV
                 Column(Modifier.weight(1f).padding(start = AlpineSpace.S4).semantics(mergeDescendants = true) {}) {
                     Text(name, style = MaterialTheme.typography.bodyLarge, color = alpine.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     // Whole: this is who can see it.
-                    Text(listOfNotNull(if (share.link) "Anyone with the link" else "With ${share.grantee}", share.sharedBy?.let { "shared by $it" }).joinToString(" · "),
+                    Text(listOfNotNull(if (share.link) (if (share.hasPassword) "Anyone with the link and its password" else "Anyone with the link") else "With ${share.grantee}", share.sharedBy?.let { "shared by $it" }).joinToString(" · "),
                         style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
                 }
                 Box {

@@ -105,23 +105,28 @@ public struct FamilyPlanLines: Sendable, Equatable {
     /*
      * `allowance`: this account's own figures. While its files draw from this family's pool they say what is free, uploads
      * in flight taken off, which the summary's `used` leaves out; otherwise the summary's own arithmetic, as on the web.
+     * Without a used figure nothing is said to be free. `roles`: what this account holds in the family now. Each person's
+     * use is for `members` or `billing`, and who pays for `billing` (packages/billing/src/groups.ts, usageFor and the
+     * manager's view): one that lost the role is shown neither from the last answer.
      */
-    public static func of(_ plan: FamilyPlan, groupId: String, me: String, members: [GroupDetail.Member]?, seats: GroupDetail.Seats?, allowance: StorageAllowance?) -> FamilyPlanLines? {
+    public static func of(_ plan: FamilyPlan, groupId: String, me: String, roles: [String], members: [GroupDetail.Member]?, seats: GroupDetail.Seats?, allowance: StorageAllowance?) -> FamilyPlanLines? {
         let quota = plan.quota.flatMap { $0 > 0 ? $0 : nil }
         guard quota != nil || plan.name != nil || plan.lapsed != nil else { return nil }
         func member(_ id: String) -> GroupDetail.Member? { members?.first { $0.userId.lowercased() == id.lowercased() } }
+        // By the family's list and by its member list, whichever heard of a change first.
+        func holds(_ any: Set<String>) -> Bool { !any.isDisjoint(with: roles) && member(me).map { !any.isDisjoint(with: $0.roles) } != false }
 
-        let pool = quota.map { quota in
-            let used = plan.used ?? 0
+        let pool = quota.flatMap { quota -> Pool? in
+            guard let used = plan.used else { return nil }
             let own = allowance.flatMap { $0.pool?.groupId.lowercased() == groupId.lowercased() ? $0.free : nil }
             return Pool(free: own ?? max(0, quota - used), used: used, quota: quota)
         }
 
         var storage: [Row] = []
-        if pool != nil, let usage = plan.usage {
-            if let people = usage.members {
+        if quota != nil, let usage = plan.usage {
+            if let people = usage.members, holds(["members", "billing"]) {
                 storage = people.map { person in
-                    let who = person.userId.lowercased() == me.lowercased() ? "You" : member(person.userId)?.name ?? "Someone in the family"
+                    let who = person.userId.lowercased() == me.lowercased() ? "You" : member(person.userId).flatMap { lineName($0.name, email: $0.email) } ?? "Someone in the family"
                     return Row(who, person.bytes == 0 ? "Under 1 GB" : formatQuota(person.bytes), id: person.userId)
                 }
             } else if let own = usage.own {
@@ -141,7 +146,7 @@ public struct FamilyPlanLines: Sendable, Equatable {
         // Who pays, only as the server named them, never guessed from roles.
         switch plan.payer {
         case .you: rows.append(Row("Paid by", "You"))
-        case .member(let id): if let who = member(id) { rows.append(Row("Paid by", who.email.map { "\(who.name) (\($0))" } ?? who.name)) }
+        case .member(let id): if holds(["billing"]), let who = member(id) { rows.append(Row("Paid by", personLine(who.name, email: who.email))) }
         case nil: break
         }
         return FamilyPlanLines(pool: pool, storage: storage, plan: rows)

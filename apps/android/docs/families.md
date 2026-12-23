@@ -723,7 +723,7 @@ Code: `files/ProviderFamilies.kt`.
 ## Plan on the family page
 
 - `ui/families/FamilyPlan.kt`, `data/families/FamilyPlan.kt`, `GET /api/billing/groups/:id`.
-- The page's Plan and storage: what is free (this account's own allowance, uploads in flight taken off), who stores how much, the plan's tier with the pool's size, places, Paid by (only as the server names the payer), and "Billing is managed on the web." Each person's storage shows only as the server sent it, never 0 for a figure it left out.
+- The page's Plan and storage: what is free (this account's own allowance, uploads in flight taken off), who stores how much, the plan's tier with the pool's size, places, Paid by (only as the server names the payer), and "Billing is managed on the web." Each person's storage shows only as the server sent it, never 0 for a figure it left out. What is free comes from the same round as the plan, and is said only with a used figure. Each person's use, and who pays, also go with this account's role (`roles` of the list and of the member list), not with the next answer. Only the newest question's answer counts (`planReads`).
 - No such part once the server said billing is off, or that there is no pool, no plan and none that lapsed; while it is read or couldn't be, the part says so.
 - Test: `FamilyPlanTest`, including a source scan: no family or account screen links to billing.
 
