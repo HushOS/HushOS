@@ -119,6 +119,7 @@ class UpgradedContactTest {
             "its own keys beside her link" to planted.copy(upgrade = hers.upgrade),
             "its own ML-KEM key in her identity" to hers.copy(kemPublicKey = planted.kemPublicKey),
             "its own ML-DSA key in her identity" to hers.copy(mlDsaPublicKey = planted.mlDsaPublicKey),
+            "her larger keys, called version 1" to hers.copy(identityVersion = 1),
             "a link under another version" to hers.copy(upgrade = hers.upgrade!!.copy(newKeyVersion = 9uL)),
         )
         fun asked() = server.requests.count { it.contains("succession") }

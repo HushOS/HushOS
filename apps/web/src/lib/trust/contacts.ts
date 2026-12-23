@@ -19,6 +19,7 @@ import {
     withReplacedKeys,
     type GuardEntry,
 } from '@hushos/crypto/pins';
+import { readableLinks } from '@hushos/crypto/identity-links';
 import type { MemberLink } from '@hushos/crypto/identity-v3';
 import type { ServedIdentity } from '@hushos/drive/api';
 import type { SharingLedger, TrustedGranter, TrustedGrantee } from '@hushos/drive/client';
@@ -1206,7 +1207,8 @@ async function firstSeenOfLegacy(pin: Pin, served: Served): Promise<Pin | null> 
  * replaced their keys on the way; null when none do. The link of an upgrade comes with the served
  * keys and is taken on sight (docs/identity-v3-design.md 2). Any others are asked for only when the
  * person's own act may `follow`, and then whole, from the first key version, so that the request
- * doesn't say where the pin is.
+ * doesn't say where the pin is. No pin moves on to an identity that isn't of version 2 or 3 with a
+ * keys statement that holds (keysHold), whatever links come with it.
  */
 type KeysHeld = Pick<
     Pin,
@@ -1216,6 +1218,7 @@ async function chainTo(contactId: string, from: KeysHeld, served: Served, follow
     const { mlDsaPublicKeyHash } = from;
     const { mlDsaPublicKey, kemPublicKey } = served;
     if (!mlDsaPublicKey || !kemPublicKey || !mlDsaPublicKeyHash) return null;
+    if (!(await keysHold(contactId, served))) return null;
     const along = async (links: MemberLink[]) => {
         if (!links.length) return null;
         const { valid, replaced } = await authClient.rpc('identityVerifyChain', {
@@ -1912,6 +1915,7 @@ export async function saveFamilyCheck(
  * share of whoever a key change leaves out, so nobody is, for a link it didn't bring. A link is
  * asked for once a person, and only about somebody the server knows this account shares with. A
  * server that can't be asked is no answer: that throws, and the key change stops with nothing sent.
+ * Nor is a reply with a link in it that can't be read (readableLinks): nothing is picked out of one.
  */
 async function withUpgrade(userId: string, contactId: string, served: Served): Promise<Served> {
     const asked = `${userId}/${contactId.toLowerCase()}/${served.keyVersion}`;
@@ -1919,6 +1923,7 @@ async function withUpgrade(userId: string, contactId: string, served: Served): P
     let upgrade = known?.upgrade;
     if (!known || Date.now() >= known.until) {
         const { links } = await authClient.contactSuccession(contactId, 1);
+        if (!readableLinks(links)) throw new Error('HushOS couldn’t check this right now.');
         // There is only ever one. Whether it leads to the served keys, the pin's own check says.
         upgrade = links.find((link) => link.kind === 'upgrade');
         const until = upgrade ? Infinity : Date.now() + NO_UPGRADE_LASTS_MS;

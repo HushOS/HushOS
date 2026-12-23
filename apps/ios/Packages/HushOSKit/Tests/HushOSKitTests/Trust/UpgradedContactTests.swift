@@ -118,8 +118,8 @@ extension OnFakeDrive {
             let before = try stored()
             let hers = try fixture.served("third", upgrade: "upgrade")
             let planted = try fixture.served("stranger", upgrade: "strangerUpgrade")
-            func lie(kem: String? = nil, mlDsa: String? = nil, of base: ServedIdentity, upgrade: ServedUpgrade?) -> ServedIdentity {
-                ServedIdentity(keyVersion: base.keyVersion, identityVersion: 3, encryptionPublicKey: base.encryptionPublicKey,
+            func lie(version: Int = 3, kem: String? = nil, mlDsa: String? = nil, of base: ServedIdentity, upgrade: ServedUpgrade?) -> ServedIdentity {
+                ServedIdentity(keyVersion: base.keyVersion, identityVersion: version, encryptionPublicKey: base.encryptionPublicKey,
                                signingPublicKey: base.signingPublicKey, mlDsaPublicKey: mlDsa ?? base.mlDsaPublicKey,
                                kemPublicKey: kem ?? base.kemPublicKey, keysSignature: base.keysSignature, upgrade: upgrade)
             }
@@ -129,6 +129,7 @@ extension OnFakeDrive {
                 ("its own keys beside her link", lie(of: planted, upgrade: hers.upgrade)),
                 ("its own ML-KEM key in her identity", lie(kem: planted.kemPublicKey, of: hers, upgrade: hers.upgrade)),
                 ("its own ML-DSA key in her identity", lie(mlDsa: planted.mlDsaPublicKey, of: hers, upgrade: hers.upgrade)),
+                ("her larger keys, called version 1", lie(version: 1, of: hers, upgrade: hers.upgrade)),
             ]
             for (name, served) in lies {
                 let asked = server.linksAsked

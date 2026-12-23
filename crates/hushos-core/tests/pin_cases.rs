@@ -241,13 +241,7 @@ fn person(people: &Value, name: &str) -> PublicIdentity {
 #[test]
 fn one_link_that_cant_be_read_refuses_them_all() {
     let people = fixture("web-identity-v3.json");
-    let (second, third) = (person(&people, "second"), person(&people, "third"));
-    let pinned = PinnedKeys {
-        key_version: Some(second.key_version),
-        encryption_public_key: second.encryption_public_key,
-        signing_public_key: second.signing_public_key,
-        ml_dsa_public_key_hash: key_digest(base64url_decode(second.ml_dsa_public_key).unwrap()),
-    };
+    let third = person(&people, "third");
     let served = ServedKeys {
         key_version: third.key_version,
         encryption_public_key: third.encryption_public_key,
@@ -256,6 +250,13 @@ fn one_link_that_cant_be_read_refuses_them_all() {
         kem_public_key: third.kem_public_key,
     };
     for case in cases()["links"].as_array().unwrap() {
+        let held = person(&people, case["pinned"].as_str().unwrap_or("second"));
+        let pinned = PinnedKeys {
+            key_version: Some(held.key_version),
+            encryption_public_key: held.encryption_public_key,
+            signing_public_key: held.signing_public_key,
+            ml_dsa_public_key_hash: key_digest(base64url_decode(held.ml_dsa_public_key).unwrap()),
+        };
         let mut first = people["links"]["succession"].as_object().unwrap().clone();
         first.extend(case["set"].as_object().cloned().unwrap_or_default());
         for field in case["drop"].as_array().into_iter().flatten() {
@@ -263,9 +264,10 @@ fn one_link_that_cant_be_read_refuses_them_all() {
         }
         let reply = Value::from(vec![Value::from(first), people["links"]["upgrade"].clone()]);
         let followed = identity_links_read(reply.to_string()).ok().and_then(|links| {
-            follow_identity_links(text(&people, "userId").unwrap(), pinned.clone(), served.clone(), links)
+            follow_identity_links(text(&people, "userId").unwrap(), pinned, served.clone(), links)
         });
-        assert_eq!(followed.is_some(), case["follows"].as_bool().unwrap(), "{}", case["name"]);
+        let replaced = followed.map(|chain| chain.replaced);
+        assert_eq!(replaced, case["followed"]["replaced"].as_bool(), "{}", case["name"]);
     }
 }
 

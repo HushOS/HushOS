@@ -58,15 +58,14 @@ describe('the shared pin cases', () => {
     test.each(named(cases.links))('links: %s', async (_, c: Json) => {
         const first = { ...people.links.succession, ...c.set };
         for (const field of c.drop ?? []) delete first[field];
-        const { second, third } = people.identities;
+        const { third } = people.identities;
+        const held = people.identities[c.pinned ?? 'second'];
         const pinned = {
-            ...second,
-            mlDsaPublicKeyHash: await keyDigest(Buffer.from(second.mlDsaPublicKey, 'base64url')),
+            ...held,
+            mlDsaPublicKeyHash: await keyDigest(Buffer.from(held.mlDsaPublicKey, 'base64url')),
         };
         const links = [first, people.links.upgrade];
-        expect((await followIdentityLinks(people.userId, pinned, third, links)) !== null).toBe(
-            c.follows,
-        );
+        expect(await followIdentityLinks(people.userId, pinned, third, links)).toEqual(c.followed);
     });
 
     test.each(named(cases.servedIdentities))('served identity: %s', async (_, c: Json) => {

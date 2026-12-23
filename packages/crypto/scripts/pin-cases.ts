@@ -487,28 +487,39 @@ const versions = [
 /*
  * Links as a server sends them, over the identities of web-identity-v3.json: the one that replaced
  * the first identity, changed as a case says, then the upgrade. A pin of the second one, which stands
- * after the changed link, is held against the third. One link that can't be read refuses them all.
+ * after the changed link, is held against the third (`pinned`: one of the first). One link that can't be
+ * read refuses them all. `followed`: whether she replaced her keys on the way, or null where none leads there.
  */
 const links = [
-    { name: 'as they are served', set: {}, follows: true },
-    { name: 'a succession of before, without a kind', drop: ['kind'], follows: true },
-    { name: 'a succession without its consent', drop: ['consent'], follows: true },
-    { name: 'a field nobody knows yet', set: { note: 1 }, follows: true },
-    { name: 'a kind nobody knows yet', set: { kind: 'handover' }, follows: false },
-    { name: 'a kind every object has by name', set: { kind: 'constructor' }, follows: false },
-    { name: 'a null kind', set: { kind: null }, follows: false },
-    { name: 'the fields of another kind', set: { kind: 'upgrade' }, follows: false },
+    { name: 'as they are served', set: {}, followed: { replaced: false } },
+    {
+        name: 'as they are served, for a pin of the first',
+        pinned: 'first',
+        set: {},
+        followed: { replaced: true },
+    },
+    {
+        name: 'a succession of before, without a kind',
+        drop: ['kind'],
+        followed: { replaced: false },
+    },
+    { name: 'a succession without its consent', drop: ['consent'], followed: { replaced: false } },
+    { name: 'a field nobody knows yet', set: { note: 1 }, followed: { replaced: false } },
+    { name: 'a kind nobody knows yet', set: { kind: 'handover' }, followed: null },
+    { name: 'a kind every object has by name', set: { kind: 'constructor' }, followed: null },
+    { name: 'a null kind', set: { kind: null }, followed: null },
+    { name: 'the fields of another kind', set: { kind: 'upgrade' }, followed: null },
     ...['oldKeyVersion', 'newKeyVersion', 'newKemPublicKey', 'signature'].map((field) => ({
         name: `no ${field}`,
         drop: [field],
-        follows: false,
+        followed: null,
     })),
-    { name: 'a null key', set: { oldSigningPublicKey: null }, follows: false },
-    { name: 'a key that is a number', set: { newMlDsaPublicKey: 1 }, follows: false },
-    { name: 'a version that is text', set: { oldKeyVersion: '1' }, follows: false },
-    { name: 'a version below none', set: { oldKeyVersion: -1 }, follows: false },
-    { name: 'a version and a half', set: { newKeyVersion: 1.5 }, follows: false },
-    { name: 'a version past counting', set: { newKeyVersion: 2 ** 53 }, follows: false },
+    { name: 'a null key', set: { oldSigningPublicKey: null }, followed: null },
+    { name: 'a key that is a number', set: { newMlDsaPublicKey: 1 }, followed: null },
+    { name: 'a version that is text', set: { oldKeyVersion: '1' }, followed: null },
+    { name: 'a version below none', set: { oldKeyVersion: -1 }, followed: null },
+    { name: 'a version and a half', set: { newKeyVersion: 1.5 }, followed: null },
+    { name: 'a version past counting', set: { newKeyVersion: 2 ** 53 }, followed: null },
 ];
 
 /* Identities of web-identity-v3.json (`keysSignatureOf`: with another one’s keys statement) and the version the server says they are. */

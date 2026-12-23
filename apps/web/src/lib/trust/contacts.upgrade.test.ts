@@ -486,6 +486,26 @@ describe('a key change, to a contact who upgraded', () => {
         expect(await trustGrantee(ME, MAYA, without(contact))).toEqual(keysOf(contact));
     });
 
+    test('picks no link out of a reply with one in it that can’t be read, and asks again', async () => {
+        const { serve, pin, her } = await known();
+        const before = await pin();
+        const { contact, link } = await her.upgrade();
+        for (const unread of [{ ...link, kind: 'handover' }, null])
+            for (const links of [
+                [unread, link],
+                [link, unread],
+            ]) {
+                serve(contact, links as MemberLink[]);
+                const refused = await trustGrantee(ME, MAYA, without(contact)).catch((e) => e);
+                // No verdict on her, or the server would end her share.
+                expect(refused).toBeInstanceOf(Error);
+                expect(refused).not.toBeInstanceOf(GranteeRefusedError);
+                expect(await pin()).toEqual(before);
+            }
+        serve(contact, [link]);
+        expect(await trustGrantee(ME, MAYA, without(contact))).toEqual(keysOf(contact));
+    });
+
     test('finds a link that came a moment after the keys', async () => {
         const { serve, her } = await known();
         const { contact, link } = await her.upgrade();
@@ -609,6 +629,13 @@ describe('a lying server', () => {
         'raises the link’s key version': async ({ contact, link }) => ({
             contact: { ...contact, keyVersion: 9, upgrade: { ...link, newKeyVersion: 9 } },
         }),
+        'calls her larger keys version 1': async ({ contact }) => ({
+            contact: { ...contact, identityVersion: 1 },
+        }),
+        'gives her larger keys no version': async ({ contact }) => {
+            const { identityVersion: _, ...bare } = contact;
+            return { contact: bare as Served };
+        },
         'names the upgrade a succession': async ({ contact, link }) => {
             const { kind: _kind, signingPublicKey, ...rest } = link;
             const { upgrade: _, ...bare } = contact;

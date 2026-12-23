@@ -1436,114 +1436,130 @@
         {
             "name": "as they are served",
             "set": {},
-            "follows": true
+            "followed": {
+                "replaced": false
+            }
+        },
+        {
+            "name": "as they are served, for a pin of the first",
+            "pinned": "first",
+            "set": {},
+            "followed": {
+                "replaced": true
+            }
         },
         {
             "name": "a succession of before, without a kind",
             "drop": ["kind"],
-            "follows": true
+            "followed": {
+                "replaced": false
+            }
         },
         {
             "name": "a succession without its consent",
             "drop": ["consent"],
-            "follows": true
+            "followed": {
+                "replaced": false
+            }
         },
         {
             "name": "a field nobody knows yet",
             "set": {
                 "note": 1
             },
-            "follows": true
+            "followed": {
+                "replaced": false
+            }
         },
         {
             "name": "a kind nobody knows yet",
             "set": {
                 "kind": "handover"
             },
-            "follows": false
+            "followed": null
         },
         {
             "name": "a kind every object has by name",
             "set": {
                 "kind": "constructor"
             },
-            "follows": false
+            "followed": null
         },
         {
             "name": "a null kind",
             "set": {
                 "kind": null
             },
-            "follows": false
+            "followed": null
         },
         {
             "name": "the fields of another kind",
             "set": {
                 "kind": "upgrade"
             },
-            "follows": false
+            "followed": null
         },
         {
             "name": "no oldKeyVersion",
             "drop": ["oldKeyVersion"],
-            "follows": false
+            "followed": null
         },
         {
             "name": "no newKeyVersion",
             "drop": ["newKeyVersion"],
-            "follows": false
+            "followed": null
         },
         {
             "name": "no newKemPublicKey",
             "drop": ["newKemPublicKey"],
-            "follows": false
+            "followed": null
         },
         {
             "name": "no signature",
             "drop": ["signature"],
-            "follows": false
+            "followed": null
         },
         {
             "name": "a null key",
             "set": {
                 "oldSigningPublicKey": null
             },
-            "follows": false
+            "followed": null
         },
         {
             "name": "a key that is a number",
             "set": {
                 "newMlDsaPublicKey": 1
             },
-            "follows": false
+            "followed": null
         },
         {
             "name": "a version that is text",
             "set": {
                 "oldKeyVersion": "1"
             },
-            "follows": false
+            "followed": null
         },
         {
             "name": "a version below none",
             "set": {
                 "oldKeyVersion": -1
             },
-            "follows": false
+            "followed": null
         },
         {
             "name": "a version and a half",
             "set": {
                 "newKeyVersion": 1.5
             },
-            "follows": false
+            "followed": null
         },
         {
             "name": "a version past counting",
             "set": {
                 "newKeyVersion": 9007199254740992
             },
-            "follows": false
+            "followed": null
         }
     ],
     "servedIdentities": [
