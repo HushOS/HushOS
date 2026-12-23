@@ -7,6 +7,9 @@ fn part(kind: &[u8; 4], inside: &[u8]) -> Vec<u8> {
     [&(inside.len() as u32 + 8).to_be_bytes(), kind.as_slice(), inside].concat()
 }
 
+const MADE_KEY: &str = "com.apple.quicktime.creationdate";
+const PLACE_KEY: &str = "com.apple.quicktime.location.ISO6709";
+
 /// The date of `mvhd`, counted from 1904: 30 November 2026, 15:20:05.
 const DATE: u32 = 3_878_896_805;
 
@@ -124,28 +127,111 @@ fn a_date_of_zero_or_before_1970_is_not_known() {
     assert_eq!(made(TO_10000 - 1), Some(253_402_300_799_000));
 }
 
+/// A track whose handler has that name, after `before`.
+fn track(before: &[u8], name: &[u8]) -> Vec<u8> {
+    let handler = part(b"hdlr", &[&[0; 24], name].concat());
+    part(b"trak", &[before, &part(b"mdia", &[part(b"mdhd", &[0; 24]), handler].concat())].concat())
+}
+
 /// Photos gives a trimmed video its own header: no date of the camera's, and in the plain one when it was
 /// trimmed. Of a file that no Apple device wrote, the plain date is the camera's.
 #[test]
 fn the_date_apple_wrote_the_file_on_is_not_when_it_was_filmed() {
-    let track = |name: &[u8]| {
-        let handler = part(b"hdlr", &[&[0; 24], name].concat());
-        part(
-            b"trak",
-            &[part(b"tkhd", &[0; 84]), part(b"mdia", &[part(b"mdhd", &[0; 24]), handler].concat())].concat(),
-        )
-    };
     let made = |rest: &[Vec<u8>]| {
         let said = read(&file(&[&[mvhd(DATE, 600, 600)], rest].concat())).0;
         (said.made_there.is_some(), said.made.is_some(), said.length_ms)
     };
-    let (mov, mp4) = (track(b"\x10Core Media Video"), track(b"Core Media Audio\0"));
+    let (mov, mp4) = (track(&[], b"\x10Core Media Video"), track(&[], b"Core Media Audio\0"));
     assert_eq!(made(std::slice::from_ref(&mov)), (false, false, Some(1000)));
     assert_eq!(made(&[mp4]), (false, false, Some(1000)));
-    let own = apple(&[("com.apple.quicktime.creationdate", "2026-11-30T16:20:05+0100")]);
+    let own = apple(&[(MADE_KEY, "2026-11-30T16:20:05+0100")]);
     assert_eq!(made(&[mov, own]), (true, false, Some(1000)));
     for other in [&b"VideoHandle\0"[..], b"\x0CVideoHandler", b"", b"Not by Core Media "] {
-        assert_eq!(made(&[track(other)]), (false, true, Some(1000)));
+        assert_eq!(made(&[track(&[], other)]), (false, true, Some(1000)));
+    }
+}
+
+/// Whoever wrote it, a header too long to be walked to the handler's name, or broken before it, leaves it open.
+#[test]
+fn where_the_writer_was_not_found_out_the_headers_date_is_not_known() {
+    let made = |rest: Vec<u8>| read(&file(&[mvhd(DATE, 600, 600), rest])).0.made;
+    let boxes = part(b"free", &[]).repeat(BOXES_MAX);
+    assert_eq!(made(track(&boxes, b"\x10Core Media Video")), None);
+    assert_eq!(made([boxes, track(&[], b"\x10Core Media Video")].concat()), None);
+    // Each of them far from the next, until no more is read. In the last case only the handler's inside is
+    // still to be read: its beginning stands at the end of what is at hand.
+    let far = part(b"free", &[7; 300 * 1024]);
+    let edge = part(b"free", &vec![7; 256 * 1024 - 32]);
+    let handler = part(b"hdlr", &[&[0; 24], &b"\x10Core Media Video"[..]].concat());
+    let last = [part(b"mdia", &[edge, handler].concat()), far.clone()].concat();
+    for count in 20..45 {
+        assert_eq!(made(track(&far.repeat(count), b"\x10Core Media Video")), None, "{count}");
+        assert_eq!(made(part(b"trak", &[far.repeat(count), last.clone()].concat())), None, "{count}");
+    }
+    let broken = [&u32::MAX.to_be_bytes()[..], b"mdia"].concat();
+    assert_eq!(made(part(b"trak", &broken)), None);
+}
+
+/// Apple's writer keeps the camera's date and place in an MP4 so: exported from a MOV on macOS 27.3.
+#[test]
+fn reads_the_date_and_place_of_apples_mp4() {
+    let place = |role: u8, longitude: i32, latitude: i32, planet: &[u8]| {
+        let numbers = [longitude, latitude, 11 << 16].map(i32::to_be_bytes).concat();
+        [&[role], &numbers[..], planet, b"\0"].concat()
+    };
+    let loci = |name: &[u8], rest: &[u8]| {
+        part(b"udta", &part(b"loci", &[&[0, 0, 0, 0, 0x55, 0xC4], name, rest].concat()))
+    };
+    let said = |rest: Vec<Vec<u8>>| read(&file(&[vec![mvhd(DATE, 600, 600)], rest].concat())).0;
+    let (west, north) = (-8355, 3_375_589);
+    let there = place(0, west, north, b"earth\0");
+    let udta = [part(b"date", b"2026-11-26T18:30:15.567+0100"), loci(b"\0", &there)[8..].to_vec()].concat();
+    let whole = said(vec![track(&[], b"Core Media Video\0"), part(b"udta", &udta)]);
+    assert_eq!(whole.made_there.as_deref(), Some(b"2026-11-26T18:30:15.567+0100".as_slice()));
+    assert_eq!((whole.place, whole.made), (Some((51_507_401, -127_487)), None));
+    // Apple's list goes first, for what it has.
+    let own = apple(&[(MADE_KEY, "2001-01-01T00:00:00+0100")]);
+    let both = said(vec![part(b"udta", &udta), own]);
+    assert_eq!(both.made_there.as_deref(), Some(b"2001-01-01T00:00:00+0100".as_slice()));
+    assert_eq!(both.place, whole.place);
+
+    let at = |name: &[u8], rest: &[u8]| said(vec![loci(name, rest)]).place;
+    assert_eq!(at(b"London\0", &place(0, west, north, b"\0")), whole.place);
+    assert_eq!(at(b"\xFE\xFF\0L\x01\0\0\0", &there), whole.place);
+    assert_eq!(at(b"\0", &place(0, 180 << 16, -(90 << 16), b"Earth\0")), Some((-90_000_000, 180_000_000)));
+    for (name, rest) in [
+        // What it shows, or plays in.
+        (&b"\0"[..], place(1, west, north, b"earth\0")),
+        (b"\0", place(2, west, north, b"earth\0")),
+        (b"\0", place(0, west, north, b"moon\0")),
+        (b"\0", place(0, 0, 0, b"earth\0")),
+        (b"\0", place(0, (180 << 16) + 1, north, b"earth\0")),
+        (b"\0", place(0, west, (90 << 16) + 1, b"earth\0")),
+        (b"\0", there[..12].to_vec()),
+        (b"\0", there[..16].to_vec()),
+        (b"no end", vec![1; 300]),
+        (b"", vec![]),
+    ] {
+        assert_eq!(at(name, &rest), None, "{rest:?}");
+    }
+}
+
+#[test]
+fn what_the_first_list_does_not_say_is_read_from_the_second() {
+    let (date, place) = ("2026-11-30T16:20:05+0100", "+51.5074-000.1275/");
+    let version = apple(&[("com.android.version", "16")]);
+    let (made, placed) = (apple(&[(MADE_KEY, date)]), apple(&[(PLACE_KEY, place)]));
+    let other = apple(&[(MADE_KEY, "2001-01-01T00:00:00Z"), (PLACE_KEY, "+10.0000+010.0000/")]);
+    let whole = apple(&[(MADE_KEY, date), (PLACE_KEY, place)]);
+    let there = Some((51_507_400, -127_500));
+    for (first, second, expected) in [
+        (&version, &whole, (date, there)),
+        (&made, &placed, (date, there)),
+        (&made, &other, (date, Some((10_000_000, 10_000_000)))),
+        (&whole, &other, (date, there)),
+    ] {
+        let said = read(&file(&[mvhd(DATE, 600, 600), first.clone(), part(b"udta", second)])).0;
+        assert_eq!((said.made_there.as_deref(), said.place), (Some(expected.0.as_bytes()), expected.1));
     }
 }
 

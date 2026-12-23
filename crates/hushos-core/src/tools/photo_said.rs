@@ -133,11 +133,20 @@ fn made_of(info: &VideoInfo) -> PhotoTaken {
     there.or(info.made.map(|at| PhotoTaken::Utc { at })).unwrap_or(PhotoTaken::Unknown)
 }
 
-/* "2026-11-30T16:20:05+0100", with a colon or without; "Z" says the moment and nothing of the clock. */
+/* "2026-11-30T16:20:05+0100", with a colon or without, and parts of a second before it, of which the thousandths
+ * are kept; "Z" says the moment and nothing of the clock. */
 fn clock(text: &[u8]) -> Option<PhotoTaken> {
     let (day, rest) = text.trim_ascii_end().split_at_checked(10)?;
     let (time, zone) = rest.strip_prefix(b"T")?.split_at_checked(8)?;
-    let at = millis(&local_time(&[day, b" ", time].concat())?)?;
+    let (part, zone) = match zone.strip_prefix(b".") {
+        Some(rest) => rest.split_at(rest.iter().take_while(|byte| byte.is_ascii_digit()).count()),
+        None => (&b"0"[..], zone),
+    };
+    if part.is_empty() {
+        return None;
+    }
+    let part = (0..3).fold(0, |sum, at| sum * 10 + part.get(at).map_or(0, |&byte| i64::from(byte - b'0')));
+    let at = millis(&local_time(&[day, b" ", time].concat())?)? + part;
     Some(match *zone {
         [] => PhotoTaken::LocalNoOffset { at },
         [b'Z'] => PhotoTaken::Utc { at },

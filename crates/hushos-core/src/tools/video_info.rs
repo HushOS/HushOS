@@ -32,7 +32,7 @@ type Point = (i32, i32);
 pub(crate) struct VideoInfo {
     /// To the end of the last of its tracks, in milliseconds; never 0.
     pub length_ms: Option<u32>,
-    /// Apple's own date, by the clock there: "2026-11-30T16:20:05+0100".
+    /// Apple's own date as it stands there, by the clock there: "2026-11-30T16:20:05+0100".
     pub made_there: Option<Vec<u8>>,
     /// The header's date, in milliseconds since 1970; none where it is only when the file was written.
     pub made: Option<i64>,
@@ -57,23 +57,30 @@ pub(crate) fn video_info(read: Read, size: u64) -> CoreResult<VideoInfo> {
         };
         said.length_ms = length.and_then(|length| milliseconds(length, scale));
     }
-    // Apple's list stands in `moov`; a tool that made the file again may have put it in `udta`, where Android's place is.
-    let ([other, place], _) = match udta {
-        Some(udta) => header.find(udta, [b"meta", b"\xA9xyz"])?,
-        None => ([None; 2], true),
+    // Apple's list stands in `moov`; a tool that made the file again may have put it in `udta`. An MP4 of
+    // Apple's has neither, but `date` and `loci` there, where Android's place is too.
+    let ([other, android, date, place], _) = match udta {
+        Some(udta) => header.find(udta, [b"meta", b"\xA9xyz", b"date", b"loci"])?,
+        None => ([None; 4], true),
     };
-    if let Some(meta) = meta.or(other) {
-        (said.made_there, said.place) = header.apple(meta)?;
+    for meta in [meta, other].into_iter().flatten() {
+        let (made_there, place) = header.apple(meta)?;
+        said.made_there = said.made_there.or(made_there);
+        said.place = said.place.or(place);
+    }
+    if let (None, Some(date)) = (&said.made_there, date) {
+        said.made_there = header.text(date)?;
+    }
+    if let (None, Some(android)) = (said.place, android) {
+        said.place = header.android(android)?;
     }
     if let (None, Some(place)) = (said.place, place) {
-        said.place = header.android(place)?;
+        said.place = header.filmed_at(place)?;
     }
     // Apple's cameras and its screen recorder write their own date. In the header of what Apple writes is
     // when it wrote that: also of a video trimmed in Photos, or sent by an app, which may have lost the other.
-    if let (Some(_), Some(trak)) = (said.made, trak) {
-        if header.by_apple(trak)? {
-            said.made = None;
-        }
+    if said.made.is_some() && trak.map_or(Ok(!whole), |trak| header.maybe_apple(trak))? {
+        said.made = None;
     }
     Ok(said)
 }
@@ -167,12 +174,15 @@ impl Header<'_> {
         Ok((made, scale.unwrap_or(0), length))
     }
 
-    /// Whether Apple's own writer made the file, by the name of a track's handler.
-    fn by_apple(&mut self, trak: Span) -> CoreResult<bool> {
-        let ([Some(mdia)], _) = self.find(trak, [b"mdia"])? else { return Ok(false) };
-        let ([Some(hdlr)], _) = self.find(mdia, [b"hdlr"])? else { return Ok(false) };
+    /// Whether Apple's own writer made the file, by the name of a track's handler; true too where the walk or
+    /// the reading was cut short before it.
+    fn maybe_apple(&mut self, trak: Span) -> CoreResult<bool> {
+        let ([mdia], whole) = self.find(trak, [b"mdia"])?;
+        let Some(mdia) = mdia else { return Ok(!whole) };
+        let ([hdlr], whole) = self.find(mdia, [b"hdlr"])?;
+        let Some(hdlr) = hdlr else { return Ok(!whole) };
+        let Some(head) = self.window.get(hdlr.from, (hdlr.end - hdlr.from).min(64))? else { return Ok(true) };
         // Behind 24 bytes; a MOV has its length first.
-        let head = self.start(hdlr, 64)?;
         Ok([24, 25].iter().any(|&at| head.get(at..).is_some_and(|name| name.starts_with(APPLE))))
     }
 
@@ -240,6 +250,12 @@ impl Header<'_> {
         let length = read_be(&whole, 0, 2, whole.len()).unwrap_or(0) as usize;
         Ok(whole.get(4..4 + length).and_then(place_of))
     }
+
+    /// `loci`: four bytes of version and two of language, a name, what kind of place it is, and where.
+    fn filmed_at(&mut self, place: Span) -> CoreResult<Option<Point>> {
+        let head = self.start(place, TEXT_MAX)?;
+        Ok(head.get(6..).filter(|_| head[0] == 0).and_then(after_name).and_then(filmed_place))
+    }
 }
 
 /// `length` units of `scale` a second, to the nearest millisecond; none for no time at all, or more than fits.
@@ -259,6 +275,30 @@ fn place_of(text: &[u8]) -> Option<Point> {
     let known = map.is_none_or(|map| map.strip_suffix(b"/").unwrap_or(map) == b"CRSWGS_84");
     let ends = matches!(rest.first(), None | Some(b'/' | b'+' | b'-' | b'C'));
     (known && ends && (latitude, longitude) != (0, 0)).then_some((latitude, longitude))
+}
+
+/// What follows a text that ends with a zero: of two bytes, where it begins as UTF-16 does.
+fn after_name(text: &[u8]) -> Option<&[u8]> {
+    let width = if matches!(text.get(..2), Some([0xFE, 0xFF] | [0xFF, 0xFE])) { 2 } else { 1 };
+    let end = text.chunks_exact(width).position(|letter| letter.iter().all(|&byte| byte == 0))?;
+    text.get((end + 1) * width..)
+}
+
+/// Of `loci`: 0 for where it was filmed, not what it shows or plays in; longitude, latitude and height, in
+/// degrees of 16 bits and 16 after the point; and which planet. None for 0, 0, as in `place_of`.
+fn filmed_place(rest: &[u8]) -> Option<Point> {
+    let (&role, rest) = rest.split_first()?;
+    let (longitude, rest) = rest.split_first_chunk()?;
+    let (latitude, rest) = rest.split_first_chunk()?;
+    let planet = rest.get(4..)?;
+    let planet = &planet[..planet.iter().position(|&byte| byte == 0)?];
+    let on_earth = planet.is_empty() || planet.eq_ignore_ascii_case(b"earth");
+    let e6 = |degrees: &[u8; 4], most: i64| {
+        let e6 = (i64::from(i32::from_be_bytes(*degrees)) * 1_000_000 + 32_768) >> 16;
+        (e6.abs() <= most * 1_000_000).then_some(e6 as i32)
+    };
+    let at = (e6(latitude, 90)?, e6(longitude, 180)?);
+    (role == 0 && on_earth && at != (0, 0)).then_some(at)
 }
 
 /// A sign, at most `whole` digits and any after the point, up to `most`: in millionths, and what follows.
