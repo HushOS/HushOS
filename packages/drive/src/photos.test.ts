@@ -79,6 +79,13 @@ function drive(workspaceId = WS) {
                 droppedThrough: 0,
             };
         },
+        children: async (_ws: string, folderId: string) => {
+            const above: NodeView[] = [];
+            for (let at = rows.get(folderId)!.node.parentId; at; at = above[0]!.parentId)
+                above.unshift(rows.get(at)!.node);
+            const { node } = rows.get(folderId)!;
+            return { folder: node, ancestors: above, children: [], nextCursor: null };
+        },
     } as unknown as DriveApi;
     function write(nodeId: string, patch: Partial<NodeView>, purged = false) {
         const previous = rows.get(nodeId)?.node;
@@ -340,6 +347,171 @@ describe('the first time', () => {
         expect(shown(again)).toHaveLength(250);
         expect(second.asked.flat()).toHaveLength(50);
         expect(second.asked.flat().filter((file) => read.includes(file))).toEqual([]);
+    });
+});
+
+describe('a device that holds nothing yet, and a feed of many pages', () => {
+    const PAGE = 500;
+    /*
+     * 1,611 rows. The newest: photos in a folder of the first page, in one made between the first page and
+     * the last changes, and in, below and beside what is in the Trash.
+     */
+    function many() {
+        const server = drive();
+        server.folder(1);
+        server.folder(2);
+        server.folder(3, id(2));
+        server.trash(2);
+        server.file(4, photo(4), id(1));
+        for (let n = 2_000; n < 2_800; n++) server.file(n, { name: `${n}.txt` }, id(1));
+        server.folder(5, id(1));
+        for (let n = 2_800; n < 3_600; n++) server.file(n, { name: `${n}.txt` }, id(1));
+        server.file(10, photo(10), id(1));
+        server.file(11, photo(11), id(5));
+        server.file(12, photo(12), id(2));
+        server.file(13, photo(13), id(3));
+        server.file(14, photo(14), id(1));
+        server.trash(14);
+        // The feed's own pages after the first, and the newest changes, answer when they are let go.
+        const changes = server.api.changes.bind(server.api);
+        const [pages, newest] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+        const since: number[] = [];
+        server.api.changes = async (workspaceId, from, limit) => {
+            since.push(from);
+            const feed = await changes(workspaceId, from, limit);
+            if (from === 0) return feed;
+            if (from === feed.head! - PAGE) await newest.promise;
+            else await pages.promise;
+            return feed;
+        };
+        return { server, pages, newest, since };
+    }
+
+    test('the newest photos are drawn meanwhile, none of the Trash, and the tree then says the rest', async () => {
+        const { server, pages, newest } = many();
+        const at = worker(server, createMemoryMirror());
+        const index = indexOf(at);
+        await index.start();
+        const built = at.client.buildCatalogue(WS);
+        newest.resolve();
+        await vi.waitFor(() => expect(shown(index)).toEqual([10, 11]));
+        expect(index.isEarly).toBe(true);
+        expect(index.early(id(10))).toMatchObject({
+            name: 'IMG_10.jpg',
+            integrity: expect.anything(),
+        });
+        // Drawn, and no more: nothing acts on them.
+        expect(index.state.settled).toBe(false);
+        expect(at.client.catalogued(id(10))).toBeNull();
+        expect(at.client.rowSettled(id(10))).toBe(false);
+
+        // Deleted on another device while the rest is on its way.
+        server.purge(10);
+        pages.resolve();
+        await built;
+        await done(index);
+        expect(shown(index)).toEqual([4, 11]);
+        expect(index.isEarly).toBe(false);
+        expect(index.early(id(11))).toBeNull();
+        // Each was read once.
+        const read = at.asked.flat();
+        expect(new Set(read).size).toBe(read.length);
+        // And there is nothing to be early for any more.
+        expect(await at.client.newestFiles(WS)).toEqual([]);
+    });
+
+    test('one whose value couldn’t be asked about then is asked about at the next start', async () => {
+        const { server, pages, newest } = many();
+        const mirror = createIndexedDbMirror(`photos-${crypto.randomUUID()}`);
+        const at = worker(server, mirror);
+        at.shut.add(id(10));
+        const index = indexOf(at);
+        await index.start();
+        const built = at.client.buildCatalogue(WS);
+        newest.resolve();
+        await vi.waitFor(() => expect(shown(index)).toEqual([10, 11]));
+        pages.resolve();
+        await built;
+        await done(index);
+        await vi.waitFor(async () => expect(await mirror.photoIndex!(WS)).not.toBeNull());
+        index.stop();
+        at.client.close();
+
+        const next = worker(server, mirror);
+        const again = indexOf(next);
+        await again.start();
+        await next.client.buildCatalogue(WS);
+        await done(again);
+        expect(next.asked.flat()).toContain(id(10));
+    });
+
+    test('they come after the tree, or not at all: the tree’s word stands', async () => {
+        for (const ends of ['resolve', 'reject'] as const) {
+            const { pages, newest, server, since } = many();
+            const at = worker(server, createMemoryMirror());
+            const index = indexOf(at);
+            await index.start();
+            pages.resolve();
+            await at.client.buildCatalogue(WS);
+            await done(index);
+            const before = said(index);
+            newest[ends]();
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            expect(said(index)).toEqual(before);
+            expect(index.isEarly).toBe(false);
+            // Asked for once, however many pages came in meanwhile.
+            expect(new Set(since).size).toBe(since.length);
+        }
+    });
+
+    test('the page left while they are on their way: it hears nothing more', async () => {
+        const { newest, server, since } = many();
+        const at = worker(server, createMemoryMirror());
+        const index = indexOf(at);
+        await index.start();
+        void at.client.buildCatalogue(WS).catch(() => {});
+        await vi.waitFor(() => expect(since).toHaveLength(3));
+        index.stop();
+        const { revision } = index.state;
+        newest.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect(index.state.revision).toBe(revision);
+        at.client.close();
+    });
+
+    test('locked while they are on their way: nothing is drawn', async () => {
+        const { newest, server, since } = many();
+        const at = worker(server, createMemoryMirror());
+        const index = indexOf(at);
+        await index.start();
+        void at.client.buildCatalogue(WS).catch(() => {});
+        await vi.waitFor(() => expect(since).toHaveLength(3));
+        at.client.close();
+        // Nor does a key reach the worker, which was just emptied.
+        const opened = vi.fn(async () => {});
+        at.on.open = opened;
+        newest.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(opened).not.toHaveBeenCalled();
+        expect(index.table.count).toBe(0);
+        expect(index.isEarly).toBe(false);
+    });
+
+    test('a feed of one page is asked for once', async () => {
+        const server = drive();
+        server.file(1, photo(1));
+        const since: number[] = [];
+        const changes = server.api.changes.bind(server.api);
+        server.api.changes = (workspaceId, from, limit) => {
+            since.push(from);
+            return changes(workspaceId, from, limit);
+        };
+        const at = worker(server, createMemoryMirror());
+        const index = indexOf(at);
+        await index.start();
+        await at.client.buildCatalogue(WS);
+        await done(index);
+        expect(since).toEqual([0]);
     });
 });
 

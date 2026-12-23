@@ -77,6 +77,12 @@ function indexOver(photos: PhotoTable) {
     const index = {
         table: photos,
         state: { revision: 0, settled: false, reading: 0 },
+        /* What is drawn ahead of a tree this device doesn't hold yet. */
+        ahead: new Map<string, DriveNode>(),
+        early: (at: string) => index.ahead.get(at) ?? null,
+        get isEarly() {
+            return index.ahead.size > 0;
+        },
         /* What the index hears of the tree, told as it tells it. */
         say(state: { settled: boolean; reading: number }) {
             index.state = { ...state, revision: index.state.revision + 1 };
@@ -290,6 +296,23 @@ describe('a photo the index still has', () => {
         expect(photos(at).settled(0)).not.toBeNull();
         gone(at);
         expect([photos(at).row(0), photos(at).settled(0)]).toEqual([null, null]);
+    });
+
+    test('drawn ahead of the tree has a row for its picture, and opens nothing until the tree is in', () => {
+        const at = only();
+        at.mine.file(1);
+        const row = at.mine.rows.get(id(1))!;
+        at.mine.rows.clear();
+        at.mine.settled.clear();
+        const { ahead } = at.indexes.own.spies;
+        ahead.set(id(1), row);
+        expect(photos(at)).toMatchObject({ early: true });
+        expect([photos(at).row(0)?.id, photos(at).settled(0)]).toEqual([id(1), null]);
+        // The tree's own row has the last word.
+        at.mine.rows.set(id(1), { ...row, trashedAt: '2026-12-01T00:00:00.000Z' });
+        expect(photos(at).row(0)).toBeNull();
+        ahead.clear();
+        expect(photos(at)).toMatchObject({ early: false });
     });
 
     test('is found by its id, and one that isn’t there is not', () => {

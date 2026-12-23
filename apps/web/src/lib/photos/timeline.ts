@@ -210,9 +210,9 @@ export function photosOf(spaces: readonly Space[], groupId: string | null) {
         },
         /* Its row, once it is open here and still where the photos are; null before, and once it is gone. */
         row(photo: number): DriveNode | null {
-            const { client } = those[source[photo]!]!;
+            const { client, index } = those[source[photo]!]!;
             const { id, versionId } = at(photo);
-            const node = client.catalogued(id);
+            const node = client.catalogued(id) ?? index.early(id);
             return node && node.currentVersion?.id === versionId && isLive(client, node)
                 ? node
                 : null;
@@ -237,6 +237,8 @@ export function photosOf(spaces: readonly Space[], groupId: string | null) {
             });
         },
         clients: those.map(({ client }) => client),
+        /* Only the newest of some are drawn yet, on a device that held nothing. */
+        early: those.some(({ index }) => index.isEarly),
         /* Whether a space's photos are among these: no more, once it closed. */
         holds: (workspaceId: string) => those.some((space) => space.workspaceId === workspaceId),
         /*
