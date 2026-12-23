@@ -144,7 +144,7 @@ class PhotoFinderTest {
     /* Sent the way any file is, by the app's own upload; the list isn't told. */
     private fun send(goes: PhotoFound.Goes, name: String = "IMG_1.HEIC"): Copy {
         val file = File(context.cacheDir, UUID.randomUUID().toString()).apply { writeBytes(phone.open(goes.photo).use { it.readBytes() }) }
-        val up = vault.upload(file, name, "image/heic", camera)
+        val up = vault.upload(file, name, "image/heic", camera, null)
         return Copy(up.id, up.node.currentVersion!!.id)
     }
     private fun back(step: PhotoStep, photo: PhotoRef = one, at: PhotoTarget = place): Copy {

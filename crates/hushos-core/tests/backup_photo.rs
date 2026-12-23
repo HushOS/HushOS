@@ -210,7 +210,7 @@ impl World {
         let (picture, place) = (self.picture, if whole { self.place } else { 0 });
         let mut fingerprint = bytes(picture, place);
         match meanwhile {
-            Meanwhile::FavouriteAfter => self.mark += 1,
+            Meanwhile::FavouriteAfter => (self.mark, self.still) = (self.mark + 1, false),
             Meanwhile::EditInside => {
                 self.edit();
                 // Never the same twice.
