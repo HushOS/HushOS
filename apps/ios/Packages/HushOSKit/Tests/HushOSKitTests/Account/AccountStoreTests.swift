@@ -274,6 +274,18 @@ extension OfflineStore {
         for file in alicesFiles { #expect(exists(file)) }
     }
 
+    /* A phone nobody has used, whose disk doesn't take the name: what the next account kept would be nobody's. */
+    @Test func anAccountWhoseNameCantBeWrittenIsntLetIn() throws {
+        let folder = root.appendingPathComponent("local")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func set(_ mode: Int) throws { try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: folder.path) }
+        try set(0o500)
+        #expect(throws: SessionBusy.self) { try store.claim(alice) }
+        try set(0o700)
+        #expect(try store.claim(alice))
+        #expect(exists(folder.appendingPathComponent("account-owner")))
+    }
+
     /* A kept folder and the files it brought, as the store keeps them. */
     func opened(_ id: String, folder: Bool, name: String) -> Opened {
         let node = NodeView(id: id, workspaceId: "w", parentId: "p", kind: folder ? "folder" : "file", keyEpoch: 1, parentKeyEpoch: 1,
