@@ -333,8 +333,8 @@ public final class DiskJournal: @unchecked Sendable {
 
 /*
  * What was put in the folder on disk and HushOS can't take, with why, for the app to show. The system's own list has only what
- * got in once. The Finder extension writes it and the app reads it. A name is kept here until the item is saved or the account
- * goes, as the kept list's are.
+ * got in once. The Finder extension writes it and the app reads it. A name is kept here until the item is saved, is
+ * no longer in its folder (`FilesDomain.refused`) or the account goes.
  */
 public final class DiskRefusals: Sendable {
     public struct Refusal: Codable, Sendable, Equatable, Identifiable {
@@ -373,6 +373,17 @@ public final class DiskRefusals: Sendable {
             var now = before.filter { $0.id != id && !($0.name == name && $0.folder == folder && $0.family == family) }
             if let why { now.append(Refusal(id: id, name: name, folder: folder, why: why, family: family)) }
             guard now != before, let data = try? JSONEncoder().encode(Array(now.suffix(Self.most))) else { return }
+            write(data, to: file, writes)
+        }
+    }
+
+    /* No longer in their folder. One refused anew meanwhile stays. */
+    func gone(_ these: [Refusal]) {
+        guard !these.isEmpty else { return }
+        FileLock.withLock(file.path + ".lock") {
+            let before = read()
+            let now = before.filter { !these.contains($0) }
+            guard now != before, let data = try? JSONEncoder().encode(now) else { return }
             write(data, to: file, writes)
         }
     }
