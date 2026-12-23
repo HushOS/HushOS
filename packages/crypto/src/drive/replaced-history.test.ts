@@ -178,6 +178,7 @@ async function after(
     back: Awaited<ReturnType<typeof judge>>,
     /* Keys it had before, that this device kept of an earlier change. */
     before: readonly Key[] = [],
+    closer: typeof signerNow = signerNow,
 ) {
     const fresh = await keyAt(4);
     const ring = await rekeyRing({
@@ -196,7 +197,7 @@ async function after(
         targetEpoch: fresh.epoch,
         back: back.repair,
         signer: { userId: MANAGER, keyVersion: 1, signingKey: signing[MANAGER]!.privateKey },
-        closer: signerNow,
+        closer,
     });
     const opened = new Map(
         await Promise.all(
@@ -342,6 +343,14 @@ test('a list by a member who has left stays with the entry that names it, and is
         expect(ring.closes).toHaveLength(1);
         expect(await confirms(third, of.old, [third])).toBe('confirmed');
     }
+});
+
+test('what the kept entry says holds for one left without an envelope too, whoever signed its list', async () => {
+    const of = await file();
+    of.past.entries[0]!.keyEnvelope = null;
+    const verdict = await judge(of, { here: () => false });
+    const { confirms } = await after(of, verdict, [], () => null);
+    expect(await confirms(of.versions[0]!, of.first, [])).toBe('confirmed');
 });
 
 test('one from before the last confirmation, by somebody who has left, is lost with its entry', async () => {
