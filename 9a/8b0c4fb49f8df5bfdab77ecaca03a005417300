@@ -1,0 +1,59 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_9df814d81e49b5 208
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  s_4677cab5ae2f49::t_c35b955e973dd2 629,651,931-933,940,945,949,958-971,975-976,978-982,1037,1324,1665
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DecryptedCopies.kt
+  s_4677cab5ae2f49::t_49f7724756610a 38-42,44
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/KeptStore.kt
+  s_4677cab5ae2f49::t_bc5d0c93d0f354 328-330,451,455,551-566
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Offline.kt
+  s_4677cab5ae2f49::t_7e9bf986f03125 296,403-410,427-430,435
+apps/android/app/src/main/kotlin/com/hushos/app/data/platform/Problems.kt
+  s_4677cab5ae2f49::t_4ee4a1ce8ee5e8 39-40
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/ArchiveSessions.kt
+  s_4677cab5ae2f49::t_7cd934b0e6d53e 632-633
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/FailedTransfers.kt
+  s_4677cab5ae2f49::t_6d34062cf5aa6b 31-32,53,112,118
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/Resumable.kt
+  s_4677cab5ae2f49::t_6cb7664843bf16 34-35
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_63675e73166cea 2372-2375
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_2eea08f029b7a2 1849-1855,1862,1864,1868,2131,2263,5964,5975
+apps/android/app/src/test/kotlin/com/hushos/app/data/platform/ProblemsTest.kt
+  s_4677cab5ae2f49::t_16fa2f8b398844 40-51
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/KeptReadableTest.kt
+  s_4677cab5ae2f49::t_05df48682b9275 7,12,19,30-31,35,614-695
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/KeptStoreTest.kt
+  s_4677cab5ae2f49::t_23a4a3dc2fada5 137-163,827,829
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_1afbaf31cfa75e 1367-1379
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_d8a4af8b9bd4be 380
+apps/ios/App/Transfers/BackgroundTransfers.swift
+  s_4677cab5ae2f49::t_90db4cd888d58c 95-96,253,277,345,462,772-779,1242-1248
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/KeptStore.swift
+  s_4677cab5ae2f49::t_01c2eb7731f063 323-325,327,329-331,333-336,341-350,561-562,591,593
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Offline.swift
+  s_4677cab5ae2f49::t_1a8c896ce53723 151-152,164,167,510,514,516-518,592,595-604
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/KeptStoreTests.swift
+  s_4677cab5ae2f49::t_a7681b650068e7 853-854,863-945,1556
+docs/phone-lock-design.md
+  s_4677cab5ae2f49::t_83cb509c4ae90c 81,87
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9a8b0c4fb49f8df5bfdab77ecaca03a005417300",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
