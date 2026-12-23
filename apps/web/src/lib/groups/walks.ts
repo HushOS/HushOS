@@ -485,7 +485,7 @@ export function familyWalks(deps: {
             const workspaceId = state.workspaceId;
             const key = `${workspaceId}:${rotation.id}`;
             // Nothing changed there since: this version would end the same.
-            if (outdated.get(key) === state.view.changeSeq) continue;
+            if (outdated.has(key) && outdated.get(key) === state.view.changeSeq) continue;
             const target = {
                 workspaceId,
                 rotationId: rotation.id,
