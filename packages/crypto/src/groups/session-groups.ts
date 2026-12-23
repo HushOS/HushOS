@@ -498,6 +498,8 @@ export type GroupView = {
     members: RosterMember[];
     /* Each area's write version: its latest key version on the chain. */
     areas: Record<string, number>;
+    /* The folders deleted from the family, which `areas` names no more. */
+    retiredAreas: string[];
     successionDue: boolean;
     ownEntryWrongAt: number[];
     ownEntryBehindAt: number[];
@@ -1615,6 +1617,7 @@ function viewOf(chain: AcceptedRosters): GroupView {
                 .filter(([workspaceId]) => !chain.retiredAreas.includes(workspaceId))
                 .map(([workspaceId, list]) => [workspaceId, list.length]),
         ),
+        retiredAreas: [...chain.retiredAreas],
         successionDue: chain.successionDue,
         ownEntryWrongAt: [...chain.ownEntryWrongAt],
         ownEntryBehindAt: [...chain.ownEntryBehindAt],

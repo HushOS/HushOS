@@ -2,7 +2,7 @@ import type { GroupPin } from '@hushos/crypto';
 import { describe, expect, test } from 'vitest';
 import { drawable, familyState, keepAreas } from './kept-state';
 import type { AreaState } from './sync';
-import { leaveFamily, syncAll, syncGroup, wipeGroup } from './sync';
+import { leaveFamily, syncAll, syncGroup, syncLocked, wipeGroup } from './sync';
 import { AREA, AREA_2, GROUP, USER, harness, noAnswer, pinAt, refusal } from './test-harness';
 
 /*
@@ -18,11 +18,16 @@ async function synced(list: Record<string, number> = { [AREA]: 1 }, options = {}
     const h = harness({ head: 6, ...options });
     h.settings.doc = { version: 2, contacts: {}, groups: { [GROUP]: pinAt(5) } };
     const family = { areas: list, selfGrants: false };
+    // Every folder its lists ever had: one that a later list leaves out was deleted.
+    const ever = new Set<string>();
     const accept = h.results.groupAccept!;
     h.results.groupAccept = (input) => {
         const result = accept(input) as { view: object };
         const members = [{ userId: USER, status: 'active', roles: [] }];
-        return { ...result, view: { ...result.view, areas: { ...family.areas }, members } };
+        const areas = { ...family.areas };
+        for (const id of Object.keys(areas)) ever.add(id);
+        const retiredAreas = [...ever].filter((id) => !(id in areas));
+        return { ...result, view: { ...result.view, areas, retiredAreas, members } };
     };
     h.results.groupOpenArea = ({ workspaceId }) => ({
         version: 1,
@@ -305,6 +310,21 @@ describe('leaving a family', () => {
         expect(h.mirrorsDeleted).toEqual([[AREA]]);
     });
 
+    test('a check beside it, without the family’s lock, leaves the note and draws nothing', async () => {
+        const h = await synced();
+        let beside: unknown;
+        Object.assign(h.ctx.api, {
+            leave: async () => {
+                await syncLocked(h.ctx, GROUP, { flush: false, unheld: true });
+                beside = await h.state();
+                throw noAnswer();
+            },
+        });
+        await expect(leaveFamily(h.ctx, GROUP, {})).rejects.toThrow();
+        expect(beside).toMatchObject({ leaving: true, membership: 'member' });
+        expect((await h.state())?.leaving).toBe(true);
+    });
+
     test('a refusal takes the note back; no answer leaves it, until a check says this account is still in', async () => {
         const h = await synced();
         const leave = (error: Error) => {
@@ -365,6 +385,18 @@ describe('the folders kept of a family', () => {
         expect((await syncGroup(h.ctx, GROUP)).status).toBe('accepted');
         expect((await h.state())?.folders).toEqual({ [AREA]: 'retired', [AREA_2]: 'open' });
         h.ctx.forgetCopies = (areas) => before.forgetCopies(areas);
+        expect((await syncGroup(h.ctx, GROUP)).status).toBe('accepted');
+        expect(h.copiesDeleted).toEqual([[AREA]]);
+        expect((await h.state())?.folders).toEqual({ [AREA_2]: 'open' });
+    });
+
+    test('one named by a row whose state doesn’t open loses its copy only if this family deleted it', async () => {
+        const h = await synced({ [AREA]: 1, [AREA_2]: 1 });
+        const elsewhere = '0c0c0c0c-0c0c-4c0c-8c0c-0c0c0c0c0c0c';
+        const row = (await h.store.state(USER, GROUP))!;
+        const folders = [...row.folders, elsewhere];
+        await h.store.putState(USER, GROUP, async () => ({ ...row, folders, envelope: null }));
+        h.family.areas = { [AREA_2]: 1 };
         expect((await syncGroup(h.ctx, GROUP)).status).toBe('accepted');
         expect(h.copiesDeleted).toEqual([[AREA]]);
         expect((await h.state())?.folders).toEqual({ [AREA_2]: 'open' });
