@@ -458,7 +458,7 @@ fun SignInStepScreen(model: DriveViewModel, challenge: com.hushos.core.StepChall
     }
 
     /* Use another way: the list of the others is the page. A refusal, or a way taken away, puts it away: the field it shows is the news. */
-    var choosing by remember(challenge.token, step.methods, step.refusals) { mutableStateOf(false) }
+    var choosing by rememberSaveable(challenge.token, step.methods, step.refusals) { mutableStateOf(false) }
     // With one way left there is nothing to choose: never a list with no way back out of it.
     val listing = choosing && step.others.isNotEmpty()
 
