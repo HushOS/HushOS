@@ -8,6 +8,8 @@ import Foundation
 public enum AppUpdate {
     /* As on Android (Problems.UPDATE); the server says the same to versions from before this. */
     public static let words = "Update HushOS to keep using it."
+    /* Where one thing waits for the update and the app goes on: as Problems.UPDATE_TO_FINISH. */
+    public static let toFinish = "Update HushOS to finish it."
 
     /*
      * Where the update is: the App Store, whose builds (TestFlight's too) carry no provisioning profile. A sideloaded one
@@ -20,6 +22,13 @@ public enum AppUpdate {
 
     public static func needed(_ error: any Error) -> Bool {
         if case DriveAPIError.server(426, _) = error { return true }
+        return false
+    }
+
+    /* What this app says itself, with the same number, of a server too old for it: there an update of the app changes nothing. */
+    static let serverTooOld = "This HushOS server needs an update before your files can sync."
+    static func isServerTooOld(_ error: any Error) -> Bool {
+        if case DriveAPIError.server(426, serverTooOld) = error { return true }
         return false
     }
 }

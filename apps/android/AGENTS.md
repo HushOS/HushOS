@@ -221,6 +221,7 @@ The same four tabs as iOS: Home, Files, Shared and Settings.
 
 - A 426 (this version is below the server's minimum) is `Problems.OUTDATED`, from the drive, a family's read or what a write asked for first: Update and a button to Google Play, or to the releases on GitHub for a copy Play didn't install (`updatePage`; the keys differ). Never the session's end.
 - An upload that stopped for it keeps its file and its Retry.
+- A key change refused for it stays owed, and is said until read at the stop and at the next start (`StopWords`, `KeysNeedUpdate`): `UPDATE_TO_FINISH`, since the app goes on otherwise. By the refusal, never by the item's name, which may not open here. Every other change owed is still asked.
 
 ### Items that don't open
 
