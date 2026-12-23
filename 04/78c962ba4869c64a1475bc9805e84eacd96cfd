@@ -1,0 +1,23 @@
+apps/android/AGENTS.md
+  s_cd49898a501515::t_e39766a535ac6d 932
+apps/android/app/build.gradle.kts
+  s_cd49898a501515::t_0b513c285ba527 308-309,324,327
+apps/ios/scripts/build-core.sh
+  s_cd49898a501515::t_5e836c29a444b5 33-34,42-52
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0478c962ba4869c64a1475bc9805e84eacd96cfd",
+  "prompts": {},
+  "sessions": {
+    "s_cd49898a501515": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a39f30098802b6ae0",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
