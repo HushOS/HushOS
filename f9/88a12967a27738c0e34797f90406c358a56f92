@@ -1,0 +1,47 @@
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_e22e8dc5eac721 543-644,649-650,657-660,669,675,679-680,686,690-691
+  s_4677cab5ae2f49::t_9d7df861b94040 645-648,651-656,661-668,670-674,676-678,681-685,687-689,692
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/SharedHoldTests.swift
+  s_4677cab5ae2f49::t_b04613082c48a7 1-103
+apps/ios/App/Drive/NodeActions.swift
+  s_4677cab5ae2f49::t_2fc8d2e0891703 562
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_1f31deef257cfe 2004-2005,2008-2043,2097,2128,5630
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_5a84e9c2426b94 534,1193,1209-1210,1212-1215
+  s_4677cab5ae2f49::t_8560741ecebeb3 1211,1217
+  s_4677cab5ae2f49::t_3e3434d629ab65 1207-1208,1218
+  s_4677cab5ae2f49::t_1fcb81a2175e78 527-531,1216,1219-1223,1227-1228,1230-1237,2386,2436
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/SharedScreen.kt
+  s_4677cab5ae2f49::t_07da3b37cc1c3f 177-180
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageViewer.kt
+  s_4677cab5ae2f49::t_05e8debc1fae76 546
+apps/ios/App/Drive/BrowseView.swift
+  s_4677cab5ae2f49::t_c093ffadac12e4 126-157,381
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/SharedHold.swift
+  s_4677cab5ae2f49::t_e31e11ab3f69d3 1-30
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_ff3aea2b5a621f 539-541
+apps/ios/App/Viewers/Viewer.swift
+  s_4677cab5ae2f49::t_6d511c08a506e7 235,237,242,249,580-581
+  s_4677cab5ae2f49::t_4cfab5a77988d5 243
+  s_4677cab5ae2f49::t_761e2ac687b460 51,245-247
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_4677cab5ae2f49::t_bfab38714d89ed 64,198-200,663-691
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f988a12967a27738c0e34797f90406c358a56f92",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
