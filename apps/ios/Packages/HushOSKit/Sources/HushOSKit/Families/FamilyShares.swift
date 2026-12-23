@@ -26,9 +26,11 @@ public enum FamilySharingWords {
     static let documentKind = "family-shares"
     /* The share sheet's one line in a family folder. */
     public static let familySees = "Your family can see what you share."
-    /* The managers' list, empty. */
-    public static let nothingShared = "Nothing is shared outside the family."
+    /* The family's setting, on its page. */
+    public static let whoCan = "Who can share outside the family"
     public static let unknownPolicies = "Update HushOS to change these settings."
+    /* Who opens a link, in the words of the Shared page's own list (Trust/Outgoing.swift). */
+    public static func link(password: Bool) -> String { password ? "Anyone with the link and its password" : "Anyone with the link" }
     public static let narrowTitle = "Change who can share?"
     public static let narrowBody = "Shares and links this setting no longer allows end now."
     public static let endTitle = "End this share?"
@@ -47,7 +49,8 @@ public enum FamilySharingWords {
     public static func carried(_ report: FamilyCarryTotals) -> [String] {
         var lines = ["\(report.carried) \(report.carried == 1 ? "share" : "shares") kept."]
         if report.fromRemoved > 0 {
-            lines.append("\(report.fromRemoved) \(report.fromRemoved == 1 ? "was" : "were") made by people no longer in the family. Check them in Shared outside the family.")
+            lines.append(report.fromRemoved == 1 ? "1 was made by someone no longer in the family. Check it in Shared outside the family."
+                : "\(report.fromRemoved) were made by people no longer in the family. Check them in Shared outside the family.")
         }
         if report.ended > 0 { lines.append("\(report.ended) \(report.ended == 1 ? "share" : "shares") ended.") }
         // Android's CarryTally: the folder's list didn't read or didn't match, so nothing on it could be carried.
@@ -85,7 +88,7 @@ public enum FamilySharingWords {
     /* The setting's name for each value. */
     public static func label(_ policy: SharingPolicy) -> String {
         switch policy {
-        case .off: "Off"
+        case .off: "No one"
         case .managers: "Managers"
         case .everyone: "Everyone"
         }
@@ -646,7 +649,8 @@ public struct FamilyShareRow: Codable, Sendable, Identifiable, Hashable {
         public let id: String
         public let name: String
         public let email: String
-        public var shown: String { name.isEmpty ? email : name }
+        /* As a sentence says them; nil when nothing of them can be shown. */
+        public var shown: String? { lineName(name, email: email) }
     }
     public let id: String
     public let workspaceId: String

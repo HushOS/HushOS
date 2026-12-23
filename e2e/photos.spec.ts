@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { newContext, registerAccount } from './helpers';
 import { photoTaken } from './photo-files';
@@ -211,6 +213,20 @@ test('a photo moved to the Trash in another tab goes, and an address that opens 
     await page.goto(`/app/photos?preview=${id}`);
     await expect(tiles(page)).toHaveCount(TAKEN.length - 1, { timeout: 60_000 });
     await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('a video says how long it is', async () => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/app/drive');
+    const clip = readFileSync(join(import.meta.dirname, 'fixtures', 'media', 'clip.webm'));
+    await page
+        .locator('input[type=file]')
+        .first()
+        .setInputFiles({ name: 'clip.webm', mimeType: 'video/webm', buffer: clip });
+    await expect(row('clip.webm')).toBeVisible({ timeout: 60_000 });
+    await page.goto('/app/photos');
+    const video = tiles(page).and(page.getByRole('button', { name: /^Video/ }));
+    await expect(video).toHaveAccessibleName(/, 0:01$/, { timeout: 60_000 });
 });
 
 test('nothing of it is left after a sign-out', async () => {

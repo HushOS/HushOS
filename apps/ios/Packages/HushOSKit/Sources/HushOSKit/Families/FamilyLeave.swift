@@ -78,16 +78,15 @@ public enum FamilyLeave {
         return (false, reason)
     }
 
-    /* The dialog's body: the only one left ends the family. */
     /*
      * The dialog's body. That leaving ends the family is said only when a member list was read and
      * names exactly one active member; members not loaded, or a list that failed to load, never
      * reads as alone. `kept`: something of the family is kept on this phone.
      */
     public static func body(family: String, members: [GroupDetail.Member]?, kept: Bool = false) -> String {
-        let goes = kept ? "\(whatGoes) \(keptGoes(family))" : whatGoes
-        guard let members, members.filter({ $0.state == "active" }).count == 1 else { return goes }
-        return "Nobody else is in \(family), so leaving ends it. \(goes)"
+        let alone = members?.filter { $0.state == "active" }.count == 1
+        let goes = alone ? "Nobody else is in \(family), so leaving ends it. You lose the family folders, not your own files." : whatGoes
+        return kept ? "\(goes) \(keptGoes(family))" : goes
     }
 
     /* Said when there are any, as signing out says it of everything kept. */

@@ -533,6 +533,8 @@ final class DriveStore {
     var accountGeneration = 0
     /* Each family's key-change walks on this phone: how many items were done, and why the last one stopped. */
     var familyWalks: [String: FamilyWalkShown] = [:]
+    /* A family's plan as last read here, by family (FamilyPlanPart.swift). */
+    var familyPlans: [String: PageRead<FamilyPlanRead>] = [:]
     /* The folders a walk runs in now, and when each run may be tried again after one stopped. */
     @ObservationIgnored var walking: Set<String> = []
     /* Each family folder's grants (GET /workspaces/:id/grants), by workspace: what its list says of who can open an item. */
