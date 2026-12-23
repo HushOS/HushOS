@@ -1,0 +1,58 @@
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/PhotoDetails.swift
+  s_4677cab5ae2f49::t_46608c8392938c 94,102,114,149
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/SessionVerdictTests.swift
+  s_4677cab5ae2f49::t_7a23c79a58aa9a 109,120-129,132,135
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ArchiveSessions.swift
+  s_4677cab5ae2f49::t_f62a7214ea0f68 141,145-147,654,657,717-728,732,734,737,756-760,763
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/OfflineFamilies.swift
+  s_4677cab5ae2f49::t_75a580c605a519 198,201-203,212-213,215,220-221,267-270,274,276-277,304-305,318
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/KeptStoreTests.swift
+  s_4677cab5ae2f49::t_b0c8f7d93d6bd7 1356
+  s_4677cab5ae2f49::t_ef89bf482d973e 43-45,61-64,67-68,70,76,80-88,166,286,343-344,398,415,587,593,708-713,716-717,721,732-778,780-800,988-1003,1008-1305,1318-1319,1362-1364
+  s_4677cab5ae2f49::t_1543df22cb4965 1323-1355,1357-1361
+  s_4677cab5ae2f49::t_dc6340b72b712a 1306-1317,1320-1322,1403-1411
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/KeptStore.swift
+  s_4677cab5ae2f49::t_20878bb1aeb27b 469,625-626,634,640-642,690,713,721-723,822-823,828,832-834
+  s_4677cab5ae2f49::t_9516d13260c80a 846-847
+  s_4677cab5ae2f49::t_8f448e2671a757 31-35,63-67,75-79,97-101,104-105,109-144,154-160,261-276,278-281,287-321,323-324,409-410,412,414,419,468,491-493,495-497,517-527,539-545,548-549,551,553,556-563,566,568-569,573,575-585,587,589-624,627-628,631-633,635-636,638-639,711-712,714-715,717-720,829-830,839,841-845
+  s_4677cab5ae2f49::t_c7520cab1ff287 848
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyKeeps.swift
+  s_4677cab5ae2f49::t_80a15c205d58bb 159,202-204,206-211,213-214,216-231
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ArchiveSessionsTests.swift
+  s_4677cab5ae2f49::t_cf816abb4b791b 258-282
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyWriteTests.swift
+  s_4677cab5ae2f49::t_4477a10672ee52 779,785
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/Resumable.swift
+  s_4677cab5ae2f49::t_773d0dc2efbac0 113-116,127,131,147,150
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/KeptFile.swift
+  s_4677cab5ae2f49::t_3a11add1ee7c10 1-117
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_6b479aea5f0f33 571-572,634-635,833,2469,3266,3333-3338
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_492e3d1e383c98 369-370,1512-1520,1545,1547,1549,1556-1557,1559
+apps/ios/App/Transfers/BackgroundTransfers.swift
+  s_4677cab5ae2f49::t_e971d2a332bcb7 335-345,365
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/KeptLists.swift
+  s_4677cab5ae2f49::t_9612c75d3d7bb6 1-69,72-165,169-188,190-191,193-194,199,203-210
+  s_4677cab5ae2f49::t_821e688140073f 211
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Offline.swift
+  s_4677cab5ae2f49::t_ae52062ef98a82 85-96,121,157-161,164,229-242,247-253,255,256-270,278,281-282,304-307,361-374,398-414,419,426-434,437-444,615-630,645-653,703,713-720,739-740,772,778,781-788,790-798,801,806-843,1009,1025,1037-1038,1078,1080,1085-1089,1092
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyKeepTests.swift
+  s_4677cab5ae2f49::t_6b47621118a6a7 25-39,41,182,185,187-188,240-286,363-396,469,655,744-790,809-829,834,836,839-840,842,847,862,864,866,868,871-873,881,888-896,902,904,919,921,1080,1089,1095,1130,1139-1142,1147
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c1298dac86346167e9f68ee85f4254bba9d23454",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
