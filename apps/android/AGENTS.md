@@ -76,7 +76,7 @@ Toolchain on this Mac:
 
 Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folders.
 
-- `data/` by feature: `account` (sign-in, two-step, identity, settings marks), `vault`, `trust` (contacts, pins, the guard), `families`, `drive` (API, mirror, catalogue, links, offline), `transfers` (uploads, saves, file tools, archives), `editor`, `platform` (app links, notifications, problems).
+- `data/` by feature: `account` (sign-in, two-step, identity, settings marks), `vault`, `trust` (contacts, pins, the guard), `families`, `drive` (API, mirror, catalogue, links, offline), `transfers` (uploads, saves, file tools, archives), `photos` (which of the phone's photos still have to go up), `editor`, `platform` (app links, notifications, problems).
 - `ui/` by surface: `account`, `drive`, `sharing`, `viewers`, `families`; shared pieces (`Components`, `Theme`, `Adaptive`, `Screens`, `HushOSApp`) stay in `ui/`.
 - `TransferQueue.kt`, `FamilyWalkWork.kt`, `PushTokens.kt` and `TransferNotices.kt` stay in `data/` (package `com.hushos.app.data`): the manifest names `RetryReceiver` and `PushService` by class, and WorkManager stores its workers' class names on the phone, so moving them would drop queued work on update.
 - Tests mirror the packages under `app/src/test/kotlin/com/hushos/app/`.
@@ -88,6 +88,7 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
 | `data/TransferQueue.kt`                                    | WorkManager transfer jobs, failed rows, sweeps                                                        |
 | `data/drive/Offline.kt`                                    | Keep downloaded: private storage, one folder per version                                              |
 | `data/drive/KeptStore.kt`                                  | Kept files sealed on the disk; nothing calls it yet                                                   |
+| `data/photos/PhotoFinder.kt`, `data/photos/PhotoList.kt`   | Which photos still have to go up, and this phone's list of what it sent; nothing calls it yet         |
 | `data/drive/FamilyKeeps.kt`                                | Keep on this phone for family folders: the job, and what a folder's feed says of a kept copy          |
 | `data/drive/KeptRemovals.kt`                               | What must leave the phone of a family's kept copies, on disk until it has                             |
 | `data/drive/Links.kt`                                      | Owner link views, `PublicApi` without a cookie, `LinkVault` for a visitor, `Reports`                  |

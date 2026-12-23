@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.hushos.app.data.photos.PhotoList
 import com.hushos.app.data.transfers.Reservations
 import org.json.JSONObject
 
@@ -48,6 +49,7 @@ class Mirror private constructor(private val store: Store, val accountGeneration
             // Whose each thumbnail is, so a family's go with it; one kept before this column says nothing, and goes with any.
             val placed = db.rawQuery("PRAGMA table_info(thumbnails)", null).use { columns -> generateSequence { if (columns.moveToNext()) columns.getString(1) else null }.any { it == "workspace_id" } }
             if (!placed) db.execSQL("ALTER TABLE thumbnails ADD COLUMN workspace_id TEXT")
+            PhotoList.TABLES.forEach(db::execSQL)
         }
     }
 
@@ -273,7 +275,7 @@ class Mirror private constructor(private val store: Store, val accountGeneration
     fun clear(workspaceId: String? = null) {
         if (workspaceId == null) {
             write { db ->
-                for (table in listOf("nodes", "cursors", "thumbnails", "documents", "purged", "resets")) db.delete(table, null, null)
+                for (table in listOf("nodes", "cursors", "thumbnails", "documents", "purged", "resets") + PhotoList.NAMES) db.delete(table, null, null)
             }
             // An account leaving the phone: its rows don't linger in the file's free pages either.
             store.writableDatabase.execSQL("VACUUM")
@@ -285,6 +287,10 @@ class Mirror private constructor(private val store: Store, val accountGeneration
             reset(db, workspaceId)
         }
     }
+
+    /* The photo backup's own tables (PhotoList): refused after a wipe as every write here is. */
+    internal fun <T> photoRows(body: (SQLiteDatabase) -> T): T = write(body = body)
+    internal fun <T> photosRead(body: (SQLiteDatabase) -> T): T = body(readableDatabase)
 
     fun workspaces(): List<String> = readableDatabase.rawQuery("SELECT workspace_id FROM cursors", null).use { cursor ->
         val out = ArrayList<String>()

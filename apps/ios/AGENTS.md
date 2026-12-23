@@ -456,6 +456,10 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - The Files extension never reads the mirror's feed. It reads the server's from its own anchor (`changes(since:)`), where `resync` on any page is right: it answers `syncAnchorExpired`, and the anchor after re-enumerating is the head. Whether it moves to the crate is still to be decided.
 - Tests: `CatalogueFeedTests` (the device-first ones use `setAfterOpenBatch`, which runs between two batches, and `pickRecent`). The family stub's sequence mode (`feedBySequence`) serves pages the crate accepts; its default mode, which pages by row index, does not.
 
+### Which photos still have to go up
+
+`HushOSKit/Photos/PhotoFinder.swift` decides it with the core's rules (docs/photos-design.md 3.5; Android's `PhotoFinder.kt` is its twin). Nothing calls it yet. Its list of what this phone sent is in the mirror's `photos_*` tables, over a connection of its own (`Vault.photoStore`), so the reading of a large photo never holds up the vault. Fingerprints are kept there only under a random key made on this phone, in its Keychain.
+
 ## Sync, sharing state and Info
 
 ### Signalling Files

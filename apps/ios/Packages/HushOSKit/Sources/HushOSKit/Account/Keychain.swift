@@ -22,6 +22,8 @@ public enum SharedKeychain {
     public static let configAccount = "config"
     /* The device key (docs/devices-design.md): survives sign-in, lock and a session ending; goes on sign-out. */
     public static let deviceIdentityAccount = "device-identity"
+    /* The key this phone's list of backed-up photos keeps their fingerprints under (PhotoList); goes with the account. */
+    static let photoListAccount = "photo-list"
 
     public struct Session: Codable, Sendable, Hashable {
         public let origin: String
@@ -140,10 +142,34 @@ public enum SharedKeychain {
      */
     @discardableResult
     public static func deleteAccount() -> Bool {
-        ![sessionAccount, deviceAccount, deviceIdentityAccount].map { delete($0) }.contains(false)
+        ![sessionAccount, deviceAccount, deviceIdentityAccount, photoListAccount].map { delete($0) }.contains(false)
     }
 
     public static var session: Session? { read(sessionAccount, as: Session.self) }
+
+    /*
+     * Random, made here the first time and never replaced: another process may have made one meanwhile, and that one counts.
+     * Thrown where the keychain didn't answer (locked before the first unlock): a new key would make the list be read again.
+     */
+    static func photoListKey() throws -> Data {
+        var asked = query(photoListAccount)
+        asked[kSecReturnData as String] = true
+        asked[kSecMatchLimit as String] = kSecMatchLimitOne
+        for _ in 0 ..< 2 {
+            var result: AnyObject?
+            let status = SecItemCopyMatching(asked as CFDictionary, &result)
+            if status == errSecSuccess, let key = result as? Data, key.count == 32 { return key }
+            guard status == errSecItemNotFound || status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+            if status == errSecSuccess { delete(photoListAccount) }
+            let made = try randomBytes(length: 32)
+            let added = SecItemAdd(query(photoListAccount).merging([
+                kSecValueData as String: made, kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            ]) { $1 } as CFDictionary, nil)
+            if added == errSecSuccess { return made }
+            guard added == errSecDuplicateItem else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(added)) }
+        }
+        throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecDuplicateItem))
+    }
 
     /*
      * The session as the keychain answers, telling no item (nobody signed in) from a read that failed (locked before

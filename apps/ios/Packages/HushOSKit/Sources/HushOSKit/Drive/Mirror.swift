@@ -23,9 +23,11 @@ final class Mirror {
     /* The wipes the store had seen as this mirror was opened; nil until that is read, and `stands` said so after. */
     private var opened: Int?
     /* Whether the session this mirror is for is still the one stored. */
-    private let stands: () -> Bool
+    let stands: @Sendable () -> Bool
+    let url: URL
 
-    init?(url: URL, stands: @escaping () -> Bool = { true }) {
+    init?(url: URL, stands: @escaping @Sendable () -> Bool = { true }) {
+        self.url = url
         self.stands = stands
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         // The database and the side files SQLite makes, under the same class as the rest of the group (see `Unbacked.protection`):
@@ -63,6 +65,106 @@ final class Mirror {
         addWhose()
         // Sealed documents the app needs before it can ask the server: the workspace view, the tags registry.
         exec("CREATE TABLE IF NOT EXISTS documents (key TEXT PRIMARY KEY, json BLOB NOT NULL)")
+        makePhotos()
+    }
+
+    // MARK: Photos backup (PhotoList)
+
+    /* A photo is one row for each folder it is backed up to. `photos_read`: what a file of HushOS was found to be where its record doesn't say. */
+    private static let photoTables = [
+        "photos_sent": """
+            (space TEXT NOT NULL, folder TEXT NOT NULL, photo TEXT NOT NULL, role TEXT NOT NULL, mark TEXT, print TEXT,
+            blanked INTEGER NOT NULL, hidden INTEGER NOT NULL, ours INTEGER NOT NULL, edited INTEGER NOT NULL, node_id TEXT NOT NULL,
+            version_id TEXT NOT NULL, asked_at INTEGER NOT NULL, shared INTEGER NOT NULL, lost TEXT, PRIMARY KEY (space, folder, photo, role))
+            """,
+        "photos_read": "(version_id TEXT PRIMARY KEY, print TEXT NOT NULL)",
+        "photos_state": "(name TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    ]
+    /* Asked for again before each use: another process's long write refuses making them, and a wipe needs them there. */
+    @discardableResult
+    private func makePhotos() -> Bool { Self.photoTables.sorted { $0.key < $1.key }.allSatisfy { exec("CREATE TABLE IF NOT EXISTS \($0.key) \($0.value)") } }
+
+    /* Thrown where the disk refused: a photo whose list isn't written must not be taken for one that has no row. */
+    struct PhotosUnkept: Error {}
+
+    private func keepingPhotos(_ body: () -> Bool) throws {
+        var kept = false
+        try writing { kept = makePhotos() && body(); return kept }
+        if !kept { throw PhotosUnkept() }
+    }
+    private func photos<T>(_ sql: String, bind: [Any], row: (OpaquePointer) -> T?) throws -> [T] {
+        guard makePhotos(), let rows = checkedQuery(sql, bind: bind, row: row) else { throw PhotosUnkept() }
+        return rows
+    }
+    private func photoState(_ name: String) throws -> String? {
+        try photos("SELECT value FROM photos_state WHERE name = ?", bind: [name]) { text($0, 0) }.first
+    }
+    private func says(_ name: String, _ value: String) -> Bool { run("INSERT OR REPLACE INTO photos_state (name, value) VALUES (?, ?)", bind: [name, value]) }
+
+    /* `key`: what this phone's key makes of a word of its own; another, and no fingerprint here can be compared. */
+    func photosBegin(key: String) throws {
+        guard try photoState("key") != key else { return }
+        try keepingPhotos { exec("UPDATE photos_sent SET print = NULL") && exec("DELETE FROM photos_read") && says("key", key) }
+    }
+
+    /*
+     * The library is this one, and its marks count from now on. If they began again, all the old ones go in one step: one that
+     * came up a second time would pass an edit for the photo that was sent.
+     */
+    func photosFollow(era: String) throws {
+        guard try photoState("era") != era else { return }
+        try keepingPhotos { exec("UPDATE photos_sent SET mark = NULL") && says("era", era) }
+    }
+
+    private static let photoColumns = "photo, role, mark, print, blanked, hidden, ours, edited, node_id, version_id, asked_at, shared, lost"
+    private func listed(_ row: OpaquePointer) -> (PhotoRef, ListedPhoto) {
+        func maybe(_ column: Int32) -> String? { sqlite3_column_type(row, column) == SQLITE_NULL ? nil : text(row, column) }
+        func flag(_ column: Int32) -> Bool { sqlite3_column_int64(row, column) != 0 }
+        let sent = PhotoSent(mark: maybe(2), fingerprint: maybe(3), blanked: flag(4), hidden: flag(5), ours: flag(6))
+        // A loss a later version kept is one all the same.
+        return (PhotoRef(id: text(row, 0), role: text(row, 1)), ListedPhoto(
+            sent: sent, copy: PhotoCopy(id: text(row, 8), versionId: text(row, 9)), edited: flag(7),
+            askedAt: Date(timeIntervalSince1970: Double(sqlite3_column_int64(row, 10))), shared: flag(11), lost: maybe(12).map { PhotoLoss(rawValue: $0) ?? .notBackedUp }))
+    }
+
+    func photo(_ photo: PhotoRef, at place: PhotoTarget) throws -> ListedPhoto? {
+        try photos("SELECT \(Self.photoColumns) FROM photos_sent WHERE space = ? AND folder = ? AND photo = ? AND role = ?",
+                   bind: [place.space, place.folder, photo.id, photo.role]) { listed($0).1 }.first
+    }
+
+    func putPhoto(_ photo: PhotoRef, at place: PhotoTarget, _ row: ListedPhoto) throws {
+        try keepingPhotos {
+            run("INSERT OR REPLACE INTO photos_sent (space, folder, \(Self.photoColumns)) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", bind: [
+                place.space, place.folder, photo.id, photo.role, row.sent.mark ?? NSNull(), row.sent.fingerprint ?? NSNull(),
+                row.sent.blanked ? 1 : 0, row.sent.hidden ? 1 : 0, row.sent.ours ? 1 : 0, row.edited ? 1 : 0, row.copy.id, row.copy.versionId,
+                Int(row.askedAt.timeIntervalSince1970), row.shared ? 1 : 0, row.lost?.rawValue ?? NSNull(),
+            ])
+        }
+    }
+
+    /* Forgotten, so the next look reads it as one that was never sent. */
+    func dropPhoto(_ photo: PhotoRef, at place: PhotoTarget) throws {
+        try keepingPhotos { run("DELETE FROM photos_sent WHERE space = ? AND folder = ? AND photo = ? AND role = ?", bind: [place.space, place.folder, photo.id, photo.role]) }
+    }
+
+    /* The photos of this place the server said nothing of since `before`, longest ago first. */
+    func photosToAsk(at place: PhotoTarget, before: Date, most: Int) throws -> [(PhotoRef, ListedPhoto)] {
+        try photos("SELECT \(Self.photoColumns) FROM photos_sent WHERE space = ? AND folder = ? AND asked_at < ? ORDER BY asked_at LIMIT ?",
+                   bind: [place.space, place.folder, Int(before.timeIntervalSince1970), most]) { listed($0) }
+    }
+
+    /* The photos of this place that aren't backed up any more, and why. */
+    func photosLost(at place: PhotoTarget) throws -> [PhotoLoss: Int] {
+        let rows = try photos("SELECT lost, COUNT(*) FROM photos_sent WHERE space = ? AND folder = ? AND lost IS NOT NULL GROUP BY lost",
+                              bind: [place.space, place.folder]) { (PhotoLoss(rawValue: text($0, 0)) ?? .notBackedUp, Int(sqlite3_column_int64($0, 1))) }
+        return Dictionary(rows, uniquingKeysWith: +)
+    }
+
+    func photoRead(_ versionId: String) throws -> String? {
+        try photos("SELECT print FROM photos_read WHERE version_id = ?", bind: [versionId]) { text($0, 0) }.first
+    }
+    func putPhotoRead(_ versionId: String, _ print: String) throws {
+        try keepingPhotos { run("INSERT OR REPLACE INTO photos_read (version_id, print) VALUES (?, ?)", bind: [versionId, print]) }
     }
 
     /*
@@ -438,7 +540,7 @@ final class Mirror {
         let gone = (0 ..< 2).contains { _ in
             transaction {
                 guard let wipes = number("user_version") else { return false }
-                return ["feed_rows", "feed_states", "thumbnails", "documents"].allSatisfy { exec("DELETE FROM \($0)") }
+                return (["feed_rows", "feed_states", "thumbnails", "documents"] + Self.photoTables.keys.sorted()).allSatisfy { exec("DELETE FROM \($0)") }
                     && exec("PRAGMA user_version = \(wipes + 1)")
             }
         }
