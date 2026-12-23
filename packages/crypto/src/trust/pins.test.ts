@@ -10,6 +10,7 @@ import {
     pinTrust,
     pinVerified,
     settingsRolledBack,
+    withReplacedKeys,
 } from './pins';
 
 /*
@@ -345,5 +346,49 @@ describe('the family guard (docs/optional-verification.md 2.8)', () => {
             { ...until(5, 2), rosterDigests: [...until(5, 2).rosterDigests].reverse() },
         ])
             expect(() => guardAfter(GROUP, at(3, 1), at(5, 2), history)).toThrow(NOT_THIS_CHAIN);
+    });
+});
+
+describe('the larger keys in a pin', () => {
+    const served = (mlDsa: number, kem: number) => ({
+        keyVersion: 1,
+        encryptionPublicKey: encode(key(1)),
+        signingPublicKey: encode(key(2)),
+        mlDsaPublicKey: encode(new Uint8Array(mlDsa).fill(3)),
+        kemPublicKey: encode(new Uint8Array(kem).fill(4)),
+    });
+
+    test('both sizes of an identity are pinned, and nothing made of one key of each', async () => {
+        for (const [mlDsa, kem] of [
+            [1952, 1184],
+            [2592, 1568],
+        ] as const)
+            expect(await pinVerified(await pinKeysOfServed(served(mlDsa, kem), 'verified'))).toBe(
+                true,
+            );
+        for (const [mlDsa, kem] of [
+            [2592, 1184],
+            [1952, 1568],
+            [2591, 1568],
+            [2592, 1567],
+        ] as const)
+            await expect(pinKeysOfServed(served(mlDsa, kem), 'seen')).rejects.toThrow(CryptoError);
+    });
+});
+
+describe('the keys somebody had before', () => {
+    const was = (keyVersion: number, ed: number, mlDsa: number) => ({
+        keyVersion,
+        signingPublicKey: encode(key(ed)),
+        mlDsaPublicKeyHash: hex(key(mlDsa)),
+    });
+    test('are noted once each, and nothing else of the identity with them', () => {
+        const more = { ...was(1, 1, 5), encryptionPublicKey: encode(key(9)) };
+        expect(withReplacedKeys(undefined, more, more)).toEqual([was(1, 1, 5)]);
+        // The same version with another key is another identity, and is kept beside it.
+        expect(withReplacedKeys([was(1, 1, 5)], was(1, 3, 8), was(1, 1, 5))).toEqual([
+            was(1, 1, 5),
+            was(1, 3, 8),
+        ]);
     });
 });

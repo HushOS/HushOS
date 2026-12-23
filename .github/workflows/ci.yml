@@ -1189,6 +1189,7 @@ jobs:
             # `deployments` for apps named by `uuid`, and `message` beside `details` for a `tag`.
             # A webhook that isn't Coolify's is asked once, whatever it says.
             - name: Request deployment
+              id: request
               if: steps.gate.outputs.skip == 'false'
               env:
                   DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
@@ -1205,6 +1206,9 @@ jobs:
                     ' <<< "$answer" 2> /dev/null || true)
                     if [[ -z "$skipped" ]]; then
                       echo "Deployment requested."
+                      if jq -e '.deployments // .details | arrays' <<< "$answer" > /dev/null 2>&1; then
+                        echo "coolify=true" >> "$GITHUB_OUTPUT"
+                      fi
                       exit 0
                     fi
                     echo "The last deployment is still finishing; asking again for what was skipped."
@@ -1214,15 +1218,22 @@ jobs:
                   echo "The last deployment never finished." >&2
                   exit 1
             # A later commit's `latest` can land between the gate and the pull, and production
-            # then comes up on it: that release counts too.
+            # then comes up on it: that release counts too. So can an earlier one: for some seconds
+            # after `latest` has moved, the registry may still hand out what it named before, and
+            # production then restarts on the release it had. So Coolify, which passes over a request
+            # while it still works on the one before, is asked twice more, two minutes apart. Not once
+            # `latest` has moved on: that commit's run deploys it.
             - name: Wait for the published release
               id: published
               if: steps.gate.outputs.skip == 'false'
               env:
                   GH_TOKEN: ${{ github.token }}
                   DEPLOY_ORIGIN: ${{ vars.DEPLOY_ORIGIN }}
+                  DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
+                  DEPLOY_WEBHOOK_TOKEN: ${{ secrets.DEPLOY_WEBHOOK_TOKEN }}
+                  COOLIFY: ${{ steps.request.outputs.coolify }}
               run: |
-                  compared=''
+                  compared='' asked=0
                   for _ in $(seq 1 90); do
                     live=''
                     if curl --fail --silent --show-error --max-time 10 --dump-header "$RUNNER_TEMP/ready" --output /dev/null "$DEPLOY_ORIGIN/api/ready"; then
@@ -1239,6 +1250,16 @@ jobs:
                         echo "Production came up on $live, a later commit."
                         echo "release=$live" >> "$GITHUB_OUTPUT"
                         exit 0
+                      fi
+                    fi
+                    if [[ "$COOLIFY" == true && $asked -lt 2 && $SECONDS -ge $((120 * (asked + 1))) ]]; then
+                      asked=$((asked + 1))
+                      latest=$(docker buildx imagetools inspect "ghcr.io/${GITHUB_REPOSITORY,,}-web:latest" --format '{{json .Image}}' |
+                        jq -r 'if has("config") then . else .["linux/amd64"] end | .config.Labels["org.opencontainers.image.revision"] // empty' || true)
+                      if [[ "$latest" == "$GITHUB_SHA" ]]; then
+                        echo "Production answers from ${live:-nowhere}: asking for the deployment again."
+                        curl --request POST --fail --silent --show-error --max-time 30 --output /dev/null \
+                          --header "Authorization: Bearer $DEPLOY_WEBHOOK_TOKEN" "$DEPLOY_WEBHOOK_URL" || true
                       fi
                     fi
                     sleep 5

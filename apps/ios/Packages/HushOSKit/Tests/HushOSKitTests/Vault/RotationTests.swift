@@ -1027,6 +1027,10 @@ final class FakeDrive: @unchecked Sendable {
             target = max(target, 1) + 1
             return (200, ["from": target, "to": target])
         }
+        if parts.count >= 5, parts[2] == "workspaces", ["kept", "replaced"].contains(parts[4]) {
+            // As a server without it says of a Drive route it doesn't define.
+            return (501, ["code": "unsupported", "message": "This server needs an update first."])
+        }
         guard parts.count >= 5, parts[2] == "nodes" else { return (404, ["message": "Not here"]) }
         let id = parts[3]
         switch (request.httpMethod ?? "GET", Array(parts.dropFirst(4))) {

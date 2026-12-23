@@ -392,6 +392,7 @@ pub(super) fn rotation_wire(
         &keys.root,
         rotation.target_epoch,
         signing_seed,
+        None,
     )?;
     let grants = reseal_grants(
         workspace_id,
@@ -678,7 +679,7 @@ impl AreaLedger {
     ///     kind: NodeKind::Folder, metadata_version: 1, metadata_envelope: vec![0; 64],
     ///     metadata_signer: None, metadata_signature: None, metadata_rekey: None,
     ///     versions: vec![], share_ids: vec![], link_ids: vec![], shares: vec![], links: vec![],
-    ///     metadata_unopened: false, again_at: None, name_before: None, parts: None,
+    ///     metadata_unopened: false, again_at: None, name_before: None, parts: None, change_seq: None,
     /// };
     /// let rotation = AreaRotation {
     ///     workspace_id: "f0f0f0f0-0000-4000-8000-00000000000f".into(), target_epoch: 2, root, change_seq: 1, documents: vec![],

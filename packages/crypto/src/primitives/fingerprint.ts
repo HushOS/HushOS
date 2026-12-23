@@ -40,6 +40,16 @@ export async function fingerprint(
     return hex.match(/.{4}/g)!.join(' ');
 }
 
+/* The two lattice keys of one identity version (docs/identity-v3-design.md 1), never one of each. */
+export function checkLatticePair(mlDsaPublicKey: Uint8Array, kemPublicKey: Uint8Array) {
+    const larger = mlDsaPublicKey.length === SIZES.mlDsa[87].publicKey;
+    if (
+        mlDsaPublicKey.length !== SIZES.mlDsa[larger ? 87 : 65].publicKey ||
+        kemPublicKey.length !== SIZES.mlKem[larger ? 1024 : 768].publicKey
+    )
+        throw new CryptoError('Invalid identity key.');
+}
+
 /* The fingerprint from the four public keys themselves, digesting the two lattice keys. */
 export async function fingerprintOfKeys(
     encryptionPublicKey: Uint8Array,
@@ -47,11 +57,7 @@ export async function fingerprintOfKeys(
     mlDsaPublicKey: Uint8Array,
     kemPublicKey: Uint8Array,
 ) {
-    if (
-        mlDsaPublicKey.length !== SIZES.mlDsa[65].publicKey ||
-        kemPublicKey.length !== SIZES.mlKem[768].publicKey
-    )
-        throw new CryptoError('Invalid identity key.');
+    checkLatticePair(mlDsaPublicKey, kemPublicKey);
     return fingerprint(
         encryptionPublicKey,
         signingPublicKey,

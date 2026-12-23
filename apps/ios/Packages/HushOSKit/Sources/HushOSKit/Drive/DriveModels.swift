@@ -233,6 +233,8 @@ public struct ChangeFeed: Codable, Sendable {
     public let hasMore: Bool
     /* Something a move or a rename replaced waits for this account's device (Vault+Kept); from a server that keeps it, to a drive's owner or a family's manager. */
     var kept: Bool? = nil
+    /* Something a member's batch of a key change replaced waits to be compared (Vault+Replaced); to a family's manager alone. */
+    var replaced: Bool? = nil
     var head: Int? = nil
 }
 

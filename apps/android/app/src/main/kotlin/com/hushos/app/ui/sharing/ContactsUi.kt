@@ -228,7 +228,7 @@ private fun CheckContact(model: DriveViewModel, email: String, name: String, res
     }
     val fingerprint = lookup?.contact?.fingerprint
     if (lookup != null && fingerprint != null && !mismatch) {
-        lookup.pinned?.keysReplacedAt?.let { at -> runCatching { DAY_MONTH.format(Instant.parse(at).atZone(ZoneId.systemDefault())) }.getOrNull() }?.let {
+        lookup.pinned?.keysChangedAt?.let { DAY_MONTH.format(it.atZone(ZoneId.systemDefault())) }?.let {
             Text("$first updated their account on $it.", style = MaterialTheme.typography.bodySmall, color = Alpine.colors.inkMuted)
         }
         WordGrid(remember(fingerprint) { Fingerprint.words(fingerprint, Fingerprint.wordlist(context)) })

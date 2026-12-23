@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { fingerprint, keyDigest } from '@hushos/crypto/fingerprint';
 import { pinTrust, pinVerified } from '@hushos/crypto/pins';
+import type { ServedIdentity } from './api';
 import {
     comparePin,
     copySignatureForms,
@@ -9,6 +10,8 @@ import {
     pinOfServed,
     keysPassedThrough,
     signatureFormFor,
+    identityOf,
+    keysChangedAt,
     pinAfterSuccession,
     PENDING,
     replacementUnseen,
@@ -34,6 +37,13 @@ const OTHER_ML_DSA = lattice(1952, 6);
 const bytesOf = (value: string) => Buffer.from(value, 'base64url');
 const digest = (value: string) => keyDigest(bytesOf(value));
 const hexBytes = (hex: string) => Buffer.from(hex, 'hex');
+
+/* An identity she had before, as a pin notes it: by its version, its Ed25519 key and its ML-DSA key. */
+const had = async (keyVersion: number, ed: string, ml = ML_DSA) => ({
+    keyVersion,
+    signingPublicKey: ed,
+    mlDsaPublicKeyHash: await digest(ml),
+});
 
 /* A version 3 pin of Maya: her four keys as the words compared them. */
 async function pin(overrides: Partial<Pin> = {}): Promise<Pin> {
@@ -170,9 +180,13 @@ describe('a pin after a succession', () => {
             mlDsaPublicKey: OTHER_ML_DSA,
             kemPublicKey: OTHER_KEM,
         };
-        const after = await pinAfterSuccession(before, next, new Date('2026-10-12T10:00:00.000Z'), [
-            before.signingPublicKey,
-        ]);
+        const after = await pinAfterSuccession(
+            before,
+            next,
+            new Date('2026-10-12T10:00:00.000Z'),
+            [await had(1, key(2))],
+            true,
+        );
         expect(after).toMatchObject({
             encryptionPublicKey: key(3),
             signingPublicKey: key(4),
@@ -198,13 +212,18 @@ describe('a pin after a succession', () => {
         });
         // A share opens only against the current keys: the pinned Ed25519 key, and the served
         // ML-DSA key only when its digest is the pin's.
-        expect(await granterKeysOf(after, { mlDsaPublicKey: OTHER_ML_DSA })).toEqual({
-            signingPublicKey: key(4),
-            mlDsaPublicKey: OTHER_ML_DSA,
-        });
-        expect(await granterKeysOf(after, { mlDsaPublicKey: ML_DSA })).toBeNull();
-        expect(await granterKeysOf(after, { mlDsaPublicKey: null })).toBeNull();
-        expect(await granterKeysOf(await versionTwoPin(), { mlDsaPublicKey: ML_DSA })).toBeNull();
+        const now = { keyVersion: 9, mlDsaPublicKey: OTHER_ML_DSA };
+        const keys = { keyVersion: 2, signingPublicKey: key(4), mlDsaPublicKey: OTHER_ML_DSA };
+        // The version is the pin's too: a share names it.
+        expect(await granterKeysOf(after, now)).toEqual(keys);
+        // The link of their own upgrade goes along, for the worker to check.
+        const upgrade = { kind: 'upgrade' } as NonNullable<ServedIdentity['upgrade']>;
+        expect(await granterKeysOf(after, { ...now, upgrade })).toEqual({ ...keys, upgrade });
+        expect(await granterKeysOf(after, { ...now, mlDsaPublicKey: ML_DSA })).toBeNull();
+        expect(await granterKeysOf(after, { ...now, mlDsaPublicKey: null })).toBeNull();
+        expect(
+            await granterKeysOf(await versionTwoPin(), { ...now, mlDsaPublicKey: ML_DSA }),
+        ).toBeNull();
     });
 });
 
@@ -236,9 +255,13 @@ describe('a first-seen pin', () => {
             kemPublicKey: OTHER_KEM,
         };
         expect(await comparePin(before, served(next))).toBe('succession');
-        const after = await pinAfterSuccession(before, next, new Date('2026-10-26T10:00:00.000Z'), [
-            before.signingPublicKey,
-        ]);
+        const after = await pinAfterSuccession(
+            before,
+            next,
+            new Date('2026-10-26T10:00:00.000Z'),
+            [await had(1, key(2))],
+            true,
+        );
         expect(after).toMatchObject({
             encryptionPublicKey: key(3),
             signingPublicKey: key(4),
@@ -253,11 +276,11 @@ describe('a first-seen pin', () => {
         expect(await pinTrust(after)).toBe('seen');
         expect(await comparePin(after, served(next))).toBe('same');
         // A verified pin followed the same way stays verified.
-        const checked = await pinAfterSuccession(await pin(), next, new Date(), [key(2)]);
+        const checked = await pinAfterSuccession(await pin(), next, new Date(), [], true);
         expect(await pinTrust(checked)).toBe('verified');
         // Only a pin comparePin would follow is followed.
         await expect(
-            pinAfterSuccession(await versionTwoPin(), next, new Date(), []),
+            pinAfterSuccession(await versionTwoPin(), next, new Date(), [], true),
         ).rejects.toThrow();
     });
 
@@ -320,7 +343,8 @@ describe('a second succession', () => {
                 kemPublicKey: KEM,
             },
             new Date('2026-10-12T10:00:00.000Z'),
-            [key(2)],
+            [await had(1, key(2))],
+            true,
         );
         const twice = await pinAfterSuccession(
             once,
@@ -332,10 +356,17 @@ describe('a second succession', () => {
                 kemPublicKey: OTHER_KEM,
             },
             new Date('2026-10-13T10:00:00.000Z'),
-            [key(4)],
+            [await had(2, key(4), OTHER_ML_DSA)],
+            true,
         );
         expect(twice.previousSigningKeys).toEqual([key(2), key(4)]);
-        expect(await granterKeysOf(twice, { mlDsaPublicKey: ML_DSA })).toEqual({
+        // Each by its own version, so a record is only held against the keys of its time.
+        expect(twice.replacedKeys).toEqual([
+            await had(1, key(2)),
+            await had(2, key(4), OTHER_ML_DSA),
+        ]);
+        expect(await granterKeysOf(twice, { keyVersion: 3, mlDsaPublicKey: ML_DSA })).toEqual({
+            keyVersion: 3,
             signingPublicKey: key(6),
             mlDsaPublicKey: ML_DSA,
         });
@@ -490,23 +521,36 @@ describe('what a copy, a rename or a recreated folder is signed with', () => {
 describe('keys a followed chain retires', () => {
     test('every signing key the verified chain passed through, and nothing a decoy link names', async () => {
         const pinned = await pin();
-        const link = (old: { x: string; ed: string; ml: string }, ed: string) => ({
+        const link = (
+            oldKeyVersion: number,
+            old: { x: string; ed: string; ml: string },
+            ed: string,
+        ) => ({
+            oldKeyVersion,
+            newKeyVersion: oldKeyVersion + 1,
             oldEncryptionPublicKey: old.x,
             oldSigningPublicKey: old.ed,
             oldMlDsaPublicKey: old.ml,
+            newEncryptionPublicKey: key(20),
             newSigningPublicKey: ed,
+            newMlDsaPublicKey: ML_DSA,
+            newKemPublicKey: KEM,
+            signature: '',
         });
         const chain = [
-            link({ x: key(1), ed: key(2), ml: ML_DSA }, key(4)),
-            link({ x: key(3), ed: key(4), ml: OTHER_ML_DSA }, key(6)),
+            link(1, { x: key(1), ed: key(2), ml: ML_DSA }, key(4)),
+            link(2, { x: key(3), ed: key(4), ml: OTHER_ML_DSA }, key(6)),
         ];
-        expect(await keysPassedThrough(pinned, chain)).toEqual([key(2), key(4)]);
+        const both = [await had(1, key(2)), await had(2, key(4), OTHER_ML_DSA)];
+        expect(await keysPassedThrough(pinned, chain)).toMatchObject(both);
         // A decoy in front with the pinned classical keys and another ML-DSA key, naming an
         // attacker's key as the next one's old key: the chain starts where the pin's ML-DSA
         // digest matches, so neither the decoy's nor the attacker's key is retired.
-        const decoy = link({ x: key(1), ed: key(2), ml: OTHER_ML_DSA }, key(9));
-        const evil = link({ x: key(8), ed: key(9), ml: OTHER_ML_DSA }, key(4));
-        expect(await keysPassedThrough(pinned, [decoy, evil, ...chain])).toEqual([key(2), key(4)]);
+        const decoy = link(1, { x: key(1), ed: key(2), ml: OTHER_ML_DSA }, key(9));
+        const evil = link(1, { x: key(8), ed: key(9), ml: OTHER_ML_DSA }, key(4));
+        const past = await keysPassedThrough(pinned, [decoy, evil, ...chain]);
+        expect(past).toHaveLength(2);
+        expect(past).toMatchObject(both);
         // No link starts at the pin: nothing passed through.
         expect(await keysPassedThrough(pinned, [decoy, evil])).toEqual([]);
         // And the pin after the chain keeps them, oldest first, with no duplicates.
@@ -520,7 +564,8 @@ describe('keys a followed chain retires', () => {
                 kemPublicKey: KEM,
             },
             new Date('2026-10-15T00:00:00.000Z'),
-            [key(2), key(4), key(7)],
+            [...both, await had(3, key(7))],
+            true,
         );
         expect(after.previousSigningKeys).toEqual([key(7), key(2), key(4)]);
         expect(await signersFromPins({ maya: after })).toEqual({
@@ -538,7 +583,8 @@ describe('keys a followed chain retires', () => {
                 kemPublicKey: KEM,
             },
             new Date('2026-10-15T00:00:00.000Z'),
-            [key(2), key(6)],
+            [await had(1, key(2)), await had(2, key(6))],
+            true,
         );
         expect(back.previousSigningKeys).toEqual([key(2)]);
         // Whatever the keys passed through, the pinned one is kept: records it signed stay theirs.
@@ -553,7 +599,71 @@ describe('keys a followed chain retires', () => {
             },
             new Date('2026-10-15T00:00:00.000Z'),
             [],
+            true,
         );
         expect(unfound.previousSigningKeys).toEqual([key(2)]);
+        expect(unfound.replacedKeys).toEqual([await had(1, key(2))]);
+    });
+});
+
+describe('a pin after an upgrade', () => {
+    /* The same Ed25519 key, and new keys of the larger sizes beside it. */
+    const larger = {
+        keyVersion: 2,
+        encryptionPublicKey: key(3),
+        signingPublicKey: key(2),
+        mlDsaPublicKey: lattice(2592, 6),
+        kemPublicKey: lattice(1568, 8),
+    };
+    const at = new Date('2026-12-23T10:00:00.000Z');
+
+    test('moves on to the larger keys with nobody told: only its details have the day', async () => {
+        const before = await pin();
+        expect(await comparePin(before, served(larger))).toBe('succession');
+        const after = await pinAfterSuccession(before, larger, at, [await had(1, key(2))], false);
+        expect(await pinTrust(after)).toBe('verified');
+        expect(await comparePin(after, served(larger))).toBe('same');
+        expect(replacementUnseen(after)).toBe(false);
+        expect(keysChangedAt(after)).toBe(at.toISOString());
+        // Shares sealed to the smaller keys are owed the larger ones.
+        expect(after.resealShares).toBe(true);
+        // What she signed before is still under the key she signs with now, never an earlier one.
+        expect(await signersFromPins({ maya: after })).toEqual({
+            maya: { current: key(2), retired: [] },
+        });
+        // The version and the ML-DSA key did change, and each keeps its own.
+        expect(after.replacedKeys).toEqual([await had(1, key(2))]);
+    });
+
+    test('leaves a replacement nobody has dismissed yet as it was, and the details say the later day', async () => {
+        const replaced = '2026-12-20T10:00:00.000Z';
+        const after = await pinAfterSuccession(
+            await pin({ keysReplacedAt: replaced }),
+            larger,
+            at,
+            [],
+            false,
+        );
+        expect(replacementUnseen(after)).toBe(true);
+        expect(after.keysReplacedAt).toBe(replaced);
+        expect(keysChangedAt(after)).toBe(at.toISOString());
+        expect(keysChangedAt({ ...after, keysReplacedAt: '2027-01-02T00:00:00.000Z' })).toBe(
+            '2027-01-02T00:00:00.000Z',
+        );
+        expect(keysChangedAt(await pin())).toBeNull();
+    });
+
+    test('a larger key beside a smaller one is never pinned', async () => {
+        for (const mixed of [
+            { ...larger, kemPublicKey: KEM },
+            { ...larger, mlDsaPublicKey: ML_DSA },
+        ])
+            await expect(pinOfServed(mixed)).rejects.toThrow();
+    });
+
+    test('an identity is noted only when both its version and its ML-DSA key are known', async () => {
+        expect(identityOf(await pin())).toEqual([await had(1, key(2))]);
+        expect(identityOf(await pin({ keyVersion: null }))).toEqual([]);
+        expect(identityOf(await versionTwoPin())).toEqual([]);
     });
 });

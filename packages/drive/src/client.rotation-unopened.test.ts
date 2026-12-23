@@ -916,6 +916,23 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         await plant(shared, 3);
         const { client } = await browser();
         expect(whatDoesNotOpen(await changeKeys(client))).toEqual({ key: 3 });
+        // Refused the keys kept for its items too, it ends so only in the server's own words: a page of
+        // something in front of it says nothing of them, and what doesn't open may have one there.
+        const { client: refused, api } = await browser(await unlocked());
+        for (const [code, status] of [
+            ['forbidden', 403],
+            ['not-found', 404],
+            ['unsupported', 501],
+        ] as const) {
+            for (const said of ['unavailable', code] as const) {
+                api.kept = async () => {
+                    throw new DriveApiError('Not now.', said, status);
+                };
+                const stopped = await refused.resumeRotation().catch((error: unknown) => error);
+                if (said === code) expect(whatDoesNotOpen(stopped)).toEqual({ key: 3 });
+                else expect(stopped).toMatchObject({ code: 'unavailable', status });
+            }
+        }
         const { client: owners } = await browser(await unlocked(), { look: true });
         expect(await owners.resumeRotation()).toMatchObject({ rotated: 0 });
         expect(await running()).toBeNull();
@@ -1316,11 +1333,14 @@ describe('a link whose secret opens with no key of its item as it is now', () =>
         // A look that isn't answered ends nothing: the change waits, and the link stands.
         const { client, api } = await looking(await unlocked());
         const lookAt = api.lookAt.bind(api);
-        api.lookAt = async () => {
-            throw new DriveApiError('Try later.', 'unavailable', 503);
-        };
-        expect(await changeKeys(client)).toMatchObject({ status: 503 });
-        expect((await api.nodeLinks(owner.workspaceId, plans.id)).links).toHaveLength(1);
+        // Nor does one that something in front of the server refuses, whatever its status.
+        for (const status of [503, 403, 404, 501]) {
+            api.lookAt = async () => {
+                throw new DriveApiError('Try later.', 'unavailable', status);
+            };
+            expect(await changeKeys(client)).toMatchObject({ status });
+            expect((await api.nodeLinks(owner.workspaceId, plans.id)).links).toHaveLength(1);
+        }
 
         api.lookAt = lookAt;
         const { client: later } = await looking(await unlocked());
@@ -1472,6 +1492,7 @@ describe('a share made while a key change runs', () => {
                 ledger,
                 // As the pin check passes them: the editor's own keys.
                 trustGrantee: async () => ({
+                    keyVersion: theirs.keyVersion,
                     encryptionPublicKey: theirs.encryptionPublicKey,
                     kemPublicKey: theirs.kem.publicKey,
                 }),

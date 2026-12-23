@@ -361,12 +361,17 @@ The web goes first: it already has a copy of each family folder and the write ga
 **The core,** after 7 has shown the shape holds, and after identity v3's seals and lists, which change the same signature checks:
 
 8. the kept keys under the device record's seal, the guard check against the record, and the device ledger;
+    - Built (`crates/hushos-core/src/groups/device_ledger.rs`). Nothing calls it yet. Both languages are held to the same cases, with members on identity versions 2 and 3 side by side (`fixtures/device-ledger-cases.json`).
+    - A row read from the device gives its name and details, never its key. So a download from a family row waits for the check on the phones too, as on the web. A thumbnail already on the phone and a file kept offline need no key.
+    - Not in it: who wrote a row, judged by the kept list. It comes with the members' keys and names (10), which it needs.
+    - The core won't keep a folder's key unless the app hands it the guard it stored, and that guard covers the accepted list.
 9. `AreaLedger::open_batch`, with the TypeScript twin, fixtures and fuzz.
 
 **The phones,** after the sealed kept files are in:
 
 10. **The store:** the Android migration, the schema, the inventory and states, the kept keys and the members' keys and names, family pulls on `Feed`. Nothing draws from it yet. `Family rows` and `Build family index` signposts and Android's `Trace` sections come with it, for the numbers before.
 11. **The draw from the device,** with batches, on the iPhone and Android together. The server requires `keyEpoch` in family folders before this one is released. That turns away moves and restores from phone apps up to 1.15.0, so the owner hears of it first.
+    - An accepted newer list ends nothing by itself. A folder it re-keyed or deleted stays readable from the device until the app calls `close_device` for it, so both apps do that when the check answers, for the folders whose key or place in the list changed. A refused list ends it in the core, and nothing opens from the device again in that session until a list is accepted.
 12. **The numbers after,** written here.
 
 Measured apart on the phones: a reopen; a launch into a family folder; a cold check, a warm one, and one with a missing self-grant; the own drive's first rows with families present. On the iPhone 16 Pro and the Android emulator; the Mac by an interval in `FamilyEnumerator`.

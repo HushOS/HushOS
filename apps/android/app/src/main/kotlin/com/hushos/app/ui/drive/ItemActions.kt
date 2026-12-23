@@ -79,6 +79,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
@@ -166,6 +167,13 @@ import java.time.temporal.ChronoUnit
 /* Which part of the item sheet opens first: the menu, or one action straight from the selection bar or Info. */
 enum class ItemSheet { MENU, RENAME, MOVE, COLOUR, VERSIONS, TAGS, INFO, SHARE, SEND, REPORT, CONVERT, CONVERT_IMAGES, ONE_PDF, PDF_PAGES, EXTRACT, COMPRESS }
 
+/* Hands a file that opens in HushOS to another app instead (Sheets, a code editor): the same words on both phones. */
+const val OPEN_ELSEWHERE = "Open in another app"
+
+/* Whether a tap opens the file in HushOS's own viewer or Markdown reader (a zip, which opens as its list, never leaves this way). */
+fun opensHere(item: Opened): Boolean = com.hushos.app.ui.viewers.ViewerPages.kindOf(item) != null ||
+    (!item.isFolder && com.hushos.app.data.editor.MarkdownDocument.handles(item.name, item.metadata.mime))
+
 /* An image the image editor opens: by its name and type, at most 64 MiB (ImageEditing); its bytes decide once read. */
 fun editsAsImage(item: Opened) = com.hushos.app.data.editor.ImageEditing.takes(item)
 
@@ -237,7 +245,9 @@ internal fun SheetDivider() = HorizontalDivider(Modifier.padding(horizontal = Al
 @Composable
 fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: ItemSheet = ItemSheet.MENU, onSelect: (() -> Unit)? = null,
                 /* False where Move to Trash can't be sure to move this row (ViewerPages.trashTargets): it isn't offered. */
-                trash: Boolean = true, dismiss: () -> Unit) {
+                trash: Boolean = true,
+                /* How the viewer hands the file on screen to another app (a kept copy as it was kept); null: a list, which downloads it. */
+                openElsewhere: (() -> Unit)? = null, dismiss: () -> Unit) {
     // Saved, so a fold, an unfold or a rotation keeps the sheet that was open (Rename, Share, Move), not the menu.
     var sheet by rememberSaveable { mutableStateOf(open) }
     val context = LocalContext.current
@@ -254,6 +264,8 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
             }
             if (can.share) SheetRow("Share", Icons.Outlined.PersonAdd) { sheet = ItemSheet.SHARE }
             if (can.open && !item.isFolder) SheetRow("Send a copy", Icons.AutoMirrored.Outlined.Send) { sheet = ItemSheet.SEND }
+            // Only for a file a tap opens in HushOS: any other goes to another app with the tap.
+            if (can.open && opensHere(item)) SheetRow(OPEN_ELSEWHERE, Icons.AutoMirrored.Outlined.OpenInNew) { openElsewhere?.invoke() ?: model.openInAnotherApp(item); dismiss() }
             // The phone copy: keep it, watch it come down (and stop it), or remove it. A folder keeps everything in it.
             if (can.keepOffline) run {
                 val fetching = (state.queued + state.transfers).firstOrNull { it.kind == "keep" && it.node == item.id && !it.done }
@@ -676,8 +688,10 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
     val current = model.itemIn(item.node.workspaceId, item.id) ?: item
     // Restore and Delete change the file: only where it may be changed here (a read-only family folder lists and sends).
     val changes = capabilitiesOf(model, state, item).change
-    LaunchedEffect(item.id, reload) {
-        versions = model.versions(current)
+    // Again when the file is replaced elsewhere. The old list stays until the new one is read: a file always has a version.
+    LaunchedEffect(item.id, current.node.currentVersion?.id, reload) {
+        val read = model.versions(current)
+        if (read.isNotEmpty() || versions == null) versions = read
         // Sizes are sealed in each version's envelope, so they are opened here rather than read off the list.
         sizes = model.versionSizes(current, versions.orEmpty())
     }

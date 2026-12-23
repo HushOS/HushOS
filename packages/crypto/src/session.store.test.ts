@@ -198,6 +198,7 @@ async function opened() {
         granteeUserId: RELATIVE,
         granteePublicKey: relative.encryptionPublicKey,
         granteeKemPublicKey: relative.kem!.publicKey,
+        granteeKeyVersion: relative.keyVersion,
     })) as { shareEnvelope: string };
     /* `started`: the moment the device becomes theirs. */
     const relativeSignsIn = (started?: () => void) =>
@@ -209,6 +210,7 @@ async function opened() {
                 nodeId: FOLDER,
                 keyEpoch: 1,
                 granterUserId: USER,
+                granterKeyVersion: identity.keyVersion,
                 granterSigningPublicKey: identity.signingPublicKey,
                 granterMlDsaPublicKey: identity.mlDsa!.publicKey,
                 granteeUserId: RELATIVE,

@@ -44,7 +44,7 @@ class ViewerPagesTest {
     @Test
     fun onlyWhatTheViewerShowsInTheListsOwnOrder() {
         val viewing = ViewerPages.of(listed[4], listed)!!
-        assertEquals(listOf("zebra.jpg", "scan.pdf", "apple.PNG", "IMG_0042"), viewing.pages.map { it.name })
+        assertEquals(listOf("zebra.jpg", "scan.pdf", "apple.PNG", "IMG_0042", "readme.txt"), viewing.pages.map { it.name })
         // It opens on the file tapped, not the first of the folder.
         assertEquals("apple.PNG", viewing.pages[viewing.start].name)
     }

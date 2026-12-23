@@ -32,6 +32,7 @@ public enum CatalogueState: Equatable, Sendable {
 /* What a page of the feed says of the drive beside its rows, which the crate reads. */
 private struct FeedSays: Decodable {
     var kept: Bool?
+    var replaced: Bool?
     var head: Int?
 }
 
@@ -340,7 +341,7 @@ extension Vault {
     private static func error(of failure: HushOSClient.Failure?, thrown: Error?) -> Error {
         if let thrown { return thrown }
         if failure == .outdated {
-            return DriveAPIError.server(426, "This HushOS server needs an update before your files can sync.")
+            return DriveAPIError.server(426, AppUpdate.serverTooOld)
         }
         return DriveAPIError.transport("HushOS is catching up with a change. Try again.")
     }
@@ -405,7 +406,7 @@ extension Vault {
                         do {
                             // Never more than the crate asks for; a test asks for less, as a server may serve.
                             let body = try await api.changesBody(workspaceId: workspaceId, since: since, limit: min(limit, UInt32(clamping: feedPage)))
-                            if let said = try? decoder.decode(FeedSays.self, from: Data(body.utf8)) { heard(kept: said.kept, head: said.head, of: workspaceId) }
+                            if let said = try? decoder.decode(FeedSays.self, from: Data(body.utf8)) { heard(kept: said.kept, replaced: said.replaced, head: said.head, of: workspaceId) }
                             answer = .page(body)
                         } catch {
                             lastError = error

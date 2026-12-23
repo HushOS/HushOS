@@ -135,13 +135,27 @@ final class ZoomingImage: UIScrollView, UIScrollViewDelegate {
     }
 }
 
+/*
+ * A PDFView whose smallest zoom is the page fitted to its width. PDFKit's own is far smaller, so a page at rest counted as
+ * zoomed in and kept every swipe across it (SwipeHandler.keeps): no PDF could be swiped past.
+ */
+private final class FittedPDFView: PDFView {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let fit = scaleFactorForSizeToFit
+        guard document != nil, fit > 0, abs(minScaleFactor - fit) > 0.001 else { return }
+        maxScaleFactor = max(fit * 8, 5)
+        minScaleFactor = fit
+    }
+}
+
 /* A PDF in PDFKit: its pages one under the other, scrolled and pinched as QuickLook does. */
 struct PDFPagesView: UIViewRepresentable {
     let url: URL
     var failed: () -> Void
 
     func makeUIView(context: Context) -> PDFView {
-        let view = PDFView()
+        let view = FittedPDFView()
         view.autoScales = true
         view.displayMode = .singlePageContinuous
         view.displayDirection = .vertical

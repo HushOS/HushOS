@@ -96,7 +96,7 @@ private fun Vault.buildArea(workspaceId: String, groupId: String, previous: Area
     var cursor = 0
     while (true) {
         val page = api.changes(workspaceId, cursor, AREA_FEED_PAGE)
-        heardKept(workspaceId, page.kept, page.head)
+        heardKept(workspaceId, page.kept, page.head, page.replaced)
         for (change in page.changes) when (change.kind) {
             "node" -> change.node?.let { latest[it.id] = it }
             "tombstone" -> change.nodeId?.let { latest.remove(it); index.tombstones.add(it) }
@@ -128,7 +128,7 @@ private fun Vault.pullArea(index: AreaIndex): Boolean {
     var first = true
     while (true) {
         val page = api.changes(index.workspaceId, cursor, AREA_FEED_PAGE)
-        heardKept(index.workspaceId, page.kept, page.head)
+        heardKept(index.workspaceId, page.kept, page.head, page.replaced)
         if (first && page.resync && cursor > 0) {
             areaIndexes[index.workspaceId.lowercase()] = buildArea(index.workspaceId, index.groupId, previous = index)
             return true

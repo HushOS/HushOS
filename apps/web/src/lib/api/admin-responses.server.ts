@@ -42,9 +42,10 @@ const reportStatus = t.Union([
 const report = t.Object({
     id: t.String(),
     workspaceId: t.String(),
-    nodeId: t.String(),
-    nodeKind: t.Union([t.Literal('folder'), t.Literal('file')]),
-    keyEpoch: t.Integer(),
+    // Null, with the epoch, for a page (`nodeKind`).
+    nodeId: t.Nullable(t.String()),
+    nodeKind: t.Union([t.Literal('folder'), t.Literal('file'), t.Literal('page')]),
+    keyEpoch: t.Nullable(t.Integer()),
     via: t.Nullable(t.Union([t.Literal('link'), t.Literal('share'), t.Literal('drive')])),
     // REPORT_CATEGORIES, spelled out: a mapped union does not type as the set.
     category: t.Union([
@@ -130,11 +131,13 @@ export const reportRemovalResponse = t.Object({
 
 /*
  * POST /admin/reports/:id/open: the reported node from the snapshot (changeSeq null, never
- * mid-rotation) and the report key sealed to this operator, null when it predates them.
+ * mid-rotation), or the page's link and its sealed title; and the report key sealed to this operator,
+ * null when it predates them.
  */
 export const openedReportResponse = t.Object({
     report,
-    node,
+    node: t.Nullable(node),
+    page: t.Nullable(t.Object({ linkId: t.String(), title: t.String() })),
     keyEnvelope: t.Nullable(t.String()),
 });
 

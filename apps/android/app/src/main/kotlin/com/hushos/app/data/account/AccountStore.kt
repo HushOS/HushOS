@@ -136,7 +136,7 @@ class AccountStore(private val files: File, private val cache: File, private val
          * awaiting a notification, and the upload reservations ledger: another account's session can't settle them (a
          * workspace's 404 would read as released), so they go with the account, and the server's expiry releases them.
          */
-        private val ACCOUNT_FILES = listOf("offline", KeptStore.DIR, "queue", "files-parents.json", FailedTransfers.FILE, FailedTransfers.STAGED, TransferNotices.OUTCOMES, ShareSeals.FILE, PendingRotations.FILE, KeptLooks.FILE, KeptLooks.FILE + ".next", RestoredMarks.FILE, RestoredMarks.FILE + ".next", LandedJobs.DIR, WriteBacks.LANDINGS, WriteBacks.NUMBERS, WriteBacks.EDITS, JobNames.FILE, JobNames.STAGED, Reservations.FILE, Reservations.NEXT, PushNotifications.SEEN, PushAsk.FILE, PromptLimit.FILE, SaveRunJournal.FILE, SaveRunJournal.STAGING)
+        private val ACCOUNT_FILES = listOf("offline", KeptStore.DIR, "queue", "files-parents.json", FailedTransfers.FILE, FailedTransfers.STAGED, TransferNotices.OUTCOMES, ShareSeals.FILE, PendingRotations.FILE, KeptLooks.FILE, KeptLooks.FILE + ".next", KeptLooks.REPLACED_FILE, KeptLooks.REPLACED_FILE + ".next", RestoredMarks.FILE, RestoredMarks.FILE + ".next", LandedJobs.DIR, WriteBacks.LANDINGS, WriteBacks.NUMBERS, WriteBacks.EDITS, JobNames.FILE, JobNames.STAGED, Reservations.FILE, Reservations.NEXT, PushNotifications.SEEN, PushAsk.FILE, PromptLimit.FILE, SaveRunJournal.FILE, SaveRunJournal.STAGING)
 
         fun of(context: Context): AccountStore = AccountStore(context.filesDir, context.cacheDir, context.noBackupFilesDir) {
             // Jobs queued for that account would run under the next one's session.

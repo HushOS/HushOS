@@ -557,6 +557,12 @@ function ShareForm({
         });
     }
 
+    /* Someone's keys once more, for a share the server found out of date: what it moved in their pin counts too. */
+    async function keysAgain(pin: Pin, keys: Awaited<ReturnType<typeof granteeKeys>>) {
+        const now = await granteeKeys(userId, pin);
+        keys.trustChanged ||= now.trustChanged;
+        return now;
+    }
     async function share(pin: Pin, as: ShareRole, choice: CleanChoice) {
         const operation = begin(choice);
         setPending('share');
@@ -574,6 +580,7 @@ function ShareForm({
                     clientFor(current.workspaceId).share(current, keys, as, {
                         ...bound,
                         signal: operation.signal,
+                        keysAgain: () => keysAgain(pin, keys),
                     }),
                 );
                 agreed('person', pin.userId, done.share.id);
@@ -632,6 +639,7 @@ function ShareForm({
                     clientFor(current.workspaceId).share(current, keys, as, {
                         ...bound,
                         signal: operation.signal,
+                        keysAgain: () => keysAgain(pin, keys),
                     }),
                 );
                 agreed('person', pin.userId, done.share.id);
@@ -676,7 +684,9 @@ function ShareForm({
         try {
             const current = await currentNode(queryClient, node);
             const keys = await granteeKeys(userId, pin);
-            const made = await clientFor(current.workspaceId).share(current, keys, next);
+            const made = await clientFor(current.workspaceId).share(current, keys, next, {
+                keysAgain: () => keysAgain(pin, keys),
+            });
             await refresh();
             if (keys.trustChanged) afterContactAdded(queryClient, pin);
             const title = `${firstName(target.grantee.name)} ${next === 'editor' ? 'can edit' : 'can view'} “${node.name}” now`;

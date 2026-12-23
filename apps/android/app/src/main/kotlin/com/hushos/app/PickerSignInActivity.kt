@@ -1,16 +1,18 @@
 package com.hushos.app
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import com.hushos.app.ui.drive.DriveViewModel
+import com.hushos.app.ui.Appearance
 import com.hushos.app.ui.HushOSTheme
 import com.hushos.app.ui.SecureFlag
 import com.hushos.app.ui.account.PickerSignIn
+import com.hushos.app.ui.drive.DriveViewModel
 
 /*
  * Sign-in for a file picker. The provider's sign-in affordance (AuthenticationRequiredException) starts this, for a
@@ -21,6 +23,11 @@ import com.hushos.app.ui.account.PickerSignIn
  */
 class PickerSignInActivity : ComponentActivity() {
     private val model: DriveViewModel by viewModels()
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase)
+        Appearance.attach(this)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()

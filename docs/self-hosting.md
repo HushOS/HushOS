@@ -707,6 +707,7 @@ Opening a report's content decrypts on the operator's device under their own ide
 
 - Dismiss.
 - Remove content: what was reported, or items picked in it. It is trashed in the owner's workspace where they cannot restore it, with every share and link on it revoked, in the same step that closes the report. The page first says how many items people put there would go too, and how many the report doesn't show. Nothing is removed if something came or changed there by then.
+- Turn off the link, when what was reported is a "Can add files" page. Only that link ends: the folder, what was added and what waits for the owner stay. Such a report holds the page's title and no file, so "Open the title" is all there is to open.
 - Mark as filed with an authority and their reference.
 - Keep on or release a hold.
 - Suspend or reinstate the owner of the Drive it is in. Their sessions end at once and sign-in is refused until reinstated.
@@ -2607,6 +2608,12 @@ To roll back to the previous release:
 
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
+
+#### Reports of a link's page (`20261223002032_report_pages`)
+
+- Adds the column `page_title` to `drive_reports`, empty for every report there is, lets `node_id`, `node_kind` and `key_epoch` be empty, and adds a check that a report is of an item or of a page. No report of a page can be filed unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset: no app offers this yet.
+- Reports filed or read meanwhile wait while the check reads the table once: milliseconds. The lock is waited for at most five seconds (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
+- Rolling back can leave all of it while the switch was never on.
 
 #### Reports of what came through a link (`20261222232724_report_links`)
 

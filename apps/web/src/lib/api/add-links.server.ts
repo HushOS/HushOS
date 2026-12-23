@@ -16,6 +16,7 @@ import {
     beginSentFileResponse,
     cancelledResponse,
     deletedWaitingResponse,
+    fileReportResponse,
     openAddLinkResponse,
     partUrlsResponse,
     receivedResponse,
@@ -36,7 +37,9 @@ import {
     linkTokenSchema,
     nodeEnvelopesSchema,
     partSchema,
+    reportFieldsSchema,
     requestAddress,
+    requestIp,
     requireClient,
     signatureSchema,
     uploadBatchSize,
@@ -190,6 +193,33 @@ const routes = new Elysia()
                 ...body,
                 id: params.id,
             });
+        },
+    )
+    // The page itself, reported: by somebody signed in, it is theirs, as a report of an item.
+    .post(
+        '/drive/add-links/reports',
+        {
+            mutation: true,
+            headers: linkHeadersSchema,
+            body: t.Object({
+                ...reportFieldsSchema,
+                ticket: ticketSchema,
+                title: sealFields.title,
+            }),
+            response: { 200: fileReportResponse },
+        },
+        async ({ request, sessionToken, headers, body }) => {
+            requireClient(request);
+            const user = await auth.getSessionUser(sessionToken);
+            return addLinks.reportAddPage(
+                headers[LINK_TOKEN_HEADER],
+                {
+                    userId: user?.id ?? null,
+                    address: requestIp(request),
+                    network: requestAddress(request),
+                },
+                body,
+            );
         },
     )
     .guard({ mutation: true, client: true, session: 'drive' }, (app) =>

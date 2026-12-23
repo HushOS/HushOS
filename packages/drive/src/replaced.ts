@@ -2,6 +2,7 @@ import type { ReplacedLook, ReplacedVerdict } from '@hushos/crypto';
 import { DriveApiError, type DriveApi, type NodeView, type ReplacedPage } from './api';
 import { chainOf, foldersOf, pageOf, type KeptOptions, type RestoredItem } from './kept';
 import { CHUNK_SIZE } from '@hushos/crypto/drive';
+import { GUARD_LATE, GUARD_NOT_KEPT } from '@hushos/crypto/protocol';
 import { MAX_KEPT_CONFIRM, THUMBNAIL_BATCH } from './protocol';
 import { isUnsent } from './write-gate';
 
@@ -23,13 +24,17 @@ export const FILE_BYTES = 256 * 1024 * 1024;
 /*
  * How often one item is put right on this device before it is left as it is. A record that is replaced
  * again and again would keep a device at it for as long as that goes on. A time nobody answered isn't
- * one of them, nor one that found another key change running: they say nothing of the item.
+ * one of them, nor one that found another key change running, nor one the family's guard held back on
+ * this device: they say nothing of the item.
  */
 export const REPAIRS = 3;
+/* A family's guard isn't stored on this device yet, or couldn't be: its keys wait for that, and no item is to blame. */
+export const guardHolds = (error: unknown) =>
+    error instanceof Error && [GUARD_LATE, GUARD_NOT_KEPT].includes(error.message);
 const unanswered = (error: unknown) =>
     error instanceof DriveApiError
         ? error.status < 400 || [408, 429, 502, 503, 504].includes(error.status)
-        : isUnsent(error) || error instanceof TypeError;
+        : isUnsent(error) || error instanceof TypeError || guardHolds(error);
 
 export type ReplacedPass = {
     confirmed: number;

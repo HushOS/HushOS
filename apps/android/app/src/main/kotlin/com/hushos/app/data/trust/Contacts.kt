@@ -9,34 +9,36 @@ import com.hushos.app.data.drive.ShareRefused
 import com.hushos.app.data.vault.Opened
 import com.hushos.core.HybridPublicKey
 import com.hushos.core.IdentityKeys
+import com.hushos.core.IdentityLink
 import com.hushos.core.PinComparison
 import com.hushos.core.PinKeys
 import com.hushos.core.PinTrust
-import com.hushos.core.PinnedKeys
 import com.hushos.core.PublicIdentity
+import com.hushos.core.ReplacedKeys
 import com.hushos.core.RollbackMarks
 import com.hushos.core.ServedContactKeys
 import com.hushos.core.ServedKeys
 import com.hushos.core.SettingsEnvelope
 import com.hushos.core.ShareContext
-import com.hushos.core.SuccessionLink
+import com.hushos.core.UpgradeLink
 import com.hushos.core.base64urlDecode
+import com.hushos.core.contactFollow
 import com.hushos.core.identityFingerprintOfKeys
-import com.hushos.core.identityVerifyKeys
+import com.hushos.core.identityLinksRead
 import com.hushos.core.keyCommitment
 import com.hushos.core.keyDigest
 import com.hushos.core.pinOfServed
 import com.hushos.core.pinTrust
+import com.hushos.core.servedIdentityVerify
 import com.hushos.core.settingsOpen
 import com.hushos.core.shareOpen
-import com.hushos.core.successionChainVerify
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
 
 /*
  * Someone's public identity as the server serves it (contact lookups, a share's granter, shared-by-me grantees,
- * rotation work, report operators; docs/identity-pq-design.md): all four public keys and a version 2 identity's keys
+ * rotation work, report operators; docs/identity-pq-design.md): all four public keys and a version 2 or 3 identity's keys
  * statement. A version 1 identity (not upgraded yet) has no ML-DSA key and no statement and is trusted with nothing;
  * only a version 3 pin vouches for any of these.
  */
@@ -49,19 +51,21 @@ data class ServedIdentity(
     val kemPublicKey: String? = null,
     val identityVersion: Int = 1,
     val keysSignature: String? = null,
+    /* The link from the keys they had before their own upgrade to larger ones; none from somebody who hasn't upgraded. */
+    val upgrade: UpgradeLink? = null,
 ) {
     /*
-     * Whether this is a version 2 identity whose keys statement holds (both halves of its hybrid signature, over all
+     * Whether this is a version 2 or 3 identity whose keys statement holds (both halves of its hybrid signature, over all
      * four keys, the account and the key version): the only kind words can be compared over. Not by itself a reason
      * to trust anyone; a words check over the version 3 fingerprint is.
      */
     fun keysHold(userId: String): Boolean {
-        if (identityVersion != 2) return false
+        if (identityVersion < 2) return false
         val version = keyVersion ?: return false
         val mlDsa = mlDsaPublicKey ?: return false
         val kem = kemPublicKey ?: return false
         val signature = keysSignature ?: return false
-        return runCatching { identityVerifyKeys(userId, PublicIdentity(version, encryptionPublicKey, signingPublicKey, mlDsa, kem, signature)) }.getOrDefault(false)
+        return runCatching { servedIdentityVerify(userId, PublicIdentity(version, encryptionPublicKey, signingPublicKey, mlDsa, kem, signature)) }.getOrDefault(false)
     }
 
     /* As the core compares them; no key version reads as 0, which never makes a succession. */
@@ -79,6 +83,7 @@ data class ServedIdentity(
         .put("encryptionPublicKey", encryptionPublicKey).put("signingPublicKey", signingPublicKey)
         .put("mlDsaPublicKey", mlDsaPublicKey ?: JSONObject.NULL).put("kemPublicKey", kemPublicKey ?: JSONObject.NULL)
         .put("keysSignature", keysSignature ?: JSONObject.NULL)
+        .apply { upgrade?.let { put("upgrade", json(it)) } }
 
     companion object {
         private fun JSONObject.text(key: String): String? = if (!has(key) || isNull(key)) null else optString(key).ifEmpty { null }
@@ -88,7 +93,16 @@ data class ServedIdentity(
             json.optString("encryptionPublicKey"), json.optString("signingPublicKey"),
             json.text("mlDsaPublicKey"), json.text("kemPublicKey"),
             json.optInt("identityVersion", 1), json.text("keysSignature"),
+            json.optJSONObject("upgrade")?.let { link ->
+                (runCatching { identityLinksRead(JSONArray().put(link).toString()) }.getOrNull()?.single() as? IdentityLink.Upgrade)?.v1
+            },
         )
+
+        private fun json(link: UpgradeLink) = JSONObject().put("kind", "upgrade")
+            .put("oldKeyVersion", link.oldKeyVersion.toLong()).put("newKeyVersion", link.newKeyVersion.toLong())
+            .put("signingPublicKey", link.signingPublicKey).put("oldEncryptionPublicKey", link.oldEncryptionPublicKey)
+            .put("oldMlDsaPublicKey", link.oldMlDsaPublicKey).put("newEncryptionPublicKey", link.newEncryptionPublicKey)
+            .put("newMlDsaPublicKey", link.newMlDsaPublicKey).put("newKemPublicKey", link.newKemPublicKey).put("signature", link.signature)
     }
 }
 
@@ -99,7 +113,7 @@ data class Contact(val userId: String, val name: String, val email: String, val 
     val keyVersion: ULong? get() = served.keyVersion
 
     /*
-     * Whether their identity is version 2 with a keys statement that holds: false for someone who has not signed in
+     * Whether their identity is version 2 or 3 with a keys statement that holds: false for someone who has not signed in
      * since the post-quantum release, whose words cannot be compared yet.
      */
     val upgraded: Boolean by lazy { served.keysHold(userId) }
@@ -121,7 +135,8 @@ data class Contact(val userId: String, val name: String, val email: String, val 
      * person later in the pass.
      */
     val trustKey: String get() = listOf(userId.lowercase(), served.keyVersion?.toString() ?: "-", served.identityVersion.toString(),
-        served.encryptionPublicKey, served.signingPublicKey, served.mlDsaPublicKey ?: "-", served.kemPublicKey ?: "-", served.keysSignature ?: "-").joinToString("|")
+        served.encryptionPublicKey, served.signingPublicKey, served.mlDsaPublicKey ?: "-", served.kemPublicKey ?: "-", served.keysSignature ?: "-",
+        served.upgrade?.signature ?: "-").joinToString("|")
 
     /* The key commitment of the served keys, or null for an identity that can't be pinned. */
     val commitment: String? get() = served.full?.let { runCatching { keyCommitment(pinOfServed(it, false)) }.getOrNull() }
@@ -164,7 +179,14 @@ data class ContactPin(
     val trustedVia: String? = null,
     /* Where this person was first met ("added", "shared-with-me", "family"): informational, read by no rule. */
     val firstSeen: String? = null,
+    /* When the pin last followed the contact's own upgrade to larger keys: only their details say so. */
+    val keysUpgradedAt: String? = null,
+    /* Each identity the pin moved on from, by key version: whose keys an old record's signer had (the core's `contact_keys_at`). */
+    val replacedKeys: List<ReplacedKeys> = emptyList(),
 ) {
+    /* When they last changed their keys, by a replacement or an upgrade: for the contact's details. */
+    val keysChangedAt: Instant? get() = listOfNotNull(keysReplacedAt, keysUpgradedAt).mapNotNull { runCatching { Instant.parse(it) }.getOrNull() }.maxOrNull()
+
     /* The key fields every pin rule reads (the core's PinKeys). */
     val keys: PinKeys get() = PinKeys(keyVersion, encryptionPublicKey, signingPublicKey, mlDsaPublicKeyHash, kemPublicKeyHash, fingerprint)
 
@@ -201,6 +223,10 @@ data class ContactPin(
         if (mlDsaPublicKeyHash == null) json.remove("mlDsaPublicKeyHash") else json.put("mlDsaPublicKeyHash", mlDsaPublicKeyHash)
         if (previousSigningKeys.isEmpty()) json.remove("previousSigningKeys") else json.put("previousSigningKeys", JSONArray(previousSigningKeys))
         if (keysReplacedAt == null) json.remove("keysReplacedAt") else json.put("keysReplacedAt", keysReplacedAt)
+        if (keysUpgradedAt == null) json.remove("keysUpgradedAt") else json.put("keysUpgradedAt", keysUpgradedAt)
+        if (replacedKeys.isEmpty()) json.remove("replacedKeys") else json.put("replacedKeys", JSONArray(replacedKeys.map {
+            JSONObject().put("keyVersion", it.keyVersion.toLong()).put("signingPublicKey", it.signingPublicKey).put("mlDsaPublicKeyHash", it.mlDsaPublicKeyHash)
+        }))
         if (resealShares) json.put("resealShares", true)
         // Known here: a words check (no origin) clears a group's; a followed pin carries it on.
         if (trustedVia == null) json.remove("trustedVia") else json.put("trustedVia", trustedVia)
@@ -222,7 +248,14 @@ data class ContactPin(
             // An empty origin stays empty, for the core to refuse, never read as a words check.
             if (!json.has("trustedVia") || json.isNull("trustedVia")) null else json.optString("trustedVia"),
             if (!json.has("firstSeen") || json.isNull("firstSeen")) null else json.optString("firstSeen"),
+            if (json.isNull("keysUpgradedAt")) null else json.optString("keysUpgradedAt").ifEmpty { null },
+            json.optJSONArray("replacedKeys")?.let { a -> (0 until a.length()).mapNotNull { replaced(a.optJSONObject(it)) } }.orEmpty(),
         )
+
+        private fun replaced(json: JSONObject?): ReplacedKeys? {
+            val version = json?.optLong("keyVersion")?.takeIf { it >= 1 } ?: return null
+            return ReplacedKeys(version.toULong(), json.optString("signingPublicKey"), json.optString("mlDsaPublicKeyHash"))
+        }
 
         /* A pin of `keys` for a person, with nothing else carried over. */
         fun of(userId: String, email: String, name: String, keys: PinKeys, pinnedAt: String, firstSeen: String?) = ContactPin(
@@ -305,64 +338,24 @@ private fun digestOf(publicKey: String): String? = runCatching { keyDigest(base6
  */
 const val CHAIN_FROM: ULong = 1uL
 
-/*
- * The pin after a succession, or null when the chain does not carry it from the pinned keys to the served ones (the
- * core checks every link, version 2 only: continuity by keys, ML-DSA included, each signed with both halves by the
- * keys it replaces, versions rising, the served four keys at the end). A pin that follows becomes the version 3 pin of
- * the served keys, keeps every signing key the chain passed through (what they signed before still verifies), and is
- * marked so People can suggest comparing words again: a succession made with stolen keys is still a change the person
- * did not make. It is also marked `resealShares`, as the web's pinAfterSuccession does: shares to them still hold the
- * old keys.
- */
-fun followSuccession(pin: ContactPin, served: ServedIdentity, links: List<SuccessionLink>, now: String): ContactPin? {
-    if (pin.compare(served) != PinComparison.SUCCESSION) return null
-    val mlDsaHash = pin.mlDsaPublicKeyHash ?: return null
-    val version = served.keyVersion ?: return null
-    val mlDsa = served.mlDsaPublicKey ?: return null
-    val kem = served.kemPublicKey ?: return null
-    val holds = runCatching {
-        successionChainVerify(pin.userId, PinnedKeys(pin.keyVersion, pin.encryptionPublicKey, pin.signingPublicKey, mlDsaHash),
-            ServedKeys(version, served.encryptionPublicKey, served.signingPublicKey, mlDsa, kem), links)
-    }.getOrDefault(false)
-    if (!holds) return null
-    // A followed first-seen pin stays first-seen: the chain carries the pin's standing, never a check nobody made.
-    val keys = runCatching { pinOfServed(ServedKeys(version, served.encryptionPublicKey, served.signingPublicKey, mlDsa, kem), pin.verified) }.getOrNull() ?: return null
-    val next = pin.replacing(keys)
-    val start = chainStart(pin, links)
-    // The core verified a chain this client finds no start for: the two start rules disagree. Followed all the same,
-    // keeping the pinned key. No keys or addresses in the line; JVM tests have no Log, hence runCatching.
-    if (start == null) runCatching { android.util.Log.e("HushOSTrust", "a verified succession chain has no start by the client's rule (${links.size} links)") }
-    return next.copy(
-        previousSigningKeys = previousKeysAfter(pin, links, start, served.signingPublicKey),
-        keysReplacedAt = now,
-        resealShares = true,
-        // Followed from a pin trusted through a group: still that group's word, as on the web.
-        trustedVia = pin.trustedVia,
-    )
-}
+/* A pin that followed its person to their new keys, and whether they replaced their keys on the way or only had them upgraded. */
+data class Followed(val pin: ContactPin, val replaced: Boolean)
 
 /*
- * The signing keys a followed pin keeps as replaced, oldest first: the ones it kept already, its own signing key (always:
- * what it signed is still this person's, even if `start` were ever not found where the core started), then the old key
- * of every link from `start`, the links the core verified, through the end. The served key is the current one, never a
- * previous one.
+ * The pin after a change of keys, or null when the links do not carry it from the pinned keys to the served ones (the
+ * core's `contact_follow`: continuity by keys, ML-DSA included, each link signed by the keys it replaces, versions
+ * rising, the served four keys at the end). A pin that follows becomes the version 3 pin of the served keys, verified
+ * or first-seen as it was, and keeps every identity the chain passed through (what they signed before still verifies).
+ * One that followed a replacement is marked so People can suggest comparing words again: a succession made with stolen
+ * keys is still a change the person did not make. The contact's own upgrade to larger keys (docs/identity-v3-design.md
+ * 2) is told to nobody, and only their details say when. Either way it is marked `resealShares`, as the web's
+ * pinAfterSuccession does: shares to them still hold the old keys.
  */
-internal fun previousKeysAfter(pin: ContactPin, links: List<SuccessionLink>, start: Int?, servedSigningKey: String): List<String> {
-    val passed = listOf(pin.signingPublicKey) + (start?.let { links.drop(it).map { link -> link.oldSigningPublicKey } } ?: emptyList())
-    return (pin.previousSigningKeys + passed).distinct().filter { it != servedSigningKey }
-}
-
-/*
- * Where the core starts the chain (succession_chain_verify): the first link whose old X25519, Ed25519 and ML-DSA keys
- * are the pin's, the ML-DSA key by its digest. A link in front of it is never checked, so nothing it names may be kept:
- * a decoy at the pinned classical keys with another ML-DSA key, followed by a link naming the server's own key as an
- * old one, would otherwise put that key among the previous signing keys.
- */
-internal fun chainStart(pin: ContactPin, links: List<SuccessionLink>): Int? {
-    val mlDsaHash = pin.mlDsaPublicKeyHash ?: return null
-    return links.indexOfFirst {
-        it.oldEncryptionPublicKey == pin.encryptionPublicKey && it.oldSigningPublicKey == pin.signingPublicKey && digestOf(it.oldMlDsaPublicKey) == mlDsaHash
-    }.takeIf { it >= 0 }
+fun followSuccession(pin: ContactPin, served: ServedIdentity, links: List<IdentityLink>, now: String): Followed? {
+    if (served.keyVersion == null) return null
+    val moved = contactFollow(pin.userId, pin.keys, pin.previousSigningKeys, pin.replacedKeys, served.full ?: return null, links) ?: return null
+    val next = pin.replacing(moved.pin).copy(previousSigningKeys = moved.previousSigningKeys, replacedKeys = moved.replacedKeys, resealShares = true)
+    return Followed(if (moved.replaced) next.copy(keysReplacedAt = now) else next.copy(keysUpgradedAt = now), moved.replaced)
 }
 
 /*

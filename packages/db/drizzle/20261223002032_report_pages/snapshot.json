@@ -1,0 +1,124 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "f494b111-a09d-41d3-b9d8-3b70749dbdde",
+    "prevIds": ["01fdd21d-b20a-457c-8704-d09cef4ae633"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_reports", "page_title"],
+            "writes": [
+                "s|col|public.drive_reports.page_title",
+                "n|col|public.drive_reports.page_title",
+                "e|col|public.drive_reports.page_title"
+            ],
+            "reads": ["n|tbl|public.drive_reports", "n|sch|public"]
+        },
+        {
+            "statementType": "alter_column",
+            "statementTarget": ["column", "public", "drive_reports", "node_id"],
+            "writes": ["s|colprop|public.drive_reports.node_id.notNull"],
+            "reads": [
+                "n|tbl|public.drive_reports",
+                "n|sch|public",
+                "n|col|public.drive_reports.node_id"
+            ],
+            "sqlHash": "57984918a2b120c4"
+        },
+        {
+            "statementType": "alter_column",
+            "statementTarget": ["column", "public", "drive_reports", "node_kind"],
+            "writes": ["s|colprop|public.drive_reports.node_kind.notNull"],
+            "reads": [
+                "n|tbl|public.drive_reports",
+                "n|sch|public",
+                "n|col|public.drive_reports.node_kind"
+            ],
+            "sqlHash": "fa15aee12f4b713c"
+        },
+        {
+            "statementType": "alter_column",
+            "statementTarget": ["column", "public", "drive_reports", "key_epoch"],
+            "writes": ["s|colprop|public.drive_reports.key_epoch.notNull"],
+            "reads": [
+                "n|tbl|public.drive_reports",
+                "n|sch|public",
+                "n|col|public.drive_reports.key_epoch"
+            ],
+            "sqlHash": "fb463cac99ba4239"
+        },
+        {
+            "statementType": "add_check",
+            "statementTarget": ["table", "public", "drive_reports"],
+            "writes": [
+                "s|ck|public.drive_reports.drive_reports_about_valid",
+                "n|ck|public.drive_reports.drive_reports_about_valid",
+                "e|ck|public.drive_reports.drive_reports_about_valid",
+                "n|con|public.drive_reports.drive_reports_about_valid"
+            ],
+            "reads": [
+                "n|tbl|public.drive_reports",
+                "n|sch|public",
+                "n|col|public.drive_reports.node_id",
+                "n|col|public.drive_reports.node_kind",
+                "n|col|public.drive_reports.key_epoch",
+                "n|col|public.drive_reports.page_title",
+                "n|col|public.drive_reports.share_id",
+                "n|col|public.drive_reports.link_id",
+                "n|col|public.drive_reports.item_count",
+                "n|col|public.drive_reports.evidence_status",
+                "n|col|public.drive_reports.released_at"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_reports",
+                "name": "page_title",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_reports",
+                "name": "drive_reports_about_valid",
+                "value": "(num_nulls(\"node_id\", \"node_kind\", \"key_epoch\") = 0 and \"page_title\" is null) or (num_nonnulls(\"node_id\", \"node_kind\", \"key_epoch\", \"share_id\") = 0 and \"link_id\" is not null and \"item_count\" = 0 and \"evidence_status\" = 'skipped' and ((\"released_at\" is null and \"page_title\" is not null and octet_length(\"page_title\") = 442) or (\"released_at\" is not null and \"page_title\" is null)))",
+                "entityType": "checks"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "columns\u0000[\"public\",\"drive_reports\",\"node_id\"]",
+            "set": {
+                "notNull": false
+            }
+        },
+        {
+            "op": "alter",
+            "key": "columns\u0000[\"public\",\"drive_reports\",\"node_kind\"]",
+            "set": {
+                "notNull": false
+            }
+        },
+        {
+            "op": "alter",
+            "key": "columns\u0000[\"public\",\"drive_reports\",\"key_epoch\"]",
+            "set": {
+                "notNull": false
+            }
+        }
+    ]
+}
