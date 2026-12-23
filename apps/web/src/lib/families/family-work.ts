@@ -17,10 +17,10 @@ import { setFamilyWork } from '@/lib/families/family-work-state';
 export { useFamilyWork, type FamilyWork } from '@/lib/families/family-work-state';
 
 /*
- * What a family page does on its own after each sync (1c step 7): what route
- * 3 says is due (grants for everyone; for those who manage the family,
- * departures marked left, fold-ins, folders owed new keys, a previous
- * top-folder key to repair), then the removals that stopped part way, then
+ * What a family page does on its own after each sync (1c step 7): first the
+ * removals that stopped part way, then what route 3 says is due (grants for
+ * everyone; for those who manage the family, departures marked left,
+ * fold-ins, folders owed new keys, a previous top-folder key to repair), then
  * every key change still walking a folder, in the background. One pass per
  * family at a time; the latest sync that came while one ran starts the next.
  * Loaded with the family pages only.
