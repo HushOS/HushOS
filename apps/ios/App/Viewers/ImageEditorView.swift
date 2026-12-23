@@ -741,7 +741,7 @@ struct ImageEditorScreen: View {
             }
             let sources = try await vault.copySources(of: from, named: file)
             guard stillOn(token) else { return }
-            let name = imageEditedName(source: photo ?? file.name, heic: saveState.apart && source.kind == .heic, mark: mark) ?? file.name
+            let name = ImageEditing.copyName(photo: photo ?? file.name, target: file.name, kind: source.kind, mark: mark, first: saveState.apart)
             let made = try await ImageSave.file(rendered.edited, named: name, in: folder, sources: sources, start: TextSave.runs(vault),
                                                 stillOn: { @MainActor in stillOn(token) })
             guard stillOn(token) else { return }

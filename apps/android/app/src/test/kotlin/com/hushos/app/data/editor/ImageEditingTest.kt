@@ -777,6 +777,23 @@ class ImageEditingTest {
     }
 
     /*
+     * A HEIC's copies are JPEGs, whichever of them this is, and an unmarked copy of the redacted one says so still. Fails if a
+     * later one were named ".heic", or lost its "(redacted)", whether the first stayed beside the photo or went to My files.
+     */
+    @Test fun everyCopyOfAHeicIsNamedAsTheJpegItIs() {
+        val bench = Bench()
+        val photo = bench.add("IMG_1.heic", "original")
+        val made = bench.add("IMG_1 (redacted).jpg", "copy")
+        fun name(source: Opened, target: Opened, mark: EditedMark) =
+            ImageEditing.copyName(source, target, ImageEditing.Kind.HEIC, mark, photo.name).first
+        assertEquals("IMG_1.jpg", name(photo, photo, EditedMark.NONE))
+        for (source in listOf(photo, made)) {
+            assertEquals("IMG_1 (redacted).jpg", name(source, made, EditedMark.REDACTED))
+            assertEquals("IMG_1 (redacted).jpg", name(source, made, EditedMark.NONE))
+        }
+    }
+
+    /*
      * While a save's question or confirmation is open, nothing changes the list (no add, Undo or Redo), and the save it
      * confirms renders the list it described. Fails if an edit could slip in between the question and its save.
      */
