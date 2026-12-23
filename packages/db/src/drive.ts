@@ -5666,8 +5666,8 @@ export async function deleteExpiredTombstones(tombstoneDays: number, limit = 100
 
 /*
  * What a person could free without losing anything current: bytes held by
- * everything in the trash (trashed roots and all beneath them) and by earlier
- * versions of files. Both count against quota until purged.
+ * everything in the trash (trashed roots and all beneath them, with what
+ * waits to be taken in there) and by earlier versions of files. Both count against quota until purged.
  */
 export async function getStorageBreakdown(workspaceId: string) {
     const [row] = await db.transaction(async (tx) => {
@@ -5691,6 +5691,15 @@ export async function getStorageBreakdown(workspaceId: string) {
                 join drive_objects o on o.id = v.object_id
                 where v.node_id in (select id from trashed) and v.status = 'ready'
             ),
+            -- Sent to a folder in there and not taken in yet: deleted with it.
+            trash_waiting as (
+                select coalesce(sum(o.ciphertext_size), 0) as bytes
+                from drive_sent_files s
+                join drive_add_links l on l.id = s.link_id
+                join drive_objects o on o.id = s.object_id
+                where s.workspace_id = ${workspaceId} and s.status = 'waiting'
+                  and l.node_id in (select id from trashed)
+            ),
             superseded as (
                 select v.id, v.node_id, v.object_id,
                        -- Freed by deleting them all: not what the present version was restored from.
@@ -5708,7 +5717,8 @@ export async function getStorageBreakdown(workspaceId: string) {
                   and v.node_id not in (select id from trashed)
             )
             select
-                (select coalesce(sum(bytes), 0) from trash_versions)::text as trash_bytes,
+                ((select coalesce(sum(bytes), 0) from trash_versions) + (select bytes from trash_waiting))::text
+                    as trash_bytes,
                 (select count(*) from trashed)::int as trash_items,
                 (select coalesce(sum(bytes), 0) from (select distinct node_id, object_id, bytes from superseded) once)::text
                     as superseded_bytes,

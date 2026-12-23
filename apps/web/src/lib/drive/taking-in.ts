@@ -314,6 +314,11 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
         },
         /* Deleted for good. */
         gone: (files: readonly AsideFile[]) => settled(new Set(files.map(objectOf))),
+        /* A family folder this device let go of: what was for it is nobody's to answer here. */
+        left: (workspaceId: string) =>
+            settled(
+                new Set(now.aside.filter((one) => one.workspaceId === workspaceId).map(objectOf)),
+            ),
         /* A lock or a sign-out. */
         forget() {
             instead.clear();

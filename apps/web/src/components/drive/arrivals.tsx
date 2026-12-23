@@ -134,7 +134,11 @@ function AsideGroup({ files }: { files: AsideFile[] }) {
         ...topQueryOptions(queryClient, userId ?? '', workspaceId),
         enabled: placed && userId !== null,
     });
-    const listing = useQuery(folderQueryOptions(folderId, workspaceId));
+    const listing = useQuery({
+        ...folderQueryOptions(folderId, workspaceId),
+        // A family folder this device let go of has no client to ask, not even for what it kept.
+        ...(refused ? { enabled: false, placeholderData: undefined } : {}),
+    });
     const where = listing.data
         ? displayName(listing.data.folder)
         : listing.error instanceof DriveApiError && listing.error.status === 404
@@ -260,7 +264,7 @@ function AsideGroup({ files }: { files: AsideFile[] }) {
                                 if (!question) return;
                                 setQuestion(null);
                                 void run(
-                                    () => deleteAside(question.files),
+                                    () => deleteAside(queryClient, question.files),
                                     'Couldn’t delete the files',
                                 );
                             }}
