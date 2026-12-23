@@ -16,6 +16,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -186,7 +187,28 @@ class UpgradedContactTest {
     }
 
     @Test
-    fun whatThePinNotedSurvivesASaveAndContinueNotesTheKeysItLeaves() {
+    fun keysAcceptedWithNoLinkToThemNoteTheOnesTheyLeave() {
+        known()
+        sealedTo(maya("third", upgrade = "upgrade"))
+        // Her words compared again, over keys no link leads to: accepted by the person's act alone.
+        vault.theyMatch(Lookup(maya("fourth"), pinned = stored(), changed = true))
+        val pin = stored()!!
+        assertEquals(maya("fourth").commitment, pin.commitment)
+        assertEquals(listOf(maya("second").served.replaced(), maya("third").served.replaced()), pin.replacedKeys)
+    }
+
+    @Test
+    fun wordsCanBeComparedOverLargerKeysOnlyWhereTheyWereStatedTogether() {
+        val hers = maya("third")
+        assertTrue(hers.upgraded)
+        for (served in listOf(
+            hers.served.copy(kemPublicKey = maya("stranger").served.kemPublicKey),
+            hers.served.copy(mlDsaPublicKey = maya("stranger").served.mlDsaPublicKey),
+        )) assertFalse(hers.copy(served = served).upgraded)
+    }
+
+    @Test
+    fun whatThePinNotedSurvivesASaveAndTheLinkSurvivesInsideTheApp() {
         known()
         sealedTo(maya("third", upgrade = "upgrade"))
         val pin = stored()!!

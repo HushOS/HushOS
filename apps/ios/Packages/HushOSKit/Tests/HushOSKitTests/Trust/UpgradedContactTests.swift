@@ -154,6 +154,18 @@ extension OnFakeDrive {
             #expect(pin.previousSigningKeys == [try fixture.served("third").signingPublicKey])
         }
 
+        @Test func keysAcceptedWithNoLinkToThemNoteTheOnesTheyLeave() async throws {
+            defer { done() }
+            let vault = try await known()
+            _ = try await vault.trustGrantee(try contact("third", upgrade: "upgrade"), follow: false)
+            // Her words compared again, over keys no link leads to: accepted by the person's act alone.
+            let now = try contact("fourth")
+            _ = try await vault.theyMatch(Lookup(contact: now, pinned: try stored(), changed: true))
+            let pin = try #require(try stored())
+            #expect(pin.commitment == now.commitment)
+            #expect(pin.replacedKeys == [try replaced("second"), try replaced("third")])
+        }
+
         @Test func withContactsFullTheUpgradeIsUsedAndSavedOnceThereIsRoom() async throws {
             defer { done() }
             let vault = try await known()
