@@ -368,7 +368,7 @@ struct SignInStepView: View {
         .onChange(of: step.refusals) { choosing = false }
         .onChange(of: step.methods) { choosing = false }
         .navigationBarTitleDisplayMode(.inline)
-        // Back from a way picked in the list is the list; from the list, the way it was opened over; from the first way, the password.
+        // Back from a way picked in the list is that list; from the list, the way it was opened over; from the way the step opened on, the password.
         .navigationBarBackButtonHidden(busy || listing || step.picked)
         .toolbar {
             if listing || step.picked, !busy { ToolbarItem(placement: .topBarLeading) { Button("Back", systemImage: "chevron.backward") { back() }.tint(.primary) } }
@@ -772,6 +772,8 @@ struct AuthenticatorSheet: View {
     @State private var tried = false
     @State private var pending = false
     @State private var error = ""
+    /* No app opened the key's link: this page's own complaint, until a code is typed. The request's stays until the next press. */
+    @State private var unopened = false
     @State private var app: TotpEnrolment?
     @State private var code = ""
     /* The server's words for the last code, until another is typed; and how many it refused. */
@@ -805,7 +807,7 @@ struct AuthenticatorSheet: View {
                         if let link = app.link {
                             Button("Open in authenticator app") {
                                 openURL(link) { opened in
-                                    if !opened { error = "No app here opened it. Type the key into your authenticator app." }
+                                    if !opened { unopened = true }
                                 }
                             }
                             .foregroundStyle(Alpine.primary).alpineRow()
@@ -832,7 +834,7 @@ struct AuthenticatorSheet: View {
                     Section {
                         CodeCells(
                             label: "Code from your authenticator app", code: code,
-                            type: { let next = StepDraft.code($0); if next != code { (code, error, refused) = (next, "", "") }; return next },
+                            type: { let next = StepDraft.code($0); if next != code { (code, refused, unopened) = (next, "", false) }; return next },
                             wrong: codeProblem, refusals: refusals, checking: pending, focus: false, secret: true
                         )
                         .disabled(pending)
@@ -843,7 +845,7 @@ struct AuthenticatorSheet: View {
                     } footer: {
                         if !codeProblem.isEmpty { Text(codeProblem).foregroundStyle(Alpine.danger) }
                     }
-                    FormProblem(text: error)
+                    FormProblem(text: unopened ? "No app here opened it. Type the key into your authenticator app." : error)
                     primaryRow(pending ? "Checking" : mode == .replace ? "Replace app" : mode == .on ? "Turn on" : "Add app", disabled: pending) { confirm() }
                 } else {
                     ConfirmPassword(password: $password, tried: tried)
@@ -896,7 +898,7 @@ struct AuthenticatorSheet: View {
         tried = true
         guard codeReady else { return }
         pending = true
-        (error, refused) = ("", "")
+        (error, refused, unopened) = ("", "", false)
         Task {
             do {
                 guard case .turnedOn(let made) = try await TwoStep.confirmAuthenticator(id: app.id, code: code) else {
@@ -930,26 +932,21 @@ struct AuthenticatorSheet: View {
                     }
                 }
                 password = ""
-            } catch let timedOut as TwoStep.SetupTimedOut {
-                // The setup ran out (ten minutes): back to the start, with why.
-                self.app = nil
-                code = ""
-                tried = false
-                error = timedOut.message
-            } catch StepError.lost(let said) {
-                // Nothing says whether the app was added: said so, and the settings behind are read again to show which.
-                self.error = said
-                done("")
-            } catch let failure as StepError {
-                // A wrong code is of no more use, and the next one is typed from the first cell.
-                (code, tried) = ("", false)
-                refused = ErrorWords.say(failure) ?? ErrorWords.generic
-                refusals += 1
-                done("")
             } catch {
-                if let words = ErrorWords.say(error) { self.error = words }
-                // Any failure may hide a change that went through (a dropped connection, a gateway's 502): read them again too.
-                done("")
+                switch AppCodeOutcome.after(error) {
+                case .over(let said)?:
+                    (self.app, code, tried, self.error) = (nil, "", false, said)
+                case .wrong(let said)?:
+                    (code, tried, refused) = ("", false, said)
+                    refusals += 1
+                case .failed(let said)?:
+                    self.error = said
+                case nil:
+                    break
+                }
+                // Any failure but the set-up's end may hide a change that went through (a lost reply, a dropped
+                // connection, a gateway's 502): the settings behind are read again to show which.
+                if self.app != nil { done("") }
             }
             pending = false
         }

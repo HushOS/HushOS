@@ -396,6 +396,28 @@ public enum StepOutcome: Sendable, Equatable {
     }
 }
 
+/*
+ * What the set-up of an authenticator app does after its code did not pass. Only a wrong code is of no more use: the cells
+ * are emptied and the next one is typed. An address asked to wait, or a server that cannot check codes now, never looked
+ * at it: it stays, to be sent again, and why is the form's own error.
+ */
+public enum AppCodeOutcome: Sendable, Equatable {
+    case wrong(String)
+    case failed(String)
+    /* The set-up ran out (ten minutes): back to the start, with why. */
+    case over(String)
+
+    /* Nil for a cancellation: nothing failed, and nothing is said. */
+    public static func after(_ error: Error) -> AppCodeOutcome? {
+        guard let words = ErrorWords.say(error) else { return nil }
+        switch error {
+        case is TwoStep.SetupTimedOut: return .over(words)
+        case StepError.refused(.wrong, _): return .wrong(words)
+        default: return .failed(words)
+        }
+    }
+}
+
 /* Where a step is asked: the words above its fields differ. */
 public enum StepFlow: Sendable, Equatable {
     case signIn, change
@@ -612,19 +634,31 @@ public struct SignInStep: Sendable, Equatable {
     /* Why nothing can answer: nothing this build knows was offered (update), or the ways ran out after refusals (updating would not help). */
     public var nothingLeft: String { offered.isEmpty ? StepWords.cannotAnswer : StepWords.noWayLeft }
 
+    /* The ways the list was opened over, one for each pick in it, the last one last. */
+    private var through: [StepMethod] = []
+    /* Those that can still be gone back to: a way that is no longer offered is passed over. */
+    private var behind: [StepMethod] {
+        var left = through.filter(methods.contains)
+        while let last = left.last, last == shown { left.removeLast() }
+        return left
+    }
+
+    /* Another way, picked in the list opened over the one on screen. */
     public mutating func choose(_ method: StepMethod) {
-        guard methods.contains(method) else { return }
+        guard methods.contains(method), let shown, method != shown else { return }
+        through.append(shown)
         draft.method = method
     }
 
-    /* The way on screen was picked under Use another way: Back goes to that list. False once the way the step opened on is gone. */
-    public var picked: Bool { opening.map { shown != $0 } ?? false }
-    /* The way the step opened on, while it is still offered. */
-    private var opening: StepMethod? { offered.first.flatMap { methods.contains($0) ? $0 : nil } }
+    /* The way on screen was picked in the list, whichever way it is: Back goes to that list. */
+    public var picked: Bool { !behind.isEmpty }
 
-    /* Back to the list, as it was opened over the first way. Nothing is asked again by it. */
+    /* Back to the list, as it was: opened over the way before this one. Nothing is asked again by it. */
     public mutating func unpick() {
-        if let opening { choose(opening) }
+        var left = behind
+        guard let before = left.popLast() else { return }
+        through = left
+        draft.method = before
     }
 
     /* The app's code as its field holds it now. True when its sixth digit just came: nothing but signing in hangs on it, so it sends itself. */
@@ -692,8 +726,9 @@ public struct SignInStep: Sendable, Equatable {
         case .again(let message, let field, let left)?:
             methods = left
             if field {
-                // A wrong code is of no more use, and the next one is typed from the first cell.
-                if tried == .totp { draft.totp = "" }
+                // A wrong code is of no more use, and the next one is typed from the first cell. Only the one that was
+                // sent: the Mac's field takes a newer one while the answer is on its way.
+                if case .totp(draft.totp)? = answer?.proof { draft.totp = "" }
                 fieldError = message
                 refusals += 1
             } else {

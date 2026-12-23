@@ -254,7 +254,7 @@ private fun WayRows(others: List<StepMethod>, enabled: Boolean, onChoose: (StepM
         Modifier.fillMaxWidth().clip(shape).then(if (alpine.high) Modifier.border(1.dp, alpine.edge, shape) else Modifier),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        for (other in others) WayRow(other.icon, other.shortName, other.needs) { if (enabled) onChoose(other) }
+        for (other in others) WayRow(other.icon, other.shortName, other.needs, onClick = if (enabled) { { onChoose(other) } } else null)
     }
 }
 
@@ -449,16 +449,21 @@ fun SignInStepScreen(model: DriveViewModel, challenge: com.hushos.core.StepChall
         model.askStepDevice(step.methods) { outcome, answer -> step = step.after(outcome, answer) }
     }
 
-    /* What was typed, or a way chosen under Use another way. Choosing another device is the press that asks it; choosing anything else lets a request go. */
+    /*
+     * What was typed, or a way chosen under Use another way. Choosing another device is the press that asks it, unless it already
+     * approved a request the step never judged: that one goes again. Choosing anything else lets go of one nobody answered.
+     */
     fun typed(next: StepDraft) {
         val chose = next.method != step.shown
         step = step.typed(next)
         if (!chose) return
-        if (next.method == StepMethod.DEVICE) askDevice() else model.stepAsk.stop()
+        if (next.method != StepMethod.DEVICE) return model.stepAsk.leave()
+        step = step.holding(model.stepAsk.approved)
+        if (step.lost == null) askDevice()
     }
 
-    /* Use another way: the list of the others is the page. A refusal, or a way taken away, puts it away: the field it shows is the news. */
-    var choosing by rememberSaveable(challenge.token, step.methods, step.refusals) { mutableStateOf(false) }
+    /* Use another way: the list of the others is the page. A refusal, or a way taken away, puts it away: the field it shows is the news. Kept as the step is: past a rotation, never past the sign-in it belongs to. */
+    var choosing by retain(challenge.token, step.methods, step.refusals) { mutableStateOf(false) }
     // With one way left there is nothing to choose: never a list with no way back out of it.
     val listing = choosing && step.others.isNotEmpty()
 
@@ -495,13 +500,13 @@ fun SignInStepScreen(model: DriveViewModel, challenge: com.hushos.core.StepChall
         }
     }
 
-    /* Back from a way picked in the list is the list; from the list, the way it was opened over; from the first way, the password. */
+    /* Back from a way picked in the list is that list; from the list, the way it was opened over; from the way the step opened on, the password. */
     fun back() = when {
         listing -> choosing = false
         step.picked -> {
-            // The way is left, so a request it made to another device goes too; coming back to that way asks nothing by itself.
-            model.stepAsk.stop()
-            step = step.unpicked()
+            // The way is left, so a request nobody answered goes too; coming back to that way asks nothing by itself.
+            model.stepAsk.leave()
+            step = step.unpicked().holding(model.stepAsk.approved)
             choosing = true
         }
         else -> model.cancelStep()

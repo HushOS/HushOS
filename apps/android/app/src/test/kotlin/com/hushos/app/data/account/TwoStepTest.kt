@@ -698,6 +698,15 @@ class TwoStepTest {
         val app = TotpEnrolment("factor", "JBSWY3DPEHPK3PXP", "otpauth://totp/HushOS")
         val timedOut = out.enrolled(app).started().confirmed(Result.failure(SetupTimedOut("This setup timed out. Start again.")), AppSetup.ON)
         assertEquals(TwoStepFlow(error = "This setup timed out. Start again."), timedOut)
+        // Only a wrong code is said beside the cells, which it empties (`refusals`). An address asked to wait, or a server that
+        // cannot check codes now, never looked at it: the code stays, and the page says why.
+        val typed = out.enrolled(app).started()
+        val wrong = typed.confirmed(Result.failure(StepRefused(StepRefusal.WRONG, "That code didn’t work.")), AppSetup.ON)
+        assertEquals(TwoStepFlow(enrolment = app, refused = "That code didn’t work.", refusals = 1), wrong)
+        for (refusal in listOf(StepRefusal.BUSY, StepRefusal.UNAVAILABLE)) {
+            val unjudged = typed.confirmed(Result.failure(StepRefused(refusal, "Said by the server.")), AppSetup.ON)
+            assertEquals(TwoStepFlow(enrolment = app, error = "Said by the server."), unjudged)
+        }
         // A wrong code keeps the key on screen for another try.
         assertEquals(app, out.enrolled(app).started().confirmed(Result.failure(StepRefused(StepRefusal.WRONG, "That code didn’t work.")), AppSetup.ON).enrolment)
 

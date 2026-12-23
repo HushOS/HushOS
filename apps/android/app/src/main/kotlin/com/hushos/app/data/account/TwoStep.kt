@@ -260,8 +260,11 @@ data class TwoStepFlow(
                 is LostReply -> copy(pending = false, error = failure.message, reread = reread + 1)
                 // The setup ran out (ten minutes): back to the start, with why.
                 is SetupTimedOut -> copy(pending = false, enrolment = null, error = Problems.say(failure, Problems.SERVER))
-                // The server's own refusal (a wrong code) changed nothing.
-                is StepRefused -> copy(pending = false, refused = Problems.say(failure, Problems.SERVER), refusals = refusals + 1)
+                // The server's own refusal changed nothing. Only a wrong code is of no more use, and is typed anew: an address asked
+                // to wait, or a server that cannot check codes now, never looked at it, so it stays, and why is the page's error.
+                is StepRefused -> Problems.say(failure, Problems.SERVER).let { said ->
+                    if (failure.refusal == StepRefusal.WRONG) copy(pending = false, refused = said, refusals = refusals + 1) else copy(pending = false, error = said)
+                }
                 // A dropped connection or a gateway's 502 may hide a confirmation that went through: read again too.
                 else -> copy(pending = false, error = Problems.say(failure, Problems.SERVER), reread = reread + 1)
             }

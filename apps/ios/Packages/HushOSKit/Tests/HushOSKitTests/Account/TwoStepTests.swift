@@ -198,6 +198,71 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         #expect(draft.problem(for: .phrase) == "One word is wrong or out of order. Check them against your kit.")
     }
 
+    @Test func backGoesToTheListTheWayWasPickedInAlsoWhenItIsTheOneTheStepOpenedOn() {
+        var step = SignInStep(challenge: challenge(), passkeys: false)
+        // Opened on the app: Back leaves the sign-in, and picking nothing changes that.
+        #expect(!step.picked)
+        step.choose(.totp)
+        #expect(!step.picked)
+        // A backup code, then the app again, each picked in the list: Back is the list, never the password.
+        step.choose(.backup)
+        step.choose(.totp)
+        #expect(step.shown == .totp && step.picked)
+        // The list is as it was then: opened over the backup code, with the app among the others.
+        step.unpick()
+        #expect(step.shown == .backup && step.others == [.totp, .phrase] && step.picked)
+        // A third way is picked over the second, and its list is the second's.
+        step.choose(.phrase)
+        step.unpick()
+        #expect(step.shown == .backup)
+        step.unpick()
+        #expect(step.shown == .totp && !step.picked)
+    }
+
+    @Test func backPassesOverAWayThatIsNoLongerOffered() {
+        // The app, a backup code, the phrase; then the budget the two codes share is spent: there is no list to go back to.
+        var step = SignInStep(challenge: challenge(), passkeys: false)
+        step.choose(.backup)
+        step.choose(.phrase)
+        #expect(step.failed(StepError.refused(.limited, "Too many wrong codes."), tried: .backup, answer: nil) == nil)
+        #expect(step.shown == .phrase && !step.picked)
+        // Only the server's check of backup codes is gone: Back passes them over, to the list over the app.
+        var other = SignInStep(challenge: challenge(), passkeys: false)
+        other.choose(.backup)
+        other.choose(.phrase)
+        #expect(other.failed(StepError.refused(.unavailable, "Unavailable."), tried: .backup, answer: nil) == nil)
+        #expect(other.shown == .phrase && other.picked)
+        other.unpick()
+        #expect(other.shown == .totp && !other.picked)
+    }
+
+    @Test func aSlowRefusalEmptiesOnlyTheCodeThatWasSent() throws {
+        let said = "That code didn’t work. Codes change every 30 seconds."
+        var step = SignInStep(challenge: challenge(), passkeys: false)
+        let whole = step.typed(code: "123456")
+        #expect(whole)
+        guard case .ready(let sent)? = step.press() else { Issue.record("nothing was sent"); return }
+        // Still in its field: of no more use.
+        var still = step
+        #expect(still.failed(StepError.refused(.wrong, said), tried: .totp, answer: sent) == nil)
+        #expect(still.draft.totp == "" && still.fieldError == said && still.refusals == 1)
+        // The Mac's field takes the next code while the answer is on its way: that one was not refused.
+        step.draft.totp = "654321"
+        #expect(step.failed(StepError.refused(.wrong, said), tried: .totp, answer: sent) == nil)
+        #expect(step.draft.totp == "654321" && step.fieldError == said)
+    }
+
+    @Test func settingUpAnAppOnlyAWrongCodeIsTypedAnew() {
+        #expect(AppCodeOutcome.after(StepError.refused(.wrong, "That code didn’t work.")) == .wrong("That code didn’t work."))
+        // The address asked to wait, or a server that cannot check codes now: the code was never looked at.
+        #expect(AppCodeOutcome.after(StepError.refused(.busy, "Too many attempts.")) == .failed("Too many attempts."))
+        #expect(AppCodeOutcome.after(StepError.refused(.unavailable, "Unavailable.")) == .failed("Unavailable."))
+        #expect(AppCodeOutcome.after(StepError.lost(StepWords.lostAppAdded)) == .failed(StepWords.lostAppAdded))
+        // The set-up ran out: its key is over, and the code with it.
+        #expect(AppCodeOutcome.after(TwoStep.SetupTimedOut(message: "This setup timed out.")) == .over("This setup timed out."))
+        #expect(AppCodeOutcome.after(CancellationError()) == nil)
+    }
+
     /* The Mac's box hides the phrase as a password is hidden: what is said beside it must not show a word of it. */
     @Test func besideAHiddenBoxAWrongWordIsSaidByItsPlace() {
         var step = SignInStep(challenge: challenge([.phrase]), passkeys: false)

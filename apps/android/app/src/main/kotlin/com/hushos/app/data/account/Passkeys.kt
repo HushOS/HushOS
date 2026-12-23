@@ -214,20 +214,26 @@ data class SignInStep(
     val lost: StepAnswer? = null,
     /* How many answers the field's own way was refused: its cells shake and take the cursor back. */
     val refusals: Int = 0,
+    /* The ways the list was opened over, one for each pick in it, the last one last. */
+    val through: List<StepMethod> = emptyList(),
 ) {
     val shown: StepMethod? get() = draft.shown(methods)
     /* Behind Use another way, in the server's order. */
     val others: List<StepMethod> get() = methods.filter { it != shown }
 
-    /* The way the step opened on, while it is still offered. */
-    private val opening: StepMethod? get() = challenge.methods.firstOrNull()?.takeIf { it in methods }
-    /* The way on screen was picked under Use another way: Back goes to that list. False once the way the step opened on is gone. */
-    val picked: Boolean get() = opening != null && shown != opening
+    /* Those that can still be gone back to: a way that is no longer offered is passed over. */
+    private val behind: List<StepMethod> get() = through.filter { it in methods }.dropLastWhile { it == shown }
+    /* The way on screen was picked in the list, whichever way it is: Back goes to that list. */
+    val picked: Boolean get() = behind.isNotEmpty()
 
-    /* Back to the list, as it was opened over the first way. Nothing is asked again by it. */
-    fun unpicked() = opening?.let { typed(draft.copy(method = it)) } ?: this
+    /* Back to the list, as it was: opened over the way before this one. Nothing is asked again by it. */
+    fun unpicked(): SignInStep = behind.let { if (it.isEmpty()) this else typed(draft.copy(method = it.last())).copy(through = it.dropLast(1)) }
 
-    fun typed(next: StepDraft) = copy(draft = next, fieldError = "", lost = null)
+    /* What was typed, or another way, picked in the list opened over the one on screen. */
+    fun typed(next: StepDraft) = copy(draft = next, fieldError = "", lost = null, through = shown?.takeIf { it != next.shown(methods) }?.let { through + it } ?: through)
+
+    /* Back on another device's page, with the request it approved still standing (`DeviceAskModel.approved`): that is what goes again, and nobody is asked twice. */
+    fun holding(approved: StepAnswer?) = if (approved != null && shown == StepMethod.DEVICE) copy(lost = approved) else this
 
     /* The press that asks another device: what the last answer came to is no longer said, as after any other press. */
     fun asking() = copy(fieldError = "", notice = "", lost = null)

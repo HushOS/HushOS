@@ -303,6 +303,33 @@ class PasskeysTest {
     }
 
     @Test
+    fun backGoesToTheListTheWayWasPickedInAlsoWhenItIsTheOneTheStepOpenedOn() {
+        fun SignInStep.pick(method: StepMethod) = typed(draft.copy(method = method))
+        val opened = SignInStep(read(step(listOf("totp", "backup", "phrase"))))
+        // Opened on the app: Back leaves the sign-in, and a code typed there changes nothing of that.
+        assertFalse(opened.typed(opened.draft.copy(totp = "123")).picked)
+        // A backup code, then the app again, each picked in the list: Back is the list, never the password.
+        val again = opened.pick(StepMethod.BACKUP).pick(StepMethod.TOTP)
+        assertEquals(StepMethod.TOTP, again.shown)
+        assertTrue(again.picked)
+        // The list is as it was then: opened over the backup code, with the app among the others.
+        val list = again.unpicked()
+        assertEquals(StepMethod.BACKUP, list.shown)
+        assertEquals(listOf(StepMethod.TOTP, StepMethod.PHRASE), list.others)
+        // A third way is picked over the second, and its list is the second's.
+        val third = list.pick(StepMethod.PHRASE)
+        assertEquals(StepMethod.BACKUP, third.unpicked().shown)
+        val first = third.unpicked().unpicked()
+        assertEquals(StepMethod.TOTP, first.shown)
+        assertFalse(first.picked)
+        // A way no longer offered is passed over: the server can't check backup codes, then the budget of both codes is spent.
+        val gone = third.after(StepOutcome.Again("Unavailable.", false, listOf(StepMethod.TOTP, StepMethod.PHRASE)), null)
+        assertEquals(StepMethod.TOTP, gone.unpicked().shown)
+        assertFalse(gone.unpicked().picked)
+        assertFalse(third.after(StepOutcome.Again("Too many wrong codes.", false, listOf(StepMethod.PHRASE)), null).picked)
+    }
+
+    @Test
     fun insideAChangeTheKeyIsAskedByTheChangesOwnPressAndOneThatDidNotAnswerSendsNoChange() {
         val challenge = read(step())
         val sheet = Sheet()
