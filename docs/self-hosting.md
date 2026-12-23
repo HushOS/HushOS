@@ -2609,6 +2609,13 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
+#### Ended shares and links (`20261223024606_ended_grants`)
+
+- **Take a backup first.** The migration clears the shares and links that ended before it for good: sealed keys, salts, password marks, dates, use counts and signed records. Only their ids, who and when they ended stay. What is cleared is still in backups from before, and in the database's files until Postgres vacuums the two tables, which it does by itself.
+- One that ends from now on is cleared as it ends. It keeps its ids, who, when it was made and when it ended. Triggers on `drive_shares` and `drive_links` do it, so it holds for containers of the previous release too, which run beside the new ones unchanged.
+- Both tables are locked, reads included, from when the migration reaches them until it commits. Each is read once for its checks, and its ended rows are written: 2.5 s for `drive_shares` and 0.3 s for `drive_links` with 20,000 ended ones and 5,000 live ones each, measured on a busy laptop. It waits at most five seconds for each lock (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
+- The previous release runs on the migrated database, so rolling back needs no script.
+
 #### Reports of a link's page (`20261223002032_report_pages`)
 
 - Adds the column `page_title` to `drive_reports`, empty for every report there is, lets `node_id`, `node_kind` and `key_epoch` be empty, and adds a check that a report is of an item or of a page. No report of a page can be filed unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset: no app offers this yet.

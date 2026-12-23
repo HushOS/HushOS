@@ -181,10 +181,9 @@ struct TextEditorScreen: View {
         .task(id: "\(attempt)-\(ObjectIdentifier(store.vault).hashValue)") { await load() }
         // Reads start only when asked (the first open, Try again, Open theirs: `attempt`), never because restored state
         // names another file: adopting parked work changes nothing this task is keyed on.
-        // The file was taken out of reach while on screen (DriveStore.checkEditorWork): the editor ends, its text gone.
+        // Its family removed, or its share ended with nothing unsaved (DriveStore.checkEditorWork): the editor ends, its text gone.
         .onChange(of: store.editorAccessEnded) { _, _ in
-            // Access confirmed lost: the draft goes with the text.
-            if let target { store.dropDraft(of: target) }
+            if let target { store.dropFamilyDraft(of: target) }
             draftTimer.cancel()
             ending = true
             session.close()
@@ -333,7 +332,7 @@ struct TextEditorScreen: View {
                 Button { begin { await save() } } label: {
                     if saving { ProgressView() } else { HeaderWord(text: EditorWords.save) }
                 }
-                .disabled(!edited || saving || accessUnsure)
+                .disabled(!edited || saving || !savable)
                 .accessibilityLabel(saving ? EditorWords.saving : EditorWords.save)
             }
         }
@@ -369,7 +368,7 @@ struct TextEditorScreen: View {
                 // A table that keeps its breaks writes each one as it was: nothing is rewritten.
                 if table?.dialect.breaksKept != true, let mixed = format.flatMap(TextEditing.mixedNote) { note(mixed) }
                 if draftNotKept { note(EditorWords.draftNotKept) }
-                if accessUnsure { accessNote }
+                if let line = EditorWords.ended(access, name: shown.name) { note(line) } else if access == .uncertain { accessNote }
                 // The text view stays while the preview or the table shows: it holds the text and its undo.
                 ZStack {
                     sourceAndPreview(PlainTextView(box: editor, text: editor.opening, editable: draft == nil, onChange: {
@@ -382,7 +381,7 @@ struct TextEditorScreen: View {
                     }, onScroll: sourceScrolled))
                     .hiddenWhile(showTable && tableShowable)
                     if showTable, tableShowable, let doc = tableDoc, let format {
-                        TableGridView(doc: doc, revision: tableRevision, editable: draft == nil && !accessUnsure && !saving,
+                        TableGridView(doc: doc, revision: tableRevision, editable: draft == nil && access != .uncertain && !saving,
                                       format: format, edit: { tableEdit($0) }, refused: { failure = TableEditing.moveTooLarge })
                     }
                 }
@@ -547,7 +546,7 @@ struct TextEditorScreen: View {
      * save, a draft and the Text tab see it as typing.
      */
     private func tableEdit(_ action: TableEditAction) {
-        guard phase == .editing, draft == nil, !saving, !accessUnsure, let doc = currentTable(),
+        guard phase == .editing, draft == nil, !saving, access != .uncertain, let doc = currentTable(),
               let change = action.change(in: doc) else { return }
         editor.apply(change)
         tableRevision += 1
@@ -585,12 +584,11 @@ struct TextEditorScreen: View {
     /*
      * Whether access to this file couldn't be confirmed (DriveStore.editAccess: a share listed but not opened, a
      * listing or a family check that failed, a family folder not writable here right now): the text stays, and
-     * nothing is saved until access is confirmed again. Read from the store's observed shares and families.
+     * nothing is saved until access is confirmed again. Once the share ended or lets this person only view, what is
+     * unsaved stays, to be copied out or let go by the person. Read from the store's observed shares and families.
      */
-    private var accessUnsure: Bool {
-        guard let work = heldWork() else { return false }
-        return store.editAccess(work) == .uncertain
-    }
+    private var access: EditAccess { heldWork().map { store.editAccess($0) } ?? .allowed }
+    private var savable: Bool { access == .allowed }
 
     /* Saves are off while access is unconfirmed: said once, with Try again (the shares' listing or the family's check). */
     private var accessNote: some View {
@@ -863,7 +861,7 @@ struct TextEditorScreen: View {
 
     /* Save, and Save on top (`onTopOf`: the version current now). */
     private func save(onTopOf: String? = nil) async {
-        guard phase == .editing, !saving, !accessUnsure, let file = target else { return }
+        guard phase == .editing, !saving, savable, let file = target else { return }
         // Back to the text as opened or saved: nothing to send, and no version that pushes out an older one.
         if onTopOf == nil, !changed() { return }
         // The session it starts in: the vault the editor opened with and its journal, never a replacement's.
@@ -929,7 +927,7 @@ struct TextEditorScreen: View {
     }
 
     private func saveCopy() async {
-        guard !accessUnsure, let file = target, let from = source, let token = session.take(store.vault) else { return }
+        guard savable, let file = target, let from = source, let token = session.take(store.vault) else { return }
         let vault = token.owner
         let text = editor.text
         guard let state = saveState else { return }
@@ -1229,6 +1227,14 @@ enum EditorWords {
     static let preview = "Preview"
     static let previewTooLong = "Too long to preview while you edit."
     static let accessUnsure = "Your access couldn’t be checked, so you can’t save yet."
+    /* Why nothing saves any more: the share ended, or lets this person only view. */
+    static func ended(_ access: EditAccess, name: String) -> String? {
+        switch access {
+        case .ended: "“\(name)” is no longer shared with you."
+        case .viewOnly: "You can only view “\(name)” now."
+        case .allowed, .uncertain, .lost: nil
+        }
+    }
     static func restoreOffer(_ when: String) -> String { "Restore your unsaved changes from \(when)" }
     static let restore = "Restore"
     static let discardDraft = "Discard"

@@ -506,6 +506,8 @@ export function NodeSelectionBar({
     onInfo,
     onSelectAll,
     onClear,
+    onSaveCopy,
+    onReport,
     onColour,
     onImagesPdf,
     onConvertImages,
@@ -531,6 +533,10 @@ export function NodeSelectionBar({
     onInfo: (() => void) | null;
     onSelectAll: () => void;
     onClear: () => void;
+    /* Only for a selection of shares received (Home's From others): a copy into one's own files. */
+    onSaveCopy?: ((nodes: DriveNode[]) => void) | null;
+    /* Only for one item someone else shared. */
+    onReport?: ((node: DriveNode) => void) | null;
     /* Absent where nothing may be changed here. */
     onColour?: (() => void) | null;
     /* Convert, then One PDF; absent where results may not be saved here. */
@@ -564,6 +570,7 @@ export function NodeSelectionBar({
         Boolean(pages) ||
         Boolean(extract) ||
         Boolean(compress) ||
+        Boolean(onSaveCopy) ||
         canColour ||
         (items.length === 1 && Boolean(onInfo)) ||
         !allSelected;
@@ -671,6 +678,11 @@ export function NodeSelectionBar({
                             <TagIcon aria-hidden="true" /> Tags
                         </DropdownMenuItem>
                     )}
+                    {onSaveCopy && (
+                        <DropdownMenuItem onClick={() => onSaveCopy(items)}>
+                            <FolderPlusIcon aria-hidden="true" /> Save a copy to my files
+                        </DropdownMenuItem>
+                    )}
                     {convert && <SubmenuEntry entry={convert} />}
                     {pages && (
                         <DropdownMenuItem onClick={pages.onSelect}>
@@ -701,6 +713,11 @@ export function NodeSelectionBar({
                         <DropdownMenuItem onClick={onInfo}>
                             <InfoIcon aria-hidden="true" />
                             {infoOpen ? 'Hide info' : 'Info'}
+                        </DropdownMenuItem>
+                    )}
+                    {single && onReport && (
+                        <DropdownMenuItem onClick={() => onReport(single)}>
+                            <FlagIcon aria-hidden="true" /> Report
                         </DropdownMenuItem>
                     )}
                     {!allSelected && (

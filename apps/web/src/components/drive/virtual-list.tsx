@@ -8,13 +8,16 @@ import {
     Component,
     useCallback,
     useContext,
+    useImperativeHandle,
     useLayoutEffect,
     useMemo,
     useRef,
     useState,
     type ReactNode,
+    type RefObject,
 } from 'react';
 import { flushSync } from 'react-dom';
+import type { Box, ItemsIn } from '@/components/drive/file-list';
 import { FirstPaintContext, useMarkFirstRows } from '@/components/drive/first-paint';
 
 /*
@@ -695,6 +698,16 @@ export function rowHeight(body: HTMLElement) {
 }
 
 /*
+ * The lines a box touches, as a range to slice: `size` from one line's top to the next, each line
+ * `height` tall. Worked out rather than read from the page, so lines not drawn count too.
+ */
+export function linesIn(box: Box, top: number, size: number, height = size): [number, number] {
+    const from = Math.floor((box.top - top - height) / size) + 1;
+    const to = Math.ceil((box.bottom - top) / size);
+    return [Math.max(0, from), Math.max(0, to)];
+}
+
+/*
  * A table's body drawn by `useVirtualRows`: spacer rows hold the place of the rows not
  * drawn, so the columns, borders and row semantics are a plain table's. `row(index,
  * stagger)` draws one row (with its key); `estimate` is a row's height until one is
@@ -707,6 +720,7 @@ export function VirtualTableBody({
     keep,
     row,
     beside,
+    itemsIn,
 }: {
     /* The rows' ids, in order. */
     ids: readonly string[];
@@ -714,6 +728,8 @@ export function VirtualTableBody({
     keep: number[];
     row: (index: number, stagger: number) => ReactNode;
     beside?: Beside;
+    /* Given to useListSelection, whose box then takes rows not drawn too. */
+    itemsIn?: RefObject<ItemsIn | null>;
 }) {
     const [body, setBody] = useState<HTMLTableSectionElement | null>(null);
     // Within a pixel is the same size: WebKit's rows read a little differently by where they
@@ -728,6 +744,15 @@ export function VirtualTableBody({
         ids,
         beside,
     });
+    useImperativeHandle(
+        itemsIn,
+        () => (box) => {
+            const rect = body?.getBoundingClientRect();
+            if (!rect || rect.left >= box.right || rect.right <= box.left) return [];
+            return ids.slice(...linesIn(box, rect.top, size));
+        },
+        [body, ids, size],
+    );
     const spacer = (key: string, height: number) => (
         <tr key={key} aria-hidden="true">
             {/* oxlint-disable-next-line jsx-a11y/control-has-associated-label -- an empty spacer, hidden from screen readers */}
@@ -771,6 +796,7 @@ export function VirtualGrid({
     tile,
     className,
     beside,
+    itemsIn,
     ...props
 }: {
     /* The tiles' ids, in order. */
@@ -779,6 +805,8 @@ export function VirtualGrid({
     tile: (index: number, stagger: number) => ReactNode;
     className?: string;
     beside?: Beside;
+    /* As VirtualTableBody's. */
+    itemsIn?: RefObject<ItemsIn | null>;
     'aria-label'?: string;
 }) {
     const [grid, setGrid] = useState<HTMLUListElement | null>(null);
@@ -801,6 +829,32 @@ export function VirtualGrid({
         overscan: 3,
         beside,
     });
+    useImperativeHandle(
+        itemsIn,
+        () => (box) => {
+            if (!grid) return [];
+            const rect = grid.getBoundingClientRect();
+            const style = getComputedStyle(grid);
+            const across = parseFloat(style.columnGap) || 0;
+            const [from, to] = linesIn(
+                box,
+                rect.top + parseFloat(style.paddingTop),
+                height + gap,
+                height,
+            );
+            // The columns the box touches, by the grid's own template.
+            let left = rect.left + parseFloat(style.paddingLeft);
+            const touched = style.gridTemplateColumns.split(' ').map((track) => {
+                const start = left;
+                left += parseFloat(track) + across;
+                return start < box.right && start + parseFloat(track) > box.left;
+            });
+            return ids
+                .slice(from * touched.length, to * touched.length)
+                .filter((_, index) => touched[index % touched.length]);
+        },
+        [grid, ids, height, gap],
+    );
     const spacer = (key: string, room: number) => (
         <li key={key} aria-hidden="true" style={{ gridColumn: '1 / -1', height: room - gap }} />
     );

@@ -226,6 +226,10 @@ function nesting(nodes: DriveNode[], parts: Pick<TrashParts, 'ancestorsOf' | 're
     };
 }
 
+/* The items of a selection inside no other selected one: all that is acted on where a folder goes with what it holds. */
+export const outermostOf = (nodes: DriveNode[], ancestorsOf: TrashParts['ancestorsOf']) =>
+    nesting(nodes, { ancestorsOf }).roots;
+
 /*
  * Moves items to the trash. An item inside a folder that is also going, as far
  * as this device knows, is never sent: trashed as well, it would either be

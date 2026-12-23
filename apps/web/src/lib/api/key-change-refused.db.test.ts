@@ -306,34 +306,16 @@ test.each([
     const target = await start(manager, { repair: true });
     expect(outcomes(await batch(manager, [await sent(manager, shared, target)]))).toEqual(['ok']);
 
-    // The manager's time is over between the two items of this one.
+    // The manager's time is over between the two items of this one: once the first has been told so.
     const nodes = [await sent(member, next, target), await sent(member, bad, target, { signs })];
-    const waiting = (count: number) =>
-        vi.waitFor(async () => {
-            const { rows } = await query(
-                `select 1 from pg_stat_activity
-                 where datname = current_database() and wait_event_type = 'Lock'`,
-            );
-            expect(rows).toHaveLength(count);
-        });
-    const lock = `select from workspaces where id = '${ws}' for update`;
-    const held = await edge.db.$client.connect();
-    let answer;
-    try {
-        await held.query(`begin; ${lock}`);
-        const asked = batch(member, nodes);
-        await waiting(1);
-        const over = query(
-            `begin; ${lock}; update drive_rotations set repair_until = now(); commit`,
-        );
-        await waiting(2);
-        await held.query('commit');
-        await over;
-        answer = await asked;
-    } finally {
-        await held.query('rollback');
-        held.release();
-    }
+    const transaction = edge.db.transaction.bind(edge.db);
+    const each = vi.spyOn(edge.db, 'transaction').mockImplementation(async (...args) => {
+        const outcome = await transaction(...args);
+        if (outcome === 'repair')
+            await query(`update drive_rotations set repair_until = now() - interval '1 minute'`);
+        return outcome;
+    });
+    const answer = await batch(member, nodes).finally(() => each.mockRestore());
     expect(outcomes(answer)).toEqual(['repair', says]);
     expect([answer.status, answer.body.code]).toEqual(answers);
 });

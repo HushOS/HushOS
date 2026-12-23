@@ -1299,7 +1299,9 @@ describe('rotation', () => {
             (await look(node(5, [{ metadataVersion: 1, metadataEnvelope: b.metadataEnvelope }])))
                 .looks,
         ).toMatchObject([{ do: 'rekey', name: 1 }]);
-        const back = await rotate(5);
+        // Only once it is said how: a look nobody finished signs nothing.
+        expect((await rotate(5)).unopened).toBe('name');
+        const back = await rotate(5, { putBackAs: 'resealed' });
         expect(back.metadataFromKept).toBe(1);
         const fresh = await openNodeKey(decode(back.keyEnvelope, 72), aKey, {
             ...bAt,

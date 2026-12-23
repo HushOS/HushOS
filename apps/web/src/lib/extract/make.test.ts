@@ -34,8 +34,14 @@ vi.mock('@/lib/drive/runs/save-runs', () => ({
 }));
 vi.mock('@hushos/drive/save-runs', () => ({ endRun: async () => true }));
 vi.mock('@/components/drive/dialogs/storage-full-dialog', () => ({ openStorageFull: vi.fn() }));
+/* Each source as it checks now, which is what a result is signed by, not what its row said. */
+const NOW = vi.hoisted(() => ({ metadata: 'verified', version: 'retired-key' }));
+const clientFor = vi.hoisted(() => () => ({
+    checkNow: async (nodes: { id: string }[]) => new Map(nodes.map(({ id }) => [id, NOW])),
+}));
 vi.mock('@/lib/drive/drive', () => ({
     folderQueryOptions: () => ({ queryKey: ['folder'], queryFn: async () => ({ ancestors: [] }) }),
+    clientFor,
 }));
 vi.mock('@/lib/drive/transfers/transfers', () => ({
     transfers: { cancel: vi.fn(), remove: vi.fn() },
@@ -138,6 +144,12 @@ test('an upload that fails stops the worker at once and is said in its own words
     await vi.waitFor(() => expect(save.started).not.toBeNull());
     save.started!(save.run);
     await planning;
+    expect(save.run.folder).toHaveBeenCalledWith(
+        'Photos',
+        expect.objectContaining({
+            sources: [{ node: { ...archive, integrity: NOW }, source: 'drive' }],
+        }),
+    );
     // The worker hands back the file, then goes on reading: it is never told it is done.
     void worker.onOutput!(output('0', null, new ArrayBuffer(4)));
     await vi.waitFor(() => expect(worker.cancelled).toHaveBeenCalled());

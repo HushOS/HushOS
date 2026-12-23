@@ -40,6 +40,7 @@ import {
     useHiddenColumn,
     useListColumns,
     useListSelection,
+    type ItemsIn,
     type Modifiers,
 } from '@/components/drive/file-list';
 import { folderTint } from '@/components/marks/folder-mark';
@@ -275,8 +276,11 @@ type ItemCalls = {
     /* The name link was followed (a file's viewer pushes a history entry). */
     opened: (node: DriveNode) => void;
     tag: (node: DriveNode) => void;
-    /* The row's element registers for dragging (and, for a folder, dropping) as it is drawn. */
-    dragRef: (node: DriveNode) => (element: HTMLElement | null) => (() => void) | void;
+    /* The row's element registers for dragging (where it `moves`) and, for a folder, dropping as it is drawn. */
+    dragRef: (
+        node: DriveNode,
+        moves: boolean,
+    ) => (element: HTMLElement | null) => (() => void) | void;
 };
 
 /*
@@ -323,6 +327,8 @@ type ItemProps = {
      * device are before they settle, so nothing picks, opens, drags or drops on it.
      */
     pending: boolean;
+    /* Drags to move or copy; otherwise a drag from its blank part draws the selection's box. */
+    moves: boolean;
 };
 
 /*
@@ -344,6 +350,7 @@ const ListRow = memo(function ListRow({
     folderId,
     calls,
     pending,
+    moves,
     mobile,
     registry,
     tagsIn,
@@ -378,7 +385,7 @@ const ListRow = memo(function ListRow({
     const tagIds = registry ? tagsOf(registry, node.id) : [];
     return (
         <tr
-            ref={pending ? markPendingShown : calls.dragRef(node)}
+            ref={pending ? markPendingShown : calls.dragRef(node, moves)}
             aria-selected={selected}
             aria-rowindex={index + 2}
             // Not a node yet: nothing that finds rows by their node (keys, menus, a box) finds it.
@@ -478,13 +485,14 @@ const GridTile = memo(function GridTile({
     folderId,
     calls,
     pending,
+    moves,
 }: ItemProps & { count: number }) {
     const { restored, id: restoredId } = useRestoredLine(node);
     const frozen = useFrozen(node);
     const lineId = frozen ? `frozen-${node.id}` : restoredId;
     return (
         <li
-            ref={pending ? markPendingShown : calls.dragRef(node)}
+            ref={pending ? markPendingShown : calls.dragRef(node, moves)}
             aria-posinset={index + 1}
             aria-setsize={count}
             data-node-id={pending ? undefined : node.id}
@@ -637,6 +645,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     const drawnIds = useMemo(() => drawn.map((row) => row.id), [drawn]);
     const empty = listing.data !== undefined && drawn.length === 0 && !lost;
     const dropRef = useRef<HTMLDivElement>(null);
+    const itemsIn = useRef<ItemsIn | null>(null);
     const mobile = useIsMobile();
     const {
         coarse,
@@ -645,13 +654,14 @@ export function FolderView({ folderId }: { folderId: string }) {
         focused,
         holding,
         marquee,
+        marqueeRef,
         select,
         toggle,
         clear,
         selectAll,
         moveFocus,
         focusShown,
-    } = useListSelection(ids, dropRef);
+    } = useListSelection(ids, dropRef, itemsIn);
     const [creating, setCreating] = useState(false);
     const [renaming, setRenaming] = useState<DriveNode | null>(null);
     const [moving, setMoving] = useState<DriveNode[] | null>(null);
@@ -869,7 +879,8 @@ export function FolderView({ folderId }: { folderId: string }) {
         'Enter',
         (event) => {
             if (!(event.target instanceof Element)) return;
-            if (isTyping(event.target)) return;
+            // A menu's Enter is its item's, though choosing one has closed it by now.
+            if (isTyping(event.target) || inLayer(event.target)) return;
             const control = event.target.closest('a, button');
             const id = control?.matches('[data-row-name], [data-row-thumb]')
                 ? control.closest<HTMLElement>('[data-node-id]')?.dataset.nodeId
@@ -1167,6 +1178,24 @@ export function FolderView({ folderId }: { folderId: string }) {
         const above = sharedRoles(mounts ?? [], crumbs.slice(0, at + 1).reverse());
         return folderCapabilities(placeOf({ ...scope, ...above }, destination)).add;
     };
+    /*
+     * Whether an item drags: to move it, or, one that may only be read, to copy it with Alt while
+     * something here takes a copy, looked for once a listing rather than at every selection.
+     */
+    const { family: inFamily, editor, besideIt } = scope;
+    const copyLands = useMemo(
+        () =>
+            [...crumbs.slice(0, -1), ...rows].some(
+                (other) => other.kind === 'folder' && takes(other),
+            ),
+        // What `takes` reads; the family's own state by its values, as `scope` is made each time.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [crumbs, rows, mounts, workspaceId, editor, besideIt, inFamily?.writable, waiting],
+    );
+    const moves = (node: DriveNode) => {
+        const may = capsOf([node]);
+        return may.change || (may.copy && copyLands);
+    };
     const dragState = useRef({ selected, select, moveTo, moveCrumb, rows, crumbs, takes });
     useEffect(() => {
         dragState.current = { selected, select, moveTo, moveCrumb, rows, crumbs, takes };
@@ -1217,8 +1246,8 @@ export function FolderView({ folderId }: { folderId: string }) {
      * never tears a row's handlers down, which would cancel the drag.
      */
     const rowRefs = useRef(new Map<string, (element: HTMLElement | null) => (() => void) | void>());
-    const [dragRef] = useState(() => (node: DriveNode) => {
-        const key = `${node.kind}:${node.id}`;
+    const [dragRef] = useState(() => (node: DriveNode, moves: boolean) => {
+        const key = `${node.kind}:${node.id}:${moves}`;
         let ref = rowRefs.current.get(key);
         if (!ref) {
             const id = node.id;
@@ -1228,15 +1257,18 @@ export function FolderView({ folderId }: { folderId: string }) {
                 const dragged = () =>
                     dragState.current.selected.has(id) ? [...dragState.current.selected] : [id];
                 return combine(
-                    draggable({
-                        element,
-                        getInitialData: () => ({ type: 'drive-nodes', ids: dragged() }),
-                        onGenerateDragPreview: ({ nativeSetDragImage }) =>
-                            disableNativeDragPreview({ nativeSetDragImage }),
-                        onDragStart: () => {
-                            if (!dragState.current.selected.has(id)) dragState.current.select(id);
-                        },
-                    }),
+                    moves
+                        ? draggable({
+                              element,
+                              getInitialData: () => ({ type: 'drive-nodes', ids: dragged() }),
+                              onGenerateDragPreview: ({ nativeSetDragImage }) =>
+                                  disableNativeDragPreview({ nativeSetDragImage }),
+                              onDragStart: () => {
+                                  if (!dragState.current.selected.has(id))
+                                      dragState.current.select(id);
+                              },
+                          })
+                        : () => {},
                     folder
                         ? dropTarget(element, () =>
                               dragState.current.rows.find((row) => row.id === id),
@@ -1425,6 +1457,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         node,
         index,
         pending: isPendingRow(node.id),
+        moves: moves(node),
         selected: selected.has(node.id),
         focusShown: focusShown(node.id),
         revealed: coarse && selecting,
@@ -1535,7 +1568,7 @@ export function FolderView({ folderId }: { folderId: string }) {
             aria-busy={fromDevice || undefined}
             className={cn('relative flex flex-[1_0_auto] flex-col', marquee && 'select-none')}
         >
-            <MarqueeBox marquee={marquee} />
+            <MarqueeBox ref={marqueeRef} />
             {ghost && ghostNodes.length > 0 && (
                 <DragCard
                     x={ghost.x}
@@ -1798,6 +1831,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                                     estimate={57}
                                     keep={keep}
                                     beside={beside}
+                                    itemsIn={itemsIn}
                                     row={(index, stagger) => {
                                         const node = drawn[index]!;
                                         const entering = isEntering(node.id);
@@ -1834,6 +1868,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                                 ids={drawnIds}
                                 keep={keep}
                                 beside={beside}
+                                itemsIn={itemsIn}
                                 tile={(index, stagger) => {
                                     const node = drawn[index]!;
                                     const entering = isEntering(node.id);

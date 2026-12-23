@@ -15,14 +15,17 @@ import { fetchIdentities } from './sync';
  *
  * Route 6 failing is not a refusal: the members then go without served keys
  * or links, which the worker reads as "did not load" (a signature none of
- * their known keys holds is `unchecked`, never bad).
+ * their known keys holds is `unchecked`, never bad). `loaded` is then false,
+ * and nothing is signed by such a check: a key a member has replaced reads as
+ * theirs still.
  */
 export async function groupWriters(
     ctx: GroupContext,
     groupId: string,
     contacts: Record<string, Pin>,
-): Promise<GroupWriter[]> {
-    const identities = await fetchIdentities(ctx, groupId).catch(() => new Map<string, never>());
+): Promise<{ writers: GroupWriter[]; loaded: boolean }> {
+    const answered = await fetchIdentities(ctx, groupId).catch(() => null);
+    const identities = answered ?? new Map<string, never>();
     // Ids compared without case on both sides: the worker finds a writer's roster entry by the
     // lowercased id, so a server serving a member's id in other letters must not lose their pin
     // (and with it the key-conflict warning a planted entry raises).
@@ -81,5 +84,5 @@ export async function groupWriters(
                 links: null,
                 personal: signer,
             });
-    return [...out.values()];
+    return { writers: [...out.values()], loaded: answered !== null };
 }

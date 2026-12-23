@@ -2,7 +2,7 @@ import type { DriveNode, ShareMount } from '@hushos/drive/client';
 import type { NodeIntegrity } from '@hushos/drive/trust';
 import { QueryClient, QueryClientProvider, queryOptions } from '@tanstack/react-query';
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { beforeEach, expect, test, vi } from 'vitest';
 
 /*
@@ -16,6 +16,8 @@ const AT = '2026-12-22T00:00:00.000Z';
 const world = vi.hoisted(() => ({
     shares: [] as unknown[],
     added: [] as unknown[],
+    /* Whether the family folders' rows are the server's (DriveClient.rowSettled). */
+    settled: true,
     /* What an open dialog of the list is about (Info, Versions). */
     about: [] as unknown[],
     closed: vi.fn(),
@@ -26,7 +28,7 @@ vi.mock('@/lib/drive/drive', () => ({
     addedByOthers: (madeBy: (node: unknown) => string | null) =>
         world.added
             .filter((node) => madeBy(node) !== null)
-            .map((node) => ({ node, at: AT, settled: true })),
+            .map((node) => ({ node, at: AT, settled: world.settled })),
     driveKeys: { all: ['drive'], shared: ['shared'] },
     groupOfSpace: () => null,
     familySpaceOf: () => ({ groupId: 'family', family: 'Lindqvist family', folder: 'Household' }),
@@ -55,26 +57,19 @@ vi.mock('@tanstack/react-router', () => ({
     Link: ({ children }: { children: ReactNode }) => <span>{children}</span>,
     useNavigate: () => () => {},
 }));
-vi.mock('@/components/drive/list-actions', () => ({
-    useListActions: () => ({
-        open: false,
-        about: world.about,
-        close: world.closed,
-        dialogs: null,
-        entriesFor: () => [],
-    }),
+vi.mock('@/components/drive/node-actions', () => ({
+    NodeContextMenu: () => null,
+    NodeMoreMenu: () => null,
 }));
-vi.mock('@/components/drive/node-actions', () => ({ NodeMoreMenu: () => null }));
 vi.mock('@/components/drive/file-mark', () => ({ FileMark: () => null }));
 vi.mock('@/components/drive/viewers/preview', () => ({
     Preview: ({ current, onChange }: { current: unknown; onChange: (node: null) => void }) =>
         current ? <button onClick={() => onChange(null)}>Close the viewer</button> : null,
 }));
 vi.mock('@/components/account/notifications-ask', () => ({ NotificationsAsk: () => null }));
-vi.mock('@/lib/drive/transfers/downloads', () => ({ downloadNodes: () => {} }));
 vi.mock('@/lib/drive/everywhere', () => ({ nodeTarget: () => null }));
 
-const { FromOthers } = await import('./from-others');
+const { FromOthers, useFromOthers } = await import('./from-others');
 const { toast } = await import('@/components/ui/toast');
 
 const layers = vi.fn();
@@ -105,10 +100,41 @@ const KNOWN = share({
     granter: { id: 'maya', name: 'Maya' } as never,
 });
 
+/* What Home does with the section: its rows are part of the page's selection. */
+const selects = vi.fn();
+let selectable: string[] = [];
+const NOTHING = () => false;
+function Page() {
+    const others = useFromOthers(true, NOTHING);
+    useEffect(() => {
+        selectable = others.nodes.map((node) => node.name);
+    }, [others.nodes]);
+    return (
+        <FromOthers
+            others={others}
+            list={{
+                about: world.about as DriveNode[],
+                close: world.closed,
+                download: () => {},
+                openInfo: () => {},
+            }}
+            now={Date.parse(AT)}
+            onLayer={layers}
+            selected={new Set()}
+            focusShown={NOTHING}
+            revealed={false}
+            entriesFor={() => []}
+            onSelect={selects}
+            onToggle={() => {}}
+            onOpen={others.setPreviewing}
+        />
+    );
+}
+
 async function show(client = new QueryClient()) {
     render(
         <QueryClientProvider client={client}>
-            <FromOthers now={Date.parse(AT)} onLayer={layers} />
+            <Page />
         </QueryClientProvider>,
     );
     await act(async () => {});
@@ -118,7 +144,7 @@ async function show(client = new QueryClient()) {
 /* No name, no initials, no words of his anywhere on the page. */
 const saysJonas = () => /jonas|\bJB\b/i.test(document.body.innerHTML);
 
-beforeEach(() => Object.assign(world, { shares: [KNOWN], added: [], about: [] }));
+beforeEach(() => Object.assign(world, { shares: [KNOWN], added: [], about: [], settled: true }));
 
 test.each([
     ['unsigned', { metadata: 'unsigned' }],
@@ -219,4 +245,27 @@ test('a dialog over a file whose share ends closes too, and says so', async () =
     expect(world.closed).toHaveBeenCalled();
     expect(said).toHaveBeenCalledWith({ title: '“Plans.md” is no longer shared with you.' });
     said.mockRestore();
+});
+
+test('a share that didn’t open and a row the server has yet to settle can’t be selected', async () => {
+    world.shares = [KNOWN, share({ error: 'This share could not be opened.' })];
+    world.added = [added({ metadata: 'verified' })];
+    world.settled = false;
+    await show();
+    expect(selectable).toEqual(['Plans.md']);
+    // Nothing to tick, and nothing the page's box or a press finds it by.
+    expect(screen.queryByRole('checkbox', { name: 'Select Minutes.txt' })).toBeNull();
+    expect(document.querySelector('[data-from-others="Minutes.txt"]')).not.toHaveAttribute(
+        'data-node-id',
+    );
+    expect(document.querySelector('[data-from-others="Boat.jpg"]')).toHaveAttribute('inert');
+});
+
+test('a shared file’s name opens it, and with a modifier selects it', async () => {
+    await show();
+    fireEvent.click(screen.getByRole('button', { name: 'Plans.md' }), { metaKey: true });
+    expect(selects).toHaveBeenCalledWith('Plans.md', expect.objectContaining({ metaKey: true }));
+    expect(screen.queryByRole('button', { name: 'Close the viewer' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Plans.md' }));
+    expect(screen.getByRole('button', { name: 'Close the viewer' })).toBeInTheDocument();
 });

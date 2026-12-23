@@ -1819,6 +1819,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (vault === from) pendingUploads.pulled(asked)
             // The feed answered: whatever the last request said, the server is reachable now.
             if (state.value.unreachable) _state.update { it.copy(unreachable = false) }
+            // And whom to trust, if that failed to load: "Couldn’t check" goes by itself, as on the iPhone.
+            if (state.value.trust is com.hushos.app.data.trust.TrustState.Failed) viewModelScope.launch { refreshTrust(join = true) }
             val shown = state.value.folders
             var missed = Unredrawn(emptySet(), recent = false)
             if (touched.isNotEmpty()) {
@@ -2899,7 +2901,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (this.vault !== vault) return@land false
             if (result.exceptionOrNull() is NotAuthenticated) { sessionLost(); return@land true }
             if (result.exceptionOrNull() is Unreachable) _state.update { it.copy(unreachable = true) }
+            val failed = state.value.trust is com.hushos.app.data.trust.TrustState.Failed
             _state.update { it.copy(trust = it.trust.after(result)) }
+            // Family rows judged meanwhile rest on the same keys and contacts.
+            if (failed && result.isSuccess) families.rejudge()
             result.isSuccess
         } ?: false
     }

@@ -3,6 +3,7 @@ import { THUMBNAIL_MAX_BYTES } from '@hushos/drive/protocol';
 import { endRun, MAY_ASK_AGAIN, type PlannedResult, type SaveRun } from '@hushos/drive/save-runs';
 import type { QueryClient } from '@tanstack/react-query';
 import { openStorageFull } from '@/components/drive/dialogs/storage-full-dialog';
+import { checkedNodes } from '@/lib/drive/checked';
 import { nodeSize } from '@/lib/drive/drive';
 import { RunStopped, SaveRefused, startSaveRun } from '@/lib/drive/runs/save-runs';
 import { toolRunRows, type RunRow } from '@/lib/drive/runs/tool-run-rows';
@@ -197,10 +198,10 @@ const lower = (label: string) => label.charAt(0).toLowerCase() + label.slice(1);
  * can't tell which of them a worker's bytes came from (a worker taken over could hand back an unverified
  * PDF's content as a verified one's), so no result is signed as stronger than the weakest it could hold.
  */
-function sourcesOf(job: PdfPagesJob) {
+function sourcesOf(pdfs: readonly DriveNode[]) {
     return sourcesFor(
-        job.sources,
-        job.sources.map((_, source) => ({ source, page: 0, rotate: 0 as const })),
+        pdfs,
+        pdfs.map((_, source) => ({ source, page: 0, rotate: 0 as const })),
     );
 }
 
@@ -251,6 +252,7 @@ export async function savePdfPages(queryClient: QueryClient, job: PdfPagesJob) {
             )
         )
             throw new Error(MIXED_FOLDERS);
+        const sources = sourcesOf(await checkedNodes(job.sources));
         const saving: Promise<unknown>[] = [];
         // Every save that failed is heard where it settles, below; none is left unheard meanwhile.
         const track = <T>(promise: Promise<T>) => {
@@ -274,7 +276,7 @@ export async function savePdfPages(queryClient: QueryClient, job: PdfPagesJob) {
             const run = save;
             const into = await run.folder(job.imagesFolder, {
                 into: job.folder,
-                sources: sourcesOf(job),
+                sources,
             });
             if (cancelled) throw new ToolCancelled();
             let thumbnail: Uint8Array | null = null;
@@ -325,7 +327,7 @@ export async function savePdfPages(queryClient: QueryClient, job: PdfPagesJob) {
                                 name: output.name,
                                 bytes: new Uint8Array(output.bytes),
                                 mime,
-                                sources: sourcesOf(job),
+                                sources,
                                 thumbnail: own,
                                 into,
                             })
@@ -396,7 +398,7 @@ export async function savePdfPages(queryClient: QueryClient, job: PdfPagesJob) {
                                     folder: job.folder,
                                     startedFrom: job.startedFrom,
                                     bytes,
-                                    sources: sourcesOf(job),
+                                    sources,
                                     mime: 'application/pdf',
                                     thumbnail: planned.thumbnail,
                                 })
@@ -413,7 +415,7 @@ export async function savePdfPages(queryClient: QueryClient, job: PdfPagesJob) {
                                 name: planned.name,
                                 bytes,
                                 mime: 'application/pdf',
-                                sources: sourcesOf(job),
+                                sources,
                                 thumbnail: planned.thumbnail,
                                 into: job.folder,
                                 onQueued: (uploadId) =>

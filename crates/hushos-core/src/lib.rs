@@ -57,6 +57,7 @@ pub use groups::area_batch::*;
 pub use groups::area_ledger::*;
 pub use groups::area_open::*;
 pub use groups::device_ledger::*;
+pub use groups::device_people::*;
 pub use groups::family_shares::*;
 pub use groups::group_trust::*;
 pub use groups::group_verdicts::*;

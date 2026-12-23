@@ -61,6 +61,7 @@ export function RecentTiles({
     onSelect,
     onToggle,
     onOpen,
+    onMenu,
 }: {
     rows: RecentNode[];
     columns: number;
@@ -78,6 +79,8 @@ export function RecentTiles({
     onSelect: (id: string, event?: Modifiers) => void;
     onToggle: (id: string) => void;
     onOpen: (node: DriveNode) => void;
+    /* A tile's right-click menu is open: the page's own shortcuts rest. */
+    onMenu: (open: boolean) => void;
 }) {
     return (
         <ul aria-label="Recent" className={GRID} style={columnsOf(columns)}>
@@ -86,7 +89,7 @@ export function RecentTiles({
                 const inert = unsettled.has(node.id);
                 const isSelected = selected.has(node.id);
                 return (
-                    <ContextMenu key={node.id}>
+                    <ContextMenu key={node.id} onOpenChange={onMenu}>
                         <ContextMenuTrigger
                             render={
                                 <li
