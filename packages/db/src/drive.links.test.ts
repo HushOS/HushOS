@@ -144,7 +144,7 @@ describe('links', () => {
         const project = await folder(rootId, rootEpoch);
         const made = await link(project, 'token-a');
         if (made.status !== 'ok') throw new Error(made.status);
-        expect(made.link.tokenHash.equals(hash('token-a'))).toBe(true);
+        expect(made.link.tokenHash?.equals(hash('token-a'))).toBe(true);
 
         const resolved = await drive.resolveLink(hash('token-a'));
         expect(resolved?.node.id).toBe(project.id);

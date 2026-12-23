@@ -1554,6 +1554,8 @@ Revocation ends the feed with 410. A sync client mounts each share as a root of 
 
 Revoking a share sets `revoked_at`. The server refuses that grantee on the next request, on every route, because the walk consults shares live.
 
+The same write empties the row, a link's too, whichever way it ends: the sealed keys, salt, password mark, end date, use count and last use go. Its ids, who, and when it was made and ended stay. A repeated stop is then told it has ended, and the recipient's device that the share is over. A link past its end date hasn't ended: its maker can extend it.
+
 Two things revocation does not reach, and the document says so rather than implying otherwise:
 
 - Presigned download URLs already issued stay valid until they expire.
