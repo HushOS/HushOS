@@ -2088,13 +2088,28 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * Whether the server says a file kept out of a share can't be reached any more, asked as `keptGone` asks. A row held here
-     * is only as the share was last listed, so it doesn't decide. No answer says nothing.
+     * is only as the share was last listed, so it doesn't decide.
      */
-    fun sharedFileGone(entry: Offline.Entry): Boolean = entry.workspaceId?.let { sharedItemGone(it, entry.id, folder = false) } == true
+    fun sharedFileGone(entry: Offline.Entry): Boolean = entry.workspaceId?.let { said { saidGone(it, entry.id, folder = false) } } == true
 
-    /* The same for something open out of a share: it may be shared by itself and with a folder above it. */
-    fun sharedItemGone(workspaceId: String, id: String, folder: Boolean): Boolean = try {
-        saidGone(workspaceId, id, folder)
+    /*
+     * The same for something open out of a share, which may be shared by itself and with a folder above it. In its owner's
+     * Trash no share opens it either, but a file's versions are served from there: asked what is in it, the server says so.
+     */
+    fun sharedItemGone(workspaceId: String, id: String, folder: Boolean): Boolean =
+        said { saidGone(workspaceId, id, folder) } || !folder && said { inTrash(workspaceId, id) }
+
+    /* Only the server's own 409: a file that is there is answered 404, as no folder. */
+    private fun inTrash(workspaceId: String, id: String): Boolean = try {
+        answer { api.children(id, workspaceId, null) }
+        false
+    } catch (error: ApiError) {
+        if (error.status == 409 && error.code == "trashed") true else throw error
+    }
+
+    /* No answer says nothing. */
+    private fun said(ask: () -> Boolean): Boolean = try {
+        ask()
     } catch (_: NotFound) {
         false
     } catch (_: ApiError) {

@@ -1359,6 +1359,7 @@ export async function listChildren(input: {
         const chain = await walk(tx, input.parentId);
         if (!chain || chain.node.workspace_id !== input.workspaceId || chain.purged)
             return { status: 'not-found' as const };
+        // Before the kind: the phones ask this of a file, to learn that it is in the Trash.
         if (chain.trashed) return { status: 'trashed' as const };
         if (chain.node.kind !== 'folder') return { status: 'not-found' as const };
         const limit = Math.min(input.limit ?? PAGE_SIZE, PAGE_SIZE);
