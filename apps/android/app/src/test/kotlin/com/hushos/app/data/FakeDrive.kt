@@ -96,7 +96,7 @@ class FakeDrive : AutoCloseable {
     /* Succession links by user id, as every route that serves a member's links gives them. */
     val memberLinks = java.util.concurrent.ConcurrentHashMap<String, JSONArray>()
     /* Grace's identity as the server serves it now: `startOverGrace` replaces it with no signed chain. */
-    private val graceKey = randomBytes(32u)
+    private var graceKey = randomBytes(32u)
     var grace = person(UUID.randomUUID().toString(), graceKey)
         private set
 
@@ -114,7 +114,7 @@ class FakeDrive : AutoCloseable {
     }
 
     /* Grace starts her account over (docs/devices-design.md 3): new keys the old ones never signed. */
-    fun startOverGrace() = synchronized(lock) { grace = person(grace.id, randomBytes(32u)); owners[graceWorkspace] = grace }
+    fun startOverGrace() = synchronized(lock) { graceKey = randomBytes(32u); grace = person(grace.id, graceKey); owners[graceWorkspace] = grace }
 
     /* `lookup` answers for Grace's address; `lookups` counts them, `failLookups` makes each one a 500. */
     var lookups = 0

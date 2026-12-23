@@ -711,13 +711,14 @@ class FamilyRemovalTest {
         val entry = graceEntry(phone)
         family.mayaReplacedHerKeys()
         val served = server.extraRoutes
-        var once = true
+        // At every look at the account's own, so whatever was said of the members before it differs.
         server.extraRoutes = { method, segments, query, body ->
-            if (once && method == "GET" && segments == listOf("auth", "identity")) { once = false; family.mayaReplacedHerKeys() }
+            if (method == "GET" && segments == listOf("auth", "identity")) family.mayaReplacedHerKeys()
             served?.invoke(method, segments, query, body)
         }
         val end = phone.sync.removeMember(summary, graceId, "Grace", entry)
-        assertTrue("$end", end is RemovalEnd.Pending && !once)
+        server.extraRoutes = served
+        assertTrue("$end", end is RemovalEnd.Pending)
         assertTrue(family.rotatingCalls.isEmpty())
         assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), reopened(phone).second)
     }
