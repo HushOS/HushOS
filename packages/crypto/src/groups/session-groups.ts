@@ -437,6 +437,9 @@ export type AdmitInvitation = SignedInvitation & {
     now: number;
 };
 
+/* A member's served keys, and the signed links that lead to them. */
+export type FoldInInput = { userId: string; served: ServedIdentity; links: MemberLink[] };
+
 export type GroupStageOp =
     /*
      * The newcomer's contact pin is the one in the settings this worker last
@@ -456,12 +459,21 @@ export type GroupStageOp =
           invitation?: AdmitInvitation | null;
       }
     /* `endsLapsed`: the lapsed plans (ids) the person pays for that the remover confirmed end. */
-    | { kind: 'remove'; userId: string; rotations: AreaRotationInput[]; endsLapsed?: string[] }
+    | {
+          kind: 'remove';
+          userId: string;
+          rotations: AreaRotationInput[];
+          endsLapsed?: string[];
+          /* As foldIn's: whoever else left, and everyone else's new keys, on the same roster. */
+          left?: string[];
+          members?: FoldInInput[];
+          history?: IdentityEnvelope[];
+      }
     | { kind: 'markLeft'; userIds: string[]; rotations: AreaRotationInput[] }
     | { kind: 'roles'; userId: string; roles: GroupRole[] }
     | {
           kind: 'foldIn';
-          members: { userId: string; served: ServedIdentity; links: MemberLink[] }[];
+          members: FoldInInput[];
           /* The account's earlier identities, for one's own fold-in signed with the keys the old entry names. */
           history?: IdentityEnvelope[];
           /*
@@ -474,7 +486,12 @@ export type GroupStageOp =
            * sealed to keys nobody checked.
            */
           continued?: string[];
-          /* With `continued`: every live family folder's rotation (removal's rule, 3.3). */
+          /*
+           * Members who left and aren't marked so yet, marked in this same roster: everyone who
+           * stays gets the folders' new keys under the keys they have.
+           */
+          left?: string[];
+          /* With `continued` or `left`: every live family folder's rotation (removal's rule, 3.3). */
           rotations?: AreaRotationInput[];
       }
     | { kind: 'area'; name: string }
@@ -2398,11 +2415,12 @@ export function createGroupSession(host: GroupHost) {
                 zero: () => {},
             };
         const after = next.members.find((member) => member.userId === me.userId);
-        if (op.kind !== 'foldIn' || !(await entryNames(after, me.served)))
+        const history = op.kind === 'foldIn' || op.kind === 'remove' ? op.history : undefined;
+        if (!(await entryNames(after, me.served)))
             throw new CryptoError(
                 'Your entry on the family’s member list is not your current keys. Fold in your new keys first.',
             );
-        for (const envelope of op.history ?? []) {
+        for (const envelope of history ?? []) {
             if (envelope.version !== 2) continue;
             const served = publicIdentity(envelope);
             if (!(await entryNames(before, served))) continue;
@@ -3752,8 +3770,8 @@ export function createGroupSession(host: GroupHost) {
         // A newcomer's and a folded-in member's ML-KEM keys are the ones their entry is made from.
         const kems: Record<string, string> = { ...input.kems };
         if (op.kind === 'admit') kems[op.userId] = op.served.kemPublicKey;
-        if (op.kind === 'foldIn')
-            for (const member of op.members) kems[member.userId] = member.served.kemPublicKey;
+        if (op.kind === 'foldIn' || op.kind === 'remove')
+            for (const member of op.members ?? []) kems[member.userId] = member.served.kemPublicKey;
         const me = host.identity();
         const next = chain.roster.rosterVersion + 1;
         // Only a holder of `members` changes the member list: refused before any key is asked for.
@@ -3783,6 +3801,22 @@ export function createGroupSession(host: GroupHost) {
         const folded: string[] = [];
         /* Members let back in on a Continue (foldIn's `continued`): every family folder rotates. */
         const refolded: string[] = [];
+        /* A member's new keys where a signed chain leads to them; true for one Continue lets back in. */
+        const takeKeys = async (
+            { userId, served, links }: FoldInInput,
+            continued: ReadonlySet<string> = new Set(),
+        ) => {
+            const entry = active(userId);
+            const result = await foldInEntry(entry, served, links, next);
+            if (result.changed) {
+                put(result.entry);
+                folded.push(userId);
+            } else if (result.needsCheck) {
+                if (continued.has(entry.userId)) return true;
+                needsCheck.push(userId);
+            }
+            return false;
+        };
         switch (op.kind) {
             case 'admit': {
                 if (activeWith(entryOf(op.userId)))
@@ -3816,10 +3850,17 @@ export function createGroupSession(host: GroupHost) {
                 put(entry);
                 break;
             }
-            case 'remove':
-                put({ ...active(op.userId), status: 'left' });
+            case 'remove': {
+                // Nothing is made to the keys of whoever goes, so theirs are never judged. Every
+                // other member gets each folder's new key: no roster is signed while one's are unknown.
+                const gone = new Set([op.userId, ...(op.left ?? [])]);
+                for (const member of op.members ?? [])
+                    if (!gone.has(member.userId)) await takeKeys(member);
+                if (needsCheck.length > 0) return { outboxId: null, needsCheck };
+                for (const userId of gone) put({ ...active(userId), status: 'left' });
                 rotations = op.rotations;
                 break;
+            }
             case 'markLeft':
                 if (op.userIds.length === 0)
                     throw new CryptoError('No one is due to be marked as left.');
@@ -3855,12 +3896,8 @@ export function createGroupSession(host: GroupHost) {
                 const continued = new Set((op.continued ?? []).map((id) => id.toLowerCase()));
                 rotations = op.rotations ?? [];
                 for (const member of op.members) {
-                    const entry = active(member.userId);
-                    const result = await foldInEntry(entry, member.served, member.links, next);
-                    if (result.changed) {
-                        put(result.entry);
-                        folded.push(member.userId);
-                    } else if (result.needsCheck && continued.has(entry.userId)) {
+                    if (await takeKeys(member, continued)) {
+                        const entry = active(member.userId);
                         // Continue on an account change no signed chain explains (3.3): the entry
                         // from this account's own pin of the served keys, which Continue (or a
                         // check) wrote, and the role that holds the family's key only over a
@@ -3879,11 +3916,17 @@ export function createGroupSession(host: GroupHost) {
                         );
                         folded.push(member.userId);
                         refolded.push(entry.userId);
-                    } else if (result.needsCheck) needsCheck.push(member.userId);
+                    }
                 }
-                if (folded.length === 0) return { outboxId: null, needsCheck };
-                // Only a Continue rotates: a fold-in along signed chains alone carries none.
-                if (refolded.length === 0) rotations = [];
+                const left = op.left ?? [];
+                // Only a Continue or a departure rotates: a fold-in along signed chains alone carries none.
+                const rotates = refolded.length > 0 || left.length > 0;
+                // Every member gets each folder's new key: one whose keys no chain reaches is asked
+                // about first, and nothing is signed.
+                if (rotates ? needsCheck.length > 0 : folded.length === 0)
+                    return { outboxId: null, needsCheck };
+                for (const userId of left) put({ ...active(userId), status: 'left' });
+                if (!rotates) rotations = [];
                 break;
             }
             case 'area': {

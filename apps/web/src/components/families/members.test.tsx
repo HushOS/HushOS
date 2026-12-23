@@ -415,6 +415,42 @@ describe('the notice for accounts that changed', () => {
         );
     });
 
+    test('never says somebody who left meanwhile has the folders again', async () => {
+        const user = userEvent.setup();
+        notice([SAM, ANA]);
+        const view = viewWith([]);
+        view.members.find((member) => member.userId === ANA)!.status = 'left';
+        const landed = { status: 'landed', sync: { status: 'accepted', view } };
+        continueMembers.mockResolvedValueOnce({ status: 'sent', outcome: landed });
+        await user.click(await screen.findByRole('button', { name: 'Continue' }));
+        await waitFor(() =>
+            expect(toastAdd).toHaveBeenCalledWith(
+                expect.objectContaining({ title: 'Sam has the family folders again' }),
+            ),
+        );
+    });
+
+    test('says somebody let back in from their row left, when they did meanwhile', async () => {
+        const user = userEvent.setup();
+        const view = viewWith([]);
+        view.members.find((member) => member.userId === SAM)!.status = 'left';
+        const landed = { status: 'landed', sync: { status: 'accepted', view } };
+        continueMembers.mockResolvedValueOnce({ status: 'sent', outcome: landed });
+        list([SAM]);
+        await user.click(await screen.findByRole('button', { name: 'More for Sam Holm' }));
+        await user.click(await screen.findByRole('menuitem', { name: /^Check it’s Sam/ }));
+        await user.click(
+            (await screen.findByRole('dialog', { name: 'Their words: Sam Holm' })).querySelector(
+                'button',
+            )!,
+        );
+        await waitFor(() =>
+            expect(toastAdd).toHaveBeenCalledWith(
+                expect.objectContaining({ title: 'Sam left the family' }),
+            ),
+        );
+    });
+
     test('names three, with one Continue for all of them', async () => {
         const user = userEvent.setup();
         notice([SAM, ANA, LEE]);

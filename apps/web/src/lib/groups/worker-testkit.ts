@@ -9,7 +9,7 @@ import {
 } from '@hushos/crypto';
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
 import { fingerprint, hexBytes, keyDigest } from '@hushos/crypto/fingerprint';
-import { createIdentity, publicIdentity } from '@hushos/crypto/identity';
+import { createIdentity, publicIdentity, type IdentityEnvelope } from '@hushos/crypto/identity';
 import type { GroupContext, GroupSettings } from './context';
 
 /*
@@ -40,6 +40,11 @@ type Stored = {
 export async function account(userId: string) {
     const root = crypto.getRandomValues(new Uint8Array(32));
     const identity = await createIdentity(root, userId);
+    /* The identity a device opens, and the ones before it: a test that replaces the keys moves this on. */
+    const now: { identity: IdentityEnvelope; history: IdentityEnvelope[] } = {
+        identity,
+        history: [],
+    };
     const stored: Stored = { key: null, version: 0, envelope: null };
     const device = async () => {
         const deviceKey = await createDeviceKey();
@@ -56,7 +61,7 @@ export async function account(userId: string) {
                 typeof session.handle
             >[0]) as Promise<never>;
         await call('restore', { deviceKey, bundle });
-        await call('identityOpen', { userId, identity, history: [] });
+        await call('identityOpen', { userId, ...now });
         if (!stored.key) stored.key = (await call('settingsKeyCreate', { userId })).settingsKey;
         else await call('settingsKeyOpen', { userId, settingsKey: stored.key });
         /* The settings document, read through the worker and saved compare-and-set. */
@@ -86,7 +91,7 @@ export async function account(userId: string) {
         /* Unlocking again after `locked`: the account key, the identity and the settings key. */
         const unlock = async () => {
             await call('restore', { deviceKey, bundle });
-            await call('identityOpen', { userId, identity, history: [] });
+            await call('identityOpen', { userId, ...now });
             await call('settingsKeyOpen', { userId, settingsKey: stored.key! });
         };
         /* A lock and an unlock in the same page: the worker forgets every key and family, then opens again. */
@@ -98,7 +103,7 @@ export async function account(userId: string) {
         const locked = () => session.reset();
         return { call, settings, lock, locked, unlock };
     };
-    return { userId, identity, served: publicIdentity(identity), stored, device };
+    return { userId, identity, now, served: publicIdentity(identity), stored, device };
 }
 
 export async function pinOf(who: Awaited<ReturnType<typeof account>>): Promise<ContactPin> {
