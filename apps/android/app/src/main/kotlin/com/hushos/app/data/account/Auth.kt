@@ -184,10 +184,12 @@ data class BillingSummary(
     val standing: PlanStanding get() = if (planName == null) PlanStanding.ENDED else PlanStanding.of(status, endedAt)
 
     companion object {
+        /* Throws for an answer that doesn't say whether plans are sold: taken for "no", it would be kept, and never asked again. */
         fun from(json: JSONObject): BillingSummary {
+            val enabled = json.opt("enabled") as? Boolean ?: throw AuthFailure("Your plan didn’t load.")
             val subscription = json.optJSONObject("subscription")
             return BillingSummary(
-                json.optBoolean("enabled"), subscription?.optString("productName"), subscription?.optString("currentPeriodEnd"),
+                enabled, subscription?.optString("productName"), subscription?.optString("currentPeriodEnd"),
                 subscription?.optBoolean("cancelAtPeriodEnd") ?: false, json.optJSONObject("family")?.let(BillingFamily::from),
                 // `opt` and a type check: a JSON null is JSONObject.NULL, which `optString` turns into "null".
                 subscription?.opt("status") as? String, subscription?.opt("endedAt") as? String,
