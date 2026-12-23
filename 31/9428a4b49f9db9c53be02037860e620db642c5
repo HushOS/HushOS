@@ -1,0 +1,33 @@
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_eec29db4e8e0e6 14
+packages/db/src/ended-grants.test.ts
+  s_4677cab5ae2f49::t_67f49fc531b1e7 15-22,25,108-109,129,151,328-339,360-361,365
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_95de7f1143dd5e 592-595
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_f11b4f2d5b8685 2612-2618
+packages/db/src/reports.links.test.ts
+  s_4677cab5ae2f49::t_be44b21ebbb94d 151-177
+docs/drive-design.md
+  s_4677cab5ae2f49::t_f8c70ffdc2e177 1557
+packages/db/drizzle/20261223024606_ended_grants/migration.sql
+  s_4677cab5ae2f49::t_b1aed91fab7587 1,7,10-12,15-16,37-38,63
+packages/db/drizzle/20261223024606_ended_grants/snapshot.json
+  s_4677cab5ae2f49::t_a59e98314ead93 5-6,79,137
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "319428a4b49f9db9c53be02037860e620db642c5",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
