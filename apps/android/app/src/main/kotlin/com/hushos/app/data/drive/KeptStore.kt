@@ -325,9 +325,9 @@ internal class KeptStore(private val root: File, private val userId: String, int
         part
     }
 
-    /* What was left unfinished of a file whose keep was cancelled, or of every one (null). Not what is on its way in. */
-    fun dropParts(nodeId: String?, coming: (KeptPlace) -> Boolean) = locked {
-        for (place in places()) if ((nodeId == null || place.nodeId == nodeId.lowercase()) && !coming(place)) dropParts(place)
+    /* What was left unfinished of `mine`, whose keep was given up. Never what is on its way in now: another keep of the same file, or its sealing. */
+    fun dropUnfinished(mine: (KeptPlace) -> Boolean, coming: (KeptPlace) -> Boolean) = locked {
+        for (place in places()) if (mine(place) && !coming(place)) dropParts(place)
     }
 
     private fun dropParts(place: KeptPlace, which: (String) -> Boolean = { true }) {
@@ -448,11 +448,11 @@ internal class KeptStore(private val root: File, private val userId: String, int
         when (val here = open(place, key)) {
             is KeptPresence.There -> {
                 if (!here.value.card.sealedHere || same(here.value)) return true
-                drop(place, key)
+                discard(place, key)
             }
             KeptPresence.None -> {}
             is KeptPresence.CannotTell -> when (here.doubt) {
-                KeptDoubt.DAMAGED -> drop(place, key)
+                KeptDoubt.DAMAGED -> discard(place, key)
                 KeptDoubt.NEWER -> return false
                 else -> throw KeptUnsure(here.doubt)
             }
@@ -548,8 +548,22 @@ internal class KeptStore(private val root: File, private val userId: String, int
         return drives.mapNotNull { KeptPlace.of(it, item.id, item.id, item.groupId) }.flatMap(::versions).filter(::hasCard)
     }
 
-    /* One version that was put in its place and is not to be kept after all: another of the same file stays. */
-    fun drop(place: KeptPlace, key: KeptFileKey) = locked {
+    /*
+     * One version that was put in its place and is not to be kept after all: another of the same file stays. Not where it is the
+     * last whole copy of a file the list has: a change of the list that failed (`record`) may have sent the version it names, and
+     * then this one is what brings the file back, at the next keep or start. `readable`: whether an entry still to be sealed has its file.
+     */
+    fun drop(place: KeptPlace, key: KeptFileKey, readable: (Offline.Entry) -> Boolean) = locked { if (!isLast(place, key, readable)) discard(place, key) }
+
+    private fun isLast(place: KeptPlace, key: KeptFileKey, readable: (Offline.Entry) -> Boolean): Boolean {
+        // One that can't be told says nothing of what is kept: it throws, and nothing goes.
+        val entry = current(key).entries.firstOrNull(place::names) ?: return false
+        if (!entry.sealed) return !readable(entry)
+        val named = KeptPlace.of(entry)
+        return named == null || named == place || named in going() || open(named, key).let { it == KeptPresence.None || it == KeptPresence.CannotTell(KeptDoubt.DAMAGED) }
+    }
+
+    private fun discard(place: KeptPlace, key: KeptFileKey) = locked {
         send(listOf(place))
         finish(key)
     }

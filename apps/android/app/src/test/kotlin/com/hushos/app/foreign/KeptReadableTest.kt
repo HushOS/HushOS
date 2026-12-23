@@ -4,16 +4,19 @@ import android.content.Context
 import android.content.ContextWrapper
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
+import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.account.AccountStore
 import com.hushos.app.data.drive.DecryptedCopies
 import com.hushos.app.data.drive.KeptLists
 import com.hushos.app.data.drive.KeptOwed
+import com.hushos.app.data.drive.KeptPlace
 import com.hushos.app.data.drive.KeptReadable
 import com.hushos.app.data.drive.KeptRemovals
 import com.hushos.app.data.drive.KeptStore
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.PhoneFull
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.drive.bytes
 import com.hushos.app.data.drive.copyKept
@@ -24,9 +27,12 @@ import com.hushos.app.data.drive.openedCopy
 import com.hushos.app.data.drive.sealedFolder
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.freshMirror
+import com.hushos.app.data.transfers.FailedTransfer
+import com.hushos.app.data.transfers.FailedTransfers
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.openKeptArchive
+import com.hushos.core.contentNew
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -603,6 +609,88 @@ class KeptReadableTest {
         assertTrue(copy.setLastModified(System.currentTimeMillis() + 3_600_000))
         DecryptedCopies.dropOpened(app.cacheDir, since = 0)
         assertFalse(copy.exists())
+    }
+
+    /* One this process makes while the older ones are gone through isn't from the future. Fails if the time is asked once, before the walk. */
+    @Test
+    fun aCopyMadeDuringTheClearingStays() {
+        val made = listOf("opened/a/v/one.txt" to 1_000_000L, "files/b/v/two.txt" to 9_000_000L).map { (path, at) ->
+            File(app.cacheDir, path).apply { parentFile!!.mkdirs(); writeText("plan"); assertTrue(setLastModified(at)) }
+        }
+        var clock = 0L
+        DecryptedCopies.dropOpened(app.cacheDir, since = 0) { clock += 5_000_000; clock }
+        assertEquals(listOf(true, true), made.map { it.exists() })
+    }
+
+    /* What a given-up keep left unfinished: a part in each of these versions' folders. */
+    private fun part(place: KeptPlace) = KeptLists.sealed(app)!!.store.partial(place, contentNew(place.workspaceId, 4uL, 0u)).also { it.writeText("x") }
+
+    /*
+     * A keep of one file is given up, from its job and from its failed row: only its own part goes, not another file's, nor that
+     * of the same id in another drive, nor one another keep is writing to. Fails if a keep that doesn't say which stands for all.
+     */
+    @Test
+    fun aKeepGivenUpTakesNoPartOfAnother() {
+        phone.startKept()
+        fun place(drive: String, node: String) = KeptPlace.of(drive, node, UUID.randomUUID().toString())!!
+        val drive = UUID.randomUUID().toString()
+        val mine = place(drive, UUID.randomUUID().toString())
+        val others = listOf(place(drive, UUID.randomUUID().toString()), place(UUID.randomUUID().toString(), mine.nodeId)).map(::part)
+        val queued = TransferQueue.keepRequest(mine.nodeId, folder = false, shareRoot = null, workspaceId = drive)
+        val row = FailedTransfer("row", TransferQueue.KEEP, "plan.txt", "The transfer failed.", 0, node = mine.nodeId, workspace = drive)
+        FailedTransfers.of(app).record(row)
+        for (keep in listOf(TransferQueue.GivenUp.of(queued.tags), TransferQueue.GivenUp.of(FailedTransfers.of(app).all().single()))) {
+            val part = part(mine)
+            KeptLists.whileComing(mine) { TransferQueue.dropCutOff(app, keep!!) }
+            assertTrue(part.exists())
+            TransferQueue.dropCutOff(app, keep!!)
+            assertEquals(listOf(false, true, true), (listOf(part) + others).map { it.exists() })
+        }
+        // Queued by an earlier HushOS, without its drive.
+        assertNull(TransferQueue.GivenUp.of(row.copy(workspace = null)))
+    }
+
+    /* A folder's keep doesn't say which file it was at: what is unfinished in its drive goes, but not a file's whose own row can still be tried again. */
+    @Test
+    fun aFoldersKeepGivenUpTakesWhatNothingElseWants() {
+        androidx.work.testing.WorkManagerTestInitHelper.initializeTestWorkManager(app)
+        phone.startKept()
+        val drive = UUID.randomUUID().toString()
+        fun place(at: String = drive) = KeptPlace.of(at, UUID.randomUUID().toString(), UUID.randomUUID().toString())!!
+        val (itsOwn, waiting, coming) = List(3) { place() }
+        val parts = listOf(itsOwn, waiting, coming, place(UUID.randomUUID().toString())).map(::part)
+        FailedTransfers.of(app).record(FailedTransfer("row", TransferQueue.KEEP, "plan.txt", "The transfer failed.", 0, node = waiting.nodeId, workspace = drive))
+        val keep = TransferQueue.GivenUp.of(TransferQueue.keepRequest(UUID.randomUUID().toString(), folder = true, shareRoot = null, workspaceId = drive).tags)!!
+        KeptLists.whileComing(coming) { TransferQueue.dropCutOff(app, keep) }
+        assertEquals(listOf(false, true, true, true), parts.map { it.exists() })
+    }
+
+    /* A newer version that nothing records goes while the readable one is here, and stays where that is lost: then it is all there is of a kept file. */
+    @Test
+    fun aNewerVersionGoesOnlyBesideTheReadableOne() {
+        val row = file("plan.txt", "new".toByteArray())
+        for (lost in listOf(false, true)) {
+            fresh()
+            val file = keepReadable(app, row, "before".toByteArray())
+            phone.startKept()
+            val old = entry(row).copy(versionId = UUID.randomUUID().toString())
+            KeptLists.change(app) { it.copy(entries = listOf(old)) }
+            val moved = File(KeptReadable.version(app, old)!!, "plan.txt").apply { parentFile!!.mkdirs() }
+            if (lost) file.delete() else assertTrue(file.renameTo(moved))
+            val store = KeptLists.sealed(app)!!
+            val place = KeptPlace.of(row.node.workspaceId, row.id, row.node.currentVersion!!.id)!!
+            // As far as a keep whose record was refused.
+            stepping({ if (it == "write list") throw IOException() }) { assertThrows(Exception::class.java) { phone.keepDownloaded(row) } }
+            assertEquals(lost, store.store.has(place))
+            assertEquals(listOf(old), Offline.entries(app))
+        }
+    }
+
+    /* No connection while the settings key is asked for: the keep waits for one, whoever's words the failure came in. */
+    @Test
+    fun aKeepWithoutAConnectionWaitsForOne() {
+        server.close()
+        assertThrows(Unreachable::class.java) { phone.startKept() }
     }
 
     /* A whole copy that has no room says that, and leaves nothing of it behind. */

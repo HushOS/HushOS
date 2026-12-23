@@ -850,12 +850,96 @@ import Testing
             try #require(Offline.entries().isEmpty && !Offline.isKnown())
 
             Offline.dropUnfinished(entry.keptID)
-            Offline.forget(entry.keptID)
+            // Nor is it, or its folder, said to be gone.
+            #expect(!Offline.forget(entry.keptID) && !Offline.forgetFolder(entry.keptID))
             // Read before the list turned: its entry can't go with it, nor does the file.
             Offline.forget(entry)
             #expect(phone.has(file))
             try good.write(to: sealed)
             #expect(Offline.entries() == [entry] && Offline.bytes(entry) == Data("before".utf8))
+        }
+    }
+
+    /*
+     * A file's newer version is here whole and its record stops anywhere, the list's own write among it; then that keep is given
+     * up. Fails if the clearing takes the newer one after the older was already sent: the file stays kept, in one or the other.
+     */
+    @Test func aKeepGivenUpAfterItsRecordFailedLeavesTheFileInOneVersion() throws {
+        try onPhone { phone in
+            let old = try phone.place(), new = try phone.place(old.nodeId)
+            var steps: [String] = []
+            try phone.keep(old, "old")
+            try phone.put(new, "new")
+            try phone.store { steps.append($0) }.record(phone.entry(new, "new.txt"), try phone.key())
+            try #require(steps.contains("write list"))
+            for (stop, step) in steps.enumerated() {
+                try phone.clear()
+                try phone.keep(old, "old")
+                try phone.put(new, "new")
+                #expect(throws: Stopped.self) { try phone.store(stopping(at: stop)).record(phone.entry(new, "new.txt"), try phone.key()) }
+                try phone.store().dropUnfinished({ $0.item == old.item }, try phone.key(), coming: { _ in false }, readable: { _ in false })
+                _ = try phone.store().recover(try phone.key())
+                let named = try phone.named()
+                #expect(named.count == 1, "\(step), \(stop)")
+                #expect(try named.first.flatMap(phone.read) == (named == [old] ? "old" : "new"), "\(step), \(stop)")
+            }
+        }
+    }
+
+    /* The same of a file still readable on the list: its newer version goes while the readable one is here, and stays where that is lost. */
+    @Test(arguments: [false, true]) func aNewerVersionGoesOnlyBesideTheReadableOne(lost: Bool) throws {
+        try onPhone { phone in
+            let key = try phone.key(), old = try phone.place(), new = try phone.place(old.nodeId), entry = phone.entry(old, "plan.txt")
+            KeptLists.opened(key, userId: phone.userId)
+            try phone.store().change(key) { $0.entries = [entry] }
+            let file = try Offline.keepEarly(entry, Data("before".utf8))
+            try phone.put(new, "new")
+            if lost { try FileManager.default.removeItem(at: file) }
+            Offline.dropUnfinished(entry.keptID)
+            #expect(try phone.read(new) == (lost ? "new" : nil))
+            #expect(Offline.isKept(entry.keptID) && phone.has(file) != lost)
+        }
+    }
+
+    /*
+     * A keep given up while the same file is being written to by another, or sealed; and one of the same id in another drive.
+     * Fails if the clearing takes any part but the given-up keep's own. The person's Remove takes the one on its way too.
+     */
+    @Test func aKeepGivenUpTakesNoPartOfAnother() async throws {
+        try await onPhone { phone in
+            let key = try phone.key(), place = try phone.place(), drive = UUID().uuidString.lowercased()
+            KeptLists.opened(key, userId: phone.userId)
+            try phone.keep(try phone.place(), "other")
+            let elsewhere = try #require(KeptPlace(workspace: drive, node: place.nodeId, version: place.versionId))
+            for at in [place, elsewhere] {
+                let part = try phone.store().partial(at, try phone.seal("plan.txt", Data("plan".utf8), in: at.workspaceId).0.content, here: true)
+                try Data("pla".utf8).write(to: part)
+            }
+            func left() -> Set<String> { Set(phone.parts().map { $0.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().lastPathComponent }) }
+            let given = Offline.KeptID(id: place.nodeId, workspaceId: place.workspaceId)
+            KeptLists.whileComing(place) { Offline.dropUnfinished(given) }
+            #expect(left() == [place.workspaceId, drive])
+            // Queued by an earlier HushOS, without its drive: none can be told to be its own.
+            Offline.dropUnfinished(Offline.KeptID(id: place.nodeId, workspaceId: nil))
+            #expect(left() == [place.workspaceId, drive])
+            Offline.dropUnfinished(given)
+            #expect(left() == [drive])
+            KeptLists.whileComing(elsewhere) { #expect(Offline.forget(Offline.KeptID(id: place.nodeId, workspaceId: drive))) }
+            #expect(left().isEmpty)
+        }
+    }
+
+    /* The files are gone and the list doesn't take it: a kept folder isn't said to be off the phone while it is still on it. */
+    @Test func aFolderTheListStillHasIsntSaidToBeGone() throws {
+        try onPhone { phone in
+            let key = try phone.key(), folder = Offline.KeptFolder(id: UUID().uuidString.lowercased(), name: "Docs", workspaceId: phone.drive, keptAt: "2026-12-22T10:00:00Z")
+            KeptLists.opened(key, userId: phone.userId)
+            try phone.store().change(key) { $0.folders = [folder] }
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: phone.root.path)
+            #expect(!Offline.forgetFolder(folder.keptID))
+            #expect(Offline.keptFolders() == [folder])
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: phone.root.path)
+            #expect(Offline.forgetFolder(folder.keptID) && Offline.keptFolders().isEmpty)
         }
     }
 
@@ -1469,7 +1553,7 @@ import Testing
             let newer = try phone.place(place.nodeId)
             try phone.put(newer, "newer")
             try await cutOff(phone, try phone.place(place.nodeId), sealed, at: 1)
-            try phone.store().dropUnfinished({ $0.item == place.item }, named: [place], try phone.key())
+            try phone.store().dropUnfinished({ $0.item == place.item }, try phone.key(), coming: { _ in false }, readable: { _ in false })
             #expect(try phone.read(place) == "named")
             #expect(try phone.read(newer) == nil)
             #expect(phone.parts().map { $0.deletingLastPathComponent().lastPathComponent } == [other.versionId])

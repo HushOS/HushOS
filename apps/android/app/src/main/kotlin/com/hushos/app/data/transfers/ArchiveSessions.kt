@@ -629,7 +629,8 @@ suspend fun Vault.openArchive(item: Opened, sessions: ArchiveSessions = ArchiveS
     // Taken before the key is: a forget or a proof from here on is seen by the registry when it admits the archive.
     val scope = archiveScope(item.node.workspaceId, item.id)
     val tar = ArchiveTree.isTar(item.name, item.metadata.mime)
-    keptCopy(item)?.let { kept ->
+    // It opens the copy's card and its ends: never on the caller's thread, which is the main one for the viewer.
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { keptCopy(item) }?.let { kept ->
         // Held to every revocation the session holds, not only those since this tap: a share's folder let go of before
         // (its count moved then) keeps its copy shut, and a family's opens only through its ledger, as openVersion asks.
         if (!keptAdmits(workspace = item.node.workspaceId, node = item.id, viaFamily = true)) throw FamilyFailure(FamilyWords.OPEN_AGAIN)

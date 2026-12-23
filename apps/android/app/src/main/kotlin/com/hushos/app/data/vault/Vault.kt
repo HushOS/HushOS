@@ -2369,9 +2369,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // One gets made for an account that has none. Then as the server has it now, never the one held here.
             settingsKeyForSave()
             Auth.settings(context, api.session).key ?: throw AuthFailure("Your settings key is missing. Sign in again.")
-        } catch (_: java.io.IOException) {
-            // No answer: the keep waits for a connection, as for the file itself.
-            throw Unreachable()
+        } catch (error: Exception) {
+            // No answer: the keep waits for a connection, as for the file itself. The account's own calls say it their way.
+            if (error is java.io.IOException || error is com.hushos.app.data.account.AuthUnreachable) throw Unreachable()
+            throw error
         }
     })?.also { purgeKeptShares() }
 

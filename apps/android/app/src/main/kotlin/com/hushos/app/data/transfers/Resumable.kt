@@ -31,6 +31,8 @@ object Resumable {
     }
 
     fun retryable(error: Throwable): Boolean = when (error) {
+        // What a later HushOS sealed waits for an update, and what is damaged for the person: no connection changes either.
+        is com.hushos.app.data.drive.KeptUnsure -> error.doubt != com.hushos.app.data.drive.KeptDoubt.NEWER && error.doubt != com.hushos.app.data.drive.KeptDoubt.DAMAGED
         is Unreachable, is IOException -> true
         // Nothing was sent: a check of the family was still running, and it ends.
         is GuardLate -> true

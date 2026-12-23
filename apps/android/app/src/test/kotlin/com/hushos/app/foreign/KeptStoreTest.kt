@@ -134,6 +134,33 @@ class KeptStoreTest {
         }
     }
 
+    /*
+     * A file's newer version is here whole and its record stops anywhere, the list's own write among it; then what that keep put
+     * there is cleared. Fails if the clearing takes the newer one after the older was already sent: the file stays kept, in one
+     * or the other.
+     */
+    @Test
+    fun aKeepGivenUpAfterItsRecordFailedLeavesTheFileInOneVersion() {
+        val old = place()
+        val new = place(old.nodeId)
+        val steps = mutableListOf<String>()
+        keep(old, "old")
+        put(new, "new")
+        store(steps::add).record(entry(new, "new.txt"), key())
+        assertTrue("write list" in steps)
+        for ((stop, step) in steps.withIndex()) {
+            root.deleteRecursively()
+            keep(old, "old")
+            put(new, "new")
+            var at = 0
+            assertThrows(Stopped::class.java) { store { if (at++ == stop) throw Stopped() }.record(entry(new, "new.txt"), key()) }
+            store().drop(new, key()) { false }
+            store().recover(key())
+            val kept = named().single()
+            assertEquals("$step, $stop", if (kept == old) "old" else "new", read(kept))
+        }
+    }
+
     @Test
     fun aRemoveStoppedAnywhereNeverBringsTheFileBack() {
         val place = place()
@@ -797,9 +824,9 @@ class KeptStoreTest {
         val others = place()
         cutOff(place, sealed, 1uL)
         cutOff(others, sealed, 1uL)
-        store().dropParts(place.nodeId) { false }
+        store().dropUnfinished({ it.item == place.item }) { false }
         assertEquals(listOf(store().folder(others)), parts().map { it.parentFile })
-        store().dropParts(null) { it == others }
+        store().dropUnfinished({ true }) { it == others }
         assertEquals(1, parts().size)
         store().remove(others, key())
         assertFalse(store().folder(others).exists())

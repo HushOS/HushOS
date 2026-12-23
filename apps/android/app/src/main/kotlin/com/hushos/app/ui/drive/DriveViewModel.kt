@@ -1846,23 +1846,26 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Behind the first screen, off the main thread: thousands of kept files take seconds. Without a connection it may have to
         // wait. It reads no list, so what it runs into isn't said here: a refused drive was said by `load`, in the list's place.
         vault?.let { vault -> withContext(Dispatchers.IO) { runCatching { vault.startKept() }.onFailure { android.util.Log.w("HushOSOffline", "kept files weren't checked: ${it.javaClass.name}") } } }
+        if (ready) {
+            redraw(state.value.folders.keys)
+            // The build took in every change since the last run, so every kept file is checked against it.
+            refreshKept(Offline.entries(context).map { it.id }.toSet())
+        }
+        // Whatever became of the catalogue: what is readable here doesn't stay so for want of one.
+        sealKept(ready)
         if (!ready) return
-        redraw(state.value.folders.keys)
-        // The build took in every change since the last run, so every kept file is checked against it.
-        refreshKept(Offline.entries(context).map { it.id }.toSet())
-        sealKept()
         resealIfDue()
     }
 
     /*
      * What an earlier HushOS kept readable, sealed, one file at a time and holding nothing else back; one the disk doesn't give
-     * back comes down again, as a missing one does.
+     * back comes down again, as a missing one does, with a catalogue (`ready`) to say what of it is still there.
      */
-    private fun sealKept() {
+    private fun sealKept(ready: Boolean) {
         val vault = vault ?: return
         viewModelScope.launch {
             val again = withContext(Dispatchers.IO) { runCatching { vault.sealKept() }.onFailure { android.util.Log.w("HushOSOffline", "kept files weren't sealed: ${it.javaClass.name}") }.getOrDefault(emptySet()) }
-            if (again.isNotEmpty() && this@DriveViewModel.vault === vault) refreshKept(again)
+            if (ready && again.isNotEmpty() && this@DriveViewModel.vault === vault) refreshKept(again)
         }
     }
 
@@ -2125,7 +2128,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             val stale = quietly { vault ->
                 Offline.folders(context).filter { it.family == null && (it.shareRoot == null || withShares) && vault.keptFolderStale(it.id, it.shareRoot) }
             } ?: return@launch
-            for (folder in stale) com.hushos.app.data.TransferQueue.keep(context, folder.id, folder.name, folder = true, again = true, shareRoot = folder.shareRoot)
+            for (folder in stale) com.hushos.app.data.TransferQueue.keep(context, folder.id, folder.name, folder = true, again = true, shareRoot = folder.shareRoot, workspaceId = folder.workspaceId)
         }
     }
 
@@ -2257,7 +2260,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Retry on a file that couldn't be kept: its folder's failed files are tried again now. */
     fun retryKept(folder: Offline.Folder) = viewModelScope.launch {
         withContext(Dispatchers.IO) { Offline.retryFailures(context, folder.key) }
-        com.hushos.app.data.TransferQueue.keep(context, folder.id, folder.name, folder = true, again = true, shareRoot = folder.shareRoot, family = folder.queued())
+        com.hushos.app.data.TransferQueue.keep(context, folder.id, folder.name, folder = true, again = true, shareRoot = folder.shareRoot, family = folder.queued(), workspaceId = folder.workspaceId)
         refreshOffline()
     }
 
@@ -5958,7 +5961,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                     val mounts = state.value.shares ?: quietly { it.mountShares() }.orEmpty()
                     mounts.mapNotNull { it.root }.firstOrNull { root -> root.id == item.id || vault?.descends(item.id, root.id) == true }?.id
                 }
-                com.hushos.app.data.TransferQueue.keep(context, item.id, item.name, folder = true, shareRoot = shareRoot)
+                com.hushos.app.data.TransferQueue.keep(context, item.id, item.name, folder = true, shareRoot = shareRoot, workspaceId = item.node.workspaceId)
             }
             else {
                 com.hushos.app.data.TransferQueue.stopKeep(context, item.id, family)
@@ -5969,7 +5972,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
         if (keep && (family != null || item.node.parentId != null && ownDrive(item.node.parentId))) {
             // Queued like an upload: kept once there is a network, whether or not the app is open.
-            com.hushos.app.data.TransferQueue.keep(context, item.id, item.name, family = family)
+            com.hushos.app.data.TransferQueue.keep(context, item.id, item.name, family = family, workspaceId = item.node.workspaceId)
         } else if (keep) {
             if (state.value.transfers.any { it.kind == "keep" && it.node == item.id && !it.done }) return@launch
             val ticket = begin("keep", item.name, item.id)

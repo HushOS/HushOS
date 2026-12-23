@@ -626,7 +626,7 @@ object TransferQueue {
                         failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } }, ledger)
                 }) return Retry.GONE
             KEEP -> keep(context, failed.node ?: return Retry.GONE, failed.name, folder = failed.isFolder, again = true, shareRoot = failed.shareRoot,
-                family = failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } })
+                family = failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } }, workspaceId = failed.workspace)
             else -> return Retry.GONE
         }
         // Under the wipe's lock: a sign-out meanwhile finds the list written already, never written back after it.
@@ -648,7 +648,7 @@ object TransferQueue {
         val generation = Reservations.generation
         Reservations.whileAccount(generation) { dismissHere(context, failed) }
         // Outside that lock: the kept files' own comes before it.
-        if (failed.kind == KEEP) runCatching { dropCutOff(context, failed.node) }
+        if (failed.kind == KEEP) runCatching { GivenUp.of(failed)?.let { dropCutOff(context, it) } }
             .onFailure { android.util.Log.w("HushOS", "a dismissed keep's part stayed: ${it.javaClass.name}") }
     }
 
@@ -928,24 +928,25 @@ object TransferQueue {
     /* Stops a kept item's job (it was taken off the phone). */
     fun stopKeep(context: Context, nodeId: String, family: Family?) { WorkManager.getInstance(context).cancelUniqueWork(keepWork(nodeId, family)) }
 
-    /* `family`: the item is in that family folder, and its job opens the family itself (FamilyKeeps). */
-    fun keep(context: Context, nodeId: String, name: String, folder: Boolean = false, again: Boolean = false, shareRoot: String? = null, family: Family? = null) {
-        val request = keepRequest(nodeId, folder, shareRoot, Shared.session(context)?.let(::accountTag), family)
+    /* `family`: the item is in that family folder, and its job opens the family itself (FamilyKeeps). `workspaceId`: any other's drive (GivenUp). */
+    fun keep(context: Context, nodeId: String, name: String, folder: Boolean = false, again: Boolean = false, shareRoot: String? = null, family: Family? = null, workspaceId: String? = null) {
+        val request = keepRequest(nodeId, folder, shareRoot, Shared.session(context)?.let(::accountTag), family, workspaceId)
         // Kept by the app, never in WorkManager's database, which sign-out can't empty (JobNames).
         JobNames.of(context).put(request.id.toString(), name)
         WorkManager.getInstance(context).enqueueUniqueWork(keepWork(nodeId, family), if (again) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP, request)
     }
 
     /* A keep's job as WorkManager keeps it: the item's id, never its name. */
-    internal fun keepRequest(nodeId: String, folder: Boolean, shareRoot: String?, session: String? = null, family: Family? = null) =
+    internal fun keepRequest(nodeId: String, folder: Boolean, shareRoot: String?, session: String? = null, family: Family? = null, workspaceId: String? = null) =
         OneTimeWorkRequestBuilder<KeepWorker>()
             .setConstraints(constraints())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .setInputData(workDataOf("kind" to KEEP, "node" to nodeId, "folder" to folder, "share" to shareRoot,
-                "family" to family?.groupId?.lowercase(), "familyWorkspace" to family?.workspaceId?.lowercase()))
+                "family" to family?.groupId?.lowercase(), "familyWorkspace" to family?.workspaceId?.lowercase(), "workspace" to workspaceId?.lowercase()))
             .addTag(TAG).addTag("kind:$KEEP").addTag("node:$nodeId")
             // Its own tags, never an upload's "family:": endFamily settles uploads, endKeeps ends these.
             .apply { if (family != null) addTag(KEPT_FAMILY + family.groupId.lowercase()).addTag(KEPT_WORKSPACE + family.workspaceId.lowercase()) }
+            .apply { if (family == null && workspaceId != null) addTag(KEPT_DRIVE + workspaceId.lowercase()) }
             .apply { if (session != null) addTag(session) }
             .apply { if (folder) addTag("folder") }
             .build()
@@ -954,14 +955,31 @@ object TransferQueue {
     @Volatile internal var beforeKeepsEnd: (() -> Unit)? = null
     private const val KEPT_FAMILY = "kept-family:"
     private const val KEPT_WORKSPACE = "kept-workspace:"
+    internal const val KEPT_DRIVE = "kept-drive:"
+
+    /* A keep the person gave up, by the very place it kept in. None for one an earlier HushOS queued, which didn't say its drive: what it left goes with the month. */
+    internal class GivenUp private constructor(val nodeId: String, val folder: Boolean, val groupId: String?, val workspaceId: String) {
+        companion object {
+            fun of(tags: Set<String>): GivenUp? {
+                fun said(prefix: String) = tags.firstOrNull { it.startsWith(prefix) }?.removePrefix(prefix)
+                return if ("kind:$KEEP" !in tags) null else of(said("node:"), "folder" in tags, said(KEPT_FAMILY), said(KEPT_WORKSPACE) ?: said(KEPT_DRIVE))
+            }
+            fun of(failed: FailedTransfer): GivenUp? = of(failed.node, failed.isFolder, failed.family, failed.familyWorkspace ?: failed.workspace)
+            private fun of(nodeId: String?, folder: Boolean, groupId: String?, workspaceId: String?) =
+                if (nodeId == null || workspaceId == null) null else GivenUp(nodeId.lowercase(), folder, groupId?.lowercase(), workspaceId.lowercase())
+        }
+    }
 
     /*
      * The person gave a keep up: what had come down of the file it was at goes, once its job has stopped writing. A folder's
-     * job doesn't say which file that was, so there it goes when no other keep waits, or with the month (KeptStore.PART_DAYS).
+     * job doesn't say which file that was: there it is whatever is unfinished in that folder's drive, once no other keep waits
+     * (or it goes with the month, KeptStore.PART_DAYS), but for a file whose own row can still be tried again.
      */
-    internal fun dropCutOff(context: Context, nodeId: String?) {
-        val others = WorkManager.getInstance(context).getWorkInfosByTag("kind:$KEEP").get().any { !it.state.isFinished }
-        Offline.dropParts(context, if (others) nodeId ?: return else null)
+    internal fun dropCutOff(context: Context, keep: GivenUp) {
+        if (!keep.folder) return Offline.dropUnfinished(context, com.hushos.app.data.drive.KeptPlace.Item(keep.groupId, keep.workspaceId, keep.nodeId))
+        if (WorkManager.getInstance(context).getWorkInfosByTag("kind:$KEEP").get().any { !it.state.isFinished }) return
+        val waiting = FailedTransfers.of(context).all().filter { it.kind == KEEP }.mapNotNullTo(HashSet()) { it.node?.lowercase() }
+        Offline.dropUnfinished(context, keep.groupId, keep.workspaceId, waiting)
     }
 
     /*
@@ -1016,7 +1034,7 @@ object TransferQueue {
                 runCatching {
                     cancelled.result.get()
                     val tags = WorkManager.getInstance(context).getWorkInfoById(id).get()?.tags.orEmpty()
-                    if ("kind:$KEEP" in tags) dropCutOff(context, tags.firstOrNull { it.startsWith("node:") }?.removePrefix("node:"))
+                    GivenUp.of(tags)?.let { dropCutOff(context, it) }
                 }.onFailure { android.util.Log.w("HushOS", "a cancelled keep's part stayed: ${it.javaClass.name}") }
             }
         }
@@ -1303,7 +1321,7 @@ private fun CoroutineWorker.recordFailure(kind: String, message: String, file: S
         file = file ?: inputData.getString("file"), mime = inputData.getString("mime"), folder = inputData.getString("folder"), replacing = inputData.getString("replacing"),
         node = inputData.getString("node"), isFolder = kind == TransferQueue.KEEP && inputData.getBoolean("folder", false), shareRoot = inputData.getString("share"),
         family = inputData.getString("family"), familyWorkspace = inputData.getString("familyWorkspace"), ledger = inputData.getString("ledger"),
-        slot = inputData.getString("slot"),
+        slot = inputData.getString("slot"), workspace = inputData.getString("workspace"),
     ))
     TransferNotices.ended(applicationContext, TransferNotices.Outcome(id.toString(), jobName(), kind == TransferQueue.UPLOAD, TransferQueue.reasonWords(message), inputData.getString("folder")))
 }
@@ -1644,7 +1662,7 @@ class KeepWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                     // Stopped by its own cancel: until here it was writing. Any other stop goes on where it was.
                     runCatching {
                         if (WorkManager.getInstance(applicationContext).getWorkInfoById(id).get()?.state == androidx.work.WorkInfo.State.CANCELLED)
-                            TransferQueue.dropCutOff(applicationContext, inputData.getString("node"))
+                            TransferQueue.GivenUp.of(tags)?.let { TransferQueue.dropCutOff(applicationContext, it) }
                     }.onFailure { android.util.Log.w("HushOS", "a cancelled keep's part stayed: ${it.javaClass.name}") }
                     Result.retry()
                 }

@@ -320,14 +320,31 @@ struct KeptStore {
 
     /*
      * What is left of a file whose keep was given up (`mine`): what had come down of it, and a version put in its place that the list
-     * doesn't name (`named`, what it does).
+     * doesn't name. Never what is on its way in now: another keep of the same file, or its sealing. Nor the last whole copy of a
+     * file the list has: a change of the list that failed (`record`) may have sent the version it names, and then this one is
+     * what brings the file back, at the next keep or start. `readable`: whether an entry still to be sealed has its file.
      */
-    func dropUnfinished(_ mine: (KeptPlace) -> Bool, named: Set<KeptPlace>, _ key: KeptFileKey) throws {
+    func dropUnfinished(_ mine: (KeptPlace) -> Bool, _ key: KeptFileKey, coming: (KeptPlace) -> Bool, readable: (Offline.Entry) -> Bool) throws {
         try locked {
-            let places = try places().filter(mine)
+            // One that can't be told says nothing of what is kept: it throws, and nothing goes.
+            let entries = try current(key).entries
+            let places = try places().filter { mine($0) && !coming($0) }
             for place in places { try dropParts(place) }
-            try send(places.filter { !named.contains($0) && hasCard($0) })
+            try send(places.filter(hasCard).filter { place in
+                guard let entry = entries.first(where: place.names) else { return true }
+                return try KeptPlace(entry) != place && !isLast(entry, key, readable)
+            })
             try finish(key)
+        }
+    }
+
+    /* Whether nothing is here of the version this entry names, or it is meant to go: any other whole one is the file's last. */
+    private func isLast(_ entry: Offline.Entry, _ key: KeptFileKey, _ readable: (Offline.Entry) -> Bool) throws -> Bool {
+        guard entry.sealed == true else { return !readable(entry) }
+        guard let named = KeptPlace(entry), try !going().contains(named) else { return true }
+        switch open(named, key) {
+        case .none, .cannotTell(.damaged): return true
+        default: return false
         }
     }
 
@@ -541,8 +558,8 @@ struct KeptStore {
         return try drives.compactMap { KeptPlace(workspace: $0, node: item.id, version: item.id, family: item.groupId) }.flatMap(versions).filter(hasCard)
     }
 
-    /* One version that was put in its place and is not to be kept after all: another of the same file stays. */
-    func drop(_ place: KeptPlace, _ key: KeptFileKey) throws {
+    /* A pair that isn't what the file it was sealed from is (`seal`, which has that one in hand). */
+    private func discard(_ place: KeptPlace, _ key: KeptFileKey) throws {
         try locked {
             try send([place])
             try finish(key)
@@ -571,9 +588,9 @@ struct KeptStore {
         switch open(place, key) {
         case .there(let copy):
             if try !copy.card.sealedHere || compare(copy) { return true }
-            try drop(place, key)
+            try discard(place, key)
         case .none: break
-        case .cannotTell(.damaged): try drop(place, key)
+        case .cannotTell(.damaged): try discard(place, key)
         case .cannotTell(.newer): return false
         case .cannotTell(let doubt): throw doubt
         }

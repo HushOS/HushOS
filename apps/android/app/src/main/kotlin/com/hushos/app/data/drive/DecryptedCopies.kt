@@ -35,10 +35,13 @@ object DecryptedCopies {
         Thread({ runCatching { dropOpened(cache, since) } }, "HushOSOpened").start()
     }
 
-    /* Every such copy written before `since`, or in the future (the clock was set back). */
-    fun dropOpened(cache: File, since: Long, now: Long = System.currentTimeMillis()) {
+    /*
+     * Every such copy written before `since`, or in the future (the clock was set back): `now` is asked at each, after when it was
+     * written, since this process may be making one meanwhile.
+     */
+    fun dropOpened(cache: File, since: Long, now: () -> Long = System::currentTimeMillis) {
         for (name in listOf("opened", "files")) for (copy in File(cache, name).walkBottomUp())
-            if (copy.isFile && copy.lastModified().let { it < since || it > now }) copy.delete()
+            if (copy.isFile && copy.lastModified().let { it < since || it > now() }) copy.delete()
     }
 
     /*

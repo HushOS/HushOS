@@ -148,7 +148,8 @@ public enum Offline {
     /* The folder stops being kept and every file kept with it goes; files kept on their own stay. False when anything of it is still here. */
     @discardableResult
     public static func forgetFolder(_ at: KeptID) -> Bool {
-        changing { keptFolders().filter { $0.keptID.isSame(at) }.map { forget(folder: $0) }.allSatisfy { $0 } } ?? false
+        // A list that can't be told may have it still.
+        changing { isKnown() && keptFolders().filter { $0.keptID.isSame(at) }.map { forget(folder: $0) }.allSatisfy { $0 } } ?? false
     }
 
     /* Its files first, then the folder: one cut short is still a kept folder, whose files come again or go with it. False when anything of it is still here. */
@@ -160,11 +161,10 @@ public enum Offline {
             let gone = forget(brought)
             // One that couldn't go is still kept with it, and is asked for with it again.
             guard isKnown(), entries(of: folder).isEmpty else { return false }
-            writeFolders(allFolders().filter { $0 != folder })
+            guard writeFolders(allFolders().filter { $0 != folder }) else { return false }
             let left = keepFailures()
             let mine = Set(keepFailures(in: folder.keptID).map(\.keptID.key))
-            writeFailures(left.filter { !mine.contains($0.key) })
-            return gone
+            return writeFailures(left.filter { !mine.contains($0.key) }) && gone
         } ?? false
     }
 
@@ -507,14 +507,15 @@ public enum Offline {
         }
     }
 
-    /* This copy goes. False when anything of it is still here. */
+    /* This copy goes. False when anything of it is still here, or may be: a list that can't be told says nothing of it. */
     @discardableResult
     public static func forget(_ at: KeptID) -> Bool {
         changing { () -> Bool in
+            guard isKnown() else { return false }
             let gone = entries().filter { $0.keptID.isSame(at) }.map { forget($0) }.allSatisfy { $0 }
-            // What a keep that never finished left, with no entry to name it.
-            dropUnfinished(at)
-            return gone
+            // What a keep that never finished left, with no entry to name it: in every drive, for one kept before that was recorded.
+            // One on its way in too: a person's Remove outranks it.
+            return dropUnfinished({ $0.nodeId == at.id && $0.groupId == at.groupId && (at.workspaceId == nil || $0.workspaceId == at.workspaceId) }, coming: { _ in false }) && gone
         } ?? false
     }
 
@@ -588,15 +589,19 @@ public enum Offline {
 
     /*
      * What a keep that was given up left of a file nothing else keeps: what had come down of it, and a version put in its place that
-     * never got as far as the list. Not named is not proof while nothing can be said of what is kept.
+     * never got as far as the list. In its own drive alone: with none said, what it left goes as any part does (KeptStore.partLife).
      */
     public static func dropUnfinished(_ at: KeptID) {
-        let id = at.id.lowercased(), family = at.groupId?.lowercased(), drive = at.workspaceId?.lowercased()
-        _ = changing { () -> Void in
-            guard let kept = KeptLists.sealed else { return }
-            try? kept.store.dropUnfinished({ $0.nodeId == id && $0.groupId == family && (drive == nil || $0.workspaceId == drive) },
-                                           named: Set(kept.entries.compactMap(KeptPlace.init)), kept.key)
-        }
+        guard at.workspaceId != nil else { return }
+        dropUnfinished({ $0.nodeId == at.id && $0.groupId == at.groupId && $0.workspaceId == at.workspaceId }, coming: KeptLists.isComing)
+    }
+
+    @discardableResult
+    private static func dropUnfinished(_ mine: (KeptPlace) -> Bool, coming: (KeptPlace) -> Bool) -> Bool {
+        changing { () -> Bool in
+            guard let kept = KeptLists.sealed else { return isKnown() }
+            return (try? kept.store.dropUnfinished(mine, kept.key, coming: coming, readable: isHere)) != nil
+        } ?? false
     }
 
     /*

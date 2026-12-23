@@ -293,7 +293,7 @@ object Offline {
             throw java.io.IOException("The copy isn't here to be kept.")
         }
         if (there && reached < earlier.seq) {
-            if (!earlier.versionId.equals(versionId, ignoreCase = true)) KeptLists.with(context) { store.drop(place!!, this.key) }
+            if (!earlier.versionId.equals(versionId, ignoreCase = true)) KeptLists.with(context) { store.drop(place!!, this.key) { isHere(context, it) } }
             else if (via != null && earlier.via != via) write(context, list.filterNot(key::names) + earlier.copy(via = via))
             return@synchronized
         }
@@ -400,8 +400,14 @@ object Offline {
         if (places.isNotEmpty()) KeptLists.with(context) { store.remove(places, key) }
     }
 
-    /* A keep was cancelled: what had come down of its file goes, or of every file whose keep isn't under way (null). */
-    fun dropParts(context: Context, nodeId: String?) { KeptLists.sealed(context)?.store?.dropParts(nodeId, KeptLists::isComing) }
+    /* A keep of `file` was given up: what had come down of it goes. */
+    internal fun dropUnfinished(context: Context, file: KeptPlace.Item) = dropUnfinished(context) { it.item == file }
+
+    /* A folder's was, and which file it was at isn't known: whatever is unfinished in its drive goes, but for `waiting` (items), which go on from theirs. */
+    internal fun dropUnfinished(context: Context, groupId: String?, workspaceId: String, waiting: Set<String>) =
+        dropUnfinished(context) { it.groupId == groupId && it.workspaceId == workspaceId && it.nodeId !in waiting }
+
+    private fun dropUnfinished(context: Context, mine: (KeptPlace) -> Boolean) { KeptLists.sealed(context)?.store?.dropUnfinished(mine, KeptLists::isComing) }
 
     private fun hasSealed(context: Context, place: KeptPlace): Boolean = KeptLists.sealed(context)?.store?.has(place) == true
 
@@ -418,12 +424,15 @@ object Offline {
     /* Whether the list has exactly this version of `item`, and it is here. A newer one that a stop left unnamed is still to be recorded. */
     fun isUpToDate(context: Context, entry: Entry, item: Opened): Boolean = entry.versionId.equals(item.node.currentVersion?.id, ignoreCase = true) && isHere(context, entry)
 
-    /* What came down of `key` that nothing records, put in its place sealed and never on the list: a newer version of one that is kept, or all there is. */
+    /*
+     * What came down of `key` that nothing records, put in its place sealed and never on the list: a newer version of one that is
+     * kept, or all there is of one that isn't. It stays while the kept one can't be had any more (KeptStore.drop).
+     */
     internal fun dropUnrecorded(context: Context, key: Key, versionId: String) = synchronized(LOCK) {
         if (!isKnown(context)) return@synchronized
         val entry = recorded(context).firstOrNull(key::names)
         key.workspaceId?.let { KeptPlace.of(it, key.id, versionId, key.groupId) }?.takeIf { it.versionId != entry?.versionId?.lowercase() && hasSealed(context, it) }
-            ?.let { place -> KeptLists.with(context) { store.drop(place, this.key) } }
+            ?.let { place -> KeptLists.with(context) { store.drop(place, this.key) { isHere(context, it) } } }
         Unit
     }
 

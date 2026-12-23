@@ -1364,6 +1364,19 @@ class DriveViewModelTest {
         assertTrue(kept.walk().none { it.name == "card" })
     }
 
+    /* The server doesn't answer for the drive's list: a file an earlier HushOS kept readable is sealed all the same. */
+    @Test
+    fun whatIsReadableIsSealedWithoutACatalogue() {
+        val app = RuntimeEnvironment.getApplication()
+        val vault = model.currentVault!!
+        eventually("nothing is being sealed") { com.hushos.app.data.drive.KeptLists.sealed(app) != null }
+        val file = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { com.hushos.app.data.drive.keepReadable(app, vault.resolve(photo), "photo".toByteArray()) }
+        server.changePagesLeft = 0
+        begin("buildCatalogue")
+        eventually("it is sealed") { !file.exists() }
+        assertEquals(listOf(true), com.hushos.app.data.drive.Offline.entries(app).map { it.sealed })
+    }
+
     /*
      * A file was opened, then saved here as a new version, and is handed on from a row no listing has drawn again yet: what
      * goes out is the new version, though the old one's copy is still on disk. Fails if a photo whose location was just
