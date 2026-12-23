@@ -62,10 +62,12 @@ extension Vault {
      */
     func settledStanding(_ ref: NodeRef, isFolder: Bool) async throws -> KeptStanding {
         guard case .unnamed = keptStanding(ref) else { return keptStanding(ref) }
-        guard try await answersGone(ref, isFolder: isFolder) else { return .unknown }
-        // Refused as a whole: no answer about this one, so it is asked about again at the next look.
-        do { _ = try await api.changes(workspaceId: ref.workspaceId, since: 0, limit: 1) } catch DriveAPIError.notFound { throw DriveAPIError.transport(DriveAPIError.noReply) }
-        return try await answersGone(ref, isFolder: isFolder) ? .gone : .unknown
+        do {
+            try await surely(served: { try await familyServed(ref.workspaceId) }) {
+                if try await answersGone(ref, isFolder: isFolder) { throw DriveAPIError.itemGone }
+            }
+        } catch where DiskSaver<Vault>.gone(error) { return .gone }
+        return .unknown
     }
 
     /* How many live items in this family folder, at any depth, don't open here: what keeping it leaves out. */

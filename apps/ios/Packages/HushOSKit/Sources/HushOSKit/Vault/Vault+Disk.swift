@@ -47,6 +47,13 @@ extension Vault: DiskDrive {
         _ = try await ownChanges(now.workspaceId, since: now.changeSeq ?? 0, limit: 1)
     }
 
+    /* The same of a family folder. Only the server's own no says that it is refused; either way nothing is known of what is in it. */
+    func familyServed(_ workspaceId: String, at cursor: Int = 0) async throws {
+        do { _ = try await api.changes(workspaceId: workspaceId, since: cursor, limit: 1, certain: true) } catch DriveAPIError.notFound, DriveAPIError.trashed {
+            throw DriveAPIError.transport(DriveAPIError.noReply)
+        }
+    }
+
     /* How often the drive was refused, as heard by this vault and by every process; nil when the shared count can't be read. */
     private func refusalsHeard() -> [UInt64]? {
         guard let mirror else { return [driveRefusals] }

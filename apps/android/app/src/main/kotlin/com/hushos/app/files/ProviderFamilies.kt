@@ -4,6 +4,7 @@ import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.webkit.MimeTypeMap
 import com.hushos.app.data.families.AreaWrite
+import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.kept
 import com.hushos.app.data.drive.copyKept
 import com.hushos.app.data.drive.inPlace
@@ -17,6 +18,7 @@ import com.hushos.app.data.families.FamilyView
 import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.drive.FilesRoots
 import com.hushos.app.data.drive.NotAuthenticated
+import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.keepKey
 import com.hushos.app.data.drive.keptCopy
 import com.hushos.app.data.drive.Offline
@@ -379,7 +381,7 @@ class ProviderFamilies internal constructor(
             } catch (error: Exception) {
                 // Gone or in the trash for good (the server said so; a failure to answer stays silent): its rows forgotten,
                 // and Files told, the folder's listing and the one above it, so it shows neither the folder nor its children.
-                if (com.hushos.app.data.families.FamilyUploads.folderGone(error)) {
+                if (saidGone(error) && goneSurely(doc)) {
                     val parent = vault.item(doc.workspaceId, doc.nodeId)?.node?.parentId
                     for (row in vault.nodes.rowsIn(doc.workspaceId)) if (row.node.parentId == doc.nodeId) vault.forget(row.node.workspaceId, row.id)
                     vault.forget(doc.workspaceId, doc.nodeId)
@@ -398,6 +400,13 @@ class ProviderFamilies internal constructor(
         }
         return told
     }
+
+    /* Whether the server itself says that a folder is gone or in the trash. */
+    private fun saidGone(error: Throwable?): Boolean = (error is NotFound && error.said) || (error as? ApiError)?.code == "trashed"
+
+    /* Whether the server serves the family folder and then says so again: of one it refuses, it says so of everything in it. */
+    private fun goneSurely(doc: FamilyDoc.Node): Boolean =
+        runCatching { vault.api.changes(doc.workspaceId, 0, 1) }.isSuccess && saidGone(runCatching { relist(doc.workspaceId, doc.nodeId) }.exceptionOrNull())
 
     /* Each row's mark as the family's member list judges it (the app's family rows), in the mark's own word. */
     private fun summaries(groupId: String, items: List<Opened>): List<String?> =

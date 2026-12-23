@@ -725,6 +725,38 @@ class ProviderFamiliesTest {
     }
 
     /*
+     * A family folder Files shows doesn't answer the next poll: Files is told that it is gone only for the server's own word,
+     * from a family folder it serves, and is told of nothing for any other answer. Fails if a refused family folder, a 404
+     * from something in between, an error or no answer closes the folder in Files.
+     */
+    @Test
+    fun aPollTakesAFamilyFolderForGoneOnlyByTheServersWord() {
+        for (answer in listOf("refused", "no words", "other words", "busy", "no answer", "gone")) {
+            val vault = Vault(app, DriveApi(Shared.session(app)!!))
+            val families = ProviderFamilies(vault, FamilySync(vault, sweeps = false, tellsFiles = false)) { 0L }
+            val top = FamilyDoc.Node(family.groupId, family.workspaceId, family.rootId)
+            families.children(top)
+            assertEquals(emptyList<FamilyDoc.Node>(), families.refreshShown(60_000L))
+            val inner = server.extraRoutes!!
+            val gone = 404 to org.json.JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
+            server.extraRoutes = { method, segments, query, body ->
+                when {
+                    segments.last() == "changes" && answer == "refused" -> gone
+                    segments != listOf("drive", "nodes", family.rootId, "children") -> inner(method, segments, query, body)
+                    answer == "no words" -> 404 to org.json.JSONObject()
+                    answer == "other words" -> 404 to org.json.JSONObject().put("message", "Not found.")
+                    answer == "busy" -> 503 to org.json.JSONObject().put("message", "Try again.")
+                    answer == "no answer" -> throw java.io.IOException("dropped")
+                    else -> gone
+                }
+            }
+            val told = try { families.refreshShown(60_000L) } finally { server.extraRoutes = inner }
+            assertEquals(answer, if (answer == "gone") listOf(top) else emptyList(), told)
+            assertEquals(answer, answer != "gone", vault.item(family.workspaceId, family.rootId) != null)
+        }
+    }
+
+    /*
      * An editor holds a family file open when the family's check gets no answer (the root goes read only): what it wrote is
      * queued, not deleted, its job waits while the family can't be checked, and it lands once the family is accepted
      * again. Fails if a transient refusal drops the only edited copy.

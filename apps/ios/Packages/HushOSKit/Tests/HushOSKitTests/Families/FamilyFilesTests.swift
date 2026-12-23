@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import HushOSKit
 
@@ -1444,6 +1445,43 @@ extension OnFakeDrive {
             s.server.put(try #require(s.server.node(f.photo.id)).with(parentId: f.rootId))
             let trashed = try #require(try await s.source.changes(since: anchor), "a child of a folder trashed in the batch was retried")
             #expect(trashed.deleted.contains(FamilyFileIds.item(NodeRef(workspaceId: f.workspaceId, nodeId: childId))))
+        }
+
+        /*
+         * The folder of a file that changed doesn't answer, twice over: the file leaves the location only for the server's own
+         * word that the folder is gone, from a family folder it serves. Then the folder answers again, and the file is there.
+         * Fails if a refused family folder, a 404 from something in between, an error or no answer takes the file out of Files.
+         */
+        @Test(arguments: ["gone", "refused", "no words", "other words", "busy", "no answer"])
+        func aFileLeavesOnlyForTheServersWordAboutItsFolder(answer: String) async throws {
+            let s = try await Self.source()
+            defer { s.phone.done() }
+            _ = try await s.source.folders()
+            let f = s.family
+            let anchor = FamilyAnchor(folders: [f.workspaceId: .init(root: f.rootId, cursor: 0)])
+            let photo = FamilyFileIds.item(f.photo.ref)
+            let gone: (Int, Any) = (404, ["code": "not-found", "message": "This item no longer exists."])
+            let refusing = OSAllocatedUnfairLock(initialState: false)
+            s.server.keptRoute = { method, rest, _, _ in
+                // The feed that names the file is served, and refused from then on.
+                if rest.last == "changes" { return refusing.withLock { $0 } ? gone : nil }
+                guard method == "GET", rest == ["nodes", f.rootId, "children"] else { return nil }
+                refusing.withLock { $0 = answer == "refused" }
+                switch answer {
+                case "no words": return (404, [String: Any]())
+                case "other words": return (404, ["message": "Not found."])
+                case "busy": return (503, ["message": "Try again."])
+                case "no answer": return (0, [String: Any]())
+                default: return gone
+                }
+            }
+            for time in 1 ... 2 {
+                refusing.withLock { $0 = false }
+                let changes = try? await s.source.changes(since: anchor)
+                #expect(changes?.deleted.contains(photo) == (answer == "gone" && time == 2 ? true : nil), "\(answer), asked for the \(time). time")
+            }
+            s.server.keptRoute = nil
+            #expect(try #require(try await s.source.changes(since: anchor)).updated.contains { $0.ref == f.photo.ref })
         }
 
         /*
