@@ -913,6 +913,7 @@ private struct LinkCard: View {
             }
         }
         .padding(.vertical, Alpine.Space.s2)
+        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }  // Else it starts at the button's words.
         .sheet(isPresented: $options) {
             LinkOptionsSheet(item: item, link: link, turnOff: { options = false; confirmOff = true }, changed: changed).environment(store)
         }

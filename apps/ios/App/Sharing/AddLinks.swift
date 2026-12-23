@@ -274,6 +274,7 @@ struct AddLinkCard: View {
             }
         }
         .padding(.vertical, Alpine.Space.s2)
+        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }  // Else it starts at the button's words.
     }
 
     private func copy() {
