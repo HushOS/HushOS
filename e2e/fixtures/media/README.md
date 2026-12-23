@@ -7,3 +7,9 @@ ffmpeg -f lavfi -i testsrc=size=160x120:rate=10 -f lavfi -i sine=frequency=440:s
 ```
 
 WebM, not MP4: Playwright's Chromium has no H.264.
+
+`clip.mts`: a second of the same picture (H.264, 64x48) and two of the tone (AAC), as a camera's transport stream, whose clock starts at 1.8 seconds. For `apps/web/src/lib/viewers/video-length.test.ts`:
+
+```sh
+ffmpeg -f lavfi -i testsrc=size=64x48:rate=5:d=1 -f lavfi -i sine=frequency=440:sample_rate=48000:d=2 -c:v libx264 -preset veryslow -crf 40 -c:a aac -b:a 24k -f mpegts clip.mts
+```

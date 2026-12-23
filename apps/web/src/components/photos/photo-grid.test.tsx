@@ -83,6 +83,27 @@ test('a family’s photo is marked before the family is known, by its folder’s
     expect(names()).toEqual([undefined, undefined]);
 });
 
+test('a video without a picture is told from a photo without one, whether its length is known or not', () => {
+    const those = photos(null);
+    const one = those.at(0);
+    const as = (over: object) =>
+        ({
+            ...those,
+            at: (photo: number) => ({ ...those.at(photo), ...(photo ? {} : over) }),
+        }) as Photos;
+    const marks = () =>
+        [...document.querySelector('[data-photo=mine]')!.querySelectorAll('svg')].map((mark) =>
+            [...mark.classList].find((name) => name.startsWith('lucide-')),
+        );
+    const { rerender } = render(grid(as({}), null));
+    expect([one.kind, marks()]).toEqual(['picture', ['lucide-image']]);
+    rerender(grid(as({ kind: 'video', lengthMs: 83_000 }), null));
+    expect(marks()).toEqual(['lucide-play']);
+    expect(document.querySelector('[data-photo=mine]')!.textContent).toBe('1:23');
+    rerender(grid(as({ kind: 'video', lengthMs: null }), null));
+    expect(marks()).toEqual(['lucide-play']);
+});
+
 test('the page left, no picture is wanted any more', () => {
     const { unmount } = render(grid(photos(null), null));
     vi.advanceTimersByTime(1_000);

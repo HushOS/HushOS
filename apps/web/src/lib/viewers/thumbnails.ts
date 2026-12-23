@@ -4,6 +4,7 @@ import type { Rendered } from '@hushos/drive/transfers';
 import { useSyncExternalStore } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
 import { driveApi } from '@/lib/drive/drive-api';
+import { kindOf } from '@/lib/images/photo-value';
 import { previewKind } from '@/lib/viewers/previews';
 
 /*
@@ -35,19 +36,22 @@ const RENDER_CONCURRENCY = 2;
  */
 let worker: Worker | null = null;
 let nextJob = 1;
-const jobs = new Map<number, { resolve: (made: Rendered) => void }>();
+type Told = { id: number } & ({ length: number | null } | { blob: Blob | null });
+const jobs = new Map<
+    number,
+    { lengthMs: number | null; resolve: (picture: Blob | null) => void }
+>();
 function renderer() {
     if (worker) return worker;
     worker = new Worker(new URL('./thumbnail.worker.ts', import.meta.url), { type: 'module' });
-    worker.onmessage = ({
-        data: { id, blob, length },
-    }: MessageEvent<{ id: number; blob: Blob | null; length?: number }>) => {
-        jobs.get(id)?.resolve({ picture: blob, lengthMs: lengthOf(length) });
-        jobs.delete(id);
+    worker.onmessage = ({ data }: MessageEvent<Told>) => {
+        const job = jobs.get(data.id);
+        if (!job) return;
+        if ('length' in data) job.lengthMs = lengthOf(data.length);
+        else job.resolve(data.blob);
     };
     worker.onerror = () => {
-        for (const job of jobs.values()) job.resolve(NOTHING);
-        jobs.clear();
+        for (const job of jobs.values()) job.resolve(null);
         worker?.terminate();
         worker = null;
     };
@@ -59,24 +63,26 @@ export function preloadThumbnailer() {
     renderer().postMessage({ kind: 'preload' });
 }
 
-const NOTHING: Rendered = { picture: null, lengthMs: null };
 /* As a photo's value holds it (packages/crypto/src/drive/photo.ts), from seconds; one that isn't known, or never ends, is null. */
-function lengthOf(seconds = 0) {
-    const ms = Math.round(seconds * 1000);
+function lengthOf(seconds: number | null) {
+    const ms = Math.round((seconds ?? 0) * 1000);
     return ms > 0 && ms <= 0xffffffff ? ms : null;
 }
 
-function renderInWorker(kind: 'image' | 'pdf' | 'video', file: Blob) {
+function renderInWorker(kind: 'image' | 'pdf' | 'video' | 'length', file: Blob) {
     return new Promise<Rendered>((resolve) => {
         const id = nextJob++;
         const timer = setTimeout(() => {
-            jobs.delete(id);
-            resolve(NOTHING);
+            // Out of time: the length if it was read, and nothing more is.
+            worker?.postMessage({ kind: 'stop', id });
+            jobs.get(id)?.resolve(null);
         }, RENDER_TIMEOUT_MS);
         jobs.set(id, {
-            resolve: (made) => {
+            lengthMs: null,
+            resolve(picture) {
                 clearTimeout(timer);
-                resolve(made);
+                jobs.delete(id);
+                resolve({ picture, lengthMs: this.lengthMs });
             },
         });
         renderer().postMessage({
@@ -202,7 +208,10 @@ export async function renderThumbnail(file: File, mime: string | null): Promise<
                 return renderInWorker('pdf', file);
             });
         default:
-            return null;
+            // A video Photos shows and the viewer doesn't (MKV, MTS) has no picture, only a length.
+            return kindOf(file.name, mime ?? '') === 'video'
+                ? limited(() => renderInWorker('length', file))
+                : null;
     }
 }
 

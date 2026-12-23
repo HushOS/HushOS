@@ -510,6 +510,7 @@ const Tile = memo(function Tile({
     onKey: (event: KeyboardEvent) => void;
 }) {
     const url = usePicture(pictures, versionId);
+    const Kind = video ? PlayIcon : ImageIcon;
     const says = [name, length, familyId && `in ${familyName}`].filter(Boolean).join(', ');
     return (
         <div
@@ -537,7 +538,7 @@ const Tile = memo(function Tile({
                     />
                 ) : (
                     !pictured && (
-                        <ImageIcon
+                        <Kind
                             aria-hidden="true"
                             className="m-auto size-6 stroke-[1.75] text-muted-foreground"
                         />
@@ -551,7 +552,7 @@ const Tile = memo(function Tile({
                         className="absolute bottom-1.5 left-1.5"
                     />
                 )}
-                {video && (
+                {video && (length || pictured) && (
                     <span
                         aria-hidden="true"
                         className={cn(
