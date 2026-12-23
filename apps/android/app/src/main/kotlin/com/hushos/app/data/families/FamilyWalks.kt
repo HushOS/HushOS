@@ -348,10 +348,12 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
         val inBatch = work.nodes.map { it.node.id }.toSet()
         for (parentId in work.nodes.mapNotNull { it.node.parentId }.toSet()) {
             if (parentId in inBatch || parentId in refusedNow || (areaLedger.nodeKey(ws, parentId)?.epoch ?: 0uL) >= epoch) continue
-            openWalkParent(ws, parentId, checkStop)
+            val served = openWalkParent(ws, parentId, checkStop)
             // Its folder is what doesn't open, though this phone may still hold the key it had before. The top's own folder has its old key all along.
             val held = areaLedger.nodeKey(ws, parentId)?.epoch
             val below = work.nodes.any { it.node.parentId == parentId && !it.node.id.equals(rootId, ignoreCase = true) }
+            // It opens, and the server hasn't taken its new key: what is in it waits with it.
+            if (below && held != null && served != null && served < epoch) { refusedNow.add(parentId); continue }
             if (below && (held == null || held < epoch)) look.owes(parentId) else if (held == null) look.shut(parentId)
         }
         // Only nodes whose parent's key at the target is the server's already: never one beside its parent in the same
@@ -526,12 +528,15 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
  * route refuses (409 `trashed`), and only folders with a `trashedAt` of their own are in the trash listing, so its row and
  * every row above it up to one the ledger already holds at the epoch it is served at come from the folder's change feed
  * (state from cursor 0: every live, trashed or nested row once), and are opened from the top down. A row that won't open
- * leaves its children to wait.
+ * leaves its children to wait. Answers the epoch of its key as the server has it; null where that couldn't be had.
  */
-internal fun Vault.openWalkParent(ws: String, parentId: String, checkStop: () -> Unit = {}) {
+internal fun Vault.openWalkParent(ws: String, parentId: String, checkStop: () -> Unit = {}): ULong? {
     try {
-        listChildren(parentId, ws)
-        return
+        val page = api.children(parentId, ws, null)
+        if (page.folder.workspaceId != ws || page.folder.id != parentId) throw ApiError(502, "HushOS answered with a different folder.")
+        openFolder(page, ws)
+        // The row's own number: one that doesn't open leaves the key held before.
+        return page.folder.keyEpoch
     } catch (error: Exception) {
         if (error is NotAuthenticated || error is Unreachable) throw error
     }
@@ -560,14 +565,15 @@ internal fun Vault.openWalkParent(ws: String, parentId: String, checkStop: () ->
             api.changes(ws, cursor)
         } catch (error: Exception) {
             if (error is NotAuthenticated || error is Unreachable) throw error
-            return
+            return null
         }
         for (change in feed.changes) change.node?.takeIf { it.workspaceId.equals(ws, ignoreCase = true) }?.let { rows[it.id.lowercase()] = it }
         found = chain()
         if (!feed.hasMore || feed.nextCursor <= cursor) break
         cursor = feed.nextCursor
     }
-    for (row in (found ?: chain() ?: return).asReversed()) runCatching { open(row, replace = true) }
+    for (row in (found ?: chain()).orEmpty().asReversed()) runCatching { open(row, replace = true) }
+    return rows[parentId.lowercase()]?.keyEpoch
 }
 
 /*

@@ -175,7 +175,7 @@ extension Vault {
         var after: String?
         repeat {
             let page = try await api.rotationWork(workspaceId: look.workspaceId, nodeId: look.rootId, after: after)
-            if page.rotation.done { return false }
+            if page.done { return false }
             left += page.nodes.map { LeftItem(id: $0.node.id.lowercased(), parentId: $0.node.parentId?.lowercased(), changeSeq: $0.node.changeSeq ?? 0) }
             after = page.nextCursor == after ? nil : page.nextCursor
         } while after != nil

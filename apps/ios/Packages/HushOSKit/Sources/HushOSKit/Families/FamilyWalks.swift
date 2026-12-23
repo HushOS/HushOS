@@ -288,10 +288,16 @@ extension Vault {
                 let inWork = Set(work.nodes.map { $0.node.id.lowercased() })
                 for parent in Set(work.nodes.compactMap { $0.node.parentId?.lowercased() }).sorted()
                     where !inWork.contains(parent) && !waiting.contains(parent) && areaLedger.nodeKey(workspaceId: workspaceId, nodeId: parent).map({ $0.epoch < epoch }) ?? true {
-                    try await openWalkParent(parent, in: workspaceId, checkStop: checkStop)
+                    let served = try await openWalkParent(parent, in: workspaceId, checkStop: checkStop)
                     // Its folder is what doesn't open, though this phone may still hold the key it had before. The top's own folder has its old key all along.
                     let held = areaLedger.nodeKey(workspaceId: workspaceId, nodeId: parent)?.epoch
                     let below = work.nodes.contains { $0.node.parentId?.lowercased() == parent && $0.node.id.lowercased() != rootId.lowercased() }
+                    // It opens, and the server hasn't taken its new key: what is in it waits with it.
+                    if below, held != nil, let served, served < epoch {
+                        waiting.insert(parent)
+                        waitBelow()
+                        continue
+                    }
                     if below, held.map({ $0 < epoch }) ?? true { look.owes(parent) } else if held == nil { look.shut(parent) }
                 }
                 var candidates = work.nodes.filter { $0.shares.isEmpty && $0.links.isEmpty }
@@ -655,10 +661,11 @@ extension Vault {
      * found with every folder above it through the folder's change feed, read from its start with no
      * page cap, and opened from the top down. A row that won't open leaves its children to wait.
      */
-    func openWalkParent(_ parentId: String, in workspaceId: String, checkStop: @Sendable () throws -> Void) async throws {
+    @discardableResult
+    func openWalkParent(_ parentId: String, in workspaceId: String, checkStop: @Sendable () throws -> Void) async throws -> UInt64? {
         do {
             try await openFolderChain(parentId, in: workspaceId)
-            return
+            return areaLedger.nodeKey(workspaceId: workspaceId, nodeId: parentId)?.epoch
         } catch {
             if case DriveAPIError.notAuthenticated = error { throw error }
             if FamilySync.transient(error) { throw error }
@@ -686,7 +693,7 @@ extension Vault {
             } catch {
                 if case DriveAPIError.notAuthenticated = error { throw error }
                 if FamilySync.transient(error) { throw error }
-                return
+                return nil
             }
             for change in page.changes {
                 if let node = change.node, node.workspaceId.lowercased() == workspaceId.lowercased() { rows[node.id.lowercased()] = node }
@@ -695,6 +702,7 @@ extension Vault {
             cursor = page.nextCursor
         }
         for row in line() ?? [] { _ = try? open(row, replacing: true) }
+        return rows[parentId.lowercased()]?.keyEpoch
     }
 
     /* A work node as the core re-keys it (RotatingNode), wrapped under its folder's key at the epoch `under`. */
