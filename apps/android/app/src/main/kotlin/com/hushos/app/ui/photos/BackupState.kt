@@ -59,6 +59,10 @@ data class BackupCard(
     /* The folder a question is about, and who can open it. */
     val folder: Pair<String, String>? = null,
     val reasons: List<String> = emptyList(),
+    /* Only tells: it stays until the person closes it. */
+    val closes: Boolean = false,
+    /* Whether anything can be said now of who sees new photos: the row that says so goes when not. */
+    val whoKnown: Boolean = true,
 )
 
 /* `quiet`: never the blue button, where keeping on is what most people want. */
@@ -129,12 +133,12 @@ object BackupWords {
     private fun folder(name: String, matter: BackupMatter): BackupCard = when (matter) {
         is BackupMatter.MorePeople -> BackupCard(BackupMark.PEOPLE, "More people can see $name", "${matter.by ?: "Someone"} shared it with ${matter.with}. $WAITING")
         is BackupMatter.NewPhone -> BackupCard(BackupMark.PEOPLE, "Keep backing up to this folder?", "$WAITING The people below will see them, with location and time.", folder = name to matter.who)
-        is BackupMatter.Joined -> BackupCard(BackupMark.PEOPLE, "${matter.name} can now see $name", "New in ${matter.family}.")
+        is BackupMatter.Joined -> BackupCard(BackupMark.PEOPLE, "${matter.name} can now see $name", "New in ${matter.family}.", closes = true)
         BackupMatter.InTrash -> BackupCard(BackupMark.TRASH, "Your backup folder is in the Trash", WAITING)
-        BackupMatter.Gone -> BackupCard(BackupMark.PROBLEM, "Your backup folder is gone", WAITING)
+        BackupMatter.Gone -> BackupCard(BackupMark.PROBLEM, "Your backup folder is gone", WAITING, whoKnown = false)
         BackupMatter.CannotAdd -> BackupCard(BackupMark.PROBLEM, "You can’t add to $name any more", WAITING)
-        BackupMatter.CannotOpen -> BackupCard(BackupMark.PROBLEM, "You can’t open $name any more", WAITING)
-        BackupMatter.Unchecked -> BackupCard(BackupMark.WAITING, "Couldn’t check who can open $name", "New photos wait until HushOS can.")
+        BackupMatter.CannotOpen -> BackupCard(BackupMark.PROBLEM, "You can’t open $name any more", WAITING, whoKnown = false)
+        BackupMatter.Unchecked -> BackupCard(BackupMark.WAITING, "Couldn’t check who can open $name", "New photos wait until HushOS can.", whoKnown = false)
         BackupMatter.NeedsUpdate -> BackupCard(BackupMark.WAITING, "Update HushOS", "To keep backing up to $name.")
     }
 

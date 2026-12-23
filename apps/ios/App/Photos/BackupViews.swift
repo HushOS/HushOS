@@ -80,11 +80,20 @@ struct BackupStatusView: View {
     let rows: BackupRows
     let press: BackupPresses
     var actions: [BackupAction] = []
+    var onClose: () -> Void = {}
 
     var body: some View {
         List {
             Section {
-                status.alpineRow()
+                HStack(spacing: Alpine.Space.s2) {
+                    status
+                    if card.closes {
+                        Spacer(minLength: 0)
+                        Button("Close", systemImage: "xmark", action: onClose).labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(Alpine.inkMuted)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                }
+                .alpineRow()
                 // The folder a question is about, with who can open it: pressed, another one can be chosen.
                 if let folder = card.folder {
                     Button(action: press.onFolder) { SettingsRow(title: folder.name, note: folder.who, end: .opens) }.alpineRow()
@@ -94,7 +103,7 @@ struct BackupStatusView: View {
             if !actions.isEmpty {
                 Section { ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in BackupButton(action: action, blue: index == 0 && !action.quiet) } }
             }
-            BackupRowsSection(rows: rows, press: press, running: true)
+            BackupRowsSection(rows: rows, press: press, running: true, whoKnown: card.whoKnown)
         }
         .backupPage("Photos")
     }
@@ -144,7 +153,7 @@ struct BackupFolderView: View {
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: Alpine.Space.s2) {
                 ForEach(BackupWords.notes(at), id: \.self) { Text($0).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center) }
-                Button(action: onUse) { Text("Use this folder").frame(maxWidth: .infinity) }.buttonStyle(PrimaryCapsuleStyle())
+                Button(action: onUse) { Text("Use this folder").frame(maxWidth: .infinity) }.buttonStyle(PrimaryCapsuleStyle()).padding(.top, Alpine.Space.s2)
                     .disabled(!at.usable).opacity(at.usable ? 1 : 0.45)
             }
             .padding(.horizontal, Alpine.Space.s4).padding(.top, Alpine.Space.s3).padding(.bottom, Alpine.Space.s2).background(Alpine.ground)
@@ -207,6 +216,7 @@ private struct BackupRowsSection: View {
     let rows: BackupRows
     let press: BackupPresses
     let running: Bool
+    var whoKnown = true
 
     var body: some View {
         Section {
@@ -215,7 +225,7 @@ private struct BackupRowsSection: View {
             // Who can see them stands with the folder, always, until backup runs; then it has a row of its own while others can.
             Button(action: press.onFolder) { SettingsRow(title: "Where", value: rows.place, note: running ? nil : rows.who, end: .opens) }.alpineRow()
             if !running { opens("Start from", rows.fromToday ? "Today" : "All photos", press.onStart) }
-            if running, let others = rows.others { opens("Who can see them", others, press.onWho) }
+            if running, whoKnown, let others = rows.others { opens("Who can see them", others, press.onWho) }
             toggle("Videos", rows.videos, press.onVideos)
             toggle("Use mobile data", rows.mobileData, press.onMobileData)
         }

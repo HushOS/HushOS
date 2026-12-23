@@ -73,6 +73,10 @@ struct BackupCard {
     /* The folder a question is about, and who can open it. */
     var folder: (name: String, who: String)?
     var reasons: [String] = []
+    /* Only tells: it stays until the person closes it. */
+    var closes = false
+    /* Whether anything can be said now of who sees new photos: the row that says so goes when not. */
+    var whoKnown = true
 }
 
 struct BackupAction: Identifiable {
@@ -175,12 +179,12 @@ enum BackupWords {
         case .morePeople(let with, let by): BackupCard(mark: .people, title: "More people can see \(name)", line: "\(by ?? "Someone") shared it with \(with). \(waiting)")
         case .newPhone(let who):
             BackupCard(mark: .people, title: "Keep backing up to this folder?", line: "\(waiting) The people below will see them, with location and time.", folder: (name, who))
-        case .joined(let person, let family): BackupCard(mark: .people, title: "\(person) can now see \(name)", line: "New in \(family).")
+        case .joined(let person, let family): BackupCard(mark: .people, title: "\(person) can now see \(name)", line: "New in \(family).", closes: true)
         case .inTrash: BackupCard(mark: .trash, title: "Your backup folder is in the Trash", line: waiting)
-        case .gone: BackupCard(mark: .problem, title: "Your backup folder is gone", line: waiting)
+        case .gone: BackupCard(mark: .problem, title: "Your backup folder is gone", line: waiting, whoKnown: false)
         case .cannotAdd: BackupCard(mark: .problem, title: "You can’t add to \(name) any more", line: waiting)
-        case .cannotOpen: BackupCard(mark: .problem, title: "You can’t open \(name) any more", line: waiting)
-        case .unchecked: BackupCard(mark: .waiting, title: "Couldn’t check who can open \(name)", line: "New photos wait until HushOS can.")
+        case .cannotOpen: BackupCard(mark: .problem, title: "You can’t open \(name) any more", line: waiting, whoKnown: false)
+        case .unchecked: BackupCard(mark: .waiting, title: "Couldn’t check who can open \(name)", line: "New photos wait until HushOS can.", whoKnown: false)
         case .needsUpdate: BackupCard(mark: .waiting, title: "Update HushOS", line: "To keep backing up to \(name).")
         }
     }

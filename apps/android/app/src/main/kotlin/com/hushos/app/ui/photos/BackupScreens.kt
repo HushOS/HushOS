@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudUpload
@@ -86,7 +87,7 @@ internal fun BackupIntroScreen(onContinue: () -> Unit, onBack: () -> Unit) {
             Picture(R.drawable.backup_tram)
         }
         Text("New photos and videos on this phone are saved to HushOS, encrypted.", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Normal,
-            color = Alpine.colors.ink, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = AlpineSpace.S6).fillMaxWidth())
+            color = Alpine.colors.ink, textAlign = TextAlign.Center, modifier = Modifier.padding(start = AlpineSpace.S6, end = AlpineSpace.S6, bottom = AlpineSpace.S4).fillMaxWidth())
         Actions(BackupAction("Continue", onContinue))
     }
 }
@@ -113,11 +114,11 @@ internal fun BackupChoicesScreen(rows: BackupRows, size: BackupSize, press: Back
 
 /* Settings › Photos: how backup is doing or what it waits for, then its settings. */
 @Composable
-internal fun BackupStatusScreen(card: BackupCard, rows: BackupRows, press: BackupPresses, actions: List<BackupAction>, onBack: () -> Unit) {
+internal fun BackupStatusScreen(card: BackupCard, rows: BackupRows, press: BackupPresses, actions: List<BackupAction>, onClose: () -> Unit = {}, onBack: () -> Unit) {
     AccountPage("Photos", onBack) {
-        StatusCard(card, press.onFolder)
+        StatusCard(card, press.onFolder, onClose)
         Actions(*actions.toTypedArray())
-        Choices(rows, press, on = rows.on)
+        Choices(if (card.whoKnown) rows else rows.copy(others = null), press, on = rows.on)
     }
 }
 
@@ -135,7 +136,7 @@ internal fun BackupFolderScreen(at: BackupFolders, onOpen: (BackupFolder) -> Uni
         bottomBar = {
             Column(Modifier.background(alpine.ground).navigationBarsPadding().readableWidth(Frame.Form).padding(AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
                 for (note in BackupWords.notes(at)) Text(note, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-                Button(onClick = onUse, enabled = at.usable, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Use this folder") }
+                Button(onClick = onUse, enabled = at.usable, modifier = Modifier.padding(top = AlpineSpace.S2).fillMaxWidth().heightIn(min = 48.dp)) { Text("Use this folder") }
             }
         },
     ) { padding ->
@@ -205,16 +206,18 @@ private fun Choices(rows: BackupRows, press: BackupPresses, on: Boolean?) = Sett
 }
 
 @Composable
-private fun StatusCard(card: BackupCard, onFolder: () -> Unit) {
+private fun StatusCard(card: BackupCard, onFolder: () -> Unit, onClose: () -> Unit) {
     val alpine = Alpine.colors
     SettingsGroup {
-        Row(Modifier.settingsRow().semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
+        // Merged, the close button would be read as part of the words.
+        Row(Modifier.settingsRow().then(if (card.closes) Modifier else Modifier.semantics(mergeDescendants = true) {}), verticalAlignment = Alignment.CenterVertically) {
             Icon(card.mark.icon(), null, tint = if (card.mark == BackupMark.FULL) alpine.danger else alpine.primary)
             Column(Modifier.weight(1f).padding(start = AlpineSpace.S4, top = AlpineSpace.S1, bottom = AlpineSpace.S1), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(card.title, style = MaterialTheme.typography.titleMedium, color = alpine.ink)
                 card.line?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted) }
                 card.progress?.let { Meter(it, Modifier.padding(top = AlpineSpace.S2, bottom = AlpineSpace.S1)) }
             }
+            if (card.closes) IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, "Close", tint = alpine.inkMuted) }
         }
         // The folder a question is about, with who can open it: pressed, another one can be chosen.
         card.folder?.let { (name, who) -> SettingsRow(name, note = who, onClick = onFolder) }
