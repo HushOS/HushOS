@@ -446,6 +446,9 @@ final class DriveStore {
     @ObservationIgnored let familySyncTurn = Turn()
     /* When the server was asked for the families it last listed, and whether one this phone knows is left that it neither listed nor said is over. */
     @ObservationIgnored var familyListing: (asked: ContinuousClock.Instant, unsettled: Bool)?
+    /* When the list being asked for now was, and who waits for its answer. */
+    @ObservationIgnored var familyListAsked: ContinuousClock.Instant?
+    @ObservationIgnored let familyListTurn = Turn()
     /* When each family's last answered check began. */
     @ObservationIgnored var familyAsked: [String: ContinuousClock.Instant] = [:]
     /* Join screens open per family (a count: two screens for one family never turn the gate off for each other). While any is open the screen owns the family, so a background check neither clears nor forgets it. */

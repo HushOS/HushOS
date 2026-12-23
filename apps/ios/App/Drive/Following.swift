@@ -97,7 +97,7 @@ extension DriveStore {
      */
     func seek(_ id: String, since: ContinuousClock.Instant, looking: () -> Void = {}) async -> Sought {
         guard let session = beginSession() else { return .unknown(nil) }
-        if let found = await held(id) { return found }
+        if let found = await held(id, asking: false) { return found }
         guard current(session) else { return .unknown(nil) }
         looking()
         let answered = await sync(session: session)
@@ -113,13 +113,21 @@ extension DriveStore {
         return await vault.holdsClosed(id) ? .unknown(nil) : .nowhere
     }
 
-    /* An item from what this phone holds, with the folders above it: nil when it, or a folder it must be in, isn't here. */
-    private func held(_ id: String) async -> Sought? {
-        guard let item = await row(id) else { return nil }
+    /*
+     * An item from what this phone holds, with the folders above it: nil when it, or a folder it must be in, isn't here.
+     * `asking`: a row it doesn't hold may be looked for in its folder's listing, which asks the server.
+     */
+    private func held(_ id: String, asking: Bool = true) async -> Sought? {
+        guard let item = await row(id, asking: asking) else { return nil }
+        // Taken away or in the Trash, itself or with a folder above it: a folder that isn't here any more ends no share's path.
+        switch await vault.standing(of: item.ref) {
+        case .held, .removed: return .trashed
+        case .live, .absent: break
+        }
         var (above, lowest): ([Opened], Opened) = ([], item)
         while lowest.node.trashedAt == nil {
             guard let folder = lowest.node.parentId, folder != rootId, above.count < 256 else { return .here(item, in: above) }
-            guard let held = await row(folder, in: item.node.workspaceId) else {
+            guard let held = await row(folder, in: item.node.workspaceId, asking: asking) else {
                 // Above what somebody shared there is nothing for this account to find.
                 return owner(of: item) == .shared ? .here(item, in: above) : nil
             }
@@ -129,12 +137,12 @@ extension DriveStore {
         return .trashed
     }
 
-    private func row(_ id: String, in workspace: String? = nil) async -> Opened? {
+    private func row(_ id: String, in workspace: String? = nil, asking: Bool = true) async -> Opened? {
         func fits(_ row: Opened) -> Bool { workspace == nil || row.node.workspaceId.lowercased() == workspace?.lowercased() }
         if let row = known(id), fits(row) { return row }
         if let workspace, let row = await vault.item(NodeRef(workspaceId: workspace, nodeId: id)) { return row }
         if let row = await vault.openedItem(id), fits(row) { return row }
-        if let row = try? await vault.resolve(id), fits(row) { return row }
+        if asking, let row = try? await vault.resolve(id), fits(row) { return row }
         return nil
     }
 
@@ -143,6 +151,8 @@ extension DriveStore {
      * checked and its folders were read to the end, all since `since`, or there is none.
      */
     private func familiesUnread(for id: String, since: ContinuousClock.Instant, session: Session) async -> String? {
+        // One that began after the tap (the app's own start asks too) is waited for, not asked beside.
+        while let asked = familyListAsked, asked >= since, current(session) { await familyListTurn.wait() }
         if familyListing.map({ $0.asked < since || $0.unsettled }) ?? true { _ = await listFamilies(session) }
         // One this phone knows that the server neither lists nor says is over may hold it.
         guard current(session), let listing = familyListing, listing.asked >= since, !listing.unsettled else { return FamilyWords.noAnswer }
@@ -176,7 +186,7 @@ extension DriveStore {
                 // The one under way may have begun before the last family was checked.
                 familyIndexAgain = familyIndexAgain || turn > 0
                 await familyIndexTurn.wait()
-            } else { await indexFamilies(session) }
+            } else { await indexFamilies(session, driveAnswered: true) }
         }
         return false
     }
