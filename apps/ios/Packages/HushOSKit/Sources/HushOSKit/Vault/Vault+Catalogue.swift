@@ -32,6 +32,7 @@ public enum CatalogueState: Equatable, Sendable {
 /* What a page of the feed says of the drive beside its rows, which the crate reads. */
 private struct FeedSays: Decodable {
     var kept: Bool?
+    var replaced: Bool?
     var head: Int?
 }
 
@@ -405,7 +406,7 @@ extension Vault {
                         do {
                             // Never more than the crate asks for; a test asks for less, as a server may serve.
                             let body = try await api.changesBody(workspaceId: workspaceId, since: since, limit: min(limit, UInt32(clamping: feedPage)))
-                            if let said = try? decoder.decode(FeedSays.self, from: Data(body.utf8)) { heard(kept: said.kept, head: said.head, of: workspaceId) }
+                            if let said = try? decoder.decode(FeedSays.self, from: Data(body.utf8)) { heard(kept: said.kept, replaced: said.replaced, head: said.head, of: workspaceId) }
                             answer = .page(body)
                         } catch {
                             lastError = error

@@ -55,7 +55,7 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
     var first = true
     while (true) {
         val page = askingDrive(workspaceId) { api.changes(workspaceId, cursor, FEED_PAGE) }
-        heardKept(workspaceId, page.kept, page.head)
+        heardKept(workspaceId, page.kept, page.head, page.replaced)
         // `resync` speaks of the cursor a pull starts from (the web client's rule): the later pages of a refill sit below
         // the server's dropped tombstones by nature, and heeding it there would start the refill over for ever.
         if (first && page.resync && cursor > 0) {

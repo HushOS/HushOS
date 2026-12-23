@@ -169,8 +169,8 @@ struct CheckContactView: View {
                         Text("\(first) needs to sign in to HushOS once more first.").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).alpineRow()
                     }
                     if let found, let fingerprint = found.contact.fingerprint, stage == .words {
-                        if let replaced = parseDate(found.pinned?.keysReplacedAt) {
-                            Text("\(first) updated their account on \(replaced.formatted(.dateTime.day().month(.wide).locale(.dayMonth))).")
+                        if let changed = found.pinned?.keysChangedAt {
+                            Text("\(first) updated their account on \(changed.formatted(.dateTime.day().month(.wide).locale(.dayMonth))).")
                                 .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).alpineRow()
                         }
                         FingerprintWordsView(fingerprint: fingerprint).padding(.vertical, Alpine.Space.s2).alpineRow()

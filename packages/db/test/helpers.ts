@@ -142,6 +142,29 @@ export async function ownFeed(input: { workspaceId: string; since: number; limit
     return read;
 }
 
+/*
+ * `run` with one connection left in the pool. What asks for a second while it has a transaction open
+ * waits for ever there, as a server does once enough requests do so at the same time.
+ */
+export async function onLastConnection<T>(run: () => Promise<T>) {
+    const pool = db.$client;
+    const others = await Promise.all(
+        Array.from({ length: pool.options.max - 1 }, () => pool.connect()),
+    );
+    const running = run();
+    try {
+        return await Promise.race([
+            running,
+            new Promise<never>((_, reject) => {
+                setTimeout(() => reject(new Error('It waits for a second connection.')), 4000);
+            }),
+        ]);
+    } finally {
+        for (const other of others) other.release();
+        await running.catch(() => {});
+    }
+}
+
 export async function closeDatabase() {
     await db.$client.end();
 }

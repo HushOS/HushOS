@@ -34,7 +34,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 /*
- * Turning on Approve on another device, as Account › Two-step sign-in runs it (`DeviceSetupModel`,
+ * Turning on Approve on another device, as Settings › Two-step sign-in runs it (`DeviceSetupModel`,
  * docs/two-step-design.md 12, "Turning it on first"). What these hold:
  *
  * - nothing is sent without a device chosen to approve, none is ever chosen for the person, and

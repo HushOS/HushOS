@@ -101,7 +101,7 @@ final class DriveStore {
      * rows and what is under way in it. A family's goes with its family (`clearFamily`, `resetFamilies`).
      */
     var trashes: [TrashPlace: TrashState] = [:]
-    /* My files' rows, for Account's line about them. */
+    /* My files' rows, for Settings' line about them. */
     var trash: [TrashRow] { trashes[.mine]?.list.rows ?? [] }
 
     struct TrashState {
@@ -363,7 +363,7 @@ final class DriveStore {
         undo?()
     }
     /* A family's page to open, cleared by the tab that pushes it: its folders in Files (a join that finished in the
-       invitation sheet, "Open <family>"), its settings in Account (a notice about someone waiting). */
+       invitation sheet, "Open <family>"), its settings in Settings (a notice about someone waiting). */
     var familyToOpen: FamilyRoute?
     /* A file a link asked to open in the viewer, and the files beside it. */
     var deepFile: Opened?
@@ -482,12 +482,12 @@ final class DriveStore {
     @ObservationIgnored var managedLoads = ManagedLoads()
     /* The leave dialog, kept here rather than by the page, so a scene change or a redraw keeps it as it was (LeaveDialog). */
     var leaving: LeaveDialog?
-    /* A family this person just left: every page of it, in Files and in Account, goes back to its tab's own. */
+    /* A family this person just left: every page of it, in Files and in Settings, goes back to its tab's own. */
     var leftFamily: LeftFamily?
-    /* Moved after a leave: Account reads its plan and storage again, so the family's pool and plan stop showing. */
+    /* Moved after a leave: Settings reads its plan and storage again, so the family's pool and plan stop showing. */
     /*
-     * What Account shows, kept here so its rows are there when it opens: loaded once the drive is open (loadRoot),
-     * behind everything the drive needed, and again whenever Account appears. Each keeps what it had when the server
+     * What Settings shows, kept here so its rows are there when it opens: loaded once the drive is open (loadRoot),
+     * behind everything the drive needed, and again whenever Settings appears. Each keeps what it had when the server
      * can't be asked. A different account gets a new store, so none of it is ever another account's.
      */
     var accountAllowance: StorageAllowance?
@@ -495,6 +495,9 @@ final class DriveStore {
     var accountBreakdown: StorageBreakdown?
     /* Two-step sign-in, where this server offers it: nil until it answers, and on a server that has it off. */
     var accountTwoStep: TwoStepStatus?
+    /* How many contacts and devices there are: Settings' rows say it, and each one's own page keeps it right. */
+    var accountContacts: Int?
+    var accountDevices: Int?
     /* Asks for them, numbered, and the newest that answered each one (`askAccount`). */
     @ObservationIgnored private var accountAsks = 0
     @ObservationIgnored private var accountAnswered: [String: Int] = [:]
@@ -526,6 +529,10 @@ final class DriveStore {
     @ObservationIgnored private var sharesListed = false
     var mountsError: String?
     var mountsLoaded = false
+    /* A file out of a share is in the viewer, which says so: a zip read there leaves no copy to be asked about. */
+    @ObservationIgnored var shareOnScreen = false
+    /* Moved on by each answer of what is shared with this account. */
+    private(set) var mountsSeen = 0
     var busy = false
     /* New folders drawn while their creation is at the server (PendingFolders): inert until it answers. */
     @ObservationIgnored let pendingFolders = PendingFolders()
@@ -823,7 +830,7 @@ final class DriveStore {
                 let ready = await asked.catalogueState == .ready
                 openMarks.endInterval("Open drive", opening, "\(ready ? "ready" : "failed")")
                 await catchUpCatalogue(pulling: pulling)
-                // What Account shows, so it is there when Account first opens.
+                // What Settings shows, so it is there when it first opens.
                 Task(priority: .utility) { await self.loadAccount() }
             }
             return id
@@ -1011,18 +1018,20 @@ final class DriveStore {
     func refreshSharing() async { await sharingLoads.now() }
 
     private enum AccountAnswer: Sendable {
-        case allowance(StorageAllowance), billing(BillingSummary), breakdown(StorageBreakdown), twoStep(TwoStepStatus?)
+        case allowance(StorageAllowance), billing(BillingSummary), breakdown(StorageBreakdown), twoStep(TwoStepStatus?), contacts(Int), devices(Int)
         var field: String {
             switch self {
             case .allowance: "allowance"
             case .billing: "billing"
             case .breakdown: "breakdown"
             case .twoStep: "twoStep"
+            case .contacts: "contacts"
+            case .devices: "devices"
             }
         }
     }
 
-    /* Account's figures (`accountAllowance` and the rest). */
+    /* Settings' figures (`accountAllowance` and the rest). */
     func loadAccount() async { await askAccount(twoStep: true, figures: true) }
 
     /* Two-step's row alone, as after its settings closed. */
@@ -1032,7 +1041,7 @@ final class DriveStore {
      * Each asked as this store's own session, never whichever the keychain holds by then (a sign-in from the Files sheet
      * changes it before the store's vault is replaced), and each shown as it comes, so a slow billing answer holds back
      * nothing. Only while this is still the store's vault, and only over what an earlier ask found: the startup prefetch
-     * and Account's own refresh can both be out. A failed one keeps what was there (`forgetPlan` says when not to).
+     * and Settings' own refresh can both be out. A failed one keeps what was there (`forgetPlan` says when not to).
      */
     private func askAccount(twoStep: Bool, figures: Bool) async {
         let asked = vault
@@ -1044,6 +1053,8 @@ final class DriveStore {
                 group.addTask { (try? await Auth.storage(as: owner)).map(AccountAnswer.allowance) }
                 group.addTask { (try? await Auth.billing(as: owner)).map(AccountAnswer.billing) }
                 group.addTask { (try? await asked.storageBreakdown()).map(AccountAnswer.breakdown) }
+                group.addTask { (try? await asked.contacts()).map { AccountAnswer.contacts($0.count) } }
+                group.addTask { (try? await Devices.list(as: owner)).map { AccountAnswer.devices($0.count) } }
             }
             if twoStep {
                 // Nil from the server (two-step off there) is an answer; a failure is none.
@@ -1057,6 +1068,8 @@ final class DriveStore {
                 case .billing(let value): accountBilling = value
                 case .breakdown(let value): accountBreakdown = value
                 case .twoStep(let value): accountTwoStep = value
+                case .contacts(let value): accountContacts = value
+                case .devices(let value): accountDevices = value
                 }
             }
         }
@@ -1182,13 +1195,15 @@ final class DriveStore {
         guard let session = beginSession() else { return nil }
         // Taken before the server is asked: what is kept meanwhile, or by whoever signs in meanwhile, isn't what it answers about.
         let kept = Set(Offline.entries().map(\.keptID) + Offline.keptFolders().map(\.keptID))
+        let copies = TemporaryCopies.shareCopies()
         var look: SharesLook?
         do {
             let found = try await session.owner.mountShares()
             guard current(session) else { return nil }
             mounts = found
             mountsError = nil
-            look = SharesLook(session: session, mounts: found, kept: kept)
+            mountsSeen += 1
+            look = SharesLook(session: session, mounts: found, kept: kept, copies: copies)
         } catch {
             // Left before it answered (Shared's task ends with the tab): what was shown stays.
             guard current(session), let words = ErrorWords.say(error) else { return nil }
@@ -1201,11 +1216,33 @@ final class DriveStore {
         return look
     }
 
-    /* The shares as the server listed them, the session they were asked for in, and what this phone kept before that. */
+    /*
+     * The share, of those just listed, that names `item` or holds it. Nil is no word that it ended: a folder above it may
+     * not be held here just now (its keys are changing). `shareEnded` asks that of the share that held it.
+     */
+    func throughShare(_ item: Opened) async -> NodeRef? {
+        for share in mounts.map(\.place) {
+            if await !vault.within([share], [item.ref]).isEmpty { return share }
+        }
+        return nil
+    }
+
+    /*
+     * Whether `item`, which `share` held, is no longer shared. A file can be shared by itself and with a folder above it that
+     * isn't known here, so while anything else of that drive is shared, only the server's answer for the file ends it.
+     */
+    func shareEnded(_ share: NodeRef, holding item: Opened) async -> Bool {
+        guard !mounts.contains(where: { $0.place == share }) else { return false }
+        guard mounts.contains(where: { $0.place.workspaceId == share.workspaceId }) else { return true }
+        return await vault.sharedItemGone(item.ref, isFolder: item.isFolder)
+    }
+
+    /* The shares as the server listed them, the session they were asked for in, and what this phone kept or had opened before that. */
     struct SharesLook {
         let session: Session
         let mounts: [ShareMount]
         let kept: Set<Offline.KeptID>
+        let copies: Set<NodeRef>
     }
 
     /*
@@ -2345,13 +2382,15 @@ final class DriveStore {
     func syncKeptNow() async {
         sayFamilyRemovals()
         guard Offline.keptFolders().contains(where: { $0.groupId == nil })
-                || Offline.entries().contains(where: { $0.groupId == nil && $0.workspaceId != nil && $0.workspaceId != myWorkspace }) else { return }
+                || Offline.entries().contains(where: { $0.groupId == nil && $0.workspaceId != nil && $0.workspaceId != myWorkspace })
+                || !TemporaryCopies.shareCopies().isEmpty || shareOnScreen else { return }
         if let look = await refreshMounts() { await settleKeptShares(look) }
         refreshKeptFolders(includingShares: true)
     }
 
     /* The shares were listed, by Shared or the tick: what an ended one left on this phone goes, and a replaced file is fetched. */
     func settleKeptShares(_ look: SharesLook) async {
+        await dropOpenedCopies(look)
         await dropUnshared(look)
         guard current(look.session) else { return }
         await refreshKeptShareFiles()
@@ -2372,6 +2411,16 @@ final class DriveStore {
             if await vault.keptVersionMissing(entry.id) { due.insert(entry.id) }
         }
         if !due.isEmpty { refreshKept(due) }
+    }
+
+    /*
+     * What was opened from a share that ended goes from the temporary copies too: of those here before the shares were asked
+     * for, each that isn't in one of them now. One whose folders aren't known here goes as well: it comes down again.
+     */
+    private func dropOpenedCopies(_ look: SharesLook) async {
+        guard !look.copies.isEmpty, current(look.session) else { return }
+        let gone = look.copies.subtracting(await look.session.owner.within(Set(look.mounts.map(\.place)), look.copies))
+        await Offline.apart { [copies = look.session.owner.copySession] in TemporaryCopies.forgetShareCopies(gone, session: copies) }
     }
 
     /* Copies kept from shares that are no longer shared with this account go, and the notice says so. */

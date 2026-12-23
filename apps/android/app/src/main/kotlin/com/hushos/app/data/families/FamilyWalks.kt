@@ -345,6 +345,8 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
         val sending = deferChildren(work.nodes).filter { it.node.id !in refusedNow && it.node.parentId !in refusedNow }
         val made = ArrayList<String>()
         val kept = HashSet<String>()
+        // Those of them that something of what a member's batch replaced goes back of.
+        val goingBack = HashMap<String, ItemAt>()
         // What each node made here carried and ended: counted once the server applied it.
         val tallies = HashMap<String, CarryTally>()
         var sent = false
@@ -368,7 +370,8 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
                 val under = maxOf(if (id.equals(rootId, ignoreCase = true)) entry.node.parentKeyEpoch else epoch, folder)
                 val looked = look.parts(entry.node)
                 val again = look.walk.again(id)
-                val node = rotating(entry, under, ws, whole = !bare).copy(parts = looked?.parts).let { if (again != null) it.takingAgain(again, entry) else it }
+                val node = rotating(entry, under, ws, whole = !bare).let { it.copy(parts = looked?.parts, changeSeq = it.changeSeq?.takeIf { at -> look.walk.putsBack(id, at) }) }
+                    .let { if (again != null) it.takingAgain(again, entry) else it }
                 var refused: CoreException? = null
                 // Opened, and only by a key its folder once had: whoever had that could have put it there.
                 var plantable = false
@@ -422,6 +425,8 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
                 if (!bare) tallies[id] = CarryTally.of(rotated, unsealedFromRemoved(rotated, entry.links, groupId?.let(::acceptedChainOf)?.roster(), startMark))
                 val metadata = rotated.node.metadata
                 if (!rotated.node.rewrap && metadata?.carried != true && metadata?.signature == null && metadata?.rekey == null) throw WalkStopped("The rotation could not sign what it sealed. Try again.")
+                val at = node.changeSeq
+                if (at != null && (rotated.node.metadataFromReplaced != null || rotated.node.versions.any { it.fromReplaced })) goingBack[id] = ItemAt(id, at)
                 batch.put(wire(entry.node, rotated.node, under, node.againAt))
             }
             if (batch.length() > 0) {
@@ -431,7 +436,9 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
                 // Sent in parts by size, in order; what one part applied is kept even if a later part fails.
                 for (part in rotationParts(ws, batch, rotationPartBytes)) {
                     val outcomes = api.rotateNodes(ws, rootId, part)
-                    if (outcomes.any { it.second == "bad-signature" }) throw ApiError(400, "This wasn’t signed by your keys. Sign in again and retry.")
+                    // One that was to go back goes on without: sent so again, it would be refused again.
+                    val without = look.walk.backRefused(outcomes.filter { it.second != "ok" && it.second != "already" }.mapNotNull { goingBack[it.first] }).toSet()
+                    if (outcomes.any { it.second == "bad-signature" && it.first !in without }) throw ApiError(400, "This wasn’t signed by your keys. Sign in again and retry.")
                     outcomes.filter { it.second == "ok" || it.second == "already" }.forEach { kept.add(it.first) }
                 }
                 look.walk.landed(kept.toList())
@@ -567,6 +574,8 @@ internal fun rotating(entry: RotationWorkNode, under: ULong, ws: String, whole: 
         if (whole) entry.shares.mapNotNull(::rotatingShare) else emptyList(),
         if (whole) entry.links.map(::rotatingLink) else emptyList(),
         metadataUnopened = node.metadataUnopened,
+        // By which the core knows the row it was to put something back of.
+        changeSeq = node.changeSeq?.toULong(),
     )
 }
 
@@ -628,13 +637,17 @@ private fun wire(node: NodeView, rotated: RotatedNode, under: ULong, again: ULon
         .put("metadataSignature", metadata.signature?.let(::base64urlEncode) ?: JSONObject.NULL).put("metadataRekey", rekey(metadata) ?: JSONObject.NULL)
     if (metadata.dropOrigin) records.put("metadataDropOrigin", true)
     rotated.metadataFromKept?.let { records.put("metadataFromKept", it.toLong()) }
+    rotated.metadataFromReplaced?.let { records.put("metadataFromReplaced", it.toLong()) }
     if (rotated.hold) records.put("hold", true)
     again?.let { records.put("againAt", it.toLong()) }
     rotated.prevKeyEnvelope?.let { records.put("prevKeyEnvelope", base64urlEncode(it)) }
     records.put("versions", JSONArray(rotated.versions.map { version ->
         JSONObject().put("id", version.versionId).put("contentKeyEnvelope", sealed(version.record))
             .put("signature", version.record.signature?.let(::base64urlEncode) ?: JSONObject.NULL).put("rekey", rekey(version.record) ?: JSONObject.NULL)
-            .apply { if (version.record.dropOrigin) put("dropOrigin", true) }
+            .apply {
+                if (version.record.dropOrigin) put("dropOrigin", true)
+                if (version.fromReplaced) put("fromReplaced", true)
+            }
     }))
     // The shares and links carried, sealed again under the fresh key; a link whose secret no longer opens, to end. What
     // the core left out ends when the node moves to its new key.

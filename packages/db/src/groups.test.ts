@@ -14,6 +14,7 @@ import {
     insertLegacyShare,
     resetDatabase,
     signerFor,
+    onLastConnection,
 } from '../test/helpers';
 import * as signed from '../test/signed';
 import * as auth from './auth';
@@ -358,6 +359,15 @@ describe('creating a group', () => {
         expect(
             await db.select().from(workspaces).where(eq(workspaces.groupId, groupId)),
         ).toHaveLength(1);
+    });
+
+    test('the same group sent twice at once needs no second connection for either', async () => {
+        const creator = await createTestAccount();
+        await ensureIdentity(creator.userId);
+        const { input } = familyInput(creator);
+        const both = () => Promise.all([groups.createGroup(input), groups.createGroup(input)]);
+        const results = await onLastConnection(both);
+        expect(results.map((result) => result.status).sort()).toEqual(['created', 'replayed']);
     });
 
     test('the same group sent again is a replay; another first roster for its id, or an id not derived from its seed, is refused', async () => {

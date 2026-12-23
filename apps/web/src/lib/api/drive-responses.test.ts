@@ -1856,6 +1856,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/drive/add-links/files/:id/parts': partUrlsResponse,
     'POST /api/drive/add-links/files/:id/complete': receivedResponse,
     'DELETE /api/drive/add-links/files/:id': cancelledResponse,
+    'POST /api/drive/add-links/reports': fileReportResponse,
     'POST /api/drive/nodes/:id/add-links': addLinkResponse,
     'GET /api/drive/nodes/:id/add-links': addLinksResponse,
     'PATCH /api/drive/add-links/:id': addLinkResponse,

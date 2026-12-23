@@ -150,6 +150,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - The temporary folder is never backed up and needs no mark.
 - Group folders and the mirror are `completeUntilFirstUserAuthentication`: background transfers need them while locked.
 - `TemporaryCopies.sweep` runs in the app and the Files extension.
+- What was opened from a share goes with the share (`DriveStore.dropOpenedCopies`), and its viewer closes. Only on the server's list of shares, never on no answer; only copies that were here before it was asked; `Vault.within` says which are in a share still listed.
 
 ### Errors people read
 
@@ -178,7 +179,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 ### Navigation bar
 
 - Every screen uses the system navigation bar (`screenChrome` in Theme.swift), so the bars move where iOS puts them (iPhone Duo's vertical strip, the tab sidebar's toggle).
-- A tab root (Home, Files, Shared, Account, Search, `root: true`) has its big title on the row with its buttons (`inlineLarge`).
+- A tab root (Home, Files, Shared, Settings, Search, `root: true`) has its big title on the row with its buttons (`inlineLarge`).
 - A pushed screen follows Apple's Files app: the browser toolbar role (title leading, after Back), a 20pt bold title in the title slot, on the same row as its buttons.
     - UIKit documents that a large inline title moves to its own row under the buttons once there is a Back button (`UINavigationItem.LargeTitleDisplayMode.inline`). So pushed screens never ask for one.
 - What sits under the title (Shared's With me / By me, Home's tags row) is a section's header. Give such a section `listRowInsets` of zero and its rows explicit insets of 20, or the rows lose their margin.
@@ -265,12 +266,15 @@ Anyone who can write in a shared folder can leave a row in it that no phone open
 
 - What others gave you, and By me (what you shared).
 
-### Account
+### Settings
 
-- Name, plan and storage, read only, with no way to buy (App Review 3.1.3(f)).
-- Change password and delete account, through OPAQUE in the core.
-- Contacts, Your twelve words, trash, sign out.
-- What the plan card shows is decided by HushOSKit's `PlanDisplay`:
+- `SettingsView` (App/Account/AccountView.swift) is the first page; Profile, Sign-in and security, Notifications, Advanced and About are in `SettingsPages.swift`. DESIGN.md, Phones, has the order.
+- Every page is a value on one `NavigationPath` (`SettingsRoute`, a family's `FamilyRoute`), declared at the stack's root. A view-based destination beside value links popped the family page when a folder was pushed. What opens the app (Trash, Devices, a family) sets the whole path, so Back leads to Settings.
+- What must go on while any page is open (requests from other devices, the notifications' state) hangs on the `NavigationStack`, not on its first page.
+- A row is `SettingsRow`: the label, what it is now, an arrow. The value goes under the label where the two don't fit on a line.
+- Plan and storage are read only, with no way to buy (App Review 3.1.3(f)). Change password and delete account go through OPAQUE in the core.
+- The phone's own settings are named by `PhoneSettings` ("iPhone Settings"), never "Settings" alone.
+- What Plan and storage shows is decided by HushOSKit's `PlanDisplay`:
     - While `/api/auth/storage` names a `pool`, the card is the family's plan: "Shared with <family>" and the pool's figures. No Files row: the total is counted in whole GB.
     - It falls back to the personal plan when `pool` is absent or unreadable.
     - It names that plan only while it is live (`PlanStanding`, the web's `planStanding`: not ended and active, trialing or past_due).
@@ -280,16 +284,21 @@ Anyone who can write in a shared folder can leave a row in it that no phone open
 
 ### People
 
-- A sheet from Account and from the Shared header.
+- A sheet from Settings and from the Shared header.
 - Add someone and Your twelve words rows sit above the list, sorted by name. Find someone appears from eight contacts.
 - Your twelve words is `OwnWordsSheet` in `Sharing.swift`. It checks the served identity first (`Vault.currentOwnFingerprint`) and closes when the session ends.
 
 ### Viewer
 
 - `FileViewer` (App/Viewers/Viewer.swift) pages through the folder's files: a swipe across (`SwipeAcross`, a UIKit pan recognizer attached through SwiftUI, beside the content's own gestures) or the side strips, wrapping at the ends.
-- Who wrote the file on screen, when that isn't simply someone checked (the mark, Saved from a link, "Added by … · Not verified"), is `FileVerdict` (App/Sharing/Unverified.swift) in the viewer and both editors: its own line under the bar, never in the bar's title, which cuts it. It asks for each only once the one before had nothing, and as a view of its own it isn't asked again while a swipe redraws the page. It follows the text size to the largest: the sentence with the name is two lines at most, cut in its middle, and "Not verified" (or that nobody confirms a saved copy's original) is whole under it.
+- Who wrote the file on screen, when that isn't simply someone checked (the mark, Saved from a link, "Added by … · Not verified"), is `FileVerdict` (App/Sharing/Unverified.swift) in the viewer and both editors: its own line under the bar, never in the bar's title, which cuts it. Where the viewer's foot already names that person ("From Sam"), it says only "Not verified". It asks for each only once the one before had nothing, and as a view of its own it isn't asked again while a swipe redraws the page. It follows the text size to the largest: the sentence with the name is two lines at most, cut in its middle, and "Not verified" (or that nobody confirms a saved copy's original) is whole under it.
 - A person's name in a line about them is the core's `shown_name` (one line, 64 characters, nothing invisible or that turns what follows) and their address `shown_address` (the same, whole). `TrustedSigners` and `FamilySync.name` clean them once for every sentence, `SeenWriter` for "Added by"; what a check looks up stays as it was served.
-- QuickLook draws in another process, and touches on what it draws never reach the app's recognizers, so a swipe can't page over it. Images and PDFs are therefore drawn in the app (App/Viewers/PagedContent.swift): `ZoomingImage` (a zooming scroll view whose zoomed view is the fitted picture, centred by insets (`ZoomFit`); ImageIO-decoded to 4096 pixels at most, one decode at a time, latest first (`LatestWins`); pinch and double tap) and PDFKit's `PDFView`. Anything they can't read (an SVG, a damaged file) falls back to QuickLook for that version, as does an animated image, which QuickLook plays. Which copy is drawn is paired with the file and version it was fetched for (`ViewerDrawing`, HushOSKit), so paging from an image to a PDF never reads the image as a PDF. Tests: `ViewerDrawingTests`. Other kinds still open in QuickLook, where only the strips step. It never begins over a scroll view that is zoomed in or can still scroll that way (a zoomed photo, a wide page), on an earlier version or over a zip's list. Whether a lifted swipe steps is HushOSKit's `ViewerSwipe` (a quarter of the width or a 400 points a second flick, the web's and Android's rule). Tests: `ViewerSwipeTests`.
+- QuickLook draws in another process, and touches on what it draws never reach the app's recognizers, so a swipe can't page over it. Images, PDFs, text and tables are therefore drawn in the app (App/Viewers/PagedContent.swift; `TextReader` for text and tables): `ZoomingImage` (a zooming scroll view whose zoomed view is the fitted picture, centred by insets (`ZoomFit`); ImageIO-decoded to 4096 pixels at most, one decode at a time, latest first (`LatestWins`); pinch and double tap) and PDFKit's `PDFView` (its smallest zoom held to the fitted page, `FittedPDFView`: PDFKit's own made a page at rest count as zoomed in, and no swipe left it). Anything they can't read (an SVG, a damaged file) falls back to QuickLook for that version, as does an animated image, which QuickLook plays. Which copy is drawn is paired with the file and version it was fetched for (`ViewerDrawing`, HushOSKit), so paging from an image to a PDF never reads the image as a PDF. Tests: `ViewerDrawingTests`. Other kinds still open in QuickLook, where only the strips step. It never begins over a scroll view that is zoomed in or can still scroll that way (a zoomed photo, a wide page), on an earlier version or over a zip's list. Whether a lifted swipe steps is HushOSKit's `ViewerSwipe` (a quarter of the width or a 400 points a second flick, the web's and Android's rule). Tests: `ViewerSwipeTests`.
+
+### Text and tables
+
+- What the editor opens (`TextEditing.opens`: the web's text kinds) up to 8 MiB opens to read in `TextReader`, by `TextReading` (HushOSKit): a CSV or TSV as `TableGridView` with editing off, where a tap on a cell shows its whole value, anything else in the editor's protected text view.
+- Bytes that aren't text, and a table past what the grid draws (100,000 rows, 256 columns), go to QuickLook without a word. Markdown and SVG are shown their own way.
 
 ### Markdown viewer
 
@@ -531,7 +540,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - A copied key or set of codes leaves the clipboard after two minutes, as the recovery phrase does (the pasteboard's expiry, this phone only). The key is not selectable text: Copy key is the only way it reaches the clipboard.
 - What a refusal withdraws is `StepOutcome.left`: a paused app, the app; a spent budget (`step-limited`), both kinds of code together (a passkey or security key, another device and the phrase stay, in the order offered: none is counted in that budget); `step-unavailable`, only the method that was tried.
 - Password re-checks go one at a time (`PasswordTurn` (HushOSKit)): the removal of other devices behind the backup codes, and whatever password action the person starts meanwhile, never overlap. `PasswordTurn.take` gives the turn back and throws when its task was cancelled while waiting, and gives up after a minute's wait (`StepWords.tookTooLong`).
-- Account › Two-step sign-in (`TwoStepView`) shows nothing on a server that has two-step off (`TwoStep.status()` is nil for 501).
+- Settings › Sign-in and security › Two-step sign-in (`TwoStepView`) shows nothing on a server that has two-step off (`TwoStep.status()` is nil for 501).
 - "Open in authenticator app" opens only an `otpauth://totp/` address (`TotpEnrolment.link`).
 
 #### Passkeys, security keys and the default
@@ -583,7 +592,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
     - What is asked is `ApprovalPrompt.asks()` (HushOSKit), for the sheet's title and Devices' rows: the core's `approvalAsks` with the prompt's `selfNamed` and the day from `deviceAddedAt`, worded by `DayWords.day` ("14 Nov", the year when it is another one), nil when there is none or it is no instant. The core decides whether the day is said.
         - A device the account does not know reads "a new device calling itself “…”"; a device of an account with no step yet reads "a device calling itself “…”, added 14 Nov".
         - `chosenLine` is shown under the sheet's title when the asking device named this phone.
-    - `ApprovalInbox` (HushOSKit) reads the list when the app comes to the front, every five seconds while Account is on screen, and when a push is shown in the foreground. Home's first row and Devices' rows open `ApprovalSheet` (MainView's sheet).
+    - `ApprovalInbox` (HushOSKit) reads the list when the app comes to the front, every five seconds while Settings is on screen, and when a push is shown in the foreground. Home's first row and Devices' rows open `ApprovalSheet` (MainView's sheet).
         - It asks only the approvals routes, on any server. It never follows `TwoStep.status()`'s nil (501): an account that has the step is still asked for it where setup is off.
         - Everything it holds is one session's (prompts, the request being answered, each request as first listed, `ApprovalMemory`). `load()` and `answer()` drop it all the moment the keychain's session is another one, before the in-flight guard, and a reply is used only for the session it was asked under.
     - `PromptLimit`: ten prompts a day for each class of sign-in and five for step-ups, counted by the core, kept in `state/approval-prompts.json` (wiped with the account). Counted only after the reply is known to be the current session's.
@@ -736,8 +745,10 @@ Contacts without comparing words: see `docs/optional-verification.md` 2, 6.2 to 
     - changed.
 - Pins carry `keyVersion`, `previousSigningKeys` (oldest first), `keysReplacedAt` and, once a succession was followed, `resealShares: true`.
     - Agreed with web and Android. `resealShares` is written only when set, never cleared from here.
-- Previous keys come only from the verified chain: from the first link whose old X25519, Ed25519 and ML-DSA digest are the pin's, as the core starts it (`ContactPin.chainStart`).
-- A pin follows a succession only when the person taps "Check again". The chain is always fetched whole (`Vault.succession(of:)`, `from=1`).
+- `ContactPin.follow` is the core's `contact_follow`. Previous keys and `replacedKeys` come only from the chain it verified.
+- A contact's own upgrade to larger keys comes as a link beside their keys (`ServedUpgrade`) and is followed on sight (`Vault.along`), with no notice. The pin notes it as `keysUpgradedAt`, never `keysReplacedAt`.
+    - With contacts full it is used unsaved. The save isn't tried again until the settings change (`upgradesWithoutRoom`).
+- A pin follows any other succession only when the person taps "Check again". The chain is always fetched whole (`Vault.succession(of:)`, `from=1`).
 - Followed grantees are queued (`ResealTo`) for the next `Vault.upgradeShares`, which also finishes a re-seal a succession left unfinished (`ResealPending`).
 - The People notice is dismissed per device (`ReplacedKeysSeen`, in `state/`).
 - `Contacts.swift` keeps the pins in the account settings document with compare-and-set and seals shares to a pinned contact.
@@ -906,6 +917,19 @@ What someone else's move or rename replaced, which the server keeps for the owne
     - A new version's name goes only under the key its file's row has when the completion is answered (`resignLanded`): after a lost answer that can be another one than the upload began with. The upload has landed then, and the name is sealed again under the row's key (`repairLanded`).
 - The person sees one thing: "Restored after Carol’s change" on the item's row and in Info (`RestoredMarks`, `state/restored.json`: ids and times), until the row that says so is opened or the Info that does is closed, for 30 days. A folder reached another way keeps it (`rowsOnScreen`). Not for new keys alone, nor inside a folder that says it. With no key put back, it is said once the key change has made the item whole. A family folder this phone no longer has takes its marks with it.
 - Tests: `KeptTests`, `KeptFamilyTests`, against `KeptShelf`, which keeps by the server's rules.
+
+### What a key change's batch replaced
+
+What a batch from somebody who doesn't manage the family replaced in a family folder, which the server keeps until a manager's device has compared it (`Vault+Replaced.swift`; docs/drive-design.md, "What a member's batch replaced"). The comparison is the core's (`AreaLedger.judgeReplaced`), by `crates/hushos-core/fixtures/replaced-cases.md`.
+
+- The feed's `replaced` says there is something. The pass runs after the one over what moves and renames left (`settleKept`), from the same places, and never in the Files extension.
+- The same is confirmed. What isn't goes back in an ordinary key change started with `repair`, and is compared once more: that second look confirms it, not the change.
+- Each pass: 10 pages, 25 key changes, 256 MB of stored files, one file at a time and the smallest item first. **Files are read on Wi-Fi only**, and not in Low Data Mode (`filesCost`). An item that needs none is settled on any network.
+- One item is put right three times here, then left. A time nobody answered, another key change ran, or this phone's own guard held it back (`GuardError`), isn't one of them.
+- What it could do nothing about is in `state/replaced-looks.json` (`KeptLooks`) at its change number, and not asked about again until that, or what this phone can open (`replacedReach`), has changed.
+- In a manager's own key change, `compareFirst` tries this before a look, reading no file. It goes on without where the server says 403 `forbidden`, 404 `not-found` or 501 `unsupported`, or where this phone can't compare a page. Any other answer, a proxy's page included, stops the walk, which is tried again, and so does `GuardError` (the family's guard still being stored). Every page of what is kept or replaced, and every look, goes by the same three (`NotServed`).
+- The person sees "Restored after Carol’s change", as above. For what was the same, nothing.
+- Tests: `ReplacedFamilyTests`, against `ReplacedShelf`, which keeps by the server's rules.
 
 ### What doesn't open in a key change
 
@@ -1112,7 +1136,7 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
 - Every request refuses redirects (`RefuseRedirects`).
 - `HushOSKit/Platform/PushContent.swift`: a notice into notification content, the same for the extension and the catch-up, with what a tap opens (`PushOpening`) in its userInfo.
     - `push` names the place; a `family-waiting` event also carries `group` and, when the event names who waits (`waitingUserId`), `waiting`. Only lowercase UUIDs are written or read back; anything else opens less, never elsewhere.
-    - A tap on it (`.letIn`) opens Let them in only when its family is the one this account is in now (`FamilySync.waitingLanding`, families read first after a cold start); otherwise it lands on the account's own family page, nothing opened. Then it pushes the family's page in Account (`familyToOpen`) and, once route 16 is read (`reloadManaged`), opens Let them in for the person named, or with none named whoever has waited longest and isn't in another family (`FamilySync.letInTarget`). Someone no longer waiting (another manager let them in) opens nothing: the page shows as it is.
+    - A tap on it (`.letIn`) opens Let them in only when its family is the one this account is in now (`FamilySync.waitingLanding`, families read first after a cold start); otherwise it lands on the account's own family page, nothing opened. Then it pushes the family's page in Settings (`familyToOpen`) and, once route 16 is read (`reloadManaged`), opens Let them in for the person named, or with none named whoever has waited longest and isn't in another family (`FamilySync.letInTarget`). Someone no longer waiting (another manager let them in) opens nothing: the page shows as it is.
     - Tests: `PushOpeningTests`.
 - `App/PhonePush.swift`: the token (from `AppDelegate`, 30-second timeout), permission asked from the switch and once per account by itself (`askOnce` over HushOSKit's `PushAsk`: on the drive's screen once it settles after a sign-in, a sign-up's words, or the first start of a build that asks; never while a sheet, dialog or alert is presented, checked again after the server's settings are read; where iOS allows HushOS already the app asks in its own words instead (MainView's "Turn on notifications?" alert, `PhonePush.offer`), and only Turn on registers; the record in `state/push-asked.json`, wiped with the account, marks `asked`, `retry` (a yes whose registration failed, made at the next start) and `decided` (the switch, either way), changed only by compare-and-set; tests: `PushAskTests`), a renewal at every signed-in start, the catch-up, taps (`opening`), and Account's section (`NotificationSettings`, loaded by Account: a section that draws nothing never runs its own task).
 - `Notifications/NotificationService.swift`: writes the fallback first, then the notice; quiet fallback, written notices sound. The `push` category's hidden-preview placeholder is the fallback text (`TransferNotices.start`, which is also the delegate that routes taps and shows pushes in the foreground).
@@ -1155,7 +1179,7 @@ Identity, trust and storage:
     - plaintext marks folded and removed.
 - `AccountStoreTests`: no mark survives a sign-out, deletion or removal.
 - `GranterTrustTests`/`PinTrustTests`: v3 pins, comparison, sealing.
-- `SuccessionFollowTests`, `SignedShareTests`, `ReportOperatorTests`.
+- `SuccessionFollowTests`, `UpgradedContactTests`, `SignedShareTests`, `ReportOperatorTests`.
 - `ContactGuardStoreTests`, `ContactTrustTests` (stub server, `ContactServer`), `ContactSettingsTests`.
 - `AppGroupTests`, `CatalogueFeedTests`, `SharingRefreshTests`, `MarkdownDocumentTests`, `SaveTargetsTests`, `RotationTests`: see their sections above.
 - `SaveRunTests` (the save path, `SaveRuns.swift`, docs/file-tools-design.md section 2): a run refused before anything is made, the core's room estimate (no thumbnail allowance for a result that carries none), next free names, each result signed by its own sources, `stale` versions, a version kept (and said so) through a cancel, a key-only refusal looked up again with `startedFrom` kept, clean-up by delete forever or Trash, a row kept when an item is refused or nothing answers, delete or keep at the next launch, no row written after a sign-out. The journal is in this process's own Application Support, never the app group. `OnFakeDrive/SaveResultTests`: a result from memory signed as its weakest source, holding its bytes, with no plaintext on disk while its part goes up; a version race `stale` at begin and at completion; a key-only refusal `SaveRekeyed`.

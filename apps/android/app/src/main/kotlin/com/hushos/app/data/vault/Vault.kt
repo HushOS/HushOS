@@ -499,6 +499,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val keptSaid = ConcurrentHashMap<String, KeptSaid>()
     internal val keptWalks = ConcurrentHashMap<String, KeptWalk>()
     internal val keptRunning: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /*
+     * What key changes replaced in family folders (Replaced.kt): where the next pass goes on, how often each item was put right here,
+     * and the folders where only files are left to ask, at the change number of each: not over a connection that costs the person.
+     */
+    internal val replacedWalks = ConcurrentHashMap<String, ReplacedWalk>()
+    internal val replacedTries = ConcurrentHashMap<String, Int>()
+    internal val replacedCostly = ConcurrentHashMap<String, Int>()
+    internal var filesCost: () -> Boolean = { context.getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered ?: false }
     /* What a look on this phone found nothing opens (Looks.kt), by lowercase workspace and node: the change number each had then. */
     internal val shutHere = ConcurrentHashMap<String, ULong>()
     /* How a walk rests when the server has had too many looks; tests set it. */
@@ -2070,8 +2078,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * Whether the server says a file kept out of a share can't be reached any more, asked as `keptGone` asks. A row held here
      * is only as the share was last listed, so it doesn't decide. No answer says nothing.
      */
-    fun sharedFileGone(entry: Offline.Entry): Boolean = try {
-        entry.workspaceId?.let { saidGone(it, entry.id, folder = false) } == true
+    fun sharedFileGone(entry: Offline.Entry): Boolean = entry.workspaceId?.let { sharedItemGone(it, entry.id, folder = false) } == true
+
+    /* The same for something open out of a share: it may be shared by itself and with a folder above it. */
+    fun sharedItemGone(workspaceId: String, id: String, folder: Boolean): Boolean = try {
+        saidGone(workspaceId, id, folder)
     } catch (_: NotFound) {
         false
     } catch (_: ApiError) {

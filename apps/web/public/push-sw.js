@@ -5,7 +5,8 @@
  * the words from what it can decrypt. With no tab, or a locked one, it shows the generic text.
  *
  * Every push shows a notification, the generic one included, so a server that pings this browser
- * without reason is seen (docs/devices-design.md 7).
+ * without reason is seen (docs/devices-design.md 7). Those that say the same share one: the generic
+ * ones, and those a tab says are about the same. It alerts again when the last alert is a minute old.
  *
  * Scope is /hushos-push/ only: nothing the app loads passes through here. Plain JavaScript on
  * purpose: served as a static file at its own URL so the browser can register it.
@@ -13,6 +14,7 @@
 
 const GENERIC = { title: 'HushOS', body: 'New activity in HushOS', url: '/app' };
 const ASK_MS = 3000;
+const ALERT_AGAIN_MS = 60_000;
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
@@ -52,6 +54,46 @@ function isEventId(value) {
     );
 }
 
+/* One at a time for a tag: of several at once, each sees whether the one before it alerted. */
+const turns = new Map();
+function inTurn(tag, work) {
+    const turn = (turns.get(tag) ?? Promise.resolve()).then(work, work);
+    turns.set(tag, turn);
+    return turn;
+}
+
+/*
+ * When each tag last alerted: here, for a notice since dismissed, and on the notice itself, for when
+ * the browser has stopped this worker in between. With both gone it may alert once more in the minute.
+ */
+const alerted = new Map();
+async function lastAlert(tag) {
+    let showing = 0;
+    try {
+        const [notice] = await self.registration.getNotifications({ tag });
+        showing = notice?.data?.alertedAt ?? 0;
+    } catch {
+        // A browser that can't list them still shows the next one.
+    }
+    return Math.max(showing, alerted.get(tag) ?? 0);
+}
+async function show(tag, { title, body, url }) {
+    const last = await lastAlert(tag);
+    const now = Date.now();
+    const quiet = now - last < ALERT_AGAIN_MS;
+    const alertedAt = quiet ? last : now;
+    await self.registration.showNotification(title, {
+        body,
+        tag,
+        renotify: !quiet,
+        // Beside no notice of its tag, one that doesn't alert again would alert as new.
+        silent: quiet,
+        icon: '/android-chrome-192x192.png',
+        data: { url, alertedAt },
+    });
+    alerted.set(tag, alertedAt);
+}
+
 self.addEventListener('push', (event) => {
     event.waitUntil(
         (async () => {
@@ -70,12 +112,9 @@ self.addEventListener('push', (event) => {
                         ? said.url
                         : GENERIC.url,
             };
-            await self.registration.showNotification(shown.title, {
-                body: shown.body,
-                tag: isEventId(id) ? id : undefined,
-                icon: '/android-chrome-192x192.png',
-                data: { url: shown.url },
-            });
+            // One whose words name something of its own (a sign-in, say) stands alone, by its id.
+            const tag = !said ? 'activity' : typeof said.about === 'string' ? said.about : id;
+            await inTurn(tag, () => show(tag, shown));
         })(),
     );
 });

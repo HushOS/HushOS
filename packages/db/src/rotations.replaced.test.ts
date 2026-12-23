@@ -305,6 +305,25 @@ describe('putting something back', () => {
         expect((await turn()).status).toBe('ok');
     });
 
+    test('finished by another manager’s device that put nothing back: all that was kept is still kept', async () => {
+        const file = await family.file(top, 'Will');
+        const lost = await throughAll(file, carol.userId, 'sendUnreadable');
+        const other = await joins();
+        await manage(other.userId);
+        const before = await rows();
+        const run = await repairOf(file);
+        // As a device that only finishes what runs, before a removal: what is there goes along as it is.
+        const sent = await run.sendUnreadable(lost.item, lost.top, other.userId);
+        expect([sent.status, await run.finish()]).toEqual(['ok', true]);
+        expect(await rows()).toEqual(before);
+        expect((await family.replaced()).items.map(({ node }) => node.id)).toEqual([file.id]);
+        // The next look starts from the same, by either of them.
+        const again = await repairOf(file);
+        const back = await again.putBack(sent.now, lost.top, other.userId);
+        expect([back.status, await again.finish()]).toEqual(['ok', true]);
+        expect([await reads(back.now), await nameOf(back.now)]).toEqual([1000, 'Will']);
+    });
+
     test('left before anything went back ends by itself: the next change starts, by anybody', async () => {
         const file = await family.file(top, 'Will');
         const lost = await throughAll(file, carol.userId, 'sendUnreadable');

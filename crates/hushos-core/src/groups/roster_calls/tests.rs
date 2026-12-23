@@ -1705,6 +1705,7 @@ fn root_at(
         again_at: None,
         name_before: None,
         parts: None,
+        change_seq: None,
     }
 }
 

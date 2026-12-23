@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { closeDatabase, createTestAccount, resetDatabase } from '../test/helpers';
@@ -345,6 +345,28 @@ describe('web push', () => {
         const again = await notifications.recordEvent({ userId: owner.userId, kind: 'new-device' });
         expect(again!.handles).toEqual([handle('A')]);
         expect(again!.webPush).toEqual([]);
+    });
+
+    test('a browser is pushed each event, which it would never show otherwise, and holds up no app after it', async () => {
+        const owner = await createTestAccount();
+        const [browser, phone] = [await device(owner.userId), await device(owner.userId)];
+        const register = (deviceId: string, target: notifications.PushTarget) =>
+            notifications.putRegistration({ userId: owner.userId, deviceId, target });
+        await register(browser, { webPush: subscription });
+        await register(phone, { handle: handle('A') });
+        const share = async () => {
+            const data = shared(randomUUID(), randomUUID());
+            const sent = await notifications.recordEvent({ ...owner, kind: 'shared', data });
+            return [sent!.webPush.length, sent!.handles.length];
+        };
+        expect(await share()).toEqual([1, 1]);
+        expect(await share()).toEqual([1, 0]);
+        // The same installation, reached as an app from now on: nothing was held against it.
+        await register(browser, { handle: handle('B') });
+        expect(await share()).toEqual([0, 1]);
+        // And the other way round, though its last ping as an app is still open.
+        await register(phone, { webPush: subscription });
+        expect(await share()).toEqual([1, 0]);
     });
 
     test('a subscription its push service dropped is deleted, and only that one', async () => {

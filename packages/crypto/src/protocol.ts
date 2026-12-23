@@ -177,6 +177,8 @@ export const GUARD_AHEAD =
  * as a guard write that failed.
  */
 export const GUARD_NOT_KEPT = 'This couldn’t be saved here. Free up some space, then try again.';
+/* The same where the guard is only late: nothing says this device is full. */
+export const GUARD_LATE = 'This family is still being checked. Try again in a moment.';
 
 /*
  * Every verdict a check may give (Integrity), for a page to hold an answer to: a pool helper's

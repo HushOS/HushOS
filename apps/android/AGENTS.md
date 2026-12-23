@@ -104,7 +104,8 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
 | `ui/sharing/ContactsUi.kt`                                 | `ContactStepSheet`                                                                                    |
 | `ui/Adaptive.kt`                                           | Window-size frame decisions                                                                           |
 | `ui/viewers/MarkdownViewer.kt`                             | The in-app Markdown viewer                                                                            |
-| `ui/viewers/ImageViewer.kt`                                | The in-app image and PDF viewer, paged with a swipe                                                   |
+| `ui/viewers/ImageViewer.kt`                                | The in-app viewer (images, PDFs, text, tables), paged with a swipe                                    |
+| `ui/viewers/ReaderPage.kt`                                 | Text and tables to read: which files, and how their bytes show                                        |
 | `ui/families/Families.kt`, `ui/families/FamiliesModel.kt`  | Family screens and their model                                                                        |
 | `ui/account/SignupScreen.kt`                               | Creating an account in the app                                                                        |
 
@@ -171,7 +172,7 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
 
 ## What the app does
 
-The same four tabs as iOS: Home, Files, Shared and Account.
+The same four tabs as iOS: Home, Files, Shared and Settings.
 
 ### Home and Files
 
@@ -248,7 +249,7 @@ The same four tabs as iOS: Home, Files, Shared and Account.
 Design: `docs/devices-design.md` 5; as built: the same document, 13.
 
 - FCM only, without the Google Services plugin or `google-services.json`: `data/PushTokens.kt` sets Firebase up from `BuildConfig.FIREBASE_*`, which come from the Gradle properties `hushos.firebase.projectId`, `appId`, `apiKey`, `senderId` (or `HUSHOS_FIREBASE_*`).
-    - A debug build without all four has no notifications, and Account hides the section.
+    - A debug build without all four has no notifications, and Settings hides the row.
     - A release build without them fails (`assembleRelease`, `bundleRelease`), and `check-bundle.sh` refuses a bundle whose manifest says `com.hushos.push.configured` false.
 - `FirebaseInitProvider` is removed, FCM auto-init is off and `firebase_data_collection_default_enabled` is false in the manifest, so nothing reaches Google until "On this phone" is turned on. Datatransport's `cct` backend (see Scan document) also drops FCM's delivery metrics.
 - Token steps (the token, its deletion) run on one serial executor (`PushTokens.steps`), so a quick off-then-on never registers a token about to be deleted.
@@ -258,15 +259,15 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
     - `catchUp` lists `GET /api/notifications` when the app opens or comes back; event ids shown are in `push-seen.json` (an account file).
     - The words, the tag and which relay may be used are the core's (`notifications.rs`): only `https://push.hushos.com`, or in a debug build `localhost`/`127.0.0.1`, and `10.0.2.2` only on the emulator. A sharer is named by the pin's name only.
 - `PushService` checks the tag, fetches the event and posts within 9 seconds, else the fallback. Channels: Security (high), Shared with you, Families, Other activity (low, the fallback); notices and channels `VISIBILITY_PRIVATE` with a public version reading "New activity in HushOS"; local only. Whether a locked phone shows the private version is the person's lock-screen setting, not the app's.
-- `POST_NOTIFICATIONS` is asked from the switch (`ui/account/NotificationsSection.kt`) and once per account by the app itself (`AskForNotifications` over `data/platform/PushAsk.kt`):
+- `POST_NOTIFICATIONS` is asked from the switch (`ui/account/NotificationsScreen.kt`) and once per account by the app itself (`AskForNotifications` over `data/platform/PushAsk.kt`):
     - from `Main`, once it has settled with the window's focus, so never while a sheet or dialog (each a window of its own) is up. `PushAsk.read` reads the server's settings and changes nothing; losing the focus cancels the effect, and the mark is set on the main thread right before the question;
     - only on a server with notifications and a usable relay, where notifications are allowed already (before Android 13, switched off since, or a sign-out and back in) the app asks in its own words instead (an `AlertDialog`, "Turn on notifications?", Turn on / Not now), and only Turn on registers;
     - the record is `push-asked.json` in the app's files (an account file) with the marks `ASKED`, `RETRY` (a yes whose registration failed, made once per start: `PushAsk.retried`) and `DECIDED` (the switch, either way), changed only by compare-and-set. The relay waiting for the answer survives a rotation (`rememberSaveable`). Tests: `PushAskTest`.
 - `AccountStore.of(context)` calls `PushNotifications.forget`: the registration goes, its handle is held for deletion, the push notices are taken down and the FCM token deleted.
 - Taps reach `MainActivity` as `com.hushos.app.push.OPEN:<devices|shared:false|families|app>`, written and read by `PushOpening` (`data/platform/PushNotifications.kt`, iOS's `PushOpening`).
     - A `family-waiting` event carries its family and who waits (`PushEvent.waitingUserId`, null on older events) as the intent's `GROUP`/`WAITING` extras (`PushOpening.LetIn`), lowercase UUIDs only; anything else opens less (the families, or the app as it was).
-    - Like the web's deep link, only the family the account is in opens Let them in (`noticeLanding`, route 2 read first if it hasn't been): a notice for another family lands on the account's own family page (or Account when it is in none), the person named ignored.
-    - The tap's request is `letin:<group>:<waiting or nothing>`: Account opens the family's settings (`AccountScreen`, `PushOpening.fromRequest`) and `FamiliesModel.openLetIn` keeps the ask (`letInOpening`) until the family's waiting list is read, then opens Let them in for whoever `letInTarget` picks (the one named, or with none named the oldest who can be let in, never someone `inFamily`). Nobody waiting any more: the page as it is. A family this account doesn't manage drops the ask (`dropOpening`).
+    - Like the web's deep link, only the family the account is in opens Let them in (`noticeLanding`, route 2 read first if it hasn't been): a notice for another family lands on the account's own family page (or Settings when it is in none), the person named ignored.
+    - The tap's request is `letin:<group>:<waiting or nothing>`: Settings opens the family's settings (`SettingsScreen`, `PushOpening.fromRequest`) and `FamiliesModel.openLetIn` keeps the ask (`letInOpening`) until the family's waiting list is read, then opens Let them in for whoever `letInTarget` picks (the one named, or with none named the oldest who can be let in, never someone `inFamily`). Nobody waiting any more: the page as it is. A family this account doesn't manage drops the ask (`dropOpening`).
     - Tests: `PushOpeningTest`, `FamilyManageTest.aTappedNoticeOpensLetInForTheRightPerson`, `FamilyManageModelTest.aTappedWaitingNoticeOpensLetInForWhoItNames`.
 
 ### Two-step sign-in
@@ -302,14 +303,14 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
 - A lost change says what is unknown, in the web's sentence (`StepWords.lost`).
 - The other replies are read the same way, by the web's readers: `Auth.done` (`{ success: true }`), `TwoStep.enrolment`, `TwoStep.removed`, `TwoStep.codes`. Turning the step on without codes in the reply is lost too.
 - "Remove my other devices" is offered whenever the step is turned on (by an app, a key or another device), whatever the device list said, and removes when ticked; never when the app is replaced or a method is added beside another (`TwoStepFlow.removesOthers`). The codes show first; the removal runs behind them (`DriveViewModel.removeOtherDevices`), Done closes the codes meanwhile, and a failure is a notice.
-- Account › Two-step sign-in's changes run in the view model's scope and their results live in `DriveViewModel.twoStepFlow` (`TwoStepFlow`), not in a screen: the key and the codes are shown once, and a screen rebuilt while the request is out must find them. A lost reply reads the settings again (`reread`).
+- Settings › Sign-in and security › Two-step sign-in's changes run in the view model's scope and their results live in `DriveViewModel.twoStepFlow` (`TwoStepFlow`), not in a screen: the key and the codes are shown once, and a screen rebuilt while the request is out must find them. A lost reply reads the settings again (`reread`).
     - Backup codes stay in the flow until the person presses Done (`TwoStepFlow.seen`); `cleared` never drops unseen ones, and `TwoStepScreen` shows them first whichever page it was on. Back is held while a request is out.
 - A copied key or set of codes leaves the clipboard after two minutes, as the recovery phrase does (`SensitiveClipboard`); sharing the codes watches the clipboard for them too.
 - What a refusal withdraws is `StepOutcome.left`: a paused app, the app; a spent budget (`step-limited`), both kinds of code together (a key, another device and the phrase stay: none is counted in it); `step-unavailable`, only the method that was tried.
 - Password re-checks go one at a time, in the order asked (`Auth.passwordTurn`): the removal of other devices behind the backup codes, and whatever password action the person starts meanwhile, never overlap.
     - The view model runs them through `change`, which tells a waiting one when its scope has gone (`Auth.cancellable`): it gives up its place and never runs late. Any throw while waiting gives the place up, and so does a minute's wait (`StepWords.TOO_LONG`).
     - Each has an `…At(session)` form that takes the turn (`changePasswordAt`, `rotateKeysAt`, `deleteAccountAt`, `removeOtherDevicesAt`), which is what the tests call.
-- Account › Two-step sign-in shows nothing on a server that has two-step off (`TwoStep.status` is null for 501).
+- Settings › Sign-in and security › Two-step sign-in shows nothing on a server that has two-step off (`TwoStep.status` is null for 501).
 - The key and the backup codes are on a secure window (no screenshots), as the recovery phrase is.
 - "Open in authenticator app" opens only an `otpauth://totp/` address (`TotpEnrolment.link`).
 
@@ -353,7 +354,7 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
     - The 32 bytes it opens a request with are its own, kept with the commitment seen before they were posted (`OpenedValues`, in memory, the inbox's). Never adopt a value from the server: an `open` reply that echoes another one, or a request listed as opened (`approverKey`) that this process holds no value for (the app was restarted), ends the request (`mismatch`, `ApprovalProblem.NotOwnValue`) with nothing signed. Opening again in the same process sends the same value and keeps the remembered commitment, whatever is listed by then.
     - The prompt's words are the core's (`DeviceApprovals.asks`, with `selfNamed`): a device the account does not know is "a new device calling itself “…”". A request that chose this phone says so under its title (`ApprovalAnswer.note`).
         - The request that first turns the method on comes self-named with `deviceAddedAt`: "a device calling itself “Maya’s Laptop”, added 14 Nov". The day is `DeviceApprovals.addedDay` ("d MMM" the en-GB way on the phone's calendar, with the year when it is another one; null for what is no instant), and the core decides whether it is said. Sheet title and Devices rows both go through `asks`.
-    - `ApprovalInbox` (`DriveViewModel.approvals`) reads the list when the app comes to the front (`resumed`), at sign-in, every five seconds while Account is on screen, when Devices opens, and when a push of kind `approval-request` is fetched (`ApprovalPushes`, from `PushNotifications.notice`). Home's banner and Devices' rows open `ApprovalSheet`, drawn by `Main`; what the sheet holds is `ApprovalAnswer`, in the view model's scope, so a rotation keeps it.
+    - `ApprovalInbox` (`DriveViewModel.approvals`) reads the list when the app comes to the front (`resumed`), at sign-in, every five seconds while Settings is on screen, when Devices opens, and when a push of kind `approval-request` is fetched (`ApprovalPushes`, from `PushNotifications.notice`). Home's banner and Devices' rows open `ApprovalSheet`, drawn by `Main`; what the sheet holds is `ApprovalAnswer`, in the view model's scope, so a rotation keeps it.
     - The inbox never asks whether the server has two-step on (`TwoStep.status`, 501): only the settings and turning it on follow that flag. An account that has the step is still asked for it.
     - Everything the inbox holds is one account's (the list, the request being answered, the opened values). `loadNow` reads the session first and clears all of it when the session is another one, before the look-already-out guard; a list that comes back for a session that is no longer the phone's shows nothing (the session is read again after the reply). Keep that order.
     - `busy` on the sheet (`ApprovalAnswer`) is a request of its own on its way (the open after a scan, the approval, the denial). Waiting for the reveal is not busy: Deny, This wasn’t me and closing the sheet stay within reach. Closing leaves the request in the list.
@@ -388,11 +389,14 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
     - Screens that show or take a code are out of screenshots, recordings and the recents preview: the answer sheet (`Sheet(secure = true)`: its field and the code it shows), the asking panel wherever another device is the step's way (`StepFields`), and the turn-on page while its code field is up (`DeviceMethodScreen`). No unit test: the flag has no seam off a device.
 - Not run on an emulator or a device, or against a live server: the sign-in step screen, the forms' row and the settings row in place, the turn-on page's code field, the answer sheet and the code it shows, the camera scan, the push, Try again after a kept approval, and the secure windows.
 
-### Account and plan
+### Settings and plan
 
-- Account shows name, plan and storage, read only, with no way to buy.
-- Account also has change password, two-step sign-in, delete account, Contacts and Your twelve words, trash, and sign out.
-- `PlanDisplay` in `data/account/Auth.kt` decides the plan card:
+- `SettingsScreen` (`ui/account/AccountScreen.kt`) is the first page; Profile, Sign-in and security, Advanced, Transfers in the background and About are in `SettingsPages.kt`, Notifications in `NotificationsScreen.kt`. DESIGN.md, Phones, has the order, the same as iOS.
+- `Page` names every page and its `parent`, which Back leads to. State a row and its page both show (`rememberNotifications`), and the list's scroll position, are remembered above the pages.
+- Rows are `SettingsRow` in a `SettingsGroup`: the label, what it is now, an arrow. The value goes under the label where the two don't fit on a line.
+- Plan and storage are read only, with no way to buy.
+- The phone's own settings are "phone settings" (`OPEN_PHONE_SETTINGS`), never "Settings" alone.
+- `PlanDisplay` in `data/account/Auth.kt` decides what Plan and storage shows:
     - While `/api/auth/storage` names a `pool`, the card is the family's plan, "Shared with <family>", with the pool's figures.
     - There is no Files row then: the total is counted in whole GB.
     - "Not enough room" reads `availableBytes`, never quota less used.
@@ -403,27 +407,32 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
 
 ### People and your twelve words
 
-- People (`PeopleSheet` in `ui/sharing/LinksUi.kt`) opens from Account and the Shared header.
+- People (`PeopleSheet` in `ui/sharing/LinksUi.kt`) opens from Settings and the Shared header.
 - It has the add-by-email field, then a Your twelve words row, then the list sorted by name, with Find someone from eight contacts.
 - Your twelve words is one `OwnWordsSheet`, drawn by `Main` while `DriveViewModel.showingOwnWords`.
     - It checks the served identity first (`Vault.currentOwnFingerprint`).
 
-### Image and PDF viewer
+### Image, PDF, text and table viewer
 
-- Images (`ImagesPdf.takes`: what ImageDecoder reads) and PDFs open in `ImageViewer` (`ui/viewers/ImageViewer.kt`), drawn by the app's root while `DriveState.viewing` is set (`DriveViewModel.showViewer`, asked at each place a file opens after `showArchive`). Anything else opens as before.
+- Images (`ImagesPdf.takes`: what ImageDecoder reads) and PDFs open in `ImageViewer` (`ui/viewers/ImageViewer.kt`), drawn by the app's root while `DriveState.viewing` is set (`DriveViewModel.showViewer`, asked at each place a file opens after `showArchive`). Anything else opens in another app.
+- Text, code and tables (`Reader.takes`: what the editor opens, the web's text kinds, up to 8 MiB, less Markdown and SVG) are pages too: a CSV or TSV as `TableGrid` with editing off, where a tap on a cell shows its whole value.
+    - A tapped file whose bytes aren't text, or a table past what the grid draws, goes to another app by itself, with no error first; one only swiped to says it can't be shown and offers Open in another app.
+    - An earlier version, or a file behind a link, comes as a copy: `openWith` gives it to `MarkdownViewer`, which draws the same `ReaderShown`.
 - A `HorizontalPager` over the files of the list it was opened from that it can show, in that list's order (the folder's sort and filter, a search's hits, Recent), starting at the one tapped (`ViewerPages.of`, by workspace and id). It stops at the ends. A page turns at a quarter of the width or the pager's 400 dp a second flick, the web's and iOS's rule.
-- Each page's bytes are read into memory while it shows (`DriveViewModel.viewerBytes`, `ViewerRead`): the kept copy when there is one, otherwise the current version through the tool reader under the session's vault, a family file as it is now (`currentOpened`). Nothing decrypted is written. Past a third of the app's heap, judged on the row as it is now and again on the reader's size, a page is refused before a byte is read and offers Open with (`ViewerPages.fits`, as One PDF reads its images). A page swiped past cuts its read off. A 401 goes to the session check with the vault's own session (`api.session`).
+- Each page's bytes are read into memory while it shows (`DriveViewModel.viewerBytes`, `ViewerRead`): the kept copy when there is one, otherwise the current version through the tool reader under the session's vault, a family file as it is now (`currentOpened`). Nothing decrypted is written. Past a third of the app's heap, judged on the row as it is now and again on the reader's size, a page is refused before a byte is read and offers Open in another app (`ViewerPages.fits`, as One PDF reads its images). A page swiped past cuts its read off. A 401 goes to the session check with the vault's own session (`api.session`).
 - Every read is held to its folder's family lifecycle (`Vault.viewerMark`, `viewerStands`, taken before the read): a read a forget or a route 25 proof overtook is refused in the family's words, and whenever any vault of the session records a proof or a forget (the app's, the Files app's, a job's: `FamilySessionState.revocations`, which the viewer listens to) `recheckViewer` closes the viewer if a page it read was (content a share opened never outlives the proof). Marks belong to one viewer (`Viewing.token`). A local copy is read only while `keptAdmits` admits it, and a page opened from On this phone only from its own admitted copy (`ViewerRead`). A navigation (a link, a notification, a shortcut) ends the viewer. A family's clear closes it by workspace (`ViewerPages.inWorkspaces`). Tests: `ViewerMarksTest`.
-- On this phone opens kept images and PDFs in the viewer too (`showKeptViewer`), paging the loose kept files from their copies, with or without a row of the tree. Open with and Send a copy hand on the kept copy under the name and type it was kept with (`KeptCopy`), offline too; More only for a tree row of that same version.
+- On this phone opens kept images, PDFs, text and tables in the viewer too (`showKeptViewer`), paging the loose kept files from their copies, with or without a row of the tree. Open in another app and Send a copy hand on the kept copy under the name and type it was kept with (`KeptCopy`), offline too; More only for a tree row of that same version.
 - Images decode to at most 4096 pixels on their longest side, pinch and double-tap to zoom (up to five times) and pan while zoomed, never past the fitted picture's edge (`ViewerPages.panLimit`); the pager doesn't move while the picture on screen is zoomed in. An animated GIF or WebP plays (`AnimatedImageDrawable`, no zoom). PDFs are `ArchiveScreen`'s `PdfView` over a memfd (no zoom).
-- The bar: Send a copy, Open with (the decrypted copy as before; the viewer closes first) and More, the file's item sheet (`ItemActions`, Info as a sheet), its targets retained. Notices show over the viewer. A file trashed or moved (a loaded listing that showed it no longer does) leaves the pages; a listing older than the row it was opened from removes nothing, a listing's row replaces a page only when it isn't older (`freshest`) and, for a page from On this phone, only while it is the version kept; a page whose file the server said is gone (`isGone`) leaves without any listing; and the pager stays on its file by workspace and node, across a rotation or an unfold too (`ViewerPages.reconcile`, the anchor retained). Tests: `ViewerPagesTest`.
+- The bar: Edit where the person may change the file, Send a copy, and More, the file's item sheet (`ItemActions`, Info as a sheet), its targets retained. The sheet has Open in another app (the decrypted copy; the viewer closes first), as a list's has for a file that opens here (`opensHere`); a kept copy with no row, which has no sheet, has it in the bar.
+- The foot says who can open the file, a family's as Info does (`familyWho`).
+- Notices show over the viewer. A file trashed or moved (a loaded listing that showed it no longer does) leaves the pages; a listing older than the row it was opened from removes nothing, a listing's row replaces a page only when it isn't older (`freshest`) and, for a page from On this phone, only while it is the version kept; a page whose file the server said is gone (`isGone`) leaves without any listing; and the pager stays on its file by workspace and node, across a rotation or an unfold too (`ViewerPages.reconcile`, the anchor retained). Tests: `ViewerPagesTest`.
 
 ### Markdown viewer
 
 - Markdown files (`text/markdown`, or `.md`, `.markdown`, `.mdx`) up to 2 MB open in HushOS's own `MarkdownViewer` (`ui/viewers/MarkdownViewer.kt`), not another app.
     - The app's root draws it while `DriveState.reading`.
 - `openWith` in `ui/Screens.kt` routes them. Everything else goes through `openElsewhere`.
-    - So does the viewer's Open with, which closes the viewer first so a no-app notice isn't hidden under it.
+    - So does the viewer's Open in another app, which closes the viewer first so a no-app notice isn't hidden under it.
 - `data/editor/MarkdownDocument.kt` parses with commonmark-java under the web's rules, tested in `MarkdownDocumentTest`:
     - raw HTML dropped;
     - links to http, https or mailto only, and only on a tap;
@@ -691,6 +700,14 @@ What someone else's move or rename replaced, which the server keeps for the owne
 - A 409 `owner-first` is said in the server's words (`Problems`). Every other 409 has the app's own.
 - Tests: `KeptTest`, `KeptFamilyTest`, `RestoredMarksTest`, against `KeptShelf`, which keeps by the server's rules.
 
+### What a key change's batch replaced
+
+The iPhone's rules (apps/ios/AGENTS.md, "What a key change's batch replaced"), in `data/vault/Replaced.kt`, with the core comparing.
+
+- The files that decide are read on a network that isn't metered only (`filesCost`).
+- What it could do nothing about is in `replaced-looks.json`, deleted at sign-out.
+- Tests: `ReplacedFamilyTest`, against `ReplacedShelf`, which keeps by the server's rules.
+
 ### What doesn't open in a key change
 
 The iPhone's rules (apps/ios/AGENTS.md, "What doesn't open in a key change"), in `data/vault/Looks.kt`, with the core's `WalkLooks` deciding.
@@ -770,6 +787,8 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
     - `stand` says where this phone stands with one person.
     - `commitTrust` writes the pending act, saves, then commits the guard. It writes the act again before each compare-and-set attempt (`updateSettings(beforeSend =)`).
     - `guardFor` finishes a pending act whose save landed.
+- A contact's own upgrade to larger keys comes as a link beside their keys (`ServedIdentity.upgrade`) and is followed on sight (`along`), with no notice. The pin notes it as `keysUpgradedAt`, never `keysReplacedAt`.
+    - With contacts full it is used unsaved. The save isn't tried again until the settings change (`TrustMemory.upgradesWithoutRoom`).
 - Anything that leaves shares on older keys (`resealShares`: Continue, They match over new keys, a followed succession) is queued in `ShareSeals.queue`.
     - Queued before the save that owes it, and again when a later read finishes the act.
     - The re-seal pass seals queued people regardless of the seal record.
@@ -798,7 +817,7 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
     - never on the sheet's own reloads;
     - a failure is said.
 - Stop sharing never waits on Review.
-- Tests: `ContactGuardTest`, `ContactTrustTest` (FakeDrive serves lookups, successions, `startOverGrace`, settings edits and a lost save answer), `SettingsTest`.
+- Tests: `ContactGuardTest`, `ContactTrustTest` (FakeDrive serves lookups, successions, `startOverGrace`, settings edits and a lost save answer), `UpgradedContactTest`, `SettingsTest`.
 
 ## Transfers
 
@@ -1235,4 +1254,5 @@ Rules that hold wherever you are:
 - Every folder handed to another app through `FileProvider` must be listed in `res/xml/shared_paths.xml`.
     - Today: `opened/` and `links/` under cache, `offline/` under files.
     - A missing entry crashes with "Failed to find configured root".
+- What was opened from a share goes with the share (`DriveViewModel.dropOpened`), and its viewer closes. Only on the server's list of shares, never on no answer; only copies that were here before it was asked; `KeepRules.within` says which are in a share still listed. Copies the Files app made (`files/`) stay until the day's sweep.
 - Compose, emulator and provider gotchas sit with their topics: [Design rules](#design-rules), [Emulators](#emulators), [Provider rules](#provider-rules).

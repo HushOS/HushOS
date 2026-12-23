@@ -126,6 +126,24 @@ fn guards_are_the_shared_ones() {
 }
 
 #[test]
+fn whose_keys_a_version_was_is_the_shared_answer() {
+    for case in cases()["versions"].as_array().unwrap() {
+        let replaced = case["pin"]["replacedKeys"].as_array().unwrap().iter().map(|one| ReplacedKeys {
+            key_version: one["keyVersion"].as_u64().unwrap(),
+            signing_public_key: text(one, "signingPublicKey").unwrap(),
+            ml_dsa_public_key_hash: text(one, "mlDsaPublicKeyHash").unwrap(),
+        });
+        let found =
+            contact_keys_at(pin_keys(&case["pin"]), replaced.collect(), case["keyVersion"].as_u64().unwrap());
+        let expected = (!case["expected"].is_null()).then(|| KeysAt {
+            signing_public_key: text(&case["expected"], "signingPublicKey").unwrap(),
+            ml_dsa_public_key_digest: text(&case["expected"], "mlDsaPublicKeyDigest").unwrap(),
+        });
+        assert_eq!(found, expected, "{}", case["name"]);
+    }
+}
+
+#[test]
 fn kept_admissions_are_sent_as_the_shared_cases_say() {
     let doc = cases();
     let group_id = doc["groupId"].as_str().unwrap();

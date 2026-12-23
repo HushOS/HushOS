@@ -1,13 +1,14 @@
 import { bytesOf, digestOf, integer, uuid } from '../primitives/canonical';
 import { CryptoError } from '../primitives/errors';
 import {
+    checkLatticePair,
+    digestBase64url,
     digestHex,
     fingerprint,
     hexBytes,
     keyDigest,
     publicKeyBytes,
 } from '../primitives/fingerprint';
-import { SIZES } from '../primitives/sizes';
 import type { Settings } from './contacts';
 
 /*
@@ -111,6 +112,69 @@ export async function entryCommitment(entry: {
 }
 
 /*
+ * An identity somebody had before the one a pin holds, noted when the pin
+ * followed them on from it: the two keys they signed with, by the key version
+ * they had them under. An upgrade is noted too: the Ed25519 key is the same
+ * before and after it, and the version and the ML-DSA key are not.
+ */
+export type ReplacedKeys = {
+    keyVersion: number;
+    signingPublicKey: string;
+    mlDsaPublicKeyHash: string;
+};
+
+/* The noted identities with `more` after them, each once. */
+export function withReplacedKeys(
+    held: readonly ReplacedKeys[] | undefined,
+    ...more: ReplacedKeys[]
+): ReplacedKeys[] {
+    const all = [...(held ?? [])];
+    for (const { keyVersion, signingPublicKey, mlDsaPublicKeyHash } of more)
+        if (
+            !all.some(
+                (one) =>
+                    one.keyVersion === keyVersion && one.mlDsaPublicKeyHash === mlDsaPublicKeyHash,
+            )
+        )
+            all.push({ keyVersion, signingPublicKey, mlDsaPublicKeyHash });
+    return all;
+}
+
+/*
+ * The keys somebody signed with under exactly `keyVersion`, as this pin knows
+ * them, the ML-DSA key by its SHA-256 in base64url; null when the pin doesn't
+ * know. That is no verdict on anything signed under that version: it may be
+ * from before the pin was made, from a change another app followed without
+ * noting the version, or newer than what this device has followed. Two
+ * identities under one version, which somebody who started over has, is not
+ * knowing either. An app older than this field moves a pin on without noting
+ * what it left, so a signature that fails under these keys may still be an
+ * earlier identity's: look at the pin's previousSigningKeys before blaming.
+ */
+export function keysAt(
+    pin: {
+        keyVersion?: number | null;
+        signingPublicKey: string;
+        mlDsaPublicKeyHash?: string | null;
+        replacedKeys?: readonly ReplacedKeys[];
+    },
+    keyVersion: number,
+) {
+    try {
+        const [found, another] = [pin, ...(pin.replacedKeys ?? [])].filter(
+            (one) => one.keyVersion === keyVersion,
+        );
+        if (!found?.mlDsaPublicKeyHash || another) return null;
+        return {
+            signingPublicKey: bytesOf(found.signingPublicKey, 32, 'signing key'),
+            mlDsaPublicKeyDigest: digestBase64url(found.mlDsaPublicKeyHash),
+        };
+    } catch {
+        return null;
+    }
+}
+
+/*
  * What a contact pin stands for (docs/optional-verification.md 2.2), the one
  * rule every client applies, twinned by the Rust core's `pin_trust`:
  * - verified: pinVerified, a words check over its four keys;
@@ -149,8 +213,9 @@ export async function pinKeysOfServed(
 ) {
     let keys;
     try {
-        const mlDsa = canonicalBytes(served.mlDsaPublicKey, SIZES.mlDsa[65].publicKey);
-        const kem = canonicalBytes(served.kemPublicKey, SIZES.mlKem[768].publicKey);
+        const mlDsa = canonicalBytes(served.mlDsaPublicKey);
+        const kem = canonicalBytes(served.kemPublicKey);
+        checkLatticePair(mlDsa, kem);
         keys = {
             encryptionPublicKey: served.encryptionPublicKey,
             signingPublicKey: served.signingPublicKey,
@@ -167,11 +232,11 @@ export async function pinKeysOfServed(
 }
 
 /*
- * Bytes in canonical base64url (of exactly `length`, when given), as the Rust core's decode
- * takes them: no padding, no other alphabet, no spare bits set. Anything else throws, so a key
- * written another way is never read as the same key on one client and refused on another.
+ * Bytes in canonical base64url, as the Rust core's decode takes them: no padding, no other
+ * alphabet, no spare bits set. Anything else throws, so a key written another way is never read as
+ * the same key on one client and refused on another.
  */
-function canonicalBytes(value: string, length?: number) {
+function canonicalBytes(value: string) {
     if (typeof value !== 'string' || !/^[A-Za-z0-9_-]*$/.test(value))
         throw new Error('Invalid key.');
     const bytes = publicKeyBytes(value);
@@ -179,8 +244,7 @@ function canonicalBytes(value: string, length?: number) {
     for (let at = 0; at < bytes.length; at += 0x8000)
         again += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
     again = btoa(again).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
-    if ((length !== undefined && bytes.length !== length) || again !== value)
-        throw new Error('Invalid key.');
+    if (again !== value) throw new Error('Invalid key.');
     return bytes;
 }
 

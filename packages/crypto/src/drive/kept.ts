@@ -146,7 +146,7 @@ export type KeptOpened = {
 export const KEPT_TRIES = 20_000;
 export const KEPT_TRIES_ALONE = 200_000;
 const SUITE = 1;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export const keptRef = (nodeId: string, keyEpoch: number) => `${nodeId}:${keyEpoch}`;
 
@@ -167,7 +167,7 @@ const same = (a: Uint8Array, b: Uint8Array) =>
     a.length === b.length && a.every((byte, at) => byte === b[at]);
 
 /* A page refused whole: nothing is decided from it. */
-const refusePage = () => new CryptoError('This folder’s keys changed. Reload to continue.');
+export const refusePage = () => new CryptoError('This folder’s keys changed. Reload to continue.');
 
 /*
  * What no honest server sends, and what nothing may be decided from: two rows for one item would have

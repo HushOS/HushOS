@@ -363,6 +363,30 @@ public enum TemporaryCopies {
         }
     }
 
+    /* The received shares' items with an opened copy here: `opened/share/<workspace>/<item>`. */
+    public static func shareCopies(in temporary: URL = AppGroup.temporary) -> Set<NodeRef> {
+        Set(shareCopyFolders(in: temporary).keys)
+    }
+
+    /* Every opened copy of these items, gone (their share ended); of nothing else in their workspaces, and nothing once `session` ended. */
+    public static func forgetShareCopies(_ items: Set<NodeRef>, in temporary: URL = AppGroup.temporary, session: CopySession? = nil) {
+        guard !items.isEmpty else { return }
+        forgetLock.withLock {
+            if let session, !session.open { return }
+            for (item, folder) in shareCopyFolders(in: temporary) where items.contains(item) { try? FileManager.default.removeItem(at: folder) }
+        }
+    }
+
+    private static func shareCopyFolders(in temporary: URL) -> [NodeRef: URL] {
+        func inside(_ folder: URL) -> [URL] { (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] }
+        let shares = temporary.appendingPathComponent("opened", isDirectory: true).appendingPathComponent(shareFolder, isDirectory: true)
+        var found: [NodeRef: URL] = [:]
+        for workspace in inside(shares) {
+            for item in inside(workspace) { found[NodeRef(workspaceId: workspace.lastPathComponent, nodeId: item.lastPathComponent)] = item }
+        }
+        return found
+    }
+
     /*
      * Copies an earlier version left flat (`opened/<item>`): which workspace they came from isn't
      * known, so a share's can't be told from this account's own; all go when a vault starts, which

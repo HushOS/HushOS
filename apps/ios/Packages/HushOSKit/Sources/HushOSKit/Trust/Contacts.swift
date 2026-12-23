@@ -8,21 +8,37 @@ public struct Contact: Sendable, Equatable {
     public let email: String
     /* Raised by each succession. */
     public var keyVersion: UInt64? = nil
-    /* 1 until they sign in after the post-quantum release, 2 after. */
+    /* 1 until they sign in after the post-quantum release, 2 after, 3 once upgraded to larger keys. */
     public let identityVersion: Int
     public let encryptionPublicKey: String
     public let signingPublicKey: String
     public let mlDsaPublicKey: String?
     public let kemPublicKey: String?
     public let keysSignature: String?
+    /* The link from the keys they had before their upgrade; none from somebody who hasn't upgraded. */
+    public var upgrade: ServedUpgrade? = nil
     /*
-     * Whether their identity is version 2 and its keys statement holds: both signing keys signed
+     * Whether their identity is version 2 or 3 and its keys statement holds: both signing keys signed
      * all four public keys. The only kind words can be compared over; not by itself a reason to
      * trust anyone, which only the words are.
      */
     public let upgraded: Bool
     /* Ten groups of four hex digits over all four public keys (fingerprint version 3); nil until they upgraded. */
     public let fingerprint: String?
+}
+
+/* An identity a pin moved on from (`replacedKeys`): the core's `ReplacedKeys`, as the settings document stores it. */
+public struct ReplacedIdentity: Codable, Sendable, Hashable {
+    public let keyVersion: UInt64
+    public let signingPublicKey: String
+    /* Hex SHA-256, as the pin's own. */
+    public let mlDsaPublicKeyHash: String
+
+    init(_ keys: ReplacedKeys) {
+        (keyVersion, signingPublicKey, mlDsaPublicKeyHash) = (keys.keyVersion, keys.signingPublicKey, keys.mlDsaPublicKeyHash)
+    }
+
+    var core: ReplacedKeys { ReplacedKeys(keyVersion: keyVersion, signingPublicKey: signingPublicKey, mlDsaPublicKeyHash: mlDsaPublicKeyHash) }
 }
 
 /* What a pin keeps of a contact, as the settings document stores it. */
@@ -44,6 +60,10 @@ public struct ContactPin: Codable, Sendable, Identifiable, Hashable {
     public var previousSigningKeys: [String]? = nil
     /* When the pin last followed a succession rather than a words check: People says so until the words are compared again. */
     public var keysReplacedAt: String? = nil
+    /* When the pin last followed the contact's own upgrade to larger keys: only their details say so. */
+    public var keysUpgradedAt: String? = nil
+    /* Each identity the pin moved on from, by key version: whose keys an old record's signer had (the core's `contact_keys_at`). */
+    public var replacedKeys: [ReplacedIdentity]? = nil
     /*
      * Set when the pin followed a succession: what this person shared with them still holds the
      * old keys and waits to be sealed to the new ones (the web clears it once it has). Synced, and
@@ -207,13 +227,13 @@ public enum ContactError: Error, LocalizedError, Equatable {
 }
 
 /*
- * Whether a served identity is version 2 and its keys statement holds (the core checks both
+ * Whether a served identity is version 2 or 3 and its keys statement holds (the core checks both
  * halves of the hybrid signature over all four keys, the account and the key version).
  */
 func keysHold(userId: String, _ served: ServedContactKeys, identityVersion: Int?, keysSignature: String?) -> Bool {
-    guard identityVersion == 2, let version = served.keyVersion, let mlDsa = served.mlDsaPublicKey, let kem = served.kemPublicKey,
+    guard let identityVersion, identityVersion >= 2, let version = served.keyVersion, let mlDsa = served.mlDsaPublicKey, let kem = served.kemPublicKey,
           let keysSignature else { return false }
-    return identityVerifyKeys(userId: userId, identity: PublicIdentity(
+    return servedIdentityVerify(userId: userId, identity: PublicIdentity(
         keyVersion: version, encryptionPublicKey: served.encryptionPublicKey, signingPublicKey: served.signingPublicKey,
         mlDsaPublicKey: mlDsa, kemPublicKey: kem, keysSignature: keysSignature
     ))
@@ -244,7 +264,8 @@ extension Auth {
         return Contact(
             userId: userId, name: json["name"] as? String ?? "", email: json["email"] as? String ?? email, keyVersion: keyVersion,
             identityVersion: identityVersion, encryptionPublicKey: encryption, signingPublicKey: signing, mlDsaPublicKey: mlDsa,
-            kemPublicKey: kem, keysSignature: keysSignature, upgraded: upgraded, fingerprint: fingerprint
+            kemPublicKey: kem, keysSignature: keysSignature, upgrade: ServedUpgrade(json: json["upgrade"]), upgraded: upgraded,
+            fingerprint: fingerprint
         )
     }
 

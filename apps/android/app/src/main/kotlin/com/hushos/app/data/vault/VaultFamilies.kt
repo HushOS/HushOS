@@ -696,6 +696,9 @@ private fun Vault.guardDebtsOver(workspaceId: String): List<GuardDebt> {
     return groups.flatMap { familyGuardDebts[it].orEmpty() }
 }
 
+/* Whether a guard that couldn't be stored holds back every write into `workspaceId`, with no check running that may bring it down. */
+internal fun Vault.heldByGuardLeft(workspaceId: String): Boolean = guardDebtsOver(workspaceId).let { debts -> debts.isNotEmpty() && debts.none { it.left == null } }
+
 /* Right before a write leaves for the server: a sync may have committed and failed to store its guard meanwhile. */
 internal fun Vault.sendingIntoFamily(workspaceId: String) = finalWriteGate(workspaceId)
 

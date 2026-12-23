@@ -109,7 +109,7 @@ test('the heaviest node the rotation route accepts fits under its body cap', asy
 });
 
 /* Every operator's key in one call: refused for its weight, nobody could report anything here. */
-test.each(['/drive/reports', '/admin/reports/:id/keys'])(
+test.each(['/drive/reports', '/drive/add-links/reports', '/admin/reports/:id/keys'])(
     'the heaviest body of %s fits under its cap',
     async (path) => {
         const body = await bodySchema(`/api${path}`);

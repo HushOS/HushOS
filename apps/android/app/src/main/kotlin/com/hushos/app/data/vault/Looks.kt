@@ -3,6 +3,7 @@ package com.hushos.app.data.vault
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.BatchRefusal
 import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.drive.NotCaughtUp
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Purged
 import com.hushos.app.data.drive.Unreachable
@@ -82,6 +83,7 @@ internal fun Vault.takeLooks(look: WalkLook, checkStop: () -> Unit = {}): Boolea
     while (true) {
         val ask = look.walk.ask() ?: break
         checkStop()
+        if (compareFirst(look, checkStop)) continue
         val (rows, step) = try { askLook(ask, look.walk, ws) } catch (error: Exception) {
             if (cannotLook(error)) { look.walk.refuse(); break }
             if (error is ApiError && error.status == 429) { lookRest(LOOK_REST_MS); continue }
@@ -96,10 +98,7 @@ internal fun Vault.takeLooks(look: WalkLook, checkStop: () -> Unit = {}): Boolea
             val source = item.named(name.version)
             look.walk.checked(name.id, if (family) familyPrior(FamilySync.metadataRecord(source), ws) else namePrior(source))
         }
-        if (step.again.isNotEmpty()) {
-            look.walk.givenAgain(step.again, api.allocateEpochs(ws, step.again.size))
-            look.extra.addAll(api.rotationItems(ws, look.rootId, step.again))
-        }
+        if (step.again.isNotEmpty()) giveAgain(step.again, look)
         if (step.freeze.isNotEmpty()) {
             val results = setAside(step.freeze, look.rootId, ws)
             if (results.any { it.done && it.id.equals(look.rootId, ignoreCase = true) }) look.ownAside = true
@@ -107,6 +106,12 @@ internal fun Vault.takeLooks(look: WalkLook, checkStop: () -> Unit = {}): Boolea
         }
     }
     return look.walk.settle()
+}
+
+/* Another key for each of these, at a fresh epoch: they are no work, so asked for by themselves. */
+internal fun Vault.giveAgain(ids: List<String>, look: WalkLook) {
+    look.walk.givenAgain(ids, api.allocateEpochs(look.workspaceId, ids.size))
+    look.extra.addAll(api.rotationItems(look.workspaceId, look.rootId, ids))
 }
 
 private fun Vault.setAside(items: List<ItemAt>, root: String, ws: String): List<SetAsideResult> =
@@ -143,7 +148,7 @@ internal fun Vault.lastTry(look: WalkLook, checkStop: () -> Unit): Boolean {
 }
 
 /* Each row after the folder it is in. */
-private fun topsFirst(rows: List<NodeView>): List<NodeView> {
+internal fun topsFirst(rows: List<NodeView>): List<NodeView> {
     val byId = rows.associateBy { it.id }
     fun depth(row: NodeView): Int {
         var (at, depth) = row.parentId to 0
@@ -154,20 +159,20 @@ private fun topsFirst(rows: List<NodeView>): List<NodeView> {
 }
 
 /* Not this account's to look at, a server without looks, or an answer the core refuses: the walk goes past what doesn't open. */
-private fun cannotLook(error: Exception) = error is KeptUnjudged || error is NotFound || (error is ApiError && error.status in listOf(403, 404))
+private fun cannotLook(error: Exception) = error is KeptUnjudged || error is NotServed
 
 /* The key that opens the own drive's envelopes, or none for a family folder's, which its ledger has. */
 private fun Vault.lookKey(ws: String): KeptWorkspaceKey? {
     if (isFamilyWorkspace(ws)) { familyTarget(ws); return null }
     val own = loadWorkspace()
-    if (!own.workspaceId.equals(ws, ignoreCase = true)) throw NotFound("This drive isn’t open here any more.")
+    if (!own.workspaceId.equals(ws, ignoreCase = true)) throw NotCaughtUp(NotFound("This drive isn’t open here any more."))
     return KeptWorkspaceKey(own.grant?.grant?.workspaceKeyVersion ?: own.root?.parentKeyEpoch ?: 1uL, workspaceKeyBytes() ?: throw Unreachable())
 }
 
 private fun Vault.askLook(ask: LookAsk, walk: WalkLooks, ws: String): Pair<LookRows, LookStep> {
     if (closed) throw SessionEnded()
     val key = lookKey(ws)
-    val body = api.lookAt(ws, ask)
+    val body = NotServed.asking { api.lookAt(ws, ask) }
     // Signed out, or another account's by now: nothing of the answer is opened.
     if (closed) throw SessionEnded()
     return LookRows(body) to judging { if (key != null) walk.answered(listOf(key), body) else areaLedger.lookAnswered(ws, walk, body) }

@@ -368,6 +368,7 @@ export async function family() {
             /* Asked before the work is, and before items are set aside. */
             beforeWork: async () => {},
             beforeLook: async () => {},
+            beforeReplaced: async () => {},
             beforeFreeze: async (_ids: string[]) => {},
             /* What the worker answered, as the client is to see it. */
             answered: (_operation: keyof CryptoRequests, answer: unknown): unknown => answer,
@@ -396,6 +397,7 @@ export async function family() {
                 return asked('work', [id], server.rotationWork(by, ws, id, after));
             },
             replaced: async (_ws: string, ask: { after?: string; items?: string[] }) => {
+                await hooks.beforeReplaced();
                 if (!hooks.holder) throw new DriveApiError('Not yours.', 'forbidden', 403);
                 return asked('replaced', ask.items ?? [], server.replaced(by, ws, ask));
             },

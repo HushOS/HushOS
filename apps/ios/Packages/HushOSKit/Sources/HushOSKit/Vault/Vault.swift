@@ -195,6 +195,11 @@ public actor Vault {
     var ledgerOpened: Set<NodeRef> = []    /* The guard's turn (`withGuardTurn`): whether an act holds it, and who waits for it, in order. */
     var guardBusy = false
     var guardWaiting: [CheckedContinuation<Void, Never>] = []
+    /*
+     * By contact, the settings an upgrade was found not to fit: until they change, another look at one of the many items
+     * shared with them would read them and fail to save them again.
+     */
+    var upgradesWithoutRoom: [String: UInt64] = [:]
     /* Contacts looked up for display, by lowercased email, with when (`cachedLookup`). */
     var lookedUp: [String: (contact: Contact, at: Date)] = [:]
     /* People found changed this session (`accountChanges`), by lowercased id. */
@@ -244,6 +249,17 @@ public actor Vault {
     var keptLooks: KeptLooks { keptLooksStore ?? KeptLooks(session: copySession) }
     /* A test's own place for them. */
     var keptLooksStore: KeptLooks?
+    /* What key changes replaced in family folders (Vault+Replaced): how far the passes are, and how often each item was put right here. */
+    var replacedWalks: [String: ReplacedWalk] = [:]
+    var replacedTries: [NodeRef: Int] = [:]
+    var replacedLooks: KeptLooks {
+        var looks = keptLooks
+        looks.file = "replaced-looks.json"
+        return looks
+    }
+    /* Folders where only files are left to ask, at the change number of each: not over a connection that costs the person. */
+    var replacedCostly: [String: Int] = [:]
+    var filesCost: @Sendable () -> Bool = { NetworkWatch.shared.metered }
     /* How long a key change rests when the server has answered too many questions about what is kept. */
     var keptRest: Duration = .seconds(10)
     /* What builds over a built catalogue found different, until a sync returns it (Vault+Catalogue `takeOwed`). */
@@ -1269,6 +1285,22 @@ public actor Vault {
             }
         }
         return .live(row)
+    }
+
+    /*
+     * Which of `items` are one of `roots` (what the server just listed as shared with this account) or in one, by the rows
+     * held here. One whose folders aren't known here isn't among them.
+     */
+    public func within(_ roots: Set<NodeRef>, _ items: Set<NodeRef>) -> Set<NodeRef> {
+        items.filter { item in
+            var cursor = item
+            for _ in 0 ..< 256 {
+                if roots.contains(cursor) { return true }
+                guard let above = opened[cursor]?.node.parentId else { return false }
+                cursor = NodeRef(workspaceId: item.workspaceId, nodeId: above)
+            }
+            return false
+        }
     }
 
     enum NearestFolder { case held(Opened), trashed, gone, unknown }

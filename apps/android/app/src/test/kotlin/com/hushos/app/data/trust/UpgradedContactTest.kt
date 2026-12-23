@@ -1,0 +1,223 @@
+package com.hushos.app.data.trust
+
+import android.content.Context
+import com.hushos.app.data.FakeDrive
+import com.hushos.app.data.TestPins
+import com.hushos.app.data.drive.DriveApi
+import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.vault.Vault
+import com.hushos.core.PinTrust
+import com.hushos.core.ReplacedKeys
+import com.hushos.core.base64urlDecode
+import com.hushos.core.base64urlEncode
+import com.hushos.core.deviceRemember
+import com.hushos.core.keyDigest
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.File
+import java.util.UUID
+
+/*
+ * A contact's own upgrade to larger keys (docs/identity-v3-design.md 2), through the real Vault over the web's identities
+ * (crates/hushos-core/fixtures/web-identity-v3.json): somebody whose words were compared stays Verified with nobody
+ * comparing them again, followed on sight without a word; a server that lies about any part of it moves no pin and gets
+ * nothing sealed. The web's twin is contacts.upgrade.test.ts.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class UpgradedContactTest {
+    private val fixture = JSONObject(File("../../../crates/hushos-core/fixtures/web-identity-v3.json").readText())
+    private val maya = fixture.getString("userId")
+    private val server = FakeDrive()
+    private lateinit var vault: Vault
+
+    @Before
+    fun signIn() {
+        val context = RuntimeEnvironment.getApplication()
+        Shared::class.java.getDeclaredField("opened").apply { isAccessible = true }
+            .set(null, context.getSharedPreferences("upgraded-contact-test", Context.MODE_PRIVATE))
+        Shared.writeSession(context, Shared.Session(server.origin, server.token, server.userId, "me@example.org"))
+        Shared.writeDevice(context, deviceRemember(server.userId, server.accountKey, 1uL, 1uL, UUID.randomUUID().toString()))
+        vault = Vault(context, DriveApi(Shared.session(context)!!))
+    }
+
+    @After
+    fun close() = server.close()
+
+    private fun link(name: String) = fixture.getJSONObject("links").getJSONObject(name)
+
+    /* Maya as the server serves her at one of her identities, with the link of an upgrade beside it. */
+    private fun maya(identity: String, upgrade: String? = null): Contact {
+        val json = JSONObject(fixture.getJSONObject("identities").getJSONObject(identity).toString())
+        json.put("identityVersion", if (identity == "first" || identity == "second") 2 else 3)
+        upgrade?.let { json.put("upgrade", link(it)) }
+        return Contact(maya, "Maya Lind", "maya@example.com", ServedIdentity.from(json))
+    }
+
+    private fun ServedIdentity.replaced() = ReplacedKeys(keyVersion!!, signingPublicKey, keyDigest(base64urlDecode(mlDsaPublicKey!!)))
+    private fun stored() = server.settings().pinOf(maya)
+
+    /* Whether something is sealed to Maya, and to which keys; not the person's own act unless `follow`. */
+    private fun sealedTo(contact: Contact, follow: Boolean = false): Pair<String, String> =
+        vault.trustGrantee(contact, follow).let { base64urlEncode(it.first) to base64urlEncode(it.second) }
+
+    /* Her keys from before the upgrade, checked (or first-seen) and used once, so this phone's guard holds them. */
+    private fun known(verified: Boolean = true) {
+        server.editSettings { it.pin(maya("second").pin(verified = verified, firstSeen = "added")) }
+        sealedTo(maya("second"))
+    }
+
+    @Test
+    fun aCheckedContactStaysVerifiedOnSightAndIsToldToNobody() {
+        known()
+        val now = maya("third", upgrade = "upgrade")
+        assertEquals(now.encryptionPublicKey to now.served.kemPublicKey, sealedTo(now))
+        val pin = stored()!!
+        assertEquals(PinTrust.VERIFIED, pin.trust)
+        assertEquals(now.commitment, pin.commitment)
+        assertNotNull(pin.keysUpgradedAt)
+        assertNotNull(pin.keysChangedAt)
+        assertNull("People would say she replaced her keys", pin.keysReplacedAt)
+        // The signing key is the one she keeps; the identity it was part of is noted.
+        assertEquals(emptyList<String>(), pin.previousSigningKeys)
+        assertEquals(listOf(maya("second").served.replaced()), pin.replacedKeys)
+        assertTrue(pin.resealShares)
+        assertTrue(vault.guard.entry(maya)!!.verified)
+        assertTrue("the server was asked whom this phone pinned", server.requests.none { it.contains("succession") })
+    }
+
+    @Test
+    fun aFirstSeenContactFollowsAndStaysFirstSeen() {
+        known(verified = false)
+        sealedTo(maya("third", upgrade = "upgrade"))
+        assertEquals(PinTrust.SEEN, stored()!!.trust)
+        assertEquals(maya("third").commitment, stored()!!.commitment)
+    }
+
+    @Test
+    fun aServerThatLiesAboutTheUpgradeMovesNothingAndGetsNothingSealed() {
+        known()
+        val before = stored()
+        val hers = maya("third", upgrade = "upgrade").served
+        val planted = maya("stranger", upgrade = "strangerUpgrade").served
+        val lies = mapOf(
+            "no link" to hers.copy(upgrade = null),
+            "its own keys and its own link" to planted,
+            "its own keys beside her link" to planted.copy(upgrade = hers.upgrade),
+            "its own ML-KEM key in her identity" to hers.copy(kemPublicKey = planted.kemPublicKey),
+            "its own ML-DSA key in her identity" to hers.copy(mlDsaPublicKey = planted.mlDsaPublicKey),
+            "a link under another version" to hers.copy(upgrade = hers.upgrade!!.copy(newKeyVersion = 9uL)),
+        )
+        for ((lie, served) in lies) {
+            assertThrows(lie, Exception::class.java) { sealedTo(Contact(maya, "Maya Lind", "maya@example.com", served)) }
+            assertEquals(lie, before, stored())
+        }
+        // And back to the smaller keys once the larger ones are held.
+        sealedTo(maya("third", upgrade = "upgrade"))
+        assertThrows(AccountChanged::class.java) { sealedTo(maya("second")) }
+    }
+
+    @Test
+    fun aReplacementAfterItWaitsForThePersonsActAndIsSaid() {
+        known()
+        sealedTo(maya("third", upgrade = "upgrade"))
+        server.succession = JSONArray().put(link("succession")).put(link("upgrade")).put(link("replacement"))
+        assertThrows(Exception::class.java) { sealedTo(maya("fourth", upgrade = "upgrade")) }
+        assertEquals(maya("fourth").encryptionPublicKey, sealedTo(maya("fourth", upgrade = "upgrade"), follow = true).first)
+        val pin = stored()!!
+        assertEquals(PinTrust.VERIFIED, pin.trust)
+        assertNotNull(pin.keysReplacedAt)
+        assertEquals(listOf(maya("second").served.replaced(), maya("third").served.replaced()), pin.replacedKeys)
+        assertEquals(listOf(maya("third").signingPublicKey), pin.previousSigningKeys)
+    }
+
+    @Test
+    fun withContactsFullTheUpgradeIsUsedAndSavedOnceThereIsRoom() {
+        known()
+        server.editSettings { it.json.put("padding", "x".repeat(Settings.MAX_BYTES - it.bytes() - 40)) }
+        val before = stored()
+        val now = maya("third", upgrade = "upgrade")
+        assertEquals(now.encryptionPublicKey, sealedTo(now).first)
+        // For each further item the settings are read to judge by, and not a second time to fail at saving it again.
+        val reads = server.settingsGets.get()
+        repeat(3) { sealedTo(now) }
+        assertEquals(reads + 3, server.settingsGets.get())
+        assertEquals(before, stored())
+        // Room again: followed.
+        server.editSettings { it.json.remove("padding") }
+        sealedTo(now)
+        assertEquals(now.commitment, stored()!!.commitment)
+        assertEquals(PinTrust.VERIFIED, stored()!!.trust)
+    }
+
+    @Test
+    fun someoneRemovedWhoUpgradedSinceIsNewAgainAndNotAChange() {
+        known()
+        server.editSettings { it.unpin(maya) }
+        fun standing(contact: Contact) = GuardTurn.run { vault.stand(contact, act = false, follow = false) }
+        assertTrue(standing(maya("third", upgrade = "upgrade")) is Standing.New)
+        assertTrue(standing(maya("third")) is Standing.Changed)
+        assertTrue(standing(maya("stranger", upgrade = "strangerUpgrade")) is Standing.Changed)
+    }
+
+    @Test
+    fun aPinFromBeforeMlDsaFollowsToFirstSeenOnly() {
+        val legacy = TestPins.preRelease(maya("second").pin(verified = true, firstSeen = null))
+        server.editSettings { it.pin(legacy) }
+        assertThrows(Exception::class.java) { sealedTo(maya("stranger", upgrade = "strangerUpgrade")) }
+        assertEquals(legacy, stored())
+        val now = maya("third", upgrade = "upgrade")
+        assertEquals(now.encryptionPublicKey, sealedTo(now).first)
+        assertEquals(PinTrust.SEEN, stored()!!.trust)
+        assertNotNull(stored()!!.keysUpgradedAt)
+        assertTrue("what was shared with her is still sealed to the old keys", stored()!!.resealShares)
+    }
+
+    @Test
+    fun keysAcceptedWithNoLinkToThemNoteTheOnesTheyLeave() {
+        known()
+        sealedTo(maya("third", upgrade = "upgrade"))
+        // Her words compared again, over keys no link leads to: accepted by the person's act alone.
+        vault.theyMatch(Lookup(maya("fourth"), pinned = stored(), changed = true))
+        val pin = stored()!!
+        assertEquals(maya("fourth").commitment, pin.commitment)
+        assertEquals(listOf(maya("second").served.replaced(), maya("third").served.replaced()), pin.replacedKeys)
+    }
+
+    @Test
+    fun wordsCanBeComparedOverLargerKeysOnlyWhereTheyWereStatedTogether() {
+        val hers = maya("third")
+        assertTrue(hers.upgraded)
+        for (served in listOf(
+            hers.served.copy(kemPublicKey = maya("stranger").served.kemPublicKey),
+            hers.served.copy(mlDsaPublicKey = maya("stranger").served.mlDsaPublicKey),
+        )) assertFalse(hers.copy(served = served).upgraded)
+    }
+
+    @Test
+    fun whatThePinNotedSurvivesASaveAndTheLinkSurvivesInsideTheApp() {
+        known()
+        sealedTo(maya("third", upgrade = "upgrade"))
+        val pin = stored()!!
+        val settings = Settings.empty()
+        settings.pin(pin)
+        settings.pin(Settings.parse(settings.text(), 1uL).contacts.getValue(maya))
+        assertEquals(pin, Settings.parse(settings.text(), 2uL).contacts.getValue(maya))
+        // As the server hands the identity on inside the app: the link goes with it.
+        val now = maya("third", upgrade = "upgrade").served
+        assertEquals(now, ServedIdentity.from(now.toJson()))
+    }
+}

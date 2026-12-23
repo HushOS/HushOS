@@ -145,9 +145,9 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
     - the removal bookkeeping in `FamilyFolders`;
     - the invitation and member-check sheets `Main` draws, so they outlive their screen.
 - `ui/families/Families.kt`:
-    - the family's row at the top of Files (`FamilyPlaceRow`, over the sort button), and Account's section;
-    - `FamilyPage`, one family as two pages (`FamilyPart`) that share its check and its join: its folders, which Files' row opens, and its settings, with members and Verified/Not verified, which the folders' gear and Account's row open. Both show the hard warning;
-    - `FamilyRoute`, one saved value in Files (`FilesScreen` in `ui/drive/FilesScreen.kt`: folders, settings, a folder opened) and one in Account (the settings only). A `family:` request (a join) opens the folders in Files, a `letin:` one the settings in Account; a leave goes back to the tab's own page (`onLeft`);
+    - the family's row at the top of Files (`FamilyPlaceRow`, over the sort button), and its row in Settings (`FamilySettingsRows`);
+    - `FamilyPage`, one family as two pages (`FamilyPart`) that share its check and its join: its folders, which Files' row opens, and its settings, with members and Verified/Not verified, which the folders' gear and Settings' row open. Both show the hard warning;
+    - `FamilyRoute`, one saved value in Files (`FilesScreen` in `ui/drive/FilesScreen.kt`: folders, settings, a folder opened) and one in Settings (the settings only). A `family:` request (a join) opens the folders in Files, a `letin:` one the settings in Settings; a leave goes back to the tab's own page (`onLeft`);
     - the count on Files' row: who waits to be let in (`waitingIn`), read once a minute while Files' top is on screen (`countWaiting`), a manager's only;
     - the folder through `BrowseScreen`, its offers from `FolderCapabilities` as any folder's. A removed folder says so, with no search.
 - `ui/families/FamilyJoin.kt` (`InvitationSheet`, `JoinContent`) and `ui/families/FamilyCheck.kt` (`MemberCheckSheet`).

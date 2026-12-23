@@ -94,13 +94,15 @@ One fixture for both languages holds old seeds, new seeds and new public keys, f
 3. The link names every new key, all of them. Sam's device compares them with the ones served, and refuses if one differs.
 4. So Sam's device ends up with the keys Maya's device made. That is what comparing the new words would have told him.
 
-**Someone who stole Maya's old keys can sign a link too, and gets a little further with it than today.** It takes her old Ed25519 and ML-DSA-65 secrets. The other two seeds aren't needed: the new keys in a forged link can be anybody's. With the same theft today they can sign a key replacement. That one waits until Sam next opens or shares something with her, and is then followed: she stays Verified, and her details say "Maya updated their account on" and the date. An upgrade doesn't wait for him.
+**Someone who holds Maya's old signing keys, and the server with them, gets further than today.** It takes her old Ed25519 and ML-DSA-65 secrets. The other two seeds aren't needed: the new keys in a forged link can be anybody's. Any device still on her old keys then moves to theirs without a word, and goes on saying Verified. With the same theft today they can sign a key replacement, which carries Verified over as well, but it waits until Sam himself opens or shares something with her, and most times tells him then that Maya updated their account. This is the price of nobody comparing words again.
 
-- **Whom it hits:** contacts who still have Maya's old keys pinned. Somebody who has followed her real upgrade is past it, because the old keys count for nothing there any more.
+- **Whom it hits:** contacts who still have Maya's old keys pinned.
 - **Only with the server's help:** it has to show Sam the forged link and keep the real one from him.
+- **What ends it is her real upgrade, one device at a time.** Once Sam's device has followed it, the old keys count for nothing there any more. A device the server never shows it to stays open to this for as long as it holds the old keys.
+- **The end of the old kind of signatures doesn't end it.** A year after the day at the soonest (section 12, decision 8) files, and shares by somebody who has upgraded, stop counting under the old keys. An upgrade link goes on being followed, or whoever was away that long would see Maya as changed.
+- **Why it isn't bounded in time:** upgrades could stop being silent from then on. That would buy next to nothing, since a replacement is followed at the next open or share anyway, and each device would need a rule about dates.
 - **Why we accept it:** all four seeds lie in the same sealed place, and the apps open them together. I looked for a place on the web, the phones and the Mac that keeps the two signing seeds without the others, and found none. So whoever has two has four. A proof over all four would stop nobody real.
 - **What shows it:** the contact's details say "Maya updated their account on" and the date, for an upgrade as for a replacement. No warning and no notice.
-- **Why it isn't bounded in time:** upgrades could stop being silent once version 1 signatures are over. That would buy next to nothing, since a replacement is followed at the next open or share anyway, and each device would need a rule about dates.
 
 ### In a test
 
@@ -121,8 +123,15 @@ Today's rules would still bother people, and four things have to be fixed in the
 
 - **Follow an upgrade silently.** Today any key replacement waits until the person next opens or shares something with her, and what is shared pauses until then. That is right for new keys after a stolen phone. It is wrong for this. A valid upgrade link is followed on sight, and noted with its date in the contact's details, where a replacement is noted today. What a thief of the old keys gains by the silence is under "On paper".
 - **Don't say she replaced her keys.** Contacts would say so today, for everyone, in one week.
-- **A pin from before ML-DSA** must follow the link too, in the PR that brings the upgrade to the apps (`followIdentityLinks` leaves it alone and says so). Such a person has a new X25519 key now, and today's code calls that "changed". It holds the link's old keys against the pin, then follows it to a first-seen pin, never to Verified.
+- **A pin from before ML-DSA** must follow the link too (`firstSeenOfLegacy`; `followIdentityLinks` leaves it alone). Such a person has a new X25519 key now, and the code before this called that "changed". It holds the link's old keys against the pin, then follows it to a first-seen pin, never to Verified.
 - **Serve the link beside the identity.** Asking for it separately tells the server whom a device has pinned.
+
+What a pin gains by it is two fields, which every app since 1.12 keeps when it saves a pin and none of them reads:
+
+- **`keysUpgradedAt`**, the day it followed an upgrade. It has a field of its own because `keysReplacedAt` is what makes People say somebody replaced their keys.
+- **`replacedKeys`**, each identity the pin has moved on from: its key version, its Ed25519 key and the digest of its ML-DSA key. `previousSigningKeys` can't say this. It has no versions, and an upgrade changes the version and the ML-DSA key and not the Ed25519 one.
+
+Contacts may be so full that a followed upgrade can't be saved. Then it is used and not saved, and the link is checked again each time. Saving is tried again once the settings have changed.
 
 And one that needs care: **the words themselves change**, since they stand for all the keys. Two people comparing in the middle of it must first both follow, or the words differ and look like an attack. The compare screen follows the link before it shows words, on both ends, and says "Maya's app has to finish updating" when only one side has.
 

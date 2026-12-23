@@ -45,7 +45,7 @@ const noUpload = () => new DriveError('not-found', 'This upload no longer exists
  * link as a whole: one who sends a lot must not use up everybody else's requests. A ticket that is no
  * ticket counts for the address alone.
  */
-async function visiting(token: string, address: string, ticket: string) {
+export async function visiting(token: string, address: string, ticket: string) {
     if (!TOKEN_PATTERN.test(token)) throw linkGone();
     await addressLimit(address);
     const visit = openAddTicket(ticket);
@@ -94,7 +94,7 @@ async function countStart({ visitId, linkId }: { visitId: string; linkId: string
 }
 
 /* What stops a visit, whatever it asks. */
-function requireOpen(status: string) {
+export function requireOpen(status: string) {
     if (status === 'gone') throw linkGone();
     if (status === 'changed') throw linkChanged();
 }

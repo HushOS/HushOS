@@ -3,7 +3,9 @@ package com.hushos.app.data.trust
 import com.hushos.app.data.TestPins
 import com.hushos.app.data.WebFixture
 import com.hushos.core.IdentityEnvelope
+import com.hushos.core.IdentityLink
 import com.hushos.core.IdentitySuccession
+import com.hushos.core.SuccessionLink
 import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
 import com.hushos.core.identityCreate
@@ -36,10 +38,13 @@ class SuccessionPinTest {
     private val pinned = ContactPin.ofServed(userId, "ada@example.org", "Ada", old, "2026-10-01T00:00:00Z")!!
     private val served = WebFixture.served(new)
 
+    private fun follow(pin: ContactPin, served: ServedIdentity, links: List<SuccessionLink>, now: String): ContactPin? =
+        followSuccession(pin, served, links.map { IdentityLink.Succession(it) }, now)?.also { assertTrue(it.replaced) }?.pin
+
     @Test
     fun aChainThePinnedKeysSignedMovesThePinToTheNewKeysAsAVersionThreePin() {
         assertEquals(link.oldMlDsaPublicKey, old.mlDsaPublicKey)
-        val next = followSuccession(pinned, served, listOf(link), now)!!
+        val next = follow(pinned, served, listOf(link), now)!!
         assertEquals(link.newEncryptionPublicKey, next.encryptionPublicKey)
         assertEquals(link.newSigningPublicKey, next.signingPublicKey)
         assertEquals(keyDigest(base64urlDecode(link.newMlDsaPublicKey)), next.mlDsaPublicKeyHash)
@@ -64,31 +69,18 @@ class SuccessionPinTest {
         val evil = linkOf(server, identitySucceed(userId, root, server))
         // At the pinned X25519 and Ed25519 keys, but another ML-DSA key: not where the core starts the chain.
         val decoy = link.copy(oldMlDsaPublicKey = server.mlDsa!!.publicKey)
-        val next = followSuccession(pinned, served, listOf(decoy, evil, link), now)!!
+        val next = follow(pinned, served, listOf(decoy, evil, link), now)!!
         // Only the key the verified chain passed through: never the server's, whose records would read retired-key.
         assertEquals(listOf(link.oldSigningPublicKey), next.previousSigningKeys)
         assertFalse(server.signingPublicKey in next.previousSigningKeys)
         // The same decoy with nothing behind it is no chain at all.
-        assertNull(followSuccession(pinned, served, listOf(decoy, evil), now))
-    }
-
-    /*
-     * The pin's own signing key is kept as replaced whatever the start rule found: were it ever to miss where the core
-     * started a chain the core verified, the records the pinned key signed would otherwise turn unknown-signer.
-     */
-    @Test
-    fun aFollowedPinAlwaysKeepsItsOwnSigningKey() {
-        // No start found: no link's key is kept, the pinned one still is.
-        assertEquals(listOf(pinned.signingPublicKey), previousKeysAfter(pinned, listOf(link), null, served.signingPublicKey))
-        // Kept once, oldest first, beside what the pin kept before; never the served key.
-        val older = pinned.copy(previousSigningKeys = listOf("earlier-key", served.signingPublicKey))
-        assertEquals(listOf("earlier-key", pinned.signingPublicKey), previousKeysAfter(older, listOf(link), 0, served.signingPublicKey))
+        assertNull(follow(pinned, served, listOf(decoy, evil), now))
     }
 
     @Test
     fun aPinFromBeforeSuccessionsFindsTheChainByItsKeys() {
         assertEquals(PinComparison.SUCCESSION, pinned.copy(keyVersion = null).compare(served))
-        assertEquals(link.newSigningPublicKey, followSuccession(pinned.copy(keyVersion = null), served, listOf(link), now)?.signingPublicKey)
+        assertEquals(link.newSigningPublicKey, follow(pinned.copy(keyVersion = null), served, listOf(link), now)?.signingPublicKey)
     }
 
     @Test
@@ -96,7 +88,7 @@ class SuccessionPinTest {
         // Its words never covered the ML-DSA key: a chain from its classical keys alone passes no trust on.
         val preRelease = TestPins.preRelease(pinned)
         assertEquals(PinComparison.CHANGED, preRelease.compare(served))
-        assertNull(followSuccession(preRelease, served, listOf(link), now))
+        assertNull(follow(preRelease, served, listOf(link), now))
     }
 
     @Test
@@ -105,22 +97,22 @@ class SuccessionPinTest {
         // Either half broken: the Ed25519 half (the first 64 bytes) or the ML-DSA half.
         for (at in listOf(5, 64 + 100)) {
             val flipped = signature.copyOf().also { it[at] = (it[at].toInt() xor 1).toByte() }
-            assertNull("a signature half that doesn't hold ($at)", followSuccession(pinned, served, listOf(link.copy(signature = base64urlEncode(flipped))), now))
+            assertNull("a signature half that doesn't hold ($at)", follow(pinned, served, listOf(link.copy(signature = base64urlEncode(flipped))), now))
         }
         // Stripped to the Ed25519 half alone: a version 2 link never verifies classically.
-        assertNull(followSuccession(pinned, served, listOf(link.copy(signature = base64urlEncode(signature.copyOf(64)))), now))
-        assertNull("no chain at all", followSuccession(pinned, served, emptyList(), now))
+        assertNull(follow(pinned, served, listOf(link.copy(signature = base64urlEncode(signature.copyOf(64)))), now))
+        assertNull("no chain at all", follow(pinned, served, emptyList(), now))
         // The server serves keys other than the chain's end (its own, say), with a genuine link beside them.
-        assertNull("served keys that aren't the chain's end", followSuccession(pinned, served.copy(encryptionPublicKey = base64urlEncode(ByteArray(32) { 4 })), listOf(link), now))
-        assertNull("an ML-KEM key other than the one the link signed", followSuccession(pinned, served.copy(kemPublicKey = old.kemPublicKey), listOf(link), now))
-        assertNull("an ML-DSA key other than the link's new one", followSuccession(pinned, served.copy(mlDsaPublicKey = old.mlDsaPublicKey), listOf(link), now))
+        assertNull("served keys that aren't the chain's end", follow(pinned, served.copy(encryptionPublicKey = base64urlEncode(ByteArray(32) { 4 })), listOf(link), now))
+        assertNull("an ML-KEM key other than the one the link signed", follow(pinned, served.copy(kemPublicKey = old.kemPublicKey), listOf(link), now))
+        assertNull("an ML-DSA key other than the link's new one", follow(pinned, served.copy(mlDsaPublicKey = old.mlDsaPublicKey), listOf(link), now))
     }
 
     @Test
     fun aChainFromThePinnedClassicalKeysWithAnotherMlDsaKeyIsNoChain() {
         // The pin's ML-DSA digest is someone else's: the link starts at the pinned X25519 and Ed25519 keys only.
         val otherMlDsa = TestPins.verified(userId, "ada@example.org", "Ada", old.encryptionPublicKey, old.signingPublicKey, keyVersion = 2uL, kem = old.kemPublicKey!!)
-        assertNull(followSuccession(otherMlDsa, served, listOf(link), now))
+        assertNull(follow(otherMlDsa, served, listOf(link), now))
     }
 
     private fun linkOf(old: IdentityEnvelope, next: IdentitySuccession) = link.copy(
@@ -136,10 +128,10 @@ class SuccessionPinTest {
         val root = randomBytes(32u)
         val stranger = identityCreate(userId, root, 2uL)
         val next = identitySucceed(userId, root, stranger)
-        assertNull(followSuccession(pinned, WebFixture.served(next.identity), listOf(linkOf(stranger, next)), now))
+        assertNull(follow(pinned, WebFixture.served(next.identity), listOf(linkOf(stranger, next)), now))
         // The stranger's link re-labelled with the pinned keys as its old ones: signed by the wrong keys, refused.
         val relabelled = linkOf(stranger, next).copy(oldEncryptionPublicKey = link.oldEncryptionPublicKey, oldSigningPublicKey = link.oldSigningPublicKey, oldMlDsaPublicKey = link.oldMlDsaPublicKey)
-        assertNull(followSuccession(pinned, WebFixture.served(next.identity), listOf(relabelled), now))
+        assertNull(follow(pinned, WebFixture.served(next.identity), listOf(relabelled), now))
     }
 
     @Test
@@ -147,15 +139,15 @@ class SuccessionPinTest {
         // First seen, nobody checked: a chain its keys signed is followed, and the pin stays first-seen, never verified.
         val seen = pinned.copy(fingerprint = "", firstSeen = "shared-with-me")
         assertEquals(PinComparison.SUCCESSION, seen.compare(served))
-        val next = followSuccession(seen, served, listOf(link), now)!!
+        val next = follow(seen, served, listOf(link), now)!!
         assertEquals(com.hushos.core.PinTrust.SEEN, next.trust)
         assertEquals("shared-with-me", next.firstSeen)
         assertEquals(PinComparison.SAME, next.compare(served))
-        assertEquals(com.hushos.core.PinTrust.VERIFIED, followSuccession(pinned, served, listOf(link), now)!!.trust)
+        assertEquals(com.hushos.core.PinTrust.VERIFIED, follow(pinned, served, listOf(link), now)!!.trust)
         // A fingerprint over other keys vouches for nothing: nothing to follow from.
         val unchecked = pinned.copy(fingerprint = pinned.fingerprint.reversed())
         assertEquals(PinComparison.CHANGED, unchecked.compare(served))
-        assertNull(followSuccession(unchecked, served, listOf(link), now))
+        assertNull(follow(unchecked, served, listOf(link), now))
         // Other keys served at the pinned version or below are a change no succession explains.
         assertEquals(PinComparison.CHANGED, pinned.copy(keyVersion = 3uL).compare(served))
         // The same keys served again (a master-key rotation may raise the version) need nothing.
@@ -164,7 +156,7 @@ class SuccessionPinTest {
 
     @Test
     fun theFollowedPinSurvivesASaveAndAFreshWordsCheckClearsOnlyTheNotice() {
-        val next = followSuccession(pinned, served, listOf(link), now)!!
+        val next = follow(pinned, served, listOf(link), now)!!
         val settings = Settings.empty()
         settings.pin(next)
         val read = Settings.parse(settings.text(), 1uL).contacts.getValue(userId)
@@ -189,12 +181,12 @@ class SuccessionPinTest {
         val third = identitySucceed(userId, root, second.identity)
         val chain = listOf(linkOf(first, second), linkOf(second.identity, third))
         val atSecond = ContactPin.ofServed(userId, "ada@example.org", "Ada", WebFixture.served(second.identity), "2026-10-01T00:00:00Z")!!
-        val next = followSuccession(atSecond, WebFixture.served(third.identity), chain, now)!!
+        val next = follow(atSecond, WebFixture.served(third.identity), chain, now)!!
         assertEquals(third.identity.signingPublicKey, next.signingPublicKey)
         // Only the key the pin held is vouched for as earlier: the one before it was never checked by this person.
         assertEquals(listOf(second.identity.signingPublicKey), next.previousSigningKeys)
         // A chain with a gap (the middle link missing) carries nothing.
         val atFirst = ContactPin.ofServed(userId, "ada@example.org", "Ada", WebFixture.served(first), "2026-10-01T00:00:00Z")!!
-        assertNull(followSuccession(atFirst, WebFixture.served(third.identity), chain.drop(1), now))
+        assertNull(follow(atFirst, WebFixture.served(third.identity), chain.drop(1), now))
     }
 }
