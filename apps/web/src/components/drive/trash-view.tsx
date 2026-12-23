@@ -408,6 +408,8 @@ export function TrashView({
         const run = place.begin();
         const top = place.top(item);
         try {
+            const [stays] = (await run.asShown([item])).held;
+            if (stays) throw stays.error;
             if (item.parentTrashed)
                 await run.restoreTo(item, await run.top(item.node.workspaceId, top.id));
             else await run.restore(item);

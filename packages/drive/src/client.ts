@@ -103,6 +103,7 @@ import {
     KEY_CHANGE_GIVE_UP_MS,
     NOT_CAUGHT_UP,
     ROW_UNSETTLED,
+    STILL_CATCHING_UP,
     WriteRefused,
     type Naming,
     type WriteGate,
@@ -952,7 +953,11 @@ export class RotationWaitsError extends Error {
  */
 export class RotationUnopenedError extends Error {
     override name = 'RotationUnopenedError';
-    constructor(readonly items: readonly UnopenedItem[]) {
+    constructor(
+        readonly items: readonly UnopenedItem[],
+        /* The item whose keys the change is of: not always the one somebody was stopped on (`rotateSince`). */
+        readonly nodeId: string,
+    ) {
         super('Some items don’t open, so this can’t finish yet.');
     }
 }
@@ -963,7 +968,11 @@ export class RotationUnopenedError extends Error {
  */
 export class RotationOutdatedError extends Error {
     override name = 'RotationOutdatedError';
-    constructor() {
+    constructor(
+        /* The change it is of: not always the one asked for (`rotateSince`). */
+        readonly nodeId: string,
+        readonly targetEpoch: number,
+    ) {
         super('Some keys haven’t changed yet. Reload the page to update HushOS.');
     }
 }
@@ -991,6 +1000,11 @@ const WAIT_SAID_MS = 2_000;
  * that hangs is told, not left looking dead. Queued work has KEY_CHANGE_GIVE_UP_MS.
  */
 const PRESSED_WAIT_MS = 30_000;
+/*
+ * How long it waits for the feed (`awaitFeed`): a page just opened is at the head within a second or
+ * two. Past this the feed is out of reach, or there is much to take in, and the person is told.
+ */
+const PRESSED_CATCH_UP_MS = 5_000;
 const isKeysPending = (error: unknown) =>
     error instanceof Error && error.message === KEY_CHANGE_PENDING;
 /* Refused by the gate, unsent, for a key change of this tab's own alone. */
@@ -1594,9 +1608,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /*
      * The workspace as the server serves it, opened in the worker, its root made on a first open:
      * what writes, documents, rotations and shares use (rule 9), asked once per session and again
-     * after a failure. Kept on the device for the next load. When it differs from the copy drawn
-     * from, what was drawn is drawn again (`redraw`); when the server refuses it, the copy and
-     * everything drawn from it are withdrawn.
+     * after a failure, or before a key change is taken up again. Kept on the device for the next
+     * load. When it differs from the copy drawn from, what was drawn is drawn again (`redraw`); when
+     * the server refuses it, the copy and everything drawn from it are withdrawn.
      */
     function confirm() {
         if (workspace) return Promise.resolve(workspace);
@@ -1634,7 +1648,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // An account's own workspace never changes: another one served in place of the one drawn is
         // a reset (another account's copy left here, or a server that misbehaves), never a
         // confirmation. Everything drawn is withdrawn, and the drive opens again from the server.
-        if (kept && view.workspaceId !== kept.workspaceId) {
+        const held = workspace ?? kept;
+        if (held && view.workspaceId !== held.workspaceId) {
             const error = new Error('This isn’t the drive this browser kept. Opening it again.');
             await refused(userId, error);
             throw error;
@@ -1690,7 +1705,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         ended();
         const confirmed = { ...view, root };
-        const drawn = kept;
+        const drawn = workspace ?? kept;
         workspace = confirmed;
         // Where the server's feed stood as it answered: writes wait until this catalogue has filed it.
         if (confirmed.workspaceId === catalogueWorkspace) owe(confirmed.changeSeq);
@@ -1710,8 +1725,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // Whatever is waiting for a confirmation (`ready`) is refused with this one; and what was
         // asked of the drive drawn is never let through to whichever is confirmed next.
         confirmations++;
+        const drawn = workspace ?? kept;
         workspace = undefined;
-        const drawn = kept;
         kept = undefined;
         if (drawn) retired.add(drawn.workspaceId);
         const startedIn = session;
@@ -2571,8 +2586,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // At the head, and held back by a key change of this tab's alone.
         if (settledNow()) return KEY_CHANGE_PENDING;
         // Another device is blamed only for what was heard of it, never for a feed out of reach.
-        const unheard = buildPending || clearedFail < failSeq;
-        return unheard ? NOT_CAUGHT_UP : ROW_UNSETTLED;
+        if (clearedFail < failSeq) return NOT_CAUGHT_UP;
+        return buildPending ? STILL_CATCHING_UP : ROW_UNSETTLED;
     }
     /*
      * `writeRefusal` for a write about to be sealed or sent: one refused for being behind brings the
@@ -2640,10 +2655,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * batch may take minutes on a slow line, which no grace can tell from a feed out of reach. The
      * caller waits for `keysSettled`, as long as it takes, and says what it waits for.
      */
-    async function admitWrite(workspaceId: string) {
+    async function admitWrite(
+        workspaceId: string,
+        graceMs = options.writeGraceMs ?? 15_000,
+        naming: Naming = null,
+    ) {
         const startedIn = session;
-        const deadline = Date.now() + (options.writeGraceMs ?? 15_000);
-        for (let refused; (refused = writeRefusal(workspaceId));) {
+        const deadline = Date.now() + graceMs;
+        for (let refused; (refused = writeRefusal(workspaceId, naming));) {
             const left = deadline - Date.now();
             if (left <= 0 || refused === KEY_CHANGE_PENDING) throw new WriteRefused(refused);
             // One registration and one timer per wait, both gone on every way out, so a long outage
@@ -2715,6 +2734,49 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         deadline = Date.now() + PRESSED_WAIT_MS,
     ) {
         await aloud(workspaceId, options.onWait, () => keysBy(workspaceId, startedIn, deadline));
+    }
+    /*
+     * For what someone pressed, before anything is read or planned for it: a page just opened is still
+     * taking the feed in, so this waits for that a few seconds. Never asked inside an operation, as
+     * `admitWrite`. Still behind by then, or Drive locked meanwhile, it throws: the press is over, whatever
+     * comes in a moment later. A key change of this tab's own is no part of it: what is pressed waits
+     * that out itself. Whether it waited.
+     */
+    async function awaitFeed(workspaceId: string, naming: Naming = null) {
+        const startedIn = session;
+        if (!writeRefusal(workspaceId, naming)) return false;
+        const graceMs = Math.min(options.writeGraceMs ?? PRESSED_CATCH_UP_MS, PRESSED_CATCH_UP_MS);
+        try {
+            await aloud(workspaceId, options.onWait, () =>
+                admitWrite(workspaceId, graceMs, naming),
+            );
+        } catch (error) {
+            if (session === startedIn && !isKeysPending(error)) throw error;
+        }
+        if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
+        return true;
+    }
+    /*
+     * After such a wait, right before anything is sent: which of `shown` have changed since they were
+     * drawn, whoever changed them. A change of this session's own counts too: it may lie over another
+     * device's. Throws where the feed is behind again, since nobody can say then.
+     */
+    function changedSince(
+        workspaceId: string,
+        shown: readonly Pick<DriveNode, 'id' | 'changeSeq'>[],
+    ): ReadonlySet<string> {
+        const refused = writeRefusal(workspaceId, { items: shown.map(({ id }) => id) });
+        if (refused && refused !== KEY_CHANGE_PENDING) throw new WriteRefused(refused);
+        const changed = new Set<string>();
+        for (const { id, changeSeq } of shown) {
+            // As it was filed, whether or not it has opened yet.
+            const now = Math.max(
+                catalogue.get(id)?.changeSeq ?? 0,
+                plan?.byId.get(id)?.changeSeq ?? 0,
+            );
+            if (changeSeq !== null && now > changeSeq) changed.add(id);
+        }
+        return changed;
     }
     /*
      * `admitWrite` for work with no row of its own to wait in: a rotation's next batch, the folders a
@@ -6682,7 +6744,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             !owed.size &&
             updateFinishes(await left(), unsupported)
         )
-            throw new RotationOutdatedError();
+            throw new RotationOutdatedError(rootId, targetEpoch);
         if (pages.end() === 'late')
             throw new Error(
                 shared
@@ -6693,7 +6755,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             );
         // Envelopes changed under every folder: what this client listed is stale.
         openedNodes.clear();
-        if (pages.end()) throw new RotationUnopenedError(pages.unopened());
+        if (pages.end()) throw new RotationUnopenedError(pages.unopened(), rootId);
         if (owed.size)
             throw new RotationUnopenedError(
                 [...owed].map(([id, { within }]) => ({
@@ -6701,6 +6763,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     parentId: within[0] ?? null,
                     what: 'key',
                 })),
+                rootId,
             );
         return { rotated: done };
     }
@@ -6854,8 +6917,51 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const pending = workspace?.rotation;
         if (!pending || !workspace) return null;
         const result = await walkRotation(pending, onProgress);
-        workspace = { ...workspace, rotation: null };
+        // Not if the drive was confirmed anew meanwhile (a lock and an unlock, say): that answer stands.
+        if (workspace?.rotation === pending) workspace = { ...workspace, rotation: null };
         return result;
+    }
+    /*
+     * This item's key change, taken up again as the server names it now. Null when it runs no more:
+     * another tab or device finished it, and starting over would re-key everything once more.
+     */
+    async function resumeRotationOf(workspaceId: string, nodeId: string) {
+        const running = await runningNow(workspaceId);
+        return running?.nodeId === nodeId ? resumeRotation() : null;
+    }
+    /*
+     * The change of an item's keys that a stop of someone's access owes. Only one that started after
+     * the stop landed is it: one running by then may have given the item's new key to them already,
+     * so that one is finished first and a new one follows, as on the phones. So is another item's,
+     * left half-way by a tab that closed: the server starts none beside it. `started` is set once the
+     * server has the one of this stop, and kept by the caller until it is through. Null when that one
+     * runs no more: another tab or device finished it.
+     */
+    async function rotateSince(
+        node: Pick<DriveNode, 'id' | 'workspaceId' | 'kind' | 'parentId'>,
+        stop: { started: boolean },
+    ) {
+        const startedIn = session;
+        const running = await runningNow(node.workspaceId);
+        // One change runs at a time: of this item, it is the stop's own by now, or a later one.
+        if (stop.started) return running?.nodeId === node.id ? resumeRotation() : null;
+        if (running) await resumeRotation();
+        // Locked meanwhile: nothing is started for whoever comes next.
+        if (session !== startedIn) throw new Error('Unlock your account first.');
+        // What the server named of the drive just now is filed first: the write gate starts nothing before.
+        await admitQueued(node.workspaceId);
+        return rotate(node, undefined, () => (stop.started = true));
+    }
+    /*
+     * The key change running in this account's own drive, asked now, as the drive was first confirmed:
+     * a refusal withdraws it, and writes wait for the changes it names. An item of another drive, a
+     * family folder's say, is refused: this one's answer would call its change finished.
+     */
+    async function runningNow(workspaceId: string) {
+        await ready();
+        if (!ownDrive || workspace?.workspaceId !== workspaceId)
+            throw new Error('Open Drive first.');
+        return (await confirmNow()).rotation;
     }
     /*
      * Walks a rotation running in this workspace to its end, from what the
@@ -7591,6 +7697,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         resealReport,
         rotate,
         resumeRotation,
+        resumeRotationOf,
+        rotateSince,
         walkRotation,
         pendingRotation,
         changesSince,
@@ -7602,6 +7710,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         /* Rule 9's write gate for this client's workspace (write-gate.ts); `admitWrite` waits for it to open. */
         writeRefusal,
         admitWrite,
+        /* For a press, before it starts: waits for the feed; then names those of its items that changed. */
+        awaitFeed,
+        changedSince,
         admitQueued,
         keysSettled,
         recentNodes,
