@@ -637,7 +637,7 @@ public actor Vault {
             throw ended
         }
         guard let grant = view.grant else {
-            let refused = DriveAPIError.server(404, "No workspace grant")
+            let refused = DriveAPIError.notFound(DriveAPIError.unloaded)
             if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: refused) } else { letGoOfRefused(nil, because: refused) }
             throw refused
         }

@@ -6397,7 +6397,7 @@ export async function listSharesForGrantee(userId: string) {
  * by themselves or by an ancestor. A share or link on anything else is hidden
  * from its owner's list exactly as it is from the other side, until a restore.
  */
-async function reachableNodes(tx: Tx, ids: string[]) {
+export async function reachableNodes(tx: Tx, ids: string[]) {
     const out = new Map<string, NodeRow & { currentVersion: VersionRow | null }>();
     for (const node of await selectNodes(tx, ids)) {
         const chain = await walk(tx, node.id);

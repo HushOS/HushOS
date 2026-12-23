@@ -114,6 +114,36 @@ describe('making one', () => {
         });
     });
 
+    test('its maker finds it from one list, until it ends or its folder is in the Trash', async () => {
+        const outer = await folder();
+        const inner = await folder(outer);
+        const [first, second, ended, stopped] = [
+            await made(outer),
+            await made(inner),
+            await made(inner),
+            await made(inner),
+        ];
+        await past(ended);
+        await links.stopAddLink(owner.workspaceId, stopped.id, owner.userId);
+        const mine = async (userId = owner.userId) =>
+            (await links.listAddLinksByMaker(userId)).map(({ id, node, maker }) => [
+                id,
+                node.id,
+                maker.generation,
+            ]);
+        // Newest first.
+        const both = [
+            [second.id, inner.id, 1],
+            [first.id, outer.id, 1],
+        ];
+        expect(await mine()).toEqual(both);
+        expect(await mine((await createTestAccount()).userId)).toEqual([]);
+        await drive.trashNode({ workspaceId: owner.workspaceId, nodeId: outer.id });
+        expect(await mine()).toEqual([]);
+        await drive.restoreNode({ workspaceId: owner.workspaceId, nodeId: outer.id });
+        expect(await mine()).toEqual(both);
+    });
+
     test('is refused in the Trash, or in something in it, and in someone else’s drive', async () => {
         const outer = await folder();
         const inner = await folder(outer);

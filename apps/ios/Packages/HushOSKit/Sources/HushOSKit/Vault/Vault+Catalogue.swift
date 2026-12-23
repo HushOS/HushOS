@@ -268,8 +268,10 @@ extension Vault {
      */
     func ownChanges(_ workspaceId: String, since cursor: Int, limit: Int = 500) async throws -> ChangeFeed {
         do { return try await api.changes(workspaceId: workspaceId, since: cursor, limit: limit, certain: true) } catch {
-            if Self.failure(error) == .refused { withdrawCatalogue(because: error, of: workspaceId) }
-            throw error
+            guard Self.failure(error) == .refused else { throw error }
+            let refused = DriveAPIError.notFound(DriveAPIError.unloaded)
+            withdrawCatalogue(because: refused, of: workspaceId)
+            throw refused
         }
     }
 

@@ -493,6 +493,13 @@ export type DriveClientOptions = {
     mirror?: TreeMirror;
     /* The no-session surface for link visitors; without it, links cannot be opened here. */
     linkApi?: LinkApi;
+    /*
+     * The link a workspace is being read through right now, or null. Asked once, as a listing
+     * begins: it goes with every request of the listing (`DriveApi.children`) and with its rows,
+     * which are not checked, for the server names no writers there. What the feed and the tree
+     * bring never comes through a link, and is always checked.
+     */
+    viaLink?: (workspaceId: string) => string | null;
     /* The operator's surface for reports; without it, reports cannot be opened here. */
     reportApi?: ReportApi;
     /*
@@ -1027,6 +1034,7 @@ const READS: ReadonlySet<string> = new Set([
     'nodeLinks',
     'nodeShares',
     'kept',
+    'myAddLinks',
     'rekeysDue',
     'reportOperators',
     'shareChanges',
@@ -1131,8 +1139,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     let currentUserId: string | null = null;
     /* The workspace behind the link or report opened last: what a node this client has not listed resolves to. */
     let guestWorkspaceId: string | null = null;
-    /* Workspaces reached through a link: their writers are not this visitor's business, and the server names none. */
-    const linkWorkspaces = new Set<string>();
+    /* Read through a link: its writers are not this visitor's business, and the server names none. */
+    const viaLink = (workspaceId: string) => options.viaLink?.(workspaceId) ?? null;
 
     /* The workspace a node lives in, as far as this client has seen; one's own by default. */
     function workspaceFor(nodeId: string) {
@@ -1199,9 +1207,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /*
      * Opens node keys and metadata in the worker. Callers pass parents before children. `defer`:
      * the rows come back as soon as they open, their checks PENDING, for the caller to settle once
-     * filed (`settleVerdicts`).
+     * filed (`settleVerdicts`). `linked`: they were asked for through a link, as the caller knows
+     * from when it asked; the link may have been left by the time they open.
      */
-    async function decorate(nodes: NodeView[], { defer = false } = {}): Promise<DriveNode[]> {
+    async function decorate(
+        nodes: NodeView[],
+        { defer = false, linked = false } = {},
+    ): Promise<DriveNode[]> {
         if (!nodes.length) return [];
         const startedIn = generation;
         remember(nodes);
@@ -1252,8 +1264,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const results = new Map(known.map((node, index) => [node, opened[index]!]));
         const open = nodes.filter((node) => !results.get(node)?.error);
         // A link's rows are never checked: nothing is pending there.
-        const pending = defer && open.length > 0 && !linkWorkspaces.has(open[0]!.workspaceId);
-        const checked = pending ? new Map<string, NodeIntegrity>() : await verify(open);
+        const pending = defer && open.length > 0 && !linked;
+        const checked = pending || linked ? new Map<string, NodeIntegrity>() : await verify(open);
         return nodes.map((node) => {
             const result = results.get(node) ?? {
                 error: stale.has(node)
@@ -1311,18 +1323,16 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
 
     /*
      * Who wrote each node's metadata and current version, checked in the worker
-     * against the keys this person trusts. Nothing is checked for a link
-     * visitor. Checking fails closed: without signers, or when loading them or
-     * the check fails, every record is `unchecked`, never left unmarked.
-     * `sure`: throws instead where the check couldn't run, for a record signed
-     * again by what it says. `unchecked` is then what the check itself found,
-     * and would find again.
+     * against the keys this person trusts. Rows asked for through a link never
+     * come here (`decorate`). Checking fails closed: without signers, or when
+     * loading them or the check fails, every record is `unchecked`, never left
+     * unmarked. `sure`: throws instead where the check couldn't run or left a
+     * record out, for one signed again by what it says. `unchecked` is then
+     * what the check itself found, and would find again.
      */
     async function verify(nodes: NodeView[], sure = false) {
         const out = new Map<string, NodeIntegrity>();
-        // Of a drive a link was opened from, rows show nothing. What is signed is always checked: the link may
-        // have been to this person's own drive, which they went on to in the same tab.
-        if (!nodes.length || (!sure && linkWorkspaces.has(nodes[0]!.workspaceId))) return out;
+        if (!nodes.length) return out;
         try {
             const verified = await checkRecords(
                 nodes[0]!.workspaceId,
@@ -1337,6 +1347,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 const version = node.currentVersion
                     ? result?.versions.find((v) => v.id === node.currentVersion!.id)
                     : undefined;
+                if (sure && (!result || (node.currentVersion && !version)))
+                    throw new Error(RECORD_UNSURE);
                 const rekeyed = {
                     metadata: rekeyNoteOf(
                         node.metadataRekey,
@@ -3307,12 +3319,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /* A page of a folder, with every ancestor opened so the chain of keys is complete. */
     async function listFolder(folderId: string): Promise<FolderListing> {
         let ws = workspaceFor(folderId);
+        let link = viaLink(ws);
         const children: NodeView[] = [];
         let first: Awaited<ReturnType<DriveApi['children']>> | undefined;
         let cursor: string | undefined;
         try {
             do {
-                const page = await api.children(ws, folderId, cursor);
+                const page = await api.children(ws, folderId, cursor, link);
                 first ??= page;
                 children.push(...page.children);
                 cursor = page.nextCursor ?? undefined;
@@ -3328,9 +3341,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             );
             let found: Awaited<ReturnType<DriveApi['children']>> | undefined;
             for (const candidate of candidates) {
-                found = await api.children(candidate, folderId).catch(() => undefined);
+                const through = viaLink(candidate);
+                found = await api
+                    .children(candidate, folderId, undefined, through)
+                    .catch(() => undefined);
                 if (found) {
                     ws = candidate;
+                    link = through;
                     break;
                 }
             }
@@ -3339,27 +3356,22 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             children.push(...found.children);
             cursor = found.nextCursor ?? undefined;
             while (cursor) {
-                const page = await api.children(ws, folderId, cursor);
+                const page = await api.children(ws, folderId, cursor, link);
                 children.push(...page.children);
                 cursor = page.nextCursor ?? undefined;
             }
         }
-        let chain = await decorate([...first!.ancestors, first!.folder]);
+        const linked = link !== null;
+        let chain = await decorate([...first!.ancestors, first!.folder], { linked });
         // Someone else's folder whose owner changed its key since the share was mounted: its top opens
         // only by the share's own envelope, which the owner sealed again to this account with it.
         const own = ownWorkspaceId();
-        if (
-            chain[0]!.openError &&
-            own !== undefined &&
-            !options.view &&
-            ws !== own &&
-            !linkWorkspaces.has(ws)
-        ) {
+        if (chain[0]!.openError && own !== undefined && !options.view && ws !== own && !linked) {
             await mountShares(true);
             chain = await decorate([...first!.ancestors, first!.folder]);
         }
         const folder = chain.at(-1)!;
-        const opened = await decorate(children);
+        const opened = await decorate(children, { linked });
         return { folder, ancestors: chain.slice(0, -1), children: opened };
     }
 
@@ -3373,15 +3385,17 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         folder: Pick<DriveNode, 'id' | 'workspaceId'>,
         signal?: AbortSignal,
     ): AsyncGenerator<{ folder: NodeView; children: DriveNode[] }> {
+        const link = viaLink(folder.workspaceId);
+        const linked = link !== null;
         let cursor: string | undefined;
         let chained = false;
         do {
             signal?.throwIfAborted();
-            const page = await api.children(folder.workspaceId, folder.id, cursor);
+            const page = await api.children(folder.workspaceId, folder.id, cursor, link);
             signal?.throwIfAborted();
-            if (!chained) await decorate([...page.ancestors, page.folder]);
+            if (!chained) await decorate([...page.ancestors, page.folder], { linked });
             chained = true;
-            yield { folder: page.folder, children: await decorate(page.children) };
+            yield { folder: page.folder, children: await decorate(page.children, { linked }) };
             cursor = page.nextCursor ?? undefined;
         } while (cursor);
     }
@@ -4290,6 +4304,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * lists without one.
      */
     async function versions(node: DriveNode) {
+        const link = viaLink(node.workspaceId);
         let listed = await versionsNow(node);
         if (!listed.length)
             return [] as (VersionListView & {
@@ -4315,7 +4330,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         // Each version on its own: an earlier one may have been added by someone else.
         const checked = new Map<string, VerifiedRecords[number]['versions'][number]>();
-        const link = linkWorkspaces.has(node.workspaceId);
         if (!link) {
             try {
                 const nodes = await checkRecords(node.workspaceId, [signedNodeOf(node, listed)]);
@@ -5316,7 +5330,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             throw new Error('This link is too old. Ask for a new one.');
         remember([opened.node]);
         guestWorkspaceId = opened.link.workspaceId;
-        linkWorkspaces.add(opened.link.workspaceId);
         await rpc('driveOpenLink', {
             workspaceId: opened.link.workspaceId,
             nodeId: opened.node.id,
@@ -5327,7 +5340,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             salt: opened.link.linkSalt,
             linkEnvelope: opened.link.linkEnvelope,
         });
-        const [node] = await decorate([opened.node]);
+        const [node] = await decorate([opened.node], { linked: true });
         return { link: opened.link, node: node! };
     }
 
@@ -6832,9 +6845,22 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /* What this person shares out, nodes named, for managing in one place. */
     async function mySharing() {
         const mine = await sharedByMe();
+        const named = await nameShared([...mine.shares, ...mine.links].map(({ node }) => node));
+        return {
+            shares: mine.shares.map((share) => ({ ...share, node: named.get(share.node.id)! })),
+            links: mine.links.map((link) => ({ ...link, node: named.get(link.node.id)! })),
+        };
+    }
+    /* The live links this person made that let people add files, their folders named. They open nothing. */
+    async function myAddLinks() {
+        const { links } = await api.myAddLinks();
+        const named = await nameShared(links.map(({ node }) => node));
+        return links.map((link) => ({ ...link, node: named.get(link.node.id)! }));
+    }
+    async function nameShared(listed: NodeView[]) {
         const own = ownWorkspaceId();
         const nodes = new Map<string, NodeView>();
-        for (const entry of [...mine.shares, ...mine.links]) nodes.set(entry.node.id, entry.node);
+        for (const node of listed) nodes.set(node.id, node);
         // By the folder each is in: the first of a folder opens it, and the rest go by its keys.
         const folders = new Map<string, NodeView[]>();
         for (const node of nodes.values()) {
@@ -6869,10 +6895,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     for (const node of folder) await nameOf(node);
             }),
         );
-        return {
-            shares: mine.shares.map((share) => ({ ...share, node: named.get(share.node.id)! })),
-            links: mine.links.map((link) => ({ ...link, node: named.get(link.node.id)! })),
-        };
+        return named;
     }
 
     /* `trustGranters` for the shares of one listing: each answer gives its keys, or throws why not. */
@@ -7402,6 +7425,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         mountShares,
         openShare,
         mySharing,
+        myAddLinks,
         sharingNow,
         whoCanOpen,
         versionsNow,

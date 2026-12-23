@@ -94,6 +94,9 @@ final class DriveStore {
     var recents: [Opened] = []
     /* Whether `recents` is an answer. While the server refuses the drive, or before the first answer, none in it says nothing. */
     private(set) var recentsRead = false
+    /* The server refused this account's drive and hasn't served it since: each screen that waits for it says so (UnloadedView). */
+    private(set) var unloaded = false
+    @ObservationIgnored private var loadingAgain: Session?
     /* The newest changes as they are (every type, nothing folded in): what search falls back on before the catalogue. */
     var latest: [Opened] = []
     /*
@@ -159,7 +162,8 @@ final class DriveStore {
     var loading: Set<String> = []
     /*
      * The folders a screen waits on with nothing to show, until a listing puts each back (`pull`): the own drive's a withdrawal
-     * of the catalogue took off the screens, and any whose first listing the session's going out stopped (`OwedListings`).
+     * of the catalogue took off the screens, and any whose first listing the session's going out or a refused drive stopped
+     * (`OwedListings`).
      */
     @ObservationIgnored private var owedListings = OwedListings()
     /* A key rotation in progress (after a link is turned off or someone is removed): listings wait for it. */
@@ -806,8 +810,11 @@ final class DriveStore {
      */
     @ObservationIgnored private(set) var rootMayLoad = true
 
-    /* `quietly`: one more try after a failure already said; what ends the tries is said, a session's end and what the identity finds too. */
-    func loadRoot(quietly: Bool = false) async -> String? {
+    /*
+     * `quietly`: one more try after a failure already said; what ends the tries is said, a session's end and what the identity finds too.
+     * `words`: what the person is doing that needs the top folder, said when it didn't happen, a refused drive too. A screen passes none.
+     */
+    func loadRoot(quietly: Bool = false, otherwise words: String? = nil) async -> String? {
         if let rootId { return rootId }
         let asked = vault
         // From here to the catalogue built and the lists drawn from it (docs/client-design.md, section 8, "When to stop").
@@ -849,7 +856,8 @@ final class DriveStore {
             // A session replaced meanwhile, or a screen that went away: neither says anything of the top folder.
             guard asked === vault, !ErrorWords.isCancellation(error) else { return nil }
             rootMayLoad = FamilySync.transient(error) || endsThisSession(error)
-            if !quietly || !rootMayLoad || endsThisSession(error) { report(error) }
+            if refusedDrive(error), words == nil { return nil }
+            if !quietly || !rootMayLoad || endsThisSession(error) { report(error, otherwise: words ?? ErrorWords.generic) }
             return nil
         }
     }
@@ -948,6 +956,7 @@ final class DriveStore {
             // A session that ended is the one failure the feed reports: the app checks why at once
             // (this phone may have been removed) and the polling stops.
             if endsThisSession(error) { self.error = Self.sessionEnded }
+            _ = current(session) && refusedDrive(error)
             // A server too old for this app, found by the pull after this phone's copy opened: said once; and what was drawn
             // from that copy goes.
             await dropWithdrawnCatalogue()
@@ -957,6 +966,7 @@ final class DriveStore {
         guard let touched else { return nil }
         // The feed answered: whatever was said before it, the server is reachable now.
         reach.answered(at: losses)
+        servedAgain()
         // Reachable again after whom to trust failed to load: try once more, so "Couldn't check" clears by itself.
         if case .failed = trust { Task { await refreshSigners() } }
         // The family folders' feeds on every tick, whether or not the own drive changed: another member's upload is news
@@ -984,6 +994,7 @@ final class DriveStore {
             // A family clear that landed meanwhile stands, and a listing begun since that showed first is never covered.
             guard familyListings.admits(mark, states: familyStates), listingOrder.admits(ticket, of: id) else { continue }
             show(listed, in: id)
+            folderProblems[id] = nil
         }
         guard current(session) else { return nil }
         try? await loadRecents(session)
@@ -1608,6 +1619,15 @@ final class DriveStore {
                 }
                 return
             }
+            // The drive refused: the pull that answers next lists the folder, where it still lives (`owedListings`). One in
+            // someone else's drive is not what was refused. An ordinary not-found while the drive is refused already says no
+            // more of the folder than that: the same pull says where it lives.
+            var waiting = false
+            if case DriveAPIError.notFound = error { waiting = waitsForDrive(id) }
+            if refusedDrive(error) || waiting {
+                if waitsForDrive(id) { owedListings.interrupted(id, shown: folders[id] != nil) } else if folders[id] == nil { folderProblems[id] = .failed }
+                return
+            }
             // A folder already on screen keeps its rows; one with nothing to show says why instead. A first listing the
             // session's going out stopped is owed: the next pull that answers lists it, so a screen on it (the Move picker,
             // whose task runs again only when its folder changes) never waits on a spinner for good.
@@ -1634,7 +1654,8 @@ final class DriveStore {
             guard let read = try await inSession(session, { try await $0.tags(in: workspace) }) else { return false }
             return publishTags(read, in: workspace, session: session, mark: mark)
         } catch {
-            if current(session) { report(error) }
+            // A family folder's list too: its read opens this account's own workspace first.
+            if current(session), !refusedDrive(error) { report(error) }
             return false
         }
     }
@@ -1762,6 +1783,36 @@ final class DriveStore {
         recentsRead = true
     }
 
+    /* Whether a folder with nothing to show is this account's own while the server refuses its drive: it says so, as Home does. */
+    func waitsForDrive(_ folder: String) -> Bool {
+        guard unloaded, !isFamilyFolder(folder), folderProblems[folder] != .removed else { return false }
+        let drive = workspace(ofFolder: folder)?.lowercased()
+        return drive == nil || drive == myWorkspace?.lowercased()
+    }
+
+    /*
+     * Try again, after the drive didn't load: the top folder, Recent and tags, and the Trash. The folders that waited for it are
+     * listed by the pull this makes (`owedListings`), never here: one that failed for a reason of its own (trashed, deleted)
+     * keeps saying so.
+     */
+    func loadAgain() async {
+        // One at a time for a session: the one before it, still waiting for its answers, holds nobody back.
+        guard let session = beginSession(), loadingAgain != session else { return }
+        loadingAgain = session
+        defer { if loadingAgain == session { loadingAgain = nil } }
+        _ = await loadRoot()
+        await refreshRecents()
+        await refreshTags()
+        if trashes[.mine]?.loaded != true { await refreshTrash() }
+    }
+
+    /* The server answered for the drive after it refused it, whoever asked: every screen that said so is read again by itself. */
+    private func servedAgain() {
+        guard unloaded else { return }
+        unloaded = false
+        Task { await loadAgain() }
+    }
+
     func refreshRecents(session: Session? = nil) async {
         guard let session = session ?? beginSession() else { return }
         do {
@@ -1769,7 +1820,7 @@ final class DriveStore {
             try await loadRecents(session)
         } catch {
             if current(session), recents.isEmpty, !ErrorWords.isCancellation(error) { recentsRead = false }
-            report(error)
+            if !current(session) || !refusedDrive(error) { report(error) }
         }
     }
 
@@ -1780,6 +1831,7 @@ final class DriveStore {
         latest = loaded.latest
         recents = loaded.rows
         recentsRead = true
+        servedAgain()
     }
 
     /*
@@ -1817,6 +1869,7 @@ final class DriveStore {
             trashes[place, default: TrashState()].problem = nil
         } catch {
             guard stands(), !ErrorWords.isCancellation(error), !staleRefusal(error) else { return }
+            if place == .mine, refusedDrive(error) { return }
             // Rows already shown stay, and the failure is said as any is; with nothing to show, the place says why.
             if trashes[place]?.loaded != true, !isSessionEnd(error) { trashes[place, default: TrashState()].problem = FamilyWords.error(error) } else { report(error) }
         }
@@ -1910,7 +1963,7 @@ final class DriveStore {
     // MARK: Writes
 
     /* With `failed`, a transfer's reason goes to its row in the panel instead of the alert. */
-    private func perform(_ title: String? = nil, in folder: String?, failed: ((String) -> Void)? = nil, _ work: () async throws -> Void) async -> Bool {
+    private func perform(_ words: String = ErrorWords.generic, in folder: String?, failed: ((String) -> Void)? = nil, _ work: () async throws -> Void) async -> Bool {
         busy = true
         defer { busy = false }
         do {
@@ -1929,7 +1982,7 @@ final class DriveStore {
                 if case DriveAPIError.transport = error { offline = true }
                 if case DriveAPIError.server(402, _) = error, let folder, await isSomeoneElses(folder) { failed(TransferWords.sharedFull) } else { failed(reason(error)) }
             } else {
-                report(error)
+                report(error, otherwise: words)
             }
             return false
         }
@@ -1984,7 +2037,7 @@ final class DriveStore {
             return made
         } catch {
             if ErrorWords.isCancellation(error) || staleRefusal(error) { return nil }
-            report(error)
+            report(error, otherwise: "Couldn’t create the folder. Try again.")
             return nil
         }
     }
@@ -2043,7 +2096,7 @@ final class DriveStore {
     func rename(_ item: Opened, to name: String) async {
         let top = isShareTop(item)
         // The top of a share received sits in its owner's folder, which this account can't list: Shared shows it instead.
-        let ok = await perform(in: top ? nil : item.node.parentId) { _ = try await vault.rename(item.ref, to: name) }
+        let ok = await perform("Couldn’t rename it. Try again.", in: top ? nil : item.node.parentId) { _ = try await vault.rename(item.ref, to: name) }
         if ok && top { await refreshMounts() }
     }
 
@@ -2059,7 +2112,7 @@ final class DriveStore {
     func recolour(_ items: [Opened], to colour: String?) async {
         for item in items where folderColour(attributes: item.metadata.attributes) != colour {
             let top = isShareTop(item)
-            guard await perform(in: top ? nil : item.node.parentId, { _ = try await vault.recolour(item.ref, to: colour) }) else { return }
+            guard await perform("Couldn’t change the colour. Try again.", in: top ? nil : item.node.parentId, { _ = try await vault.recolour(item.ref, to: colour) }) else { return }
             if top { await refreshMounts() }
         }
     }
@@ -2067,7 +2120,7 @@ final class DriveStore {
     func move(_ item: Opened, to folder: String) async {
         // Where it is now: an Undo hands back the item as it was before the move, whose parent is the destination.
         let from = await vault.item(item.id)?.node.parentId ?? item.node.parentId
-        let ok = await perform(in: from) { _ = try await vault.move(item.id, to: folder) }
+        let ok = await perform("Couldn’t move it. Try again.", in: from) { _ = try await vault.move(item.id, to: folder) }
         if ok {
             createdFolders.left([item.id])
             pendingFolders.left([item.id])
@@ -2856,7 +2909,7 @@ final class DriveStore {
         var across = false
         for item in items where item.node.parentId != folder {
             if !((try? await vault.movesAcross(item.id, to: folder)) ?? false) {
-                let ok = await perform(in: item.node.parentId) { _ = try await vault.move(item.id, to: folder) }
+                let ok = await perform("Couldn’t move it. Try again.", in: item.node.parentId) { _ = try await vault.move(item.id, to: folder) }
                 if ok { moved.append(item) }
             } else {
                 // Between one's own files and a family folder, either way: one server step per file (`moveOf`).
@@ -2900,12 +2953,14 @@ final class DriveStore {
         }
     }
 
+    private static let copyNotSaved = "Couldn’t save a copy. Try again."
+
     /*
      * Save a copy to my files: something shared with this account, read through the share's key and
      * uploaded again into the top folder under this account's own keys, under a name free there.
      */
     func saveCopy(_ item: Opened) async {
-        guard let root = await loadRoot() else { return }
+        guard let root = await loadRoot(otherwise: Self.copyNotSaved) else { return }
         if folders[root] == nil { await refresh(folder: root) }
         let name = Self.freeName(item.name, among: (folders[root] ?? []).map(\.name))
         notify("Saving “\(item.name)” to your files")
@@ -2920,7 +2975,7 @@ final class DriveStore {
 
     /* The same from a link someone opened: fetched through the link, uploaded into the top folder. */
     func saveCopy(_ item: Opened, from link: LinkVault) async {
-        guard let root = await loadRoot() else { return }
+        guard let root = await loadRoot(otherwise: Self.copyNotSaved) else { return }
         if folders[root] == nil { await refresh(folder: root) }
         notify("Saving “\(item.name)” to your files")
         let ticket = begin(.copy, item.name)
@@ -3144,7 +3199,7 @@ final class DriveStore {
         let top = isShareTop(item)
         var restored: Opened?
         // A file shared on its own sits in its owner's folder, which this account can't list: Shared reads it again instead.
-        guard await perform(in: top ? nil : item.node.parentId, { restored = try await vault.restoreVersion(version, of: item.ref) }) else { return nil }
+        guard await perform("Couldn’t restore that version. Try again.", in: top ? nil : item.node.parentId, { restored = try await vault.restoreVersion(version, of: item.ref) }) else { return nil }
         if top { await refreshMounts() }
         return restored
     }
@@ -3378,7 +3433,8 @@ final class DriveStore {
         }
     }
 
-    func report(_ error: Error) {
+    /* `otherwise`: what the person was doing, for an error with no words of its own (the drive refused). Said each time they do it. */
+    func report(_ error: Error, otherwise words: String = ErrorWords.generic) {
         // Cancelled work (a view that went away, a request a newer one replaced) failed nobody: nothing to say.
         if ErrorWords.isCancellation(error) { return }
         // A late 401 of a session no longer in use (the same account signed in again meanwhile): nothing to say,
@@ -3390,13 +3446,23 @@ final class DriveStore {
             if case DriveAPIError.transport = error { offline = true; break error_ }
             if case AuthError.message(let text) = error, text == AuthError.unreachable { offline = true; break error_ }
             // The core's own sentence (a family folder's write rules among them), never an error's own description.
-            let message = ErrorWords.say(error) ?? ErrorWords.generic
+            let message = ErrorWords.say(error, otherwise: words) ?? words
             // The same failure from every list and every sync would put the alert back the moment
             // it is dismissed and lock the person out of the app (Account, Sign out): once a minute is enough.
-            if let last = lastReported, last.message == message, Date().timeIntervalSince(last.at) < 60 { break error_ }
+            if words == ErrorWords.generic, let last = lastReported, last.message == message, Date().timeIntervalSince(last.at) < 60 { break error_ }
             lastReported = (message, Date())
             self.error = message
         }
+    }
+
+    /* A read of the drive the server refused: said in the place of what was to be drawn, never in an alert over an empty screen. */
+    private func refusedDrive(_ error: Error) -> Bool {
+        guard DriveAPIError.refusesDrive(error) else { return false }
+        unloaded = true
+        trashes[.mine] = nil
+        // A read of the Trash already on its way says what was there before: it shows nothing when it lands.
+        listingOrder.close("trash:\(TrashPlace.mine)")
+        return true
     }
 
     private var lastReported: (message: String, at: Date)?

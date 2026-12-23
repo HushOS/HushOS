@@ -960,14 +960,16 @@ export type AddLinksView = {
     undo: {
         linkId: string;
         madeById: string;
-        /* Null while it is live. */
+        /* Null while it is live, and past its date until the server has ended it. */
         endedAt: string | null;
         /* Files that would go to the Trash, */
         files: number;
         /* that somebody has changed since, which stay (a tag is no change here: the server can't read it), */
         changed: number;
-        /* and that wait to be taken in, which are deleted. */
+        /* and that wait to be taken in, which are deleted: */
         waiting: number;
+        /* when the last of those came. Sent back with an undo, it deletes none that came after. */
+        waitingUntil: string | null;
     }[];
 };
 
@@ -1106,7 +1108,7 @@ export interface AddPageApi {
     complete(
         token: string,
         id: string,
-        input: { ticket: string; parts: { partNumber: number; etag: string }[] },
+        input: { ticket: string; objectId: string; parts: { partNumber: number; etag: string }[] },
     ): Promise<{ received: boolean }>;
     cancel(token: string, id: string, input: { ticket: string }): Promise<{ cancelled: boolean }>;
     report(
@@ -1296,7 +1298,16 @@ export interface DriveApi {
         workspaceId: string,
         input: { id: string; idSeed: string } & NodeEnvelopes,
     ): Promise<{ created: boolean; root: NodeView }>;
-    children(workspaceId: string, parentId: string, after?: string): Promise<Listing>;
+    /*
+     * `link`: the link this listing is read through, or null for none, as it was when the listing
+     * began, whatever has been opened or left since; left out, whichever is open now.
+     */
+    children(
+        workspaceId: string,
+        parentId: string,
+        after?: string,
+        link?: string | null,
+    ): Promise<Listing>;
     createFolders(
         workspaceId: string,
         folders: ({ id: string; idSeed: string; parentId: string } & NodeEnvelopes)[],
@@ -1558,14 +1569,20 @@ export interface DriveApi {
         input: AddLinkInput,
     ): Promise<{ link: AddLinkView }>;
     addLinks(workspaceId: string, nodeId: string): Promise<AddLinksView>;
+    /* Every one the caller made that is live, with its folder to name it. */
+    myAddLinks(): Promise<{ links: (AddLinkView & { node: NodeView })[] }>;
     updateAddLink(
         workspaceId: string,
         linkId: string,
         input: AddLinkChange,
     ): Promise<{ link: AddLinkView }>;
     stopAddLink(workspaceId: string, linkId: string): Promise<{ revoked: boolean }>;
-    /* Turns it off too, if it is on. Cut off part way, asking again goes on. */
-    undoAddLink(workspaceId: string, linkId: string): Promise<{ trashed: number; deleted: number }>;
+    /* Turns it off too, if it is on. Cut off part way, asking again goes on. `waitingUntil` is AddLinksView's. */
+    undoAddLink(
+        workspaceId: string,
+        linkId: string,
+        waitingUntil: string | null,
+    ): Promise<{ trashed: number; deleted: number }>;
     /* What waits for this account in every drive, and taking it in, up to MAX_UPLOAD_BATCH at once. */
     waitingFiles(after?: string): Promise<WaitingFilesView>;
     takeIn(workspaceId: string, files: TakeInInput[]): Promise<{ results: TakenInView[] }>;

@@ -944,7 +944,7 @@ export const linkResponse = t.Object({
 });
 
 /* A link that lets people add files, as a member of the drive sees it (AddLinkView in api.ts). */
-const addLink = t.Object({
+const addLinkFields = {
     id: t.String(),
     nodeId: t.String(),
     madeById: t.String(),
@@ -966,7 +966,8 @@ const addLink = t.Object({
             bytes: t.String(),
         }),
     ),
-});
+};
+const addLink = t.Object(addLinkFields);
 /* POST /drive/nodes/:id/add-links and PATCH /drive/add-links/:id. */
 export const addLinkResponse = t.Object({ link: addLink });
 /* GET /drive/nodes/:id/add-links. */
@@ -980,8 +981,13 @@ export const addLinksResponse = t.Object({
             files: t.Integer(),
             changed: t.Integer(),
             waiting: t.Integer(),
+            waitingUntil: t.Nullable(t.String()),
         }),
     ),
+});
+/* GET /drive/add-links/mine: the caller's own, each with its folder. */
+export const myAddLinksResponse = t.Object({
+    links: t.Array(t.Object({ ...addLinkFields, node })),
 });
 /* POST /drive/add-links/:id/undo. */
 export const undoneResponse = t.Object({ trashed: t.Integer(), deleted: t.Integer() });

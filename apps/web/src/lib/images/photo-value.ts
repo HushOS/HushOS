@@ -32,7 +32,7 @@ const PICTURES = names(
     'heic heif hif jpe jfif jxl tif tiff psd dng cr2 cr3 crw nef nrw arw srf sr2 raf orf rw2 pef srw x3f raw rwl iiq 3fr erf',
 );
 const VIDEOS = names('avi mkv 3gp 3g2 mts m2ts mpg mpeg wmv flv');
-function kindOf(name: string, type: string): PhotoDetails['kind'] {
+export function kindOf(name: string, type: string): PhotoDetails['kind'] {
     const kind = previewKindOf(name, type);
     const extension = extensionOf(name);
     if (kind === 'image' || PICTURES.has(extension)) return 'picture';

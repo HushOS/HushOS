@@ -18,7 +18,8 @@ import { renderEdit } from './edit-render';
 import { isAnimated } from './animation';
 import { isMotionPhoto } from './motion';
 import { jpegGrid } from './jpeg-crop';
-import { exifBlock, hasLocation } from './location';
+import { exifBlock } from './location';
+import { hasLocation } from './photo-info';
 import { CONVERT_MAX_BYTES, convertedName, convertSize, MIME, type ConvertFormat } from './limits';
 import {
     PREVIEW,
@@ -163,7 +164,7 @@ const EDIT_KINDS: ReadonlySet<string> = new Set(['jpeg', 'png', 'webp', 'heif'])
 async function openForEdit<T>(
     context: ToolContext,
     maxPixels: number,
-    look: (bytes: Uint8Array) => T,
+    look: (bytes: Uint8Array) => T | Promise<T>,
 ) {
     const module = await engine(context.modules[VIPS_MODULE]);
     const source = context.sources[0];
@@ -175,7 +176,7 @@ async function openForEdit<T>(
     if (!EDIT_KINDS.has(kind)) throw new ToolError('damaged');
     // A save writes one frame: an animated image is never edited as a still.
     if (isAnimated(bytes)) throw new ToolError('animated');
-    const found = look(bytes);
+    const found = await look(bytes);
     try {
         if (kind !== 'heif')
             return {
@@ -204,11 +205,15 @@ async function openForEdit<T>(
 }
 
 async function editOpen(input: EditOpenInput, context: ToolContext): Promise<EditOpenSummary> {
-    const { bytes, kind, image, found } = await openForEdit(context, input.maxPixels, (own) => ({
-        // Any metadata an edit drops that may name a place.
-        location: hasLocation(own),
-        motion: isMotionPhoto(own),
-    }));
+    const { bytes, kind, image, found } = await openForEdit(
+        context,
+        input.maxPixels,
+        async (own) => ({
+            // Any metadata an edit drops that may name a place.
+            location: await hasLocation(own),
+            motion: isMotionPhoto(own),
+        }),
+    );
     try {
         const preview = guarded(() => image.preview(input.edge));
         const summary: EditOpenSummary = {
