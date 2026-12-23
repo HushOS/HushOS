@@ -1,0 +1,23 @@
+docs/fast-open-design.md
+  s_4677cab5ae2f49::t_80a32351db5c57 107-108
+packages/drive/src/client.catalogue.test.ts
+  s_4677cab5ae2f49::t_bebe4eaee37bde 2172,2177,2182-2186,2197-2200,2204,2268-2372,2925-2959
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_be38c0b9394d4f 1493-1505,1512,1514,1524,1530-1536,2312-2316,2323-2325,2327,2352,2358,2379,2388-2391,2413-2423,2425,2428,2579-2580,2964-2965,2967-2969,3195,3200,3332
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "05e55a1ebc716c052f08362fe0fa5726c5bf94b7",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
