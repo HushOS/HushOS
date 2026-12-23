@@ -651,6 +651,7 @@ describe('a manager’s browser, after a member’s key change of a file with pa
         await may(['billing', 'guardian', 'members']);
         await spoil(id);
         const { client, requests } = await f.browser(await f.device(), { pastKeys: true });
+        await client.listFolder(f.top.id);
         const settle = async () => {
             const passes = [];
             for (let pass = 0; pass < 3; pass++)
