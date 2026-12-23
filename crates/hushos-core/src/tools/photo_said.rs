@@ -1,13 +1,16 @@
 //! What a new file's record says of it (docs/photos-design.md 5.2), for the phones: from its own bytes
 //! alone, as Info reads them. The web's twin is apps/web/src/lib/images/photo-value.ts; both are held to
-//! e2e/fixtures/images/said.json. The fingerprint is the app's to add, with the hash its phone has.
+//! e2e/fixtures/images/said.json. A video's header is read here alone (video_info.rs): the web takes
+//! its length from its media library, and not yet when or where it was made. The fingerprint is the
+//! app's to add, with the hash its phone has.
 
 use std::sync::Arc;
 
 use crate::drive::photo::{PhotoDetails, PhotoKind, PhotoPair, PhotoSpot, PhotoTaken, PHOTO_ATTRIBUTE};
 use crate::primitives::error::CoreResult;
-use crate::tools::photo_info::{photo_info_local, PhotoInfo, PhotoPlace};
+use crate::tools::photo_info::{by_range, local_time, photo_info_local, PhotoInfo, PhotoPlace};
 use crate::tools::tools::{LocalSource, RunControl};
+use crate::tools::video_info::{video_info, VideoInfo};
 
 const PICTURES: &str = "png jpg jpeg gif webp avif bmp svg ico heic heif hif jpe jfif jxl tif tiff psd dng \
     cr2 cr3 crw nef nrw arw srf sr2 raf orf rw2 pef srw x3f raw rwl iiq 3fr erf";
@@ -43,8 +46,9 @@ pub fn photo_unread(name: String, mime: Option<String>) -> PhotoDetails {
     }
 }
 
-/// What a picture's own bytes say of it, when and where; of anything else, only its kind. Fails as a read
-/// fails, or as the run ended. A video's time, place and length, and a RAW's, aren't read yet.
+/// What a picture's or a video's own bytes say of it: when, where, and how long a video plays. Of anything
+/// else, only its kind. Fails as a read fails, or as the run ended. A video may name a place where it isn't
+/// looked for, so it is never said to have none. A RAW, and a video that is no MP4, MOV or 3GP, isn't read yet.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn photo_read(
     name: String,
@@ -53,11 +57,21 @@ pub fn photo_read(
     control: Arc<RunControl>,
 ) -> CoreResult<PhotoDetails> {
     let said = photo_unread(name, mime);
-    if said.kind != PhotoKind::Picture {
-        return Ok(said);
+    match said.kind {
+        PhotoKind::Picture => {
+            let info = photo_info_local(source, control)?;
+            Ok(PhotoDetails { taken: taken_of(&info), place: place_of(&info), ..said })
+        }
+        PhotoKind::Video => {
+            let info = video_info(&by_range(&*source, &control), source.size())?;
+            let place = info.place.map_or(PhotoSpot::Unknown, |(latitude_e6, longitude_e6)| PhotoSpot::At {
+                latitude_e6,
+                longitude_e6,
+            });
+            Ok(PhotoDetails { taken: made_of(&info), place, length_ms: info.length_ms, ..said })
+        }
+        _ => Ok(said),
     }
-    let info = photo_info_local(source, control)?;
-    Ok(PhotoDetails { taken: taken_of(&info), place: place_of(&info), ..said })
 }
 
 /// `read`, of a copy in another drive, with what the original's value says where the copy's bytes weren't
@@ -111,6 +125,33 @@ fn place_of(info: &PhotoInfo) -> PhotoSpot {
         }
         _ => PhotoSpot::Unknown,
     }
+}
+
+/* Apple's date says what the clock there said, and a video that was cut or sent on keeps it; the header's is then of the copy. */
+fn made_of(info: &VideoInfo) -> PhotoTaken {
+    let there = info.made_there.as_deref().and_then(clock);
+    there.or(info.made.map(|at| PhotoTaken::Utc { at })).unwrap_or(PhotoTaken::Unknown)
+}
+
+/* "2026-11-30T16:20:05+0100", with a colon or without; "Z" says the moment and nothing of the clock. */
+fn clock(text: &[u8]) -> Option<PhotoTaken> {
+    let (day, rest) = text.trim_ascii_end().split_at_checked(10)?;
+    let (time, zone) = rest.strip_prefix(b"T")?.split_at_checked(8)?;
+    let at = millis(&local_time(&[day, b" ", time].concat())?)?;
+    Some(match *zone {
+        [] => PhotoTaken::LocalNoOffset { at },
+        [b'Z'] => PhotoTaken::Utc { at },
+        [sign @ (b'+' | b'-'), a, b, c, d] | [sign @ (b'+' | b'-'), a, b, b':', c, d] => {
+            let digit = |byte: u8| byte.is_ascii_digit().then(|| i16::from(byte - b'0'));
+            let (hours, minutes) = (digit(a)? * 10 + digit(b)?, digit(c)? * 10 + digit(d)?);
+            let all = hours * 60 + minutes;
+            if hours > 14 || minutes > 59 {
+                return None;
+            }
+            PhotoTaken::Local { at, offset_minutes: if sign == b'-' { -all } else { all } }
+        }
+        _ => return None,
+    })
 }
 
 /* "2026-11-30T16:20:05", a time there is (photo_info reads no other), as if it were UTC, in milliseconds. */

@@ -15,6 +15,7 @@ pub(crate) mod photo_said;
 pub(crate) mod table_edit;
 pub(crate) mod tar;
 pub(crate) mod text_edit;
+pub(crate) mod video_info;
 // `tools::tools` on purpose: the group is named after the module it grew from.
 #[allow(clippy::module_inception)]
 pub(crate) mod tools;

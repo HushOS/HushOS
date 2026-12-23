@@ -80,6 +80,49 @@ fn says_when_and_where_as_the_picture_itself_does() {
     }
 }
 
+fn media(name: &str) -> Vec<u8> {
+    std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../e2e/fixtures/media").join(name)).unwrap()
+}
+
+/// Whole videos as ffmpeg writes them (e2e/fixtures/media/README.md): 1 s of picture and 2 s of sound.
+#[test]
+fn says_when_where_and_how_long_as_the_video_itself_does() {
+    let said = |name: &str| {
+        let PhotoDetails { kind, taken, place, length_ms, pair, fingerprint, .. } =
+            read(name, media(name)).unwrap();
+        assert_eq!((kind, pair, fingerprint), (PhotoKind::Video, PhotoPair::Unknown, None));
+        (taken, place, length_ms)
+    };
+    // An iPhone's: its own date by the clock there, not the header's, which is when the file was made again.
+    let there = PhotoTaken::Local { at: 1_796_055_605_000, offset_minutes: 60 };
+    let london = PhotoSpot::At { latitude_e6: 51_507_400, longitude_e6: -127_500 };
+    assert_eq!(said("clip.mov"), (there, london, Some(2000)));
+    let (taken, _, length) = said("clip.mp4");
+    assert_eq!((taken, length), (PhotoTaken::Utc { at: 1_796_052_005_000 }, Some(2000)));
+    // In pieces, and nothing in it says how long; nor is it said to have no place.
+    let nothing = (PhotoTaken::Unknown, PhotoSpot::Unknown, None);
+    assert_eq!((said("clip-pieces.mp4"), said("clip.webm")), (nothing, nothing));
+}
+
+#[test]
+fn reads_apples_date_with_its_offset_or_not_at_all() {
+    let at = 1_796_055_605_000;
+    for (text, taken) in [
+        ("2026-11-30T16:20:05+0100", Some(PhotoTaken::Local { at, offset_minutes: 60 })),
+        ("2026-11-30T16:20:05-03:30", Some(PhotoTaken::Local { at, offset_minutes: -210 })),
+        ("2026-11-30T16:20:05Z", Some(PhotoTaken::Utc { at })),
+        ("2026-11-30T16:20:05", Some(PhotoTaken::LocalNoOffset { at })),
+        ("2026-02-30T16:20:05+0100", None),
+        ("2026-11-30T16:20:05+1500", None),
+        ("2026-11-30T16:20:05+01", None),
+        ("2026-11-30 16:20:05+0100", None),
+        ("2026-11-3é", None),
+        ("", None),
+    ] {
+        assert_eq!(clock(text.as_bytes()), taken, "{text}");
+    }
+}
+
 #[test]
 fn counts_the_days_as_a_calendar_does() {
     for (local, seconds) in [
