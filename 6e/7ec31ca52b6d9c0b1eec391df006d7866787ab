@@ -1,0 +1,33 @@
+apps/web/src/lib/drive/folder-walk-lock.ts
+  s_4677cab5ae2f49::t_54f4695846633d 6
+apps/web/src/lib/drive/kept-items.test.ts
+  s_4677cab5ae2f49::t_36f6f375f79cc2 286-304
+apps/web/src/lib/drive/kept-items.ts
+  s_4677cab5ae2f49::t_9371c376b09172 14,231-232
+apps/web/src/lib/drive/rotation.test.ts
+  s_4677cab5ae2f49::t_3952f5fa26a644 45-51,418,428,431,651-771
+apps/web/src/lib/drive/rotation.ts
+  s_4677cab5ae2f49::t_1b4d57fc4821a8 64-65,68-70,88-94,104-105,116,118-122,140,144-146,150,177,183-184,192-194,196-201,207,212,225,232,239-241,274-276,282-285,288,293,297
+packages/drive/src/client.open.test.ts
+  s_4677cab5ae2f49::t_6b85ae92ad98c1 1537-1556
+packages/drive/src/client.rotation-unopened.test.ts
+  s_4677cab5ae2f49::t_fd1ac22c461eca 5-9,11,1651-1792
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_f6e1a2c253b988 6744,6747-6776,6780,7516
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6e7ec31ca52b6d9c0b1eec391df006d7866787ab",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
