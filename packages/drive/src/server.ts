@@ -4046,14 +4046,23 @@ export async function rotateNodes(
         nodes: nodes.map(rotatedNodeInput),
     });
     // Each node is its own transaction: the ones before a refused one stand, and say so.
-    if (results.some((result) => result.status === 'bad-signature'))
-        throw badSignature({ results });
+    const some = (status: string) => results.some((result) => result.status === status);
     // A manager's device is putting something back in this change: anybody's again when it is done, or
-    // left it.
-    if (results.some((result) => result.status === 'repair')) throw rotatingElsewhere({ results });
+    // left it. Looked at first: nobody else goes on until then.
+    if (some('repair')) throw rotatingElsewhere({ results });
+    // Never answered for the one node: on this error the web and Android open the account's keys again,
+    // which may have been replaced on another device, and the next try is signed by those. A 200 with it
+    // on the node would leave them signing with the old ones, and every node of theirs refused.
+    if (some('bad-signature')) throw badSignature({ results });
     // A record signed in a form this server does not take there (a legacy re-seal of a re-keyed
-    // record, or a family folder's record re-signed as the walker's): an older client.
-    if (results.some((result) => result.status === 'unsupported'))
+    // record, or a family folder's record re-signed as the walker's): an older client. The node keeps
+    // the key it had and says so for itself, the change stays open for it, and the client goes on with
+    // the others. One that has its new key and was sent another (`againAt`) is an error: released
+    // clients count on it there.
+    const again = new Set(
+        nodes.flatMap(({ id, rotated }) => (rotated?.againAt == null ? [] : [id])),
+    );
+    if (results.some(({ id, status }) => status === 'unsupported' && again.has(id)))
         throw new DriveError('unsupported', 'Update HushOS to replace these keys.', 409, {
             results,
         });
