@@ -758,6 +758,56 @@ public enum Offline {
         } ?? false
     }
 
+    /*
+     * Kept files that can't be opened here (`KeptLists.unopened`): they stay until the person removes them, and one a later
+     * HushOS sealed (`newer`) opens once this one is updated.
+     */
+    public struct Unopened: Sendable, Equatable {
+        /* Those no entry names: no name of theirs can be told either. */
+        public struct Unnamed: Sendable, Equatable, Identifiable {
+            let places: Set<KeptPlace>
+            public let newer: Bool
+            public var id: Bool { newer }
+            /* The files, whichever versions of them. */
+            public var count: Int { Set(places.map(\.item)).count }
+        }
+
+        private let named: [KeptID: Bool]
+        public let unnamed: [Unnamed]
+        public var isEmpty: Bool { named.isEmpty && unnamed.isEmpty }
+        public var unnamedCount: Int { unnamed.reduce(0) { $0 + $1.count } }
+
+        /* Nil for one that opens, as far as is known. */
+        public func isNewer(_ at: KeptID) -> Bool? { named[at] }
+
+        public init() { (named, unnamed) = ([:], []) }
+
+        init(_ found: [KeptPlace: KeptDoubt], among entries: [Entry]) {
+            var named: [KeptID: Bool] = [:], rest = found
+            for entry in entries where entry.sealed == true {
+                if let doubt = KeptPlace(entry).flatMap({ rest.removeValue(forKey: $0) }) { named[entry.keptID] = doubt == .newer }
+            }
+            self.named = named
+            unnamed = [false, true].compactMap { newer in
+                let places = Set(rest.filter { ($0.value == .newer) == newer }.keys)
+                return places.isEmpty ? nil : Unnamed(places: places, newer: newer)
+            }
+        }
+    }
+
+    /* Read from the disk: not on the main thread (`apart`). */
+    public static func unopened() -> Unopened { Unopened(KeptLists.unopened(), among: allEntries()) }
+
+    /* Those of them that still don't open go, without a key or a list. False when anything of them is still here. */
+    @discardableResult
+    public static func forget(_ unopened: Unopened.Unnamed) -> Bool {
+        changing { () -> Bool in
+            let going = KeptLists.unopened().keys.filter(unopened.places.contains)
+            let sealed = KeptLists.sealed
+            return (try? (sealed?.store ?? KeptStore(userId: "")).remove(versions: going, sealed?.key)) != nil
+        } ?? false
+    }
+
     /* What a keep that was given up left of a file nothing else keeps. */
     public static func dropUnfinished(_ at: KeptID) {
         _ = changing { () -> Void in

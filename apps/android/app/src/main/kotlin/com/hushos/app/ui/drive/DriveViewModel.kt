@@ -258,6 +258,8 @@ data class DriveState(
     val offline: List<Offline.Entry> = emptyList(),
     /* Whether what is kept was read: until then nobody says that nothing is. */
     val offlineRead: Boolean = false,
+    /* Kept files that can't be opened here. */
+    val unopened: Offline.Unopened = Offline.Unopened(),
     /* Folders kept on this phone; their files are in `offline` with `via` set. */
     val keptFolders: List<Offline.Folder> = emptyList(),
     /* Files of kept folders that couldn't be kept, with why and when they're tried next. */
@@ -5641,8 +5643,20 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
-    private fun showOffline() = _state.update {
-        it.copy(offline = Offline.entries(context), keptFolders = Offline.folders(context), keepFailures = Offline.failures(context), offlineRead = Offline.isKnown(context))
+    /* The last one asked for answers: an earlier one may still name what was removed since. */
+    private var unopenedLook: kotlinx.coroutines.Job? = null
+
+    private fun showOffline() {
+        _state.update {
+            it.copy(offline = Offline.entries(context), keptFolders = Offline.folders(context), keepFailures = Offline.failures(context), offlineRead = Offline.isKnown(context))
+        }
+        val generation = com.hushos.app.data.transfers.Reservations.generation
+        unopenedLook?.cancel()
+        unopenedLook = viewModelScope.launch {
+            val unopened = withContext(Dispatchers.IO) { Offline.unopened(context) }
+            // Read for this account: one that signed in meanwhile has its own.
+            _state.update { if (generation == com.hushos.app.data.transfers.Reservations.generation) it.copy(unopened = unopened) else it }
+        }
     }
 
     /* What names `item` among the kept files and folders: a family's only for a row its ledger opened (Vault.keepKey). */
@@ -5704,6 +5718,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun forgetKeptFolder(folder: Offline.Folder) = viewModelScope.launch {
         com.hushos.app.data.TransferQueue.stopKeep(context, folder.id, folder.queued())
         sayStillHere(withContext(Dispatchers.IO) { Offline.forgetFolder(context, folder.key) })
+        refreshOffline()
+    }
+
+    fun forgetUnopened(files: Offline.Unopened.Unnamed) = viewModelScope.launch {
+        sayStillHere(withContext(Dispatchers.IO) { Offline.forget(context, files) })
         refreshOffline()
     }
 

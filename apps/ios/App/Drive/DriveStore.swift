@@ -87,6 +87,7 @@ final class DriveStore {
     }
     /* Bumped whenever the offline list changes, so views showing it refresh. */
     var offlineVersion = 0
+    private(set) var unopened = Offline.Unopened()
     /* Bumped when the catalogue changes what lists show. */
     var catalogueVersion = 0
     var names: [String: String] = [:]
@@ -850,7 +851,10 @@ final class DriveStore {
                 openMarks.endInterval("Open drive", opening, "\(ready ? "ready" : "failed")")
                 await catchUpCatalogue(pulling: pulling)
                 // What is kept, put right after a stop and sealed where it wasn't: behind the first screen, whatever it takes.
-                Task(priority: .utility) { [vault] in if await vault.checkKept() { self.offlineVersion += 1 } }
+                Task(priority: .utility) { [vault] in
+                    if await vault.checkKept() { self.offlineVersion += 1 }
+                    await self.lookAtUnopened()
+                }
                 // What Settings shows, so it is there when it first opens.
                 Task(priority: .utility) { await self.loadAccount() }
             }
@@ -2282,6 +2286,19 @@ final class DriveStore {
         let gone = await Offline.apart { Offline.forget(at) }
         offlineVersion += 1
         signalFiles(folder: folder)
+        notify(gone ? "Off this phone, still in HushOS." : ErrorWords.generic)
+    }
+
+    /* Kept files that can't be opened here: asked behind the first screen, and at each look at On this phone. */
+    func lookAtUnopened() async {
+        let now = await Offline.apart { Offline.unopened() }
+        if now != unopened { unopened = now }
+    }
+
+    func removeUnopened(_ which: Offline.Unopened.Unnamed) async {
+        let gone = await Offline.apart { Offline.forget(which) }
+        await lookAtUnopened()
+        offlineVersion += 1
         notify(gone ? "Off this phone, still in HushOS." : ErrorWords.generic)
     }
 

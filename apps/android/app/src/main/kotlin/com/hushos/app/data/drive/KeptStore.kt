@@ -70,7 +70,7 @@ internal enum class KeptDoubt {
 internal class KeptUnsure(val doubt: KeptDoubt) : IOException(if (doubt == KeptDoubt.NEWER) "Update HushOS to keep files here." else "This phone couldn’t save the copy. Try again.")
 
 /* One kept version: the family it is kept as (none for this account's own and a share's), its drive, item and version. Ids alone, lowercase. */
-internal data class KeptPlace private constructor(val groupId: String?, val workspaceId: String, val nodeId: String, val versionId: String) {
+data class KeptPlace private constructor(val groupId: String?, val workspaceId: String, val nodeId: String, val versionId: String) {
     /* The item, whichever version: what tells two entries or two folders apart. */
     data class Item(val groupId: String?, val workspaceId: String, val nodeId: String)
     val item get() = Item(groupId, workspaceId, nodeId)
@@ -444,8 +444,16 @@ internal class KeptStore(private val root: File, private val userId: String, pri
     fun remove(items: Collection<KeptPlace>, key: KeptFileKey?) = locked {
         send(items.flatMap { versions(it) + it })
         for (item in items) for (place in versions(item)) dropParts(place)
-        if (key == null || openList(key) is KeptPresence.CannotTell) going().forEach(::clear) else finish(key)
+        settle(key)
     }
+
+    /* These very versions and no other of their files, on the same terms. */
+    fun removeVersions(places: Collection<KeptPlace>, key: KeptFileKey?) = locked {
+        send(places)
+        settle(key)
+    }
+
+    private fun settle(key: KeptFileKey?) { if (key == null || openList(key) is KeptPresence.CannotTell) going().forEach(::clear) else finish(key) }
 
     fun remove(item: KeptPlace, key: KeptFileKey?) = remove(listOf(item), key)
 

@@ -28,6 +28,9 @@ internal object KeptLists {
     /* `generation`: the account's, so nothing held of one that left answers for the next. */
     private class Held(val root: File, val generation: Long, val state: State)
     @Volatile private var held: Held? = null
+    /* What the last check of a start found that can't be opened here: these, or with none named all there is, as where the key or the list doesn't open. */
+    private class Shut(val generation: Long, val places: Set<KeptPlace>?, val doubt: KeptDoubt)
+    @Volatile private var shut: Shut? = null
     /* The account whose files were checked in this process (`start`). */
     @Volatile private var started: Pair<Held, String>? = null
 
@@ -105,7 +108,22 @@ internal object KeptLists {
     }
 
     /* The account left, its files with it (Offline.clear). */
-    fun clear() { held = null; started = null }
+    fun clear() { held = null; started = null; shut = null }
+
+    /* What a start's check found shut and still is: a file kept anew since opens. Read from the disk, so not on the main thread. */
+    fun unopened(context: Context): Map<KeptPlace, KeptDoubt> {
+        val shut = shut?.takeIf { it.generation == Reservations.generation } ?: return emptyMap()
+        // Listed by their cards, and none is opened: whose they are makes no difference.
+        val places = shut.places ?: return try { store(context, "", shut.generation).here().associateWith { shut.doubt } } catch (_: java.io.IOException) { emptyMap() }
+        val kept = (if (places.isEmpty()) null else sealed(context)) ?: return emptyMap()
+        return places.mapNotNull { place -> (kept.store.open(place, kept.key) as? KeptPresence.CannotTell)?.takeIf { it.doubt != KeptDoubt.UNREADABLE }?.let { place to it.doubt } }.toMap()
+    }
+
+    /* Those of `places` that still don't open go, without a key or a list. */
+    fun removeUnopened(context: Context, places: Set<KeptPlace>) = synchronized(lock) {
+        val going = unopened(context).keys.filter(places::contains)
+        if (sealed(context) != null) with(context) { store.removeVersions(going, key) } else store(context, "", Reservations.generation).removeVersions(going, null)
+    }
 
     /*
      * Once in a process and account, before the first file is kept in it and never before the first screen: the kept key had or
@@ -115,6 +133,16 @@ internal object KeptLists {
      * key is then to be renewed before it is needed without a connection.
      */
     fun start(context: Context, userId: String, session: String, generation: Long, accountKey: ByteArray, served: () -> SettingsKeyEnvelope): KeptStore.Recovered? = synchronized(starting) {
+        try { check(context, userId, session, generation, accountKey, served) } catch (failed: KeptUnsure) {
+            if (failed.doubt in listOf(KeptDoubt.NEWER, KeptDoubt.DAMAGED, KeptDoubt.MISSING)) {
+                synchronized(lock) { if (generation == Reservations.generation) shut = Shut(generation, null, failed.doubt) }
+                Offline.changed()
+            }
+            throw failed
+        }
+    }
+
+    private fun check(context: Context, userId: String, session: String, generation: Long, accountKey: ByteArray, served: () -> SettingsKeyEnvelope): KeptStore.Recovered? {
         if (started?.second == session && started?.first.of(context) != null) return null
         // While something of the last account's stays, the store refuses everything below (KeptStore.locked).
         Offline.dropOwed(context)
@@ -122,7 +150,12 @@ internal object KeptLists {
         val key = when (val answer = store.openKey(accountKey)) {
             is KeptPresence.There -> answer.value
             KeptPresence.None -> store.makeKey(accountKey, served())
-            is KeptPresence.CannotTell -> if (answer.doubt == KeptDoubt.NEEDS_SETTINGS_KEY) store.renewKey(accountKey, served()) else throw KeptUnsure(answer.doubt)
+            is KeptPresence.CannotTell -> when {
+                answer.doubt == KeptDoubt.NEEDS_SETTINGS_KEY -> store.renewKey(accountKey, served())
+                // With the last card gone it opened nothing any more.
+                answer.doubt == KeptDoubt.DAMAGED && store.here().isEmpty() -> store.makeKey(accountKey, served())
+                else -> throw KeptUnsure(answer.doubt)
+            }
         }
         val old = { Offline.clearLists(context) }
         // In one hold: a removal in between would be written to the lists in clear, which nobody reads any more.
@@ -137,12 +170,13 @@ internal object KeptLists {
         synchronized(lock) {
             if (generation != Reservations.generation) throw com.hushos.app.data.vault.SessionEnded()
             held = null
+            shut = Shut(generation, found.unopened.keys, KeptDoubt.DAMAGED)
             sealed(context)?.let { Offline.dropSuperseded(context, it.entries) }
             Offline.dropRemoved(context)
             started = Held(root(context), generation, of(context)) to session
         }
         Offline.changed()
-        found
+        return found
     }
     private val starting = Any()
 

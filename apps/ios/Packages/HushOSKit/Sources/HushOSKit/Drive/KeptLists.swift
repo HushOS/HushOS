@@ -61,6 +61,9 @@ enum KeptLists {
     /* By the folder: a test has one of its own (`Offline.home`). */
     nonisolated(unsafe) private static var held: [String: Held] = [:]
     nonisolated(unsafe) private static var opened: [String: Opened] = [:]
+    /* What the last check of a start found that can't be opened here: these, or all there is where the key or the list doesn't open. */
+    enum Shut { case these([KeptPlace]), all(KeptDoubt) }
+    nonisolated(unsafe) private static var shut: [String: Shut] = [:]
 
     static func of() -> State {
         // The last account's are still here: nobody's to see, and nothing is kept beside them (KeptOwed).
@@ -133,7 +136,24 @@ enum KeptLists {
     /* The account left, its files with it (`Offline.forgetAll`). */
     static func clear() {
         let root = KeptStore.root().path
-        turn.withLock { (held[root], opened[root]) = (nil, nil) }
+        turn.withLock { (held[root], opened[root], shut[root]) = (nil, nil, nil) }
+    }
+
+    static func found(_ what: Shut) { turn.withLock { shut[KeptStore.root().path] = what } }
+
+    /* What a start's check found shut and still is: a file kept anew since opens. Read from the disk, so not on the main thread. */
+    static func unopened() -> [KeptPlace: KeptDoubt] {
+        switch turn.withLock({ shut[KeptStore.root().path] }) {
+        case nil: return [:]
+        case .these(let places):
+            guard !places.isEmpty, let sealed else { return [:] }
+            return places.reduce(into: [:]) { found, place in
+                if case .cannotTell(let doubt) = sealed.store.open(place, sealed.key), doubt != .unreadable { found[place] = doubt }
+            }
+        case .all(let doubt):
+            // Whose they are makes no difference: they are listed by their cards, and none is opened.
+            return ((try? KeptStore(userId: "").here()) ?? []).reduce(into: [:]) { $0[$1] = doubt }
+        }
     }
 
     /* Off the caller's actor, for what reads whole files. Not detached: a test's own folders go with it. */
@@ -175,6 +195,14 @@ extension Vault {
     }
 
     private func prepareKept() async throws {
+        let session = copySession
+        do { try await checkedKept() } catch let doubt as KeptDoubt where [.newer, .damaged, .missing].contains(doubt) {
+            session.whileOpen { KeptLists.found(.all(doubt)) }
+            throw doubt
+        }
+    }
+
+    private func checkedKept() async throws {
         // While something of the last account's stays, the store refuses everything below (`KeptStore.locked`).
         try await KeptLists.apart { Offline.dropOwed() }
         let accountKey = try unlockAccount()
@@ -182,6 +210,8 @@ extension Vault {
         switch keptStore.openKey(accountKey: accountKey) {
         case .there(let opened): key = opened
         case .none: key = try keptStore.makeKey(accountKey: accountKey, served: try await servedSettingsKey())
+        // With the last card gone it opened nothing any more.
+        case .cannotTell(.damaged) where try keptStore.here().isEmpty: key = try keptStore.makeKey(accountKey: accountKey, served: try await servedSettingsKey())
         case .cannotTell(.needsSettingsKey): key = try keptStore.renewKey(accountKey: accountKey, served: try await servedSettingsKey())
         case .cannotTell(let doubt): throw doubt
         }
@@ -192,11 +222,12 @@ extension Vault {
             let store = KeptStore(userId: userId, within: { body in try session.whileOpen { try body(); return true } ?? false })
             try store.begin(key, old: Offline.clearLists, drop: Offline.dropClearLists)
             let going = Offline.families().going
-            _ = try store.recover(key, leaving: { group, workspace in going.contains { $0.takes(Offline.KeptID(id: "", workspaceId: workspace, family: group)) } },
-                                  old: Offline.clearLists)
+            let checked = try store.recover(key, leaving: { group, workspace in going.contains { $0.takes(Offline.KeptID(id: "", workspaceId: workspace, family: group)) } },
+                                            old: Offline.clearLists)
             // A list that was lost has the lists in clear in it now, if they were still here.
             try store.begin(key, old: { nil }, drop: Offline.dropClearLists)
             session.whileOpen {
+                KeptLists.found(.these(Array(checked.unopened.keys)))
                 Offline.dropSuperseded(of: Offline.allEntries())
                 Offline.dropRemoved()
             }

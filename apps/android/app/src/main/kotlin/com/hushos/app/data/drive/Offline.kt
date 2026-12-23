@@ -461,6 +461,33 @@ object Offline {
     fun forget(context: Context, key: Key): Boolean = removing { forget(context, recorded(context).filter(key::names), listOfNotNull(folderOf(context, key))) }
 
     /*
+     * Kept files that can't be opened here (`KeptLists.unopened`): they stay until the person removes them, and one a later
+     * HushOS sealed (`newer`) opens once this one is updated.
+     */
+    data class Unopened(private val named: Map<Key, Boolean> = emptyMap(), val unnamed: List<Unnamed> = emptyList()) {
+        /* Those no entry names: no name of theirs can be told either. `count`: the files, whichever versions of them. */
+        data class Unnamed(val places: Set<KeptPlace>, val newer: Boolean) { val count = places.distinctBy { it.item }.size }
+
+        val unnamedCount get() = unnamed.sumOf { it.count }
+        /* Null for one that opens, as far as is known. */
+        fun isNewer(entry: Entry): Boolean? = named[entry.key]
+
+        companion object {
+            internal fun of(found: Map<KeptPlace, KeptDoubt>, entries: List<Entry>): Unopened {
+                val rest = found.toMutableMap()
+                val named = entries.filter { it.sealed }.mapNotNull { entry -> KeptPlace.of(entry)?.let(rest::remove)?.let { entry.key to (it == KeptDoubt.NEWER) } }.toMap()
+                return Unopened(named, listOf(false, true).mapNotNull { newer -> rest.filterValues { (it == KeptDoubt.NEWER) == newer }.keys.toSet().ifEmpty { null }?.let { Unnamed(it, newer) } })
+            }
+        }
+    }
+
+    /* Read from the disk: not on the main thread. */
+    fun unopened(context: Context): Unopened = Unopened.of(KeptLists.unopened(context), recorded(context))
+
+    /* False when anything of them is still here. */
+    fun forget(context: Context, unopened: Unopened.Unnamed): Boolean = removing { KeptLists.removeUnopened(context, unopened.places); true }
+
+    /*
      * Exactly these entries, and every readable version in their `folders`, but in one that another readable entry is still in.
      * Each is written down as meant to go before the list changes, a sealed one by KeptStore (`send`) and a readable one here
      * (`note`), so none comes back by itself, and what a stop or the disk left goes at a later look (`dropLeftovers`).

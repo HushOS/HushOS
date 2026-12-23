@@ -285,7 +285,7 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
     }
     if (showingPeople) PeopleSheet(model, state) { showingPeople = false }
     // Signing out removes everything of the account from the phone (AccountStore); kept files are the part people would miss, said also when it can't be told whether there are any.
-    val keptHere = signingOut && remember(signingOut) { !com.hushos.app.data.drive.Offline.isKnown(context) || com.hushos.app.data.drive.Offline.entries(context).isNotEmpty() || com.hushos.app.data.drive.Offline.folders(context).isNotEmpty() }
+    val keptHere = signingOut && remember(signingOut) { !com.hushos.app.data.drive.Offline.isKnown(context) || com.hushos.app.data.drive.Offline.entries(context).isNotEmpty() || state.unopened.unnamed.isNotEmpty() || com.hushos.app.data.drive.Offline.folders(context).isNotEmpty() }
     if (signingOut) AlertDialog(
         onDismissRequest = { signingOut = false },
         title = { Text("Sign out of HushOS?") },

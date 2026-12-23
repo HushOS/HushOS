@@ -495,14 +495,26 @@ struct KeptStore {
             let all = try items.flatMap { try versions(of: $0) + [$0] }
             try send(all)
             for place in all { try dropParts(place) }
-            if let key {
-                switch openList(key) {
-                case .cannotTell: break
-                default: return try finish(key)
-                }
-            }
-            for place in try going() { try clear(place) }
+            try settle(key)
         }
+    }
+
+    /* These very versions and no other of their files, on the same terms. */
+    func remove(versions places: [KeptPlace], _ key: KeptFileKey?) throws {
+        try locked {
+            try send(places)
+            try settle(key)
+        }
+    }
+
+    private func settle(_ key: KeptFileKey?) throws {
+        if let key {
+            switch openList(key) {
+            case .cannotTell: break
+            default: return try finish(key)
+            }
+        }
+        for place in try going() { try clear(place) }
     }
 
     /*

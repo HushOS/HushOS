@@ -412,6 +412,66 @@ class FamilyKeepsTest {
         }
     }
 
+    /*
+     * What a start finds that can't be opened here is said until the person removes it, one of a later HushOS apart, and Remove
+     * takes that and no other version. Fails if it is hidden, if a good file goes with it, or if one kept anew is still said to be shut.
+     */
+    @Test
+    fun whatDoesntOpenIsSaidAndGoesByItself() {
+        val rome = server.file(family.rootId, "Rome.txt", "rome".toByteArray())
+        keep(family.fileId)
+        keep(rome)
+        val (first, second) = entry(family.fileId)!! to entry(rome)!!
+        val (later, broken) = Offline.sealedFolder(app, first) to Offline.sealedFolder(app, second)
+        // Its card says another version: it opens nowhere else, and no list names it.
+        val stray = File(broken.parentFile, java.util.UUID.randomUUID().toString())
+        assertTrue(broken.copyRecursively(stray))
+        File(later, "card").run { writeBytes(readBytes().also { it[0] = 2 }) }
+        File(broken, "card").run { writeBytes(readBytes().also { it[9] = it[9].toInt().inv().toByte() }) }
+        newProcess()
+        vault().startKept()
+        val shut = Offline.unopened(app)
+        assertEquals(listOf(true, false), listOf(first, second).map(shut::isNewer))
+        assertEquals(listOf(1 to false), shut.unnamed.map { it.count to it.newer })
+        assertTrue(Offline.forget(app, shut.unnamed.single()))
+        assertEquals(listOf(false, true, true), listOf(stray, later, broken).map(File::exists))
+        assertEquals(setOf(family.fileId, rome), Offline.entries(app).map { it.id }.toSet())
+
+        keep(rome)
+        assertEquals(listOf(true, null), listOf(first, entry(rome)!!).map(Offline.unopened(app)::isNewer))
+        assertTrue(Offline.forget(app, first.key))
+        assertFalse(later.exists())
+        assertEquals(Offline.Unopened(), Offline.unopened(app))
+    }
+
+    /*
+     * The kept key is gone or damaged: everything here is said to be shut, and stays with the key as it is. Once the person has
+     * removed it, files are kept again. Fails if nothing is shown, or if this phone never keeps a file again.
+     */
+    @Test
+    fun whereTheKeyDoesntOpenRemoveIsTheWayOut() {
+        val file = File(app.filesDir, "kept/kept-key")
+        val rome = server.file(family.rootId, "Rome.txt", "rome".toByteArray())
+        for (key in listOf(null, "damaged")) {
+            keep(family.fileId)
+            keep(rome)
+            if (key == null) assertTrue(file.delete()) else file.writeText(key)
+            newProcess()
+            val phone = vault()
+            repeat(2) { assertThrows(KeptUnsure::class.java) { phone.startKept() } }
+            assertEquals(key, file.takeIf(File::exists)?.readText())
+            val shut = Offline.unopened(app)
+            assertEquals(emptyList<Offline.Entry>() to listOf(2), Offline.entries(app) to shut.unnamed.map { it.count })
+            assertTrue(Offline.forget(app, shut.unnamed.single()))
+            assertFalse(sealedFamily().exists())
+            assertEquals(Offline.Unopened(), Offline.unopened(app))
+
+            phone.startKept()
+            keep(rome)
+            assertEquals("rome", text(rome))
+        }
+    }
+
     /* A sealed file is removed while the list can't be told: it is still here and still on the list, and isn't said to be gone. */
     @Test
     fun aSealedFileIsntSaidToBeGoneWhileTheListCannotBeTold() {

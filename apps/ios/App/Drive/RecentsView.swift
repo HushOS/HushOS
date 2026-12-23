@@ -68,7 +68,7 @@ struct HomeView: View {
     private var keptNow: Kept {
         _ = store.offlineVersion
         let files = Offline.entries()
-        return Kept(files: Set(files.map(\.id)), count: files.count, folders: Offline.keptFolders().count)
+        return Kept(files: Set(files.map(\.id)), count: files.count + store.unopened.unnamedCount, folders: Offline.keptFolders().count)
     }
 
     /* The tag Recent is narrowed to, as its list holds it now. */
@@ -641,14 +641,14 @@ struct OnThisPhoneView: View {
     static func files(_ count: Int) -> String { count == 1 ? "1 file" : "\(count) files" }
     static func folders(_ count: Int) -> String { count == 1 ? "1 folder" : "\(count) folders" }
 
-    /* "1 folder · 3 files · 1.2 GB" (Android's words): everything kept here, the files kept with a folder too, the size left out when an entry never recorded one. */
+    /* "1 folder · 3 files · 1.2 GB" (Android's words): everything kept here, the files kept with a folder too, the size left out when that of one isn't known. */
     private var total: String {
         _ = store.offlineVersion
-        let all = Offline.entries(), sizes = all.compactMap(\.size)
+        let all = Offline.entries(), sizes = all.compactMap(\.size), count = all.count + store.unopened.unnamedCount
         var parts: [String] = []
         if !keptFolders.isEmpty { parts.append(Self.folders(keptFolders.count)) }
-        if !all.isEmpty { parts.append(Self.files(all.count)) }
-        if sizes.count == all.count, !all.isEmpty { parts.append(formatBytes(Int64(sizes.reduce(0, +)))) }
+        if count > 0 { parts.append(Self.files(count)) }
+        if sizes.count == count, count > 0 { parts.append(formatBytes(Int64(sizes.reduce(0, +)))) }
         return parts.joined(separator: " · ")
     }
 
@@ -657,12 +657,12 @@ struct OnThisPhoneView: View {
             .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
     }
 
-    /* Files kept on their own; those kept with a folder are counted on the folder's row, and reached through it while it opens. */
+    /* Files kept on their own; those kept with a folder are counted on the folder's row, and reached through it while it opens. One that can't be opened here is always listed. */
     private var entries: [Offline.Entry] {
         _ = store.offlineVersion
         let folders = Offline.keptFolders().map(\.keptID).filter { !closed.contains($0) }
         return Offline.entries().filter { entry in
-            guard let folder = entry.folderId.map({ Offline.KeptID(id: $0, workspaceId: entry.workspaceId, family: entry.groupId) }) else { return true }
+            guard store.unopened.isNewer(entry.keptID) == nil, let folder = entry.folderId.map({ Offline.KeptID(id: $0, workspaceId: entry.workspaceId, family: entry.groupId) }) else { return true }
             return !folders.contains { $0.isSame(folder) }
         }
     }
@@ -687,10 +687,13 @@ struct OnThisPhoneView: View {
 
     var body: some View {
         List {
-            if entries.isEmpty && keptFolders.isEmpty {
-                EmptyStateView(title: "Nothing on this phone yet",
-                               message: "Choose Keep on this phone in a file’s menu.")
-                    .bareRow(top: Alpine.Space.s20)
+            if entries.isEmpty && keptFolders.isEmpty && store.unopened.unnamed.isEmpty {
+                // Nothing is called empty while it can't be told.
+                if Offline.isKnown() {
+                    EmptyStateView(title: "Nothing on this phone yet",
+                                   message: "Choose Keep on this phone in a file’s menu.")
+                        .bareRow(top: Alpine.Space.s20)
+                }
             } else {
                 if !keptFolders.isEmpty {
                     Section {
@@ -723,11 +726,21 @@ struct OnThisPhoneView: View {
                     } header: {
                         SectionTitle("Folders")
                     } footer: {
-                        if entries.isEmpty { note }
+                        if entries.isEmpty && store.unopened.unnamed.isEmpty { note }
                     }
                 }
-                if !entries.isEmpty {
+                if !entries.isEmpty || !store.unopened.unnamed.isEmpty {
                 Section {
+                    ForEach(store.unopened.unnamed) { group in
+                        unnamedRow(group)
+                            .contextMenu {
+                                Group {
+                                    Button("Remove from this phone", systemImage: "iphone.slash", role: .destructive) { Task { await store.removeUnopened(group) } }
+                                }.menuItems()
+                            }
+                            .swipeActions { SwipeAction("Remove from this phone", symbol: "iphone.slash", role: .destructive, fill: Alpine.dangerFill) { Task { await store.removeUnopened(group) } } }
+                            .itemRow()
+                    }
                     // Each by its own drive: an own file and a share's may have one id.
                     ForEach(entries, id: \.keptID) { entry in
                         row(entry)
@@ -775,10 +788,31 @@ struct OnThisPhoneView: View {
             var found: [Offline.KeptID: Opened] = [:]
             for entry in entries { if let item = await store.vault.row(of: entry.keptID) { found[entry.keptID] = item } }
             items = found
+            await store.lookAtUnopened()
         }
     }
 
+    private static func shut(newer: Bool) -> String { newer ? "Update HushOS to open this" : "Can’t be opened here" }
+
+    /* Kept files that no list names and that don't open: how many is all the phone knows, and Remove all it can do. */
+    private func unnamedRow(_ group: Offline.Unopened.Unnamed) -> some View {
+        HStack(spacing: Alpine.Space.s3) {
+            PageGlyph(label: nil)
+                .frame(width: Theme.mark * 0.66, height: Theme.mark * 0.66 * 54 / 44).frame(width: Theme.mark, height: Theme.mark)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Self.files(group.count)).font(Theme.Text.body).foregroundStyle(Alpine.ink).lineLimit(1)
+                Text(Self.shut(newer: group.newer)).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: Theme.row)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
     @ViewBuilder private func row(_ entry: Offline.Entry) -> some View {
+        // In the size's place: what matters of a file that doesn't open.
+        let line = store.unopened.isNewer(entry.keptID).map(Self.shut) ?? entry.size.map { formatBytes(Int64($0)) }
         Button {
             Task {
                 // Looked up again: a share's file its owner replaced changes neither version the rows are read by, and would
@@ -790,7 +824,7 @@ struct OnThisPhoneView: View {
             }
         } label: {
             if let item = items[entry.keptID] {
-                NodeRow(item: item, note: entry.size.map { formatBytes(Int64($0)) })
+                NodeRow(item: item, note: line)
             } else {
                 // Kept from a share or a family folder this session hasn't opened: the name and size are all the phone knows.
                 HStack(spacing: Alpine.Space.s3) {
@@ -798,7 +832,7 @@ struct OnThisPhoneView: View {
                         .frame(width: Theme.mark * 0.66, height: Theme.mark * 0.66 * 54 / 44).frame(width: Theme.mark, height: Theme.mark)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(entry.name).font(Theme.Text.body).foregroundStyle(Alpine.ink).lineLimit(1)
-                        if let size = entry.size { Text(formatBytes(Int64(size))).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted) }
+                        if let line { Text(line).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted) }
                     }
                     Spacer(minLength: 0)
                 }
