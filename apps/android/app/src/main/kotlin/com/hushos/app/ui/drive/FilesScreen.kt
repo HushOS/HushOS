@@ -126,8 +126,8 @@ private fun direction(key: String, ascending: Boolean) = when (key) {
 }
 
 /*
- * Files: this person's own folders, with their family above them at the top (FamilyPlaceRow), and the family's folders and
- * settings in the same tab. Back from each goes to the one that opened it.
+ * Files: this person's own folders, with their family above them at the top (FamilyPlaceRow), and the family's page and
+ * folders in the same tab. Back from each goes to the one that opened it.
  */
 @Composable
 fun FilesScreen(model: DriveViewModel, state: DriveState) {
@@ -141,9 +141,9 @@ fun FilesScreen(model: DriveViewModel, state: DriveState) {
     }
     when (val route = FamilyRoute.of(familyRoute)) {
         is FamilyRoute.Folders -> FamilyPage(model, route.groupId, FamilyPart.FOLDERS, onLeft = { familyRoute = null },
-            openFolder = { familyRoute = FamilyRoute.Folder(route.groupId, it.id, it.workspaceId).save() },
-            openSettings = { familyRoute = FamilyRoute.Settings(route.groupId).save() }) { familyRoute = null }
-        is FamilyRoute.Settings -> FamilyPage(model, route.groupId, FamilyPart.SETTINGS, onLeft = { familyRoute = null }) { familyRoute = FamilyRoute.Folders(route.groupId).save() }
+            openFolder = { familyRoute = FamilyRoute.Folder(route.groupId, it.id, it.workspaceId).save() }) { familyRoute = null }
+        is FamilyRoute.People -> FamilyPage(model, route.groupId, FamilyPart.PEOPLE, onLeft = { familyRoute = null },
+            openFolder = { familyRoute = FamilyRoute.Folder(route.groupId, it.id, it.workspaceId).save() }) { familyRoute = null }
         is FamilyRoute.Folder -> FamilyFolderScreen(model, state, route.groupId, route.rootId, route.workspaceId) { familyRoute = FamilyRoute.Folders(route.groupId).save() }
         null -> BrowseScreen(model, state, takesLinks = true, openFamily = { familyRoute = FamilyRoute.Folders(it).save() })
     }

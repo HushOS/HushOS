@@ -48,6 +48,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -122,6 +125,22 @@ fun PillField(
         ),
         modifier = modifier.heightIn(min = FieldHeight).then(if (alpine.high) Modifier.border(1.dp, alpine.field, CircleShape) else Modifier),
     )
+}
+
+/*
+ * A field that opens with a name already in it: the cursor starts after the name (from a plain string Compose puts it
+ * before), then stays where typing leaves it. `text` is the name as its owner holds it, and `onText` hears what is typed.
+ */
+class NamedField(val value: TextFieldValue, val onValueChange: (TextFieldValue) -> Unit)
+
+@Composable
+fun namedField(text: String, onText: (String) -> Unit): NamedField {
+    fun atEnd() = TextFieldValue(text, TextRange(text.length))
+    var held by remember { mutableStateOf(atEnd()) }
+    return NamedField(if (held.text == text) held else atEnd()) { next ->
+        held = next
+        if (next.text != text) onText(next.text)
+    }
 }
 
 /* Home's header: a pill that opens search, white in the light as PillField is. */
@@ -400,6 +419,20 @@ fun WordBadge(text: String, modifier: Modifier = Modifier, good: Boolean = false
     val alpine = Alpine.colors
     Text(text, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = if (good) alpine.success else alpine.onTint, maxLines = 1,
         modifier = modifier.background(if (good) alpine.successSoft else alpine.tint, androidx.compose.foundation.shape.RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
+}
+
+/* A page's one way to add: Files' round button, with its words. */
+@Composable
+fun AddButton(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+    val alpine = Alpine.colors
+    val shape = RoundedCornerShape(16.dp)
+    androidx.compose.material3.ExtendedFloatingActionButton(
+        onClick = onClick, shape = shape, containerColor = alpine.tint, contentColor = alpine.onTint,
+        elevation = if (alpine.high) androidx.compose.material3.FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp) else androidx.compose.material3.FloatingActionButtonDefaults.elevation(),
+        // The name is the icon's: the button hides its text from TalkBack.
+        icon = { Icon(icon, text) }, text = { Text(text) },
+        modifier = Modifier.padding(bottom = LocalFootBars.current).then(if (alpine.high) Modifier.border(2.dp, alpine.edge, shape) else Modifier),
+    )
 }
 
 /* A plain meter, as the board draws storage: a rounded track and its filled part, no stop dot, no gap. */

@@ -1,5 +1,7 @@
 package com.hushos.app.ui.families
 
+import com.hushos.app.data.account.StorageAllowance
+import com.hushos.app.data.account.StoragePool
 import com.hushos.app.data.families.FamilyPlan
 import com.hushos.app.data.families.GroupDetail
 import org.json.JSONObject
@@ -20,68 +22,117 @@ import java.io.File
 @Config(sdk = [35])
 class FamilyPlanTest {
     private val gib = 1_073_741_824L
+    private val group = "8f0c2a4e-1b3d-4c5e-9f60-718293a4b5c6"
     private val sam = GroupDetail.Member("b7a3c9e0-0000-4000-8000-000000000001", "Sam Lindqvist", "sam@example.org", "active", listOf("billing", "members"))
+    private val maya = GroupDetail.Member("b7a3c9e0-0000-4000-8000-000000000002", "Maya Lindqvist", "maya@example.org", "active", emptyList())
 
-    private fun lines(json: String, members: List<GroupDetail.Member>? = listOf(sam)) = FamilyPlanLines.of(FamilyPlan.from(JSONObject(json))!!, members)
+    private fun lines(json: String, me: String = maya.userId, seats: GroupDetail.Seats? = null, allowance: StorageAllowance? = null) =
+        FamilyPlanLines.of(FamilyPlan.from(JSONObject(json))!!, group, me, listOf(sam, maya), seats, allowance)
 
     /*
-     * A member's glance: the plan's tier with the pool's size, what the pool holds, never who pays (the server sends
-     * nobody), and the one line. Fails if the glance shows a payer it wasn't given, or an interval in the plan's name.
+     * A member's glance: their own files and the family folders, the plan's tier with the pool's size, the family's places,
+     * the one line, and never what somebody else stores or who pays (the server sends neither). Fails if the glance names
+     * anybody, or keeps "(yearly)" in the plan's name.
      */
     @Test
-    fun aMembersGlanceSaysThePlanAndThePoolAndNobodyWhoPays() {
-        val shown = lines("""{"enabled":true,"view":"member","hasPlan":true,"planName":"Family Pro (yearly)","lapsedPlan":null,
-            "storage":{"usedBytes":"${5 * gib}","quotaBytes":"${2048 * gib}"}}""")
-        assertEquals("Family Pro · 2 TB", shown.plan)
-        assertEquals(listOf("Used" to "5 GB of 2 TB"), shown.rows)
+    fun aMemberSeesTheirOwnFilesAndNobodyElses() {
+        val shown = lines("""{"enabled":true,"view":"member","hasPlan":true,"planName":"Family Plus (yearly)","lapsedPlan":null,
+            "storage":{"usedBytes":"${214 * gib}","quotaBytes":"${800 * gib}"},
+            "usage":{"ownBytes":"${41 * gib}","foldersBytes":"${96 * gib}"}}""", seats = GroupDetail.Seats(2, 4))!!
+        assertEquals(FamilyPlanLines.Pool(586 * gib, 214 * gib, 800 * gib), shown.pool)
+        assertEquals(listOf("Your files" to "41 GB", "Family folders" to "96 GB"), shown.storage)
+        assertEquals(listOf("Plan" to "Family Plus, 800 GB", "Places" to "2 of 4 taken"), shown.plan)
         assertEquals("Billing is managed on the web.", shown.note)
     }
 
     /*
-     * The payer's or a billing holder's summary: who pays as route 3 names them (name and address), "You" for the payer.
-     * Fails if the phone names the payer from anything but the server's `payer`, or names someone route 3 doesn't list.
+     * A manager's: each person as the server lists them, "You" for this account, its zeroes as "Under 1 GB" and "None". A
+     * figure it left out says nothing, never 0. Fails if a missing figure reads as an empty one, or a person is misnamed.
      */
     @Test
-    fun aManagersSummaryNamesWhoPays() {
-        val base = """"enabled":true,"view":"manage","plans":[],"subscription":{"productName":"Family (monthly)","status":"active"},
-            "lastPlan":null,"storage":{"usedBytes":"0","quotaBytes":"${1024 * gib}"},"seats":{"used":2,"limit":6},"nextPlace":null"""
-        assertEquals("Sam Lindqvist (sam@example.org)", lines("""{$base,"payer":{"userId":"${sam.userId.uppercase()}","you":false}}""").rows.toMap()["Paid by"])
-        assertEquals("You", lines("""{$base,"payer":{"userId":"x","you":true}}""").rows.toMap()["Paid by"])
-        assertNull(lines("""{$base,"payer":{"userId":"someone-else","you":false}}""").rows.toMap()["Paid by"])
-        assertNull(lines("""{$base,"payer":null}""").rows.toMap()["Paid by"])
-        assertEquals("Family · 1 TB", lines("""{$base,"payer":null}""").plan)
+    fun aManagerSeesEachPersonAsSentAndNothingForWhatWasNotSent() {
+        fun usage(sent: String) = """{"enabled":true,"view":"manage","subscription":{"productName":"Family Plus (monthly)"},"payer":null,
+            "seats":{"used":3,"limit":4},"storage":{"usedBytes":"0","quotaBytes":"${800 * gib}"}$sent}"""
+        val people = """[{"userId":"${maya.userId}","ownBytesRounded":"${77 * gib}"},{"userId":"${sam.userId.uppercase()}","ownBytesRounded":"0"},
+            {"userId":"gone","ownBytesRounded":"$gib"},{"userId":"no-figure"}]"""
+        val all = lines(usage(""","usage":{"ownBytes":"5","foldersBytes":"0","members":$people}"""), sam.userId, GroupDetail.Seats(1, 1))!!
+        assertEquals(listOf("Maya Lindqvist" to "77 GB", "You" to "Under 1 GB", "Someone in the family" to "1 GB", "Family folders" to "None"), all.storage)
+        assertEquals("the summary's own places come first", listOf("Plan" to "Family Plus, 800 GB", "Places" to "3 of 4 taken"), all.plan)
+        assertEquals(emptyList<Any>(), lines(usage(""))!!.storage)
+        assertEquals(emptyList<Any>(), lines(usage(""","usage":{"ownBytes":null}"""))!!.storage)
+        assertEquals(listOf("Your files" to "1 GB"), lines(usage(""","usage":{"ownBytes":"$gib"}"""))!!.storage)
     }
 
     /*
-     * No live plan: a lapsed one in the web's words, else "No family plan right now"; a pool emptied (quota 0) has no
-     * Used row. Never a plan that isn't live (a manager's lapsed or ended plan, a glance without `hasPlan`). Billing off,
-     * or an answer this build can't read, shows no section. Fails if any of these reads as a live plan.
+     * What is free is this account's own figure while its files draw from this family's pool: uploads in flight come off it,
+     * and the family's `usedBytes` leaves them out. Another family's figure is never used. Fails if the page promises space
+     * an upload would be refused, or another pool's.
      */
     @Test
-    fun withoutALivePlanItSaysSoAndShowsNoPool() {
-        assertEquals("Family Pro’s payment didn’t go through" to listOf("Paid by" to "You"),
-            lines("""{"enabled":true,"view":"member","hasPlan":false,"planName":null,"storage":{"usedBytes":"${gib}","quotaBytes":"0"},
-                "lapsedPlan":{"productName":"Family Pro (monthly)","standing":"payment-failed","youPay":true}}""").let { it.plan to it.rows })
-        assertEquals("Family is paused" to emptyList<Pair<String, String>>(),
+    fun freeSpaceIsWhatAnUploadCanTake() {
+        fun json(used: Long, quota: Long) = """{"enabled":true,"view":"member","hasPlan":true,"planName":"Family Plus","storage":{"usedBytes":"${used * gib}","quotaBytes":"${quota * gib}"}}"""
+        fun own(pool: String, free: Long) = StorageAllowance(800 * gib, 214 * gib, free * gib, StoragePool(pool, "Lindqvist family"))
+        assertEquals(580 * gib, lines(json(214, 800), allowance = own(group.uppercase(), 580))!!.pool!!.free)
+        assertEquals(586 * gib, lines(json(214, 800), allowance = own("another", 3))!!.pool!!.free)
+        assertEquals("a family over its storage showed less than nothing", 0L, lines(json(3, 2))!!.pool!!.free)
+    }
+
+    /*
+     * Who pays, as the server's `payer` names them and route 3 knows them: "You" for the payer. Fails if the phone names a
+     * payer from anything else (a role), or somebody route 3 doesn't list.
+     */
+    @Test
+    fun whoPaysIsOnlyWhomTheServerNames() {
+        fun paidBy(payer: String) = lines("""{"enabled":true,"view":"manage","subscription":{"productName":"Family (monthly)"},
+            "storage":{"usedBytes":"0","quotaBytes":"${1024 * gib}"},"payer":$payer}""")!!.plan.toMap()["Paid by"]
+        assertEquals("Sam Lindqvist (sam@example.org)", paidBy("""{"userId":"${sam.userId.uppercase()}","you":false}"""))
+        assertEquals("You", paidBy("""{"userId":"x","you":true}"""))
+        assertNull(paidBy("""{"userId":"someone-else","you":false}"""))
+        assertNull(paidBy("null"))
+    }
+
+    /*
+     * No live plan: a lapsed one with what happened to it, and no places; a pool emptied (quota 0) shows none; a plan that ended
+     * or was never live is nothing to show, so the page has no such part. Billing off, or an answer this build can't read,
+     * is no plan at all. Fails if any of these reads as a live plan.
+     */
+    @Test
+    fun withoutALivePlanNoneIsClaimed() {
+        val failed = lines("""{"enabled":true,"view":"member","hasPlan":false,"planName":null,"storage":{"usedBytes":"$gib","quotaBytes":"0"},"usage":{"ownBytes":"$gib"},
+            "lapsedPlan":{"productName":"Family Pro (monthly)","standing":"payment-failed","youPay":true}}""", seats = GroupDetail.Seats(2, 1))!!
+        assertNull(failed.pool)
+        assertEquals(emptyList<Any>(), failed.storage)
+        assertEquals(listOf("Plan" to "Family Pro", "Payment" to "Didn’t go through", "Paid by" to "You"), failed.plan)
+        assertEquals(listOf("Plan" to "Family, paused"),
             lines("""{"enabled":true,"view":"manage","subscription":null,"lastPlan":{"productName":"Family","endedAt":"2026-10-01T00:00:00Z"},
-                "lapsedPlan":{"productName":"Family","standing":"paused","ids":["s"]},"payer":null,"storage":null,"seats":{"used":1,"limit":1}}""").let { it.plan to it.rows })
-        assertEquals("No family plan right now" to emptyList<Pair<String, String>>(),
-            lines("""{"enabled":true,"view":"member","hasPlan":false,"planName":"Family Pro","storage":null}""").let { it.plan to it.rows })
+                "lapsedPlan":{"productName":"Family","standing":"paused","ids":["s"]},"payer":null,"storage":null,"seats":{"used":1,"limit":1}}""")!!.plan)
+        assertNull(lines("""{"enabled":true,"view":"member","hasPlan":false,"planName":"Family Pro","storage":null}"""))
+        assertNull(lines("""{"enabled":true,"view":"manage","subscription":null,"lastPlan":{"productName":"Family"},"storage":null}"""))
         assertNull(FamilyPlan.from(JSONObject("""{"enabled":false,"view":"member","hasPlan":false}""")))
         assertNull(FamilyPlan.from(JSONObject("""{"enabled":true,"view":"owner"}""")))
     }
 
     /*
-     * A read that answers replaces what the section shows, none included (billing turned off: the section goes); only a
-     * read that failed keeps the plan shown before. Fails if billing turned off leaves the old plan on screen.
+     * The part is there until the server says there is nothing to show: while it is read, and saying so when it couldn't be;
+     * figures already shown stay through a later read that failed, and billing turned off takes them away. What is free, read
+     * beside the plan, is kept when only it didn't answer. Fails if the part comes and goes with the connection, or an old
+     * plan outlives the answer that there is none.
      */
     @Test
-    fun billingTurnedOffClearsThePlanAndOnlyAFailureKeepsIt() {
-        val shown = FamilyPlan("Family Pro", null, 0, 1L shl 40, null)
+    fun thePartGoesOnlyWhenTheServerSaysThereIsNothing() {
+        val free = StorageAllowance(1L shl 40, 0L, 1L shl 40)
+        val shown = FamilyPlan.Read(FamilyPlan("Family Pro", null, 0, 1L shl 40, null), free)
         val next = FamilyPlan("Family Max", null, 0, 1L shl 42, null)
-        assertNull(FamilyPlan.after(shown, Result.success(null)))
-        assertEquals(next, FamilyPlan.after(shown, Result.success(next)))
-        assertEquals(shown, FamilyPlan.after(shown, Result.failure(java.io.IOException("no answer"))))
+        val some = FamilyPlanLines(null, emptyList(), emptyList(), "")
+        fun state(read: FamilyPlan.Read?) = FamilyPlanShown.of(read) { if (it.plan != null) some else null }
+        val failed = Result.failure<FamilyPlan.Read>(java.io.IOException("no answer"))
+        assertEquals(FamilyPlanShown.Reading, state(null))
+        assertEquals(FamilyPlanShown.Failed, state(FamilyPlan.after(null, failed)))
+        assertEquals(FamilyPlanShown.Lines(some), state(FamilyPlan.after(FamilyPlan.after(null, failed), Result.success(shown))))
+        assertEquals(FamilyPlanShown.Lines(some), state(FamilyPlan.after(shown, failed)))
+        assertEquals(FamilyPlanShown.Nothing, state(FamilyPlan.after(shown, Result.success(FamilyPlan.Read(null, null)))))
+        assertEquals(FamilyPlan.Read(next, free), FamilyPlan.after(shown, Result.success(FamilyPlan.Read(next, null))))
+        assertEquals(shown, FamilyPlan.after(shown, failed))
     }
 
     /*
@@ -90,7 +141,7 @@ class FamilyPlanTest {
      */
     @Test
     fun noFamilyOrAccountScreenLinksToBilling() {
-        val screens = listOf("families/Families.kt", "families/FamilyPlan.kt", "families/FamilyJoin.kt", "families/FamilyCheck.kt", "families/FamiliesModel.kt", "account/AccountScreen.kt", "account/SettingsPages.kt")
+        val screens = listOf("families/Families.kt", "families/FamilyPlan.kt", "families/FamilySharing.kt", "families/FamilyJoin.kt", "families/FamilyCheck.kt", "families/FamiliesModel.kt", "account/AccountScreen.kt", "account/SettingsPages.kt")
             .map { File("src/main/kotlin/com/hushos/app/ui", it) }
         val ways = listOf(
             Regex("""LocalUriHandler|openUri|ACTION_VIEW|CustomTabs|LinkAnnotation|Uri\.parse|toUri\("""),

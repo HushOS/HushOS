@@ -925,7 +925,7 @@ internal fun shareRole(role: String): com.hushos.core.ShareRole = if (role == "e
 
 /* "Off", "Managers", "Everyone": what family settings show and offer. */
 fun SharingPolicy.label(): String = when (this) {
-    SharingPolicy.OFF -> "Off"
+    SharingPolicy.OFF -> "No one"
     SharingPolicy.MANAGERS -> "Managers"
     SharingPolicy.EVERYONE -> "Everyone"
 }

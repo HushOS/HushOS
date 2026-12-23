@@ -146,8 +146,8 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
     - the invitation and member-check sheets `Main` draws, so they outlive their screen.
 - `ui/families/Families.kt`:
     - the family's row at the top of Files (`FamilyPlaceRow`, over the sort button), and its row in Settings (`FamilySettingsRows`);
-    - `FamilyPage`, one family as two pages (`FamilyPart`) that share its check and its join: its folders, which Files' row opens, and its settings, with members and Verified/Not verified, which the folders' gear and Settings' row open. Both show the hard warning;
-    - `FamilyRoute`, one saved value in Files (`FilesScreen` in `ui/drive/FilesScreen.kt`: folders, settings, a folder opened) and one in Settings (the settings only). A `family:` request (a join) opens the folders in Files, a `letin:` one the settings in Settings; a leave goes back to the tab's own page (`onLeft`);
+    - `FamilyPage`, one family as one page in four parts (`FamilyPart`): Folders, People, Sharing, and Plan and storage (gone only once the server said there is nothing in it, `FamilyPlanShown`). Files' row opens it at its folders, Settings' row at its people; the hard warning and what else is wrong or under way stand above every part. The part's way to add is the button at the foot (`AddButton`), a manager's only; Rename family, Technical details and Leave family are in the bar's menu (`PageMenu`). A member's row says Verified, "Account changed", or "Couldn’t check"; "Not verified" is in its menu;
+    - `FamilyRoute`, one saved value in Files (`FilesScreen` in `ui/drive/FilesScreen.kt`) and one in Settings: the page at its folders, the page at its people, or a folder opened. A `family:` request (a join) opens the folders in Files, a `letin:` one the people in Settings, and a page already open goes to its people (`letInOpening`); a leave goes back to the tab's own page (`onLeft`);
     - the count on Files' row: who waits to be let in (`waitingIn`), read once a minute while Files' top is on screen (`countWaiting`), a manager's only;
     - the folder through `BrowseScreen`, its offers from `FolderCapabilities` as any folder's. A removed folder says so, with no search.
 - `ui/families/FamilyJoin.kt` (`InvitationSheet`, `JoinContent`) and `ui/families/FamilyCheck.kt` (`MemberCheckSheet`).
@@ -204,7 +204,7 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
 
 [The rules](../../../docs/families-clients.md#leaving) are shared. Here:
 
-- Leave family (`GroupsApi.leave`) sits under Leaving on the family page, held back by `FamilySync.leaveBlocker`.
+- Leave family (`GroupsApi.leave`) is in the family page's menu, held back by `FamilySync.leaveBlocker`, whose reason stands under it. It is off until the member list is read.
 - A refusal says the web's words (`leaveWords`; the payer's in the server's own). The plans' words are `FamilyLapsedPlan.endsWhenYouLeave`.
 - A leave that lands runs `removedNow`:
     - keys, device record, rows, opened/family copies, kept files (no notice: the dialog says they go when there are any, `Offline.keepsOf`);
@@ -336,7 +336,7 @@ Keep on this phone as My files has it (the same sheet rows, mark, panel and On t
 
 ### Manager screens
 
-- The family page shows Invite someone and Waiting to join to a manager (`FamiliesModel.manages`: own entry with `members`), and Invitations under the members.
+- The family page's People shows Invite someone and Waiting to join to a manager (`FamiliesModel.manages`: own entry with `members`), and Invitations under the members, who sent each in its menu.
 - The invite, turn-down and cancel dialogs are the model's (`InviteAsk`, `turningDown`, `cancelling`).
 - The invite dialog has a Let them manage the family switch row (`InviteAsk.manages`, `inviteManages`), with "They’ll manage the family once they’re in." under it when on.
 - Let them in on a waiting row asks once (`LetInAsk`, `askLetIn`/`confirmLetIn`/`dismissLetIn`, `LetInDialog`): "Let {first} in?", "{Name} ({email}) joins {family} and gets the family folders.", plus "{first} will manage the family." only when `invitedRoles` gives `members`. It shows once that check answered (`LetInAsk.roles`). A check that fails (route 6 or the core) shows "HushOS couldn’t check this invitation right now." with Try again (`failed`, `retryLetIn`), and Let them in stays disabled until a check answers. Cancel / Let them in.
@@ -457,7 +457,7 @@ Follows the web's `removal.ts`, `rotations.ts`, `outbox.ts`'s rebuild and `space
     - Disabled, with the web's removeBlocker words, for the only billing holder.
 - `RemoveDialog` is one dialog through confirm, the plan's confirm, the steps and the outcome (held, with Stop managing, then remove; changed; pending; failed).
 - A family folder row's menu has Delete family folder (`DeleteFolderDialog`, snackbar `“<name>” is deleted`).
-- A manager's Family folders section ends with a New family folder row (`NewFolderDialog`: Name, Create, as Drive's New folder; snackbar `“<name>” is ready. Everyone in <family> can open it.`). The name is trimmed and checked as a new folder's (`typedName`); a refusal stays on the dialog. Once staged (the outbox holds its entry), anything thrown while sending is said as kept (`FolderEnd.Pending`), never offered as a fresh Create; a kept one another manager's change overtakes is said until read (`sayEnd`, `ChainRoute.Areas`). Sign-out clears the dialog (`reset`).
+- A manager's Folders part has New family folder at its foot (`NewFolderDialog`: Name, Create, as Drive's New folder; snackbar `“<name>” is ready. Everyone in <family> can open it.`). The name is trimmed and checked as a new folder's (`typedName`); a refusal stays on the dialog. Once staged (the outbox holds its entry), anything thrown while sending is said as kept (`FolderEnd.Pending`), never offered as a fresh Create; a kept one another manager's change overtakes is said until read (`sayEnd`, `ChainRoute.Areas`). Sign-out clears the dialog (`reset`).
 - The left-due notice (`due.markLeft`, names from route 3's members whatever their state) says the phone is finishing it (`dueRunning`), or will at the next check.
 
 ## The family outbox
@@ -723,8 +723,8 @@ Code: `files/ProviderFamilies.kt`.
 ## Plan on the family page
 
 - `ui/families/FamilyPlan.kt`, `data/families/FamilyPlan.kt`, `GET /api/billing/groups/:id`.
-- It shows the plan's tier and the pool's size, Used, Paid by (only as the server names the payer), and "Billing is managed on the web."
-- Nothing while billing is off.
+- The page's Plan and storage: what is free (this account's own allowance, uploads in flight taken off), who stores how much, the plan's tier with the pool's size, places, Paid by (only as the server names the payer), and "Billing is managed on the web." Each person's storage shows only as the server sent it, never 0 for a figure it left out.
+- No such part once the server said billing is off, or that there is no pool, no plan and none that lapsed; while it is read or couldn't be, the part says so.
 - Test: `FamilyPlanTest`, including a source scan: no family or account screen links to billing.
 
 ## Save to HushOS into a family folder

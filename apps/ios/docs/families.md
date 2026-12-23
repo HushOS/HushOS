@@ -55,7 +55,7 @@ Plan: `docs/groups-mobile-plan.md` (groups 1d). The web's counterparts are named
 - `DriveStore.clearFamily` drops lists, names, thumbnails, marks and `tmp/opened/<id>`.
 - No answer at all (`FamilySync.unanswered`, `AuthError.unreachable` included) leaves things as they were.
 - A family folder row the server serves differently from what this process opened is opened through the ledger again (`Vault.open`), so a walk's re-key reaches the ledger's lineage.
-- New family folder ([the rules](../../../docs/families-clients.md#new-family-folder)): `FamilySync.createFolder` in `Families/FamilyFolders.swift`. A manager's row at the end of Family folders opens `NewFamilyFolderSheet`, laid out as Drive's New folder prompt (title in the bar, Cancel and Create beside it) but kept open, Create a spinner, while the call is signed and sent. The name is trimmed in the app and checked by the core (`checkName`) before anything is read. Once staged, a failure is `.pending`; a kept one another manager's change overtakes is `FamilyRecords.UnsaidEnd` kind `areas` (`ManageWords.folderNotMade`).
+- New family folder ([the rules](../../../docs/families-clients.md#new-family-folder)): `FamilySync.createFolder` in `Families/FamilyFolders.swift`. A manager's button in the bar, at Folders, opens `NewFamilyFolderSheet`, laid out as Drive's New folder prompt (title in the bar, Cancel and Create beside it) but kept open, Create a spinner, while the call is signed and sent. The name is trimmed in the app and checked by the core (`checkName`) before anything is read. Once staged, a failure is `.pending`; a kept one another manager's change overtakes is `FamilyRecords.UnsaidEnd` kind `areas` (`ManageWords.folderNotMade`).
 - Delete family folder is `FamilySync.deleteFolder`, and Replace keys `FamilySync.replaceKeys`. Remove from family is [below](#remove-from-family), and so is marking someone who left: [What someone's leaving leaves due](#what-someones-leaving-leaves-due).
 
 ## Writes in family folders
@@ -145,21 +145,23 @@ Files: `Drive/OfflineFamilies.swift` (the records), `Families/FamilyKeeps.swift`
 ## Family screens
 
 - `App/Families/Families.swift`.
-- A family has two pages, `FamilyPage` with a `Part`: its folders, which Files' top row opens (`FamilyPlaceRow`, above this person's own folders), and its settings, which the folders' gear and the family's row in Settings open. Both are hidden on a server without families; with none, Settings' row says where one is made. A pass within a minute is reused; pull to refresh always checks.
-    - Pushed by value (`FamilyRoute`), the destinations declared at the stack's root in `BrowseView` and `SettingsView` (`familyDestinations`). `DriveStore.familyToOpen` names the page to open: `.folders` goes to Files (a join), `.settings` to Settings (a "waiting to join" notice).
-    - The settings can be on screen over the folders, and in both tabs at once. The dialogs' state is the store's, so a page presents them only while it is the one seen (`FamilyPage.shown`); each dialog belongs to one part.
+- A family has one page, `FamilyPage`, in four parts (`FamilyPage.Part`): Folders, People, Sharing, and Plan and storage (gone only once the server said there is nothing in it, `FamilyPlanShown`). Files' top row opens it at its folders (`FamilyPlaceRow`, above this person's own folders), the family's row in Settings at its people. Both are hidden on a server without families; with none, Settings' row says where one is made. A pass within a minute is reused; pull to refresh always checks.
+    - Pushed by value (`FamilyRoute`), the destinations declared at the stack's root in `BrowseView` and `SettingsView` (`familyDestinations`). `DriveStore.familyToOpen` names the part to open: `.folders` goes to Files (a join), `.people` to Settings (a "waiting to join" notice). A page already open goes to its people when that notice's dialog opens (`letInOpening`).
+    - The page can be up in both tabs at once. The dialogs' state is the store's, so a page presents them only while it is the one seen (`FamilyPage.shown`).
     - A leave (`LeftFamily`) takes both tabs' stacks back to their own page: the family's pages see it, and `BrowseView` itself for a family folder a link opened (Info's Folder), which has no family page under it.
     - The count on Files' row is who waits to be let in (`waitingInFamily`), read once a minute while Files' top is on screen (`countWaiting`), a manager's only.
-- Both pages show the family's check:
+    - The bar holds the part's way to add for a manager (New family folder, Invite someone) and the page's menu: Rename family, Technical details, Leave family.
+- Every part shows the family's check above it:
     - the hard warning with Technical details;
     - Couldn't check with Try again;
     - not in it any more;
     - the join screen while waiting or unchecked;
     - previous keys;
     - folders the member list names that aren't its own.
-- The folders page then shows Family folders; the settings page:
-    - Members, with roles from the accepted list and names from route 3;
-    - Technical details.
+- Folders: the family folders, and for a manager who waits to join, which leads to People.
+- People: who waits, Members (roles from the accepted list, names from route 3, the organizer first as on the web), Invitations. A row says Verified, "Account changed", or "Couldn’t check" when the checks couldn't be read here; "Not verified" is in the row's menu.
+- Sharing (`FamilySharingSections`): who can share outside the family, and for a manager what is, with End.
+- Plan and storage (`FamilyPlanSections`): `FamilyPlan` and `FamilyPlanLines` in HushOSKit, `GET /api/billing/groups/:id` with this account's own allowance for what is free; read again after every finished check (`readFamilyPlan`). Each person's storage shows only as the server sent it, never 0 for a figure it left out. No price, link or button, and not a word about where plans are bought (App Review 3.1.1). Tests: `FamilyPlanTests`, including a source scan that no family or account screen links to billing.
 - Each folder is a `FolderView`, read only (no Add, Select, paste bar) unless this device may write there.
 - What the folder screen offers for an item or a folder is `FolderCapabilities` (HushOSKit, docs/folder-capabilities.md) of `DriveStore.place(of:)`/`place(ofFolder:)` (`App/Drive/FolderPlaces.swift`); no screen gates an action by its own check. Tests: `FolderCapabilitiesTests`.
 - The lists outside the folder screen read the same: Home and Search through `NodeMenu`/`nodeActions` (a family file there offers what its folder does, written through the vault's `familyTarget`), the Trash's Restore and Delete forever by `restore` (below), and Shared's rows by `ListCapabilities(place, top: true)` (an editor's top item is renamed, coloured and has its versions; never moved, copied or trashed from there). Renaming or colouring a share's top refreshes Shared, not its owner's folder (`DriveStore.isShareTop`).
@@ -223,7 +225,7 @@ See `docs/optional-verification.md` 3.4, 7.2.
 
 ## Leaving
 
-[The rules](../../../docs/families-clients.md#leaving) are shared. Leave family sits last on the family page (`GroupsAPI.leave`, `FamilySync.leave`), held back by `FamilyLeave.blocker`. The dialog's state is the store's (`LeaveDialog`), the plans `FamilyLapsedPlan`, and Settings reads its plan and storage again through `DriveStore.accountGeneration`.
+[The rules](../../../docs/families-clients.md#leaving) are shared. Leave family is in the family page's menu (`GroupsAPI.leave`, `FamilySync.leave`), held back by `FamilyLeave.blocker`, whose reason stands under it. The dialog's state is the store's (`LeaveDialog`), the plans `FamilyLapsedPlan`, and Settings reads its plan and storage again through `DriveStore.accountGeneration`.
 
 ## Walks (members' due work)
 
