@@ -25,6 +25,7 @@ describe('analytics', () => {
             '/setup/recovery-key',
             '/recover',
             '/s/abcdef',
+            '/add/abcdef',
             '/account-deleted',
             '/api/drive/workspace',
         ])

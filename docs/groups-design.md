@@ -1106,6 +1106,12 @@ From a member's first keys up to their entry's, the walk follows a link only whe
 - A signature none of the member's known keys holds is:
     - a bad signature when their served identity and succession links loaded;
     - `unchecked` when either did not, since the key it needs may be one their chain retired.
+- When the server answered and has no identity for the member (`gone`), as after their account was deleted, no later answer brings links. They then count as loaded, and only that changes:
+    - a signature none of the known keys holds is a bad signature, so a copy or a move of it goes on, marked re-sealed, instead of being refused for good;
+    - a reader's pin the entry's keys disagree with is `key-conflict`: the pin can't be followed any more, and the entry's word is never taken instead of it;
+    - what verified before still verifies.
+- Only an explicit null says `gone`. An identity left out or malformed is no answer for that member: they wait, and nothing is signed by such a check.
+- `gone` is read from each answer and kept nowhere. It drops no pin and marks nobody as left. Said wrongly, it lasts until the next answer. Withheld links make a rename, a folder's colour and a copy wait; `gone` lets them go on, signed as re-sealed, and what was written meanwhile keeps that mark. It never makes a record read as verified.
 
 ### 2.9 Guardian seals (child accounts)
 

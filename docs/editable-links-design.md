@@ -1,6 +1,6 @@
 # Links that let people edit or add files
 
-Status: **decided, 22 December 2026** (section 16). Of section 15, step 1 (#705), step 2 (#820) and the first three parts of step 3 are built. Nobody can make such a link yet. The formats of "Can add files" are in section 17. Read against main at `0e23a1387`. Where versions are concerned it follows `docs/version-history-design.md`. It builds on `docs/drive-design.md` ("A link is a share without a grantee"), `docs/integrity-design.md`, `docs/editing-design.md` and `docs/family-sharing-design.md`.
+Status: **decided, 22 December 2026** (section 16). Of section 15, steps 1 (#705), 2 (#820) and 3 are built, behind a switch that is off. Nobody can make such a link yet. The formats of "Can add files" are in section 17. Read against main at `0e23a1387`. Where versions are concerned it follows `docs/version-history-design.md`. It builds on `docs/drive-design.md` ("A link is a share without a grantee"), `docs/integrity-design.md`, `docs/editing-design.md` and `docs/family-sharing-design.md`.
 
 The weakest parts, first:
 
@@ -165,7 +165,7 @@ A new verdict, `by-link`:
 - **Gone when the page is closed,** unless they tick "Remember my name", which is off. It is then kept in that browser, for these pages only, and never sent to us in the clear.
 - Two people on one link can type the same name, and an editor of the folder can write one into a file's attributes. It is evidence of nothing, and no wording may suggest it is.
 
-An edit link asks the same. Where the name goes in a version's record is settled with the formats of step 5.
+An edit link asks the same. Where the name goes in a version's record is settled with the formats of E2.
 
 ### The maker's note
 
@@ -442,7 +442,7 @@ All of these follow the rules for text in the apps: one idea, and nothing about 
 
 While files are taken in, the folder shows "Adding 3 files". The maker gets a notice, at most one a day per link: "New files came through a link.", or for an edit link that changed a person's file, "Files were changed through a link". It can't say which folder, since the server doesn't know the name, and never says who sent or what: a stranger typed those. The app shows them once open. It is one more kind of notification, under the setting that covers shares. The notices about space (section 7) are always on: "A link has used half of the storage.", "A link had no room for a file."
 
-The iPhone, Android and Mac apps make, change, stop and undo links, take files in, and show "By link". All arrive with the web's (one PR per step covers every client).
+The iPhone, Android and Mac apps make, change, stop and undo links, take files in, and show "By link". They get it on the same day as the web (section 15, A4 and A5).
 
 **Links on a phone that has the app.** "Can add files" opens in the browser, with or without the app (section 3). The page is made for that, the phone's own picker does the work, and the sender needs no account. **A screen in the apps is a later step** (section 15): there big files go on in the background, which a browser on a phone can't do once it is closed or the phone is locked. Until then the page says to keep it open. An edit link opens in the app, as view links do. In the first release the app shows the folder and hands "Edit" and "Add" to the browser.
 
@@ -548,7 +548,7 @@ Each fails on something a person, an operator or an attacker would notice.
 
     **Built in #705.** What differs from the plan, or wasn't in it:
 
-    - Pausing came with this step, not with step 5. The server gives nothing through a link that is still under an older key than its item, whatever its kind. `drive_links.role` came with it too: `viewer` for every link, `editor` allowed and never written.
+    - Pausing came with this step, not with E4. The server gives nothing through a link that is still under an older key than its item, whatever its kind. `drive_links.role` came with it too: `viewer` for every link, `editor` allowed and never written.
     - A paused link takes no new password until it is resumed, since the seal would be for a key the row doesn't name. It can be turned off or given an end date, by the released apps too. So a new password for a paused edit link (section 6) has to resume it first.
     - "Who can open" doesn't count a paused link. The owner's list and the list a family's managers see still show it.
     - A link on a frozen item (#679) isn't paused: the item kept its key, so the link goes on opening. It takes no change but being turned off.
@@ -560,7 +560,7 @@ Each fails on something a person, an operator or an attacker would notice.
 
     In seven PRs: the link itself (3a), what is sent and the space it takes (3b), taking it in (3c), undoing it (`created_link`, `others_seq`, section 8), and in three the notices, what operators see and remove, and the report of a page (3d).
 
-    **3a, the link**, as built. All of it is behind `DRIVE_ADD_LINKS_ENABLED`, off by default, until step 4. While it is off its routes aren't there.
+    **3a, the link**, as built. All of it is behind `DRIVE_ADD_LINKS_ENABLED`, off by default, until A4. While it is off its routes aren't there.
     - **What the released apps sign over a file a link brought** had to be known first, since the server refuses a copy, a move, a new name or a key change of one that is signed as somebody's own writing (3c). None of them does. Read from the code at the tags, v1.0.0 to v1.16.0, for the web, iPhone, Android and the Mac; no old app was run. Each of them signs a record made from another by what that one was: a saved one as saved, one that is locked again, unsigned or signed under a key the app doesn't hold as locked again. What an app couldn't check it sends as locked again or not at all. So nothing they do with such a file is refused.
     - The table is `drive_add_links`. A trigger empties a row in the statement that ends it, whatever ends it: box, title, salt, the token's and the pass's hashes, the maker's record, the space, the end date and the counts. What stays is which link it was, where, whose, and when it ended.
     - Files sent before it ended are an exception since 3b, below.
@@ -579,7 +579,7 @@ Each fails on something a person, an operator or an attacker would notice.
     - An upload has 24 hours, as any. Once a minute the worker lets go of those past that and of those of a link that ended, and finishes one whose request was cut off at the store, after an hour.
     - Whoever sends is told of one kind of "no room", whether it is the link's space, its 1,000 files or the drive's.
     - Requests count for the address, 300 a minute with those for view links, and for the visit, 120. Never for the link as a whole, so that one visitor can't use up everybody's. A ticket that isn't one counts for the address alone.
-    - Files begun are counted by the hour, 300 for a visit and 600 for the link, and only those that did begin. A refusal says when the hour is over, in words and in seconds. Tries that begin nothing are counted for the address instead, 120 a minute.
+    - Files begun are counted by the hour, 300 for a visit and 600 for the link, and only those that did begin. A refusal says when the hour is over, in words and in seconds. Tries that begin nothing are counted for the address instead, 120 a minute. One asked for again by its visit, because the answer was lost, goes on with the upload that began, whatever room or tries are left: it is counted already.
     - **What is counted for a visit binds nobody who has the pass**: another visit is one request. It keeps one page from using up the link by accident. What protects the owner is the link's own: 20 uploads at once, 600 files an hour, 1,000 files and its space, besides the tenth no link takes. So somebody with the address can fill a link and shut it for the others, for as long as an upload may stay open. The maker's answer is a new password or a new link.
     - Deleting an account leaves its families first, as leaving does, and that lets go of what its links brought there. In its own drive everything goes.
 
@@ -589,7 +589,7 @@ Each fails on something a person, an operator or an attacker would notice.
     - Up to 50 files a request, each in its own transaction, so one that is refused holds up none beside it. The server asks again, as the file goes in: that the link is this maker's, that they may still write there, that the folder is there, outside the Trash, not frozen or in a key change, and has the key the device sealed under. Whatever the refusal, the file goes on waiting. The device names a folder, so it can name another one in the same drive.
     - Both records are signed as saved from a link, and the server takes no other form, so nobody in the folder reads the file as the maker's own writing. Nor can a copy of it, a move to another drive, a new name or a key change be signed as somebody's own, nor a copy of that copy (docs/integrity-design.md, "What the server enforces").
     - **Who can open the folder** is part of the request, as for an upload. If somebody the device didn't know of can, it is refused with the list, and the device asks its person.
-    - Of two devices the second hears `gone`. The first, asking again because the answer was lost, hears what it was told before, known by the version's id.
+    - Of two devices the second hears `gone`. The first, asking again because the answer was lost, sends the same request as before and hears what it was told then, known by the version's id.
     - No byte moves and none is charged: they have counted since the file was sent. So a full drive can still take in what waits.
     - `file_versions.writer_link` says which link a version came through. The account beside it is the maker's, whose device signed. A copy of the file, and what a person saves on top, is a person's and has none.
     - **The link's space and its 1,000 files count everything it brought that is stored**: on its way, waiting, taken in, an earlier version, in the Trash. Only deleting it for good gives room again.
@@ -602,23 +602,23 @@ Each fails on something a person, an operator or an attacker would notice.
     - The folder's list of links says what each has to undo: files that would go, files somebody has changed since, and files that wait. It has ended links too, for as long as one has something, also after its maker left the family.
     - A file with a new version on its way stays. So does one in a folder that is in the Trash, which would come back with that folder: it can be undone once the folder is back.
     - A copy is its maker's and stays. So does a file moved to another drive, which is a new one there.
-    - An "add files" link makes no folders and changes no file, so the walk into folders, and putting a version back (section 8), come with step 6.
+    - An "add files" link makes no folders and changes no file, so the walk into folders, and putting a version back (section 8), come with E3.
 
     **Notices**, as built, behind the same switch: `link-files`, `link-quarter`, `link-half` and `link-full`.
     - What is to be said is noted on the link with the act itself: a file that came whole, or one refused for want of room. It is recorded and pushed after the reply, so a sender doesn't wait for it. If the process stops in between, or the worker is what finished the file, it goes out when somebody next sends through any link, also when the link has ended and the file still waits. With notifications off nothing is noted.
     - A quarter and a half count what came whole, waiting or taken in, not what is on its way. A file that takes a link past both says half alone.
     - "A day" is 24 hours from the notice, and the files that came within it are not told of later.
     - A push has an event's id. The device fetches the rest: the kind, and the ids of the drive, the folder and the link. No notice goes by e-mail.
-    - A phone from before step 4 says "New activity in HushOS", as for any kind it doesn't know, and lists the others.
+    - A phone from before A5 says "New activity in HushOS", as for any kind it doesn't know, and lists the others.
 
     **Reports**, as built, for operators; what a report says and what is removed don't wait for the switch.
     - A snapshot says of each file whether a link wrote what it held then, and whether anybody had renamed, moved or shared it since, or shared a folder it was in (`link_wrote`, `link_alone`). The review page and the evidence file say "Came through a link. Sender unknown."
     - The operator picks what to remove among the items of the snapshot, or takes the reported folder whole. Nothing is chosen for a folder until they do. Before either, the page says how many items people put there would go: those a person made, and those a link brought that a person has saved a version of, or is saving one to. The reported folder itself isn't counted. It also says how many items the report doesn't show: those that came later, were more than it holds, or wait to be taken in. When one came or changed in a folder by the time it is done, it is refused, and the page counts again.
-    - Whose Drive it is may report a file whose version a link wrote. The API takes it; the apps offer it in step 4.
+    - Whose Drive it is may report a file whose version a link wrote. The API takes it; the apps offer it from A3 on.
     - The page says "Owner", not "Uploader". With something in the report that came through a link, "Suspend" asks once more, with why.
-    - Still to come, in step 6: removing one version a link wrote over a person's file.
+    - Still to come, in E3: removing one version a link wrote over a person's file.
 
-    **The report of a page**, as built. It can be filed only while the switch is on, and no app offers it before step 4.
+    **The report of a page**, as built. It can be filed only while the switch is on, and no app offers it before A1.
     - Whoever reports shows a ticket, so they had the whole address and the password. They also send the sealed title their page showed. If the server has another by then, they are told that something changed. The report keeps the server's copy.
     - The title's key is sealed to every operator under a label of its own (section 17), so it doesn't open as the key of an item, nor the other way round. Who sent a key that doesn't open the title is refused on the operator's device, not on the server, which can't tell.
     - The report names the link and its maker, as "Owner", and no folder. It has no snapshot and no copy of evidence, and keeps nothing from being deleted. The title and its keys go when the report is released.
@@ -631,16 +631,29 @@ Each fails on something a person, an operator or an attacker would notice.
     - **#679 and #743** (what doesn't open is carried, or frozen until its owner is back) let key changes finish. Nothing can be added inside a frozen folder, so a file for one waits, and the maker is offered another folder.
     - **#700** counts tries and treats an IPv6 network as one address. The limits of section 7 use the same.
 
-4. **Add files, every client:** the visitor's page in the browser, and on the web, iPhone and Android making and managing, taking in, the notices, undo, the question before files that can run. Security page, terms and roadmap with it.
-5. **Reading what a link wrote, every client:** link signatures, `by-link`, generations, the family record, the walker's `rekeyed` record, renewing statements, and resuming a paused link. From here a device says it knows edit links. One release ahead of 7.
+4. **"Can add files", for people.** The switch stays off until A4. A1 to A3 are merged as each is ready, and show nothing until then.
 
-    To settle first: a device that says it knows edit links still ends every one it leaves out of its batch, as with view links. Only the maker's devices can seal an edit link (section 6), so another family member's new app would end the maker's link where the plan says it is paused. The server needs a way for such a device to leave one paused.
+    - **The calls** come first, by themselves: what the web app asks the server, and what the worker seals and opens for A1 to A3. No screens. `/drive/capabilities` says `addLinks` where the switch is on, and only then does an app offer any of it.
+    - **A1, the sender's page**, `/add/`: the title, the name, the password, files with their progress, "You can send more in 40 minutes.", leaving out a photo's location, and reporting the page. Kept out of analytics, search engines and referrers as `/s/` is.
+    - **A2, making and managing**, on the web: the choice of kind, title, space, end date and password, the link's row, Turn off, and Turn off and undo.
+    - **A3, taking in**, on the web: "Adding 3 files", what couldn't be added, choosing another folder, "By link" with the name that was typed, the notices, the question before a file that can run, reporting what a link brought, what waits counted when a folder is deleted for good, and the warning before leaving a family.
+    - **A4, switching on.** The security page, terms and roadmap, a browser spec from making a link to the file in the folder, and `DRIVE_ADD_LINKS_ENABLED` on by default. It goes out on the day of the release whose apps have A5, with everything else that is new in it. From then on older apps are told to update.
+    - **A5, iPhone and Android** in one PR: making and managing, taking in, and the rest of A2 and A3. The Mac app as far as it shows these.
 
-6. **Edit, server:** the writer type, the checks of section 5, `before_link_version`, undo, removing a single version after a report. Not reachable from any client.
-7. **Edit, every client:** the visitor's page, changing a link, Turn off and undo. Security page and roadmap with it.
-8. **After:** a screen for sending in the phone apps, images, replacing with a file, any family member's device taking files in.
+    A phone app from before A5 can't show such a link or turn it off, and asks nothing before a file that can run. Accepted: it holds only until that app is updated.
 
-Steps 2 to 4 are useful alone. Any comparison with other services in the release's copy is checked on their own pages first.
+5. **"Can edit"**, after "Can add files". It waits for the three pieces above, and for the server to refuse apps that don't know edit links. With that, every app that opens such a folder reads what a link wrote, so nothing has to be out one release ahead, and edit links needn't be kept to My files. The last is looked at again in E2.
+
+    - **E1, leaving a link paused**, server and web. A device that says it knows edit links still ends every one it leaves out of its batch, as with view links. Only the maker's devices can seal an edit link (section 6), so another family member's new app would end the maker's link where the plan says it is paused. The server needs a way for such a device to leave one paused.
+    - **E2, keys:** link signatures, `by-link`, generations, the family record, the walker's `rekeyed` record and renewing statements, in TypeScript and Rust, with fixtures.
+    - **E3, server:** the writer type, the checks of section 5, `before_link_version`, undo, removing a single version after a report. Not reachable from any client.
+    - **E4, reading what a link wrote**, on the web, and resuming a paused link.
+    - **E5, writing**, on the web: the visitor's page, changing a link, Turn off and undo. The security page and the roadmap with it.
+    - **E6, iPhone and Android:** E4 and E5.
+
+6. **After:** a screen for sending in the phone apps, images, replacing with a file, any family member's device taking files in.
+
+"Can add files" is useful alone. Any comparison with other services in the release's copy is checked on their own pages first.
 
 ## 16. Decisions
 
@@ -688,11 +701,11 @@ Steps 2 to 4 are useful alone. Any comparison with other services in the release
 
 **Text.** A name from a sender has 1 to 60 characters, a title and a note at most 100, in Unicode NFC, with the ends trimmed. No control characters, line breaks, characters that set the direction of text, or half of a surrogate pair. Checked when sealing and when opening, but for a note: opening one checks the length and the characters, not the normal form or the ends, since versions of Unicode differ between devices. A sender's name also needs one character that can be seen: spaces, joiners, fillers and tags alone are refused, inside a name they are fine. A sender's name that fails is left out; a title or a note that fails reads as none. A file's type is `type/subtype` without parameters, and its time is UTC as ISO 8601 writes it, `2026-12-01T09:00:00.000Z`; anything else is left out when sealing and when opening, and the file stays.
 
-**Opening a link.** The page derives `linkKey`, opens the box, computes the secret again from what is inside, and goes on only if it is the one in its address. Until then it has sent nothing but the token. **Changing the password** makes a new salt, so a new `linkKey`: box, title and record are sealed again, the pass's hash is replaced, and the generation goes up, which ends every ticket. The address stays.
+**Opening a link.** The page derives `linkKey`, opens the box, computes the secret again from what is inside, and goes on only if it is the one in its address. Until then it has sent nothing but the token. **Changing the password** makes a new salt, so a new `linkKey`: box, title and record are sealed again, the pass's hash is replaced, and the generation goes up, which ends every ticket. The address stays. Without another title it seals the one this device last saw, and names that one: if another device has changed it since, the server refuses, and the device reads the new title first.
 
 **The generation in the maker's record** keeps a record from before a password change from being taken for the present one. With it the maker's device would seal a new title under the old key, and visitors couldn't open it. The device learns the number from the server, so one that hands back the old record with the old number isn't caught. All it gains is a title nobody can read, and it can withhold the title anyway.
 
-**A drop is taken in once.** A device doesn't take in a drop whose object is already a file's in that drive, moved files and the Trash included. The object's id is in both, so this needs no field. So a server that hands a drop over again makes no second file. Once the file is deleted forever, nothing says it was there.
+**A drop is taken in once.** A device doesn't take in a drop whose object is already a file's in that drive, moved files and the Trash included. The object's id is in both, so this needs no field. The device goes by its own copy of the drive, and takes nothing in before that is whole; it knows the version each file has now, not those before it. So a server that hands a drop over again makes no second file. Once the file is deleted forever, nothing says it was there.
 
 **The pass is not a signature.** The first version of this note had the visitor sign a challenge with the writing key. For an edit link that is right: its signatures are stored and others check them. Here nothing signed is kept, and only the server ever checks, which could let itself in anyway. A shared value does the same, is not weakened by a quantum computer, and spares the page a second lattice library and a signature of 4.6 KB. It is never in a path, so it isn't in the logs a token ends up in.
 

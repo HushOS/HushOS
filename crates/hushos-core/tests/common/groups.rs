@@ -547,6 +547,8 @@ pub struct RecordProbe {
     pub pinned_via: Option<String>,
     pub served: Option<ServedKeys>,
     pub links: Option<Vec<SuccessionLink>>,
+    /* The server has no identity for the writer: their account is gone. */
+    pub gone: bool,
     /* The workspace the record is in, when not the family's area (which alone is in the areas). */
     pub workspace_id: Option<String>,
 }
@@ -581,6 +583,7 @@ pub fn record_verdict(chain: Arc<AcceptedRosters>, probe: &RecordProbe) -> Value
         probe.pinned.clone().map(|keys| WriterPin::of(keys, probe.pinned_via.clone())),
         probe.served.clone(),
         probe.links.clone(),
+        probe.gone,
         None,
     );
     let integrity = group_metadata_integrity(
@@ -1546,6 +1549,7 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
                     links: Some(vec![]),
                     pinned_via: None,
                     workspace_id: None,
+                    gone: false,
                 }),
                 ..from_one(&base)
             },
@@ -1577,6 +1581,7 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
                     links: Some(vec![link]),
                     pinned_via: None,
                     workspace_id: None,
+                    gone: false,
                 }),
                 ..from_one(&f2)
             },
@@ -1788,6 +1793,7 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
             links: Some(vec![link.clone()]),
             pinned_via: None,
             workspace_id: None,
+            gone: false,
         };
         let probe = |record: RecordProbe| CaseInput { record: Some(record), ..lagging.clone() };
         cases.push(("record-roster-lag", probe(lag.clone()), reads("verified", Some(GROUP), 2)));
@@ -1830,9 +1836,91 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
         h.roster(&organizer, vec![owner.clone(), active(&adult2, &[GroupRole::Billing])], None);
         cases.push((
             "record-retired-key",
-            CaseInput { record: Some(RecordProbe { signature: by_old, ..lag }), ..from_one(&h) },
+            CaseInput {
+                record: Some(RecordProbe { signature: by_old.clone(), ..lag.clone() }),
+                ..from_one(&h)
+            },
             reads("retired-key", None, 3),
         ));
+        // Their account deleted since: the server has no identity, so no links will come.
+        let by_new = lag.signature.clone();
+        let gone = RecordProbe { served: None, links: None, gone: true, ..lag.clone() };
+        let old = RecordProbe { signature: by_old.clone(), ..gone.clone() };
+        let listed = from_one(&h);
+        let gone_cases = [
+            // The entry's own keys hold as they did.
+            ("record-gone-entry-key", gone.clone(), "verified", Some(GROUP)),
+            // Nothing says the key was ever theirs, and nothing ever will: bad, never unchecked for good.
+            ("record-gone-replaced-key", old.clone(), "bad-signature", None),
+            // Without the server's word for it, the links may still come.
+            ("record-not-gone", RecordProbe { gone: false, ..old.clone() }, "unchecked", None),
+            // A server that says it of someone it serves an identity for says nothing.
+            (
+                "record-gone-but-served",
+                RecordProbe { served: Some(served_keys(&adult2)), ..old.clone() },
+                "unchecked",
+                None,
+            ),
+            // The reader's pin is the entry's: their own check, as before.
+            (
+                "record-gone-pinned-entry",
+                RecordProbe { pinned: Some(pinned(&adult2)), ..gone.clone() },
+                "verified",
+                None,
+            ),
+            (
+                "record-gone-pinned-entry-replaced-key",
+                RecordProbe { pinned: Some(pinned(&adult2)), ..old.clone() },
+                "bad-signature",
+                None,
+            ),
+            // The pin and the entry disagree: a conflict, never the entry's word instead.
+            (
+                "record-gone-pin-disagrees",
+                RecordProbe { pinned: Some(pinned(&adult)), ..gone.clone() },
+                "key-conflict",
+                None,
+            ),
+            (
+                "record-gone-pin-disagrees-replaced-key",
+                RecordProbe { pinned: Some(pinned(&adult)), ..old.clone() },
+                "key-conflict",
+                None,
+            ),
+            (
+                "record-gone-family-pin-disagrees",
+                RecordProbe { pinned: Some(pinned(&adult)), pinned_via: Some(GROUP.into()), ..gone.clone() },
+                "key-conflict",
+                None,
+            ),
+            // Said wrongly once, then served again: the verdict is what it was.
+            (
+                "record-gone-then-served",
+                RecordProbe { signature: by_old.clone(), ..lag },
+                "retired-key",
+                None,
+            ),
+        ];
+        for (name, record, integrity, via) in gone_cases {
+            cases.push((
+                name,
+                CaseInput { record: Some(record), ..listed.clone() },
+                reads(integrity, via, 3),
+            ));
+        }
+        // And marked as left in the member list.
+        let left = adult2.entry(&[GroupRole::Billing], 1, MemberStatus::Left);
+        h.roster(&organizer, vec![owner.clone(), left], None);
+        for (name, signature, integrity) in [
+            ("record-gone-left-entry-key", by_new, "former-member"),
+            ("record-gone-left-replaced-key", by_old, "bad-signature"),
+        ] {
+            cases.push((
+                name,
+                CaseInput { record: Some(RecordProbe { signature, ..gone.clone() }), ..from_one(&h) },
+                reads(integrity, None, 4),
+            ));
+        }
     }
     // The fifth review's probes. p4: an unsigned chain naming the child as signer, against a pin;
     // p7: an unsigned roster after the cache that does not continue it. Neither is a warning.
@@ -2265,6 +2353,7 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
             links: Some(vec![fake, link.clone()]),
             pinned_via: None,
             workspace_id: None,
+            gone: false,
         };
         cases.push((
             "fake-link-first",
@@ -2327,6 +2416,7 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
             links: Some(vec![forged, real]),
             pinned_via: None,
             workspace_id: None,
+            gone: false,
         };
         cases.push((
             "planted-forged-link",
@@ -2370,6 +2460,7 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
             links: Some(vec![one_sided(&forged_link)]),
             pinned_via: None,
             workspace_id: None,
+            gone: false,
         };
         cases.push((
             "planted-first-one-sided-link",
@@ -2478,6 +2569,7 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
             links: Some(vec![one_sided(&link)]),
             pinned_via: None,
             workspace_id: None,
+            gone: false,
         };
         cases.push((
             "one-sided-link-on-the-lag",
@@ -2598,6 +2690,7 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
                     served: Some(served_keys(&third)),
                     links: Some(vec![one_sided(&to_second), one_sided(&to_third)]),
                     workspace_id: None,
+                    gone: false,
                 }),
                 ..from_one(&folded)
             },
@@ -2935,6 +3028,7 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
                     links: Some(vec![half_forged]),
                     pinned_via: None,
                     workspace_id: None,
+                    gone: false,
                 }),
                 ..from_one(&h)
             },
@@ -2959,6 +3053,7 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
                     served: Some(served_keys(&adult)),
                     links: Some(vec![]),
                     workspace_id: Some(OTHER_AREA.into()),
+                    gone: false,
                 }),
                 ..from_one(&h)
             },
@@ -2980,6 +3075,7 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
             links: Some(vec![dangling.clone(), link.clone()]),
             pinned_via: None,
             workspace_id: None,
+            gone: false,
         };
         cases.push((
             "identity-fork",
@@ -3149,6 +3245,7 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
             links: Some(vec![one_sided(&link)]),
             pinned_via: None,
             workspace_id: None,
+            gone: false,
         };
         cases.push((
             "one-sided-first-link-pinned",
@@ -3181,6 +3278,7 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
             ]),
             pinned_via: None,
             workspace_id: None,
+            gone: false,
         };
         cases.push((
             "cache-key-collision",
@@ -3203,6 +3301,7 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
             links: Some(vec![link.clone()]),
             pinned_via: None,
             workspace_id: None,
+            gone: false,
         };
         cases.push((
             "served-kem-substituted",
@@ -4149,7 +4248,7 @@ fn pinned_of(v: &Value) -> PinnedKeys {
 }
 
 fn record_json(r: &RecordProbe) -> Value {
-    json!({
+    let mut record = json!({
         "writerUserId": r.writer_user_id,
         "signature": r.signature,
         "pinned": r.pinned.as_ref().map(pinned_json),
@@ -4157,7 +4256,11 @@ fn record_json(r: &RecordProbe) -> Value {
         "served": r.served.as_ref().map(served_keys_json),
         "links": r.links.as_ref().map(|links| links.iter().map(link_json).collect::<Vec<_>>()),
         "workspaceId": r.workspace_id,
-    })
+    });
+    if r.gone {
+        record["gone"] = json!(true);
+    }
+    record
 }
 
 fn record_of(v: &Value) -> Option<RecordProbe> {
@@ -4170,6 +4273,7 @@ fn record_of(v: &Value) -> Option<RecordProbe> {
         served: v["served"].as_object().map(|_| served_keys_of(&v["served"])),
         links: v["links"].as_array().map(|links| links.iter().map(link_of).collect()),
         workspace_id: v["workspaceId"].as_str().map(String::from),
+        gone: v["gone"].as_bool().unwrap_or(false),
     })
 }
 

@@ -71,6 +71,7 @@ describe('paths', () => {
 
     test('a link token in the path never reaches the log, on the page or the API', () => {
         expect(redact({ path: `/s/${TOKEN}` }).path).toBe('/s/:token');
+        expect(redact({ path: `/add/${TOKEN}` }).path).toBe('/add/:token');
         expect(redact({ path: `/api/drive/links/${TOKEN}/open` }).path).toBe(
             '/api/drive/links/:link/open',
         );

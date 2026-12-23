@@ -22,6 +22,7 @@ import {
     tooDeep,
     tried,
     unavailable,
+    type Unproven,
     uploadRefused,
     versionEnvelope,
 } from './server';
@@ -72,11 +73,14 @@ export async function waitingFiles(userId: string, after?: string): Promise<Wait
     return { links: [...links.values()], files, after: more ? rows.at(-1)!.objectId : null };
 }
 
+type Arriving = Unproven<Omit<TakeInInput, 'node'>, 'versionIdSeed'> & {
+    node: Unproven<TakeInInput['node'], 'idSeed'>;
+};
 /*
  * Up to MAX_UPLOAD_BATCH at once, each in a transaction of its own: one refused stops none beside it.
  * Answers as TakenInView (api.ts) says.
  */
-export async function takeIn(userId: string, workspaceId: string, files: TakeInInput[]) {
+export async function takeIn(userId: string, workspaceId: string, files: Arriving[]) {
     // A drop's id is its sender's choice, and one's own only within its link.
     const ids = files.map((file) => `${file.linkId}:${file.id}`);
     await requireUploadBatch('take-in', userId, workspaceId, ids);
@@ -93,7 +97,7 @@ export async function takeIn(userId: string, workspaceId: string, files: TakeInI
 async function takeInOne(
     userId: string,
     workspaceId: string,
-    { id, linkId, node, ...file }: TakeInInput,
+    { id, linkId, node, ...file }: Arriving,
 ) {
     requireMadeFor(workspaceId, [
         { kind: 'node', id: node.id, seed: node.idSeed },

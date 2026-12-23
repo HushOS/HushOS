@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from 'vitest';
 import { DriveApiError, type DriveApi, type NodeView, type ServedIdentity } from './api';
-import { createDriveClient, type Rpc, type SharingLedger } from './client';
+import { createDriveClient, type Rpc, type DriveNode, type SharingLedger } from './client';
 import type { TreeMirror } from './mirror';
 import { GranteeRefusedError, integrityIssues } from './trust';
 
@@ -626,6 +626,107 @@ describe('signatures', () => {
         expect((await client.checkNow([folder])).get(ROOT)?.metadata).toBe('verified');
         await client.rename(folder, 'top');
         expect(h.sealedMetadata).toEqual([{ nodeId: ROOT, signAs: 'ordinary' }]);
+    });
+
+    test('rows read through a link carry no marks, and the same rows do once the link is left', async () => {
+        const h = harness();
+        let link: string | null = null;
+        const client = createDriveClient(h.rpc, h.api, {
+            signers: async () => ({}),
+            viaLink: (workspaceId) => (workspaceId === link ? 'a-link' : null),
+            linkApi: {
+                open: async () => ({
+                    link: { id: 'l', workspaceId: WS, keyEpoch: 2, kdfVersion: 2 },
+                    node: node(A, ROOT),
+                }),
+            } as never,
+        });
+        const { node: opened } = await client.openLink('token', 'secret', null);
+        link = WS;
+        expect(opened.integrity).toBeNull();
+        await client.open('owner');
+        const marks = async () => {
+            const { folder, children } = await client.listFolder(ROOT);
+            return [folder, ...children].map((row) =>
+                row.integrity === 'pending' ? 'pending' : (row.integrity?.metadata ?? null),
+            );
+        };
+        expect(await marks()).toEqual([null, null]);
+        link = null;
+        // The harness's worker calls A's metadata someone not checked.
+        expect(await marks()).toEqual(['verified', 'unknown-signer']);
+        expect(h.verified.length).toBeGreaterThan(0);
+    });
+
+    test('whether a listing came through a link is settled as it is asked for, not as it answers', async () => {
+        const h = harness();
+        let link: string | null = WS;
+        let answer!: () => void;
+        const children = h.api.children.bind(h.api);
+        h.api.children = async (...args) => {
+            await new Promise<void>((resolve) => (answer = resolve));
+            return children(...args);
+        };
+        const client = createDriveClient(h.rpc, h.api, {
+            signers: async () => ({}),
+            viaLink: (workspaceId) => (workspaceId === link ? 'a-link' : null),
+        });
+        await client.open('owner');
+        const marks = async (
+            meanwhile: () => void,
+            listing: Promise<{ children: DriveNode[] }>,
+        ) => {
+            meanwhile();
+            answer();
+            return (await listing).children.map(({ integrity }) => integrity);
+        };
+        const pages = async () => (await client.folderPages(folder).next()).value!;
+        const folder = { id: ROOT, workspaceId: WS };
+        for (const list of [() => client.listFolder(ROOT), pages]) {
+            // Asked through the link, which is left before the answer: no writer was named to check.
+            link = WS;
+            expect(await marks(() => (link = null), list())).toEqual([null]);
+            // Asked in the Drive, and a link to it opened before the answer: checked as any listing.
+            expect(await marks(() => (link = WS), list())).toEqual([
+                { metadata: 'unknown-signer', version: null },
+            ]);
+        }
+    });
+
+    test('every page of a listing is asked for the way the first was, whatever opened or closed since', async () => {
+        const h = harness();
+        let link: string | null = null;
+        const asked: (string | null | undefined)[] = [];
+        const children = h.api.children.bind(h.api);
+        h.api.children = async (workspaceId, parentId, after, through) => {
+            asked.push(through);
+            link = link ? null : WS;
+            const page = await children(workspaceId, parentId, after);
+            return after ? page : { ...page, nextCursor: 'more' };
+        };
+        const client = createDriveClient(h.rpc, h.api, {
+            signers: async () => ({}),
+            viaLink: (workspaceId) => (workspaceId === link ? 'a-link' : null),
+        });
+        await client.open('owner');
+        const pages = async () => {
+            const listed: DriveNode[] = [];
+            for await (const page of client.folderPages({ id: ROOT, workspaceId: WS }))
+                listed.push(...page.children);
+            return listed;
+        };
+        const whole = async () => (await client.listFolder(ROOT)).children;
+        for (const list of [whole, pages])
+            for (const begun of [null, 'a-link']) {
+                link = begun && WS;
+                asked.length = 0;
+                const marks = (await list()).map(({ integrity }) =>
+                    typeof integrity === 'string' ? integrity : (integrity?.metadata ?? null),
+                );
+                expect(asked).toEqual([begun, begun]);
+                const mark = begun ? null : 'unknown-signer';
+                expect(marks).toEqual([mark, mark]);
+            }
     });
 
     test('a rename re-signs as one’s own only metadata that verified', async () => {

@@ -429,6 +429,11 @@ describe('a contact who upgraded', () => {
         w.serve(theirs);
         await expect(trustGrantee(ME, MAYA, theirs)).rejects.toBeInstanceOf(AccountChangedError);
         expect(await w.pin()).toEqual(legacy);
+        // Called version 1 by the server, with all four keys beside it.
+        const one = { ...contact, identityVersion: 1 as const };
+        w.serve(one);
+        await expect(trustGrantee(ME, MAYA, one)).rejects.toBeInstanceOf(AccountChangedError);
+        expect(await w.pin()).toEqual(legacy);
         w.serve(contact);
         expect(await trustGrantee(ME, MAYA, contact)).toEqual(keysOf(contact));
         expect(await pinTrust(await w.pin())).toBe('seen');
@@ -478,6 +483,26 @@ describe('a key change, to a contact who upgraded', () => {
         const refused = await trustGrantee(ME, MAYA, without(contact)).catch((error) => error);
         expect(refused).not.toBeInstanceOf(GranteeRefusedError);
         expect(refused).toMatchObject({ message: 'No connection.' });
+        expect(await trustGrantee(ME, MAYA, without(contact))).toEqual(keysOf(contact));
+    });
+
+    test('picks no link out of a reply with one in it that can’t be read, and asks again', async () => {
+        const { serve, pin, her } = await known();
+        const before = await pin();
+        const { contact, link } = await her.upgrade();
+        for (const unread of [{ ...link, kind: 'handover' }, null])
+            for (const links of [
+                [unread, link],
+                [link, unread],
+            ]) {
+                serve(contact, links as MemberLink[]);
+                const refused = await trustGrantee(ME, MAYA, without(contact)).catch((e) => e);
+                // No verdict on her, or the server would end her share.
+                expect(refused).toBeInstanceOf(Error);
+                expect(refused).not.toBeInstanceOf(GranteeRefusedError);
+                expect(await pin()).toEqual(before);
+            }
+        serve(contact, [link]);
         expect(await trustGrantee(ME, MAYA, without(contact))).toEqual(keysOf(contact));
     });
 
@@ -604,6 +629,13 @@ describe('a lying server', () => {
         'raises the link’s key version': async ({ contact, link }) => ({
             contact: { ...contact, keyVersion: 9, upgrade: { ...link, newKeyVersion: 9 } },
         }),
+        'calls her larger keys version 1': async ({ contact }) => ({
+            contact: { ...contact, identityVersion: 1 },
+        }),
+        'gives her larger keys no version': async ({ contact }) => {
+            const { identityVersion: _, ...bare } = contact;
+            return { contact: bare as Served };
+        },
         'names the upgrade a succession': async ({ contact, link }) => {
             const { kind: _kind, signingPublicKey, ...rest } = link;
             const { upgrade: _, ...bare } = contact;
@@ -643,6 +675,8 @@ describe('a lying server', () => {
             const { contact, links } = await lie(await her.upgrade(), her);
             serve(contact, links ?? (contact.upgrade ? [contact.upgrade] : []));
             await expect(trustGrantee(ME, MAYA, contact)).rejects.toThrow();
+            // A link that came and doesn't hold is no reason to ask for the rest: that says who is pinned here.
+            if (contact.upgrade) expect(auth.contactSuccession).not.toHaveBeenCalled();
             await expect(trustGrantee(ME, MAYA, contact, { follow: true })).rejects.toBeInstanceOf(
                 AccountChangedError,
             );

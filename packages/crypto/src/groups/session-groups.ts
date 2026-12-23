@@ -348,7 +348,8 @@ export type ServedChain = {
 /*
  * A writer as a group verdict takes them: the reader's pin of them (with its
  * origin), their identity and links as route 6 served them (null when they did
- * not load), and the personal keys driveVerify would use, for records the
+ * not load; `gone` when it answered and has none, as after the account was
+ * deleted: groupWriterTrust), and the personal keys driveVerify would use, for records the
  * roster does not speak for.
  */
 export type GroupWriter = {
@@ -356,6 +357,7 @@ export type GroupWriter = {
     pinned: WriterPin | null;
     served: ServedKeys | null;
     links: MemberLink[] | null;
+    gone?: boolean;
     personal: { current: string; retired: string[]; seen?: boolean } | null;
 };
 /* driveRotateNodes in a group's area: whose roster judges each record before it is signed again. */
