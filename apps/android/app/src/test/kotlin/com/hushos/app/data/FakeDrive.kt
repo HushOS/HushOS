@@ -306,8 +306,8 @@ class FakeDrive : AutoCloseable {
     /* Epochs are drawn past `epoch` from now, as they are once a change ran to it. */
     fun epochsPast(epoch: Long) = synchronized(lock) { nextEpoch = maxOf(nextEpoch, epoch + 1) }
     private var changeSeq = 1
-    /* Every request as "METHOD /path", in order. */
-    val requests = ArrayList<String>()
+    /* Every request as "METHOD /path", in order. Read by a test while another request is being answered. */
+    val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
     /* Requests no route answered: a test that ends with one here drove a path the fake does not know. */
     val unknown = ArrayList<String>()
 
