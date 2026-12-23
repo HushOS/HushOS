@@ -8,8 +8,8 @@ import Testing
  * (docs/editable-links-design.md): about the file that really leaves.
  */
 struct LeavingTests {
-    private func row(_ name: String, version: String = "v1", byLink: Bool = true) -> Opened {
-        let node = NodeView(id: "f1", workspaceId: "w", parentId: "p", kind: "file", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "", metadataVersion: 1, metadataEnvelope: "",
+    private func row(_ name: String, version: String = "v1", byLink: Bool = true, id: String = "f1", workspace: String = "w") -> Opened {
+        let node = NodeView(id: id, workspaceId: workspace, parentId: "p", kind: "file", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "", metadataVersion: 1, metadataEnvelope: "",
                             currentVersion: VersionView(id: version, objectId: "o", contentKeyEnvelope: "", status: "ready", contentSuite: 1, chunkCount: 1, contentNonce: "",
                                                         plaintextSize: "3", ciphertextSize: "3", readyAt: nil), trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil)
         return Opened(node: node, metadata: NodeMetadata(name: name, mime: nil, size: 3, modified: nil, attributes: byLink ? ["sent-link": "l"] : [:]), nodeKey: nil)
@@ -38,18 +38,25 @@ struct LeavingTests {
      * came through a link, or one kept before that was written down, leaves without a word.
      */
     @Test func aKeptCopyIsAskedAboutWithoutItsRow() throws {
-        try Offline.$home.withValue(FileManager.default.temporaryDirectory.appendingPathComponent("kept-\(UUID().uuidString)", isDirectory: true)) {
+        let phone = try KeptStoreTests.Phone()
+        try Offline.$home.withValue(phone.home) {
+            let sent = try phone.place(), own = try phone.place(sent.nodeId)
+            func of(_ place: KeptPlace, byLink: Bool) -> Opened { row("Setup.exe", version: place.versionId, byLink: byLink, id: place.nodeId, workspace: place.workspaceId) }
+            func kept(_ place: KeptPlace) throws -> Offline.Entry { try #require(Offline.entries().first { $0.versionId == place.versionId }) }
             let agreed = RunAgreed()
-            #expect(Offline.remember(row("Setup.exe")))
-            #expect(agreed.asks(Leaving(try #require(Offline.entry("f1")), row: nil)))
-            #expect(Offline.remember(row("Setup.exe", version: "v2", byLink: false)))
-            var entry = try #require(Offline.entry("f1"))
+            try phone.put(sent, "sent")
+            KeptLists.opened(try phone.key(), userId: phone.userId)
+            #expect(Offline.remember(of(sent, byLink: true)))
+            #expect(agreed.asks(Leaving(try kept(sent), row: nil)))
+            try phone.put(own, "own")
+            #expect(Offline.remember(of(own, byLink: false)))
+            var entry = try kept(own)
             #expect(!agreed.asks(Leaving(entry, row: nil)))
             entry.byLink = nil
             #expect(agreed.asks(Leaving(entry, row: nil)))
-            #expect(!agreed.asks(Leaving(entry, row: row("Setup.exe", version: "v2", byLink: false))))
+            #expect(!agreed.asks(Leaving(entry, row: of(own, byLink: false))))
             // Of another version its row says nothing.
-            #expect(agreed.asks(Leaving(entry, row: row("Setup.exe", version: "v3", byLink: false))))
+            #expect(agreed.asks(Leaving(entry, row: row("Setup.exe", version: "v3", byLink: false, id: own.nodeId, workspace: own.workspaceId))))
         }
     }
 

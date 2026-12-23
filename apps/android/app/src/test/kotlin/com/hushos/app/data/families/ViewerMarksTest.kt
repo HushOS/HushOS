@@ -97,18 +97,15 @@ class ViewerMarksTest {
     }
 
     /*
-     * A kept file nobody recorded a type for (or raw bytes) goes to another app as what its name says, and its copy isn't
-     * looked for on disk until its page needs it. Fails if Open with says no app opens a picture for want of a type, or a tap
-     * on one kept file looks every other one up.
+     * A kept file nobody recorded a type for (or raw bytes) goes to another app as what its name says. Fails if Open with says
+     * no app opens a picture for want of a type.
      */
     @Test
-    fun aKeptCopyWithoutATypeGoesByItsNameAndIsLookedForLate() {
+    fun aKeptCopyWithoutATypeGoesByItsName() {
         org.robolectric.Shadows.shadowOf(android.webkit.MimeTypeMap.getSingleton()).addExtensionMimeTypeMapping("avif", "image/avif")
-        var looked = 0
-        fun copy(name: String, mime: String?) = com.hushos.app.ui.viewers.KeptCopy(name, { Offline.Entry("f1", name, "v1", 1, mime, "2026-12-22T00:00:00Z").leaving() }) { looked++; java.io.File(name) }
+        fun copy(name: String, mime: String?) = Offline.Entry("f1", name, "v1", 1, mime, "2026-12-22T00:00:00Z").let { com.hushos.app.ui.viewers.KeptCopy(it) { it.leaving() } }
         assertEquals("image/avif", copy("beach.avif", null).leaving.mime)
         assertEquals("image/avif", copy("beach.avif", "application/octet-stream").leaving.mime)
         assertEquals("image/heic", copy("beach.avif", "image/heic").leaving.mime)
-        assertEquals(0, looked)
     }
 }

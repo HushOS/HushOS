@@ -74,11 +74,12 @@ extension SessionVerdicts {
 extension SharedKeychain {
     /*
      * The stored session while it is neither over nor suspended, nor one that signed out and whose wipe is still owed (the
-     * keychain may have kept it): what opens the drive, in the app and in its extensions.
+     * keychain may have kept it), nor one that hasn't claimed the phone (`AccountStore.adopt`): what opens the drive, in the app
+     * and in its extensions.
      */
     public static var sessionInUse: Session? { session.flatMap { inUse($0) } }
     static func inUse(_ session: Session, store: AccountStore = .shared) -> Session? {
-        SessionVerdicts.isOut(session) || store.owed()?.session == session.tag ? nil : session
+        SessionVerdicts.isOut(session) || store.owed()?.session == session.tag || !store.admits(AccountOwner(session)) ? nil : session
     }
 }
 
@@ -119,6 +120,42 @@ public enum SessionLaunch: Equatable, Sendable {
             }
         }
         return .signIn(stored())
+    }
+
+    public enum Claim: Equatable, Sendable {
+        /* The phone is claimed for it (`AccountStore.adopt`): it may open. */
+        case mine
+        /* Another session is stored since, or this one is over or in doubt: `decide` again. */
+        case changed
+        /* It is still stored, and good, but whose data is here can't be told, or the last account's didn't go. Asking again at once says the same: signing in tries it anew. */
+        case refused
+    }
+
+    /*
+     * The session `decide` said to open. Where the phone isn't recorded as its account's yet, looking at what is stored and
+     * claiming it are one step under `SessionLock`, as a sign-in's are (`Auth.land`): one in the Files sheet comes before the
+     * look, which then finds its session, or after the claim. Without the lock nothing is claimed.
+     */
+    @MainActor public static func claim(_ session: SharedKeychain.Session, stored: () -> SharedKeychain.Session? = { SharedKeychain.session }, store: AccountStore = .shared) async -> Claim {
+        await claim(session, stored: stored, store: store, patience: .seconds(15))
+    }
+
+    @MainActor static func claim(_ session: SharedKeychain.Session, stored: () -> SharedKeychain.Session?, store: AccountStore, patience: Duration) async -> Claim {
+        func look() -> Claim? {
+            guard stored() == session, !SessionVerdicts.isOut(session) else { return .changed }
+            return store.owed()?.session == session.tag ? .refused : nil
+        }
+        if let said = look() { return said }
+        if store.owner() != AccountOwner(session) {
+            let claimed = await SessionLock.hold(patience: patience) { _ -> Claim? in
+                if let said = look() { return said }
+                return (try? store.adopt(AccountOwner(session))) == nil ? .refused : nil
+            }
+            guard let claimed else { return .refused }
+            if let said = claimed { return said }
+        }
+        guard stored() == session, !SessionVerdicts.isOut(session) else { return .changed }
+        return SharedKeychain.inUse(session, store: store) == nil ? .refused : .mine
     }
 }
 

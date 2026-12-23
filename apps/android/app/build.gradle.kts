@@ -309,21 +309,29 @@ tasks.withType<Test>().configureEach {
  * (`--tests`), it runs those and no others: the whole of the second task took longer than they did. That task forks a
  * JVM per test class: a Robolectric class there (FamilyArchivesTest) loads the bindings in its
  * sandbox, and beside a plain JUnit class in one JVM it would take the callbacks from it.
+ *
+ * A test that keeps a file on the phone reads it back through the core, so it belongs there too: those named below stay
+ * where they are and only run there. Left out, one passes alone and fails in the full run ("may be damaged").
  */
 afterEvaluate {
-    val foreign = "com.hushos.app.foreign.*"
+    val foreign = listOf("com.hushos.app.foreign.*") + listOf(
+        "data.families.FamilyKeepsTest", "data.families.FamilySyncTest", "data.vault.DamagedItemTest", "files.ProviderFamiliesTest", "ui.drive.DriveViewModelTest", "ui.drive.SharesListedTest",
+        "ui.families.FamiliesModelRacesTest"
+    ).map { "com.hushos.app.$it" }
     val unit = tasks.named<Test>("testDebugUnitTest")
     val foreignTraits = tasks.register<Test>("testDebugForeignTraits") {
         description = "Tests that implement the core's foreign traits, in a JVM of their own."
         group = "verification"
         testClassesDirs = unit.get().testClassesDirs
         classpath = unit.get().classpath
-        filter.includeTestsMatching(foreign)
+        foreign.forEach(filter::includeTestsMatching)
         forkEvery = 1
+        // The Android plugin gives this to its own test task only; Robolectric's file descriptors need it.
+        jvmArgs("--add-opens=java.base/java.io=ALL-UNNAMED")
     }
     val some = gradle.startParameter.taskNames.any { it.startsWith("--tests") }
     unit.configure {
-        filter.excludeTestsMatching(foreign)
+        foreign.forEach(filter::excludeTestsMatching)
         if (!some) finalizedBy(foreignTraits)
     }
 }

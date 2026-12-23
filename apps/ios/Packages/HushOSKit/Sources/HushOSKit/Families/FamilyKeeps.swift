@@ -157,7 +157,7 @@ extension Vault {
                             continue
                         }
                         here.insert(entry.id.lowercased())
-                        if entry.versionId == row.node.currentVersion?.id, FileManager.default.fileExists(atPath: Offline.file(for: entry).path) {
+                        if entry.versionId == row.node.currentVersion?.id, Offline.isHere(entry) {
                             if entry.name != row.name {
                                 Offline.rename(entry, to: row)
                                 look.changed = true
@@ -200,22 +200,36 @@ extension Vault {
     }
 
     /*
-     * A finished keep of a family's file, decrypted in its own folder under the family's (a removal takes it there
-     * whenever it was stopped) and only then moved into place and recorded (`Offline.rememberFamily`). Where the file is
-     * is asked here, with no wait between it and the record: one no longer in the folder it was to come with is for nobody.
+     * A finished keep of a family's file, put together in its own folder under the family's (a removal takes it there whenever
+     * it was stopped) and only then recorded (`Offline.rememberFamily`). Where the file is is asked again after it was put
+     * there, with no wait between that and the record: one no longer in the folder it was to come with is for nobody.
      */
-    func assembleFamilyKeep(_ plan: KeepPlan, _ ref: NodeRef, family groupId: String, folder: String?, mark: String, from directory: URL) throws {
-        guard case .live(let item, let above) = keptStanding(ref) else { throw FamilyWriteError.notOpen }
-        if let folder, !above.contains(where: { $0.lowercased() == folder.lowercased() }) { throw Offline.KeepEnded() }
-        guard item.node.currentVersion?.id == plan.versionId else {
-            throw DriveAPIError.server(409, "“\(plan.name)” changed while it was being kept; it will be fetched again.")
+    func assembleFamilyKeep(_ plan: KeepPlan, _ ref: NodeRef, family groupId: String, folder: String?, mark: String, from directory: URL) async throws {
+        func standing() throws -> Opened {
+            guard case .live(let item, let above) = keptStanding(ref) else { throw FamilyWriteError.notOpen }
+            if let folder, !above.contains(where: { $0.lowercased() == folder.lowercased() }) { throw Offline.KeepEnded() }
+            guard item.node.currentVersion?.id == plan.versionId else { throw changed(plan) }
+            return item
         }
-        let gate = copyGate(familyWorkspace: item.node.workspaceId)
+        let item = try standing()
+        let gate = copyGate(familyWorkspace: item.node.workspaceId), session = self.session
         let at = Offline.KeptID(item, family: groupId)
-        let partial = Offline.staging(in: Offline.folder(item.id, workspace: item.node.workspaceId, family: groupId))
-        defer { try? FileManager.default.removeItem(at: partial) }
-        try decryptKeep(plan, item, from: directory, to: partial, gate: gate) { _ = try Offline.stage(at, mark: mark, for: session) }
-        try gate.perform { try Offline.rememberFamily(item, family: groupId, folder: folder, mark: mark, from: partial, for: session) }
+        guard let place = KeptPlace(item, family: groupId) else { throw Offline.KeepEnded() }
+        let content = try openVersion(item).content
+        let key = try await keepable()
+        if !Offline.hasSealed(place) {
+            let check: @Sendable () throws -> Void = { try Offline.stillKept(at, mark: mark, for: session) }
+            try gate.perform(check)
+            try await Self.putSealed(item, content, at: place, key, userId: session.userId, gate: gate, fetched: directory, check: check)
+        }
+        do {
+            let now = try standing()
+            try gate.perform { try Offline.rememberFamily(now, family: groupId, folder: folder, mark: mark, for: session) }
+        } catch let error where !(error is Offline.KeepLater) {
+            // For nobody after all: what was just put there, on no list, goes.
+            Offline.dropUnfinished(at)
+            throw error
+        }
     }
 }
 

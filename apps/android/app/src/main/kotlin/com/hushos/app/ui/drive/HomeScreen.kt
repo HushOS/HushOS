@@ -250,7 +250,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                     // Recent is the page's section, at the Title size; its tags sit under it.
                     item(key = "heading") {
                         // In the heading's item: as one of its own, the first time something is kept it would land above the list's first row, out of view.
-                        if (state.offline.isNotEmpty() || state.keptFolders.isNotEmpty()) OnThisPhoneRow(state) { go("phone") }
+                        if (state.offline.isNotEmpty() || state.keptFolders.isNotEmpty() || state.unopened.unnamed.isNotEmpty()) OnThisPhoneRow(state) { go("phone") }
                         Text(heading, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = alpine.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth().semantics { heading() }.padding(start = AlpineSpace.S4, end = AlpineSpace.S4, top = AlpineSpace.S3))
                     }
@@ -303,10 +303,10 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
  * On this phone and Manage are nowhere else. iOS's `HomeView.firstRun` leaves out the same.
  */
 internal fun DriveState.nothingYet(items: Collection<Opened>, tagged: Boolean): Boolean =
-    recents.isEmpty() && offline.isEmpty() && keptFolders.isEmpty() && tags.tags.isEmpty() && !tagged && items.none { it.node.parentId != null }
+    recents.isEmpty() && offline.isEmpty() && keptFolders.isEmpty() && unopened.unnamed.isEmpty() && tags.tags.isEmpty() && !tagged && items.none { it.node.parentId != null }
 
-/* Whether a kept file goes from this phone by itself. One that came with a kept folder goes only with that folder, so its row never offers to. */
-internal fun DriveState.removedAlone(entry: Offline.Entry): Boolean = keptFolders.none { it.key.brought(entry) }
+/* Whether a kept file goes from this phone by itself. One that came with a kept folder goes only with that folder, so its row never offers to, unless it can't be opened here. */
+internal fun DriveState.removedAlone(entry: Offline.Entry): Boolean = unopened.isNewer(entry) != null || keptFolders.none { it.key.brought(entry) }
 
 /*
  * The items the chosen tag names (`tag`; `carrying`: the ids its list gives it, null before that list is here): looked for
@@ -341,7 +341,8 @@ private fun folders(count: Int) = if (count == 1) "1 folder" else "$count folder
 @Composable
 private fun OnThisPhoneRow(state: DriveState, onClick: () -> Unit) {
     val alpine = Alpine.colors
-    val count = if (state.offline.isEmpty()) folders(state.keptFolders.size) else files(state.offline.size)
+    val kept = state.offline.size + state.unopened.unnamedCount
+    val count = if (kept == 0) folders(state.keptFolders.size) else files(kept)
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onClick, role = Role.Button).padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(36.dp).background(alpine.tint, CircleShape), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Smartphone, null, tint = alpine.onTint, modifier = Modifier.size(20.dp)) }
         Text("On this phone", style = MaterialTheme.typography.bodyLarge, color = alpine.ink, modifier = Modifier.weight(1f).padding(horizontal = AlpineSpace.S4))
@@ -349,11 +350,12 @@ private fun OnThisPhoneRow(state: DriveState, onClick: () -> Unit) {
     }
 }
 
-/* "1 folder · 3 files · 1.2 GB", everything kept here, the size left out when an entry never recorded one rather than understated. */
+/* "1 folder · 3 files · 1.2 GB", everything kept here, the size left out when that of one isn't known rather than understated. */
 private fun keptTotal(state: DriveState): String {
     val sizes = state.offline.mapNotNull { it.size }
-    return listOfNotNull(state.keptFolders.size.takeIf { it > 0 }?.let(::folders), files(state.offline.size).takeIf { state.offline.isNotEmpty() },
-        if (sizes.size == state.offline.size && sizes.isNotEmpty()) formatBytes(sizes.sum()) else null).joinToString(" · ")
+    val kept = state.offline.size + state.unopened.unnamedCount
+    return listOfNotNull(state.keptFolders.size.takeIf { it > 0 }?.let(::folders), files(kept).takeIf { kept > 0 },
+        if (sizes.size == kept && sizes.isNotEmpty()) formatBytes(sizes.sum()) else null).joinToString(" · ")
 }
 
 /*
@@ -441,6 +443,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
     var selected by rememberSavedItem(model)
     var removing by retain { mutableStateOf<Offline.Entry?>(null) }
     var removingFolder by retain { mutableStateOf<Offline.Folder?>(null) }
+    var removingUnnamed by retain { mutableStateOf<Offline.Unopened.Unnamed?>(null) }
     var browsing by retain { mutableStateOf<Opened?>(null) }
     // A kept folder this session can't open in the tree (a family's or a share's without a connection): its files, as kept.
     var holding by rememberSaveable { mutableStateOf<String?>(null) }
@@ -455,28 +458,26 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
     }
     val held = holding?.let { id -> state.keptFolders.firstOrNull { it.key.text == id } }
     BackHandler(enabled = held != null) { holding = null }
-    // Files that came with a kept folder are listed under it, not one by one.
-    val looseFiles = if (held != null) state.offline.filter(held.key::brought).sortedWith(compareBy(com.hushos.app.data.drive.NameOrder.names) { it.name }) else state.offline.filter { it.via == null }
+    // Files that came with a kept folder are listed under it, not one by one, but for one that can't be opened here.
+    val looseFiles = if (held != null) state.offline.filter(held.key::brought).sortedWith(compareBy(com.hushos.app.data.drive.NameOrder.names) { it.name }) else state.offline.filter { it.via == null || state.unopened.isNewer(it) != null }
     // By its workspace when its record has one: never another place's row by the same id.
     fun rowOf(key: Offline.Key): Opened? = (if (key.workspaceId != null) model.itemIn(key.workspaceId, key.id) else model.item(key.id))?.takeIf { model.keepKey(it).groupId == key.groupId }
     // Its row when the file was replaced since it was kept: that opens as any other row does.
     fun replaced(entry: Offline.Entry): Opened? = rowOf(entry.key)?.takeIf { row -> row.node.currentVersion?.id.let { it != null && it != entry.versionId } }
     val open = { entry: Offline.Entry ->
-        val file = Offline.file(context, entry)
         val now = replaced(entry)
         // A kept zip opens as its list, from the kept copy, never in another app; an image or a PDF in the viewer, paging
         // through the loose kept files from their copies.
         if (now != null) model.openReplaced(now)
-        else if (file.exists() && !model.showKeptArchive(entry) && !model.showKeptViewer(entry, looseFiles.filter { replaced(it) == null }))
-            openWith(context, androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file), model.leaving(entry), model, entry.workspaceId)
+        else model.openKept(entry, looseFiles.filter { replaced(it) == null })
     }
     Column(Modifier.fillMaxSize()) {
         DestinationBar(held?.name ?: "On this phone", onBack = { if (held != null) holding = null else onBack() }) {
             held?.let { RemoveKept(it.name) { removingFolder = it } }
         }
         if (state.unreachable) OfflineCapsule()
-        if (state.offline.isEmpty() && state.keptFolders.isEmpty()) {
-            EmptyState("Nothing on this phone yet", "Choose Keep on this phone in a file’s menu.", modifier = Modifier.padding(top = 120.dp))
+        if (state.offline.isEmpty() && state.keptFolders.isEmpty() && state.unopened.unnamed.isEmpty()) {
+            if (state.offlineRead) EmptyState("Nothing on this phone yet", "Choose Keep on this phone in a file’s menu.", modifier = Modifier.padding(top = 120.dp))
             return@Column
         }
         LazyColumn(Modifier.fillMaxSize()) {
@@ -503,9 +504,22 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
                     RemoveKept(kept.name) { removingFolder = kept }
                 }
             }
+            if (held == null) items(state.unopened.unnamed, key = { "unopened-" + it.newer }) { unnamed ->
+                val remove = { removingUnnamed = unnamed }
+                // No list names them and they don't open: how many is all the phone knows, and Remove all it can do.
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = AlpineSpace.S4, end = AlpineSpace.S1), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Smartphone, null, tint = alpine.inkMuted) }
+                    Column(Modifier.weight(1f).padding(start = AlpineSpace.S4).semantics(mergeDescendants = true) {}) {
+                        Text(files(unnamed.count), style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                        Text(shut(unnamed.newer), style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+                    }
+                    RemoveKept(files(unnamed.count), remove)
+                }
+            }
             items(looseFiles, key = { it.key.text }) { entry ->
                 val item = rowOf(entry.key)
-                val size = entry.size?.let { formatBytes(it) } ?: item?.size?.let { formatBytes(it) }
+                // In the size's place: what matters of a file that doesn't open.
+                val size = state.unopened.isNewer(entry)?.let(::shut) ?: entry.size?.let { formatBytes(it) } ?: item?.size?.let { formatBytes(it) }
                 val remove = { removing = entry }.takeIf { state.removedAlone(entry) }
                 if (item != null) NodeRow(model, state, item, note = size ?: "", onClick = { open(entry) }, onLongClick = remove ?: { selected = item }, onMore = { selected = item })
                 else Row(
@@ -529,8 +543,18 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
             onDismissRequest = { removingFolder = null },
             title = { Text("Remove from this phone?") },
             text = { Text("“${kept.name}” and everything in it stay in HushOS.") },
-            confirmButton = { TextButton(onClick = { model.forgetKeptFolder(kept); removingFolder = null; model.notify("Off this phone, still in HushOS.") }) { Text("Remove") } },
+            confirmButton = { TextButton(onClick = { model.forgetKeptFolder(kept); removingFolder = null }) { Text("Remove") } },
             dismissButton = { TextButton(onClick = { removingFolder = null }) { Text("Cancel") } },
+        )
+    }
+    removingUnnamed?.let { unnamed ->
+        AlertDialog(
+            onDismissRequest = { removingUnnamed = null },
+            title = { Text("Remove from this phone?") },
+            // Nothing says what they were, so not that they stay in HushOS.
+            text = { Text(if (unnamed.count == 1) "1 file that can’t be opened here." else "${unnamed.count} files that can’t be opened here.") },
+            confirmButton = { TextButton(onClick = { model.forgetUnopened(unnamed); removingUnnamed = null }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { removingUnnamed = null }) { Text("Cancel") } },
         )
     }
     removing?.let { entry ->
@@ -538,11 +562,13 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
             onDismissRequest = { removing = null },
             title = { Text("Remove from this phone?") },
             text = { Text("“${entry.name}” stays in HushOS.") },
-            confirmButton = { TextButton(onClick = { model.forgetOffline(entry); removing = null; model.notify("Off this phone, still in HushOS.") }) { Text("Remove") } },
+            confirmButton = { TextButton(onClick = { model.forgetOffline(entry); removing = null }) { Text("Remove") } },
             dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
         )
     }
 }
+
+private fun shut(newer: Boolean) = if (newer) "Update HushOS to open this" else "Can’t be opened here"
 
 /* A kept row with no file menu yet: letting go of it (which asks first) still shows on the row. */
 @Composable
