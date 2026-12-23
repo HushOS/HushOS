@@ -326,6 +326,7 @@ class UploadWorkerTest {
         }
         assertTrue(pressed)
         assertWaitsForFiles()
+        assertFalse("said to have arrived", File(app.filesDir, TransferNotices.OUTCOMES).exists())
     }
 
     /* What the panel reads when it is told the rows changed: the list as it is at that moment. */
