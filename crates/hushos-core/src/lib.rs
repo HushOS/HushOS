@@ -131,6 +131,7 @@ pub use tools::pdf_tools::{
 pub use tools::photo_info::{
     photo_coordinates, photo_info, photo_info_local, photo_map_address, PhotoInfo, PhotoPlace, PhotoPoint,
 };
+pub use tools::photo_said::{photo_attribute, photo_copied, photo_read, photo_unread};
 pub use tools::table_edit::{
     table_encode, table_fits, table_formula, table_kind, table_max_rows, table_open, TableCell, TableChange,
     TableDialect, TableDocument, TableOpened, TABLE_MAX_BYTES, TABLE_MAX_COLUMNS, TABLE_MAX_ROWS,

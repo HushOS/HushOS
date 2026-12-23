@@ -456,6 +456,22 @@ public final class DriveAPI: Sendable {
         return try await perform(try mutation("/nodes/\(nodeId)/metadata", body: body), as: NodeResponse.self).node
     }
 
+    /* A file's name record as it is put in with a new version: as a rename's (`rename`), over the one it was read at. */
+    struct CompletedName: Sendable, Equatable {
+        let metadataVersion: UInt64
+        let keyEpoch: UInt64
+        let metadataEnvelope: String
+        let metadataSignature: String
+        let changeSeq: Int?
+
+        var wire: [String: Any] {
+            var wire: [String: Any] = ["metadataVersion": metadataVersion, "keyEpoch": keyEpoch, "metadataEnvelope": metadataEnvelope,
+                                       "metadataSignature": metadataSignature]
+            if let changeSeq { wire["changeSeq"] = changeSeq }
+            return wire
+        }
+    }
+
     /* A node's key wrapped under a new parent's, and the epochs of both keys: the server refuses either that isn't current (409 `stale`). */
     public struct Rewrapped: Sendable, Equatable {
         public let parentKeyEpoch: UInt64
@@ -595,8 +611,11 @@ public final class DriveAPI: Sendable {
         ])), as: PartUrls.self)
     }
 
-    public func completeUpload(uploadId: String, workspaceId: String, parts: [[String: Any]]) async throws -> UploadCompleted {
-        try await perform(try mutation("/uploads/\(uploadId)/complete", body: ["workspaceId": workspaceId, "parts": parts]), as: UploadCompleted.self)
+    /* `name`: the file's record, put in with its version in one step (docs/drive-design.md, "Complete"). */
+    func completeUpload(uploadId: String, workspaceId: String, parts: [[String: Any]], name: CompletedName? = nil) async throws -> UploadCompleted {
+        var body: [String: Any] = ["workspaceId": workspaceId, "parts": parts]
+        if let name { body["name"] = name.wire }
+        return try await perform(try mutation("/uploads/\(uploadId)/complete", body: body), as: UploadCompleted.self)
     }
 
     public func abortUpload(uploadId: String, workspaceId: String) async {
