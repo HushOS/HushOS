@@ -43,9 +43,11 @@ enum BackupMatter {
     case needsUpdate
 }
 
-/* Photos that were in HushOS and no longer are as they were sent. */
+/* Photos that were in HushOS and no longer are as they were sent. `onPhone`: this phone still has them. */
 enum BackupLoss {
-    case removed(photos: Int, folder: String)
+    case removed(photos: Int, folder: String, onPhone: Bool)
+    /* Their files are lost or damaged there. */
+    case unreadable(photos: Int, onPhone: Bool)
 }
 
 enum BackupMark {
@@ -85,6 +87,27 @@ struct BackupPerson: Identifiable {
     let name: String
     let can: String?
     var id: String { name }
+}
+
+/* A folder new photos could go to. `also`: the person's other phones that use it. `takes`: false where nothing can be added. */
+struct BackupFolder: Identifiable {
+    let id: String
+    let name: String
+    var also: String?
+    var picked = false
+    var takes = true
+}
+
+/*
+ * The folder picker at one place: `name` is nil at the top, where the folders stand under whose they are. `family`: whose
+ * folder it is, where everyone in it sees what goes there. `lock`: App lock is on, and this folder's photos wait for it.
+ */
+struct BackupFolders {
+    var name: String?
+    var groups: [(title: String?, folders: [BackupFolder])]
+    var usable: Bool
+    var family: String?
+    var lock = false
 }
 
 /* The settings as they stand. */
@@ -141,6 +164,12 @@ enum BackupWords {
         }
     }
 
+    /* What the person should know before new photos go to this folder: nothing for one only they can open. */
+    static func notes(_ at: BackupFolders) -> [String] {
+        (at.family.map { ["Everyone in \($0), now or later, will see new photos, with location and time.", "Anyone in the family can delete them."] } ?? [])
+            + (at.lock ? ["Backs up here only while HushOS is unlocked."] : [])
+    }
+
     private static func folder(_ name: String, _ matter: BackupMatter) -> BackupCard {
         switch matter {
         case .morePeople(let with, let by): BackupCard(mark: .people, title: "More people can see \(name)", line: "\(by ?? "Someone") shared it with \(with). \(waiting)")
@@ -158,10 +187,16 @@ enum BackupWords {
 
     private static func loss(_ loss: BackupLoss) -> String {
         switch loss {
-        case .removed(let photos, let folder):
-            photos == 1 ? "1 backed-up photo was deleted or changed in \(folder). It’s still on this phone."
-                : "\(photos.formatted()) backed-up photos were deleted or changed in \(folder). They’re still on this phone."
+        case .removed(let photos, let folder, let onPhone):
+            (photos == 1 ? "1 backed-up photo was" : "\(photos.formatted()) backed-up photos were") + " deleted or changed in \(folder). " + still(photos, onPhone)
+        case .unreadable(let photos, let onPhone):
+            "HushOS can’t open " + (photos == 1 ? "1 backed-up photo. " : "\(photos.formatted()) backed-up photos. ") + still(photos, onPhone)
         }
+    }
+
+    private static func still(_ photos: Int, _ onPhone: Bool) -> String {
+        if onPhone { return photos == 1 ? "It’s still on this phone." : "They’re still on this phone." }
+        return photos == 1 ? "It’s no longer on this phone." : "They’re no longer on this phone."
     }
 
     private static func items(_ photos: Int) -> String { photos == 1 ? "1 photo or video" : "\(photos.formatted()) photos and videos" }

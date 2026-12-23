@@ -45,9 +45,11 @@ sealed interface BackupMatter {
     data object NeedsUpdate : BackupMatter
 }
 
-/* Photos that were in HushOS and no longer are as they were sent. */
+/* Photos that were in HushOS and no longer are as they were sent. `onPhone`: this phone still has them. */
 sealed interface BackupLoss {
-    data class Removed(val photos: Int, val folder: String) : BackupLoss
+    data class Removed(val photos: Int, val folder: String, val onPhone: Boolean) : BackupLoss
+    /* Their files are lost or damaged there. */
+    data class Unreadable(val photos: Int, val onPhone: Boolean) : BackupLoss
 }
 
 enum class BackupMark { DONE, SENDING, WAITING, PEOPLE, TRASH, PROBLEM, FULL }
@@ -63,6 +65,15 @@ data class BackupCard(
 data class BackupAction(val label: String, val act: () -> Unit, val quiet: Boolean = false)
 
 data class BackupPerson(val name: String, val can: String?)
+
+/* A folder new photos could go to. `also`: the person's other phones that use it. `takes`: false where nothing can be added. */
+data class BackupFolder(val id: String, val name: String, val also: String? = null, val picked: Boolean = false, val takes: Boolean = true)
+
+/*
+ * The folder picker at one place: `name` is null at the top, where the folders stand under whose they are. `family`: whose
+ * folder it is, where everyone in it sees what goes there. `lock`: App lock is on, and this folder's photos wait for it.
+ */
+data class BackupFolders(val name: String?, val groups: List<Pair<String?, List<BackupFolder>>>, val usable: Boolean, val family: String? = null, val lock: Boolean = false)
 
 /* The settings as they stand. `who`: who can see the folder's photos, "Only you" only when that is known. `others`: the same while others can. */
 data class BackupRows(
@@ -108,6 +119,13 @@ object BackupWords {
         is BackupStatus.Folder -> folder(status.name, status.matter)
     }
 
+    /* What the person should know before new photos go to this folder: nothing for one only they can open. */
+    fun notes(at: BackupFolders): List<String> = listOfNotNull(
+        at.family?.let { "Everyone in $it, now or later, will see new photos, with location and time." },
+        at.family?.let { "Anyone in the family can delete them." },
+        "Backs up here only while HushOS is unlocked.".takeIf { at.lock },
+    )
+
     private fun folder(name: String, matter: BackupMatter): BackupCard = when (matter) {
         is BackupMatter.MorePeople -> BackupCard(BackupMark.PEOPLE, "More people can see $name", "${matter.by ?: "Someone"} shared it with ${matter.with}. $WAITING")
         is BackupMatter.NewPhone -> BackupCard(BackupMark.PEOPLE, "Keep backing up to this folder?", "$WAITING The people below will see them, with location and time.", folder = name to matter.who)
@@ -121,9 +139,13 @@ object BackupWords {
     }
 
     private fun loss(loss: BackupLoss): String = when (loss) {
-        is BackupLoss.Removed -> if (loss.photos == 1) "1 backed-up photo was deleted or changed in ${loss.folder}. It’s still on this phone."
-            else "${count(loss.photos)} backed-up photos were deleted or changed in ${loss.folder}. They’re still on this phone."
+        is BackupLoss.Removed -> "${if (loss.photos == 1) "1 backed-up photo was" else "${count(loss.photos)} backed-up photos were"} deleted or changed in ${loss.folder}. ${still(loss.photos, loss.onPhone)}"
+        is BackupLoss.Unreadable -> "HushOS can’t open ${if (loss.photos == 1) "1 backed-up photo" else "${count(loss.photos)} backed-up photos"}. ${still(loss.photos, loss.onPhone)}"
     }
+
+    private fun still(photos: Int, onPhone: Boolean) =
+        if (onPhone) if (photos == 1) "It’s still on this phone." else "They’re still on this phone."
+        else if (photos == 1) "It’s no longer on this phone." else "They’re no longer on this phone."
 
     private fun items(photos: Int) = if (photos == 1) "1 photo or video" else "${count(photos)} photos and videos"
     private fun part(done: Int, all: Int) = if (all <= 0) 0f else done.toFloat() / all

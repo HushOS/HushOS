@@ -113,6 +113,62 @@ struct BackupStatusView: View {
     }
 }
 
+/* Where new photos go. A press on a folder opens it; the one shown is taken with the button. */
+struct BackupFolderView: View {
+    let at: BackupFolders
+    let onOpen: (BackupFolder) -> Void
+    let onNew: () -> Void
+    let onUse: () -> Void
+
+    var body: some View {
+        List {
+            if at.groups.allSatisfy(\.folders.isEmpty) {
+                Text("No folders in here.").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).frame(maxWidth: .infinity).padding(.vertical, Alpine.Space.s6).alpineRow()
+            }
+            ForEach(Array(at.groups.enumerated()), id: \.offset) { _, group in
+                if !group.folders.isEmpty {
+                    Section {
+                        ForEach(group.folders) { folder in
+                            Button { onOpen(folder) } label: { row(folder) }.buttonStyle(.plain).disabled(!folder.takes)
+                                .accessibilityAddTraits(folder.picked ? .isSelected : []).itemRow()
+                        }
+                    } header: {
+                        if let title = group.title { SectionTitle(title) }
+                    }
+                }
+            }
+        }
+        .backupPage(at.name ?? "Where")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { if at.usable { ToolbarItem(placement: .primaryAction) { Button("New folder", systemImage: "folder.badge.plus", action: onNew) } } }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: Alpine.Space.s2) {
+                ForEach(BackupWords.notes(at), id: \.self) { Text($0).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center) }
+                Button(action: onUse) { Text("Use this folder").frame(maxWidth: .infinity) }.buttonStyle(PrimaryCapsuleStyle())
+                    .disabled(!at.usable).opacity(at.usable ? 1 : 0.45)
+            }
+            .padding(.horizontal, Alpine.Space.s4).padding(.top, Alpine.Space.s3).padding(.bottom, Alpine.Space.s2).background(Alpine.ground)
+        }
+    }
+
+    private func row(_ folder: BackupFolder) -> some View {
+        HStack(spacing: Alpine.Space.s3) {
+            FolderGlyph().frame(width: Theme.mark * 0.9, height: Theme.mark * 0.9 * 46 / 56).frame(width: Theme.mark, height: Theme.mark).opacity(folder.takes ? 1 : 0.45)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(folder.name).font(Theme.Text.body).foregroundStyle(folder.takes ? Alpine.ink : Alpine.inkMuted).lineLimit(1)
+                if let also = folder.also { Text("Also used by \(also)").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted) }
+            }
+            Spacer(minLength: 0)
+            if !folder.takes { Text("View only").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted) }
+            // The row says that it is the one; the mark only shows it.
+            else if folder.picked { Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(Alpine.primary).accessibilityHidden(true) }
+            else { Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted).accessibilityHidden(true) }
+        }
+        .frame(minHeight: Theme.row)
+        .contentShape(Rectangle())
+    }
+}
+
 /* Everyone who can open the folder new photos go to. */
 struct BackupWhoView: View {
     let folder: String
