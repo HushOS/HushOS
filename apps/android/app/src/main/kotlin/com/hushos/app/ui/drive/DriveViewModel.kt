@@ -142,9 +142,11 @@ enum class Gate { CHECKING, SIGNED_OUT, SIGNED_IN }
  * What a link or a notice names ("files:<folder>:<file>" or "node:<id>"), looked for. `since`: when it was tapped
  * (System.nanoTime), since only what the server was asked after that says it is gone. `looking`: it isn't among what this
  * phone holds, and may be somewhere this start hasn't read yet. `failed`: some of that couldn't be read, for the reason in
- * `words`; the live sync looks again, as Try again does, each time under a new `asked`.
+ * `words`; the live sync looks again, as Try again does, each time under a new `asked`. `maybeShared`: not found where this
+ * phone can look, and maybe in what others share; Shared is where to go on, and looking again tells no more.
  */
-data class Following(val request: String, val since: Long, val asked: Int = 0, val looking: Boolean = false, val failed: Boolean = false, val words: String? = null)
+data class Following(val request: String, val since: Long, val asked: Int = 0, val looking: Boolean = false, val failed: Boolean = false, val words: String? = null,
+    val maybeShared: Boolean = false)
 
 /* Where it is: the folders down to it, the file itself last where it is one. */
 data class LinkedPlace(val folders: List<Opened>, val file: Opened?)
@@ -1892,7 +1894,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         families.tick()
         // A landed upload's folder whose listing failed, or was never made, is listed again: its row waits on nothing else.
         relistLanded(pendingUploads.waitingOn(state.value))
-        if (!state.value.unreachable) _state.update { st -> st.copy(following = st.following?.let { if (it.failed && !it.looking) it.copy(asked = it.asked + 1, looking = true) else it }) }
+        if (!state.value.unreachable) _state.update { st -> st.copy(following = st.following?.let { if (it.failed && !it.maybeShared && !it.looking) it.copy(asked = it.asked + 1, looking = true) else it }) }
     }
 
     /*
@@ -3009,18 +3011,20 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /*
      * Where `following` leads. Null: it was replaced or ended meanwhile (another link, a sign-out), is gone, which is said, or
-     * can't be told yet, which its place in Files says.
+     * can't be told or found, which its place in Files says.
      */
     suspend fun linkedPlace(following: Following): LinkedPlace? {
         val from = vault ?: return null
         fun stands() = vault === from && state.value.following?.let { it.request == following.request && it.asked == following.asked } == true
         fun gone(): LinkedPlace? { unfollow(); notify("This isn’t available any more."); return null }
-        /* Null: not known, which its place says, or this was left. */
-        suspend fun sought(id: String): Sought? {
+        /* Null: not known or not found, which its place says, or this was left. */
+        suspend fun sought(id: String, opens: Boolean = true): Sought? {
             val found = seek(id, following.since) { if (stands()) _state.update { st -> st.copy(following = st.following?.copy(looking = true)) } }
             if (!stands()) return null
-            if (found is Sought.Unknown) _state.update { st -> st.copy(following = st.following?.copy(looking = false, failed = true, words = found.words)) }
-            return found.takeIf { it !is Sought.Unknown }
+            val shared = found is Sought.MaybeShared && opens
+            if (found !is Sought.Unknown && !shared) return found
+            _state.update { st -> st.copy(following = st.following?.copy(looking = false, failed = true, words = (found as? Sought.Unknown)?.words, maybeShared = shared)) }
+            return null
         }
         val names = following.request.split(":")
         val folders = ArrayList<Opened>()
@@ -3033,12 +3037,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // This drive's own top is Files itself; a family folder's is a folder to open.
             else if (found.item.id != state.value.rootId) folders.add(found.item)
         }
-        // "files:<folder>:<file>": a file gone from its folder still opens the folder.
+        // "files:<folder>:<file>": a file that isn't in its folder any more still opens the folder.
         val preview = names.getOrNull(2).orEmpty()
         if (preview.isNotEmpty()) {
-            val found = sought(preview) ?: return null
+            val found = sought(preview, opens = false) ?: return null
             file = (found as? Sought.Here)?.item?.takeIf { !it.isFolder }
-            if (file == null) notify("This isn’t available any more.")
+            if (file == null) notify(if (found is Sought.MaybeShared) "This couldn’t be found." else "This isn’t available any more.")
         }
         unfollow()
         return LinkedPlace(folders, file)
@@ -3052,6 +3056,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         data object Trashed : Sought
         /* In nothing this account can open, which the server's answers since the tap say for certain. */
         data object Nowhere : Sought
+        /* In nothing it can look through, while somebody shares a folder with it: what is in one is listed only as it is opened. */
+        data object MaybeShared : Sought
         /* Not found, or not whole, and that is all that can be said: why, where there are words for it. */
         data class Unknown(val words: String?) : Sought
     }
@@ -3060,7 +3066,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * The one answer to where an item is. What this phone holds says that it is here or in the Trash, never that it is
      * nowhere: a family's folders are read only after the drive's, and with no connection nothing new is. It is nowhere once
      * the server gave the drive's changes, the families, each one's folders and what is in them, all asked for after `since`,
-     * and it still isn't there. `looking`: told once that takes asking.
+     * and it still isn't there, with no folder of somebody else's it could be in. `looking`: told once that takes asking.
      */
     private suspend fun seek(id: String, since: Long, looking: () -> Unit): Sought {
         held(id, asking = false)?.let { return it }
@@ -3074,7 +3080,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         held(id)?.let { return it }
         if (unread != null) return Sought.Unknown(unread)
         // Here, under a folder that isn't, or not opening: there, and no more can be said.
-        return if (item(id) != null || vault?.holdsClosed(id) != false) Sought.Unknown(null) else Sought.Nowhere
+        if (item(id) != null || vault?.holdsClosed(id) != false) return Sought.Unknown(null)
+        val listed = listShares()
+        viewModelScope.launch { refreshTrust() }
+        held(id)?.let { return it }
+        if (!listed) return Sought.Unknown(com.hushos.app.data.platform.Problems.OFFLINE.takeIf { state.value.unreachable })
+        return if (state.value.shares.orEmpty().any { it.share.isFolder || it.share.node.id == id }) Sought.MaybeShared else Sought.Nowhere
     }
 
     /*
@@ -3283,16 +3294,23 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     fun refreshShares() = viewModelScope.launch {
+        val from = vault
+        listShares()
+        // Opening shares may have followed a granter's succession: their new keys count from now.
+        if (vault === from) refreshTrust()
+    }
+
+    /* Whether the server listed what is shared with this account, for the session that asked. */
+    private suspend fun listShares(): Boolean {
         _state.update { it.copy(loading = it.loading + "shares", sharesFailed = false) }
         var failed = false
         val look = SharesLook(vault, ShareCopies.opened(context.cacheDir), Offline.folders(context), Offline.entries(context))
         val list = io({ failed = true }) { it.listShares() }
         // Signed out meanwhile: that account's shares are neither shown to the next one nor what its kept folders are judged by.
-        if (vault !== look.from) return@launch
+        if (vault !== look.from) return false
         list?.let { acceptShares(look, it) }
         _state.update { it.copy(loading = it.loading - "shares", sharesFailed = failed && it.shares == null) }
-        // Opening shares may have followed a granter's succession: their new keys count from now.
-        refreshTrust()
+        return list != null
     }
 
     /*

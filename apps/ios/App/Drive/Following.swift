@@ -9,6 +9,8 @@ enum Sought {
     case trashed
     /* In nothing this account can open, which the server's answers since the tap say for certain. */
     case nowhere
+    /* In nothing it can look through, while somebody shares a folder with it: what is in one is listed only as it is opened. */
+    case maybeShared
     /* Not found, or not whole, and that is all that can be said: why, where there are words for it. */
     case unknown(String?)
 }
@@ -26,6 +28,8 @@ final class Following {
     let account: AccountOwner
     private(set) var failed = false
     private(set) var words: String?
+    /* Not found where this phone can look, and maybe in what others share: Shared is where to go on, and looking again tells no more. */
+    private(set) var maybeShared = false
     private(set) var looking = false
     /* Whether it has a page in Files, and whether an answer came while that page was off screen: asked again as it appears. */
     @ObservationIgnored private(set) var paged = false
@@ -46,9 +50,9 @@ final class Following {
         return attempt
     }
     func page() { paged = true }
-    func ended(_ why: String?) { looking = false; failed = true; words = why }
+    func ended(_ why: String?, maybeShared: Bool = false) { looking = false; failed = true; words = why; self.maybeShared = maybeShared }
     func waits() { looking = false; answered = true }
-    func again() { failed = false; words = nil }
+    func again() { failed = false; words = nil; maybeShared = false }
 }
 
 /* The page of a link being looked for, pushed where its folder will be. */
@@ -57,10 +61,15 @@ struct FollowingRoute: Hashable {}
 struct FollowingView: View {
     let following: Following
     let again: () -> Void
+    let shared: () -> Void
 
     var body: some View {
         Group {
-            if following.failed {
+            if following.maybeShared {
+                EmptyStateView(title: "This couldn’t be found") {
+                    Button("Open Shared with me", action: shared).buttonStyle(PrimaryCapsuleStyle())
+                }
+            } else if following.failed {
                 EmptyStateView(title: "This couldn’t be opened", message: following.words) {
                     Button("Try again", action: again).buttonStyle(PrimaryCapsuleStyle()).disabled(following.looking)
                 }
@@ -93,7 +102,7 @@ extension DriveStore {
      * The one answer to where an item is. What this phone holds says that it is here or in the Trash, never that it is
      * nowhere: a family's folders are read only after the drive's, and with no connection nothing new is. It is nowhere once
      * the server gave the drive's changes, the families, each one's folders and what is in them, all asked for after `since`,
-     * and it still isn't there. `looking`: told once that takes asking.
+     * and it still isn't there, with no folder of somebody else's it could be in. `looking`: told once that takes asking.
      */
     func seek(_ id: String, since: ContinuousClock.Instant, looking: () -> Void = {}) async -> Sought {
         guard let session = beginSession() else { return .unknown(nil) }
@@ -110,7 +119,14 @@ extension DriveStore {
         if let unread { return .unknown(unread) }
         // It is here, under a folder that isn't, or doesn't open.
         if await row(id) != nil { return .unknown(nil) }
-        return await vault.holdsClosed(id) ? .unknown(nil) : .nowhere
+        if await vault.holdsClosed(id) { return .unknown(nil) }
+        let seen = mountsSeen
+        await refreshMounts()
+        if current(session), let found = await held(id) { return found }
+        guard current(session) else { return .unknown(nil) }
+        // No list came since: which shares there are can't be told.
+        guard mountsSeen > seen, mountsError == nil else { return .unknown(mountsError) }
+        return mounts.contains { $0.share.node.isFolder || $0.share.node.id == id } ? .maybeShared : .nowhere
     }
 
     /*
