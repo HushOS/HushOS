@@ -20,9 +20,11 @@ import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.LocalInfoShown
 import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.TagDot
+import com.hushos.app.ui.sharing.LossLine
 import com.hushos.app.ui.sharing.UnverifiedMark
 import com.hushos.app.ui.sharing.WhoCanOpen
 import com.hushos.app.ui.sharing.label
+import com.hushos.app.ui.sharing.rememberLoss
 import com.hushos.app.ui.sharing.whoCanOpen
 import com.hushos.app.ui.subtitleGlyph
 import com.hushos.core.folderShades
@@ -272,11 +274,21 @@ fun UnreadableActions(model: DriveViewModel, node: NodeView, dismiss: () -> Unit
     var deleting by rememberSaveable { mutableStateOf(false) }
     val told = model.mayPutRight(node)
     if (deleting) {
+        val loss = rememberLoss(node.id) { model.addLinks.lossWith(node) }
         AlertDialog(
             onDismissRequest = dismiss,
             title = { Text("Delete this item forever?") },
-            text = { Text("It and everything in it are deleted. This can’t be undone.") },
-            confirmButton = { TextButton(onClick = { model.deleteUnreadForever(node); dismiss() }) { Text("Delete forever", color = Alpine.colors.danger) } },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+                    Text("It and everything in it are deleted. This can’t be undone.")
+                    LossLine(loss, "its links")
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = loss.known, onClick = { model.deleteUnreadForever(node); dismiss() }) {
+                    Text("Delete forever", color = if (loss.known) Alpine.colors.danger else Alpine.colors.inkMuted)
+                }
+            },
             dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
         )
         return

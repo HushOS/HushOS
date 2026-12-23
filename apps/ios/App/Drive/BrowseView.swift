@@ -292,7 +292,8 @@ struct FolderView: View {
     @State private var selection: Set<String> = []
     @State private var movingMany = false
     /* An item nothing opens, asked about before it is deleted for good. */
-    @State private var deletingForever: UnreadableItem?
+    /* An item that doesn't open here, to be deleted for good, with what goes of what came through links into it. */
+    @State private var deletingForever = DeletionAsk<(item: UnreadableItem, loss: WaitingLoss)>()
 
     private var selectedItems: [Opened] { children.filter { selection.contains($0.id) } }
 
@@ -464,13 +465,16 @@ struct FolderView: View {
         .onAppear { if !selecting && store.clipboard != nil { NoticeCenter.shared.bars[folderId] = 72 } }
         // The list it was opened from goes only after this: its row is still among those on screen.
         .onAppear { store.sawRestored(folder: folderId) }
-        .alert("Delete this item forever?", isPresented: Binding(get: { deletingForever != nil }, set: { if !$0 { deletingForever = nil } })) {
-            Button("Cancel", role: .cancel) { deletingForever = nil }
-            Button("Delete forever", role: .destructive) {
-                if let item = deletingForever { Task { await store.deleteForever(item, in: folderId) } }
-                deletingForever = nil
+        .alert("Delete this item forever?", isPresented: $deletingForever.shown) {
+            Button("Cancel", role: .cancel) {}
+            if let (item, loss) = deletingForever.what {
+                if loss == .failed { Button("Try again") { askDeleteForever(item) } } else {
+                    Button("Delete forever", role: .destructive) { Task { await store.deleteForever(item, in: folderId) } }
+                }
             }
-        } message: { Text("It and everything in it are deleted. This can’t be undone.") }
+        } message: {
+            Text(["It and everything in it are deleted. This can’t be undone.", deletingForever.what?.loss.words("its links")].compactMap(\.self).joined(separator: " "))
+        }
         .sheet(isPresented: $movingMany) {
             MovePicker(items: selectedItems).environment(store)
                 .onDisappear { endSelecting() }
@@ -675,6 +679,15 @@ struct FolderView: View {
         }
     }
 
+    /* Asked once what waits for the folder is known. */
+    private func askDeleteForever(_ item: UnreadableItem) {
+        let token = deletingForever.begin(), session = store.sessionKey
+        Task {
+            let loss = await store.waitingLoss(with: item)
+            if session == store.sessionKey { deletingForever.counted((item, loss), token) }
+        }
+    }
+
     /* All that can be done with an item that doesn't open here, where this person may change what is in the folder. */
     @ViewBuilder private func unreadableItems(_ item: UnreadableItem) -> some View {
         if can.change && !selecting {
@@ -685,7 +698,7 @@ struct FolderView: View {
             }
             Button("Move to Trash", systemImage: "trash", role: .destructive) { Task { await store.trash(item, in: folderId) } }
             if aside, item.opensNowhere {
-                Button("Delete forever", systemImage: "trash.slash", role: .destructive) { deletingForever = item }
+                Button("Delete forever", systemImage: "trash.slash", role: .destructive) { askDeleteForever(item) }
             }
         }
     }

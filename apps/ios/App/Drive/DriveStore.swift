@@ -194,6 +194,8 @@ final class DriveStore {
     @ObservationIgnored private let sharingReady = SharingReadiness<Vault>()
     /* Moves when what `/shares/mine` lists changed (`SharingRefresh.listing`): an open By me reads its list again then. */
     var sharingVersion = 0
+    /* Links that let people add files, made, changed or ended here: By me reads its list again. */
+    var addLinkChanges = 0
     @ObservationIgnored private var listed: Set<String>?
     /* When `sharing` is asked again: on start, a pull, the share sheet, reconnecting, every restore and syncs with changes (at most every 10 s). */
     @ObservationIgnored private lazy var sharingLoads = SharingRefresh { [weak self] in await self?.loadSharing() }
@@ -3328,11 +3330,17 @@ final class DriveStore {
     /*
      * Empty Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
      * bar can say "4 of 12" and only the row going spins. In My files the server's batches then take whatever the list
-     * didn't show, until nothing is left or nothing moves; in the family's nothing is asked for that isn't listed here.
+     * didn't show, until nothing is left or nothing moves; in the family's nothing is asked for that isn't listed here, nor
+     * that the question didn't count (`counted`).
      */
-    func emptyTrash(in place: TrashPlace = .mine) async {
+    func emptyTrash(in place: TrashPlace = .mine, counted: [TrashRow]? = nil) async {
         guard trashes[place]?.emptying == nil, let run = beginTrash(place) else { return }
-        let plan = EmptyTrashPlan(trashes[place]?.list ?? TrashList(), refused: trashRefused)
+        var list = trashes[place]?.list ?? TrashList()
+        if place != .mine, let counted {
+            let ids = Set(counted.map(\.id))
+            list = TrashList(rows: list.rows.filter { ids.contains($0.id) }, unopened: list.unopened, unread: list.unread)
+        }
+        let plan = EmptyTrashPlan(list, refused: trashRefused)
         // What My files' list doesn't show goes last, with the server's batches.
         let unseen = place == .mine ? plan.unread.count : 0
         trashes[place, default: TrashState()].emptying = (0, TrashRuns.tops(plan.going).count + unseen)
