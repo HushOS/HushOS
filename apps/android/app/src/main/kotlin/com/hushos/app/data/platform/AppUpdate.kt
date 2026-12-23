@@ -52,7 +52,7 @@ object AppUpdate {
         val said = answer(connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty())
         when {
             refuses(status, said) -> false
-            status == 401 && said?.optString("code") == "forbidden" && said.optString("message").startsWith("Sign in") -> true
+            status == 401 && said?.optString("code") == "forbidden" -> true
             else -> null
         }
     }.getOrNull()

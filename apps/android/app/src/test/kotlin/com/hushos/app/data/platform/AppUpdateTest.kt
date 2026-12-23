@@ -21,7 +21,7 @@ import java.net.InetSocketAddress
 @Config(sdk = [35])
 class AppUpdateTest {
     private val refusal = 426 to """{"message":"Update HushOS to keep using it.","code":"unsupported"}"""
-    private val served = 401 to """{"message":"Sign in to open Drive.","code":"forbidden"}"""
+    private val served = 401 to """{"message":"Words a server may change any day.","code":"forbidden"}"""
 
     @Volatile private var answer: Pair<Int, String> = refusal
     /* What a request without a session is answered with, where that differs. */

@@ -57,8 +57,7 @@ public enum AppUpdate {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let said = answer(body)
         if refuses(status, said) { return false }
-        guard status == 401, said?["code"] as? String == "forbidden", (said?["message"] as? String)?.hasPrefix("Sign in") == true else { return nil }
-        return true
+        return status == 401 && said?["code"] as? String == "forbidden" ? true : nil
     }
 
     /* The server's own refusal: a proxy's 426 carries no code of its own. */

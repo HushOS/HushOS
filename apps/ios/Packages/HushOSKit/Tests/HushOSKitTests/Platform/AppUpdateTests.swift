@@ -5,7 +5,7 @@ import Testing
 /* What raises "Update HushOS" over the whole app, and what takes it back. */
 @Suite struct AppUpdateTests {
     private static let refusal = (426, #"{"message":"Update HushOS to keep using it.","code":"unsupported"}"#)
-    private static let served = (401, #"{"message":"Sign in to open Drive.","code":"forbidden"}"#)
+    private static let served = (401, #"{"message":"Words a server may change any day.","code":"forbidden"}"#)
 
     private func origin() -> String { "http://\(UUID().uuidString.lowercased()).test" }
     private func api(_ origin: String) -> DriveAPI {
