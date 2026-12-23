@@ -225,6 +225,7 @@ export const requestContext = new Elysia({ name: 'hushos-api-context' })
                     data: error.data,
                 });
             if (error instanceof auth.AuthError)
+                // The phones read this code: a 401 with it, or `signed-out`, tells them the server serves their version.
                 return status(error.status, { message: error.message, code: 'forbidden' as const });
             if (error instanceof ValidationError || error instanceof ParseError)
                 return status(400, {

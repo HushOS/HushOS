@@ -52,10 +52,13 @@ object AppUpdate {
         val said = answer(connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty())
         when {
             refuses(status, said) -> false
-            status == 401 && said?.optString("code") == "forbidden" -> true
+            status == 401 && said?.optString("code") in SIGNED_OUT -> true
             else -> null
         }
     }.getOrNull()
+
+    /* The server's codes for a missing session: the drive's, and the families'. */
+    private val SIGNED_OUT = setOf("forbidden", "signed-out")
 
     /* The server's own refusal: a proxy's 426 carries no code of its own. */
     private fun refuses(status: Int, said: JSONObject?) = status == 426 && said?.optString("code") == "unsupported"

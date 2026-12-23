@@ -96,6 +96,12 @@ class AppUpdateTest {
         }
         answer = refusal
         AppUpdate.heard(here.origin, refusal.second)
+        assertTrue(AppUpdate.owed(here.origin))
+        answer = 401 to served.second.replace("forbidden", "signed-out")
+        AppUpdate.ask(here.origin)
+        assertFalse("the families' code for it", AppUpdate.owed(here.origin))
+        answer = refusal
+        AppUpdate.heard(here.origin, refusal.second)
         here.stop(0)
         AppUpdate.ask(here.origin)
         assertTrue("no answer", AppUpdate.owed(here.origin))

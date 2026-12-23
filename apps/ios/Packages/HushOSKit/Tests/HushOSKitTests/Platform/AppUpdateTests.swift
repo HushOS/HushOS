@@ -61,6 +61,11 @@ import Testing
             #expect(AppUpdate.owed(here) == stays, "\(String(describing: answer))")
             #expect(AnswerProtocol.answers.cookie(here) == nil)
         }
+        AnswerProtocol.answers.set(here, Self.refusal)
+        _ = try? await api(here).workspace()
+        #expect(AppUpdate.owed(here))
+        await ask(here, (401, Self.served.1.replacing("forbidden", with: "signed-out")))
+        #expect(!AppUpdate.owed(here), "the families' code for it")
     }
 
     /* Fails if the updated app opens on the screen that asks for the update. */

@@ -57,7 +57,8 @@ public enum AppUpdate {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let said = answer(body)
         if refuses(status, said) { return false }
-        return status == 401 && said?["code"] as? String == "forbidden" ? true : nil
+        // Its codes for a missing session: the drive's, and the families'.
+        return status == 401 && ["forbidden", "signed-out"].contains(said?["code"] as? String) ? true : nil
     }
 
     /* The server's own refusal: a proxy's 426 carries no code of its own. */
