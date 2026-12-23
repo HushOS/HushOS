@@ -96,9 +96,16 @@ export function useChangeFeed(workspaceId: string | null, openedAt: number) {
                 let page = await driveClient.changesSince(cursor.workspaceId, cursor.since);
                 // A sign-out began while it was on its way: the page being left stays as drawn.
                 if (isLeaving()) return;
+                // The server's history was put back from a backup, to before what was read here: on from
+                // where it stands now, or nothing would be heard until it had passed that number again. No
+                // listing stands.
+                const putBack = page.head < cursor.since;
+                if (putBack)
+                    for (const queryKey of [[...driveKeys.all, 'folder'], driveKeys.trash])
+                        void queryClient.invalidateQueries({ queryKey });
                 apply(queryClient, page.changes);
-                cursor.since = page.nextCursor;
-                changed = page.changes.length > 0;
+                cursor.since = putBack ? page.head : page.nextCursor;
+                changed = putBack || page.changes.length > 0;
                 // A backlog after a long sleep: drain it in a few more pages, then rest.
                 for (let more = 0; page.hasMore && more < 5; more++) {
                     page = await driveClient.changesSince(cursor.workspaceId, cursor.since);

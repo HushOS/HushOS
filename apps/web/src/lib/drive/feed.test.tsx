@@ -27,10 +27,12 @@ vi.mock('@/lib/drive/drive', () => ({
                 })),
                 nextCursor: changes.at(-1)?.changeSeq ?? since,
                 hasMore: later.length > PAGE,
+                head: world.drives[workspaceId]!.at(-1)?.changeSeq ?? 0,
             };
         },
     },
     driveKeys: {
+        all: ['drive'],
         shared: ['drive', 'shared'],
         mine: ['drive', 'mine'],
         trash: ['drive', 'trash'],
@@ -157,4 +159,25 @@ test('a tab hidden for hours asks for nothing, and as it is shown for everything
     });
     expect(world.asked).toEqual(['mine 40', 'mine 40', 'mine 43']);
     expect(stale()).toEqual(FOLDERS);
+});
+
+test('a server put back from a backup is followed from where it stands now, and no listing read before it stays', async () => {
+    const { rerender } = shell();
+    rerender({ drive: 'mine', at: 40 });
+    client.setQueryData(['drive', 'trash'], []);
+    await ticks(1);
+    // The night's backup: ten changes gone, and what is made next takes their numbers.
+    world.drives.mine!.length = 30;
+    await ticks(1);
+    expect(stale()).toEqual(FOLDERS);
+    expect(client.getQueryState(['drive', 'trash'])!.isInvalidated).toBe(true);
+    listed();
+    change('mine', 'Trips');
+    await ticks(1);
+    expect(world.asked).toEqual(['mine 40', 'mine 40', 'mine 30']);
+    expect(stale()).toEqual(['Trips']);
+    // Once, not at every poll after.
+    listed();
+    await ticks(2);
+    expect(stale()).toEqual([]);
 });
