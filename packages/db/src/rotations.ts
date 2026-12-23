@@ -1095,13 +1095,17 @@ export async function rotateNodeIn(
     if ((ring !== null) !== carries)
         return input.pastKeys && node.kind === 'file' ? 'stale' : 'unsupported';
     if (past && !carries) return 'unsupported';
-    // Exactly the node's ready versions (the present one, where its past keys go along), each once, as the work listed them: one left out
-    // would stay sealed under the old key, which nobody can reach once the rotation
-    // finishes, and one that is not ready (discarded since the read, which does not move
-    // the node's change sequence) cannot be stored. Either way the client re-reads.
+    // Exactly the node's ready versions (the present one, where its past keys go along, and any earlier one whose
+    // record goes back), each once, as the work listed them: one left out would stay sealed under the old key,
+    // which nobody can reach once the rotation finishes, and one that is not ready (discarded since the read, which
+    // does not move the node's change sequence) cannot be stored. Either way the client re-reads.
+    const goesBack = rotated.versions
+        .filter((sent) => sent.fromReplaced && sent.contentKeyEnvelope)
+        .map((sent) => sent.id);
     const ready = await tx
         .select({
             id: fileVersions.id,
+            supersededAt: fileVersions.supersededAt,
             objectId: fileVersions.objectId,
             contentSuite: driveObjects.contentSuite,
             envelope: fileVersions.contentKeyEnvelope,
@@ -1123,7 +1127,9 @@ export async function rotateNodeIn(
             and(
                 eq(fileVersions.nodeId, item.id),
                 eq(fileVersions.status, 'ready'),
-                ...(ring ? [isNull(fileVersions.supersededAt)] : []),
+                ...(ring
+                    ? [or(isNull(fileVersions.supersededAt), inArray(fileVersions.id, goesBack))]
+                    : []),
             ),
         );
     const submitted = new Set(rotated.versions.map((v) => v.id));
@@ -1370,6 +1376,7 @@ export async function rotateNodeIn(
               ring,
               signer: { userId: input.userId, key },
               holder,
+              sealed: ready.flatMap((row) => (row.supersededAt ? [row.id] : [])),
               since: again === null ? null : node.prevKeyEpoch,
           })
         : null;

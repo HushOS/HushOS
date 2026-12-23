@@ -6,6 +6,7 @@ import com.hushos.app.data.families.familyItemNamed
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.asAndroidBitmap
 import android.app.Application
 import android.content.Context
 import android.net.Uri
@@ -522,6 +523,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private var sharesEnded: Set<ShareCopies.Place> = emptySet()
     /* Those of them the app has told of, and what it named: whatever else was open through that share closes without a second notice. */
     private var endedTold: Set<ShareCopies.Place> = emptySet()
+    /* The person's own pictures opened last; they go with the vault or the drive, and when the app leaves the screen. */
+    private val lastPictures = com.hushos.app.ui.viewers.LastPictures<androidx.compose.ui.graphics.ImageBitmap>()
+    /* Out of sight, or short of memory: of the small pictures all but some screens' go too. */
+    private val leavesScreen = object : android.content.ComponentCallbacks2 {
+        override fun onTrimMemory(level: Int) {
+            dropThumbnails(thumbnailsAsked.allBut(100))
+            if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) lastPictures.clear()
+        }
+        override fun onConfigurationChanged(newConfig: android.content.res.Configuration) = Unit
+        @Deprecated("Deprecated in Java") override fun onLowMemory() = onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+    }
     private var vault: Vault? = null
         set(value) {
             // Its session ended or was replaced: the drive's load of it stops, and nothing here holds it (its keys, its tree,
@@ -533,6 +545,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 sharesEnded = emptySet()
                 endedTold = emptySet()
                 endQuestions = EndQuestions()
+                lastPictures.clear()
                 _state.update { it.copy(adding = emptyList(), creating = emptyList(), ahead = emptyMap()) }
             }
             field = value
@@ -582,12 +595,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private val thumbnailTasks = HashSet<String>()
     /* Some 6 MB of them at most: many screens, on a tablet too. */
     private val thumbnailsAsked = LastAsked(400)
-    /* Out of sight, or short of memory: all but some screens' go. */
-    private val memory = object : android.content.ComponentCallbacks2 {
-        override fun onTrimMemory(level: Int) = dropThumbnails(thumbnailsAsked.allBut(100))
-        override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {}
-        @Deprecated("Android calls it still when there is no memory left at all") override fun onLowMemory() = onTrimMemory(0)
-    }
     /* Who can open what (`access`): one request at a time, and one more after it for anything asked meanwhile. */
     private val sharingLoads = SharingRefresh(viewModelScope) { loadAccess() }
     /* What the last answer listed; main thread only. */
@@ -615,7 +622,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     init {
-        context.registerComponentCallbacks(memory)
         // A recovery kit left from a page that never closed (the app was stopped): it isn't kept.
         File(context.cacheDir, "kit").deleteRecursively()
         // Kept copies a family's removal took off the phone, found by any vault or job of this process: the lists and the notice follow.
@@ -1642,7 +1648,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // The model going (not a rotation, which keeps it): the editor's session closes, its text and its work with it.
         endTextEdit()
         runCatching { connectivity.unregisterNetworkCallback(network) }
-        context.unregisterComponentCallbacks(memory)
+        context.unregisterComponentCallbacks(leavesScreen)
         super.onCleared()
     }
 
@@ -1829,7 +1835,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* The server refused this account's drive (Vault.dropDrive, on whichever thread heard it): its rows leave the screens. */
     private fun driveRefused(from: Vault, workspaceId: String, items: Set<String>) {
         val at = DriveState.stamp()
-        viewModelScope.launch { if (vault === from) _state.update { it.withoutDrive(workspaceId, items, at) } }
+        viewModelScope.launch {
+            if (vault !== from) return@launch
+            lastPictures.clear()
+            _state.update { it.withoutDrive(workspaceId, items, at) }
+        }
     }
 
     private var indexingAreas = false
@@ -4522,6 +4532,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      */
     private val viewerMarks = java.util.concurrent.ConcurrentLinkedQueue<Pair<Long, com.hushos.app.data.vault.ViewerMark>>()
 
+    /* This file's picture as this row has it, if it is the person's own and was among the last opened. */
+    fun lastPicture(item: Opened, viewing: com.hushos.app.ui.viewers.Viewing): androidx.compose.ui.graphics.ImageBitmap? =
+        if (com.hushos.app.ui.viewers.ViewerPages.key(item) in viewing.fromKept) null else lastPictures.of(item, vault?.ownWorkspaceId)
+
+    /* Taken before a page is read, for keepPicture: null for a picture that isn't kept. */
+    fun readingPicture(item: Opened, viewing: com.hushos.app.ui.viewers.Viewing): com.hushos.app.ui.viewers.LastPictures.Reading? =
+        if (com.hushos.app.ui.viewers.ViewerPages.key(item) in viewing.fromKept) null else lastPictures.reading(item, vault?.ownWorkspaceId)
+
+    fun keepPicture(reading: com.hushos.app.ui.viewers.LastPictures.Reading, image: androidx.compose.ui.graphics.ImageBitmap) =
+        lastPictures.keep(reading, image, image.asAndroidBitmap().allocationByteCount.toLong())
+
     /* The session's revocations (a proof, a forget, the end), whichever vault recorded them: the viewer listens. */
     fun familyRevocations(): kotlinx.coroutines.flow.StateFlow<Long>? = vault?.familyState?.revocations
 
@@ -6259,7 +6280,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * before this constructor returns (the main dispatcher can run its continuation in place), so every property it touches
      * must be set up first. Here, after all of them.
      */
-    init { checkSession() }
+    init { context.registerComponentCallbacks(leavesScreen); checkSession() }
 }
 
 /*
