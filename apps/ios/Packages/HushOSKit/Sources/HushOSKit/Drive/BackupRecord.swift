@@ -118,9 +118,10 @@ struct FolderSharing: Sendable {
 
     /*
      * Everyone who can open what lands in `folder`, one of those on the path: by the shares and links on it and above it,
-     * never by one on a folder below it.
+     * never by one on a folder below it. `byServer`: whether a link is past its end goes by what the server said of it, not by
+     * this phone's clock, where the answer is held against the server's own.
      */
-    func openers(of folder: String, now: Date = Date()) throws -> [BackupOpener] {
+    func openers(of folder: String, now: Date = Date(), byServer: Bool = false) throws -> [BackupOpener] {
         guard let at = path.firstIndex(of: folder.lowercased()) else { throw BackupUntold() }
         let below = Set(path[..<at])
         let folders = path[at...] + known.filter { !path.contains($0) && !below.contains($0) }
@@ -141,7 +142,7 @@ struct FolderSharing: Sendable {
             }
             for link in links[id] ?? [] {
                 // The server lists one past its end too, and lets nobody in by it.
-                let ended = parseDate(link.expiresAt).map { $0 <= now } ?? false
+                let ended = link.ended == true || (!byServer && parseDate(link.expiresAt).map { $0 <= now } ?? false)
                 add("link:\(link.id.lowercased())") { $0.served = $0.served || !ended }
             }
         }

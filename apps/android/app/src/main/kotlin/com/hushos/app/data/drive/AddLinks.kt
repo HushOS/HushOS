@@ -107,6 +107,8 @@ internal fun DriveApi.waitingFiles(after: String?): WaitingPage = WaitingPage.fr
 internal fun DriveApi.takeIn(files: List<JSONObject>, workspaceId: String, beforeSend: () -> Unit): List<TakenInAnswer> =
     write(workspaceId, "/add-links/waiting/take-in", JSONObject().put("workspaceId", workspaceId).put("files", JSONArray(files)), onSend = beforeSend)
         .getJSONArray("results").objects().map { TakenInAnswer(it.getString("id"), it.getString("status"), it.optJSONObject("node")?.let(NodeView::from), it.nullableString("code")) }
+        // Said of one file in an answer that is none of the refusals DriveApi hears it in: the keys are read again for the next round.
+        .also { answers -> if (answers.any { it.code == "bad-signature" }) onBadSignature() }
 
 /* For good. One that is gone already is no failure. */
 internal fun DriveApi.deleteWaiting(id: String, linkId: String, workspaceId: String, beforeSend: () -> Unit) {

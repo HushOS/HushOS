@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.text.font.FontStyle
+import com.hushos.app.data.vault.SentBy
 import com.hushos.app.data.vault.sentBy
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.vault.UNREADABLE_NAME
@@ -41,6 +42,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -88,6 +90,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -348,7 +351,7 @@ fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCan
     val tags = state.tagsOf(item)
     val unverified = !opening && model.marked(item, state)
     if (line.isEmpty() && !kept && keepProblem == null && tags.isEmpty() && !unverified && restored == null) return
-    fun text(place: String?, restored: String?) = androidx.compose.ui.text.buildAnnotatedString {
+    fun text(place: String?, restored: String?, sent: String? = null) = androidx.compose.ui.text.buildAnnotatedString {
         val whole = { part: String -> part.replace(' ', '\u00A0').replace('\u202F', '\u00A0') }
         val parts = { part: String -> part.split(" · ").joinToString(" · ") { whole(it) } }
         if (opening) append(line) else {
@@ -370,16 +373,17 @@ fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCan
     val words = @Composable { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         val style = MaterialTheme.typography.bodyMedium
         val glyphs = mapOf("link" to subtitleGlyph(Icons.Outlined.Link, alpine.primary), "phone" to subtitleGlyph(Icons.Outlined.Smartphone, alpine.inkMuted))
-        val whole = text(place, restored)
+        val whole = text(place, restored, sent)
         // Worked out again for another line, width or text size.
         var apart by remember(whole, androidx.compose.ui.platform.LocalConfiguration.current) { mutableStateOf(false) }
-        if (apart && place != null && !opening) Column(Modifier.weight(1f, fill = false)) {
+        if (apart && !opening) Column(Modifier.weight(1f, fill = false)) {
             restored?.let { Text(it, style = style, color = color) }
-            Text(place, style = style, maxLines = maxLines - 1, overflow = TextOverflow.Ellipsis, color = color)
-            Text(text(null, null), style = style, color = color, inlineContent = glyphs)
+            place?.let { Text(it, style = style, maxLines = maxLines - 1, overflow = TextOverflow.Ellipsis, color = color) }
+            item.sentBy?.let { SentLine(it, style, color) }
+            text(null, null).let { if (it.isNotEmpty()) Text(it, style = style, color = color, inlineContent = glyphs) }
         } else if (whole.isNotEmpty()) Text(
             whole, style = style, maxLines = if (restored != null) maxOf(maxLines, 4) else maxLines, overflow = TextOverflow.Ellipsis, color = color, inlineContent = glyphs,
-            onTextLayout = { if (place != null && it.hasVisualOverflow) apart = true },
+            onTextLayout = { if ((place != null || sent != null) && it.hasVisualOverflow) apart = true },
             modifier = Modifier.weight(1f, fill = false),
         )
         if (tags.isNotEmpty()) Row(
@@ -392,6 +396,16 @@ fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCan
         UnverifiedMark(model, state, item)
         words()
     } else words()
+}
+
+/* Who sent a file through a link, on one line: a long name is cut, never the words that say nobody checked it. */
+@Composable
+fun SentLine(sent: SentBy, style: TextStyle, color: Color) {
+    val name = sent.name ?: return Text(sent.words, style = style, color = color)
+    Row(Modifier.clearAndSetSemantics { text = androidx.compose.ui.text.AnnotatedString(sent.words) }) {
+        Text(name, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        Text(SentBy.BY_LINK, style = style, color = color, maxLines = 1, softWrap = false)
+    }
 }
 
 /* The longest place kept on one line of its own; past this it wraps like any text. */

@@ -49,6 +49,8 @@ data class LinkView(
     val record: com.hushos.core.SignedShareRecord? = null,
     /* A family link just made whose digest the folder's list didn't take (never served). */
     val unlisted: Boolean = false,
+    /* Past its end by the server's clock: it opens nothing any more. */
+    val ended: Boolean = false,
 ) {
     /* Whether this app can show, open or reseal it: only a link made with the derivation the core speaks now. */
     val current: Boolean get() = LinkKdf.current(kdfVersion)
@@ -62,6 +64,7 @@ data class LinkView(
             if (json.isNull("kdfVersion")) null else json.getInt("kdfVersion"),
             json.optString("sharedById").takeIf { json.has("sharedById") && !json.isNull("sharedById") && it.isNotEmpty() },
             com.hushos.app.data.families.shareRecordOf(json.optJSONObject("record")),
+            ended = json.optBoolean("ended"),
         )
     }
 }

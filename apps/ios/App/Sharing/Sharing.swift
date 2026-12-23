@@ -642,6 +642,8 @@ struct ShareItemSheet: View {
             links = try await store.vault.links(for: item).sorted { $0.createdAt < $1.createdAt }
             var found: [String: URL] = [:]
             for link in links { if let url = try? await store.vault.linkURL(link, for: item) { found[link.id] = url } }
+            // Those of the links to view stand whatever becomes of the others.
+            urls.merge(found) { _, read in read }
             offered = await adds()
             adding = offered == true ? try await store.vault.addLinks(of: item) : FolderAddLinks()
             for entry in adding.links where entry.link.maker != nil {

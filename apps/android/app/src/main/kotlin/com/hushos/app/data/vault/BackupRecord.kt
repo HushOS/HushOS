@@ -94,9 +94,10 @@ internal class FolderSharing(
 
     /*
      * Everyone who can open what lands in `folder`, one of those on the path: by the shares and links on it and above it,
-     * never by one on a folder below it.
+     * never by one on a folder below it. `byServer`: whether a link is past its end goes by what the server said of it, not by
+     * this phone's clock, where the answer is held against the server's own.
      */
-    fun openers(folder: String, now: Instant = Instant.now()): List<BackupOpener> {
+    fun openers(folder: String, now: Instant = Instant.now(), byServer: Boolean = false): List<BackupOpener> {
         val at = path.indexOf(folder.lowercase())
         if (at < 0) throw BackupUntold()
         val over = path.drop(at) + (known - path.toSet())
@@ -108,7 +109,7 @@ internal class FolderSharing(
                 it.copy(shares = it.shares + share.id.lowercase(), email = share.granteeEmail, served = true)
             }
             // The server lists one past its end too, and lets nobody in by it.
-            for (link in links[id].orEmpty()) add("link:${link.id.lowercase()}") { it.copy(served = it.served || opensStill(link, now)) }
+            for (link in links[id].orEmpty()) add("link:${link.id.lowercase()}") { it.copy(served = it.served || !link.ended && (byServer || opensStill(link, now))) }
         }
         for (entry in noted) if (entry.nodeId.lowercase() in over) {
             val grantee = entry.grantee.lowercase()

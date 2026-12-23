@@ -5496,12 +5496,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /*
      * Empty Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
      * bar can say "3 of 12". In My files the server's batches then take whatever the list didn't show, again until nothing
-     * is left or nothing moves; in the family's nothing is asked for that isn't listed here.
+     * is left or nothing moves; in the family's nothing is asked for that isn't listed here, nor that the question didn't
+     * count (`counted`).
      */
-    fun emptyTrash(place: TrashPlace = TrashPlace.Mine) = viewModelScope.launch {
+    fun emptyTrash(place: TrashPlace = TrashPlace.Mine, counted: List<TrashItem>? = null) = viewModelScope.launch {
         if (state.value.trashes[place]?.emptying != null) return@launch
         val run = beginTrash(place) ?: return@launch
-        val plan = state.value.let { now -> EmptyTrashPlan.of(now.trashes[place]?.list ?: com.hushos.app.data.vault.TrashList()) { trashRefused(now, it) } }
+        val asked = counted?.takeIf { place != TrashPlace.Mine }?.mapTo(HashSet()) { it.item.id }
+        val plan = state.value.let { now ->
+            val list = now.trashes[place]?.list ?: com.hushos.app.data.vault.TrashList()
+            EmptyTrashPlan.of(if (asked == null) list else list.copy(rows = list.rows.filter { it.item.id in asked })) { trashRefused(now, it) }
+        }
         updateTrash(place) { it.copy(emptying = 0 to TrashRuns.tops(plan.going).size) }
         val result = TrashRuns.purge(
             plan.going, starting = { row, done, of -> updateTrash(place) { it.copy(working = setOf(row.item.id), emptying = done to of) } },

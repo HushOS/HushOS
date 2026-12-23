@@ -124,7 +124,7 @@ struct MainView: View {
                 // Notices sit above the tab bar, and above the transfers bar while it shows.
                 .onChange(of: rows(store).isEmpty, initial: true) { _, empty in NoticeCenter.shared.bottom = empty ? 76 : 124 }
                 // What came through links is taken in only while the app is on screen.
-                .onChange(of: scenePhase) { _, phase in if phase == .background { store.takingIn.stop() } }
+                .onChange(of: scenePhase) { _, phase in store.takingIn.inFront = phase != .background }
                 // While the app is on screen the lists follow the server; in the background nothing polls.
                 .task(id: scenePhase) {
                     // Back from the phone's settings: the lines in Settings › Advanced read them again.

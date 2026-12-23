@@ -68,9 +68,11 @@ data class WaitingFile internal constructor(internal val file: WaitingPage.File,
 
 /* A file a link brought, as its record says it: `name` is what its sender typed, and proves nothing. */
 data class SentBy(val name: String?) {
-    val words: String get() = name?.let { "$it, by link" } ?: "Someone with the link"
+    val words: String get() = name?.let { it + BY_LINK } ?: "Someone with the link"
 
     companion object {
+        /* What says that nobody checked the name: never cut off (SentLine). */
+        const val BY_LINK = ", by link"
         internal const val LINK = "sent-link"
         internal const val NAME = "sent-name"
 
@@ -184,7 +186,7 @@ internal fun Vault.folderForSent(folderId: String, workspaceId: String): FolderF
 /* Everyone who can open what lands in it, by the server and by this account's own list. */
 internal fun Vault.openersOfSent(folder: NodeView): List<BackupOpener> {
     val place = BackupPlace(folder.workspaceId.lowercase(), folder.id.lowercase())
-    return backup.folderSharing(BackupSpot(place)).openers(place.folder)
+    return backup.folderSharing(BackupSpot(place)).openers(place.folder, byServer = true)
 }
 
 /*

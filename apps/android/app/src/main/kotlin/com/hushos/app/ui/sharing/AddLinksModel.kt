@@ -107,8 +107,17 @@ class AddLinksModel(private val model: DriveViewModel) {
     suspend fun mine(): List<MyAddLinkEntry> = ask { if (it.addLinksOffered()) it.myAddLinks() else emptyList() }
     suspend fun urlOf(link: AddLinkView, workspaceId: String): String = ask { it.addLinkUrlOf(link, workspaceId) }
 
-    suspend fun make(folder: Opened, choices: AddLinkChoices): Pair<AddLinkView, String> = whole {
-        ask { vault -> vault.shareableAsFamily(folder); vault.createAddLink(folder, choices) }.also { changes++ }
+    /* A link being made, and what came of it, until the sheet that asked has said so. */
+    class Making(val folderId: String) { var came by mutableStateOf<Result<Pair<AddLinkView, String>>?>(null); internal set }
+    var making by mutableStateOf<Making?>(null)
+
+    fun startMaking(folder: Opened, choices: AddLinkChoices) {
+        if (making?.folderId == folder.id) return
+        val run = Making(folder.id)
+        making = run
+        model.familyScope.launch {
+            run.came = runCatching { ask { vault -> vault.shareableAsFamily(folder); vault.createAddLink(folder, choices) }.also { changes++ } }
+        }
     }
 
     suspend fun change(link: AddLinkView, folder: Opened, change: AddLinkChange): AddLinkView = whole {
@@ -186,6 +195,7 @@ class AddLinksModel(private val model: DriveViewModel) {
         agreed.clear()
         running?.answer?.complete(false)
         running = null
+        making = null
     }
 
     // What a deletion takes with it.

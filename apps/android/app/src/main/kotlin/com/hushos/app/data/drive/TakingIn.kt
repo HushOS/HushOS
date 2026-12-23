@@ -113,9 +113,12 @@ class TakingIn {
         for (one in files) if (one.at.workspaceId == at.workspaceId) instead[one.id] = at
     }
 
-    /* Whoever these were set aside for may see what comes into their folder. */
+    /* Whoever these were set aside for may see what comes into their folder, which is where these go: not to one chosen before. */
     fun agree(files: List<AsideFile>) {
-        for (one in files) if (one.by.isNotEmpty()) agreed[one.at.folderId] = agreed[one.at.folderId].orEmpty() + one.by.map { it.who }
+        for (one in files) if (one.by.isNotEmpty()) {
+            agreed[one.at.folderId] = agreed[one.at.folderId].orEmpty() + one.by.map { it.who }
+            instead[one.id] = one.at
+        }
     }
 
     /* What was for a family folder this phone let go of is nobody's to answer here. */

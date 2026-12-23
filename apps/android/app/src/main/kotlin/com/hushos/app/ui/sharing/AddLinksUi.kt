@@ -87,6 +87,7 @@ import com.hushos.tokens.AlpineRadius
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.coroutines.cancellation.CancellationException
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 
@@ -184,9 +185,8 @@ private val SHORT = "Use at least ${LinkKdf.MIN_PASSWORD} characters."
 /* What a new link is for, asked where a folder can have more than one kind. One to view is made by the sheet under it as ever (`view`). */
 @Composable
 internal fun NewLinkSheet(model: DriveViewModel, state: DriveState, folder: Opened, view: (password: String?, expiresAt: Instant?) -> Unit,
-                          made: suspend (AddLinkView, String) -> Unit, dismiss: () -> Unit) {
+                          made: (AddLinkView, String) -> Unit, dismiss: () -> Unit) {
     val alpine = Alpine.colors
-    val scope = rememberCoroutineScope()
     var adds by retain { mutableStateOf(false) }
     var title by retain { mutableStateOf("") }
     var password by retain { mutableStateOf("") }
@@ -195,8 +195,15 @@ internal fun NewLinkSheet(model: DriveViewModel, state: DriveState, folder: Open
     var addEnds by retain { mutableStateOf(30L) }
     // Settled as the field appears: storage read later doesn't move it.
     var space by retain { mutableStateOf<AddLinkSpace?>(null) }
-    var making by remember { mutableStateOf(false) }
+    // Held outside the screen: turning the phone neither stops it nor lets a second one be made.
+    val run = model.addLinks.making?.takeIf { it.folderId == folder.id }
+    val making = run != null
     var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(run?.came) {
+        val came = run?.came ?: return@LaunchedEffect
+        model.addLinks.making = null
+        came.onSuccess { (link, url) -> dismiss(); made(link, url) }.onFailure { failure -> error = if (failure is CancellationException) null else model.addLinks.say(failure) }
+    }
 
     fun make() {
         error = null
@@ -204,18 +211,7 @@ internal fun NewLinkSheet(model: DriveViewModel, state: DriveState, folder: Open
         val typed = password.ifBlank { null }
         if (!adds) { dismiss(); view(typed, viewEnds?.let(::inDays)); return }
         val bytes = space?.bytes ?: run { error = AddLinkSpace.NO_AMOUNT; return }
-        making = true
-        scope.launch {
-            try {
-                val (link, url) = model.addLinks.make(folder, AddLinkChoices(title, typed, bytes.count, inDays(addEnds)))
-                made(link, url)
-                dismiss()
-            } catch (failure: Exception) {
-                failure.rethrowIfCancelled()
-                error = model.addLinks.say(failure)
-            }
-            making = false
-        }
+        model.addLinks.startMaking(folder, AddLinkChoices(title, typed, bytes.count, inDays(addEnds)))
     }
 
     Sheet(onDismissRequest = { if (!making) dismiss() }, full = true) {

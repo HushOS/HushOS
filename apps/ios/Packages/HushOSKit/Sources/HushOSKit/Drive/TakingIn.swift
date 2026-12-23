@@ -92,6 +92,11 @@ public final class TakingIn {
     @ObservationIgnored private var agreed: [String: Set<String>] = [:]
     @ObservationIgnored private var running: Task<Void, Error>?
 
+    /* Whether the app is on screen. Leaving it ends the round that runs, and none begins until it is back; what wasn't sent stays for the next. */
+    @ObservationIgnored public var inFront = true {
+        didSet { if !inFront { running?.cancel() } }
+    }
+
     public init() {}
 
     /* Of a folder: those for it, and those its links brought. */
@@ -107,16 +112,17 @@ public final class TakingIn {
     public func choose(_ files: [AsideFile], _ at: FolderAt) {
         for one in files where one.at.workspaceId == at.workspaceId { instead[one.id] = at }
     }
-    /* Whoever these were set aside for may see what comes into their folder. */
+    /* Whoever these were set aside for may see what comes into their folder, which is where these go: not to one chosen before. */
     public func agree(_ files: [AsideFile]) {
-        for one in files where !one.by.isEmpty { agreed[one.at.folderId, default: []].formUnion(one.by.map(\.who)) }
+        for one in files where !one.by.isEmpty {
+            agreed[one.at.folderId, default: []].formUnion(one.by.map(\.who))
+            instead[one.id] = one.at
+        }
     }
     /* Deleted for good. */
     func gone(_ ids: Set<String>) { settled(ids) }
     /* What was for a family folder this phone let go of is nobody's to answer here. */
     public func keepOnly(_ holds: (String) -> Bool) { settled(Set(aside.filter { !holds($0.at.workspaceId) }.map(\.id))) }
-    /* The app left the screen: the round ends where it is, and what it hasn't sent stays for the next. */
-    public func stop() { running?.cancel() }
     /* A lock or a sign-out. */
     public func forget() {
         running?.cancel()
@@ -145,6 +151,7 @@ public final class TakingIn {
             _ = await running.result
             try Task.checkCancellation()
         }
+        guard inFront else { return }
         let task = Task { try await look(parts) }
         running = task
         defer { if running == task { running = nil } }

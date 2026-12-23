@@ -19,7 +19,7 @@ import Testing
         var files: [WaitingFile] = []
         var trashed: [String] = []
         var openers: [BackupOpener] = []
-        var damaged: Set<String> = [], unread: Set<String> = [], frozen: Set<String> = [], shut: Set<String> = []
+        var damaged: Set<String> = [], unread: Set<String> = [], frozen: Set<String> = [], shut: Set<String> = [], lost: Set<String> = []
         var open = true, here = true
         /* What happens while the files are read, and while they are sealed. */
         var meanwhile: () -> Void = {}, sealing: () -> Void = {}
@@ -34,6 +34,7 @@ import Testing
         }
         func writable(_ workspaceId: String) async -> Bool { open }
         func folder(_ at: FolderAt) async throws -> FolderForSent {
+            if lost.contains(at.folderId) { throw DriveAPIError.trashed("This item is in the trash.") }
             var node = NodeView(id: at.folderId, workspaceId: at.workspaceId, parentId: nil, kind: "folder", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "",
                                 metadataVersion: 1, metadataEnvelope: "", currentVersion: nil, trashedAt: nil, changeSeq: 1, createdAt: "", updatedAt: "")
             node.frozen = frozen.contains(at.folderId)
@@ -94,6 +95,26 @@ import Testing
         #expect(drive.sent.first?.names.first != "a.pdf")
         #expect(drive.sent.first?.audience == ["person:sam", "person:eve", "person:mallory"])
         #expect(taking.aside.isEmpty && taking.adding.isEmpty)
+    }
+
+    /*
+     * She chose another folder, which can't be read, so they are still shown for the first one. Fails if her "Add here" there
+     * leaves the other one chosen: they would go where she no longer sends them.
+     */
+    @Test func addHereMeansTheFolderThatIsShown() async throws {
+        let drive = Drive(), taking = TakingIn()
+        drive.files = [Self.file("a")]
+        drive.openers = [Self.person("eve", noted: false)]
+        try await taking.round(drive)
+        drive.lost = [Self.other]
+        taking.choose(taking.aside, FolderAt(workspaceId: Self.mine, folderId: Self.other))
+        try await taking.round(drive)
+        #expect(drive.sent.isEmpty)
+        #expect(taking.aside.map(\.at.folderId) == [Self.inbox])
+        taking.agree(taking.aside)
+        (drive.lost, drive.openers) = ([], [Self.person("sam")])
+        try await taking.round(drive)
+        #expect(drive.sent.map(\.into) == [Self.inbox])
     }
 
     @Test func aDamagedFileStaysOutAndOneThatCouldntBeReadWaitsUnsaid() async throws {

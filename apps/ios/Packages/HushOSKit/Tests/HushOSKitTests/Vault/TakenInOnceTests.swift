@@ -25,6 +25,21 @@ extension OnFakeDrive {
             return WaitingFile(file: file, workspaceId: node.workspaceId.lowercased(), opened: .damaged)
         }
 
+        /* A new one, whose sizes hold. */
+        private func sent(in workspaceId: String) throws -> WaitingFile {
+            let json: [String: Any] = ["id": UUID().uuidString.lowercased(), "linkId": UUID().uuidString.lowercased(), "objectId": UUID().uuidString.lowercased(), "keyEnvelope": "",
+                                       "body": "", "contentSuite": 2, "chunkCount": 1, "contentNonce": "", "ciphertextSize": "17", "url": "https://store.test/x"]
+            let said = WaitingFile.Said(details: DropDetails(name: "Lease.pdf", mime: nil, modified: nil, from: "Erik"),
+                                        content: ContentKey(key: try randomBytes(length: 32), plaintextSize: 1, thumbnailBytes: 0))
+            return WaitingFile(file: try JSONDecoder().decode(WaitingPage.File.self, from: JSONSerialization.data(withJSONObject: json)),
+                               workspaceId: workspaceId.lowercased(), opened: .said(said))
+        }
+
+        private func folder(_ name: String, _ family: FamilyFixture) throws -> NodeView {
+            try FamilyFixture.node(id: try newId(kind: .node, scopeId: family.personal).id, in: family.personal, parent: family.personalRoot.id,
+                                   parentKey: family.personalRootKey, key: try randomBytes(length: 32), kind: .folder, name: name, writer: family.member)
+        }
+
         /* Another device added it a moment ago. Fails if this phone goes by what it knew before. */
         @Test func oneAnotherDeviceAddedSince() async throws {
             let family = try FamilyFixture()
@@ -67,22 +82,12 @@ extension OnFakeDrive {
         @Test func aLostOneGoesToTheFolderChosenLast() async throws {
             let family = try FamilyFixture()
             let server = try index.server(family)
-            func folder(_ name: String) throws -> NodeView {
-                try FamilyFixture.node(id: try newId(kind: .node, scopeId: family.personal).id, in: family.personal, parent: family.personalRoot.id,
-                                       parentKey: family.personalRootKey, key: try randomBytes(length: 32), kind: .folder, name: name, writer: family.member)
-            }
-            let (inbox, taxes) = (try folder("Inbox"), try folder("Taxes"))
+            let (inbox, taxes) = (try folder("Inbox", family), try folder("Taxes", family))
             server.put(inbox, taxes)
             let phone = try await index.indexed(family, server)
             defer { phone.done() }
             server.keptRoute = { _, rest, _, _ in rest == ["add-links", "waiting", "take-in"] ? (500, ["message": "The answer was lost"]) : nil }
-            let object = UUID().uuidString.lowercased()
-            let json: [String: Any] = ["id": UUID().uuidString.lowercased(), "linkId": UUID().uuidString.lowercased(), "objectId": object, "keyEnvelope": "", "body": "",
-                                       "contentSuite": 2, "chunkCount": 1, "contentNonce": "", "ciphertextSize": "17", "url": "https://store.test/x"]
-            let said = WaitingFile.Said(details: DropDetails(name: "Lease.pdf", mime: nil, modified: nil, from: "Erik"),
-                                        content: ContentKey(key: try randomBytes(length: 32), plaintextSize: 1, thumbnailBytes: 0))
-            let file = WaitingFile(file: try JSONDecoder().decode(WaitingPage.File.self, from: JSONSerialization.data(withJSONObject: json)),
-                                   workspaceId: family.personal.lowercased(), opened: .said(said))
+            let file = try sent(in: family.personal)
             await phone.vault.proved(file)
             for into in [inbox, inbox, taxes] {
                 await #expect(throws: (any Error).self) { _ = try await phone.vault.takeIn([(file, "Lease.pdf")], into: into, audience: []) {} }
@@ -93,6 +98,69 @@ extension OnFakeDrive {
             #expect(parents == [inbox.id, inbox.id, taxes.id])
             try #require(ids.count == 3)
             #expect(ids[0] == ids[1])
+        }
+
+        /*
+         * Asked for one folder, the server answers with another this phone can open too. Fails if that one is taken for it: the
+         * files would go there, to whoever can open it.
+         */
+        @Test func anotherFolderThanTheOneAskedForIsNone() async throws {
+            let family = try FamilyFixture()
+            let server = try index.server(family)
+            let (inbox, taxes) = (try folder("Inbox", family), try folder("Taxes", family))
+            server.put(inbox, taxes)
+            let phone = try await index.indexed(family, server)
+            defer { phone.done() }
+            #expect(try await phone.vault.folderForSent(taxes.id, in: family.personal).folder.id == taxes.id)
+            server.keptRoute = { [unowned server] _, rest, _, _ in rest == ["nodes", taxes.id, "children"] ? server.listing(inbox.id, in: family.personal) : nil }
+            await #expect(throws: DriveAPIError.self) { _ = try await phone.vault.folderForSent(taxes.id, in: family.personal) }
+        }
+
+        /*
+         * Another folder is chosen while the request waits for a family's guard to be stored, the last thing anything waits for
+         * before it goes. Fails if where it goes, or whether it may be deleted, was asked before that wait only.
+         */
+        @Test(.timeLimit(.minutes(1))) func whatIsSaidWhileTheRequestWaitsCounts() async throws {
+            let family = try FamilyFixture()
+            let server = try index.server(family)
+            let inbox = try folder("Inbox", family)
+            server.put(inbox)
+            let phone = try await index.indexed(family, server)
+            defer { phone.done() }
+            let vault = phone.vault, meant = Meant()
+            let still: @Sendable () async throws -> Void = { if !meant.still { throw DriveAPIError.stale("This changed meanwhile. Try again.") } }
+            func asked() -> Int { server.lock.withLock { server.bodies.filter { $0.path.contains("/add-links/") }.count } }
+
+            let mine = try sent(in: family.personal), theirs = try sent(in: family.workspaceId)
+            await vault.proved(mine)
+            await vault.setBeforeGate { _ in meant.still = false }
+            await #expect(throws: (any Error).self) { _ = try await vault.takeIn([(mine, "Lease.pdf")], into: inbox, audience: [], beforeSend: still) }
+            meant.still = true
+            await vault.setBeforeGate { [groupId = family.groupId] _ in
+                let debt = await vault.oweFamilyGuard(groupId)
+                Task {
+                    try await Task.sleep(for: .milliseconds(100))
+                    meant.still = false
+                    await vault.familyGuardKept(debt)
+                }
+            }
+            await #expect(throws: (any Error).self) { try await vault.deleteWaiting(theirs, beforeSend: still) }
+            #expect(asked() == 0)
+            // With nothing said meanwhile both are asked for.
+            meant.still = true
+            await vault.setBeforeGate(nil)
+            _ = try? await vault.takeIn([(mine, "Lease.pdf")], into: inbox, audience: [], beforeSend: still)
+            try? await vault.deleteWaiting(theirs, beforeSend: still)
+            #expect(asked() == 2)
+        }
+
+        private final class Meant: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = true
+            var still: Bool {
+                get { lock.withLock { value } }
+                set { lock.withLock { value = newValue } }
+            }
         }
     }
 }

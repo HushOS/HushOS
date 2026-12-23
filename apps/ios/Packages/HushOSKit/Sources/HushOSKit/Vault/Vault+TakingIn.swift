@@ -44,7 +44,9 @@ public struct SentBy: Equatable, Hashable, Sendable {
     }
     public init(typed: String?) { name = typed.flatMap { shownName(name: $0) } }
 
-    public var words: String { name.map { "\($0), by link" } ?? "Someone with the link" }
+    /* What says that nobody checked the name: never cut off (the app's SentLine). */
+    public static let byLink = ", by link"
+    public var words: String { name.map { $0 + Self.byLink } ?? "Someone with the link" }
 }
 
 extension Opened {
@@ -151,21 +153,27 @@ extension Vault {
     // MARK: Where it goes
 
     func folderForSent(_ folderId: String, in workspaceId: String) async throws -> FolderForSent {
+        // Who can open it is asked of the folder answered, and the files are sealed under it: only ever the one that was chosen.
+        func asked(_ folder: NodeView) throws -> NodeView {
+            guard folder.ref == NodeRef(workspaceId: workspaceId, nodeId: folderId) else { throw DriveAPIError.server(502, "HushOS answered with a different folder.") }
+            return folder
+        }
         let found: OpenedListing
         do { found = try await openListing(of: folderId, in: workspaceId) } catch where Damage.explains(error) {
             // The folder, or one it needs above it, doesn't open here: said as that, and not tried again as if it were the connection.
-            return FolderForSent(folder: try await api.children(of: folderId, workspaceId: workspaceId, after: nil).folder, opens: false, names: [])
+            return FolderForSent(folder: try asked(try await api.children(of: folderId, workspaceId: workspaceId, after: nil).folder), opens: false, names: [])
         }
-        let above = found.listing.ancestors + [found.listing.folder]
+        let folder = try asked(found.listing.folder)
+        let above = found.listing.ancestors + [folder]
         // One whose name doesn't open here still has it: the server can't tell, and neither can this phone, that it is free.
         let names = found.listing.children.compactMap { opened[$0.ref]?.name }
-        return FolderForSent(folder: found.listing.folder, opens: above.allSatisfy { opened[$0.ref] != nil }, names: names)
+        return FolderForSent(folder: folder, opens: above.allSatisfy { opened[$0.ref] != nil }, names: names)
     }
 
     /* Everyone who can open what lands in it, by the server and by this account's own list. */
     func openersOfSent(_ folder: NodeView) async throws -> [BackupOpener] {
         let place = BackupPlace(space: folder.workspaceId.lowercased(), folder: folder.id.lowercased())
-        return try await folderSharing(BackupSpot(place: place)).openers(of: place.folder)
+        return try await folderSharing(BackupSpot(place: place)).openers(of: place.folder, byServer: true)
     }
 
     /*
@@ -232,10 +240,10 @@ extension Vault {
      * left alone, whatever the server lists. One whose answer was lost goes again as it was, whatever name is asked for now:
      * under new ids the server couldn't tell that it had done it. Sent to another folder since, and not in the drive, it is asked
      * for anew: the server makes one file of it, whichever request comes first, and never puts it where it was sent before.
-     * `beforeSend` throws to send nothing, asked as the request leaves. Answers in the order given.
+     * `beforeSend` throws to send nothing, asked past everything the request waits for (`SendPermit`). Answers in the order given.
      */
     func takeIn(_ files: [(file: WaitingFile, name: String)], into folder: NodeView, audience: [String],
-                beforeSend: @Sendable () async throws -> Void) async throws -> [TakenIn] {
+                beforeSend: @escaping @Sendable () async throws -> Void) async throws -> [TakenIn] {
         try await writing {
             let workspaceId = folder.workspaceId.lowercased()
             let family = try await familyTarget(workspaceId)
@@ -272,9 +280,8 @@ extension Vault {
             if !sending.isEmpty {
                 let request = try api.takeInRequest(sending.compactMap { asks[$0]?.input }, workspaceId: workspaceId)
                 try await sendingIntoFamily(workspaceId)
-                try await beforeSend()
                 do {
-                    let results = try await api.takeIn(request)
+                    let results = try await SendPermit.$current.withValue({ (try? await beforeSend()) != nil }) { try await api.takeIn(request) }
                     guard results.count == sending.count else { throw DriveAPIError.transport(DriveAPIError.noReply) }
                     answers = Dictionary(uniqueKeysWithValues: zip(sending, results))
                 } catch {
@@ -339,12 +346,13 @@ extension Vault {
     }
 
     /* Deletes one that waits, for good. */
-    func deleteWaiting(_ file: WaitingFile, beforeSend: @Sendable () async throws -> Void) async throws {
+    func deleteWaiting(_ file: WaitingFile, beforeSend: @escaping @Sendable () async throws -> Void) async throws {
         try await writing {
             _ = try await familyTarget(file.workspaceId)
             try await sendingIntoFamily(file.workspaceId)
-            try await beforeSend()
-            try await api.deleteWaiting(file.file.id, of: file.file.linkId, workspaceId: file.workspaceId)
+            try await SendPermit.$current.withValue({ (try? await beforeSend()) != nil }) {
+                try await api.deleteWaiting(file.file.id, of: file.file.linkId, workspaceId: file.workspaceId)
+            }
         }
         sentAsked[file.id] = nil
     }

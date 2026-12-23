@@ -410,7 +410,7 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
             onDismissRequest = { confirmEmpty = false },
             title = { Text(TrashWords.emptyTitle(place, inFamily = family != null)) },
             text = { TrashQuestion(TrashWords.emptying(plan, place, inFamily = family != null), loss, if (plan.going.size == 1) "its link" else "their links") },
-            confirmButton = { TextButton(enabled = loss.known, onClick = { model.emptyTrash(place); confirmEmpty = false }) { Text("Empty Trash", color = if (loss.known) alpine.danger else alpine.inkMuted) } },
+            confirmButton = { TextButton(enabled = loss.known, onClick = { model.emptyTrash(place, plan.going); confirmEmpty = false }) { Text("Empty Trash", color = if (loss.known) alpine.danger else alpine.inkMuted) } },
             dismissButton = { TextButton(onClick = { confirmEmpty = false }) { Text("Cancel") } },
         )
     }

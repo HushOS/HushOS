@@ -38,6 +38,7 @@ class TakingInTest {
         var unread = emptySet<String>()
         var frozen = emptySet<String>()
         var shut = emptySet<String>()
+        var lost = emptySet<String>()
         var open = true
         var here = true
         /* What happens while the files are read, and while they are sealed. */
@@ -50,7 +51,7 @@ class TakingInTest {
         override suspend fun waiting(after: String?) =
             WaitingPage(listOf(WaitingPage.Link(link, mine, inbox, 1uL, "", listOf(inbox), trashed)), files.map { it.file }, null) to files
         override suspend fun writable(workspaceId: String) = open
-        override suspend fun folder(at: FolderAt) = FolderForSent(
+        override suspend fun folder(at: FolderAt) = if (at.folderId in lost) throw ApiError(409, "This item is in the trash.", "trashed") else FolderForSent(
             NodeView(at.folderId, at.workspaceId, null, "folder", 1uL, 1uL, "", 1uL, "", null, null, null, null, frozen = at.folderId in frozen),
             opens = at.folderId !in shut, names = listOf("a.pdf"),
         )
@@ -101,6 +102,28 @@ class TakingInTest {
         assertNotEquals("a.pdf", sent.names.first())
         assertEquals(listOf("person:sam", "person:eve", "person:mallory"), sent.audience)
         assertTrue(taking.aside.value.isEmpty() && taking.adding.value.isEmpty())
+    }
+
+    /*
+     * She chose another folder, which can't be read, so they are still shown for the first one. Fails if her "Add here" there
+     * leaves the other one chosen: they would go where she no longer sends them.
+     */
+    @Test
+    fun addHereMeansTheFolderThatIsShown() = runBlocking {
+        val drive = Drive(file("a"))
+        val taking = TakingIn()
+        drive.openers = listOf(person("eve", noted = false))
+        taking.round(drive)
+        drive.lost = setOf(other)
+        taking.choose(taking.aside.value, FolderAt(mine, other))
+        taking.round(drive)
+        assertTrue(drive.sent.isEmpty())
+        assertEquals(listOf(inbox), taking.aside.value.map { it.at.folderId })
+        taking.agree(taking.aside.value)
+        drive.lost = emptySet()
+        drive.openers = listOf(person("sam"))
+        taking.round(drive)
+        assertEquals(listOf(inbox), drive.sent.map { it.into })
     }
 
     @Test

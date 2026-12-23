@@ -110,6 +110,22 @@ private struct AsideSheet: View {
     }
 }
 
+/* Who sent a file through a link, on one line: a long name is cut, never the words that say nobody checked it. */
+struct SentLine: View {
+    let sent: SentBy
+
+    var body: some View {
+        if let name = sent.name {
+            HStack(spacing: 0) {
+                Text(name).lineLimit(1)
+                Text(SentBy.byLink).lineLimit(1).fixedSize().layoutPriority(1)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(sent.words)
+        } else { Text(sent.words) }
+    }
+}
+
 /* One folder's, for one reason. What it asks is of the very files it named: others here now, and the question is gone. */
 private struct AsideGroupSection: View {
     @Environment(DriveStore.self) private var store
@@ -160,7 +176,7 @@ private struct AsideGroupSection: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(one.file.said?.details.name ?? TakingIn.nameless).font(Theme.Text.body).foregroundStyle(Alpine.ink).lineLimit(1)
                         if let said = one.file.said {
-                            Text(SentBy(typed: said.details.from).words).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1)
+                            SentLine(sent: SentBy(typed: said.details.from)).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
                         }
                     }
                     Spacer(minLength: 0)

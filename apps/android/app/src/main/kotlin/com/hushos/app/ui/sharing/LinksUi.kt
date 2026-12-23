@@ -80,6 +80,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -614,7 +615,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         addUrls = addUrls + (link.id to url)
         copyToClipboard(context, "HushOS link", url)
         model.notify("Link copied. Anyone with it can add files to “${item.name}”${addsUntil(link)}.")
-        loadAdding(); model.refreshAccess()
+        scope.launch { loadAdding(); model.refreshAccess() }
     }) { asksNewLink = false }
     turningOff?.let { asked ->
         TurnOffAddLinkDialog(model, state, item, asked, adding.links, off = { undo ->
@@ -928,8 +929,11 @@ private fun AddingLinks(model: DriveViewModel, state: DriveState, folder: Opened
     }
     if (!offered) return
     Column(Modifier.padding(horizontal = AlpineSpace.S4).padding(bottom = AlpineSpace.S2), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-        for (entry in links.links) AddLinkCard(model, state, folder, entry, links.links, urls[entry.id], working = ending == entry.id,
-            turnOff = { ask(AddLinkQuestion(entry.id, live = entry)) }, changed = changed)
+        // Each keeps its own menu, QR code and changes, whichever others go.
+        for (entry in links.links) key(entry.id) {
+            AddLinkCard(model, state, folder, entry, links.links, urls[entry.id], working = ending == entry.id,
+                turnOff = { ask(AddLinkQuestion(entry.id, live = entry)) }, changed = changed)
+        }
     }
     for (row in AddLinkPeople(model, state, folder).ended(links)) EndedAddLinkRow(row, working = ending == row.undo.linkId) { ask(AddLinkQuestion(row.undo.linkId, number = row.number)) }
 }

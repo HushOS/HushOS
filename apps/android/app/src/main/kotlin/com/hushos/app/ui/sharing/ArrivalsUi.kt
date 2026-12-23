@@ -55,6 +55,7 @@ import com.hushos.app.data.drive.TakingIn
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.SentBy
+import com.hushos.app.ui.drive.SentLine
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.drive.DriveState
@@ -156,7 +157,7 @@ private fun AsideGroup(model: DriveViewModel, state: DriveState, group: AsideFil
             val said = file.file.said
             Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
                 Text(said?.details?.name ?: TakingIn.NAMELESS, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                said?.let { Text(SentBy.typed(it.details.from).words, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                said?.let { SentLine(SentBy.typed(it.details.from), MaterialTheme.typography.bodyMedium, alpine.inkMuted) }
             }
             said?.let { Text(formatBytes(it.size), style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(start = AlpineSpace.S3)) }
         }

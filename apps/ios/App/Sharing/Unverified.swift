@@ -89,7 +89,7 @@ struct FileVerdict: View {
     var body: some View {
         VStack(spacing: 0) {
             // Who sent it through a link, as they typed it.
-            if version == nil, let sent = item.sentBy { quiet(Text(sent.words).lineLimit(1).truncationMode(.middle)) }
+            if version == nil, let sent = item.sentBy { quiet(SentLine(sent: sent)) }
             line
         }
             .frame(maxWidth: .infinity)
