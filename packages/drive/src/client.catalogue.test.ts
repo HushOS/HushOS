@@ -2169,17 +2169,21 @@ describe('rows filed before their check', () => {
 
 /* A tree of five batches, whose checks wait in the workers. */
 describe('a tree’s checks, batch after batch', () => {
-    function large() {
+    function large(signers?: () => Promise<unknown>) {
         const s = server();
         s.folder('root', null);
         for (let index = 0; index < 1_900; index++) s.file(`f${index}`, 'root');
         let answers = gated<void>();
-        const checks: { signers: unknown; rows: number }[] = [];
+        const checks: { signers: unknown; rows: number; last: string }[] = [];
         let trusted = 'as it was';
         const client = createDriveClient(
             (async (operation: string, input: { signers?: unknown; nodes: { id: string }[] }) => {
                 if (operation !== 'driveVerify') return rpc(operation as never, input as never);
-                checks.push({ signers: input.signers, rows: input.nodes.length });
+                checks.push({
+                    signers: input.signers,
+                    rows: input.nodes.length,
+                    last: input.nodes.at(-1)!.id,
+                });
                 await answers.held;
                 return {
                     nodes: input.nodes.map(({ id }) => ({
@@ -2190,10 +2194,14 @@ describe('a tree’s checks, batch after batch', () => {
                 };
             }) as unknown as Rpc,
             s.api,
-            { mirror: createMemoryMirror(), signers: async () => trusted as never },
+            {
+                mirror: createMemoryMirror(),
+                signers: async () => (signers ? signers() : trusted) as never,
+            },
         );
         const count = () => client.localListing('root')?.children.length ?? 0;
         return {
+            s,
             client,
             checks,
             count,
@@ -2256,6 +2264,111 @@ describe('a tree’s checks, batch after batch', () => {
             ).toBe(true);
         },
     );
+
+    test('what a poll hears while they wait is taken in at once, and checked after them', async () => {
+        const { s, client, checks, release, count } = large();
+        const building = client.buildCatalogue(WS);
+        await expect.poll(count).toBe(1_900);
+        // Another device's folder, with something in it.
+        s.folder('new', 'root');
+        s.file('inside', 'new');
+        await client.changesSince(WS, await head(s));
+        expect(client.writeRefusal(WS)).not.toBeNull();
+        // A press waits for the news alone, not for any of the checks.
+        await client.awaitFeed(WS);
+        await expect
+            .poll(() => client.localListing('new')?.children.map(({ id }) => id))
+            .toEqual(['inside']);
+        expect(client.rowSettled('new')).toBe(false);
+        expect(client.catalogueState.phase).toBe('opening');
+        expect(checks).toHaveLength(2);
+        release();
+        await building;
+        expect(client.catalogueState.phase).toBe('ready');
+        expect(checks.at(-1)!.last).toBe('inside');
+        expect(client.rowSettled('inside')).toBe(true);
+    });
+
+    test('a write that waits while the last checks do brings the feed in itself', async () => {
+        const { s, client, release, count } = large();
+        const building = client.buildCatalogue(WS);
+        await expect.poll(count).toBe(1_900);
+        // A listing told of the change; no poll has.
+        s.folder('root', null);
+        s.api.children = (async () => ({
+            folder: s.rows.get('root')!.node,
+            ancestors: [],
+            children: [],
+        })) as never;
+        // Its own check waits like the others.
+        void client.listFolder('root');
+        await expect.poll(() => client.writeRefusal(WS)).not.toBeNull();
+        await client.awaitFeed(WS);
+        expect(client.catalogueState.phase).toBe('opening');
+        release();
+        await building;
+    });
+
+    test('a tree opened again after access came back takes writes once it is open, before its checks are in', async () => {
+        const { s, client, release, hold, count } = large();
+        release();
+        await client.buildCatalogue(WS);
+        const changes = s.api.changes.bind(s.api);
+        s.api.changes = async () => {
+            throw new DriveApiError('Not found.', 'not-found', 404);
+        };
+        await client.catchUp().catch(() => {});
+        expect(count()).toBe(0);
+        s.api.changes = changes;
+        hold();
+        void client.buildCatalogue(WS);
+        await expect.poll(count).toBe(1_900);
+        await client.awaitFeed(WS);
+        expect(client.catalogueState.phase).toBe('opening');
+        release();
+    });
+
+    test('those still asking whom to trust as Drive locks hold up nothing after it, and are never sent', async () => {
+        const stuck = gated<void>();
+        let asked = 0;
+        const { client, checks, release, count } = large(async () => {
+            // Each check asks twice: as it comes, and again as it goes. The first two go at once.
+            const call = ++asked;
+            if (call === 2 || call === 4) await stuck.held;
+            return 'as it was';
+        });
+        void client.buildCatalogue(WS).catch(() => {});
+        await expect.poll(count).toBe(1_900);
+        expect(checks).toHaveLength(0);
+        client.close();
+        release();
+        await client.buildCatalogue(WS);
+        expect(client.rowSettled('f1899')).toBe(true);
+        const sent = checks.length;
+        stuck.release();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(checks).toHaveLength(sent);
+    });
+
+    test('nor does one that comes back only then take the next session’s places', async () => {
+        const stuck = gated<void>();
+        let asked = 0;
+        const { client, checks, release, count } = large(async () => {
+            if (++asked === 1) await stuck.held;
+            return 'as it was';
+        });
+        void client.buildCatalogue(WS).catch(() => {});
+        await expect.poll(count).toBe(1_900);
+        client.close();
+        const before = checks.length;
+        const second = client.buildCatalogue(WS);
+        await expect.poll(count).toBe(1_900);
+        stuck.release();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(checks.length - before).toBe(2);
+        release();
+        await second;
+    });
 
     test('what the rows and their photos say is asked as part of it, so neither waits for the checks', async () => {
         const s = server();
@@ -2807,6 +2920,41 @@ describe('the write gate', () => {
         expect(client.catalogueState.phase).toBe('ready');
         expect(childIds(client, 'root')).toContain('late.md');
         expect(client.writeRefusal(WS, null)).toBeNull();
+    });
+
+    test('news while the last checks are awaited is pulled again as often as any, however often the first was', async () => {
+        const s = shelves();
+        const base = createMemoryMirror();
+        const other = tab(s.api, base);
+        await other.buildCatalogue(WS);
+        s.rename('a.md', 'a-renamed.md');
+        let snapshots = 0;
+        const mirror: TreeMirror = {
+            ...base,
+            snapshot: async (ws) => {
+                // Another tab pulls on between this one's pull and its read: twice, and once again later.
+                if ([2, 3, 5].includes(++snapshots)) {
+                    s.file(`late${snapshots}.md`, 'root');
+                    await other.catchUp();
+                }
+                return base.snapshot(ws);
+            },
+        };
+        const checks = gated<void>();
+        const { client } = gatedTab(s, mirror, {
+            verify: async (ws, nodes) => (await checks.held, allVerified(ws, nodes)),
+        });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.writeRefusal(WS, null)).toBeNull();
+        expect(snapshots).toBe(4);
+        const before = await head(s);
+        s.rename('b.md', 'b-renamed.md');
+        await client.changesSince(WS, before);
+        await expect.poll(() => client.writeRefusal(WS, null)).toBeNull();
+        expect(snapshots).toBe(6);
+        checks.release();
+        await building;
+        expect(client.search('b-renamed')).toHaveLength(1);
     });
 
     test('a build whose last catch-up gave up ends behind, and the next poll puts it right', async () => {

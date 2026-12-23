@@ -1490,22 +1490,28 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * The people trusted are read as each goes, never before its wait.
      */
     const BUILD_CHECKS = 2;
-    let buildChecks = 0;
-    const waitingChecks: (() => void)[] = [];
-    async function inBuild<T>(check: () => Promise<T>) {
-        const startedIn = generation;
-        if (buildChecks >= BUILD_CHECKS)
-            await new Promise<void>((resolve) => waitingChecks.push(resolve));
-        else buildChecks++;
+    /* Each session's own: what a lock left with the workers, or waiting, holds up nothing after it. */
+    let checking = { of: -1, held: 0, waiting: [] as (() => void)[] };
+    async function inBuild<T>(startedIn: number, check: () => Promise<T>) {
+        if (generation !== startedIn) throw new Error('Your account was locked.');
+        if (checking.of !== startedIn) {
+            const left = checking.waiting;
+            checking = { of: startedIn, held: 0, waiting: [] };
+            for (const drop of left) drop();
+        }
+        const places = checking;
+        if (places.held >= BUILD_CHECKS)
+            await new Promise<void>((resolve) => places.waiting.push(resolve));
+        else places.held++;
         try {
             // Locked meanwhile: the next session checks its own.
             if (generation !== startedIn) throw new Error('Your account was locked.');
             return await check();
         } finally {
             // The place goes on to the next that waits.
-            const next = waitingChecks.shift();
+            const next = places.waiting.shift();
             if (next) next();
-            else buildChecks--;
+            else places.held--;
         }
     }
     /* Records checked by the client's verifier: the family's member list, or the personal trust set. */
@@ -1515,14 +1521,19 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         { sure = false, build = false } = {},
     ) {
         if (options.verify) return options.verify(workspaceId, nodes, sure);
+        const startedIn = generation;
         // Whom this person trusts: a failure is said at once, whatever the drive waits for, and they
         // are asked for again once nothing is left to wait for. Someone removed while the drive was
         // still being confirmed would otherwise vouch for what they wrote.
         await trustedSigners();
         await ready(workspaceId);
-        const check = async () =>
-            rpc('driveVerify', { workspaceId, signers: await trustedSigners(), nodes }, { build });
-        const { nodes: verified } = await (build ? inBuild(check) : check());
+        const check = async () => {
+            const signers = await trustedSigners();
+            // Locked while they were asked for: it would go ahead of the next session's own.
+            if (build && generation !== startedIn) throw new Error('Your account was locked.');
+            return rpc('driveVerify', { workspaceId, signers, nodes }, { build });
+        };
+        const { nodes: verified } = await (build ? inBuild(startedIn, check) : check());
         return verified.map((node) => ({
             id: node.id,
             metadata: node.metadata,
@@ -2298,17 +2309,22 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * before the next batch. Throws the pull's failure once every row the device held is open.
      * Each pull's pages raise what is owed as they come (`owe`); once what it brought is filed, the
      * failures and resyncs owed when it started are cleared (`caughtUp`); a pull that fails or whose
-     * refile gives up leaves writes behind. A rebuild answers the newest such start, for the build to
-     * let writes through once every row is open again.
+     * refile gives up leaves writes behind. A rebuild lets writes through once every row is open again.
+     *
+     * The rows are open long before the last of their checks is in. What a poll hears meanwhile is taken
+     * in at once (`draining`), its rows checked after those that wait already: a save or a new folder
+     * would otherwise wait for every check, and be refused for it.
      */
     async function openPlanned(
         workspaceId: string,
         startedIn: number,
         pull: ReturnType<typeof pullFeed> | undefined,
         rebuild: boolean,
-    ): Promise<CatchUpStart | null> {
+        /* A rebuild's pull that is in already. */
+        pulledFirst: CatchUpStart | null,
+    ): Promise<void> {
         // A rebuild's pulls let writes go only once every row is open again (`buildCatalogue`).
-        let deferred: CatchUpStart | null = null;
+        let deferred = pulledFirst;
         type Pulled = Awaited<ReturnType<typeof pullFeed>>;
         // The pull on its way, and how it ended once it has.
         const feed: {
@@ -2333,12 +2349,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         };
         if (pull) follow(pull);
         for (let attempt = 0; ;) {
-            if (generation !== startedIn) return deferred;
+            if (generation !== startedIn) return;
             // News a poll heard meanwhile: pulled now, and the rows shown wait for it.
             if (heardDuringBuild && !feed.settled && !feed.outcome) {
                 heardDuringBuild = false;
                 const refile = resyncHeard;
                 resyncHeard = false;
+                attempt = 0;
                 follow(pullFeed(workspaceId, catalogueCursor), refile);
             }
             const done = feed.outcome;
@@ -2359,7 +2376,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     continue;
                 }
                 const resume = await refileFrom(workspaceId, done.pulled, startedIn, true);
-                if (generation !== startedIn) return deferred;
+                if (generation !== startedIn) return;
                 if (resume !== null) {
                     // The mirror stood elsewhere than the pull (another tab's pull, or its
                     // clearing): pulled again from where the mirror is, a few times at most.
@@ -2367,8 +2384,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     // shown stay unsettled and writes behind until the feed's next news is in.
                     if (attempt++ < 2) follow(pullFeed(workspaceId, resume), true);
                     else {
-                        failure = { error: new Error(MIRROR_MOVED) };
                         failed();
+                        // The tree is the server's as of an earlier pull: whole, and behind it until
+                        // the next poll, as after a catch-up that gives up (`ingest`).
+                        if (shownAtHead) refileOwed = true;
+                        else failure = { error: new Error(MIRROR_MOVED) };
                     }
                     continue;
                 }
@@ -2390,12 +2410,22 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     await feed.settled;
                     continue;
                 }
-                await Promise.all(checks);
+                // Every row is open again as the feed has it: writes needn't wait for the checks.
+                if (deferred && !failure) {
+                    buildPending = false;
+                    caughtUp(deferred, true);
+                    deferred = null;
+                }
+                const heard = new Promise<void>((resolve) => (draining = resolve));
+                const wake = draining;
+                await Promise.race([Promise.all(checks), heard]);
+                if (draining === wake) draining = null;
+                if (heardDuringBuild) continue;
                 if (failure) throw failure.error;
-                return deferred;
+                return;
             }
             const opened = await openCurrent(batch, true);
-            if (generation !== startedIn) return deferred;
+            if (generation !== startedIn) return;
             // Refused while the batch opened: nothing of it is shown.
             const meanwhile = feed.outcome as { error: unknown } | { pulled: Pulled } | null;
             if (meanwhile && 'error' in meanwhile && accessRefused(meanwhile.error))
@@ -2546,6 +2576,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     let withdrawing: Promise<void> | null = null;
     /* A poll's news that came while a build ran: taken in before the build says it is ready. */
     let heardDuringBuild = false;
+    /* The tree is open and its last checks are awaited: called with such news, for the build to take it in. */
+    let draining: (() => void) | null = null;
     /* That news was a `resync`: the pull that takes it in refiles from the mirror. */
     let resyncHeard = false;
     /*
@@ -2929,10 +2961,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (bringing === startedIn) return;
         bringing = startedIn;
         for (let pause = 1_000; ; pause = Math.min(2 * pause, 4_000)) {
-            // Not while a build runs, which catches up itself, nor for a key change alone.
-            if (!building && !settledNow())
+            // Not while a build runs, which catches up itself until its tree is open, nor for a key change alone.
+            if ((!building || draining) && !settledNow())
                 await (
-                    standing || withdrawn ? ingest(workspaceId) : buildCatalogue(workspaceId)
+                    standing || withdrawn || draining
+                        ? ingest(workspaceId)
+                        : buildCatalogue(workspaceId)
                 ).catch(() => {});
             if (session === startedIn && !settledNow())
                 await new Promise((resolve) => setTimeout(resolve, pause));
@@ -3158,11 +3192,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 plan = planFrom(ordered, () => true);
                 waitForStaleKeys(plan);
                 heardRows(workspaceId, ordered);
-                const planned = await openPlanned(
+                await openPlanned(
                     workspaceId,
                     startedIn,
                     pullAgain ? pullFeed(workspaceId, snapshot.cursor) : undefined,
                     rebuild,
+                    rebuilt,
                 );
                 if (generation !== startedIn) return;
                 if (orphaned && !rebuiltOnce) return restart();
@@ -3170,12 +3205,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 standing = true;
                 // Every row the plan held has opened: none waits to reopen.
                 pruneReopening(null);
-                // A rebuild's rows all open again as the feed now has them: writes may go.
-                const reopened = planned ?? rebuilt;
-                if (rebuild && reopened) {
-                    buildPending = false;
-                    caughtUp(reopened, true);
-                }
                 // News a poll brought while the tree opened, past what the build's pull reached.
                 // Whether it reached the head is the catch-up's to say (`ingest`), never assumed:
                 // one that gave up leaves writes behind, and a tree none of whose rows a pull
@@ -3300,6 +3329,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // The build takes it in (`openPlanned`) before it says it is ready.
             heardDuringBuild = true;
             if (forceRefile) resyncHeard = true;
+            draining?.();
             return ended('deferred');
         }
         if (!options.mirror || !standing || catalogueWorkspace !== workspaceId)

@@ -104,7 +104,8 @@ Traced through the code on 2026-12-14, and timed on an iPhone. No client draws f
     - An earlier run against #614 gave the same picture: catalogue-ready 3.6–3.7 s on main against 1.8–2.2 s with the pool.
     - **While the tree is built, its batches overlap** (2026-12-23). One after the other, each batch's check waited for its open and the next open for that check, so the keyed worker and the helpers stood still in turn, more than half of the time.
         - The tree's own opens and checks, and what its photos say, now run beside one another, as one unit. Everything else asked meanwhile waits behind them, and what is asked after that waits behind it, as before. A check of re-keyed records is not one of them: it reads the keys an open may replace.
-        - Two checks are with the workers at a time. The rest wait on the page and go in the feed's order, each by the people trusted when it goes. A lock drops them.
+        - Two checks are with the workers at a time. The rest wait on the page and go in the feed's order, each by the people trusted when it goes. A lock drops them, and the next session's don't wait for what is left of them.
+        - The rows are all open seconds before the last check is in. What a poll hears meanwhile is taken in at once and checked after those that wait, so a save or a new folder waits for that news and not for the checks.
         - What is checked, and what a row may do before its check is in, didn't change.
         - Measured on a new device (production build, Chromium, a busy 12-core Mac, medians of four and three rounds), from the first row opened to the last one checked: 50,113 rows 9.2 s before and 5.4 s after, 5,023 rows 0.82 s and 0.54 s. 19 of 20 frames came within 17 ms in both, the longest after 33.
 
