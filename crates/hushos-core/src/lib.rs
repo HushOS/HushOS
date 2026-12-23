@@ -69,6 +69,7 @@ pub use groups::policies::*;
 pub use groups::replaced_look::*;
 pub use groups::roster_calls::*;
 pub use groups::rotation_records::*;
+pub use groups::stored_family::*;
 pub use primitives::bytes::*;
 pub use primitives::error::*;
 pub use primitives::ids::*;
