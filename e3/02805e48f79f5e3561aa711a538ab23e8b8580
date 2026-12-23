@@ -1,0 +1,37 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_0cceacf3b20b4d 219
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/AreaIndex.kt
+  s_4677cab5ae2f49::t_1e423dc3b3d54c 3,93-96
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_13cc4be2f941dc 13,442-443
+apps/android/app/src/main/kotlin/com/hushos/app/data/platform/FamilyMarks.kt
+  s_4677cab5ae2f49::t_b918e012ac73fd 1-68
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_4677cab5ae2f49::t_b201ed2c222e27 64,85,337-344
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_9820cd72f11e99 435
+apps/ios/App/Drive/BrowseView.swift
+  s_4677cab5ae2f49::t_d4c721954a4cf0 266-270
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyMarks.swift
+  s_4677cab5ae2f49::t_6e984555005112 1-34
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_ec8d9933aea4a1 739,741
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+FamilyIndex.swift
+  s_4677cab5ae2f49::t_0b6bf8e702e6a8 53-56,79,140
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e302805e48f79f5e3561aa711a538ab23e8b8580",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
