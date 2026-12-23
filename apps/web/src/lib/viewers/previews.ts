@@ -5,6 +5,7 @@ import { downloads } from '@/lib/drive/transfers/downloads';
 import { archiveFormatOf } from '@/lib/archives/format';
 import { languageFor } from '@/lib/viewers/highlight';
 import { officeKind } from '@/lib/viewers/office';
+import { PREVIEW_LIMITS } from '@/lib/viewers/preview-limits';
 
 /*
  * Previews are the client decrypting bytes it fetched by range and rendering
@@ -372,13 +373,16 @@ export function recallPreview(versionId: string) {
 
 /*
  * Keeps a preview for the session; false when it is too big to keep, and then
- * the caller still owns its URL (see holdUrl). An earlier entry for the same
+ * the caller still owns its URL (see holdUrl). A picture may be as large as opens
+ * without asking, so that the photo just closed is there when it is opened again:
+ * one over the whole bound is kept alone. An earlier entry for the same
  * version (the first 8 MB of a text now read whole) goes either way.
  */
 export function rememberPreview(versionId: string, entry: RememberedPreview) {
     const previous = remembered.get(versionId);
     if (previous) evict(versionId, previous);
-    if (entry.bytes > PREVIEW_CACHE_BYTES / 4) return false;
+    const most = entry.kind === 'image' ? PREVIEW_LIMITS.image : PREVIEW_CACHE_BYTES / 4;
+    if (entry.bytes > most) return false;
     remembered.set(versionId, entry);
     rememberedBytes += entry.bytes;
     for (const [id, old] of remembered) {
