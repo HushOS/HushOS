@@ -1026,6 +1026,7 @@ const NOT_SERVED: Partial<Record<DriveApiError['code'], number>> = {
     unsupported: 501,
 };
 const notServed = ({ code, status }: DriveApiError) => NOT_SERVED[code] === status;
+const noSuchRoute = (error: DriveApiError) => error.code === 'unsupported' && notServed(error);
 
 /* What `open` answers: the workspace drawn, its top folder, and the change it stands at. */
 export type OpenedDrive = { workspaceId: string; root: NodeView; changeSeq: number };
@@ -4492,7 +4493,17 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
         };
         const send = () => server.restoreVersions(ws, [file]);
-        const [result] = (await sendAdmitted(ws, undefined, send, { check })).results;
+        let results;
+        try {
+            ({ results } = await sendAdmitted(ws, undefined, send, { check }));
+        } catch (error) {
+            // A server that keeps no past keys hasn't got it: there the version itself takes the present one's place.
+            if (!(error instanceof DriveApiError) || !noSuchRoute(error)) throw error;
+            const put = () => server.restoreVersion(ws, versionId);
+            const { node: back } = await sendAdmitted(ws, undefined, put, { check });
+            return (await decorate([back]))[0]!;
+        }
+        const [result] = results;
         if (result?.status === 'restored') return (await decorate([result.node]))[0]!;
         const moved = result?.reason === 'stale' || result?.reason === 'rotating';
         const code = moved ? 'stale' : 'conflict';

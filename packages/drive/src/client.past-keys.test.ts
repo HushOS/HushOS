@@ -32,7 +32,7 @@ import { historyListStatement } from '../../db/src/signatures';
 import { family } from '../test/family';
 import { minted, share, type Account } from '../test/fixtures';
 import type * as StorageEnv from '@hushos/env/storage';
-import { type DriveApi, type NodeView, type RotateNodeWire } from './api';
+import { DriveApiError, type DriveApi, type NodeView, type RotateNodeWire } from './api';
 import { createDriveClient, type Rpc } from './client';
 import * as server from './server';
 
@@ -545,7 +545,11 @@ test('a member’s app leaves a file whose past key it can’t open to a manager
 
 describe('versions of a file whose key has changed', () => {
     /* The owner's browser, opened afterwards, with the file as its folder lists it. `first`: before a restore is taken. */
-    async function listed(id: string, first: () => Promise<unknown> = async () => {}) {
+    async function listed(
+        id: string,
+        first: () => Promise<unknown> = async () => {},
+        more: Partial<DriveApi> = {},
+    ) {
         const { userId, workspaceId } = owner;
         const sent: string[] = [];
         const api = {
@@ -559,6 +563,9 @@ describe('versions of a file whose key has changed', () => {
                 sent.push(...files.map((file) => file.fromVersionId));
                 return server.restoreVersions(userId, workspaceId, files);
             },
+            restoreVersion: (_: string, versionId: string) =>
+                server.restoreVersion(userId, workspaceId, versionId),
+            ...more,
         } as unknown as DriveApi;
         const current = Buffer.from(signerFor(editor.userId).publicKey).toString('base64url');
         const client = createDriveClient((await unlocked()) as unknown as Rpc, api, {
@@ -623,6 +630,38 @@ describe('versions of a file whose key has changed', () => {
         // The next change needs nothing more of it.
         await changeKeys();
         expect((await row()).content?.plaintextSize).toBe(10);
+    });
+
+    test('take the present one’s place where the server keeps no past keys, and only there', async () => {
+        const file = await theirs.file(await now(shared.id));
+        const past = await older(theirs, file, editor.userId);
+        const refusing = (code: DriveApiError['code'], status: number) =>
+            listed(file.id, undefined, {
+                restoreVersions: async () => {
+                    throw new DriveApiError('No.', code, status);
+                },
+            });
+        const was = await rowOf(file.id);
+        for (const [code, status] of [
+            ['unavailable', 501],
+            ['unavailable', 503],
+            ['not-found', 404],
+        ] as const) {
+            const { client, row } = await refusing(code, status);
+            await expect(client.restoreVersion(await row(), past.id)).rejects.toMatchObject({
+                status,
+            });
+        }
+        expect(await rowOf(file.id)).toEqual(was);
+
+        const { client, row } = await refusing('unsupported', 501);
+        const after = await client.restoreVersion(await row(), past.id);
+        expect(after.currentVersion!.id).toBe(past.id);
+        expect(after.content?.plaintextSize).toBe(10);
+        // The one it took the place of is an earlier version now, and none was added.
+        const all = await versionsOf(file.id);
+        expect(new Set(all.map(({ id }) => id))).toEqual(new Set([past.id, was.currentVersionId]));
+        expect(all).toHaveLength(2);
     });
 
     test('are restored over the version the person saw, and over no newer one', async () => {
