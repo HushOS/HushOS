@@ -460,6 +460,15 @@ pub(crate) struct AreaToKeep {
     pub(crate) key: Zeroizing<Vec<u8>>,
 }
 
+/* A family as its accepted member list and this session have it (stored_family.rs). */
+pub(crate) struct FamilyNow {
+    pub(crate) account: ServedAccount,
+    pub(crate) member: bool,
+    /* The folders the list names now, and those opened here at the version they are written under. */
+    pub(crate) listed: Vec<String>,
+    pub(crate) opened: HashMap<String, u64>,
+}
+
 /* What an opening from the device began with: the account, and how often the family was taken back. */
 pub(crate) struct DeviceBegun {
     pub(crate) account: ServedAccount,
@@ -3232,6 +3241,29 @@ impl AreaLedger {
             key: key.clone(),
             chain,
         })
+    }
+
+    /* The family as it is after an accepted check: refused without one, or once a list was refused since. */
+    pub(crate) fn family_now(&self, group_id: &str) -> CoreResult<FamilyNow> {
+        let account = self.served_account().ok_or_else(|| refused(NO_ACCOUNT))?;
+        let state = self.lock();
+        let chain = state.chains.get(group_id).filter(|_| {
+            // Locked or changed hands since the account was read, or a refusal came.
+            state.generation == account.generation && !state.refused.contains(group_id)
+        });
+        let chain = chain.ok_or_else(|| refused(NO_CHAIN))?;
+        let versions = (chain.area_keys.keys())
+            .filter_map(|id| Some((id.clone(), area_write_version_of(chain, id)?)))
+            .collect::<HashMap<_, _>>();
+        let listed = versions.keys().cloned().collect();
+        let opened = (versions.into_iter())
+            .filter(|(id, version)| {
+                state.opened.get(group_id).is_some_and(|areas| areas.contains_key(id))
+                    && state.workspace_keys.get(id).is_some_and(|held| held.keys.contains_key(version))
+            })
+            .collect();
+        let member = chain.roster.entry(&account.user_id).is_some_and(|entry| entry.active_with(None));
+        Ok(FamilyNow { account, member, listed, opened })
     }
 
     /*
