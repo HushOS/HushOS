@@ -452,7 +452,13 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - The Trash and Empty Trash answer only from a whole tree: Empty Trash asks about what it counted, and the server deletes everything it holds.
 - `children(of:)`, `recents()`, `trash()` and thumbnails answer from the catalogue first. Shared folders (other workspaces) still go to the network.
 - The store opens the catalogue after `loadRoot()` (which no longer waits for the identity), draws every list from it, ends `Open drive`, then joins the build's pull (`catchUpCatalogue`). A refresh draws from the catalogue, then calls `sync()`, then draws again. `catalogueVersion` bumps when lists change.
-- The family folders' index (`Vault+FamilyIndex`) still reads their feeds itself; the crate doesn't hold families yet.
+- The family folders' index (`Vault+FamilyIndex`) has a crate feed for each folder and keeps its sealed rows here beside the own drive's, so a later launch asks only for what changed.
+    - Nothing from that copy is opened, found or drawn before the server's feed was read to its head in this run: a kept row may be renamed, moved or deleted since, or under a key replaced. Sessions take turns (`takeAreaTurn`): a poll and a kept copy's look pull the same feed.
+    - `Mirror.confirm` marks the copy for the draw at launch (docs/family-fast-open-design.md 3.2, not built): only when the family's latest check was accepted before the pull and still is (`familyChecked`), and its top folder opened. Every page read takes the mark away.
+    - A count per folder (`let-goes:` in `documents`) moves whenever a family is let go of, in any process; what was asked for before that is never kept (`letGo`). A refusal (`forgetWorkspaces(rows: false)`) moves the count and keeps the sealed rows; a removal, a folder the family no longer has and an unreadable record delete them.
+    - Whoever has that count is a family's folder (`Mirror.isFamily`): the own drive's build clears every other workspace but those.
+    - With no mirror on its disk the phone keeps the families' rows in memory for the run (`areaMemory`).
+    - Tests: `FamilyIndexTests`, `FamilyMirrorTests` (the store, two mirrors of one file as the app and the extension).
 - The Files extension never reads the mirror's feed. It reads the server's from its own anchor (`changes(since:)`), where `resync` on any page is right: it answers `syncAnchorExpired`, and the anchor after re-enumerating is the head. Whether it moves to the crate is still to be decided.
 - Tests: `CatalogueFeedTests` (the device-first ones use `setAfterOpenBatch`, which runs between two batches, and `pickRecent`). The family stub's sequence mode (`feedBySequence`) serves pages the crate accepts; its default mode, which pages by row index, does not.
 

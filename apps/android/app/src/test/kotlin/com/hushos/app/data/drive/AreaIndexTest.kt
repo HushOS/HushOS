@@ -232,4 +232,119 @@ class AreaIndexTest {
         assertTrue(vault.indexAreas(areas))
         assertEquals(listOf("Cookbook.txt"), search(vault, "cookbook").map { it.name })
     }
+
+    private val areas get() = mapOf(family.workspaceId to family.groupId)
+
+    /* Runs `then` with the cursor of every question for the family folder's changes, before it is answered. */
+    private fun whenTheFolderIsAsked(then: (since: Int) -> Unit) {
+        val routes = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments == listOf("drive", "workspaces", family.workspaceId, "changes")) then(query.getValue("since").toInt())
+            routes?.invoke(method, segments, query, body)
+        }
+    }
+
+    /* The app started again: a vault of its own over what this phone keeps, the family accepted, its folders not read yet. */
+    private fun launchedAgain(): Vault = family.phone().also { assertTrue(it.sync.sync(family.summary) is FamilyState.Accepted) }.vault
+
+    /*
+     * The app starts again after Sam added a file: the family folder is asked only for what changed since, and the file read
+     * in the launch before is found as the new one is. Fails if a launch reads the whole folder again, or keeps no rows.
+     */
+    @Test
+    fun aLaterLaunchAsksOnlyForWhatChanged() {
+        indexed()
+        val lease = server.file(family.rootId, "Lease.pdf", "lease".toByteArray())
+        val asked = java.util.Collections.synchronizedList(ArrayList<Int>())
+        whenTheFolderIsAsked { asked.add(it) }
+        val again = launchedAgain()
+        assertTrue(again.indexAreas(areas))
+        assertEquals("one question, from where the last launch ended", 1, asked.size)
+        assertTrue("the whole folder was asked for again", asked.single() > 0)
+        assertEquals(listOf(lease), search(again, "lease").map { it.id })
+        assertEquals(listOf(family.fileId), search(again, "recipes").map { it.id })
+    }
+
+    /*
+     * The app starts again and the family folder's feed doesn't answer: nothing of what this phone kept is opened or found.
+     * Meanwhile Sam trashed the file, and once the feed answers it isn't found either. Fails if a row of an earlier launch is
+     * shown before the server said what became of it.
+     */
+    @Test
+    fun whatWasKeptIsNotFoundBeforeTheFeedAnswered() {
+        indexed()
+        server.trash(family.fileId)
+        val again = launchedAgain()
+        server.changePagesLeft = 0
+        assertFalse(again.indexAreas(areas))
+        assertEquals(emptySet<String>(), again.indexedAreas())
+        assertNull("opened from the kept copy", again.item(family.workspaceId, family.fileId))
+        server.changePagesLeft = null
+        assertTrue(again.indexAreas(areas))
+        assertEquals(setOf(family.workspaceId.lowercase()), again.indexedAreas())
+        assertEquals(emptyList<String>(), search(again, "recipes").map { it.id })
+    }
+
+    /*
+     * The mark that lets the next launch draw a folder before it asks: set by the check that read the folder to its end, taken
+     * away by a page read while the family's latest check wasn't accepted, and set again by the next accepted one. Fails if
+     * what came under no accepted check may be drawn.
+     */
+    @Test
+    fun onlyAnAcceptedCheckMarksWhatItRead() {
+        val vault = indexed()
+        assertTrue(vault.families.confirmed(family.workspaceId))
+        vault.familyState.checkEnded(family.groupId, ok = false)
+        server.touch(family.fileId)
+        vault.indexAreas(areas)
+        assertFalse("marked though no check was accepted", vault.families.confirmed(family.workspaceId))
+        vault.familyState.checkEnded(family.groupId, ok = true)
+        vault.indexAreas(areas)
+        assertTrue(vault.families.confirmed(family.workspaceId))
+    }
+
+    /* Sam changes the folder's keys: until this phone has the new one, the folder's own row doesn't open and nothing is marked. */
+    @Test
+    fun aFolderWhoseTopDoesNotOpenIsNotMarked() {
+        freshMirror()
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        phone.vault.indexAreas(areas)
+        family.replaceKeys()
+        phone.vault.indexAreas(areas)
+        assertFalse(phone.vault.families.confirmed(family.workspaceId))
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        phone.vault.indexAreas(areas)
+        assertTrue(phone.vault.families.confirmed(family.workspaceId))
+    }
+
+    /*
+     * A family only refused (its list is split or older than this phone knows) keeps its sealed rows for the day it is accepted
+     * again; one this account is no longer in, or a folder the family no longer has, leaves none. Fails if a refusal costs the
+     * whole folder again, or a removal leaves its rows on the phone.
+     */
+    @Test
+    fun aRefusalKeepsTheRowsAndARemovalLeavesNone() {
+        freshMirror()
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        phone.vault.indexAreas(areas)
+        phone.sync.refuse(family.groupId)
+        assertEquals(emptyList<String>(), phone.vault.areaAll().map { it.id })
+        assertEquals(listOf(family.workspaceId.lowercase()), phone.vault.families.workspaces())
+        phone.vault.forgetWorkspaces(listOf(family.workspaceId))
+        assertEquals(emptyList<String>(), phone.vault.families.workspaces())
+    }
+
+    /* The folder is let go of while its feed is being answered. Fails if that answer is written to the phone after it. */
+    @Test
+    fun anAnswerThatComesAfterTheFolderWasLetGoIsNotKept() {
+        freshMirror()
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        whenTheFolderIsAsked { phone.vault.forgetWorkspaces(listOf(family.workspaceId)) }
+        phone.vault.indexAreas(areas)
+        assertEquals(emptyList<String>(), phone.vault.families.workspaces())
+        assertEquals(emptySet<String>(), phone.vault.indexedAreas())
+    }
 }

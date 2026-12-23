@@ -3,7 +3,7 @@
 - A Jetpack Compose app with Material 3 Expressive, minSdk 30.
 - Its DocumentsProvider puts HushOS in the system file picker (Storage Access Framework) and in Files by Google.
     - Samsung's My Files never lists third-party providers.
-- `:core` holds the UniFFI Kotlin bindings of `crates/hushos-core` (`com.hushos.core`) and `crates/hushos-client` (`com.hushos.client`, which only a test uses so far), and the one library both are in (`crates/hushos-native`); `:app` is the app.
+- `:core` holds the UniFFI Kotlin bindings of `crates/hushos-core` (`com.hushos.core`) and `crates/hushos-client` (`com.hushos.client`: the feed of each family folder, `data/drive/AreaIndex.kt`; the own drive's still follows its own code), and the one library both are in (`crates/hushos-native`); `:app` is the app.
 - The app is on Google Play (the iPhone app is on the App Store).
 - The repository's root `AGENTS.md` applies here too.
 
@@ -565,10 +565,13 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 - `NodeView.rawJson` keeps the row as served, for the mirror.
 - The view model builds the catalogue after `loadRoot()` and syncs before every refresh.
 - Family folders are in search and Home's Recent through `data/drive/AreaIndex.kt`, one index per family folder:
-    - built from the folder's whole change feed, every row opened through the family's ledger (`Vault.open`), after the own catalogue is ready and the families pass ran (`DriveViewModel.indexFamilies`), and pulled again after every own sync;
-    - in memory only: the mirror keeps one workspace (a build clears any other);
-    - a row that doesn't open yet (its folder not held) waits in `pending` and is tried again, parents first, with every pull; one that opens counts as a change on a feed that brought nothing, and a row already shown whose newer copy waits is left out until it opens;
-    - a `resync` rebuilds it, and a row the old index held that the whole feed no longer names (changed at or before its cursor) is marked gone;
+    - pulled after the own catalogue is ready and the families pass ran (`DriveViewModel.indexFamilies`), and again after every own sync. The shared crate's `Feed`, one per folder, says what to ask, keep and open (`docs/client-design.md`); `readArea` only answers its steps;
+    - its sealed rows are in the mirror's file, in `feed_rows` and `feed_states` (`data/drive/FamilyMirror.kt`, shaped as the iPhone's), so a later launch asks only for what changed. The own drive's `nodes` and `purged` stay apart from them, and its build leaves them alone;
+    - nothing from that copy is opened, found or drawn before the server's feed was read to its head in this run: a kept row may be renamed, moved or deleted since, or under a key replaced. The rows are then opened in the crate's order through the family's ledger (`Vault.open`);
+    - `FamilyMirror.confirm` marks the copy for the draw at launch (docs/family-fast-open-design.md 3.2, not built): only when the family's latest check was accepted before the pull and still is, and its top folder opened. Every page read takes the mark away;
+    - a count per folder (`letGoes`) moves whenever a family is let go of; what was asked for before that is never kept (`Committed.LET_GO`). A refusal (`forgetWorkspaces(rows = false)`) moves the count and keeps the sealed rows; a removal, a folder the family no longer has and an unreadable record delete them;
+    - a row that doesn't open yet (its folder not held) waits in `pending` and is handed again with every pull; one that opens counts as a change on a feed that brought nothing, and a row already shown whose newer copy waits is left out until it opens;
+    - a refill lets go of a row the whole feed no longer names, unless that row changed after where the feed stands;
     - search leaves an indexed folder's cached listings out (`searchableRows`' `indexed`), and `FamiliesModel.rejudge` judges Recent's rows and Search's hits (`showing`) again too;
     - only the openable folders of families accepted now, or still shown after no answer (`FamiliesModel.indexable`);
     - an index stands only while its folder's invalidation count is the one it was built under (a removal, fork or refusal moves it) and the session is open;
@@ -576,7 +579,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - a hit says where it is (`placeLine`: family › family folder › folders below); a family folder opened from Recent is Home's `folder:<id>:<workspace>`, found by its workspace only.
     - the pass runs through the family session gate (`FamiliesModel.index`): a pass of an ended session drops its answer and its 401;
     - a family's clear takes its rows out of `recents` and `latest` in the same update, and every Recent read publishes through `stillShown`, so a read begun before the clear never puts them back.
-    - Tests: `AreaIndexTest`, `FamiliesModelRacesTest` (marks, removal), `FamiliesModelSessionTest` (ended session's 401).
+    - Tests: `AreaIndexTest`, `FamilyMirrorTest` (the store), `FamiliesModelRacesTest` (marks, removal), `FamiliesModelSessionTest` (ended session's 401).
 
 ### Feed cursors
 

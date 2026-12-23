@@ -295,10 +295,11 @@ extension Vault {
     /*
      * Everything opened in these family folders, forgotten (the web's deleteMirrors): keys,
      * opened rows, and their ids in the node-to-parent index on disk. Returns the node ids, for
-     * the screens to drop what they drew and decrypted.
+     * the screens to drop what they drew and decrypted. `rows`: the sealed rows in the mirror go
+     * too; false for a family only refused, whose rows wait there for a check to accept it.
      */
     @discardableResult
-    func forgetWorkspaces(_ ids: [String], lettingGo: Bool = true) -> Set<String> {
+    func forgetWorkspaces(_ ids: [String], lettingGo: Bool = true, rows: Bool = true) -> Set<String> {
         var gone: Set<String> = []
         // Every folder the family names (the device record's too, not only those this session opened), never this
         // account's own drive, whatever a member list names. On this actor nothing runs between the clearing and an
@@ -323,7 +324,7 @@ extension Vault {
         TemporaryCopies.forgetShareWorkspaces(workspaces, session: copySession)
         // The sealed thumbnails kept of them, in one step with their forget generation: one still on its way is refused
         // where it would be kept (`sealedThumbnail`). Not at a proof, where the folder stays and its pictures are its own.
-        if lettingGo { copySession.whileOpen { TemporaryCopies.letGo(workspaces); mirror?.dropThumbnails(of: workspaces) } }
+        if lettingGo { copySession.whileOpen { TemporaryCopies.letGo(workspaces); for store in [mirror, areaMemory] { store?.letGo(of: workspaces, rows: rows) } } }
         evictedRows.formUnion(gone.union(kept))
         forgetParents(gone)
         // A zip open from any of it (a family's file, a share's, a copy kept here, found by its node when its record

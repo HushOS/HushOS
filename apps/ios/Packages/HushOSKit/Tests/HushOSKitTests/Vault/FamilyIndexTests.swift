@@ -11,11 +11,10 @@ import Testing
 extension OnFakeDrive {
     @Suite struct FamilyIndexTests {
         /* The member's phone with a mirror of its own, the family accepted, the own catalogue built and the family folder indexed. */
-        func indexed(_ family: FamilyFixture, _ server: FamilyServer) async throws -> FamilyFixture.Phone {
-            // The own drive's catalogue is filled by the crate, which takes a cursor for a change sequence, as the server's is.
+        func indexed(_ family: FamilyFixture, _ server: FamilyServer, file: URL = mirrorFile()) async throws -> FamilyFixture.Phone {
+            // The crate takes a cursor for a change sequence, as the server's is.
             server.lock.withLock { server.rotations.feedBySequence = true }
             let phone = try await family.phone(server)
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
             await phone.vault.useMirror(try #require(Mirror(url: file)), page: 50)
             guard case .accepted = await phone.sync.sync(family.summary) else {
                 phone.done()
@@ -26,6 +25,8 @@ extension OnFakeDrive {
             await phone.vault.indexFamilyAreas([family.workspaceId])
             return phone
         }
+
+        static func mirrorFile() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("mirror-\(UUID().uuidString).sqlite") }
 
         func server(_ family: FamilyFixture) throws -> FamilyServer {
             family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
@@ -211,9 +212,9 @@ extension OnFakeDrive {
         }
 
         /*
-         * A slow poll reads the photo's live row; before it is answered a kept copy's look reads its deletion. The slow answer lands
-         * last and is out of date: nothing of it is filed, and the cursor stays where the newer read left it. Fails if it
-         * is (the deleted photo back in search and Recent, and its tombstone already passed by).
+         * A slow poll reads the photo's live row; it is deleted before that is answered, and a kept copy's look asks meanwhile. The
+         * look waits its turn and hears of the deletion after the slow answer was filed. Fails if the two run through each
+         * other (the look refused as busy, or the deleted photo back in search and Recent, its tombstone passed by).
          */
         @Test func aSlowFeedReadNeverBringsADeletedFileBack() async throws {
             let family = try FamilyFixture()
@@ -233,12 +234,119 @@ extension OnFakeDrive {
                 server.tree[photo.id] = nil
                 server.rotations.tombstones = [(photo.id, 21)]
             }
-            try await vault.pullFamily(family.workspaceId)
+            let look = Task { try await vault.pullFamily(family.workspaceId) }
             server.heldRelease.signal()
             _ = await poll.value
+            try await look.value
             #expect(SearchHits.of(await vault.searchable(), query: "beach").isEmpty)
-            _ = await vault.indexFamilyAreas([family.workspaceId])
-            #expect(SearchHits.of(await vault.searchable(), query: "beach").isEmpty)
+        }
+
+        /* The cursors a family folder's changes were asked from. */
+        final class Asked: @unchecked Sendable {
+            private let lock = NSLock()
+            private var asked: [Int] = []
+            var all: [Int] { lock.withLock { asked } }
+            func note(_ request: URLRequest, of workspaceId: String) {
+                guard let url = request.url, url.path.lowercased().hasSuffix("/\(workspaceId.lowercased())/changes"),
+                      let since = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "since" })?.value.flatMap({ Int($0) }) else { return }
+                lock.withLock { asked.append(since) }
+            }
+        }
+
+        /*
+         * The app starts again after the creator added a photo: the family folder is asked only for what changed since, and
+         * the file read in the launch before is found as the new one is. The own drive's build leaves the folder's rows where
+         * they are. Fails if a launch reads the whole folder again, or keeps no rows.
+         */
+        @Test func aLaterLaunchAsksOnlyForWhatChanged() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            let file = Self.mirrorFile()
+            try await indexed(family, server, file: file).done()
+            var photo = family.photo
+            while (photo.changeSeq ?? 0) < 20 { photo = photo.with() }
+            server.put(photo)
+            let asked = Asked()
+            server.lock.withLock { server.holds = { asked.note($0, of: family.workspaceId); return false } }
+            let phone = try await indexed(family, server, file: file)
+            defer { phone.done() }
+            #expect(asked.all.count == 1 && asked.all.allSatisfy { $0 > 0 }, "\(asked.all)")
+            let pool = await phone.vault.searchable()
+            #expect(SearchHits.of(pool, query: "beach").map(\.id) == [photo.id])
+            #expect(SearchHits.of(pool, query: "recipes").map(\.name) == ["Recipes.txt"])
+        }
+
+        /*
+         * The app starts again and the family folder's feed doesn't answer: nothing of what this phone kept is opened or
+         * found. Meanwhile the creator deleted the file, and once the feed answers it isn't found either. Fails if a row of an
+         * earlier launch is shown before the server said what became of it.
+         */
+        @Test func whatWasKeptIsNotFoundBeforeTheFeedAnswered() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            let file = Self.mirrorFile()
+            try await indexed(family, server, file: file).done()
+            server.lock.withLock {
+                server.tree[family.fileId] = nil
+                server.rotations.tombstones = [(family.fileId, 21)]
+            }
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            await phone.vault.useMirror(try #require(Mirror(url: file)), page: 50)
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("the family wasn't accepted"); return }
+            server.lock.withLock { server.rotations.feedFails = true }
+            #expect(await phone.vault.indexFamilyAreas([family.workspaceId]).isEmpty)
+            #expect(await phone.vault.familyIndexed().isEmpty)
+            #expect(await phone.vault.trustedRow(NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)) == nil, "opened from the kept copy")
+            server.lock.withLock { server.rotations.feedFails = false }
+            _ = await phone.vault.indexFamilyAreas([family.workspaceId])
+            #expect(await phone.vault.familyIndexed().map(\.id) == [family.rootId])
+        }
+
+        /*
+         * The mark that lets the next launch draw a folder before it asks: set by the check that read the folder to its end, taken
+         * away by a page read while the family's latest check wasn't accepted, and set again by the next accepted one. Fails if
+         * what came under no accepted check may be drawn.
+         */
+        @Test func onlyAnAcceptedCheckMarksWhatItRead() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            let file = Self.mirrorFile()
+            let phone = try await indexed(family, server, file: file)
+            defer { phone.done() }
+            let (mirror, folder) = (try #require(Mirror(url: file)), family.workspaceId.lowercased())
+            #expect(mirror.confirmed(folder))
+            server.lock.withLock { server.rostersFail = true }
+            _ = await phone.sync.sync(family.summary)
+            var photo = family.photo
+            while (photo.changeSeq ?? 0) < 20 { photo = photo.with() }
+            server.put(photo)
+            _ = await phone.vault.indexFamilyAreas([family.workspaceId])
+            #expect(!mirror.confirmed(folder), "marked though no check was accepted")
+            server.lock.withLock { server.rostersFail = false }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("the family wasn't accepted"); return }
+            _ = await phone.vault.indexFamilyAreas([family.workspaceId])
+            #expect(mirror.confirmed(folder))
+        }
+
+        /*
+         * A family only refused (its list is split or older than this phone knows) keeps its sealed rows for the day it is accepted
+         * again; one this account is no longer in, or a folder the family no longer has, leaves none. Fails if a refusal costs the
+         * whole folder again, or a removal leaves its rows on the phone.
+         */
+        @Test func aRefusalKeepsTheRowsAndARemovalLeavesNone() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            let file = Self.mirrorFile()
+            let phone = try await indexed(family, server, file: file)
+            defer { phone.done() }
+            let (mirror, folder) = (try #require(Mirror(url: file)), family.workspaceId.lowercased())
+            await phone.sync.refuse(family.groupId)
+            #expect(await phone.vault.familyIndexed().isEmpty)
+            #expect(mirror.workspaces().contains(folder))
+            server.lock.withLock { (server.notMember, server.listed) = (true, false) }
+            _ = await phone.sync.sync(family.summary)
+            #expect(!mirror.workspaces().contains(folder))
         }
     }
 }

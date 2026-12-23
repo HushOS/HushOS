@@ -393,8 +393,15 @@ public actor Vault {
     public nonisolated let areaLedger = AreaLedger()
     /* Every family folder route 25 named this session, lowercased: refused by the personal key path whatever the ledger holds. */
     var familyWorkspaces: Set<String> = []
-    /* Each family folder's index for search and Recent (Vault+FamilyIndex), by lowercased workspace: in memory, for the session. */
+    /* Each family folder's index for search and Recent (Vault+FamilyIndex), by lowercased workspace: for the session; its rows are in the mirror. */
     var areaIndexes: [String: AreaIndex] = [:]
+    /* A pull of a family folder's feed under way, by workspace, with who waits for its turn. */
+    var areaTurns: [String: [CheckedContinuation<Void, Never>]] = [:]
+    /* The family folders' mirror where this phone has none on its disk. */
+    var areaMemory: Mirror?
+    /* Each family's latest check while it ended accepted, by its number (`familyChecked`). */
+    var familyChecks: [String: UInt64] = [:]
+    var familyCheckCount: UInt64 = 0
     /* Things kept from a family folder that its feed didn't name, asked about by themselves and still there (FamilyKeeps.swift). */
     var keptAsked: Set<NodeRef> = []
     /* Tests: runs after a listing page arrives, before it is opened (a forget landing there). */

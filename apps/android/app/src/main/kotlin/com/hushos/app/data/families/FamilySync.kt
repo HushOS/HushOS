@@ -504,7 +504,7 @@ class FamilySync(
         accepted.remove(groupId.lowercase())
         ledger.uncommit(groupId, fork)
         chains.remove(groupId)
-        vault.forgetWorkspaces(knownAreas(groupId))
+        vault.forgetWorkspaces(knownAreas(groupId), rows = false)
         sweepCopies()
     }
 

@@ -338,7 +338,7 @@ extension Vault {
     }
 
     /* What a session that failed without a request's error says: a server too old for this app is told as that. */
-    private static func error(of failure: HushOSClient.Failure?, thrown: Error?) -> Error {
+    static func error(of failure: HushOSClient.Failure?, thrown: Error?) -> Error {
         if let thrown { return thrown }
         if failure == .outdated {
             return DriveAPIError.server(426, AppUpdate.serverTooOld)
@@ -433,7 +433,8 @@ extension Vault {
                         switch committed {
                         case .committed: step = try feed.answer(answer: .committed)
                         case .moved: step = try feed.answer(answer: .moved)
-                        case .failed: step = try feed.answer(answer: .failed(.storage))
+                        // This account's drive is never let go of as a family's folder is.
+                        case .failed, .letGo: step = try feed.answer(answer: .failed(.storage))
                         }
                     case .readRows:
                         let reading = catalogueMarks.beginInterval("Read mirror", id: mark)
@@ -627,11 +628,11 @@ extension Vault {
             catalogueState = .failed(ErrorWords.say(error) ?? ErrorWords.generic)
             return false
         }
-        // One workspace per device: another account's tree is not kept beside this one. Not from a vault superseded while the
+        // One drive per device: another account's tree is not kept beside this one, only this account's family folders. Not from a vault superseded while the
         // workspace was read: the mirror is the next session's, and nothing of it is cleared from here (under the copies'
         // lock, so the account's end comes before or after, never between).
         let cleared: Void? = copySession.whileOpen {
-            for other in mirror.workspaces() where other != workspaceId { mirror.clear(other) }
+            for other in mirror.workspaces() where other != workspaceId && !mirror.isFamily(other) { mirror.clear(other) }
         }
         guard cleared != nil else {
             catalogueState = .failed(ErrorWords.generic)
@@ -931,7 +932,7 @@ extension Vault {
         guard let current = item.node.currentVersion else { return nil }
         if let kept = mirror?.thumbnail(current.id) { return kept }
         // Before anything is asked: what a sign-out, or a let-go of its family, overtakes is neither kept nor shown.
-        let (gate, asked) = (copyGate(familyWorkspace: item.node.workspaceId), mirror?.letGoes)
+        let (gate, asked) = (copyGate(familyWorkspace: item.node.workspaceId), mirror?.letGoes(of: item.node.workspaceId))
         let urls = try await api.thumbnails(workspaceId: item.node.workspaceId, versionIds: [current.id])
         guard let entry = urls.urls.first, let url = URL(string: entry.url) else { return nil }
         // The range is a fixed tail window (so the store never learns the trailer's length); keep only the trailer at its end.
