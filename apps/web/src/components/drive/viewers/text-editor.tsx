@@ -30,7 +30,7 @@ import type { DriveNode } from '@hushos/drive/client';
 import type { FileReader } from '@hushos/drive/downloads';
 import { tags } from '@lezer/highlight';
 import { useFormatForDisplay, useHotkey } from '@tanstack/react-hotkeys';
-import { useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { useBlocker } from '@tanstack/react-router';
 import { SaveIcon, TriangleAlertIcon } from 'lucide-react';
 import {
@@ -45,6 +45,7 @@ import {
     type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { useDrive } from '@/components/drive/drive-shell';
 import { Notice, Opening } from '@/components/drive/viewers/viewer-parts';
 import { openStorageFull } from '@/components/drive/dialogs/storage-full-dialog';
 import { Spinner } from '@/components/shared/motion';
@@ -65,13 +66,13 @@ import { deviceSession } from '@/lib/account/device-session';
 import {
     clientFor,
     driveError,
-    folderQueryOptions,
     invalidateFolders,
     nodeSize,
     refuseChange,
 } from '@/lib/drive/drive';
 import { FOLDER_GONE } from '@/lib/drive/space-registry';
 import { authClient } from '@/lib/auth/auth-client';
+import { SAVE_TO_MINE, useSavePlace } from '@/lib/editor/save-place';
 import { flushBeforeLock } from '@/lib/editor/draft-flush';
 import {
     createDraftWriter,
@@ -131,7 +132,6 @@ import { columnKeysHistory } from '@/lib/editor/table-columns';
 import { startCheck, type Check } from '@/lib/editor/text-check';
 import { parseWarning, preloadParsers, structuredKindOf } from '@/lib/editor/text-parse';
 import {
-    editTargetOf,
     openedTarget,
     saveCopy,
     savedTarget,
@@ -414,19 +414,6 @@ function baseExtensions(): Extension[] {
     ];
 }
 
-/*
- * The file's folder and the file as the server lists them now, asked for in the file's own folder
- * and workspace and held to them (editTargetOf): the save path looks the file up there again
- * before sealing, and a listing answering for another folder is refused.
- */
-async function targetOf(queryClient: QueryClient, file: DriveNode) {
-    const listing = await queryClient.fetchQuery({
-        ...folderQueryOptions(file.parentId!, file.workspaceId),
-        staleTime: 0,
-    });
-    return { ...editTargetOf(listing, file), children: listing.children };
-}
-
 /* Lock or sign-out: no account unlocked here, or this browser's session ending. Nothing waits on changes then. */
 const sessionEnding = () => unlockedNow() === null || !deviceSession.open();
 
@@ -561,6 +548,7 @@ export function TextEditor({
     node,
     actions,
     guard,
+    ended: shareEnded,
     askDiscard,
     onTarget,
     onDirty,
@@ -574,6 +562,8 @@ export function TextEditor({
     actions: HTMLElement | null;
     /* Set by the viewer once the person chose to discard: nothing asks again on the way out. */
     guard: GuardRef;
+    /* The file's share ended, or its folder went: Save makes a new file in the person's own files. */
+    ended: boolean;
     /* The viewer's "Discard your changes?": true to discard. */
     askDiscard: () => Promise<boolean>;
     /* The file being written changed (Save as a copy, Open theirs): the header names it. */
@@ -590,6 +580,7 @@ export function TextEditor({
     onRead: (versionId: string | null, row?: DriveNode, contentUnknown?: boolean) => void;
 }) {
     const queryClient = useQueryClient();
+    const { toMine, beside, copyFolder, copied } = useSavePlace(useDrive().rootId, shareEnded);
     const leaving = useRef(onLeave);
     const mounted = useRef(true);
     useEffect(() => {
@@ -760,7 +751,7 @@ export function TextEditor({
             // The file as the server lists it now: a listing on screen can be a version behind
             // (another device's save the feed hasn't brought yet), and editing that one would end
             // in the stale choices at once.
-            const listed = await targetOf(queryClient, loadFrom).catch(() => null);
+            const listed = await beside(loadFrom).catch(() => null);
             if (!still()) return;
             // Never the row the viewer held: it may be a version behind (or no longer where it was). No
             // answer: Try again; no such file in its folder any more: it was moved or deleted.
@@ -911,7 +902,7 @@ export function TextEditor({
             active = false;
             void reader?.close();
         };
-    }, [loadFrom, attempt, queryClient, onTarget, onRead, setOffer]);
+    }, [loadFrom, attempt, beside, onTarget, onRead, setOffer]);
 
     /* Read when the editor closes: the offer still up, and whether the person chose to leave. */
     const offerShown = useCallback(() => offerNow.current !== null, []);
@@ -1424,12 +1415,12 @@ export function TextEditor({
             setStatus(null);
             setFailure(null);
             try {
-                const listing = await targetOf(queryClient, file);
+                const listing = await beside(file);
                 if (!live(taken)) return;
                 // The file as listed now (its current version, its key): the save path holds the
                 // version it replaces to the one this text started from, or Save on top's.
                 const listed = listing.file;
-                if (!listed) {
+                if (!listed || !listing.folder) {
                     setStale({ currentVersionId: null });
                     return;
                 }
@@ -1472,7 +1463,7 @@ export function TextEditor({
             editable,
             ended,
             reloading,
-            queryClient,
+            beside,
             start,
             settled,
             token,
@@ -1503,7 +1494,7 @@ export function TextEditor({
         setStatus(null);
         setFailure(null);
         try {
-            const listing = await targetOf(queryClient, file);
+            const listing = await copyFolder(file);
             if (!live(taken)) return;
             const made = await saveCopy(
                 start,
@@ -1521,7 +1512,7 @@ export function TextEditor({
             // The copy is the run's own (its id, and the version its upload minted, never the reply
             // row's); a listing only supplies its row, in the same folder and workspace, asked twice.
             const locate = async () =>
-                (await targetOf(queryClient, file).catch(() => null))?.children.find(
+                (await copyFolder(file).catch(() => null))?.children.find(
                     (child) =>
                         child.id === made.node?.id &&
                         child.workspaceId === listing.folder.workspaceId &&
@@ -1535,6 +1526,7 @@ export function TextEditor({
             // it, unless typed into since.
             if (before && current.state.doc.eq(doc)) void writer.current?.remove(before);
             if (made.node && listed) {
+                copied();
                 settled(doc, listed, made.versionId, bytes);
                 onTarget(listed);
                 setStatus(editorWords.savedCopy(listed.name));
@@ -1559,7 +1551,8 @@ export function TextEditor({
             endSaving(landed);
         }
     }, [
-        queryClient,
+        copyFolder,
+        copied,
         start,
         settled,
         onTarget,
@@ -1584,7 +1577,7 @@ export function TextEditor({
         setReloading(true);
         current?.dispatch({ effects: editability.current.reconfigure(fixed(false)) });
         const taken = token();
-        const listed = (await targetOf(queryClient, file).catch(() => null))?.file;
+        const listed = (await beside(file).catch(() => null))?.file;
         if (!live(taken)) return;
         setReloading(false);
         if (!listed) {
@@ -1604,7 +1597,7 @@ export function TextEditor({
         onTarget(listed);
         setPhase({ kind: 'loading', progress: null });
         setLoadFrom(listed);
-    }, [queryClient, onTarget, markDirty, token, live, placeNow]);
+    }, [beside, onTarget, markDirty, token, live, placeNow]);
 
     /* The offer answered: the text takes changes again. */
     const closeOffer = useCallback(() => {
@@ -1696,7 +1689,7 @@ export function TextEditor({
                 !reloadingNow.current &&
                 !askedToLeave()
             )
-                void save();
+                void (toMine ? copy() : save());
         },
         { preventDefault: true },
     );
@@ -1813,11 +1806,11 @@ export function TextEditor({
                   {editable && (
                       <Button
                           disabled={!savable}
-                          onClick={() => void save()}
-                          title={`${editorWords.save} (${format('Mod+S')})`}
+                          onClick={() => void (toMine ? copy() : save())}
+                          title={`${toMine ? SAVE_TO_MINE : editorWords.save} (${format('Mod+S')})`}
                       >
                           {saving ? <Spinner /> : <SaveIcon />}
-                          {saving ? editorWords.saving : editorWords.save}
+                          {saving ? editorWords.saving : toMine ? SAVE_TO_MINE : editorWords.save}
                       </Button>
                   )}
               </div>,
@@ -2005,7 +1998,7 @@ export function TextEditor({
                                 void copy();
                             }}
                         >
-                            {editorWords.copy}
+                            {toMine ? SAVE_TO_MINE : editorWords.copy}
                         </Button>
                         {!gone && (
                             <Button

@@ -653,6 +653,7 @@ export function Preview({
                                         node={editing.start}
                                         actions={actions}
                                         guard={guard}
+                                        ended={onEnded !== undefined}
                                         askDiscard={askDiscard}
                                         onTarget={sessionCalls.onTarget}
                                         onDirty={sessionCalls.onDirty}
@@ -667,6 +668,7 @@ export function Preview({
                                         node={editing.start}
                                         actions={actions}
                                         guard={guard}
+                                        ended={onEnded !== undefined}
                                         askDiscard={askDiscard}
                                         onTarget={sessionCalls.onTarget}
                                         onDirty={sessionCalls.onDirty}

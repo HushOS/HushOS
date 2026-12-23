@@ -1,7 +1,7 @@
 import type { DriveNode } from '@hushos/drive/client';
 import type { FileReader } from '@hushos/drive/downloads';
 import { useFormatForDisplay, useHotkey, useHotkeys } from '@tanstack/react-hotkeys';
-import { useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { useBlocker } from '@tanstack/react-router';
 import { SaveIcon, Trash2Icon } from 'lucide-react';
 import {
@@ -32,6 +32,7 @@ import {
     useRoomForTools,
     type ToolAct,
 } from '@/components/drive/viewers/image-tools';
+import { useDrive } from '@/components/drive/drive-shell';
 import { Notice, Opening } from '@/components/drive/viewers/viewer-parts';
 import { Spinner } from '@/components/shared/motion';
 import {
@@ -57,18 +58,11 @@ import { Label } from '@/components/ui/label';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { unlockedNow } from '@/lib/auth/auth-view';
 import { sessionKeys } from '@/lib/auth/session';
-import {
-    clientFor,
-    driveError,
-    folderQueryOptions,
-    invalidateFolders,
-    nodeSize,
-    driveClient,
-} from '@/lib/drive/drive';
+import { clientFor, driveError, invalidateFolders, nodeSize, driveClient } from '@/lib/drive/drive';
 import { placeTakesWrites } from '@/lib/drive/queued-writes';
+import { SAVE_TO_MINE, useSavePlace } from '@/lib/editor/save-place';
 import { RunStopped, SaveRefused, startSaveRun } from '@/lib/drive/runs/save-runs';
 import {
-    editTargetOf,
     openedTarget,
     saveCopy,
     savedTarget,
@@ -256,14 +250,6 @@ type GuardRef = { readonly current: EditGuard };
 
 const sessionEnding = () => unlockedNow() === null || !deviceSession.open();
 
-async function targetOf(queryClient: QueryClient, file: DriveNode) {
-    const listing = await queryClient.fetchQuery({
-        ...folderQueryOptions(file.parentId!, file.workspaceId),
-        staleTime: 0,
-    });
-    return { ...editTargetOf(listing, file), children: listing.children };
-}
-
 function saveFailure(error: unknown) {
     if (error instanceof RunStopped || error instanceof SaveRefused) return error.message;
     if (error instanceof Error && Object.values(IMAGE_EDIT_WORDS).includes(error.message))
@@ -311,6 +297,7 @@ export function ImageEditor({
     node,
     actions,
     guard,
+    ended,
     askDiscard,
     onTarget,
     onDirty,
@@ -322,6 +309,8 @@ export function ImageEditor({
     node: DriveNode;
     actions: HTMLElement | null;
     guard: GuardRef;
+    /* The file's share ended, or its folder went: Save makes a new file in the person's own files. */
+    ended: boolean;
     askDiscard: () => Promise<boolean>;
     onTarget: (file: DriveNode) => void;
     onDirty: (dirty: boolean) => void;
@@ -350,6 +339,7 @@ export function ImageEditor({
     const [opened, setOpened] = useState<Opened | null>(null);
     const opening = useRef(0);
     const target = useRef<EditTarget>(openedTarget(node));
+    const { toMine, beside, copyFolder, copied } = useSavePlace(useDrive().rootId, ended);
 
     /* The recorded operations with Undo and Redo, and the edit as last saved. */
     const [history, setHistory] = useState(startHistory);
@@ -455,7 +445,7 @@ export function ImageEditor({
         const account = deviceSession.generation();
         const still = () => active && deviceSession.generation() === account;
         void (async () => {
-            const listed = await targetOf(queryClient, loadFrom).catch(() => null);
+            const listed = await beside(loadFrom).catch(() => null);
             if (!still()) return;
             if (!listed?.file) {
                 setPhase({
@@ -520,7 +510,7 @@ export function ImageEditor({
             void reader?.close();
             bitmap = null;
         };
-    }, [loadFrom, attempt, queryClient, onTarget, onRead, startOver]);
+    }, [loadFrom, attempt, beside, onTarget, onRead, startOver]);
 
     // The screen's copy goes with the editor (or the next opening).
     useEffect(() => () => opened?.bitmap.close(), [opened]);
@@ -793,17 +783,18 @@ export function ImageEditor({
                 running.current = render;
                 rendered = await render.result;
                 if (!live(taken)) return;
-                const listing = await targetOf(queryClient, file);
+                const asFile = how.mode === 'file' ? await copyFolder(file) : null;
+                const listing = asFile ? null : await beside(file);
                 if (!live(taken)) return;
                 const bytes = new Uint8Array(rendered.image.bytes);
                 const thumbnail = rendered.thumbnail;
-                if (how.mode === 'file') {
+                if (asFile) {
                     const made = await saveCopy(
                         start,
                         {
                             file,
                             source,
-                            folder: listing.folder,
+                            folder: asFile.folder,
                             bytes,
                             name: newName,
                             mime: MIME[outFormat],
@@ -817,7 +808,7 @@ export function ImageEditor({
                     if (!live(taken)) return;
                     landed = true;
                     const located = made.node
-                        ? (await targetOf(queryClient, file).catch(() => null))?.children.find(
+                        ? (await copyFolder(file).catch(() => null))?.children.find(
                               (child) => child.id === made.node?.id,
                           )
                         : undefined;
@@ -825,6 +816,7 @@ export function ImageEditor({
                     // Written to from here on. A copy that can't be found again stays unsaved here, so
                     // the next save asks again rather than writing over the original.
                     if (located) {
+                        copied();
                         target.current = savedTarget(target.current, located, made.versionId);
                         known.current = knownOpened(made.versionId, shownBy(edit, location));
                         onTarget(located);
@@ -832,11 +824,11 @@ export function ImageEditor({
                         counted();
                     }
                     setStatus(imageEditorWords.savedAs(located?.name ?? newName));
-                    void invalidateFolders(queryClient, file.parentId);
+                    void invalidateFolders(queryClient, asFile.folder.id);
                     return;
                 }
-                const listed = listing.file;
-                if (!listed) {
+                const listed = listing?.file;
+                if (!listed || how.mode === 'file') {
                     askingNow.current = true;
                     setStale({ currentVersionId: null, attempt: attemptOf(how), edit });
                     return;
@@ -931,6 +923,9 @@ export function ImageEditor({
             beginSaving,
             endSaving,
             queryClient,
+            beside,
+            copyFolder,
+            copied,
             start,
             onTarget,
             onRead,
@@ -1003,8 +998,12 @@ export function ImageEditor({
         if (!opened || closed() || tool === 'crop') return;
         // What was typed or dragged is in it; the question and the save are about this very edit.
         const edit = { ops: settle(), removeDetails };
-        if (!sameEdit(edit, saved)) void decide(edit);
-    }, [opened, closed, tool, settle, removeDetails, saved, decide]);
+        if (sameEdit(edit, saved)) return;
+        if (!toMine) return void decide(edit);
+        // A HEIC or a motion photo becomes a JPEG: named as its first save anywhere is.
+        const apart = savedApart(opened.summary) && target.current.file.id === opened.file.id;
+        void save({ mode: 'file', mark: 'none', asCopy: !apart, edit });
+    }, [opened, closed, tool, settle, removeDetails, saved, decide, toMine, save]);
 
     /*
      * A dialog owns the keyboard while it is open: no editor shortcut changes the operations under
@@ -1136,7 +1135,7 @@ export function ImageEditor({
         setStatus(null);
         setFailure(null);
         const taken = token();
-        const listed = (await targetOf(queryClient, file).catch(() => null))?.file;
+        const listed = (await beside(file).catch(() => null))?.file;
         if (!live(taken)) return;
         if (!listed) return setFailure(imageEditorWords.theirsGone);
         opening.current += 1;
@@ -1146,7 +1145,7 @@ export function ImageEditor({
         setTool('none');
         setPhase({ kind: 'loading', progress: null });
         setLoadFrom(listed);
-    }, [queryClient, token, live, onTarget, startOver]);
+    }, [beside, token, live, onTarget, startOver]);
 
     // Crop: kept to a JPEG's grid where that keeps it lossless.
     const grid = useMemo(() => {
@@ -1264,10 +1263,14 @@ export function ImageEditor({
                   <Button
                       disabled={!savable}
                       onClick={requestSave}
-                      title={`${imageEditorWords.save} (${format('Mod+S')})`}
+                      title={`${toMine ? SAVE_TO_MINE : imageEditorWords.save} (${format('Mod+S')})`}
                   >
                       {saving ? <Spinner /> : <SaveIcon />}
-                      {saving ? imageEditorWords.saving : imageEditorWords.save}
+                      {saving
+                          ? imageEditorWords.saving
+                          : toMine
+                            ? SAVE_TO_MINE
+                            : imageEditorWords.save}
                   </Button>
               </div>,
               actions,
@@ -1741,7 +1744,7 @@ export function ImageEditor({
                                 void save({ ...copyAfterStale(stale.attempt), edit: stale.edit });
                             }}
                         >
-                            {imageEditorWords.copy}
+                            {toMine ? SAVE_TO_MINE : imageEditorWords.copy}
                         </Button>
                         {!gone && (
                             <Button
