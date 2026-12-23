@@ -181,7 +181,7 @@ class PhotoFamilyTest {
         server.node(folder).metadataEnvelope = name
         server.touch(folder)
         assertEquals(1, month())
-        assertEquals(mapOf(PhotoLoss.MISSING to 1), finder().lost())
+        assertTrue("it is in the folder, and lost", look() is PhotoFound.Goes)
     }
 
     /*

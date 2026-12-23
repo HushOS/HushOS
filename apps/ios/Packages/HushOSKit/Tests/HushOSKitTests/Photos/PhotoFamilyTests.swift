@@ -41,6 +41,7 @@ extension OnFakeDrive {
                 guard case .accepted = await phone.sync.sync(family.summary) else { throw FamilyFailure(message: "not accepted") }
             }
             await phone.vault.useMirror(try #require(Mirror(url: file)), page: 100)
+            server.rotations.feedBySequence = true
             server.keptRoute = { [unowned self] _, rest, sent, _ in
                 guard rest.suffix(2) == ["copies", "check"] else { return nil }
                 if refuses { return (404, ["code": "not-found", "message": "No."]) }
@@ -93,7 +94,6 @@ extension OnFakeDrive {
     @Test func aFileThatDoesNotOpenMayBeThePhoto() async throws {
         let here = try await Here()
         defer { here.phone.done() }
-        here.server.rotations.feedBySequence = true
         let id = try await here.sendFromOther()
         let name = try #require(here.server.node(id)).metadataEnvelope
         func change(_ edit: (inout [String: Any]) -> Void) { here.change(id, edit) }
@@ -127,7 +127,6 @@ extension OnFakeDrive {
     @Test func aFolderThatWasLetGoOfIsNotEmpty() async throws {
         let here = try await Here()
         defer { here.phone.done() }
-        here.server.rotations.feedBySequence = true
         try await here.sendFromOther()
         _ = try await here.phone.vault.pullArea(here.family.workspaceId.lowercased())
         try here.refusedElsewhere()
@@ -143,7 +142,6 @@ extension OnFakeDrive {
     @Test func aLostFileInAFolderThatDoesNotOpenIsNotJudged() async throws {
         let here = try await Here()
         defer { here.phone.done() }
-        here.server.rotations.feedBySequence = true
         let folder = try await here.other.vault.createFolder(in: here.family.rootId, name: "2026").id
         try await here.sendFromOther(in: folder)
         #expect(try await here.look() == .settled(Self.one))
@@ -154,7 +152,7 @@ extension OnFakeDrive {
         #expect(try await here.finder().lost() == [:])
         here.change(folder) { $0["metadataEnvelope"] = name }
         #expect(try await here.month() == 1)
-        #expect(try await here.finder().lost() == [.missing: 1])
+        guard case .goes = try await here.look() else { Issue.record("it is in the folder, and lost"); return }
     }
 
     /*
@@ -164,7 +162,6 @@ extension OnFakeDrive {
     @Test func aPhotoInAFolderNobodyToldOfMayBeThere() async throws {
         let here = try await Here()
         defer { here.phone.done() }
-        here.server.rotations.feedBySequence = true
         let folder = try await here.other.vault.createFolder(in: here.family.rootId, name: "2026").id
         here.server.rotations.unlisted = [folder]
         try await here.sendFromOther(in: folder)
@@ -181,7 +178,6 @@ extension OnFakeDrive {
     @Test func whatThisPhoneKeptIsNoAnswer() async throws {
         let here = try await Here()
         defer { here.phone.done() }
-        here.server.rotations.feedBySequence = true
         let id = try await here.sendFromOther()
         #expect(try await here.look() == .settled(Self.one))
         here.server.lock.withLock {
