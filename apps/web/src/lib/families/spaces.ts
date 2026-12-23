@@ -903,6 +903,11 @@ export function membersById(members: FamilyDetail['members']) {
 
 const FEED_INTERVAL_MS = 8_000;
 /*
+ * Where each family folder's feed was read to, by its client: every folder has numbers of its own, and one
+ * opened again goes on from here, as what was listed before may still be on screen.
+ */
+const readTo = new WeakMap<DriveClient, number>();
+/*
  * A family folder's listings stay fresh as one's own do (lib/drive/feed.ts): its
  * change feed is polled while the tab is visible, from the change sequence the
  * folder was opened at, a few pages a tick, and every folder a change touches
@@ -916,7 +921,6 @@ export function useAreaFeed(
     onRootChanged: () => void,
 ) {
     const queryClient = useQueryClient();
-    const cursor = useRef<number | null>(null);
     const rootChanged = useRef(onRootChanged);
     useEffect(() => {
         rootChanged.current = onRootChanged;
@@ -924,16 +928,22 @@ export function useAreaFeed(
     useEffect(() => {
         if (!opened) return;
         const { client, root } = opened;
-        // From where the folder was opened, never from nothing (that would replay its history).
-        cursor.current = Math.max(cursor.current ?? 0, opened.changeSeq);
+        // From where the folder was first opened, never from nothing (that would replay its history).
+        if (!readTo.has(client)) readTo.set(client, opened.changeSeq);
         let stopped = false;
         let timer: number | undefined;
         async function poll() {
-            let page = await client.changesSince(workspaceId, cursor.current!);
             for (let more = 0; ; more++) {
-                cursor.current = page.nextCursor;
+                const since = readTo.get(client)!;
+                const page = await client.changesSince(workspaceId, since);
+                // The server's history was put back from a backup, to before what was read here: on from
+                // where it stands now, and no listing stands (as in lib/drive/feed.ts).
+                const putBack = page.head < since;
+                readTo.set(client, putBack ? page.head : page.nextCursor);
+                if (putBack)
+                    void queryClient.invalidateQueries({ queryKey: [...driveKeys.all, 'folder'] });
                 const folders = new Set<string>();
-                let rootTouched = false;
+                let rootTouched = putBack;
                 for (const change of page.changes) {
                     if (change.kind === 'node') {
                         if (change.node.parentId) folders.add(change.node.parentId);
@@ -949,7 +959,6 @@ export function useAreaFeed(
                     void queryClient.invalidateQueries({ queryKey: driveKeys.folder(id) });
                 if (rootTouched) rootChanged.current();
                 if (!page.hasMore || more >= 5 || stopped) break;
-                page = await client.changesSince(workspaceId, cursor.current);
             }
         }
         async function tick() {
