@@ -854,8 +854,11 @@ public final class ApprovalInbox {
         let identity: @Sendable (SharedKeychain.Session) -> SharedKeychain.DeviceIdentity?
         let wire: @Sendable (SharedKeychain.Session) -> ApprovalWire
         let limit: PromptLimit
+        /* Returns once no registration of this phone is out for the session: its device key comes with that. */
+        var registered: @Sendable (SharedKeychain.Session) async -> Void = { _ in }
 
-        public static let stored = Source(session: { SharedKeychain.session }, identity: { DeviceApprovals.identity(for: $0) }, wire: { .signedIn($0) }, limit: .stored)
+        public static let stored = Source(session: { SharedKeychain.session }, identity: { DeviceApprovals.identity(for: $0) }, wire: { .signedIn($0) }, limit: .stored,
+                                          registered: { await DeviceRegistrations.shared.settled($0) })
     }
 
     public private(set) var prompts: [ApprovalPrompt] = []
@@ -863,6 +866,8 @@ public final class ApprovalInbox {
     @ObservationIgnored private let source: Source
     /* The session a look is out for, by its tag: one look at a time for each. */
     @ObservationIgnored private var loading: String?
+    /* The session whose registration a look waits for. */
+    @ObservationIgnored private var waiting: String?
     /* The session everything here is for. */
     @ObservationIgnored private var owner: String?
     /* Each request as it was first listed, before this phone opened it: what its reveal is checked against. */
@@ -886,9 +891,20 @@ public final class ApprovalInbox {
         return session
     }
 
+    /* `current`, which a phone just signed in is waited for: its key is on its way. */
+    private func registered() async -> SharedKeychain.Session? {
+        if let session = current() { return session }
+        guard let session = source.session(), waiting != session.tag else { return nil }
+        waiting = session.tag
+        await source.registered(session)
+        if waiting == session.tag { waiting = nil }
+        // Another session by now: its own look lists for it.
+        return source.session()?.tag == session.tag ? current() : nil
+    }
+
     public func load() async {
         // First, and whatever else is going on: a look still out for the last session must not keep its prompts on screen.
-        guard let session = current() else { return }
+        guard let session = await registered() else { return }
         guard loading != session.tag else { return }
         loading = session.tag
         defer { if loading == session.tag { loading = nil } }

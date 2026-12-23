@@ -305,7 +305,8 @@ tasks.withType<Test>().configureEach {
  * table per process, set by whichever class loader loaded the bindings last, and Robolectric loads
  * them again in its sandbox: in the shared test JVM a callback could reach the other loader's
  * objects (seen as garbled answers and a watchdog that never fired). `testDebugUnitTest` runs
- * everything else and then `testDebugForeignTraits`, which can also run alone. That task forks a
+ * everything else and then `testDebugForeignTraits`, which can also run alone. Asked for some tests only
+ * (`--tests`), it runs those and no others: the whole of the second task took longer than they did. That task forks a
  * JVM per test class: a Robolectric class there (FamilyArchivesTest) loads the bindings in its
  * sandbox, and beside a plain JUnit class in one JVM it would take the callbacks from it.
  *
@@ -328,8 +329,9 @@ afterEvaluate {
         // The Android plugin gives this to its own test task only; Robolectric's file descriptors need it.
         jvmArgs("--add-opens=java.base/java.io=ALL-UNNAMED")
     }
+    val some = gradle.startParameter.taskNames.any { it.startsWith("--tests") }
     unit.configure {
         foreign.forEach(filter::excludeTestsMatching)
-        finalizedBy(foreignTraits)
+        if (!some) finalizedBy(foreignTraits)
     }
 }

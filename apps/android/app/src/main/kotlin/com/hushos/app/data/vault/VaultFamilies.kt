@@ -447,9 +447,10 @@ internal fun Vault.openListed(node: NodeView): Opened = synchronized(this) {
 /*
  * Everything opened in these family folders, forgotten (the web's deleteMirrors): keys, opened rows and their ids in the
  * node-to-parent index, and the plaintext copies opened from them in any session. Only family folders: a member list
- * naming the personal drive never clears it here (its copies are never under a family folder's). The node ids.
+ * naming the personal drive never clears it here (its copies are never under a family folder's). The node ids. `rows`: the
+ * sealed rows kept in the mirror go too; false for a family only refused, whose rows wait there for a check to accept it.
  */
-internal fun Vault.forgetWorkspaces(ids: Collection<String>, words: String = FamilyWords.OPEN_AGAIN): Set<String> {
+internal fun Vault.forgetWorkspaces(ids: Collection<String>, words: String = FamilyWords.OPEN_AGAIN, rows: Boolean = true): Set<String> {
     // Invalidated first, then the copies deleted, under the lock family downloads write under: none writes after this.
     // Rows and keys dropped under it too, so an open that asked the ledger before this either lands first and is dropped
     // here, or finds the count moved and keeps nothing. Never this account's own drive, whatever a member list names.
@@ -461,8 +462,16 @@ internal fun Vault.forgetWorkspaces(ids: Collection<String>, words: String = Fam
         if (closed) return gone
         for (id in theirs) familyEpochs.compute(id.lowercase()) { _, old -> ((old?.first ?: 0L) + 1) to words }
         FamilyCopies.delete(context.cacheDir, context.filesDir, theirs)
-        // The sealed thumbnails kept of them too: one still on its way finds the count moved and is not kept (Vault.thumbnail).
-        runCatching { mirror.dropThumbnails(theirs) }
+        // The sealed thumbnails and rows kept of them too: what is still on its way finds the count moved and is not kept
+        // (Vault.thumbnail, FamilyMirror.commit).
+        val went = runCatching { familyMirror.letGo(theirs, rows) }.isSuccess
+        val named = theirs.mapTo(HashSet()) { it.lowercase() }
+        if (went) familyState.refusalsOwed.removeAll(named)
+        when {
+            went && rows -> rowsOwed.removeAll(named)
+            rows -> rowsOwed.addAll(named)
+            !went -> familyState.refusalsOwed.addAll(named)
+        }
         for (id in theirs) gone.addAll(nodes.forgetWorkspace(id))
         // Its zips, idle ones included, revoked in the same step as the count (by node too: a kept zip known only by
         // its node), and closed below, outside the lock: their keys don't wait for a next call to find the count moved.
@@ -472,6 +481,29 @@ internal fun Vault.forgetWorkspaces(ids: Collection<String>, words: String = Fam
     forgetParents(gone)
     if (theirs.isNotEmpty()) familyState.revoked()
     return gone
+}
+
+/*
+ * Whether no sealed row of these family folders is left in the mirror by a let-go that failed there, which is tried once
+ * more. Asked before the record that names them goes: without it nothing would find those rows again.
+ */
+internal fun Vault.rowsGone(ids: Collection<String>): Boolean = synchronized(familyCopiesLock) {
+    val owed = ids.map { it.lowercase() }.filter { it in rowsOwed }
+    // An ended session deletes nothing: what is there now may be the next one's.
+    if (owed.isEmpty() || closed) return true
+    runCatching { familyMirror.letGo(owed) }.onSuccess { owed.toSet().let { rowsOwed.removeAll(it); familyState.refusalsOwed.removeAll(it) } }.isSuccess
+}
+
+/*
+ * Whether the mirror knows of every refusal of these family folders (null: of every one), trying again the ones it wouldn't
+ * take: until it does, the copy keeps its mark, and what another vault asked for before the refusal may still be kept. No sealed
+ * row goes by it.
+ */
+internal fun Vault.refusalsKept(ids: Collection<String>? = null): Boolean = synchronized(familyCopiesLock) {
+    val owed = ids?.map { it.lowercase() }?.filter { it in familyState.refusalsOwed } ?: familyState.refusalsOwed.toList()
+    // An ended session's are nobody's: the store is emptied with it, and what is there now may be the next one's.
+    if (owed.isEmpty() || closed) return true
+    runCatching { familyMirror.letGo(owed, rows = false) }.onSuccess { familyState.refusalsOwed.removeAll(owed.toSet()) }.isSuccess
 }
 
 /*

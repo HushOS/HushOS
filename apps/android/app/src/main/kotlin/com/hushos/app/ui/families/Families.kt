@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.height
 import com.hushos.app.ui.account.SettingsGroup
 import com.hushos.app.ui.EmptyState
 import com.hushos.app.ui.LocalFootBars
-import com.hushos.app.ui.namedField
+import com.hushos.app.ui.NameField
 import com.hushos.app.ui.AddButton
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.platform.LocalDensity
@@ -872,19 +872,16 @@ private fun NewFolderDialog(model: DriveViewModel, ask: NewFolderAsk, family: St
 /* The web's RenameFamilyDialog: the name prefilled, Save; its refusal stays on it. */
 @Composable
 private fun RenameFamilyDialog(model: DriveViewModel, ask: FamilyRenameAsk) {
-    val alpine = Alpine.colors
     val families = model.families
+    val ready = !ask.busy && ask.name.isNotBlank() && ask.name.trim() != ask.was
     androidx.compose.material3.AlertDialog(
         onDismissRequest = { families.dismissRenameFamily() },
         title = { Text("Rename family") },
         text = {
-            val name = namedField(ask.name) { families.typeRenameFamily(it) }
-            androidx.compose.material3.OutlinedTextField(value = name.value, onValueChange = name.onValueChange, singleLine = true,
-                label = { Text("Name") }, isError = ask.error != null, enabled = !ask.busy,
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words),
-                supportingText = ask.error?.let { words -> { Text(words, color = alpine.danger) } })
+            NameField(ask.name, { families.typeRenameFamily(it) }, ask.error, canSave = ready, onSave = { families.confirmRenameFamily() },
+                enabled = !ask.busy, capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words)
         },
-        confirmButton = { TextButton(onClick = { families.confirmRenameFamily() }, enabled = !ask.busy && ask.name.isNotBlank() && ask.name.trim() != ask.was) { Text(if (ask.busy) "Saving" else "Save") } },
+        confirmButton = { TextButton(onClick = { families.confirmRenameFamily() }, enabled = ready) { Text(if (ask.busy) "Saving" else "Save") } },
         dismissButton = { TextButton(onClick = { families.dismissRenameFamily() }, enabled = !ask.busy) { Text("Cancel") } },
     )
 }
@@ -892,19 +889,16 @@ private fun RenameFamilyDialog(model: DriveViewModel, ask: FamilyRenameAsk) {
 /* The web's RenameFamilyFolderDialog: the name prefilled, Save; its refusal stays on it. */
 @Composable
 private fun RenameFolderDialog(model: DriveViewModel, ask: FolderRenameAsk) {
-    val alpine = Alpine.colors
     val families = model.families
+    val ready = !ask.busy && ask.name.isNotBlank() && ask.name.trim() != ask.was
     androidx.compose.material3.AlertDialog(
         onDismissRequest = { families.dismissRenameFolder() },
         title = { Text("Rename family folder") },
         text = {
-            val name = namedField(ask.name) { families.typeRenameFolder(it) }
-            androidx.compose.material3.OutlinedTextField(value = name.value, onValueChange = name.onValueChange, singleLine = true,
-                label = { Text("Name") }, isError = ask.error != null, enabled = !ask.busy,
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences),
-                supportingText = ask.error?.let { words -> { Text(words, color = alpine.danger) } })
+            NameField(ask.name, { families.typeRenameFolder(it) }, ask.error, canSave = ready, onSave = { families.confirmRenameFolder() },
+                enabled = !ask.busy, capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences)
         },
-        confirmButton = { TextButton(onClick = { families.confirmRenameFolder() }, enabled = !ask.busy && ask.name.isNotBlank() && ask.name.trim() != ask.was) { Text(if (ask.busy) "Saving" else "Save") } },
+        confirmButton = { TextButton(onClick = { families.confirmRenameFolder() }, enabled = ready) { Text(if (ask.busy) "Saving" else "Save") } },
         dismissButton = { TextButton(onClick = { families.dismissRenameFolder() }, enabled = !ask.busy) { Text("Cancel") } },
     )
 }

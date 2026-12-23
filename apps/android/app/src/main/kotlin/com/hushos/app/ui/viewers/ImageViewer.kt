@@ -317,6 +317,47 @@ private fun animation(bytes: ByteArray): PageShown? = runCatching {
     (drawable as? android.graphics.drawable.AnimatedImageDrawable)?.let { PageShown.Animated(it) }
 }.getOrNull()
 
+/*
+ * The person's own pictures opened last, decoded, so that one opened again is there at once: in memory only, for one vault,
+ * gone with it (a sign-out, a lock), with the drive, and when the app leaves the screen. Up to the largest picture the viewer
+ * draws, in all. Only of their own drive: what somebody shares, a family's and a link's may have ended or been replaced
+ * without this phone knowing, which only a read finds out.
+ */
+class LastPictures<P>(private val limit: Long = ViewerPages.LONGEST_SIDE.toLong() * ViewerPages.LONGEST_SIDE * 4) {
+    /* A read of a picture that may be kept, from before it began. */
+    class Reading internal constructor(internal val key: String, internal val round: Int)
+    private class Held<P>(val picture: P, val bytes: Long)
+    private val held = LinkedHashMap<String, Held<P>>()
+    /* How often everything went: what a read began before that brings is never put in after. */
+    private var round = 0
+
+    private fun key(item: Opened, own: String?): String? {
+        if (own == null || !item.node.workspaceId.equals(own, ignoreCase = true)) return null
+        return item.node.currentVersion?.id?.let { "${ViewerPages.key(item)}@$it" }
+    }
+
+    /* None for a row from before the last save here either: the read says so. */
+    fun of(item: Opened, own: String?): P? {
+        val key = key(item, own) ?: return null
+        if (com.hushos.app.data.vault.SavedHere.behind(item.node)) return null
+        return held.remove(key)?.also { held[key] = it }?.picture
+    }
+
+    fun reading(item: Opened, own: String?): Reading? = key(item, own)?.let { Reading(it, round) }
+
+    fun keep(reading: Reading, picture: P, bytes: Long) {
+        if (reading.round != round) return
+        held.remove(reading.key)
+        if (bytes > limit) return
+        held[reading.key] = Held(picture, bytes)
+        val oldest = held.values.iterator()
+        var all = held.values.sumOf { it.bytes }
+        while (all > limit) { all -= oldest.next().bytes; oldest.remove() }
+    }
+
+    fun clear() { round++; held.clear() }
+}
+
 private sealed interface PageShown {
     data object Loading : PageShown
     data class Picture(val image: ImageBitmap) : PageShown
@@ -445,7 +486,7 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
                     ) { index ->
                         val page = pages[index]
                         val key = ViewerPages.key(page)
-                        ViewerPage(model, page, viewing, onZoomed = { zoomed[key] = it }, openWith = { openInAnotherApp(page) },
+                        ViewerPage(model, page, viewing, state.thumbnails[com.hushos.app.ui.drive.thumbnailKey(page)], onZoomed = { zoomed[key] = it }, openWith = { openInAnotherApp(page) },
                             unreadable = { if (key == tapped && !handed) { handed = true; handOver(page) } })
                     }
                     // Who can open it, as iOS's foot says; its size and date are in Info.
@@ -512,14 +553,14 @@ private fun ViewerMarks(model: DriveViewModel, state: DriveState, row: Opened) {
 }
 
 @Composable
-private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, onZoomed: (Boolean) -> Unit, openWith: () -> Unit,
+private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, thumbnail: ByteArray?, onZoomed: (Boolean) -> Unit, openWith: () -> Unit,
                        /* The bytes aren't what the name says: called once read, before the page says so. */
                        unreadable: suspend () -> Unit) {
     val alpine = Alpine.colors
     val kind = ViewerPages.kindOf(item)
     val version = item.node.currentVersion?.id
     var attempt by remember(item.id) { mutableIntStateOf(0) }
-    var shown by remember(item.id, version, attempt) { mutableStateOf<PageShown>(PageShown.Loading) }
+    var shown by remember(item.id, version, attempt) { mutableStateOf<PageShown>(if (kind == ViewerPages.Kind.IMAGE) model.lastPicture(item, viewing)?.let { PageShown.Picture(it) } ?: PageShown.Loading else PageShown.Loading) }
     // A PDF's renderer is this page's from the moment it is shown until the page goes; an animation stops with it.
     DisposableEffect(item.id, version, attempt) {
         onDispose {
@@ -528,6 +569,8 @@ private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, on
         }
     }
     LaunchedEffect(item.id, version, attempt) {
+        if (shown is PageShown.Picture) return@LaunchedEffect
+        val reading = if (kind == ViewerPages.Kind.IMAGE) model.readingPicture(item, viewing) else null
         shown = try {
             val bytes = model.viewerBytes(item, viewing)
             var made: PageShown? = null
@@ -540,6 +583,7 @@ private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, on
                     } ?: PageShown.Undecodable
                 }
                 if (made == PageShown.Undecodable && kind == ViewerPages.Kind.TEXT) unreadable()
+                (made as? PageShown.Picture)?.let { picture -> reading?.let { model.keepPicture(it, picture.image) } }
                 made!!.also { made = null }
             } finally {
                 (made as? PageShown.Pdf)?.document?.close()
@@ -554,7 +598,7 @@ private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, on
         }
     }
     when (val now = shown) {
-        PageShown.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = alpine.primary) }
+        PageShown.Loading -> PageComing(item, thumbnail.takeIf { kind == ViewerPages.Kind.IMAGE })
         is PageShown.Picture -> ZoomableImage(now.image, item.name, onZoomed)
         // An animated GIF or WebP plays, fitted; it doesn't zoom (the pager keeps the finger).
         is PageShown.Animated -> androidx.compose.ui.viewinterop.AndroidView(
@@ -567,6 +611,17 @@ private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, on
         is PageShown.TooLarge -> Notice(ArchiveWords.tooLarge(now.size)) { Button(onClick = openWith) { Text(OPEN_ELSEWHERE) } }
         PageShown.Undecodable -> Notice(ArchiveWords.CANT_SHOW) { Button(onClick = openWith) { Text(OPEN_ELSEWHERE) } }
         is PageShown.Failed -> Notice(ArchiveWords.CANT_SHOW, now.message) { OutlinedButton(onClick = { attempt++ }) { Text(ArchiveWords.TRY_AGAIN) } }
+    }
+}
+
+/* A page on its way: a picture's thumbnail where the picture will be, with a spinner once it takes a moment; else the spinner. */
+@Composable
+private fun PageComing(item: Opened, thumbnail: ByteArray?) {
+    val small = remember(thumbnail) { thumbnail?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
+    val late by androidx.compose.runtime.produceState(small == null) { kotlinx.coroutines.delay(700); value = true }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        small?.let { Image(it, contentDescription = item.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
+        if (late || small == null) CircularProgressIndicator(color = Alpine.colors.primary)
     }
 }
 

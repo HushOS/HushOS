@@ -40,11 +40,12 @@ extension Vault {
         var cursor = ref.nodeId
         for _ in 0 ..< 256 {
             let at = NodeRef(workspaceId: ref.workspaceId, nodeId: cursor)
+            // Its newest row didn't open here (a key change on its way): whatever the one held says, nothing vouches for it.
+            if waits(index, at.workspaceId, at.nodeId) { return .unknown }
             // A refill that left it out names no deletion: the thing itself is asked about, a folder above it decides nothing.
             if removedRows.contains(at) { return !omittedRows.contains(at) ? .gone : item == nil ? .unnamed : .unknown }
-            // Its newest row didn't open here (a key change on its way): whatever it says, nothing vouches for it yet.
-            if index.waiting[at.nodeId] != nil { return .unknown }
-            guard let row = trustedRow(at) else { return item == nil ? .unnamed : .unknown }
+            // One the feed has under a folder that isn't here, or is gone, was never opened: it isn't left out.
+            guard let row = trustedRow(at) else { return item == nil && index.feed.place(id: at.nodeId) == nil ? .unnamed : .unknown }
             if row.node.trashedAt != nil { return .gone }
             let found = item ?? row
             item = found
@@ -69,18 +70,18 @@ extension Vault {
 
     /* How many live items in this family folder, at any depth, don't open here: what keeping it leaves out. */
     public func familyUnreadable(under folder: NodeRef) -> Int {
-        guard let waiting = areaIndexes[folder.workspaceId]?.waiting else { return 0 }
+        guard let index = areaIndexes[folder.workspaceId] else { return 0 }
         func isInside(_ row: NodeView) -> Bool {
             var above = row.parentId?.lowercased()
             for _ in 0 ..< 256 {
                 guard let id = above else { return false }
                 if id == folder.nodeId { return true }
-                above = (trustedRow(NodeRef(workspaceId: folder.workspaceId, nodeId: id))?.node ?? waiting[id])?.parentId?.lowercased()
+                above = index.feed.place(id: id)?.parent?.lowercased()
             }
             return false
         }
-        return waiting.values.filter { row in
-            guard row.trashedAt == nil, isInside(row) else { return false }
+        return unopened(folder.workspaceId).filter { row in
+            guard isInside(row) else { return false }
             // Only its own row: one that waits for a key change is on its way.
             do { _ = try open(row); return false } catch { return Damage.explains(error) }
         }.count

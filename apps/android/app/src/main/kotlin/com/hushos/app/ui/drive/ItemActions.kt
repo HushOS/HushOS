@@ -13,6 +13,7 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.foundation.selection.selectable
 import com.hushos.app.ui.AccessText
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.NameField
 import com.hushos.app.ui.EmptyState
 import com.hushos.app.ui.FieldHeight
 import com.hushos.app.ui.LocalInfo
@@ -412,7 +413,8 @@ fun FolderColourDialog(folders: List<Opened>, onPick: (String?) -> Unit, onDismi
 /* Rename: one field, the same clash message as iOS and the web. */
 @Composable
 fun RenameDialog(model: DriveViewModel, state: DriveState, item: Opened, dismiss: () -> Unit) {
-    var name by rememberSaveable { mutableStateOf(item.name) }
+    // Names stay in memory: saved state is written outside the app.
+    var name by retain { mutableStateOf(item.name) }
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val clean = name.trim()
     val siblings = item.node.parentId?.let { state.folders[it] }.orEmpty()
@@ -426,11 +428,7 @@ fun RenameDialog(model: DriveViewModel, state: DriveState, item: Opened, dismiss
         onDismissRequest = dismiss,
         title = { Text("Rename") },
         text = {
-            OutlinedTextField(
-                value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Name") }, isError = error != null,
-                supportingText = error?.let { { Text(it) } },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { if (error == null) save() }),
-            )
+            NameField(name, { name = it }, error, canSave = error == null, onSave = save, isFile = !item.isFolder)
         },
         confirmButton = { TextButton(enabled = error == null, onClick = save) { Text("Rename") } },
         dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
@@ -994,6 +992,8 @@ fun ItemTagsSheet(model: DriveViewModel, state: DriveState, items: List<Opened>,
     val family = workspaceId?.takeIf { model.families.isFamilyWorkspace(it) }?.let { model.families.familyNameOf(it) }
     // Null while a family folder's list loads or when it didn't open: nothing is offered then, never another place's list.
     val read = if (workspaceId == null) state.tags else state.tagsIn(workspaceId)
+    // Ticked, added to and saved only once the server gave it: until then this phone's copy is looked at.
+    val settled = read != null && model.tagsRead(workspaceId)
     val failed = workspaceId?.let { state.familyTags[it.lowercase()] } as? FamilyTags.Unavailable
     val registry = read ?: com.hushos.app.data.drive.TagRegistry.empty()
     val carried = { tagId: String -> items.count { tagId in registry.tagsOf(it.id).map { t -> t.id } } }
@@ -1007,9 +1007,9 @@ fun ItemTagsSheet(model: DriveViewModel, state: DriveState, items: List<Opened>,
     val typed = query.trim()
     val shown = registry.tags.filter { it.name.contains(typed, ignoreCase = true) }
     val add = {
-        if (typed.isNotEmpty() && read != null) {
+        if (typed.isNotEmpty() && settled) {
             val name = typed; query = ""
-            model.editTags(workspaceId) { list -> val tag = list.add(name, colour); choice = choice + (tag.id to true) }
+            model.changeTag(workspaceId) { list -> val tag = list.add(name, colour); choice = choice + (tag.id to true) }
         }
     }
     if (managing) { Sheet(onDismissRequest = { managing = false }, full = true) { TagsScreen(model, state, browse = false) { managing = false } }; return }
@@ -1024,29 +1024,29 @@ fun ItemTagsSheet(model: DriveViewModel, state: DriveState, items: List<Opened>,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { add() }),
                     fill = alpine.fill, modifier = Modifier.weight(1f),
                 )
-                FilledTonalButton(enabled = typed.isNotEmpty() && read != null, onClick = add, modifier = Modifier.padding(start = AlpineSpace.S2).height(FieldHeight)) { Text("Add") }
+                FilledTonalButton(enabled = typed.isNotEmpty() && settled, onClick = add, modifier = Modifier.padding(start = AlpineSpace.S2).height(FieldHeight)) { Text("Add") }
             }
             // The colour a new tag gets. The swatches' own 5dp inset spaces them, so eight 44dp targets fit one line on a phone.
             FlowRow(Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S2)) {
                 for (c in OFFERED_TAG_COLOURS) Swatch(c, selected = colour == c) { colour = c }
             }
             // My files' own reason is in the message every page shows; a family folder's is said here.
-            val unread = failed != null || (family == null && state.tagsRead == false)
+            val unread = failed != null || (family == null && state.tagsRead == false && registry.tags.isEmpty())
             if (unread) Column(Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S3)) {
                 val place = model.families.tagPlaces().firstOrNull { it.workspaceId.equals(workspaceId, ignoreCase = true) }
                 Text(if (place == null) "Your tags couldn’t be opened" else "The tags in ${place.name} couldn’t be opened", style = MaterialTheme.typography.bodyLarge)
                 failed?.let { Text(it.words, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted) }
-            } else if (read == null) com.hushos.app.ui.SkeletonRows(2)
-            if (read != null && shown.none { it.name.equals(typed, ignoreCase = true) } && typed.isNotEmpty()) SheetRow("Add “$typed”", Icons.Outlined.Add) { add() }
+            } else if (!settled && registry.tags.isEmpty()) com.hushos.app.ui.SkeletonRows(2)
+            if (settled && shown.none { it.name.equals(typed, ignoreCase = true) } && typed.isNotEmpty()) SheetRow("Add “$typed”", Icons.Outlined.Add) { add() }
             for (tag in shown) {
                 val on = stateOf(tag.id)
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp).background(if (on == ToggleableState.On) alpine.tint else Color.Transparent)
-                        .clickable(role = Role.Checkbox) { choice = choice + (tag.id to (on != ToggleableState.On)) }.padding(horizontal = AlpineSpace.S6),
+                        .clickable(enabled = settled, role = Role.Checkbox) { choice = choice + (tag.id to (on != ToggleableState.On)) }.padding(horizontal = AlpineSpace.S6),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // The box is the control and the dot belongs to the name: a list's 16dp between them, 8dp from dot to name.
-                    androidx.compose.material3.TriStateCheckbox(state = on, onClick = null)
+                    androidx.compose.material3.TriStateCheckbox(state = on, onClick = null, enabled = settled)
                     Spacer(Modifier.width(AlpineSpace.S4))
                     TagDot(tag.colour, 10.dp)
                     Text(tag.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f).padding(start = AlpineSpace.S2))
@@ -1059,9 +1059,9 @@ fun ItemTagsSheet(model: DriveViewModel, state: DriveState, items: List<Opened>,
                 TextButton(onClick = { managing = true }) { Text("Manage tags") }
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = dismiss) { Text("Cancel") }
-                Button(enabled = read != null, onClick = {
+                Button(enabled = settled, onClick = {
                     val changes = choice.filterValues { it != null }
-                    if (changes.isNotEmpty()) model.editTags(workspaceId) { list ->
+                    if (changes.isNotEmpty()) model.changeTag(workspaceId) { list ->
                         for (item in items) {
                             val now = list.tagsOf(item.id).map { it.id }.toMutableSet()
                             for ((id, on) in changes) if (on == true) now.add(id) else now.remove(id)

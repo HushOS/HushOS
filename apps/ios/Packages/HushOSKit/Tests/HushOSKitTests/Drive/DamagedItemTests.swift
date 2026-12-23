@@ -845,6 +845,7 @@ extension OnFakeDrive {
     @Test func aFamilysFolderIsListedAndItsFeedGoesOnPastWhatIsDamaged() async throws {
         let s = try await FamilyFilesSourceTests.source()
         defer { s.phone.done() }
+        s.server.lock.withLock { s.server.rotations.feedBySequence = true }
         _ = try await s.source.folders()
         let f = s.family
         let bytes = base64urlEncode(bytes: Data(repeating: 1, count: 312))
