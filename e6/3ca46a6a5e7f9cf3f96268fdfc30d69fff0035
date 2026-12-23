@@ -1,0 +1,91 @@
+.github/workflows/fuzz.yml
+  s_4677cab5ae2f49::t_3a9b53beb26df8 204-205
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_dce8b789c89952 72,103-105,248-257
+crates/hushos-core/fixtures/past-cases.json
+  s_4677cab5ae2f49::t_08b539b201128e 788-873,3511,3518,3530,3541-3552,3563-3583,3585-3602,3607,3614-3615,3626,3638-3642,3693,3703,3710,3733,3747,3752,3759-3760,3771,3782-3788,3843,3850,3862,3873-3884,3895-3896,3908,3920,3932-4208,4215,4309,4375,4443,4499,4511,4578,4669,4753,4765,4777,4821-4945,4950,4957,4969,4981,5070,5082,5094,5183,5195,5207,5211,5214,5274,5286,5298,5359,5371,5467,5479,5491,5575,5587,5599,5683,5695,5707,5791,5803,5815,5879,5891,5989,6001,6013,6080,6092,6188,6192,6195,6200,6284,6288,6291,6296,6310,6386,6398,6410,6514,6526,6538,6615,6627,6712-6928,6935,6947,7051,7147,7159,7236,7248,7325,7337,7349,7420,7432,7460,7509,7521,7549,7598,7610,7638,7699,7711,7799,7845,7879,7884,7905,7910,7951,7956,7959,7962,8002,8048,8089,8094,8140,8186,8232,8278,8324,8359,8395,8528,8533
+crates/hushos-core/fuzz/Cargo.toml
+  s_4677cab5ae2f49::t_3a7c0f675c4a8e 219-232
+crates/hushos-core/fuzz/fuzz_targets/past.rs
+  s_4677cab5ae2f49::t_47df5cc969ffd9 1-3
+crates/hushos-core/fuzz/fuzz_targets/ring.rs
+  s_4677cab5ae2f49::t_bc5c893006fc10 1-3
+crates/hushos-core/fuzz/src/targets.rs
+  s_4677cab5ae2f49::t_29aba9ccc4f34f 44-45,72-73,1924-1970,2872-2886
+crates/hushos-core/src/drive.rs
+  s_4677cab5ae2f49::t_8220f48f91347e 20-22,27
+crates/hushos-core/src/drive/history.rs
+  s_4677cab5ae2f49::t_ae42065c35e57b 20-21,36-45,197-232
+crates/hushos-core/src/drive/kept.rs
+  s_4677cab5ae2f49::t_20b047a7b9f370 20,1037-1052
+crates/hushos-core/src/drive/past.rs
+  s_4677cab5ae2f49::t_35a70a7223edf8 1-752
+crates/hushos-core/src/drive/past_cases.rs
+  s_4677cab5ae2f49::t_857115a60a55ea 1-296
+crates/hushos-core/src/drive/replaced.rs
+  s_4677cab5ae2f49::t_07f6d0cece7d7b 24-25,43-44,47-49,55,60-67,81,109-110,127,141,160-161,221-223,252-256,319-322,339-341,353,366,418,494-516,528,530,539-545,549,552,554-560,573,587,595,599,605-606,608,616,633,647-652,656,665-666,695,701-702,707-709,805
+crates/hushos-core/src/drive/ring.rs
+  s_4677cab5ae2f49::t_0443cec09daf86 1-953
+crates/hushos-core/src/drive/walk_looks.rs
+  s_4677cab5ae2f49::t_382dcefcea57f9 573,831,965-966
+crates/hushos-core/src/groups/area_ledger.rs
+  s_4677cab5ae2f49::t_9343a40c905bc3 56,64-65,70-71,443-444,933,1425-1428,1512-1518,2017,2231-2299,2741-2744,2746,2750,2762-2773,2790-2791,2793,2810-2811,3597,4629
+crates/hushos-core/src/groups/area_ledger/tests/past.rs
+  s_4677cab5ae2f49::t_2bdd9cca272d56 1-399
+crates/hushos-core/src/groups/group_verdicts.rs
+  s_4677cab5ae2f49::t_d00156319f951e 17,20-21,23,151-201,360-390
+crates/hushos-core/src/groups/replaced_look.rs
+  s_4677cab5ae2f49::t_a1a6f7002ee26b 20,25,29-31,34-36,105,107-110,231-234,297-312,393,454-455,472,486,516-525,544-545,652-663,734,749-769
+crates/hushos-core/src/groups/roster_calls/removal.rs
+  s_4677cab5ae2f49::t_532c0045addbae 682
+crates/hushos-core/src/groups/roster_calls/tests.rs
+  s_4677cab5ae2f49::t_ad4724ee8955f2 1709
+crates/hushos-core/src/groups/rotation_records.rs
+  s_4677cab5ae2f49::t_cb1aa833f5b73d 33,35,39,198-202,314-319,479-480,485,809-856
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_b916f5d451c0cd 50-53,58
+crates/hushos-core/tests/common/removal_calls.rs
+  s_4677cab5ae2f49::t_bb5b1b22bf35fa 153
+crates/hushos-core/tests/common/replaced.rs
+  s_4677cab5ae2f49::t_fa5d63ec886b93 9-10,32-33,45-47,70,73-97,131-149
+crates/hushos-core/tests/common/rotations.rs
+  s_4677cab5ae2f49::t_da6a7d9c429876 326,792
+crates/hushos-core/tests/past_cases.rs
+  s_4677cab5ae2f49::t_5f47fba87fd8ba 1-41
+packages/crypto/fuzz/fixtures.ts
+  s_4677cab5ae2f49::t_fd7323e147d744 60-61
+packages/crypto/fuzz/jazzer.ts
+  s_4677cab5ae2f49::t_d9677bc17a6f8a 41-42
+packages/crypto/fuzz/run.ts
+  s_4677cab5ae2f49::t_9500528e85fc41 120-122
+packages/crypto/fuzz/seeds.ts
+  s_4677cab5ae2f49::t_da760236dcbe2b 18,863-869
+packages/crypto/fuzz/verdicts.ts
+  s_4677cab5ae2f49::t_2be2a90aae9239 68-76,206-207,2206-2209,2501-2774,2782-2784,2786,2819,2821-2822,2824-2832,2835,2837,2859-2867
+packages/crypto/scripts/past-cases.ts
+  s_4677cab5ae2f49::t_97eb22e436a0e2 413-426,895-903,940-948,1038-1046,1178-1191
+packages/crypto/src/drive/past-cases.test.ts
+  s_4677cab5ae2f49::t_c1eef2e31af98f 4-10,13,19,21,23-27,30-31,34-35
+packages/crypto/src/drive/past-testkit.ts
+  s_4677cab5ae2f49::t_aaf5a7dfc5b74a 1-162
+packages/crypto/src/drive/replaced-history.ts
+  s_4677cab5ae2f49::t_3e729a7c27bf41 18-19
+packages/crypto/src/drive/ring.ts
+  s_4677cab5ae2f49::t_448fe3d9f44215 30-31
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e63ca46a6a5e7f9cf3f96268fdfc30d69fff0035",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
