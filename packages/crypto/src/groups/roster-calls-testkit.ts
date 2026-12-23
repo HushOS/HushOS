@@ -285,6 +285,7 @@ export async function session(
                 signer: () => ({
                     userId: who.userId,
                     signingKey: who.signer.signingKey,
+                    keyVersion: who.keyVersion,
                     hybridKeys: () => ({
                         signingKey: who.signer.signingKey.slice(),
                         mlDsaSecretKey: who.signer.mlDsaSecretKey.slice(),

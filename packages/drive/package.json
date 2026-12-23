@@ -23,6 +23,7 @@
         "./journal": "./src/journal.ts",
         "./mirror": "./src/mirror.ts",
         "./openers": "./src/openers.ts",
+        "./people": "./src/people.ts",
         "./catalogue": "./src/catalogue.ts",
         "./tags": "./src/tags.ts",
         "./backup": "./src/backup.ts",

@@ -353,12 +353,22 @@ export async function pinAfterSuccession(
  * key, and the served ML-DSA key only if its digest is the pin's. Keys the pin
  * followed a succession from were replaced because they may be exposed, so a
  * share signed with one waits for the granter to seal it again ("Ask them to
- * share it again"). Null when the served ML-DSA key is not the pinned one.
+ * share it again"). The link of their own upgrade goes along for the worker to check: a share
+ * signed with the keys that one replaced still opens. Null when the served ML-DSA key is not
+ * the pinned one.
  */
-export async function granterKeysOf(pin: Pin, served: Pick<ServedIdentity, 'mlDsaPublicKey'>) {
+export async function granterKeysOf(
+    pin: Pin,
+    served: Pick<ServedIdentity, 'keyVersion' | 'mlDsaPublicKey' | 'upgrade'>,
+) {
     if (!pin.mlDsaPublicKeyHash || !served.mlDsaPublicKey) return null;
     if ((await digestOf(served.mlDsaPublicKey)) !== pin.mlDsaPublicKeyHash) return null;
-    return { signingPublicKey: pin.signingPublicKey, mlDsaPublicKey: served.mlDsaPublicKey };
+    return {
+        keyVersion: pin.keyVersion ?? served.keyVersion,
+        signingPublicKey: pin.signingPublicKey,
+        mlDsaPublicKey: served.mlDsaPublicKey,
+        ...(served.upgrade ? { upgrade: served.upgrade } : {}),
+    };
 }
 
 /*
