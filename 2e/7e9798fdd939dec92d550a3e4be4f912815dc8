@@ -1,0 +1,31 @@
+apps/web/src/lib/api/auth.server.ts
+  s_4677cab5ae2f49::t_33a40a9478a8ff 12,95,102,115,139,162-166,183,197,228,246,279,296-300,314,328,397,410,757-760,765-769,779,795,817,831,840,856-860
+apps/web/src/lib/api/client-minimums.test.ts
+  s_4677cab5ae2f49::t_fa8c5c7f17c97c 1-139
+apps/web/src/lib/api/shared.server.ts
+  s_4677cab5ae2f49::t_c74de900acef8d 27,339-359,986,1010-1015
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_374c05abb6dae9 3,10,16,79,102,145,148-150,152,174,197,208,211,219,225,241,246-247,257,259,361,363-365,409-410,415,491,500,616,618-621,625-630,637,639,645-648,650,657-658,681,690,694,704,709,713-732
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_d23213e041d57b 1737-1738,1740-1742
+packages/auth/src/tokens.ts
+  s_4677cab5ae2f49::t_82af4a39f8d46e 57,89
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_0ba0067d6606d2 325-326,356
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2e7e9798fdd939dec92d550a3e4be4f912815dc8",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
