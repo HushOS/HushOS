@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import os
 @testable import HushOSKit
 import Testing
 
@@ -213,6 +214,11 @@ import Testing
         unsent.note("a", name: "Trip", folder: "top")
         unsent.note("a", name: "Paris", folder: "top")
         #expect(unsent.read() == [.init(id: "a", name: "Paris", folder: "top")])
+        // The phone is full: the list from before is still there, and only emptying it takes no room.
+        let full = OSAllocatedUnfairLock(initialState: true)
+        DiskUnsent(file: file, writes: { write in if !full.withLock({ let was = $0; $0 = false; return was }) { write() }; return true }).note("b", name: "Day 1", folder: "top")
+        #expect(unsent.read() == nil)
+        unsent.note("a", name: "Paris", folder: "top")
         // Another account's by now, or nobody's.
         DiskUnsent(file: file, writes: { write in write(); return false }).note("c", name: "Late", folder: "top")
         #expect(!FileManager.default.fileExists(atPath: file.path))

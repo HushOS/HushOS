@@ -2253,6 +2253,8 @@ extension OnFakeDrive {
         _ = try await vault.listChildren(of: server.a)
         let served = server.intercept
         let refusing = OSAllocatedUnfairLock(initialState: true)
+        // Nothing new of the file in the feed, so only its folder's answer says anything of it.
+        drive.feed.hide([server.f])
         for ask in [{ try await vault.list(server.a) == nil }, { try await vault.now(server.f) == nil }] as [() async throws -> Bool] {
             refused.refusal.heard(refused.owner)
             refusing.withLock { $0 = true }

@@ -231,6 +231,9 @@ import os
         list.note("sent", name: "Sent", folder: "top")
         list.sent("sent")
         #expect(await !FilesDomain.unsent(list, at: url))
+        // Nobody knows what is on a list that can't be read.
+        try Data("[".utf8).write(to: base.appendingPathComponent("unsent.json"))
+        #expect(await FilesDomain.unsent(list, at: url))
     }
 
     /* The system's list as it comes. Fails if one with something in it, one that goes on, or one that broke off is taken for empty. */
