@@ -3144,7 +3144,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * Whether this account's word on a file's photo goes into its record, as the server takes one that comes with a new version
      * (nameToPublish in packages/db/src/drive.ts) and as the web asks: it owns the drive, manages the family, or sealed the name
      * there now. Decided by who saves and who sealed the name, so it says nothing of what the file is. Null while the family's
-     * member list isn't known here.
+     * member list isn't known here. Which drive is one's own always is: a save and what is owed run inside a write, which has asked
+     * the server for it first.
      */
     private fun saysPhoto(node: NodeView): Boolean? {
         if (node.metadataSigner?.id.equals(api.session.userId, ignoreCase = true)) return true
