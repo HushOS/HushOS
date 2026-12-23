@@ -1,0 +1,21 @@
+apps/android/docs/families.md
+  s_43e3996bb9ab94::t_0454c7943ddd3b 430-432,443
+apps/ios/docs/families.md
+  s_43e3996bb9ab94::t_5a38102a1639b4 306,310-312
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "12f857d06eafab2b5d9b0e0796866c44e87e3bac",
+  "prompts": {},
+  "sessions": {
+    "s_43e3996bb9ab94": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a465-b445-7c83-bbb5-b731fdc5407a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
