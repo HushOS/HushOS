@@ -1687,12 +1687,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * Rotations that stopped before they finished, tried again; one whose item is gone is forgotten. Returns how many finished.
-     * Throws `KeysNeedUpdate` when the server takes none of them from this version of the app.
+     * Throws `KeysNeedUpdate`, once all were tried, when the server refused some because this version of the app is too old.
      */
     fun finishRotations(): Int {
         val pending = PendingRotations.of(context)
         var finished = 0
         var stuck: Exception? = null
+        val refused = ArrayList<String?>()
+        var refusal: Exception? = null
         for ((ws, nodeId) in pending.all()) {
             if (ws != workspaceId) { pending.remove(ws, nodeId); continue }
             var name: String? = null
@@ -1713,12 +1715,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 // In a folder in the Trash, which the server doesn't list (409 `trashed`): owed until it opens again. Or another
                 // item's key change is under way (409 `rotating`), which may be owed here too: it goes first, this one next time.
                 if (error is ApiError && (error.code == "trashed" || error.code == "rotating")) continue
+                // By the refusal, whether or not the item's name opens here: only an update helps, and nothing else says so.
+                if (Problems.refusedAsOld(error)) { refused.add(name); refusal = refusal ?: error; continue }
                 // One that can't finish (its item, or one below it, doesn't open here) stays owed and never holds up the rest.
-                if (error !is ItemUnreadable && error !is RotationStuck && error !is NewerFormat)
-                    throw name?.takeIf { Problems.refusedAsOld(error) }?.let { KeysNeedUpdate(it, error) } ?: error
+                if (error !is ItemUnreadable && error !is RotationStuck && error !is NewerFormat) throw error
                 stuck = stuck ?: error
             }
         }
+        refusal?.let { throw KeysNeedUpdate(refused, finished, it) }
         // None finished and one couldn't: said as that one's failure, as before.
         if (finished == 0) stuck?.let { throw it }
         return finished

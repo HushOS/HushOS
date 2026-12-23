@@ -139,8 +139,11 @@ internal object StartHooks {
 }
 
 /* A short line after an action, with a way to take it back ("Moved 2 items to Trash · Undo") or to go where it points. */
-/* `read`: called once the person closes it (OK, Undo, a swipe), for a notice kept on disk until it is read. */
-data class Notice(val id: Long, val text: String, val undo: (() -> Unit)? = null, val action: String = "Undo", val read: (() -> Unit)? = null)
+/*
+ * `read`: called once the person closes it (OK, Undo, a swipe), for a notice kept on disk until it is read.
+ * `whole`: every line of it shows, however long its names, as on iPhone: it stays until it is read.
+ */
+data class Notice(val id: Long, val text: String, val undo: (() -> Unit)? = null, val action: String = "Undo", val whole: Boolean = false, val read: (() -> Unit)? = null)
 
 /* A transfer in flight or just finished, with its own bar, as the web's panel shows them. */
 data class TransferItem(
@@ -1767,11 +1770,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private var saidTooOld = false
     private fun resealIfDue() = viewModelScope.launch {
         // A rotation that stopped (no trust set, no network) is finished first: its shares are sealed as part of it.
-        var waits: String? = null
-        val finished = quietly { try { it.finishRotations() } catch (old: KeysNeedUpdate) { waits = old.name; 0 } }
+        var waits: KeysNeedUpdate? = null
+        val finished = quietly { try { it.finishRotations() } catch (old: KeysNeedUpdate) { waits = old; old.finished } }
         if (finished != null && finished > 0) afterRotation()
         // Only an update helps, and nothing else on this phone says so: once each time the app runs.
-        waits?.takeIf { finished != null && !saidTooOld }?.let { saidTooOld = true; notifyUntilRead(StopWords.tooOld(it)) }
+        waits?.takeIf { finished != null && !saidTooOld }?.let { saidTooOld = true; notifyUntilRead(StopWords.tooOld(it.names)) }
         if (state.value.resealing != null || quietly { it.resealDue() } != true) return@launch
         val result = quietly { vault -> vault.resealLedgerShares { done, total -> _state.update { it.copy(resealing = done to total) } } }
         _state.update { it.copy(resealing = null) }
@@ -4705,7 +4708,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* A notice that stays until it is read: something left the phone without being asked to. OK closes it; the next waits. */
-    fun notifyUntilRead(text: String, read: (() -> Unit)? = null) = notices.untilRead(Notice(System.nanoTime(), text, {}, "OK", read))
+    fun notifyUntilRead(text: String, read: (() -> Unit)? = null) = notices.untilRead(Notice(System.nanoTime(), text, {}, "OK", whole = true, read))
 
     fun dismissNotice(id: Long? = null) = notices.dismiss(id)
 

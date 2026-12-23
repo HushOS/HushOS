@@ -435,7 +435,7 @@ extension OnFakeDrive {
         let server = feed.drive
         let vault = try await vault(feed)
         #expect(await vault.buildCatalogue())
-        let token = await vault.rotationsOwed.add(server.a, in: server.workspace)
+        _ = await vault.rotationsOwed.add(server.a, in: server.workspace)
         let start = Date(timeIntervalSince1970: 0)
         /* When a sync every ten seconds for two hours found it due, and what was said. */
         func tries(_ error: any Error) async -> (at: [Int], said: [String]) {
@@ -456,6 +456,17 @@ extension OnFakeDrive {
         #expect(stuck.at == [0] && stuck.said.count == 1)
         let blocked = await tries(RotationError.blocked)
         #expect(blocked.at == [0, 600] && blocked.said.count == 1)
+
+        // Too old for the server: said of an item this device can't open too, which nothing else would ever name.
+        let update = DriveAPIError.server(426, AppUpdate.words)
+        #expect(await tries(update).said.count == 1)
+        let named = await vault.rotationsOwed.entries(in: server.workspace)
+        await vault.rotationsOwed.remove(Set(named.map(\.token)))
+        let unread = await vault.rotationsOwed.add(UUID().uuidString.lowercased(), in: server.workspace)
+        #expect(await tries(update).said == ["Some keys haven’t changed yet. Update HushOS to finish it."])
+        #expect(await tries(RotationError.stuck).said.isEmpty)
+        await vault.rotationsOwed.remove([unread])
+        let token = await vault.rotationsOwed.add(server.a, in: server.workspace)
 
         // Whom to trust not loaded: tried as soon as it is, not ten minutes on. Nothing else is hurried by it.
         let changes = await OwedKeyChanges()
@@ -523,6 +534,28 @@ extension OnFakeDrive {
     }
 
     /*
+     * The pull before a key change finds a server too old for this app, which the app tells by the number of its own
+     * refusal. Fails if the person is told to update the app, which changes nothing.
+     */
+    @Test func aServerTooOldForTheAppIsNamedAsWhatNeedsTheUpdate() async throws {
+        let feed = try FeedServer()
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        let item = try #require(await vault.item(feed.drive.a))
+        let changes = await OwedKeyChanges()
+        do {
+            try await changes.stop(.person("Maya"), of: item, end: { _ = await vault.rotationsOwed.add(item.id, in: feed.drive.workspace) }, walk: { root in
+                try? await fallBehind(vault, feed)
+                feed.outdated = true
+                return await vault.changeKeys(of: root)
+            })
+            Issue.record("said done")
+        } catch {
+            #expect(error.localizedDescription == "Maya can’t open “\(item.name)” any more, but its keys haven’t changed yet. This HushOS server needs an update first.")
+        }
+    }
+
+    /*
      * One link of several, or one person of several, was stopped: that is what is named, and only a try that may help is
      * promised. Fails if the item is said to be closed to everyone, or if a change that can't succeed is promised.
      */
@@ -537,7 +570,7 @@ extension OnFakeDrive {
         #expect(words(.person("Maya"), CatchingUp()).hasPrefix("Maya can’t open “Trip” any more"))
         for reason in [RotationError.stuck, .blocked] { #expect(!words(.link, reason).contains("tries again")) }
         // The server takes no key change from this version: only an update brings it.
-        #expect(words(.earlier, DriveAPIError.server(426, AppUpdate.words)) == "A share or link of “Trip” was stopped, but its keys haven’t changed yet. Update HushOS to keep using it.")
+        #expect(words(.earlier, DriveAPIError.server(426, AppUpdate.words)) == "A share or link of “Trip” was stopped, but its keys haven’t changed yet. Update HushOS to finish it.")
         #expect(StopUnanswered(stopped: .person("Maya"), item: "a", name: "Trip").localizedDescription.contains("Maya may still be able to open “Trip”"))
     }
 

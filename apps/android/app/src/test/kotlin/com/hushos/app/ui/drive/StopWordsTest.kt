@@ -24,6 +24,6 @@ class StopWordsTest {
     @Test
     fun aVersionTooOldForItIsToldToUpdate() {
         val said = StopWords.keysWait("Sam", "Lisbon", ApiError(426, "Update HushOS to finish this.", "unsupported"), kept = true)
-        assertTrue(said, said.endsWith("its keys haven’t changed yet. Update HushOS to keep using it."))
+        assertTrue(said, said.endsWith("its keys haven’t changed yet. Update HushOS to finish it."))
     }
 }

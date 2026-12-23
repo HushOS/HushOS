@@ -1070,7 +1070,7 @@ class DriveViewModelTest {
         }
         finishOwed()
         eventually("it is said") { model.state.value.notice != null }
-        assertEquals("The keys of “Trips” haven’t changed yet. Update HushOS to keep using it.", model.state.value.notice!!.text)
+        assertEquals("The keys of “Trips” haven’t changed yet. Update HushOS to finish it.", model.state.value.notice!!.text)
         assertEquals(listOf(server.workspace to trips), owed.all())
         model.dismissNotice()
         val before = asked.get()
@@ -1078,5 +1078,38 @@ class DriveViewModelTest {
         assertTrue("it is tried again", asked.get() > before)
         assertEquals(null, model.state.value.notice)
         server.extraRoutes = null
+    }
+
+    /*
+     * What stays until it is read says at its end what to do, after a name of any length. Fails if the bar cuts it at three
+     * lines, as a passing notice is.
+     */
+    @Test
+    fun aNoticeToBeReadShowsEveryLine() {
+        val text = "The keys of “a\nname\nas\nlong\nas\nthis” haven’t changed yet. Update HushOS to finish it."
+        fun cut(): Boolean {
+            val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+            activity.setContent { com.hushos.app.ui.NoticeBar(model.state.value.notice!!, model) }
+            var root: androidx.compose.ui.node.RootForTest? = null
+            fun look(view: android.view.View) {
+                if (view is androidx.compose.ui.node.RootForTest) root = view
+                if (view is android.view.ViewGroup) repeat(view.childCount) { look(view.getChildAt(it)) }
+            }
+            eventually("it is drawn") { look(activity.window.decorView); root?.semanticsOwner?.unmergedRootSemanticsNode?.children?.isNotEmpty() == true }
+            val shown = ArrayList<androidx.compose.ui.text.TextLayoutResult>()
+            fun read(node: androidx.compose.ui.semantics.SemanticsNode) {
+                node.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { null }?.action?.invoke(shown)
+                node.children.forEach(::read)
+            }
+            read(root!!.semanticsOwner.unmergedRootSemanticsNode)
+            return shown.single { it.layoutInput.text.text == text }.didOverflowHeight
+        }
+        model.notifyUntilRead(text)
+        eventually("it is said") { model.state.value.notice?.text == text }
+        assertEquals(false, cut())
+        model.dismissNotice()
+        model.notify(text)
+        eventually("it passes") { model.state.value.notice?.whole == false }
+        assertEquals(true, cut())
     }
 }

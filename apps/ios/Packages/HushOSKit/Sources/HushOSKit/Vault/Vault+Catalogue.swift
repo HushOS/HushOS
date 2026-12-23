@@ -341,7 +341,7 @@ extension Vault {
     private static func error(of failure: HushOSClient.Failure?, thrown: Error?) -> Error {
         if let thrown { return thrown }
         if failure == .outdated {
-            return DriveAPIError.server(426, "This HushOS server needs an update before your files can sync.")
+            return DriveAPIError.server(426, AppUpdate.serverTooOld)
         }
         return DriveAPIError.transport("HushOS is catching up with a change. Try again.")
     }

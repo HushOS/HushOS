@@ -191,8 +191,11 @@ internal class WorkCursor {
     }
 }
 
-/* The keys `name` owes wait for a later version of the app: the server takes no key change from this one. */
-internal class KeysNeedUpdate(val name: String, refusal: Exception) : Exception(refusal.message, refusal)
+/*
+ * The keys of `names` wait for a later version of the app: the server takes no key change from this one. Null for an item this
+ * phone can't open. `finished`: how many others went through.
+ */
+internal class KeysNeedUpdate(val names: List<String?>, val finished: Int, refusal: Exception) : Exception(refusal.message, refusal)
 
 /*
  * Subtree rotation, as the web does it after a share is revoked: every node
