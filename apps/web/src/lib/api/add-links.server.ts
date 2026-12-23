@@ -165,6 +165,7 @@ const routes = new Elysia()
             params: t.Object({ id: uuidSchema }),
             body: t.Object({
                 ticket: ticketSchema,
+                objectId: uuidSchema,
                 parts: t.Array(partSchema, { minItems: 1, maxItems: 10_000 }),
             }),
             response: { 200: receivedResponse },

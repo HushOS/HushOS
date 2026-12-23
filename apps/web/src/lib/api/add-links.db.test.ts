@@ -328,10 +328,16 @@ async function sentThrough(
     expect(more.body.parts).toEqual(begun.body.parts);
     const again = (await visitors.visit(opened.pass, ticket)).body.ticket;
     const parts = [{ partNumber: 1, etag: 'etag' }];
-    const whole = await visitors.send('POST', `/${ctx.dropId}/complete`, { ticket: again, parts });
+    const end = (on = visitors, shown = again) =>
+        on.send('POST', `/${ctx.dropId}/complete`, {
+            ticket: shown,
+            objectId: ctx.objectId,
+            parts,
+        });
+    const whole = await end();
     expect(whole).toMatchObject({ status: 200, body: { received: true } });
     expect((await visitors.send('DELETE', `/${ctx.dropId}`, { ticket })).status).toBe(409);
-    return { ctx, details, record };
+    return { ctx, details, record, end };
 }
 
 /* Everything that waits for `who`, opened as one of their devices opens it, from the server's word alone. */
@@ -481,6 +487,24 @@ test('what a stranger sends waits sealed, opens for the maker alone, and becomes
     expect(objectId).toBe(ctx.objectId);
     expect((await who.call('GET', '/add-links/waiting')).body).toMatchObject({ files: [] });
     expect((await deleted(who, who)).body).toEqual({ deleted: false });
+});
+
+/* The answer to its end was lost, and a page that heard "no such upload" would send it all again. */
+test('asked for its end again after it was taken in, one is received, through its own link alone', async () => {
+    const who = await someone();
+    const [made, other] = [await madeBy(who), await madeBy(who)];
+    const { end } = await sentThrough(who, made);
+    const [waits] = await openedBy(who, made.settingsKey);
+    const { asked } = await sealedFor(who, waits);
+    const body = { workspaceId: who.workspaceId, files: [asked] };
+    const { body: said } = await who.call('POST', '/add-links/waiting/take-in', body);
+    expect(said.results).toMatchObject([{ status: 'taken' }]);
+    expect(await end()).toMatchObject({ status: 200, body: { received: true } });
+
+    const elsewhere = visitor(other.token);
+    const opened = await page(await elsewhere.open(), other.secret, PASSWORD);
+    const { ticket } = (await elsewhere.visit(opened.pass)).body;
+    expect((await end(elsewhere, ticket)).status).toBe(404);
 });
 
 test('its maker’s device is told that files came, by ids alone, and nobody else’s is', async () => {

@@ -26,7 +26,7 @@ import {
     onGuardMovedElsewhere,
 } from '@/lib/trust/contacts';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
-import { driveApi, linkApi, reportApi, writeGate } from '@/lib/drive/drive-api';
+import { driveApi, linkApi, reportApi, viaLink, writeGate } from '@/lib/drive/drive-api';
 import { keyChangeWords } from '@/lib/families/key-change-words';
 import { asSaved } from '@/lib/drive/saved-here';
 import {
@@ -51,6 +51,7 @@ import {
     searchAcross,
 } from '@/lib/drive/everywhere';
 import { sayWaiting } from '@/lib/drive/wait-notice';
+import { isNetworkFailure, OFFLINE_WORDS } from '@/lib/platform/network';
 
 /*
  * The browser's Drive client and its query layer. Folder listings live in the
@@ -104,6 +105,7 @@ export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     resealAll: async () => resealAll(unlockedUser()),
     resealedAll: async () => resealedAll(unlockedUser()),
     linkApi,
+    viaLink,
     reportApi,
     openSettingsKey: (userId, create) => marksKeyReady(userId, create, null),
     ledger: sharingLedger(() => authClient.store.getState().unlockedUserId),
@@ -551,6 +553,7 @@ export function sortNodes(nodes: DriveNode[]) {
 
 // Lives in lib/platform/format, which public pages load without the drive client; re-exported here.
 export { formatBytes } from '@/lib/platform/format';
+export { isNetworkFailure, OFFLINE_WORDS };
 
 /*
  * Dates as the phones say them: "Today, 14:08", "Yesterday", "29 Sept", and the year
@@ -679,16 +682,6 @@ export function displayName(node: Pick<DriveNode, 'name' | 'parentId'> & { works
 export function nodeSize(node: DriveNode) {
     if (node.kind !== 'file') return null;
     return contentSize(node) ?? node.metadata?.size ?? NaN;
-}
-
-/*
- * A request that never reached the server fails with the browser's own words:
- * "Failed to fetch" (Chromium), "Load failed" (Safari), "NetworkError when
- * attempting to fetch resource." (Firefox). Said instead as what to do.
- */
-export const OFFLINE_WORDS = 'Couldn’t reach HushOS. Check your connection and try again.';
-export function isNetworkFailure(message: string | null | undefined) {
-    return Boolean(message && /^(failed to fetch|load failed|networkerror\b)/i.test(message));
 }
 
 export function driveError(error: unknown) {

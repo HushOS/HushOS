@@ -13,7 +13,7 @@ import {
     TriangleAlertIcon,
     XIcon,
 } from 'lucide-react';
-import { useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { FileMark } from '@/components/drive/file-mark';
 import { openStorageFull } from '@/components/drive/dialogs/storage-full-dialog';
 import { Ring } from '@/components/drive/viewers/viewer-parts';
@@ -45,6 +45,7 @@ import {
 } from '@/lib/drive/runs/tool-run-rows';
 import { useBatchProgress } from '@/lib/drive/transfers/batch-progress';
 import { formatTimeLeft } from '@/lib/drive/transfers/progress';
+import { useOffline } from '@/lib/platform/use-offline';
 import {
     transferHeadline,
     waitsForKeyChange,
@@ -60,26 +61,6 @@ import {
  */
 
 const OVER_QUOTA = 'over-quota';
-
-/*
- * Whether the browser has a network. Uploads and downloads both stop and wait for
- * it on their own; the panel only has to say so.
- */
-function subscribeOnline(onChange: () => void) {
-    window.addEventListener('online', onChange);
-    window.addEventListener('offline', onChange);
-    return () => {
-        window.removeEventListener('online', onChange);
-        window.removeEventListener('offline', onChange);
-    };
-}
-function useOffline() {
-    return useSyncExternalStore(
-        subscribeOnline,
-        () => !navigator.onLine,
-        () => false,
-    );
-}
 
 /* What went wrong, said as what to do about it. */
 function failure(item: { error: string | null; errorCode?: string | null }) {

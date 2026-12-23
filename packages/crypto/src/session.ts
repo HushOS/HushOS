@@ -70,6 +70,15 @@ import {
 } from './drive/file-hash';
 import { openPhoto, sealPhoto, type OpenedPhoto, type PhotoDetails } from './drive/photo';
 import {
+    BACKUP_DOCUMENT,
+    backupSeen,
+    changeBackupRecord,
+    readBackupRecord,
+    type BackupChange,
+    type BackupMark,
+    type BackupSeen,
+} from './drive/backup-record';
+import {
     granterKeysFor,
     openShareWithAny,
     sealShareTo,
@@ -228,6 +237,13 @@ import {
     type AccountKeyEnvelope,
 } from './protocol';
 
+/* The `backup` record as the server gave it, and what this browser knows of it. `me`: this device's id. */
+type BackupAt = {
+    workspaceId: string;
+    row: { version: number; envelope: string } | null;
+    mark: BackupMark | null;
+    me: string;
+};
 type BaseRequests = {
     securityStart: { password: string; newPassword?: string; action: SecurityAction };
     securityFinish: SecurityChallenge;
@@ -640,6 +656,16 @@ type BaseRequests = {
      */
     driveSealDocument: { workspaceId: string; kind: string; version: number; document: unknown };
     driveOpenDocument: { workspaceId: string; kind: string; version: number; envelope: string };
+    /*
+     * The `backup` record (drive/backup-record.ts) is read and changed here, never by the two above: the
+     * earlier keys of the photo tags are in it. `row`: as the server gave it, null when there is none.
+     * `mark`: what this browser kept of the record. A change is made on the row given, sealed as the
+     * version after it.
+     */
+    driveReadBackup: BackupAt;
+    driveChangeBackup: BackupAt & {
+        changes: readonly Exclude<BackupChange, { do: 'old-key' }>[];
+    };
     /*
      * After the server answers a rotation batch: the nodes it applied (ok or
      * already) take the keys driveRotateNodes made as their own, the old ones
@@ -1249,6 +1275,17 @@ type BaseResults = {
     driveSealDocument: { envelope: string; workspaceKeyVersion: number };
     /* `version`: the number the envelope is sealed to and opened under. */
     driveOpenDocument: { document: unknown; workspaceKeyVersion: number; version: number };
+    driveReadBackup: BackupSeen;
+    driveChangeBackup: BackupSeen & {
+        /* Null without a record to change. */
+        write: {
+            applied: boolean[];
+            /* Null when nothing changes. `over`: the version it was made on. */
+            sealed: { over: number; envelope: string; workspaceKeyVersion: number } | null;
+            /* To keep once the server took it. */
+            mark: BackupMark | null;
+        } | null;
+    };
     driveRotateCommit: { committed: number };
     driveRotateDrop: { dropped: number };
     driveCreateNodes: {
@@ -2257,6 +2294,32 @@ export function createCryptoSession() {
             }
         }
         throw failure;
+    }
+    async function sealWorkspaceDocument(
+        workspaceId: string,
+        kind: string,
+        version: number,
+        document: unknown,
+    ) {
+        const sealing = ledger.documentSealKey(workspaceId);
+        const envelope = await sealDocument(document, sealing.key, { workspaceId, kind, version });
+        return { envelope: encode(envelope), workspaceKeyVersion: sealing.version };
+    }
+    function requirePagesDocument(kind: string) {
+        if (kind === BACKUP_DOCUMENT)
+            throw new CryptoError('The backup record doesn’t leave the crypto worker.');
+    }
+    async function readBackup({ workspaceId, row, mark, me }: BackupAt) {
+        if (!row) return readBackupRecord(null, mark, me);
+        const opened = await openDocumentUnderAny(
+            workspaceId,
+            BACKUP_DOCUMENT,
+            row.version,
+            row.envelope,
+        ).catch(() => null);
+        // No age: a browser leaves the clearing up to the phones.
+        const served = { version: row.version, document: opened?.document ?? null, age: null };
+        return readBackupRecord(served, mark, me);
     }
     /*
      * How a personal rotation re-signs each record, from the record as served,
@@ -3796,17 +3859,35 @@ export function createCryptoSession() {
             }
             case 'driveSealDocument': {
                 const { workspaceId, kind, version, document } = message.input;
-                const sealing = ledger.documentSealKey(workspaceId);
-                const envelope = await sealDocument(document, sealing.key, {
-                    workspaceId,
-                    kind,
-                    version,
-                });
-                return { envelope: encode(envelope), workspaceKeyVersion: sealing.version };
+                requirePagesDocument(kind);
+                return sealWorkspaceDocument(workspaceId, kind, version, document);
             }
             case 'driveOpenDocument': {
                 const { workspaceId, kind, version, envelope } = message.input;
+                requirePagesDocument(kind);
                 return openDocumentUnderAny(workspaceId, kind, version, envelope);
+            }
+            case 'driveReadBackup':
+                return backupSeen(await readBackup(message.input));
+            case 'driveChangeBackup': {
+                const { workspaceId, changes } = message.input;
+                // The type says so too, but a message can hold anything: one could push the kept keys out.
+                if ((changes as readonly BackupChange[]).some((change) => change.do === 'old-key'))
+                    throw new CryptoError('A page adds no key to the backup record.');
+                const reading = await readBackup(message.input);
+                const seen = backupSeen(reading);
+                if (!seen.record) return { ...seen, write: null };
+                const { document, over, applied, mark } = changeBackupRecord(reading, changes);
+                const sealed = document && {
+                    over,
+                    ...(await sealWorkspaceDocument(
+                        workspaceId,
+                        BACKUP_DOCUMENT,
+                        over + 1,
+                        document,
+                    )),
+                };
+                return { ...seen, write: { applied, sealed, mark } };
             }
             case 'driveRotateCommit':
             case 'driveRotateDrop': {

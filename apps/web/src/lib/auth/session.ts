@@ -35,11 +35,11 @@ export const sessionQueryOptions = queryOptions({
  * account), and the browser cannot see the cookie, so it asks nothing here.
  * - A route that looks the session up itself (/app, /setup, /login, /register) keeps presence
  *   until it does, rather than wait for two lookups.
- * - A shared link says nothing to the server of who opens it (docs/self-hosting.md, /security):
- *   presence only, as before, and no lookup.
+ * - A link, a shared one (/s) or one that takes files (/add), says nothing to the server of who
+ *   opens it (docs/self-hosting.md, /security): presence only, and no lookup.
  * - A lookup that fails falls back to presence rather than drawing a signed-out header.
  */
-const GUARDED = new Set(['app', 'setup', 'login', 'register', 's']);
+const GUARDED = new Set(['app', 'setup', 'login', 'register', 's', 'add']);
 
 const readSessionHint = createIsomorphicFn()
     .server(async (pathname: string): Promise<boolean | undefined> => {

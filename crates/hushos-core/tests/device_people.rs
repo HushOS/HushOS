@@ -49,6 +49,7 @@ fn writer(of: &Person, pin: Option<&Person>) -> FamilyPerson {
         served: Some(served_keys(of)),
         links: Some(vec![]),
         personal: None,
+        gone: false,
     };
     let name = Some(format!("Person {}", of.n));
     FamilyPerson { writer, name, email: Some("someone@example.com".into()), contact: None }
@@ -169,6 +170,21 @@ fn a_member_whose_keys_differ_from_the_ones_checked_isnt_vouched_for_by_the_fami
     let envelope = launch.keep(people(Some(&before)), "list 3").unwrap();
     launch.open(&envelope, "contacts 7").unwrap();
     assert_eq!(said(&launch.judged(vec![signed(&sam, &sam)]).unwrap()), [GroupVerdict::KeyConflict]);
+}
+
+/* Online, Sam's keys can't be followed any more. On the next launch the server hasn't said so yet. */
+#[test]
+fn that_a_members_account_is_gone_isnt_kept_for_the_next_launch() {
+    let launch = Launch::at(3, 3);
+    let (sam, before) = (person(2), person_at(2, 2));
+    let mut people = people(Some(&before));
+    let writer = &mut people.people[1].writer;
+    (writer.served, writer.links, writer.gone) = (None, None, true);
+    let envelope = launch.keep(people.clone(), "list 3").unwrap();
+    launch.open(&envelope, "contacts 7").unwrap();
+    let record = || vec![signed(&sam, &sam)];
+    assert_eq!(said(&launch.online(&people, record())), [GroupVerdict::KeyConflict]);
+    assert_eq!(said(&launch.judged(record()).unwrap()), [GroupVerdict::Unchecked]);
 }
 
 /* Sam, or Kim on another phone, may have new keys since, and somebody may have joined. */

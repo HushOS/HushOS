@@ -544,8 +544,10 @@ export async function openAddPage(
             visiting((ticket) => api.begin(token, { ...file, ticket })),
         partUrls: (id: string, from: number, count: number) =>
             visiting((ticket) => api.partUrls(token, id, { ticket, from, count })),
-        complete: (id: string, parts: { partNumber: number; etag: string }[]) =>
-            visiting((ticket) => api.complete(token, id, { ticket, parts })),
+        complete: (
+            { id, objectId }: { id: string; objectId: string },
+            parts: { partNumber: number; etag: string }[],
+        ) => visiting((ticket) => api.complete(token, id, { ticket, objectId, parts })),
         cancel: (id: string) => visiting((ticket) => api.cancel(token, id, { ticket })),
         report,
     };

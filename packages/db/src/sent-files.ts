@@ -242,6 +242,19 @@ export async function startReceiving(visit: Visit, id: string) {
 }
 
 /*
+ * Whether what was sent as this object through the visit's link is a file of the drive by now. Its row
+ * went as it was taken in, and the visit with it, so it is known by an id that whoever sent it made up.
+ */
+export async function wasTakenIn(visit: Visit, objectId: string) {
+    const [version] = await db
+        .select({ id: fileVersions.id })
+        .from(fileVersions)
+        .where(and(eq(fileVersions.writerLink, visit.linkId), eq(fileVersions.objectId, objectId)))
+        .limit(1);
+    return !!version;
+}
+
+/*
  * The last step, by the request or by the clean-up when that was cut off: whole at the store at the
  * size it was begun with, the file waits for the maker. The link is asked all over again, by its id:
  * stopped, under another password or with less space since, it takes nothing and the bytes go.

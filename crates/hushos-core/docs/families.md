@@ -229,6 +229,9 @@ The model: every device verifies the roster chain from version 1, or continues f
 - Key versions are a holder's claim.
     - Chains are followed from an entry's keys with no key-version floor (`pinned_of` has `key_version: None`).
 - `links_loaded` false (served identity or links not loaded) turns `BadSignature` into `Unchecked`.
+- `gone` (`GroupWriter`, `group_writer_trust`): the server answered and has no identity for the writer.
+    - The links then count as loaded, and a pin the entry disagrees with is `KeyConflict`, never `Roster`.
+    - The apps set it from each answer and store it nowhere; `keep_people` leaves it out. It is ignored when an identity was served.
 
 ### Checking the next statement
 
@@ -263,7 +266,7 @@ The model: every device verifies the roster chain from version 1, or continues f
 
 ## Writer trust
 
-- `group_writer_trust(group_id, areas, reading, workspace_id, writer_user_id, pinned: Option<WriterPin>, served, links, cache: Option<Arc<SuccessionCache>>)`.
+- `group_writer_trust(group_id, areas, reading, workspace_id, writer_user_id, pinned: Option<WriterPin>, served, links, gone, cache: Option<Arc<SuccessionCache>>)`.
 - `WriterPin` carries the keys and `trusted_via` together.
     - An empty `trusted_via` reads `Unchecked`.
     - A pin that agrees returns its `trusted_via` as `via`.
