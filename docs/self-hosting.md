@@ -2636,7 +2636,7 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
-#### Earlier versions in a key change (`20261223050822_past_keys`)
+#### Earlier versions in a key change (`20261223071632_past_keys`)
 
 - Adds `drive_history_keys` and `drive_replaced_history`, three columns to `file_versions`, and three triggers on `file_versions` and `drive_nodes`. No row is read or rewritten.
 - Writes of `workspaces` and `drive_nodes`, and every use of `file_versions`, wait until drizzle's single transaction commits: milliseconds.
