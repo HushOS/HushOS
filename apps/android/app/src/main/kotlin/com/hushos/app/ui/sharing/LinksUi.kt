@@ -1461,7 +1461,7 @@ internal fun LinkBrowser(model: DriveViewModel, state: DriveState, session: Link
             if (top != null) Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
-                    DropdownMenuItem(text = { Text("Save a copy to my files") }, leadingIcon = { Icon(Icons.Outlined.LibraryAdd, null) }, onClick = { menu = false; vault.getOrNull()?.let { model.saveLinkCopy(it, top) } })
+                    DropdownMenuItem(text = { Text("Save a copy to My files") }, leadingIcon = { Icon(Icons.Outlined.LibraryAdd, null) }, onClick = { menu = false; vault.getOrNull()?.let { model.saveLinkCopy(it, top) } })
                     // A file opened from a link can go out through the system share sheet, as any file can.
                     val shown = current
                     if (shown != null && !shown.isFolder) DropdownMenuItem(text = { Text("Send a copy") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Send, null) }, onClick = {
@@ -1516,7 +1516,7 @@ internal fun LinkBrowser(model: DriveViewModel, state: DriveState, session: Link
                                 AccessText(listOfNotNull("Opened from a link", count?.let { if (it == 1) "1 item" else "$it items" }, top.size?.let { formatBytes(it) }).joinToString(" · "), linked = true)
                             }
                             Button(onClick = { vault.getOrNull()?.let { model.saveLinkCopy(it, top) } }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-                                Icon(Icons.Outlined.LibraryAdd, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.size(AlpineSpace.S2)); Text("Save a copy to my files")
+                                Icon(Icons.Outlined.LibraryAdd, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.size(AlpineSpace.S2)); Text("Save a copy to My files")
                             }
                         }
                     }

@@ -78,7 +78,7 @@ test('a second tab leaves an upload to the tab sending it, and finishes it once 
                 : route.continue(),
     );
     await sending.goto(link);
-    await sending.getByRole('button', { name: 'Save a copy to my files' }).click();
+    await sending.getByRole('button', { name: 'Save a copy to My files' }).click();
     await expect.poll(() => held.length, { timeout: 60_000 }).toBe(1);
 
     const other = await context.newPage();

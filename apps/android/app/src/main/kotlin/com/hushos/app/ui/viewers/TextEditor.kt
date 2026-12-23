@@ -121,7 +121,10 @@ object EditorWords {
     const val SAVING = "Saving"
     const val SAVED = "Saved"
     fun savedCopy(name: String) = "Saved as “$name”"
-    const val SAVE_FAILED = "This couldn’t be saved, so nothing was kept."
+    const val SAVE_FAILED = "This couldn’t be saved. Try again."
+
+    /* What went wrong with a save. A run's "nothing was kept" speaks of files it made; here the work is still in the editor. */
+    fun saveFailure(error: Throwable): String = SaveRuns.reason(error)?.takeUnless { it == SaveRuns.FAILED } ?: SAVE_FAILED
     const val FAILED = "This file couldn’t be opened for editing."
     const val TRY_AGAIN = "Try again"
     const val CLOSE = "Close"
@@ -131,6 +134,9 @@ object EditorWords {
     const val GONE_TEXT = "Your changes aren’t saved. Save them as a new file."
     const val ON_TOP = "Save on top"
     const val COPY = "Save as a copy"
+    const val TO_MINE = "Save to My files"
+    fun viewOnly(name: String) = "You can only view “$name” now."
+    fun noLongerShared(name: String) = "“$name” is no longer shared with you."
     const val THEIRS = "Open theirs"
     const val CANCEL = "Cancel"
     const val DISCARD_TITLE = "Discard your changes?"
@@ -241,7 +247,17 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
      */
     private var source: Opened = item
     /* The workspace and folder the file was opened in (TextEditing.Destination): every save and copy lists and writes there. */
-    private val destination = TextEditing.Destination.of(item)
+    private var destination = TextEditing.Destination.of(item)
+    /*
+     * Save makes a new file at the top of the person's own files: this one can't be changed any more (its share ended or only
+     * shows it now, a family folder this device may only read), or the server said its folder is gone when a save asked for
+     * it. The editor goes on in that file.
+     */
+    val toMine: Boolean get() = folderGone || unchangeable != null
+    private var folderGone by mutableStateOf(false)
+    /* Why the file can't be changed where it is, by what the server listed last; null `may` leaves it as it was (it can't be told now). */
+    var unchangeable by mutableStateOf<String?>(null); private set
+    fun mayChange(may: Boolean?, why: String?) { if (may != null) unchangeable = why.takeIf { !may } }
     /* The text, edited in place by the EditText: never copied per keystroke, never put in a Bundle. */
     val buffer = SpannableStringBuilder()
     var edited by mutableStateOf(false); private set
@@ -687,14 +703,16 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         status = null
         saveJob?.cancel()
         saveJob = scope.launch {
+            var gone = false
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     // In the file's encoding, byte order mark and line breaks (a table's, each row's and cell's); unchanged, the bytes it had.
                     val bytes = state.bytes(text, dialect)
                     val writer = writer(vault)
-                    val (folder, listed) = writer.editTarget(file, destination)
+                    val found = writer.editTargetIfThere(file, destination).also { gone = it == null }
+                    val listed = found?.second
                     bytes to (if (listed == null) TextSaved.Stale(null)
-                    else TextSave.version(bytes, listed, folder, from, TextSave.runs(writer, SaveRunJournal.of(context)),
+                    else TextSave.version(bytes, listed, found.first, from, TextSave.runs(writer, SaveRunJournal.of(context)),
                         stillOn = { session.live(token) }, session = send))
                 }
             }
@@ -703,6 +721,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                 return@launch
             }
             if (!session.live(token)) return@launch
+            if (gone) folderGone = true
             result.onSuccess { (bytes, done) ->
                 when (done) {
                     is TextSaved.Stale -> stale = Stale(done.currentVersionId)
@@ -742,17 +761,22 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         val dialect = table?.dialect
         val file = target
         val from = source
+        val mine = toMine
         saving = true
         failure = null
         saveJob?.cancel()
         saveJob = scope.launch {
+            var into: Opened? = null
+            var gone = false
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     // The copy keeps the file's encoding and line breaks too, written out off the main thread.
                     val bytes = state.bytes(text, dialect)
                     val writer = writer(vault)
-                    val (folder, _) = writer.editTarget(file, destination)
-                    bytes to TextSave.copy(bytes, file, folder, writer.copySources(from, named = file, contentKnown = sourceKnown), TextSave.runs(writer, SaveRunJournal.of(context)),
+                    val folder = if (mine) writer.myFiles() else writer.editTargetIfThere(file, destination)?.first
+                    into = folder
+                    gone = folder == null
+                    if (folder == null) null else bytes to TextSave.copy(bytes, file, folder, writer.copySources(from, named = file, contentKnown = sourceKnown), TextSave.runs(writer, SaveRunJournal.of(context)),
                         stillOn = { session.live(token) })
                 }
             }
@@ -761,12 +785,22 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                 return@launch
             }
             if (!session.live(token)) return@launch
-            result.onSuccess { (bytes, made) ->
+            if (gone) {
+                folderGone = true
+                stale = Stale(null)
+            }
+            result.onSuccess { saved ->
+                val (bytes, made) = saved ?: return@onSuccess
                 // From here on the editor writes the copy, by the run's own row and version; the file someone else saved
                 // stays theirs. The copy went into the editor's folder: a row answered from elsewhere sets no version to go
                 // on from, and the next save finds it gone from here.
                 // The text went into the copy: the file it came from keeps no draft of it, unless typed into since.
                 if (TextEditing.same(buffer, text)) removeDraft(file)
+                if (mine) {
+                    destination = into?.let(TextEditing.Destination::into)
+                    folderGone = false
+                    unchangeable = null
+                }
                 target = made.file
                 startedFrom = if (destination?.holds(made.file) == true) made.versionId else null
                 // The copy's file starts a session of its own: its first save after this is a new version of it.
@@ -780,13 +814,13 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                 status = EditorWords.savedCopy(made.file.name)
                 saved(made.file.node.parentId)
             }.onFailure { failure = failureWords(it) }
-            settledSave(result.isSuccess)
+            settledSave(result.getOrNull() != null)
         }
     }
 
     /* What went wrong with a save or a copy; half a character in the text saved nothing and keeps the text. */
     private fun failureWords(error: Throwable) =
-        if (error is TextEditing.HalfCharacter) EditorWords.HALF_CHARACTER else SaveRuns.reason(error) ?: EditorWords.SAVE_FAILED
+        if (error is TextEditing.HalfCharacter) EditorWords.HALF_CHARACTER else EditorWords.saveFailure(error)
 
     /* Their version, read in place of this text (after the person confirmed). */
     fun openTheirs() {
@@ -1044,7 +1078,9 @@ fun TextEditorScreen(edit: TextEdit, close: () -> Unit, marks: @Composable (Open
                     DestinationBar(edit.marked.name, onBack = tryClose) {
                         if (edit.phase == TextEdit.Phase.Editing) {
                             if (edit.saving) CircularProgressIndicator(Modifier.padding(horizontal = AlpineSpace.S4).size(22.dp), color = alpine.primary, strokeWidth = 2.5.dp)
-                            else TextButton(enabled = edit.edited, onClick = { edit.save() }) { Text(EditorWords.SAVE) }
+                            else TextButton(enabled = edit.edited, onClick = { if (edit.toMine) edit.saveCopy() else edit.save() }) {
+                                Text(if (edit.toMine) EditorWords.TO_MINE else EditorWords.SAVE)
+                            }
                         }
                     }
                     marks(edit.marked)
@@ -1094,6 +1130,7 @@ fun TextEditorScreen(edit: TextEdit, close: () -> Unit, marks: @Composable (Open
                     TextEdit.Phase.Editing -> {
                         val line = if (edit.closing) EditorWords.FINISHING else edit.failure ?: edit.status.takeIf { !edit.edited }
                         line?.let { Note(it, failed = !edit.closing && edit.failure != null) }
+                        edit.unchangeable?.let { Note(it) }
                         if (edit.previewTooLong && !side) Note(EditorWords.PREVIEW_TOO_LONG)
                         if (edit.table != null && !edit.tableShowable) Note(TableEditing.TOO_LARGE)
                         // A table that keeps its breaks writes each one as it was: nothing is rewritten.
@@ -1122,10 +1159,10 @@ fun TextEditorScreen(edit: TextEdit, close: () -> Unit, marks: @Composable (Open
                     Text(if (stale.currentVersionId == null) EditorWords.GONE_TEXT else EditorWords.STALE_TEXT, style = MaterialTheme.typography.bodyMedium,
                         color = alpine.inkMuted, modifier = Modifier.padding(top = AlpineSpace.S2, bottom = AlpineSpace.S2))
                 }
-                stale.currentVersionId?.let { current ->
+                if (!edit.toMine) stale.currentVersionId?.let { current ->
                     SheetRow(EditorWords.ON_TOP, Icons.Outlined.Save, action = true) { edit.stale = null; edit.save(onTopOf = current) }
                 }
-                SheetRow(EditorWords.COPY, Icons.Outlined.ContentCopy) { edit.stale = null; edit.saveCopy() }
+                SheetRow(if (edit.toMine) EditorWords.TO_MINE else EditorWords.COPY, Icons.Outlined.ContentCopy) { edit.stale = null; edit.saveCopy() }
                 if (stale.currentVersionId != null) SheetRow(EditorWords.THEIRS, Icons.Outlined.History, danger = true) { confirmTheirs = true }
                 Spacer(Modifier.height(AlpineSpace.S4))
             }

@@ -228,7 +228,8 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
         BackHandler { model.unfollow() }
         if (!following.failed) OpeningScreen() else Column(Modifier.fillMaxSize()) {
             DestinationBar("Files", onBack = { model.unfollow() })
-            EmptyState("This couldn’t be opened", following.words, Modifier.padding(top = 96.dp)) { Button(onClick = { model.followAgain() }, enabled = !following.looking) { Text("Try again") } }
+            if (following.maybeShared) EmptyState("This couldn’t be found", modifier = Modifier.padding(top = 96.dp)) { Button(onClick = { model.openRequest("shared:false") }) { Text("Open Shared with me") } }
+            else EmptyState("This couldn’t be opened", following.words, Modifier.padding(top = 96.dp)) { Button(onClick = { model.followAgain() }, enabled = !following.looking) { Text("Try again") } }
         }
         return
     }
@@ -396,7 +397,7 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
                         onClick = { close(); compressingMany = whole(); clearSelection() })
                     if (can.change) DropdownMenuItem(text = { Text("Colour") }, leadingIcon = { Icon(Icons.Outlined.Palette, null) }, enabled = chosen.isNotEmpty() && picks.change && chosen.all { it.isFolder },
                         onClick = { close(); colouringMany = chosen; clearSelection() })
-                    if (can.saveCopy) DropdownMenuItem(text = { Text("Save a copy to my files") }, leadingIcon = { Icon(Icons.Outlined.LibraryAdd, null) }, enabled = chosen.isNotEmpty() && picks.saveCopy,
+                    if (can.saveCopy) DropdownMenuItem(text = { Text("Save a copy to My files") }, leadingIcon = { Icon(Icons.Outlined.LibraryAdd, null) }, enabled = chosen.isNotEmpty() && picks.saveCopy,
                         onClick = { close(); model.saveCopy(whole()); clearSelection() })
                 }
             } else {

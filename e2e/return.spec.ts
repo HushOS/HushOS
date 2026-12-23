@@ -102,7 +102,7 @@ test('an existing account signs in from a shared link and comes back to it, key 
     await expect(visitor).toHaveURL(/\/login$/);
     await signIn(visitor, email);
     await expect(visitor).toHaveURL(linkUrl, { timeout: 60_000 });
-    await expect(visitor.getByRole('button', { name: 'Save a copy to my files' })).toBeVisible({
+    await expect(visitor.getByRole('button', { name: 'Save a copy to My files' })).toBeVisible({
         timeout: 60_000,
     });
     await visitor.close();
@@ -120,7 +120,7 @@ test('a new account made from a shared link ends on that link', async ({ browser
         landsOn: /\/s\//,
     });
     expect(visitor.url()).toBe(linkUrl);
-    await expect(visitor.getByRole('button', { name: 'Save a copy to my files' })).toBeVisible({
+    await expect(visitor.getByRole('button', { name: 'Save a copy to My files' })).toBeVisible({
         timeout: 60_000,
     });
     await visitor.close();

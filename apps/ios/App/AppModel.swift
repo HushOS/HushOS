@@ -469,6 +469,7 @@ final class AppModel {
         // An open editor's text, held for a rebuild of the screens (DriveStore.editorWork), goes with the session.
         driveStore?.editorWork.drop()?.box.forget()
         driveStore?.imageWork.drop()?.box.forget()
+        driveStore?.close()
         driveStore?.resetFamilies()
         // What was said of its files and people, notices that stay until read included.
         NoticeCenter.shared.clear()
@@ -531,7 +532,9 @@ final class AppModel {
             return
         }
         if state != .signedOut {
+            let unsent = driveStore?.dropUnsent() == true
             sessionClosed()
+            if unsent { NoticeCenter.shared.show(DriveStore.stopped, untilRead: true) }
             if let email = user?.email, !email.isEmpty { lastEmail = email }
             lastOwner = owner ?? lastOwner
             user = nil

@@ -852,6 +852,47 @@ extension Vault {
         } catch let refused { return AppUpdate.needed(refused) ? refused : error }
     }
 
+    /*
+     * Whether an upload an app before 2.0 queued is this account's: such an app wrote down whoever was signed in as the file
+     * was ready, not who picked it. True for one into a folder this drive has or ever had: the phone's copy keeps a marker for
+     * one deleted for good. A row of somebody's share or a family is no such proof, nor is the folder an item was last seen
+     * in, which doesn't say whose drive it was. False only when neither the phone's whole copy nor the server knows the folder,
+     * the server asked twice with its drive served in between. Nil without a certain answer, and for a file the app made
+     * itself, by its name: it may be somebody's only copy, but a name is a hint and no proof, so it is neither removed nor
+     * offered this drive.
+     * Left: the server drops its own marker after 90 days, so a copy filled again after that no longer knows such a folder.
+     * Throws only that this version is no longer served.
+     */
+    public func ownsOlderUpload(named name: String, into folder: String) async throws -> Bool? {
+        if own(folder) != nil || shownWorkspace?.root?.id == folder { return true }
+        guard let drive = shownWorkspace?.workspaceId, let mirror, let kept = mirror.bodies(drive, [folder]) else { return nil }
+        if kept[folder] != nil { return true }
+        guard mirror.state(drive)?.whole == true else { return nil }
+        do {
+            if try await hasFolder(folder, in: drive) { return true }
+            guard !OlderUpload.madeHere(name) else { return nil }
+            // It answers 404 for everything while it refuses the drive as a whole (`saidGone`, which takes the Trash for gone too).
+            let served = try await api.workspace()
+            guard served.grant != nil, served.workspaceId.lowercased() == drive.lowercased() else { return nil }
+            return try await hasFolder(folder, in: drive)
+        } catch {
+            if AppUpdate.needed(error) { throw error }
+            return nil
+        }
+    }
+
+    /* Whether the server has the folder in this drive, in the Trash or not: false only by its own not-found. */
+    private func hasFolder(_ folder: String, in drive: String) async throws -> Bool {
+        do {
+            _ = try await api.children(of: folder, workspaceId: drive, after: nil, certain: true)
+            return true
+        } catch DriveAPIError.trashed {
+            return true
+        } catch DriveAPIError.notFound {
+            return false
+        }
+    }
+
     /* Whether `error` may be what a folder that is gone answers a new file with: nothing is asked for any other. */
     static func asksFolder(_ error: Error) -> Bool {
         switch error {

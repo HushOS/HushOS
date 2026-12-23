@@ -168,6 +168,12 @@ extension DriveStore {
         familyAreaGroups[workspace.lowercased()].flatMap { familyStates[$0]?.writableArea(workspace) }
     }
 
+    /* The folder's write verdict from the family's accepted check; nil without one, or where the folder didn't open. */
+    func familyWrite(workspace: String) -> AreaWrite? {
+        guard let group = familyAreaGroups[workspace.lowercased()], case .accepted(let view)? = familyStates[group] else { return nil }
+        return view.areas.first { $0.workspaceId.lowercased() == workspace.lowercased() && $0.openable }?.write
+    }
+
     func familyWritable(_ item: Opened) -> Bool { familyWritable(workspace: item.node.workspaceId) }
 
     /*

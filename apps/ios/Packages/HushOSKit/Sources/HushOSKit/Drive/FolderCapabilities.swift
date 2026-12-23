@@ -63,7 +63,7 @@ public struct FolderCapabilities: Sendable, Equatable {
     public let tags: Bool
     /* Share with people, links, and Who can open as a way in. */
     public let share: Bool
-    /* Save a copy to my files. */
+    /* Save a copy to My files. */
     public let saveCopy: Bool
     /* Report. */
     public let report: Bool

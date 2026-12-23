@@ -156,6 +156,11 @@ struct FileViewer: View {
                     content
                     if waiting { standIn.allowsHitTesting(false) }
                 }
+                // The swipe moves the page and fades nothing in it: a picture ready while it moved cross-faded with its
+                // thumbnail, both half gone over the ground, and the page turned pale. Grouped, or what is in it would
+                // take the move itself, without its animation, and jump.
+                .transaction(value: dragX) { $0.animation = nil }
+                .geometryGroup()
                 .offset(x: dragX)
                 // Not over an archive's list or a table: rows and cells run to the edges, and a tap there must open them.
                 if version == nil, items.count > 1, !toEdges { edges }
@@ -249,11 +254,10 @@ struct FileViewer: View {
         .task(id: "shared-\(current.pageKey)-\(store.mountsSeen)-\(store.offlineVersion)") {
             await lookWhetherShared()
         }
-        // A family's removal takes everything with it, an open editor and its text included, whatever moved before.
+        // A family's removal takes everything with it, an open editor and its text included, whatever moved before. Not an
+        // editor that went on to a copy in the person's own files: it stays over this viewer, which goes when it closes.
         .onChange(of: familyGone) { _, gone in
-            guard gone else { return }
-            store.editorWork.release(key: current.ref)?.box.forget()
-            store.imageWork.release(key: current.ref)?.box.forget()
+            guard gone, !editorStays else { return }
             editing = nil
             imageEditing = nil
             dismiss()
@@ -391,10 +395,18 @@ struct FileViewer: View {
     }
 
     private func closeEnded(_ item: Opened, through share: NodeRef?) {
-        // What was kept is told of as it is removed (DriveStore.sayUnshared), which comes first; and an editor that stays says so itself.
-        if !editorSaysEnded(item) { store.sayShareEnded(item, through: share) }
+        // What was kept is told of as it is removed (DriveStore.sayUnshared), which comes first; and an editor that stays says so itself,
+        // not again over the copy it went on to save.
+        if !shareEnded, !editorSaysEnded(item) { store.sayShareEnded(item, through: share) }
         shareEnded = true
         if editing == nil, imageEditing == nil { dismiss() }
+    }
+
+    /* Whether an editor opened here still has a file this person may keep open (its current one); work whose file is lost goes. */
+    private var editorStays: Bool {
+        let text = store.editorWork.held(key: current.ref, owner: store.vault, access: { _, work in store.editAccess(work) }, dropped: { $0.box.forget() })
+        let image = store.imageWork.held(key: current.ref, owner: store.vault, access: { _, work in store.imageAccess(work) }, dropped: { $0.box.forget() })
+        return text != nil || image != nil
     }
 
     /* Whether an editor open over `item`, kept for what is unsaved in it, says that its share ended (EditorWords.ended). */

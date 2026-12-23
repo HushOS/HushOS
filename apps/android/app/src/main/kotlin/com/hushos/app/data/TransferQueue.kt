@@ -157,6 +157,9 @@ object TransferQueue {
         else -> "${names.size} files weren’t added. Free up some space, then add them again."
     }
 
+    /* What is said of picked files no row stands for, once their session ended while they were on their way. */
+    const val STOPPED = "An upload stopped when you were signed out. Add it again."
+
     /* What is said of a file that stays with the app because the phone couldn't write down its upload. */
     const val NOT_KEPT = com.hushos.app.data.trust.GuardWords.UNSAVED
 
@@ -389,21 +392,26 @@ object TransferQueue {
     /*
      * Rows for jobs WorkManager failed that the app has no row of (the panel's watchQueue): only this account's, each written
      * under the wipe's lock while it is still the one here, and never one whose upload landed (its LandedJobs mark, left
-     * when a removal ended it as uploaded), so a pruned-late FAILED entry never says "pick it again" for a file that's there.
+     * when a removal ended it as uploaded), so a pruned-late FAILED entry never says "pick it again" for a file that's there. False when one
+     * couldn't be written, or its session is over: it is written once the account is signed in again, if WorkManager has it still.
      */
-    internal fun recordUnrecordedFailures(context: Context, infos: List<WorkInfo>, hidden: Set<UUID>, generation: Long, nameOf: (WorkInfo) -> String) {
+    internal fun recordUnrecordedFailures(context: Context, infos: List<WorkInfo>, hidden: Set<UUID>, generation: Long, nameOf: (WorkInfo) -> String): Boolean {
+        var said = true
         val records = FailedTransfers.of(context)
         val landed = LandedJobs.of(context)
         for (info in infos) {
-            if (info.state != WorkInfo.State.FAILED || info.id in hidden || !sessionCurrent(context, info.tags)) continue
+            if (info.state != WorkInfo.State.FAILED || info.id in hidden) continue
             // The panel's watch must go on when a row can't be written (a full disk, a list that can't be read): looked at again.
             runCatching {
                 Reservations.whileAccount(generation) {
-                    if (sessionCurrent(context, info.tags) && !records.has(info.id.toString()) && !landed.has(info.id.toString()) && !obsolete(context, info))
-                        records.record(FailedTransfer.fromWork(info, nameOf(info)))
+                    sessionCurrent(context, info.tags).also { here ->
+                        if (here && !records.has(info.id.toString()) && !landed.has(info.id.toString()) && !obsolete(context, info))
+                            records.record(FailedTransfer.fromWork(info, nameOf(info)))
+                    }
                 }
-            }.onFailure { android.util.Log.w("HushOS", "a failed transfer wasn't listed: ${it.javaClass.name}") }
+            }.onFailure { android.util.Log.w("HushOS", "a failed transfer wasn't listed: ${it.javaClass.name}") }.getOrNull().let { if (it != true) said = false }
         }
+        return said
     }
 
     /*

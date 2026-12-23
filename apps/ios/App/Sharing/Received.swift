@@ -20,6 +20,8 @@ struct SharedView: View {
     @State private var mineError: String?
     @State private var pasting = false
     @State private var openingLink: String?
+    /* The folders open over the list. */
+    @State private var path = NavigationPath()
     /* Shared has finished appearing: a link may push onto its stack. */
     @State private var onScreen = false
     @State private var showingPeople = false
@@ -52,6 +54,8 @@ struct SharedView: View {
         case .shared(let mine):
             store.route = nil
             openingLink = nil
+            // The list itself, not the folder left open over it.
+            path = NavigationPath()
             byMe = mine
         case .share(let url):
             store.route = nil
@@ -68,7 +72,7 @@ struct SharedView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 // The picker over the list's first card, at the list's own first-section margin, the same gap under the
                 // title as the other tabs' first card.
@@ -215,7 +219,7 @@ struct SharedView: View {
                         KeepItems(item: root, store: store)
                     }
                     if can.item.saveCopy {
-                        Button("Save a copy to my files", systemImage: "plus.square.on.square") { Task { await store.saveCopy(root) } }
+                        Button("Save a copy to My files", systemImage: "plus.square.on.square") { Task { await store.saveCopy(root) } }
                     }
                     if can.item.change {
                         Section {
@@ -556,7 +560,7 @@ struct LinkBrowserView: View {
                         let count = children.count + unreadable.count
                         AccessText.line("Opened from a link\(current.isFolder && loaded ? " · \(count == 1 ? "1 item" : "\(count) items")" : "")", link: true)
                             .font(Theme.Text.footnote)
-                        Button { save() } label: { Label("Save a copy to my files", systemImage: "plus.square.on.square").frame(maxWidth: .infinity) }
+                        Button { save() } label: { Label("Save a copy to My files", systemImage: "plus.square.on.square").frame(maxWidth: .infinity) }
                             .buttonStyle(PrimaryCapsuleStyle())
                     }
                     .padding(.horizontal, Alpine.Space.s1)
@@ -593,7 +597,7 @@ struct LinkBrowserView: View {
             if current != nil {
                 Menu {
                     Group {
-                        Button("Save a copy to my files", systemImage: "plus.square.on.square") { save() }
+                        Button("Save a copy to My files", systemImage: "plus.square.on.square") { save() }
                         Divider()
                         Button("Report", systemImage: "flag") { reporting = true }
                     }.menuItems()
@@ -700,7 +704,7 @@ struct LinkBrowserView: View {
                             TextPrompt.topController()?.present(UIActivityViewController(activityItems: [file], applicationActivities: nil), animated: true)
                         }
                     }
-                    Button("Save a copy to my files", systemImage: "plus.square.on.square") {
+                    Button("Save a copy to My files", systemImage: "plus.square.on.square") {
                         if let linkVault { Task { await store.saveCopy(item, from: linkVault) } }
                     }
                 }.menuItems()
