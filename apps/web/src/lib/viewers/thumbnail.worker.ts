@@ -17,7 +17,8 @@ type Job = {
     edge: number;
     maxBytes: number;
 };
-type Reply = { id: number; blob: Blob | null; error?: string };
+/* `length`: a video's, in seconds, once it was read, whatever becomes of its picture. */
+type Reply = { id: number; blob: Blob | null; length?: number; error?: string };
 
 async function encode(
     source: CanvasImageSource,
@@ -95,15 +96,16 @@ async function fromPdf(job: Job) {
  * A frame about a second in, or halfway through a short clip, decoded by
  * WebCodecs from the container mediabunny demuxes; nothing is transcoded.
  */
-async function fromVideo(job: Job) {
-    if (typeof VideoDecoder === 'undefined') return null;
+async function fromVideo(job: Job, says: (length: number) => void) {
     const { ALL_FORMATS, BlobSource, CanvasSink, Input } = await import('mediabunny');
     const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(job.file) });
     try {
         const track = await input.getPrimaryVideoTrack();
-        if (!track || !(await track.canDecode())) return null;
+        if (!track) return null;
         const duration = await track.computeDuration();
         const first = await track.getFirstTimestamp();
+        says(duration - first);
+        if (typeof VideoDecoder === 'undefined' || !(await track.canDecode())) return null;
         const at = first + Math.min(1, Math.max(0, duration - first) / 2);
         const scale = Math.min(1, job.edge / Math.max(track.displayWidth, track.displayHeight));
         const sink = new CanvasSink(track, {
@@ -139,13 +141,14 @@ self.onmessage = async (event: MessageEvent<Job | { kind: 'preload' }>) => {
         return;
     }
     const job = event.data;
-    const reply = (message: Reply) => self.postMessage(message);
+    let length: number | undefined;
+    const reply = (message: Reply) => self.postMessage({ ...message, length });
     try {
         const blob =
             job.kind === 'pdf'
                 ? await fromPdf(job)
                 : job.kind === 'video'
-                  ? await fromVideo(job)
+                  ? await fromVideo(job, (seconds) => (length = seconds))
                   : await fromImage(job);
         reply({ id: job.id, blob });
     } catch (error) {

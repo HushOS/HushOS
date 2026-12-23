@@ -514,7 +514,7 @@ It costs one more opening per file, which the photo index then saves. The bytes,
 
 ### 5.3 Photos already in HushOS
 
-- A phone or browser reads each photo's beginning, not the whole file, and writes the value. Where the details sit elsewhere (some HEIC, most videos) it reads that part, and gives up after a few MB. Then the place is "not known", never "none".
+- A phone or browser reads each photo's beginning, not the whole file, and writes the value. Where the details sit elsewhere (some HEIC, most videos) it reads that part, and gives up after a few MB. Then the place is "not known", never "none". The web reads a video's length as it makes its small picture, before it is sent; its time and place it doesn't read yet.
 - It runs on Wi-Fi, on a charging phone or with the web page open, a few hundred at a time. Search says "12,300 of 41,000 photos checked for places" until it is done.
 - **A new, quiet kind of write:** it changes only sealed details and leaves the file's changed date alone, so Recent stays as it was. _Built on the server 2026-12-22: a rename may say `quiet`. The other devices still hear of it. Someone the file was shared with can't write quietly, or they could rename it without its owner's Recent showing it. The server can't read what was changed, so it can't tell a quiet rename by a family member from added details._
 - **Which files a device fills in:** its person's own, and in a family folder those they manage or whose name they sealed last. The server keeps every name anyone else replaces, for the owner to look into, and has room for a hundred per file.

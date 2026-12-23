@@ -1,5 +1,6 @@
 import { versionEnvelopeOf, type DriveNode } from '@hushos/drive/client';
 import { THUMBNAIL_BATCH, THUMBNAIL_MAX_BYTES } from '@hushos/drive/protocol';
+import type { Rendered } from '@hushos/drive/transfers';
 import { useSyncExternalStore } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
 import { driveApi } from '@/lib/drive/drive-api';
@@ -34,16 +35,18 @@ const RENDER_CONCURRENCY = 2;
  */
 let worker: Worker | null = null;
 let nextJob = 1;
-const jobs = new Map<number, { resolve: (blob: Blob | null) => void }>();
+const jobs = new Map<number, { resolve: (made: Rendered) => void }>();
 function renderer() {
     if (worker) return worker;
     worker = new Worker(new URL('./thumbnail.worker.ts', import.meta.url), { type: 'module' });
-    worker.onmessage = (event: MessageEvent<{ id: number; blob: Blob | null }>) => {
-        jobs.get(event.data.id)?.resolve(event.data.blob);
-        jobs.delete(event.data.id);
+    worker.onmessage = ({
+        data: { id, blob, length },
+    }: MessageEvent<{ id: number; blob: Blob | null; length?: number }>) => {
+        jobs.get(id)?.resolve({ picture: blob, lengthMs: lengthOf(length) });
+        jobs.delete(id);
     };
     worker.onerror = () => {
-        for (const job of jobs.values()) job.resolve(null);
+        for (const job of jobs.values()) job.resolve(NOTHING);
         jobs.clear();
         worker?.terminate();
         worker = null;
@@ -56,17 +59,24 @@ export function preloadThumbnailer() {
     renderer().postMessage({ kind: 'preload' });
 }
 
+const NOTHING: Rendered = { picture: null, lengthMs: null };
+/* As a photo's value holds it (packages/crypto/src/drive/photo.ts), from seconds; one that isn't known, or never ends, is null. */
+function lengthOf(seconds = 0) {
+    const ms = Math.round(seconds * 1000);
+    return ms > 0 && ms <= 0xffffffff ? ms : null;
+}
+
 function renderInWorker(kind: 'image' | 'pdf' | 'video', file: Blob) {
-    return new Promise<Blob | null>((resolve) => {
+    return new Promise<Rendered>((resolve) => {
         const id = nextJob++;
         const timer = setTimeout(() => {
             jobs.delete(id);
-            resolve(null);
+            resolve(NOTHING);
         }, RENDER_TIMEOUT_MS);
         jobs.set(id, {
-            resolve: (blob) => {
+            resolve: (made) => {
                 clearTimeout(timer);
-                resolve(blob);
+                resolve(made);
             },
         });
         renderer().postMessage({
@@ -130,27 +140,30 @@ async function fromImageElement(file: File) {
     }
 }
 
-async function fromVideo(file: File) {
+async function fromVideo(file: File): Promise<Rendered> {
     const url = URL.createObjectURL(file);
     const video = document.createElement('video');
     video.muted = true;
     video.playsInline = true;
     video.preload = 'auto';
     video.src = url;
+    let lengthMs: number | null = null;
     try {
         await new Promise<void>((resolve, reject) => {
             video.onloadedmetadata = () => resolve();
             video.onerror = () => reject(new Error('This video cannot be decoded here.'));
         });
+        lengthMs = lengthOf(video.duration);
         const at = Math.min(1, (video.duration || 0) / 2);
         await new Promise<void>((resolve, reject) => {
             video.onseeked = () => resolve();
             video.onerror = () => reject(new Error('Seek failed.'));
             video.currentTime = Number.isFinite(at) ? at : 0;
         });
-        return await encode(video, video.videoWidth, video.videoHeight);
+        const picture = await encode(video, video.videoWidth, video.videoHeight);
+        return { picture, lengthMs };
     } catch {
-        return null;
+        return { picture: null, lengthMs };
     } finally {
         video.removeAttribute('src');
         video.load();
@@ -158,8 +171,8 @@ async function fromVideo(file: File) {
     }
 }
 
-/* A thumbnail for a file about to be uploaded, or null when its type has none. */
-export async function renderThumbnail(file: File, mime: string | null): Promise<Blob | null> {
+/* A thumbnail for a file about to be uploaded, and a video's length; null when its type has neither. */
+export async function renderThumbnail(file: File, mime: string | null): Promise<Rendered | null> {
     if (typeof OffscreenCanvas === 'undefined' || typeof Worker === 'undefined') return null;
     const stand = {
         kind: 'file',
@@ -170,11 +183,17 @@ export async function renderThumbnail(file: File, mime: string | null): Promise<
     } as unknown as DriveNode;
     switch (previewKind(stand)) {
         case 'image':
-            return limited(
-                async () => (await renderInWorker('image', file)) ?? fromImageElement(file),
-            );
+            return limited(async () => {
+                const made = await renderInWorker('image', file);
+                return made.picture ? made : { ...made, picture: await fromImageElement(file) };
+            });
         case 'video':
-            return limited(async () => (await renderInWorker('video', file)) ?? fromVideo(file));
+            return limited(async () => {
+                const made = await renderInWorker('video', file);
+                if (made.picture) return made;
+                const shown = await fromVideo(file);
+                return { ...shown, lengthMs: made.lengthMs ?? shown.lengthMs };
+            });
         case 'pdf':
             if (file.size > 64 * 1024 * 1024) return null;
             return limited(async () => {
