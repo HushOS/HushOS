@@ -90,6 +90,40 @@ class UploadWorkerTest {
 
     private fun run(worker: UploadWorker): ListenableWorker.Result = runBlocking { worker.doWork() }
 
+    /*
+     * The server serves this version no more while a file waits to go up: it waits for the update with its copy, which may be the
+     * only one, and goes up once the server answers again. Fails if the refusal ends it, if it says anything of its own, if it is
+     * sent while the server still refuses, or if the panel's look at the old job lists it a second time.
+     */
+    @Test
+    fun anUploadTheServerIsTooNewForWaitsForTheUpdate() {
+        com.hushos.app.data.platform.AppUpdate.load(app)
+        val session = Shared.session(app)!!
+        val id = UUID.randomUUID()
+        val file = staged(id)
+        val request = TransferQueue.uploadRequest(id, file, "text/plain", server.root, null, session = TransferQueue.accountTag(session))
+        JobNames.of(app).put(id.toString(), "Notes.txt")
+        val worker = TestListenableWorkerBuilder<UploadWorker>(app).setId(id).setInputData(request.workSpec.input).setTags(request.tags.toList()).build()
+        val inner = server.extraRoutes
+        server.extraRoutes = { _, _, _, _ -> 426 to org.json.JSONObject().put("message", "Update HushOS to keep using it.").put("code", "unsupported") }
+        run(worker)
+        TransferQueue.goOn(app)
+        assertTrue("its copy is kept", file.exists())
+        assertEquals(listOf(id.toString() to com.hushos.app.data.platform.Problems.UPDATE), FailedTransfers.of(app).all().map { it.id to it.reason })
+
+        val refused = 401 to org.json.JSONObject().put("message", "Sign in to open Drive.")
+        server.extraRoutes = { method, segments, query, body -> if (segments == listOf("drive", "workspace")) refused else inner?.invoke(method, segments, query, body) }
+        com.hushos.app.data.platform.AppUpdate.ask(session.origin)
+        server.extraRoutes = inner
+        TransferQueue.goOn(app)
+        assertTrue("its copy goes along", file.exists())
+        assertEquals(emptyList<FailedTransfer>(), FailedTransfers.of(app).all())
+        val again = WorkManager.getInstance(app).getWorkInfosByTag("ledger:$id").get().single()
+        val old = WorkInfo(id, WorkInfo.State.FAILED, request.tags, androidx.work.workDataOf("message" to com.hushos.app.data.platform.Problems.UPDATE))
+        TransferQueue.recordUnrecordedFailures(app, listOf(old, again), emptySet(), Reservations.generation) { "Notes.txt" }
+        assertEquals(emptyList<FailedTransfer>(), FailedTransfers.of(app).all())
+    }
+
     private fun records() = Reservations.all(app)
     private fun begins() = server.requests.count { it == "POST /api/drive/uploads" }
 
