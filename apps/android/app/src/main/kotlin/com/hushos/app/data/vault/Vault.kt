@@ -424,6 +424,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * page brings a change until that is filed, and another object after each filing, so a list read across one is told.
      */
     @Volatile internal var catalogueFiled: Any? = null
+    /* The feed was read to its head once in this session. What came since may not be filed yet (`catalogueFiled`). */
+    @Volatile internal var cataloguePulled = false
     /* Batches of the Trash the server was asked to empty: what one took is in the catalogue until a pull begun after it is filed. */
     internal val emptyings = java.util.concurrent.atomic.AtomicInteger()
     /* Where this vault's catalogue stands in the feed: its own, since other vaults in this process share the mirror. */
@@ -899,6 +901,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                     catalogueState = CatalogueState.FAILED
                     // Nothing was served by this drive any more: a row missing here never reads as one that is gone.
                     catalogueFiled = null
+                    cataloguePulled = false
                     catalogueCursor = 0
                     catalogueGeneration = 0L
                     catalogueChildren.clear()
