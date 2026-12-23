@@ -12,6 +12,19 @@ import Testing
 extension FakeDrive {
     /* A picture in `folder`, with a value that says when it was taken unless `taken` is nil. `at`: its version, one made anew where nil. */
     @discardableResult
+    func folder(_ name: String, in parent: String) throws -> String {
+        let (id, key) = (UUID().uuidString.lowercased(), try randomBytes(length: 32))
+        let wrapped = try nodeWrap(ctx: NodeKeyContext(workspaceId: workspace, nodeId: id, parentId: parent, parentKeyEpoch: 1, keyEpoch: 1), parentKey: try serverKeyForTests(parent), nodeKey: key)
+        let metadata = try metadataSeal(ctx: MetadataContext(workspaceId: workspace, nodeId: id, metadataVersion: 1), nodeKey: key,
+                                        metadata: NodeMetadata(name: name, mime: nil, size: nil, modified: nil, attributes: [:]))
+        nodes[id] = NodeView(
+            id: id, workspaceId: workspace, parentId: parent, kind: "folder", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: base64urlEncode(bytes: wrapped),
+            metadataVersion: 1, metadataEnvelope: base64urlEncode(bytes: metadata), currentVersion: nil,
+            trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: "2026-12-01T00:00:00.000Z"
+        )
+        return id
+    }
+
     func picture(_ name: String, in folder: String, taken: Int64?, modified: String = "2020-05-01T00:00:00.000Z", id: String = UUID().uuidString.lowercased(),
                  thumbnail: UInt32 = 900, details: UInt64 = 1) throws -> String {
         let parentKey = try serverKeyForTests(folder)
@@ -382,7 +395,9 @@ extension OnFakeDrive {
     /* A picture without a day of its own is a photo where another of the account's phones backs up to, at any depth. */
     @Test func aPlainPictureCountsInAFolderAnotherPhoneBacksUpTo() async throws {
         let phone = try Phone()
-        let plain = try phone.picture("screen.png", in: phone.drive.a, taken: nil)
+        let inside = try phone.drive.folder("2026", in: phone.drive.a)
+        phone.feed.show(inside, at: phone.next())
+        let plain = try phone.picture("screen.png", in: inside, taken: nil)
         try phone.picture("other.png", in: phone.drive.b, taken: nil)
         let record = BackupRecordTests.Served(phone.drive)
         let inner = phone.drive.intercept
