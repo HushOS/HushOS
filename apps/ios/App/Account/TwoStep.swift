@@ -149,16 +149,7 @@ struct StepUpSections: View {
                         } else {
                             DeviceAskView(model: step.asking, inlineAgain: true) { step.askDevice() }.disabled(disabled).alpineRow()
                         }
-                    } else if method == .totp {
-                        // The form's own button sends it: a change to the account is never made by a digit.
-                        CodeCells(
-                            label: method.label, code: step.step.draft.totp, type: { step.step.draft.totp = StepDraft.code($0); step.step.typed() },
-                            wrong: step.step.problem, refusals: step.step.refusals, focus: false, secret: true
-                        )
-                        .disabled(disabled)
-                        .padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s2)
-                        .listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
-                    } else {
+                    } else if method != .totp {
                         StepField(method: method, draft: Binding(get: { step.step.draft }, set: { step.step.draft = $0; step.step.typed() }), cursor: $cursor)
                             .disabled(disabled).alpineRow()
                     }
@@ -172,13 +163,16 @@ struct StepUpSections: View {
                             Text(step.step.note).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).textCase(nil)
                         }
                         FieldLabel(method.label)
+                        // On the ground, above the card of the other ways: a clear row in that card would cut its corners off.
+                        if method == .totp { cells }
                     }
                     .padding(.top, Alpine.Space.s2)
+                    .accessibilityElement(children: .contain)
                 } footer: {
                     if method == .device {
                         // Only what the server said of the request, or why it could not be made.
                         if !step.step.problem.isEmpty { Text(step.step.problem).foregroundStyle(Alpine.danger) }
-                    } else if method != .webauthn {
+                    } else if method != .webauthn, method != .totp {
                         StepNote(method: method, draft: step.step.draft, problem: step.step.problem, cursor: cursor)
                     }
                 }
@@ -186,6 +180,25 @@ struct StepUpSections: View {
                 Section { Text(step.step.nothingLeft).foregroundStyle(Alpine.danger).alpineRow() }
             }
         }
+    }
+
+    /* The app's code. The form's own button sends it: a change to the account is never made by a digit. */
+    private var cells: some View {
+        VStack(alignment: .leading, spacing: Alpine.Space.s2) {
+            CodeCells(
+                label: StepMethod.totp.label, code: step.step.draft.totp,
+                type: {
+                    let next = StepDraft.code($0)
+                    // Only what was typed takes the complaint away: the cells emptied by a refusal are the news.
+                    if next != step.step.draft.totp { step.step.draft.totp = next; step.step.typed() }
+                    return next
+                },
+                wrong: step.step.problem, refusals: step.step.refusals, focus: false, secret: true
+            )
+            .disabled(disabled)
+            if !step.step.problem.isEmpty { StepNote(method: .totp, draft: step.step.draft, problem: step.step.problem) }
+        }
+        .textCase(nil)
     }
 }
 
@@ -410,7 +423,7 @@ struct SignInStepView: View {
                     EmptyView()
                 case .totp:
                     CodeCells(
-                        label: method.label, code: step.draft.totp, type: { if !busy, step.typed(code: $0) { submit() } }, submit: { submit() },
+                        label: method.label, code: step.draft.totp, type: { if !busy, step.typed(code: $0) { submit() }; return step.draft.totp }, submit: { submit() },
                         wrong: step.fieldError, refusals: step.refusals, checking: busy, secret: true
                     )
                 case .backup, .phrase:
@@ -746,6 +759,9 @@ struct AuthenticatorSheet: View {
     @State private var error = ""
     @State private var app: TotpEnrolment?
     @State private var code = ""
+    /* The server's words for the last code, until another is typed; and how many it refused. */
+    @State private var refused = ""
+    @State private var refusals = 0
     /* How many other devices are signed in, for the words only: nil until the list answers, or when it doesn't. */
     @State private var others: Int?
     @State private var signOutOthers = true
@@ -756,6 +772,9 @@ struct AuthenticatorSheet: View {
     private var replacing: Bool { mode == .replace }
 
     private var codeReady: Bool { code.count == CodeCells.digits }
+
+    /* What is wrong with the code, beneath its cells. */
+    private var codeProblem: String { tried && !codeReady ? "Enter the 6-digit code the app shows." : refused }
 
     var body: some View {
         NavigationStack {
@@ -798,8 +817,8 @@ struct AuthenticatorSheet: View {
                     Section {
                         CodeCells(
                             label: "Code from your authenticator app", code: code,
-                            type: { let next = StepDraft.code($0); if next != code { (code, error) = (next, "") } },
-                            wrong: tried && !codeReady ? "Enter the 6-digit code the app shows." : "", checking: pending, focus: false, secret: true
+                            type: { let next = StepDraft.code($0); if next != code { (code, error, refused) = (next, "", "") }; return next },
+                            wrong: codeProblem, refusals: refusals, checking: pending, focus: false, secret: true
                         )
                         .disabled(pending)
                         .padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s2)
@@ -807,7 +826,7 @@ struct AuthenticatorSheet: View {
                     } header: {
                         FieldLabel("Code from your authenticator app")
                     } footer: {
-                        if tried && !codeReady { Text("Enter the 6-digit code the app shows.").foregroundStyle(Alpine.danger) }
+                        if !codeProblem.isEmpty { Text(codeProblem).foregroundStyle(Alpine.danger) }
                     }
                     FormProblem(text: error)
                     primaryRow(pending ? "Checking" : mode == .replace ? "Replace app" : mode == .on ? "Turn on" : "Add app", disabled: pending) { confirm() }
@@ -862,7 +881,7 @@ struct AuthenticatorSheet: View {
         tried = true
         guard codeReady else { return }
         pending = true
-        error = ""
+        (error, refused) = ("", "")
         Task {
             do {
                 guard case .turnedOn(let made) = try await TwoStep.confirmAuthenticator(id: app.id, code: code) else {
@@ -905,6 +924,12 @@ struct AuthenticatorSheet: View {
             } catch StepError.lost(let said) {
                 // Nothing says whether the app was added: said so, and the settings behind are read again to show which.
                 self.error = said
+                done("")
+            } catch let failure as StepError {
+                // A wrong code is of no more use, and the next one is typed from the first cell.
+                (code, tried) = ("", false)
+                refused = ErrorWords.say(failure) ?? ErrorWords.generic
+                refusals += 1
                 done("")
             } catch {
                 if let words = ErrorWords.say(error) { self.error = words }

@@ -669,6 +669,9 @@ internal fun AuthenticatorScreen(model: DriveViewModel, setup: AppSetup, onBack:
     LaunchedEffect(Unit) { if (first) others = model.otherDevices() else holder.prepare() }
     // The setup ran out and went back to the start: the code typed for the old key goes with it.
     LaunchedEffect(flow.enrolment == null) { if (flow.enrolment == null) { code = ""; tried = false } }
+    // A refused code is of no more use, and the next one is typed from the first cell. Once for each: not again when the page is rebuilt.
+    var answered by retain { mutableStateOf(flow.refusals) }
+    LaunchedEffect(flow.refusals) { if (flow.refusals != answered) { answered = flow.refusals; code = ""; tried = false } }
 
     val enrolment = flow.enrolment
     // Back is held while a request is out, not let through to the page behind: its answer (the key, the codes) is shown once.
@@ -700,9 +703,13 @@ internal fun AuthenticatorScreen(model: DriveViewModel, setup: AppSetup, onBack:
                     }
                     NoKeyboardLearning {
                         Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                            val wrong = if (tried && !codeReady) "Enter the 6-digit code the app shows." else ""
+                            val wrong = when {
+                                tried && !codeReady && flow.refusals == answered -> "Enter the 6-digit code the app shows."
+                                code.isEmpty() -> flow.refused.orEmpty()
+                                else -> ""
+                            }
                             FieldLabel("Code from your authenticator app")
-                            CodeCells("Code from your authenticator app", code, onType = { typed -> StepDraft.code(typed).let { if (!pending && it != code) { code = it; local = null } } }, wrong = wrong, checking = pending)
+                            CodeCells("Code from your authenticator app", code, onType = { typed -> StepDraft.code(typed).let { if (!pending && it != code) { code = it; local = null } } }, wrong = wrong, refusals = flow.refusals, checking = pending)
                             if (wrong.isNotEmpty()) Text(wrong, style = MaterialTheme.typography.bodyMedium, color = alpine.danger)
                         }
                     }

@@ -287,7 +287,7 @@ private struct CodeField: View {
 
     var body: some View {
         CodeCells(
-            label: "Code from the email", code: flow.code, type: { if flow.type($0) { Task { await flow.check() } } },
+            label: "Code from the email", code: flow.code, type: { if flow.type($0) { Task { await flow.check() } }; return flow.code },
             wrong: flow.wrong, refusals: flow.refusals, checking: flow.doing == .checking, right: flow.right, refocus: resent
         )
         .onChange(of: flow.resent) {

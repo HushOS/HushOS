@@ -9,8 +9,8 @@ import SwiftUI
 struct CodeCells: View {
     let label: String
     let code: String
-    /* What the field holds now, however it was typed or pasted; the caller keeps its digits. */
-    let type: (String) -> Void
+    /* What the field holds now, however it was typed or pasted; hands back what the caller kept of it. `code` can't say: here it is still the one the view was drawn with. */
+    let type: (String) -> String
     var submit: () -> Void = {}
     /* What was wrong with it, and how many times that was said: each one shakes the cells and takes the cursor back. */
     var wrong = ""
@@ -65,8 +65,8 @@ struct CodeCells: View {
         // Back with some digits typed before: the next one goes after them.
         .onAppear { text = code; if focus { focused = true } }
         .onChange(of: text) {
-            type(text)
-            if text != code { text = code }
+            let kept = type(text)
+            if text != kept { text = kept }
         }
         .onChange(of: code) { if text != code { text = code } }
         .onChange(of: refusals) {

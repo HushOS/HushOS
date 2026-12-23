@@ -196,6 +196,9 @@ object Reset {
 data class TwoStepFlow(
     val pending: Boolean = false,
     val error: String? = null,
+    /* The server's words for the last code from the pending app, and how many it refused. */
+    val refused: String? = null,
+    val refusals: Int = 0,
     /* The pending authenticator app: its key, until it is confirmed or runs out. */
     val enrolment: TotpEnrolment? = null,
     /* The pending passkey or security key: what the phone's sheet is asked, until a key answers or the server refuses one. */
@@ -218,7 +221,7 @@ data class TwoStepFlow(
     /* Counts each time the settings must be read again (a lost reply: nothing says what the account now is). */
     val reread: Int = 0,
 ) {
-    fun started() = copy(pending = true, error = null)
+    fun started() = copy(pending = true, error = null, refused = null)
 
     /*
      * A page of it was opened or left: nothing of the last one is carried over. Except a request
@@ -258,7 +261,7 @@ data class TwoStepFlow(
                 // The setup ran out (ten minutes): back to the start, with why.
                 is SetupTimedOut -> copy(pending = false, enrolment = null, error = Problems.say(failure, Problems.SERVER))
                 // The server's own refusal (a wrong code) changed nothing.
-                is StepRefused -> copy(pending = false, error = Problems.say(failure, Problems.SERVER))
+                is StepRefused -> copy(pending = false, refused = Problems.say(failure, Problems.SERVER), refusals = refusals + 1)
                 // A dropped connection or a gateway's 502 may hide a confirmation that went through: read again too.
                 else -> copy(pending = false, error = Problems.say(failure, Problems.SERVER), reread = reread + 1)
             }
