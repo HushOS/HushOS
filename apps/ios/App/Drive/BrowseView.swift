@@ -224,12 +224,15 @@ private struct ClosesWithShare: ViewModifier {
     let folder: Opened?
     /* The share it is open through, noted as it first comes on screen: `share` is nil in this account's own and in a family's. */
     @State private var open: SharedHold?
+    @State private var openedAt = ContinuousClock.now
 
     func body(content: Self.Content) -> some View {
         content
             .task(id: "\(store.mountsSeen)-\(store.viewerOpen)-\(store.offlineVersion)-\(store.myWorkspace ?? "")") {
-                guard let folder, store.myWorkspace != nil else { return }
+                guard let folder else { return }
                 if open == nil {
+                    // Whose it is may not be known yet, without the shares and this account's own drive.
+                    guard store.owner(of: folder) != .unknown else { return }
                     let through = await store.openedThrough(folder)
                     guard !Task.isCancelled else { return }
                     open = SharedHold(through: through)
@@ -238,10 +241,14 @@ private struct ClosesWithShare: ViewModifier {
                 store.sharedFoldersOnScreen.insert(folder.ref)
                 // Opened before the shares were listed at all.
                 guard store.mountsSeen > 0 else { Task { await store.askSharesAgain() }; return }
-                let standing = await store.standing(folder, held: &held)
-                guard !Task.isCancelled else { return }
-                open = held
-                guard standing == .ended, !store.viewerOpen else { return }
+                // It was kept, and that is how its end was found out.
+                var ended = store.keptGone(folder.ref, since: openedAt)
+                if !ended {
+                    ended = await store.standing(folder, held: &held) == .ended
+                    guard !Task.isCancelled else { return }
+                    open = held
+                }
+                guard ended, !store.viewerOpen else { return }
                 store.sayShareEnded(folder, through: held.share)
                 dismiss()
             }

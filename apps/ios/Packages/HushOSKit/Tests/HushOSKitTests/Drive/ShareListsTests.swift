@@ -164,7 +164,7 @@ struct ShareListsTests {
                 shown.append($1)
                 questions.listed($1.map { ("sam", $0) })
             } settle: { _, _ in
-                questions.ask(about: [at("stuck"), at("ended")]) { $0.nodeId == "stuck" ? await stuck.ask() : .gone } ended: { item in
+                questions.ask(about: [at("stuck"), at("ended")]) { $0.nodeId == "stuck" ? await stuck.ask() : .gone } ended: { item, _ in
                     await lists.clearing { removed.append(item) }
                 }
             })?.value
@@ -188,5 +188,8 @@ private extension ShareQuestions {
     func listed(_ list: [(drive: String, share: String)]) { listed(list, here: SharesHere()) }
     func end(of item: NodeRef, open: Bool = true, ask: @escaping @Sendable () async -> SharedEnd?) async -> (end: SharedEnd, here: SharesHere)? {
         await end(of: item, open: open, now: { SharesHere() }, ask: ask)
+    }
+    func ask(about items: [NodeRef], _ ask: @escaping @Sendable (NodeRef) async -> SharedEnd?, ended: @escaping @MainActor (NodeRef, SharesHere) async -> Void) {
+        self.ask(about: items, here: SharesHere(), ask, ended: ended)
     }
 }

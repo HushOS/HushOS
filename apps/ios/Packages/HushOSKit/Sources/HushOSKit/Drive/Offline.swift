@@ -17,7 +17,7 @@ import HushOSCore
 private let offlineLog = Logger(subsystem: "com.hushos.app", category: "offline")
 
 public enum Offline {
-    public struct Entry: Codable, Sendable, Identifiable, Equatable {
+    public struct Entry: Codable, Sendable, Identifiable, Hashable {
         public let id: String
         public let name: String
         public let versionId: String
@@ -39,7 +39,7 @@ public enum Offline {
     }
 
     /* A folder kept on this phone: every file inside it and its subfolders, now and as they change. */
-    public struct KeptFolder: Codable, Sendable, Identifiable, Equatable {
+    public struct KeptFolder: Codable, Sendable, Identifiable, Hashable {
         public let id: String
         public var name: String
         public let workspaceId: String
@@ -163,18 +163,18 @@ public enum Offline {
      * every file kept from that workspace go. `own` is this account's workspace; `shared`
      * the workspaces shares still open; `ended` the folders and the files kept on their own that no share
      * reaches any more although their workspace still shares something (Vault.keptInDoubt). A family's
-     * are no share's and stay. `among`: what was kept when the shares were asked for; anything kept since, from a newer
-     * share or by the account that signed in meanwhile, is judged by none of that. Returns what was removed, a folder's
+     * are no share's and stay. `among`: what was kept when the shares were asked for; anything kept since, kept anew, from a
+     * newer share or by the account that signed in meanwhile, is judged by none of that. Returns what was removed, a folder's
      * files not counted apart. `session`: the one the shares were asked for in; nothing goes once it has ended.
      */
     @discardableResult
-    public static func forgetUnshared(own: String, shared: Set<String>, ended: Set<KeptID> = [], among: Set<KeptID>? = nil, session: CopySession? = nil) -> [Unshared] {
+    public static func forgetUnshared(own: String?, shared: Set<String>, ended: Set<KeptID> = [], among: SharesHere? = nil, session: CopySession? = nil) -> [Unshared] {
         if let session { return session.whileOpen { forgetUnshared(own: own, shared: shared, ended: ended, among: among) } ?? [] }
         return changing { () -> [Unshared] in
-            let folders = keptFolders().filter { $0.groupId == nil && $0.workspaceId != own && (!shared.contains($0.workspaceId) || ended.contains($0.keptID)) && among?.contains($0.keptID) != false }
+            let folders = keptFolders().filter { $0.groupId == nil && $0.workspaceId != own && (!shared.contains($0.workspaceId) || ended.contains($0.keptID)) && among?.folders.contains($0) != false }
             for folder in folders { forget(folder: folder) }
             let files = entries().filter { entry in
-                guard entry.groupId == nil, let workspace = entry.workspaceId, workspace != own, among?.contains(entry.keptID) != false else { return false }
+                guard entry.groupId == nil, let workspace = entry.workspaceId, workspace != own, among?.files.contains(entry) != false else { return false }
                 return !shared.contains(workspace) || ended.contains(entry.keptID)
             }
             for entry in files { forget(entry) }

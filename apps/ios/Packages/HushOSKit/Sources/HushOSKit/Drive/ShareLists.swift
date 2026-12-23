@@ -63,11 +63,21 @@ public final class ShareLists<List: Sendable> {
     }
 }
 
-/* What of the shares was on this phone at some moment: what is kept, and the copies made by opening something. */
+/*
+ * What of the shares was on this phone at some moment: the very files and folders kept (kept anew, one is another: Offline.Entry
+ * and KeptFolder say when), and the copies made by opening something.
+ */
 public struct SharesHere: Sendable {
-    public let kept: Set<Offline.KeptID>
+    public let files: Set<Offline.Entry>
+    public let folders: Set<Offline.KeptFolder>
     public let copies: Set<NodeRef>
-    public init(kept: Set<Offline.KeptID> = [], copies: Set<NodeRef> = []) { (self.kept, self.copies) = (kept, copies) }
+    public init(files: Set<Offline.Entry> = [], folders: Set<Offline.KeptFolder> = [], copies: Set<NodeRef> = []) { (self.files, self.folders, self.copies) = (files, folders, copies) }
+
+    /* Of what is kept, `item` itself. A file kept with its folder is that folder's to keep or lose. */
+    public func only(_ item: NodeRef) -> SharesHere {
+        let at = Offline.KeptID(id: item.nodeId, workspaceId: item.workspaceId)
+        return SharesHere(files: files.filter { $0.folderId == nil && $0.keptID == at }, folders: folders.filter { $0.keptID == at })
+    }
 }
 
 /*
@@ -96,13 +106,21 @@ public final class ShareQuestions {
     }
     /* Of the newest list, by drive. */
     public private(set) var shares: [String: Set<String>] = [:]
-    /* What was here before they were asked for. */
-    private var here = SharesHere()
+    /* What was here before they were asked for; nil until they are listed. */
+    private var here: SharesHere?
     private var asked: [Asked: Question] = [:]
-    /* What nothing shares any more, each with what its owner shared then. */
-    private var gone: [NodeRef: Set<String>] = [:]
+    /* What nothing shares any more, each with when that was found and what its owner shared then. */
+    private var gone: [NodeRef: (at: ContinuousClock.Instant, among: Set<String>)] = [:]
+    /* Moved on by each new session. */
+    private var round = 0
 
     public init() {}
+
+    /* Another session: it begins with no question, waits for none of the last one's, and none of those still waiting is asked. */
+    public func reset() {
+        (shares, here, asked, gone) = ([:], nil, [:], [:])
+        (queue, queued, askers, round) = ([], [], 0, round + 1)
+    }
 
     /*
      * The shares as a list arrives, each by its drive, and what was here before they were asked for: what the server answered
@@ -121,46 +139,54 @@ public final class ShareQuestions {
      * what is here, read as a question begins; whoever joins one gets what was here then.
      */
     public func end(of item: NodeRef, open: Bool = true, now: @MainActor () -> SharesHere, ask: @escaping @Sendable () async -> SharedEnd?) async -> (end: SharedEnd, here: SharesHere)? {
-        let key = Asked(item: item, open: open)
+        let (key, mine) = (Asked(item: item, open: open), round)
         while let listed = shares[item.workspaceId] {
             let question: Question
             if let known = asked[key], known.shares.isSuperset(of: listed) { question = known } else {
                 question = Question(shares: listed, here: now(), ask: ask)
                 asked[key] = question
             }
-            guard let end = await question.answer.value else { return nil }
+            guard let end = await question.answer.value, round == mine else { return nil }
             if question.shares.isSuperset(of: shares[item.workspaceId] ?? []) { return (end, question.here) }
         }
-        return (.gone, here)
+        return here.map { (.gone, $0) }
     }
 
     /*
      * Nothing shares these any more, whoever found it out: what shows one closes, though its own question goes unanswered. Until
      * their owner shares something more than `among`, which may be a folder above them.
      */
-    public func ended(_ items: Set<NodeRef>, among: [String: Set<String>]) { for item in items { gone[item] = among[item.workspaceId] ?? [] } }
-    public func isGone(_ item: NodeRef) -> Bool { gone[item]?.isSuperset(of: shares[item.workspaceId] ?? []) ?? false }
+    public func ended(_ items: Set<NodeRef>, among: [String: Set<String>]) { for item in items { gone[item] = (.now, among[item.workspaceId] ?? []) } }
+    /* `since`: when what shows it was opened. What was found before that is no word about it: the item may be back in its folder. */
+    public func isGone(_ item: NodeRef, since: ContinuousClock.Instant) -> Bool {
+        guard let found = gone[item], found.at > since else { return false }
+        return found.among.isSuperset(of: shares[item.workspaceId] ?? [])
+    }
 
-    private struct Waiting { let item: NodeRef; let ask: @Sendable () async -> SharedEnd?; let ended: @MainActor () async -> Void }
+    private struct Waiting { let item: NodeRef; let here: SharesHere; let ask: @Sendable () async -> SharedEnd?; let ended: @MainActor (SharesHere) async -> Void }
     private var queue: [Waiting] = []
     private var queued: Set<NodeRef> = []
     private var askers = 0
 
-    /* The same for what is kept, a few at a time and each of `items` once until it is answered: `ended` for each that is gone. */
-    public func ask(about items: [NodeRef], _ ask: @escaping @Sendable (NodeRef) async -> SharedEnd?, ended: @escaping @MainActor (NodeRef) async -> Void) {
+    /*
+     * The same for what is kept, a few at a time and each of `items` once until it is answered: `ended` for each that is gone, with
+     * what was here before it was asked about, `here` for one that is asked about now.
+     */
+    public func ask(about items: [NodeRef], here: SharesHere, _ ask: @escaping @Sendable (NodeRef) async -> SharedEnd?, ended: @escaping @MainActor (NodeRef, SharesHere) async -> Void) {
         for item in items where queued.insert(item).inserted {
-            queue.append(Waiting(item: item, ask: { await ask(item) }, ended: { await ended(item) }))
+            queue.append(Waiting(item: item, here: here, ask: { await ask(item) }, ended: { await ended(item, $0) }))
         }
         for _ in 0 ..< min(4 - askers, queue.count) {
             askers += 1
-            Task {
-                while !queue.isEmpty {
+            Task { [mine = round] in
+                while round == mine, !queue.isEmpty {
                     let next = queue.removeFirst()
-                    let end = await self.end(of: next.item, open: false, now: { SharesHere() }, ask: next.ask)?.end
+                    let found = await self.end(of: next.item, open: false, now: { next.here }, ask: next.ask)
+                    guard round == mine else { return }
                     queued.remove(next.item)
-                    if end == .gone { await next.ended() }
+                    if let found, found.end == .gone { await next.ended(found.here) }
                 }
-                askers -= 1
+                if round == mine { askers -= 1 }
             }
         }
     }

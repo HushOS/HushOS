@@ -135,11 +135,11 @@ struct SharedHoldTests {
         try await SharesAnswer.request(1).answer(try sharesAnswer())
         // The first asks for something of this account's own.
         let own = try await SharesAnswer.request(2)
-        nonisolated(unsafe) var newer: ShareList?
-        let second = Task { newer = try await vault.listShares() }
+        let newer = OSAllocatedUnfairLock<ShareList?>(initialState: nil)
+        let second = Task { let list = try await vault.listShares(); newer.withLock { $0 = list } }
         try await SharesAnswer.request(3).answer(Data(#"{"shares":[]}"#.utf8))
-        for _ in 0 ..< 400 where newer == nil { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(newer?.mounts.isEmpty == true)
+        for _ in 0 ..< 400 where newer.withLock({ $0 }) == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(newer.withLock { $0 }?.mounts.isEmpty == true)
         own.answer(Data())
         #expect(try await first.value.mounts.isEmpty)
         try await second.value

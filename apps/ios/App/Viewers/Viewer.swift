@@ -52,6 +52,7 @@ struct FileViewer: View {
     /* Those a share still holds, by the shares as listed at `seen`. */
     @State private var sharedNow: (seen: Int, files: Set<NodeRef>)?
     @State private var shareEnded = false
+    @State private var openedAt = ContinuousClock.now
 
     init(items: [Opened], start: Opened, version: VersionListView? = nil, versionNote: String? = nil, onRestore: (() -> Void)? = nil) {
         self.items = items.isEmpty ? [start] : items
@@ -343,7 +344,7 @@ struct FileViewer: View {
     private func lookWhetherShared() async {
         let (seen, item) = (store.mountsSeen, current)
         // It was kept, and that is how its end was found out, whatever share it was opened through.
-        if store.keptGone(item.ref) { return closeEnded(item, through: seenShared[item.ref]) }
+        if store.keptGone(item.ref, since: openedAt) { return closeEnded(item, through: seenShared[item.ref]) }
         let listed = sharedNow?.seen == seen
         if !listed || seenShared[item.ref] == nil {
             // Every file here: one swiped to later may be out of its share by then. The one shown may have left `items`,
