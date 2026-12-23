@@ -197,6 +197,7 @@ The same four tabs as iOS: Home, Files, Shared and Settings.
     - A pick (`DriveViewModel.Pick`) is sorted on the rows on screen, which may be the device's own. In this account's own drive the feed is then pulled and the folder listed again (`catchUp`, for `CATCH_UP_MS` at most, the pick waiting on the panel; offline or failing, the rows as drawn stand). Each copied file's name is settled just before it is queued (`nameNow`): one a file there has, or one on its way there (`PendingUploads.namesInto`), takes the next free name.
     - A picker's result can come back before Files' top folder is known (Android stopped the app behind the picker): it waits for that, in the same session only (`DriveViewModel.intoFolder`), for `TOP_FOLDER_MS` at most, then says nothing was added.
     - A pick's files are queued only under the vault and session it was made under, and it says one notice, once its uploads are queued and its questions answered, cancelled, or left with their screen.
+    - A session that ends by itself while they are copied (a bare 401) leaves their rows to its account's next sign-in (`TransferQueue.expect`). What has no row, a share's files or a picked folder, is said to have stopped (`sayStopped`), never after a sign-out.
     - A photo or a scan has no pick: it goes up as before, unchecked.
 - Keep downloaded lives in `data/drive/Offline.kt` (private storage, one folder per version), with an Offline section on Home.
     - The item sheet scrolls; Keep downloaded sits right under Rename, so it is reachable without scrolling.
@@ -839,6 +840,7 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
 - A transfer job writes for its own account only.
     - It remembers the wipe generation it started in.
     - It does nothing for a job another account queued (`TransferQueue.sessionCurrent`, by the account tag that upload and keep jobs carry). Its failure output keeps its inputs.
+    - A job that failed as its session ended has no row yet: `watchQueue` prunes nothing until `recordUnrecordedFailures` could say it, or its copy would wait unseen until the app starts again.
     - The panel rebuilds rows only for its own account's jobs, under the same lock.
 - Every write a job makes after a blocking call goes through `forItsAccount`, under the lock the wipe moves the generation in.
     - That covers its failed row, its notification, its `LandedJobs` mark, its waits and its landed row.

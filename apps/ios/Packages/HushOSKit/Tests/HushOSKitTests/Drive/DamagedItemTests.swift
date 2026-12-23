@@ -471,6 +471,53 @@ extension OnFakeDrive {
     }
 
     /*
+     * An upload queued by an app before 2.0 may name the wrong owner. Its folder tells.
+     * Fails if a file into another account's folder passes for this one's (it would be offered this drive), or if one of the
+     * account's own goes: into a folder it has, has in the Trash or deleted for good, by a name the camera or a scan gives, or while a drive
+     * refused as a whole, a proxy's 404, silence or a copy still filling is all there is to go by.
+     */
+    @Test func anOlderUploadGoesOnlyWhenItsFolderWasNeverThisDrives() async throws {
+        let feed = try FeedServer(sibling: true)
+        let server = feed.drive
+        // Deleted for good before this phone's copy was filled: it knows the folder by its marker alone.
+        feed.bury(server.b, at: 8)
+        let vault = try await CatalogueFeedTests().vault(feed)
+        nonisolated(unsafe) let workspace = try Self.served(server)
+        let theirs = UUID().uuidString.lowercased()
+        func owns(_ folder: String, _ answer: (Int, [String: String])?, drive: Int = 200, named name: String = "2026-12-20-0A1B2C.jpeg") async -> Bool? {
+            server.intercept = { _, parts, _ in
+                switch parts.last {
+                case "workspace": return drive == 200 ? (200, workspace) : (drive, ["message": "Not here.", "code": "not-found"])
+                case "children":
+                    guard let answer else { throw URLError(.networkConnectionLost) }
+                    return answer
+                default: return nil
+                }
+            }
+            return await vault.ownsOlderUpload(named: name, into: folder)
+        }
+        let refused = (404, ["message": "Not here.", "code": "not-found"])
+        #expect(await owns(theirs, refused) == nil, "a copy not filled yet decided it")
+        #expect(await vault.buildCatalogue())
+
+        // This account's: a folder it has, one it deleted for good, one in the Trash.
+        #expect(await owns(server.a, refused) == true)
+        #expect(await owns(server.b, refused) == true, "a folder deleted for good took its owner's file")
+        #expect(await owns(theirs, (409, ["message": "In the Trash.", "code": "trashed"])) == true)
+
+        // Named as the camera or a scan names it: perhaps the only copy, perhaps another account's. It stays, and isn't offered.
+        #expect(await owns(theirs, refused, named: "2026-12-20-0A1B2C.jpg") == nil, "a photo taken here went, or was handed over")
+        #expect(await owns(theirs, refused, named: "Scan 2026-12-20 09.41.00.pdf") == nil, "a scan went, or was handed over")
+        #expect(await owns(server.b, refused, named: "2026-12-20-0A1B2C.jpg") == true, "the own drive's photo isn't offered Files")
+
+        // Nobody's here.
+        #expect(await owns(theirs, refused) == false, "another account's file passed for this one's")
+        #expect(await owns(theirs, refused, drive: 404) == nil, "a drive refused as a whole decided it")
+        #expect(await owns(theirs, (404, ["message": "Not found."])) == nil, "a proxy's 404 decided it")
+        #expect(await owns(theirs, nil) == nil)
+    }
+
+    /*
      * A copy kept before its drive was recorded, or kept from a share, is never judged by this account's own drive: not by
      * its 404 for an id it doesn't have, and not by its own trashed row that carries the same id. Fails if either takes the copy.
      */

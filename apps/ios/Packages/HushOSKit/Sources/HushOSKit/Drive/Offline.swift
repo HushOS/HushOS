@@ -730,6 +730,30 @@ extension Vault {
         } catch let refused { return AppUpdate.needed(refused) ? refused : error }
     }
 
+    /*
+     * Whether an upload an app before 2.0 queued is this account's: such an app wrote down whoever was signed in as the file
+     * was ready, not who picked it. True for one into a folder this drive has or ever had: the phone's copy keeps a marker for
+     * one deleted for good. False only when neither the phone's whole copy nor the server knows the folder. Nil without a
+     * certain answer, and for a file the app made itself, by its name: it may be somebody's only copy, but a name is a hint
+     * and no proof, so it is neither removed nor offered this drive.
+     * Left: the server drops its own marker after 90 days, so a copy filled again after that no longer knows such a folder.
+     */
+    public func ownsOlderUpload(named name: String, into folder: String) async -> Bool? {
+        if opened[folder] != nil || lastSeen(folder) != nil || shownWorkspace?.root?.id == folder { return true }
+        guard let drive = shownWorkspace?.workspaceId, let mirror, let kept = mirror.bodies(drive, [folder]) else { return nil }
+        if kept[folder] != nil { return true }
+        guard mirror.state(drive)?.whole == true else { return nil }
+        do {
+            _ = try await api.children(of: folder, workspaceId: drive, after: nil, certain: true)
+            return true
+        } catch DriveAPIError.trashed {
+            return true
+        } catch DriveAPIError.notFound {
+            guard !OlderUpload.madeHere(name) else { return nil }
+            return (try? await saidGone(NodeRef(workspaceId: drive, nodeId: folder), isFolder: true)) == true ? false : nil
+        } catch { return nil }
+    }
+
     /* Whether `error` may be what a folder that is gone answers a new file with: nothing is asked for any other. */
     static func asksFolder(_ error: Error) -> Bool {
         switch error {

@@ -851,10 +851,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 // Only this account's jobs, and only while it is still the one here: each row lands before a wipe or not at all.
                 val owner = vault
                 val generation = owner?.ledgerGeneration
-                withContext(Dispatchers.IO) {
-                    if (generation != null) com.hushos.app.data.TransferQueue.recordUnrecordedFailures(context, infos, hidden, generation, nameOf)
+                val said = withContext(Dispatchers.IO) {
+                    val said = if (generation != null) com.hushos.app.data.TransferQueue.recordUnrecordedFailures(context, infos, hidden, generation, nameOf)
+                        else infos.none { it.state == androidx.work.WorkInfo.State.FAILED }
                     com.hushos.app.data.TransferQueue.sweep(context, infos)
                     jobNames.retain(infos.map { it.id.toString() }.toSet())
+                    said
                 }
                 // Failed rows come from the app's own record, which outlives WorkManager's; its FAILED jobs are not shown twice.
                 // Whether each row's file is still there, read off the main thread (a slot's look reads the disk).
@@ -908,8 +910,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 }
                 // Its own coroutine: the next queue update must not cancel the refresh halfway.
                 if (newlyLanded.isNotEmpty()) viewModelScope.launch { afterLanding(newlyLanded) }
-                // Once nothing runs, the finished jobs go after a moment; failures live on in the app's own record.
-                if (infos.isNotEmpty() && infos.all { it.state.isFinished }) {
+                // Once nothing runs, the finished jobs go after a moment; failures live on in the app's own record. Not while one
+                // has no row yet: it failed as its session ended, and WorkManager's entry is all that says so to the next one.
+                if (said && infos.isNotEmpty() && infos.all { it.state.isFinished }) {
                     if (shown.isNotEmpty()) kotlinx.coroutines.delay(4000)
                     work.pruneWork()
                 }
@@ -5625,6 +5628,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         /* Not added; said once the disk refused one of them its row too (`unsaid`), and then of all, so the number is right. */
         internal val refused = ArrayList<String>()
         internal var unsaid = false
+        /* The session ended before some of it was sent, and no row stands for that (a shared folder's files, which have none). */
+        internal var stopped = false
 
         internal fun hold() { held++ }
 
@@ -5647,7 +5652,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     private fun letGo(pick: Pick) {
-        if (pick.letGo() && current(pick)) pick.notice()?.let { notify(it) }
+        if (!pick.letGo()) return
+        if (current(pick)) pick.notice()?.let { notify(it) } else if (pick.stopped) sayStopped(pick)
+    }
+
+    /* The session ended by itself under `pick`, and its account is still this phone's: a sign-out says nothing. */
+    private fun sayStopped(pick: Pick) {
+        if (pick.from?.ledgerGeneration == com.hushos.app.data.transfers.Reservations.generation) notifyUntilRead(com.hushos.app.data.TransferQueue.STOPPED)
     }
 
     /* Whether the session `pick` was made under is still this model's and the phone's (a file picker may have ended or replaced it). */
@@ -5672,7 +5683,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             val open: MutableSet<java.util.UUID> = java.util.concurrent.ConcurrentHashMap.newKeySet()
             try {
                 kotlinx.coroutines.coroutineScope {
-                    val from = pick.from?.takeIf { current(pick) } ?: return@coroutineScope
+                    val from = pick.from?.takeIf { current(pick) } ?: return@coroutineScope run { if (groups.any { it.second.isNotEmpty() }) pick.stopped = true }
                     val named = groups.filter { (folder, items) -> ownDrive(folder) && items.any { it.replacing == null } }
                     // Known to be offline, there is nothing to wait for.
                     val waits = named.isNotEmpty() && !state.value.unreachable
@@ -5721,7 +5732,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * `open` until the queue has its file, a row says it wasn't added, or it isn't to be.
      */
     private suspend fun send(items: List<Outgoing>, folder: String, pick: Pick, from: Vault, listed: List<Opened>, places: List<java.util.UUID>, open: MutableSet<java.util.UUID>) {
-        if (!current(pick)) return
+        if (!current(pick)) { if (places.any { it !in open }) pick.stopped = true; return }
         addedTo(folder)
         // A Replace was chosen from the rows on screen, which may be the device's own from before the feed was read, and a
         // replacement goes by id: it would follow the file wherever it went since. So it goes ahead only for a file still
@@ -5737,7 +5748,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 open.remove(place)
                 continue
             }
-            if (!current(pick)) return
+            if (!current(pick)) { if (place !in open) pick.stopped = true; return }
             // The other app no longer gives it, or the disk is full: said on its row, and the rest goes on.
             suspend fun notAdded() {
                 val said = withContext(Dispatchers.IO) { com.hushos.app.data.TransferQueue.notAdded(context, place, item.name, from.ledgerGeneration).also { open.remove(place) } }
@@ -5748,8 +5759,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 try { stage(item.uri) } catch (error: java.io.IOException) { null } catch (error: SecurityException) { null }
             }
             if (staged == null) { notAdded(); continue }
-            // The session may have ended while the file was copied.
-            if (!current(pick)) return dropStaged(staged.first)
+            // The session may have ended while the file was copied. Its place says so once the account is back; without one it's said now.
+            if (!current(pick)) { if (place !in open) pick.stopped = true; return dropStaged(staged.first) }
             val name = if (item.replacing != null) item.name else nameNow(item.name, folder, items, listed)
             // A family folder's: queued too, its job opening the family itself (FamilyUploads), so it finishes after the app closes.
             val family = familyFolderOf(folder)
@@ -5764,7 +5775,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             val sending = java.util.UUID.randomUUID()
             if (item.replacing == null) pendingUploads.claim(sending, folder, name)
             val sent = try { uploadNow(staged.first, name, staged.third, folder, item.replacing) } finally { pendingUploads.release(sending) }
-            if (!sent) break
+            if (!sent) { if (!current(pick)) pick.stopped = true; break }
             if (name != item.name) pick.renamed.add(item.name to name)
         }
     }
@@ -5846,6 +5857,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Each answered file by its own answer, never by its name: two picks of one name can be answered differently. Lets go of the pick. */
     fun uploadAnswered(answers: List<Pair<Clash, Pair<Conflict, String>>>) {
         val pick = answers.firstOrNull()?.first?.pick ?: return
+        // Its session ended under the open question: nobody chose Skip.
+        if (!current(pick)) pick.stopped = true
         uploadEach(answers.groupBy { it.first.folderId }.map { (folder, group) ->
             folder to group.mapNotNull { (clash, answer) ->
                 when (answer.first) {
@@ -5873,6 +5886,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val files = picked.files
         val folders = picked.folders
         val ticket = begin("upload", picked.top, waiting = true)
+        var placed = false
         try {
             sync()
             // Where each picked folder merges is chosen from the listings below: only once they are the feed's, never the
@@ -5924,9 +5938,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 if (free.isNotEmpty()) sending.add(folder to free)
                 clashes += asked
             }
+            if (!current(pick)) return@launch
+            placed = true
             if (clashes.isNotEmpty()) ask(clashes, taken)
             if (sending.isNotEmpty()) uploadEach(sending, pick)
         } finally {
+            if (!placed && !current(pick)) sayStopped(pick)
             drop(ticket)
         }
     }
