@@ -267,11 +267,12 @@ Anyone who can write in a shared folder can leave a row in it that no phone open
 
 ### Settings
 
-- `SettingsView` (App/Account/AccountView.swift) is the first page; Profile, Sign-in and security, Notifications, Advanced and About are in `SettingsPages.swift`. DESIGN.md, Phones, has the order.
+- `SettingsView` (App/Account/AccountView.swift) is the first page; Profile, Sign-in and security, Notifications, Appearance, Advanced and About are in `SettingsPages.swift`. DESIGN.md, Phones, has the order.
 - Every page is a value on one `NavigationPath` (`SettingsRoute`, a family's `FamilyRoute`), declared at the stack's root. A view-based destination beside value links popped the family page when a folder was pushed. What opens the app (Trash, Devices, a family) sets the whole path, so Back leads to Settings.
 - What must go on while any page is open (requests from other devices, the notifications' state) hangs on the `NavigationStack`, not on its first page.
 - A row is `SettingsRow`: the label, what it is now, an arrow. The value goes under the label where the two don't fit on a line.
 - Plan and storage are read only, with no way to buy (App Review 3.1.3(f)). Change password and delete account go through OPAQUE in the core.
+- Appearance (`Appearance`, HushOSKit) is kept in the app group's defaults, for this device, through a sign-out. `AppearanceWindows` sets it on every window as it is shown; never use `preferredColorScheme`, which stops at the view that asks. Save to HushOS and the Files sign-in set it on their own controller. The widgets follow the Home Screen.
 - The phone's own settings are named by `PhoneSettings` ("iPhone Settings"), never "Settings" alone.
 - What Plan and storage shows is decided by HushOSKit's `PlanDisplay`:
     - While `/api/auth/storage` names a `pool`, the card is the family's plan: "Shared with <family>" and the pool's figures. No Files row: the total is counted in whole GB.

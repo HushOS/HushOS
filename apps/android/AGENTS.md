@@ -390,10 +390,11 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
 
 ### Settings and plan
 
-- `SettingsScreen` (`ui/account/AccountScreen.kt`) is the first page; Profile, Sign-in and security, Advanced, Transfers in the background and About are in `SettingsPages.kt`, Notifications in `NotificationsScreen.kt`. DESIGN.md, Phones, has the order, the same as iOS.
+- `SettingsScreen` (`ui/account/AccountScreen.kt`) is the first page; Profile, Sign-in and security, Appearance, Advanced, Transfers in the background and About are in `SettingsPages.kt`, Notifications in `NotificationsScreen.kt`. DESIGN.md, Phones, has the order, the same as iOS.
 - `Page` names every page and its `parent`, which Back leads to. State a row and its page both show (`rememberNotifications`), and the list's scroll position, are remembered above the pages.
 - Rows are `SettingsRow` in a `SettingsGroup`: the label, what it is now, an arrow. The value goes under the label where the two don't fit on a line.
 - Plan and storage are read only, with no way to buy.
+- Appearance (`ui/Appearance.kt`) is kept in preferences of its own, for this phone, through a sign-out. From Android 12 the system carries it (`setApplicationNightMode`), and the app is made again as for the phone's own switch; before that every activity calls `Appearance.attach` in `attachBaseContext`, a new one too.
 - The phone's own settings are "phone settings" (`OPEN_PHONE_SETTINGS`), never "Settings" alone.
 - `PlanDisplay` in `data/account/Auth.kt` decides what Plan and storage shows:
     - While `/api/auth/storage` names a `pool`, the card is the family's plan, "Shared with <family>", with the pool's figures.

@@ -18,6 +18,7 @@ struct SettingsView: View {
     @State private var showingPeople = false
     @State private var signingOut = false
     @State private var notifications = NotificationSettings()
+    @State private var appearance = Appearance.current
     @Environment(\.scenePhase) private var scenePhase
     /* Settings has finished appearing: a link may push onto its stack. */
     @State private var onScreen = false
@@ -87,6 +88,7 @@ struct SettingsView: View {
                         }
                         .alpineRow()
                     }
+                    NavigationLink(value: SettingsRoute.appearance) { SettingsRow(symbol: "sun.max", title: "Appearance", value: appearance.words) }.alpineRow()
                     NavigationLink(value: SettingsRoute.advanced) { SettingsRow(symbol: "slider.horizontal.3", title: "Advanced") }.alpineRow()
                 }
                 Section {
@@ -160,6 +162,7 @@ struct SettingsView: View {
         case .twoStep: TwoStepView().onDisappear { Task { await store.loadTwoStep() } }
         case .devices: DevicesView()
         case .notifications: NotificationsView(model: notifications)
+        case .appearance: AppearanceView(chosen: $appearance)
         case .advanced: AdvancedView()
         case .server: SelfHostingView(readOnly: true)
         case .about: AboutView()
