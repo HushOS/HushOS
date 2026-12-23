@@ -22,7 +22,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import com.hushos.app.data.account.AccountDevice
 import com.hushos.app.data.account.Auth
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.NameField
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.Subheader
 import com.hushos.app.ui.drive.DriveViewModel
@@ -105,10 +105,7 @@ fun DevicesScreen(model: DriveViewModel, onBack: () -> Unit) {
             onDismissRequest = { renaming = null },
             title = { Text("Rename device") },
             text = {
-                Column {
-                    OutlinedTextField(value = name, onValueChange = { name = it.take(40); error = null }, singleLine = true, label = { Text("Name") },
-                        isError = error != null, supportingText = error?.let { { Text(it) } })
-                }
+                NameField(name, { name = it.take(40); error = null }, error)
             },
             confirmButton = {
                 TextButton(enabled = name.isNotBlank(), onClick = {

@@ -119,6 +119,7 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
     - Without both, dark mode showed grey text on white.
 - Nested screens pass `contentWindowInsets = WindowInsets(0)`, because the outer Scaffold already pays the navigation bar inset.
 - `SegmentedButton` must be called inside `SingleChoiceSegmentedButtonRow` unqualified: it is a member of the row scope.
+- A dialog that renames something uses `NameField` (`ui/Components.kt`): the keyboard up and the name selected, a file's without its extension, as on the iPhone. A plain string puts the cursor before the name.
 - Compose dialogs shift up when the keyboard opens.
     - Read positions again after typing.
     - Hide the keyboard with Back (not Escape, which dismisses the dialog) before tapping a dialog button.

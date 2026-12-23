@@ -451,7 +451,8 @@ private struct PromptField: UIViewRepresentable {
         field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
         DispatchQueue.main.async {
             field.becomeFirstResponder()
-            let stem = selectStem ? (original as NSString).deletingPathExtension.count : original.count
+            // The field counts in UTF-16, where an emoji is longer than one.
+            let stem = (selectStem ? (original as NSString).deletingPathExtension : original).utf16.count
             if let start = field.position(from: field.beginningOfDocument, offset: 0),
                let end = field.position(from: field.beginningOfDocument, offset: max(0, stem)) {
                 field.selectedTextRange = field.textRange(from: start, to: end)

@@ -102,6 +102,7 @@ import com.hushos.app.data.account.shortName
 import com.hushos.app.data.account.title
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.NameField
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.FieldLabel
 import com.hushos.app.ui.NoKeyboardLearning
@@ -565,10 +566,7 @@ internal fun RenameKeyDialog(model: DriveViewModel, key: TwoStepStatus.Method, o
         onDismissRequest = { if (!saving) onClose() },
         title = { Text("Rename passkey or security key") },
         text = {
-            Column {
-                OutlinedTextField(value = name, onValueChange = { name = it; error = null }, singleLine = true, label = { Text("Name") }, enabled = !saving,
-                    isError = error != null, supportingText = error?.let { { Text(it) } })
-            }
+            NameField(name, { name = it; error = null }, error, enabled = !saving)
         },
         confirmButton = {
             TextButton(enabled = !saving, onClick = {

@@ -68,6 +68,7 @@ import com.hushos.app.data.drive.TagRegistry
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.ui.AddButton
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.NameField
 import com.hushos.app.ui.ColourDialog
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.EmptyState
@@ -220,8 +221,7 @@ private fun TagMenu(model: DriveViewModel, state: DriveState, placed: PlacedTag,
                 onDismissRequest = done,
                 title = { Text("Rename tag") },
                 text = {
-                    OutlinedTextField(value = draft, onValueChange = { draft = it }, singleLine = true, label = { Text("Name") },
-                        isError = problem != null, supportingText = problem?.let { { Text(it) } })
+                    NameField(draft, { draft = it }, problem)
                 },
                 confirmButton = { TextButton(enabled = draft.isNotBlank() && problem == null, onClick = { done(); model.editTags(place.workspace) { it.rename(tag.id, draft) } }) { Text("Rename") } },
                 dismissButton = { TextButton(onClick = done) { Text("Cancel") } },
