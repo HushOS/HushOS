@@ -1,7 +1,8 @@
 import { DriveApiError } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider, queryOptions } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { Pin } from '@/lib/trust/contacts';
@@ -88,6 +89,7 @@ const cleanForSharing = vi.fn(
 /* What the server can do, and links that let people add files (add-link.tsx). */
 const capabilities = vi.fn(async (): Promise<{ addLinks: boolean }> => ({ addLinks: false }));
 const storage = vi.fn(async (): Promise<unknown> => null);
+const family = vi.fn(async (): Promise<unknown> => null);
 const addLinks = vi.fn(async (): Promise<unknown> => ({ links: [], undo: [] }));
 const createAddLink = vi.fn(async (..._args: unknown[]) => ({
     link: { id: 'made' },
@@ -211,6 +213,12 @@ vi.mock('@/lib/drive/drive', () => {
         driveClient,
         // My files' own client: the sheet asks for the item's folder's (a family folder has its own).
         clientFor: () => driveClient,
+        writableClientFor: () => driveClient,
+        refuseChange: () => null,
+        myAddLinksQueryOptions: queryOptions({
+            queryKey: ['drive', 'mine', 'add'],
+            queryFn: async () => (await addLinks()) as never,
+        }),
         groupOfSpace: (workspaceId: string) => (workspaceId === FAMILY_WS ? 'family-1' : null),
         familyAccessOf: () => familyAccess(),
         mayShareNow: (node: unknown) => mayShareNow(node),
@@ -258,12 +266,16 @@ vi.mock('@/lib/families/families-shell', () => ({
         queryKey: ['capabilities'],
         queryFn: () => capabilities(),
     }),
+    canManage: (roles: string[]) => roles.includes('members'),
+    familyQueryOptions: (_userId: string, groupId: string) =>
+        queryOptions({ queryKey: ['family', groupId], queryFn: () => family() }),
 }));
 vi.mock('@/lib/billing/queries', () => ({
     storageQueryOptions: queryOptions({ queryKey: ['storage'], queryFn: () => storage() }),
 }));
 vi.mock('@/lib/platform/sounds', () => ({ cue: vi.fn() }));
 const { alreadyOpened, ShareDialog } = await import('./share-dialog');
+const { useFolderAddLinks, useMyAddLinks } = await import('./add-link');
 
 function open(node: DriveNode = item, onOpenChange = vi.fn()) {
     return render(
@@ -1452,7 +1464,6 @@ describe('links that let people add files', () => {
     const told = (waiting: number, waitingUntil: string) => ({
         linkId: 'add-1',
         madeById: 'me',
-        createdAt: '2026-12-01T00:00:00.000Z',
         endedAt: null,
         files: 0,
         changed: 0,
@@ -1544,6 +1555,105 @@ describe('links that let people add files', () => {
             now,
             expect.objectContaining({ title: 'Lake', password: undefined }),
         ]);
+    });
+
+    test('a request that ends late closes only its own step', async () => {
+        const user = userEvent.setup();
+        addLinks.mockResolvedValue({ links: [entry()], undo: [] });
+        open(inbox);
+        await vi.waitFor(async () => expect(await newLink()).toBeEnabled());
+        await user.click(await newLink());
+        await user.click(await screen.findByRole('radio', { name: 'Can add files' }));
+        let answer!: (at: { link: { id: string }; token: string; secret: string }) => void;
+        createAddLink.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+        await user.click(screen.getByRole('button', { name: 'Make link' }));
+        // Closed while it is being made, and another step opened.
+        await user.keyboard('{Escape}');
+        await menu(user, 'Change link');
+        const title = await screen.findByRole('textbox', { name: 'Title (optional)' });
+        await user.type(title, '!');
+        await act(async () => answer({ link: { id: 'made' }, token: 't', secret: 's' }));
+        expect(screen.getByRole('textbox', { name: 'Title (optional)' })).toHaveValue(
+            'Photos from the lake!',
+        );
+
+        // So does a change that ends late, under the question it was closed for.
+        let saved!: (at: object) => void;
+        updateAddLink.mockReturnValueOnce(new Promise((resolve) => (saved = resolve)));
+        await user.click(screen.getByRole('button', { name: 'Save' }));
+        await user.keyboard('{Escape}');
+        await menu(user, 'Turn off link');
+        await screen.findByText('Turn off this link?');
+        await act(async () => saved({}));
+        expect(screen.getByText('Turn off this link?')).toBeVisible();
+    });
+
+    test('two that read the same say when they were made, in the row and in the question', async () => {
+        const at = (id: string, createdAt: string) => entry(1, { id, createdAt });
+        addLinks.mockResolvedValue({
+            links: [
+                at('add-1', '2026-12-01T00:00:00.000Z'),
+                at('add-2', '2026-12-02T00:00:00.000Z'),
+            ],
+            undo: [],
+        });
+        const user = userEvent.setup();
+        open(inbox);
+        expect(await screen.findAllByText(/made today, 14:08/)).toHaveLength(2);
+        await user.click(
+            (await screen.findAllByRole('button', { name: 'More for this link' }))[1]!,
+        );
+        await user.click(await screen.findByRole('menuitem', { name: 'Turn off link' }));
+        expect(
+            await screen.findByText(/with “Photos from the lake”, made today, 14:08, any more/),
+        ).toBeVisible();
+    });
+
+    test('opened where no family is shown around it, a manager is told whose a link is and may turn it off', async () => {
+        const theirs = { ...inbox, workspaceId: FAMILY_WS } as DriveNode;
+        addLinks.mockResolvedValue({
+            links: [entry(1, { madeById: 'ana', maker: null })],
+            undo: [],
+        });
+        const member = (roles: string[]) => ({
+            members: [
+                { userId: 'me', name: 'Maya', state: 'active', roles },
+                { userId: 'ana', name: 'Ana Ruiz', state: 'active', roles: [] },
+            ],
+        });
+        family.mockResolvedValue(member([]));
+        const { unmount } = open(theirs);
+        expect(await screen.findByText(/made by Ana Ruiz/i)).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'More for this link' })).toBeNull();
+        unmount();
+        family.mockResolvedValue(member(['members']));
+        open(theirs);
+        await menu(userEvent.setup(), 'Turn off link');
+        expect(await screen.findByText(/with the link made by Ana Ruiz any more/)).toBeVisible();
+    });
+
+    test('switched off, what was read of them before is neither shown nor in the way', async () => {
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const wrapper = ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        );
+        addLinks.mockResolvedValue({ links: [entry()], undo: [] });
+        const both = (offered: boolean) => ({
+            // Spread, so that every part of them is watched.
+            here: { ...useFolderAddLinks(inbox, offered) },
+            mine: { ...useMyAddLinks(offered) },
+        });
+        const { result, rerender } = renderHook(({ offered }) => both(offered), {
+            wrapper,
+            initialProps: { offered: true },
+        });
+        await vi.waitFor(() => expect(result.current.here.data).toBeDefined());
+        addLinks.mockRejectedValue(new Error('gone'));
+        await act(() => client.refetchQueries());
+        await vi.waitFor(() => expect(result.current.mine.isError).toBe(true));
+        rerender({ offered: false });
+        for (const list of [result.current.here, result.current.mine])
+            expect(list).toMatchObject({ data: undefined, isError: false, isLoading: false });
     });
 
     test('with the storage not known yet it starts at the small amount, and stays there', async () => {

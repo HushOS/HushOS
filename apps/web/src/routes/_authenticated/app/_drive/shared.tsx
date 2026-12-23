@@ -19,7 +19,8 @@ import { useContactFlow } from '@/components/drive/sharing/contact-flow';
 import { useDrive } from '@/components/drive/drive-shell';
 import { EmptyState, RowMenuButton, SkeletonRows } from '@/components/drive/file-list';
 import { FileMark } from '@/components/drive/file-mark';
-import { describeAddLink } from '@/components/drive/sharing/add-link';
+import { useMyAddLinks } from '@/components/drive/sharing/add-link';
+import { describeAddLink, madeApart, whichLink } from '@/components/drive/sharing/add-link-words';
 import { describeLink } from '@/components/drive/sharing/link-row';
 import { Preview } from '@/components/drive/viewers/preview';
 import { useListActions } from '@/components/drive/list-actions';
@@ -164,14 +165,23 @@ function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
 }
 
 /* A shared item's name: a folder opens as a folder, a file in the viewer. */
-function ItemName({ node, onPreview }: { node: DriveNode; onPreview: (node: DriveNode) => void }) {
+function ItemName({
+    node,
+    onPreview,
+    family = groupOfSpace(node.workspaceId) !== null,
+}: {
+    node: DriveNode;
+    onPreview: (node: DriveNode) => void;
+    /* In a family's folder. By me passes it: such a folder may not have opened here yet. */
+    family?: boolean;
+}) {
     const className = 'truncate text-left text-[15px] font-medium hover:underline';
     return node.kind === 'folder' ? (
         <Link
             {...folderTarget(node.id, {
                 // Only one's own top folder is My files; a family's is a folder of the family.
                 rootId: node.parentId === null ? node.id : null,
-                family: groupOfSpace(node.workspaceId) !== null,
+                family,
             })}
             className={className}
         >
@@ -505,11 +515,7 @@ function ByMe() {
     // without waiting for the feed's next poll.
     const mine = useQuery({ ...mySharingQueryOptions, refetchOnMount: 'always' });
     const capabilities = useQuery(capabilitiesQueryOptions);
-    const adding = useQuery({
-        ...myAddLinksQueryOptions,
-        enabled: capabilities.data?.addLinks === true,
-        refetchOnMount: 'always',
-    });
+    const adding = useMyAddLinks(capabilities.data?.addLinks === true);
     const [previewing, setPreviewing] = useState<DriveNode | null>(null);
     const [sharing, setSharing] = useState<DriveNode | null>(null);
     const [stopping, setStopping] = useState<Stop | null>(null);
@@ -685,7 +691,7 @@ function ByMe() {
                             {stopping?.kind === 'link'
                                 ? `“${displayName(stopping.link.node)}” stops opening for everyone who has this link.`
                                 : stopping?.kind === 'add-link'
-                                  ? `Nobody can add files to “${displayName(stopping.link.node)}” with it any more. What it brought stays.`
+                                  ? `Nobody can add files to “${displayName(stopping.link.node)}” with ${whichLink(stopping.link.title, { made: madeOf(stopping.link, adding.data ?? []) })} any more. What it brought stays.`
                                   : stopping
                                     ? `${stopping.share.grantee.name} can’t open “${displayName(stopping.share.node)}” any more. Copies they saved stay with them.`
                                     : ''}
@@ -733,6 +739,7 @@ function OutgoingRow({
     onStop: (stop: Stop) => void;
 }) {
     const { node, shares, links, adding } = item;
+    const { workspaceId } = useDrive();
     const nameOf = shortNames(shares);
     const live = links.filter((link) => opensStill(link));
     // The menu's: those that open first, then ended ones, which can only be turned off.
@@ -750,6 +757,8 @@ function OutgoingRow({
         links.length > 1
             ? `Made ${formatWhen(link.createdAt, { lower: true })} · ${describeLink(link)}`
             : describeLink(link);
+    const aboutAdding = (link: OutgoingAddLink) =>
+        describeAddLink(link, true, { made: madeOf(link, adding) });
     const more = [
         [shares.length - NAMED, 'person', 'people'] as const,
         [links.length - listed.length + adding.length - addListed.length, 'link', 'links'] as const,
@@ -771,7 +780,11 @@ function OutgoingRow({
                 <FileMark node={node} size="list" />
             </span>
             <span className="flex min-w-0 flex-col">
-                <ItemName node={node} onPreview={onPreview} />
+                <ItemName
+                    node={node}
+                    onPreview={onPreview}
+                    family={node.workspaceId !== workspaceId}
+                />
                 <span className="line-clamp-3 text-[13px] text-muted-foreground md:hidden">
                     {[words && `Shared with ${words}`, byLink].filter(Boolean).join('. ') || ended}
                 </span>
@@ -843,7 +856,7 @@ function OutgoingRow({
                                         label={
                                             link.title ? `Copy link “${link.title}”` : 'Copy link'
                                         }
-                                        about={describeAddLink(link, true)}
+                                        about={aboutAdding(link)}
                                         onClick={() => onCopy(link)}
                                     />
                                 ))}
@@ -891,9 +904,7 @@ function OutgoingRow({
                                             : 'Turn off link'
                                     }
                                     about={
-                                        links.length + adding.length > 1
-                                            ? describeAddLink(link, true)
-                                            : ''
+                                        links.length + adding.length > 1 ? aboutAdding(link) : ''
                                     }
                                     onClick={() => onStop({ kind: 'add-link', link })}
                                 />
@@ -904,6 +915,12 @@ function OutgoingRow({
             </span>
         </li>
     );
+}
+
+/* When a link to add files was made, where the folder has another of this person's just like it. */
+function madeOf(link: OutgoingAddLink, all: readonly OutgoingAddLink[]) {
+    const at = (one: OutgoingAddLink) => ({ link: one, title: one.title });
+    return madeApart(at(link), all.filter(({ node }) => node.id === link.node.id).map(at));
 }
 
 /* One of the row's menu: the verb, and under it which person or link it is about. */

@@ -277,7 +277,13 @@ export async function finishReceiving(at: SentFileRow, storedSize: bigint | null
             .update(driveSentFiles)
             .set({
                 status: 'waiting',
-                receivedAt: now,
+                // Later than every other that waits here, whatever a clock says: an undo deletes what
+                // came by the moment its person was told of (undo-link.ts). To the millisecond, as
+                // that moment is sent.
+                receivedAt: sql`greatest(date_trunc('milliseconds', clock_timestamp()), (
+                    select max(s.received_at) + interval '1 millisecond'
+                    from drive_sent_files s where s.link_id = ${row.linkId}
+                ))`,
                 multipartId: null,
                 expiresAt: null,
                 completingAt: null,

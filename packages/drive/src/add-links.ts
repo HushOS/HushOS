@@ -162,10 +162,9 @@ export async function listAddLinks(
     const undo = await undoLinkRepository.listUndo(workspaceId, nodeId, userId);
     return {
         links: links.map(addLinkView),
-        undo: undo.map(({ makerUserId, createdAt, endedAt, waitingUntil, ...counts }) => ({
+        undo: undo.map(({ makerUserId, endedAt, waitingUntil, ...counts }) => ({
             ...counts,
             madeById: makerUserId,
-            createdAt: createdAt.toISOString(),
             endedAt: endedAt?.toISOString() ?? null,
             waitingUntil: waitingUntil?.toISOString() ?? null,
         })),

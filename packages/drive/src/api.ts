@@ -960,7 +960,6 @@ export type AddLinksView = {
     undo: {
         linkId: string;
         madeById: string;
-        createdAt: string;
         /* Null while it is live, and past its date until the server has ended it. */
         endedAt: string | null;
         /* Files that would go to the Trash, */

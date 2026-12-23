@@ -1,19 +1,27 @@
-import type { AddLinksView } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link2Icon, Link2OffIcon } from 'lucide-react';
 import { useState } from 'react';
-import { useDrive } from '@/components/drive/drive-shell';
-import { useFamilyArea } from '@/components/drive/family-area';
 import {
     addLinksQueryOptions,
-    describeAddLink,
-    files,
     refreshLinks,
-    type TitledAddLink,
     useAddLinksOffered,
-    useMakerName,
+    useFolderAddLinks,
+    useLinkFamily,
 } from '@/components/drive/sharing/add-link';
+import {
+    type AddLinkUndo,
+    capital,
+    describeAddLink,
+    describeUndo,
+    endedOf,
+    endedRows,
+    endedWhen,
+    files,
+    madeApart,
+    type TitledAddLink,
+    whichLink,
+} from '@/components/drive/sharing/add-link-words';
 import { Button } from '@/components/ui/button';
 import {
     Dialog,
@@ -30,9 +38,8 @@ import {
     displayName,
     driveError,
     driveKeys,
-    formatTime,
-    formatWhen,
-    groupOfSpace,
+    refuseChange,
+    writableClientFor,
 } from '@/lib/drive/drive';
 import { cue } from '@/lib/platform/sounds';
 
@@ -42,69 +49,20 @@ import { cue } from '@/lib/platform/sounds';
  * family no longer lets somebody share but links of theirs still have something to undo.
  */
 
-export type AddLinkUndo = AddLinksView['undo'][number];
-
-/* What undoing does, from what the server counted just now. It names only what it knows of: a tag counts for nothing there. */
-export function describeUndo({ files: trashed, changed, waiting }: AddLinkUndo) {
-    const does = [
-        trashed ? `moves ${files(trashed)} it brought to the Trash for 30 days` : null,
-        waiting ? `deletes ${files(waiting)} not added yet` : null,
-    ].filter(Boolean);
-    const stays = !changed
-        ? ''
-        : changed === 1
-          ? ' 1 file stays, because it was renamed, moved, shared or saved since.'
-          : ` ${changed} files stay, because they were renamed, moved, shared or saved since.`;
-    return `Undo ${does.join(' and ')}.${stays}`;
-}
-
-/* "today, 14:08", "yesterday, 14:08" or "3 Dec, 14:08": links that ended on one day are told apart. */
-function exactly(iso: string) {
-    const day = formatWhen(iso, { lower: true });
-    const time = formatTime(iso);
-    return day.endsWith(time) ? day : `${day}, ${time}`;
-}
-
-/* The links that are over and have something to undo, in the order they were made. One past its date is over before the server has ended it. */
-export const endedOf = ({ links, undo }: { links: TitledAddLink[]; undo: AddLinkUndo[] }) =>
-    undo.filter(({ linkId }) => !links.some(({ link }) => link.id === linkId));
-
-/*
- * What tells one that is over from the others: when it ended, who made it in a family, and when it
- * was made where another of theirs ended at the same moment, as all do that a family's setting ends. Its title
- * can't be said: the server deletes that with the link.
- */
-function useEndedWords(node: DriveNode) {
-    const { userId } = useDrive();
-    const area = useFamilyArea();
-    const inFamily = groupOfSpace(node.workspaceId) !== null;
-    return (undo: AddLinkUndo, ended: readonly AddLinkUndo[]) => {
-        const at = (one: AddLinkUndo) => (one.endedAt ? exactly(one.endedAt) : null);
-        const alike = ended.some(
-            (other) => other !== undo && other.madeById === undo.madeById && at(other) === at(undo),
-        );
-        const by = !inFamily
-            ? null
-            : undo.madeById === userId
-              ? 'you'
-              : (area?.members[undo.madeById]?.name ?? 'someone else');
-        const made = [alike ? exactly(undo.createdAt) : null, by ? `by ${by}` : null].filter(
-            Boolean,
-        );
-        return { ended: at(undo), made: made.length ? `made ${made.join(' ')}` : null };
-    };
-}
-
 /* Turns one off, with `undo` what it did too, and says how it went. */
 export function useTurnOffAddLink(node: DriveNode) {
     const queryClient = useQueryClient();
     return async (linkId: string, undo: AddLinkUndo | null, ended: boolean) => {
         try {
-            const client = clientFor(node.workspaceId);
+            // To undo is to change the folder, so it is asked for as every change is. Turning a link off never is.
             const undone = undo
-                ? await client.undoAddLink(node.workspaceId, linkId, undo.waitingUntil)
+                ? await writableClientFor(node.workspaceId).undoAddLink(
+                      node.workspaceId,
+                      linkId,
+                      undo.waitingUntil,
+                  )
                 : null;
-            if (!undone) await client.stopAddLink(node.workspaceId, linkId);
+            if (!undone) await clientFor(node.workspaceId).stopAddLink(node.workspaceId, linkId);
             cue('close');
             toast.add({
                 type: 'success',
@@ -138,7 +96,8 @@ let questions = 0;
 /*
  * "Turn off this link?", or "Undo what this link did?" for one that is over. What undoing does is
  * counted as it is asked, and until that is there it can't be pressed: files come in meanwhile. Its
- * button holds its place, so that Cancel doesn't move under somebody's hand.
+ * button holds its place, so that Cancel doesn't move under somebody's hand. Where the folder can't be
+ * changed on this device it can't be pressed either, and why is said.
  */
 export function TurnOffAddLink({
     node,
@@ -162,23 +121,41 @@ export function TurnOffAddLink({
         staleTime: 0,
         gcTime: 0,
     });
-    const wordsOf = useEndedWords(node);
+    const { userId, inFamily, nameOf } = useLinkFamily(node);
     const undo = counted.data?.undo.find((one) => one.linkId === linkId);
-    const words = undo && ended ? wordsOf(undo, counted.data!.undo) : null;
-    const which = words
-        ? [words.ended && `ended ${words.ended}`, words.made].filter(Boolean).join(' · ')
-        : '';
+    const refused = refuseChange(node.workspaceId) ?? null;
+    // As the row that was pressed called it.
+    const { data: rows } = useQuery({ ...addLinksQueryOptions(node), enabled: false });
+    const makerName = (id: string) => (!inFamily ? null : id === userId ? 'you' : nameOf(id));
+    const [number] = useState(
+        () =>
+            endedRows(rows ? endedOf(rows) : [], makerName).find(
+                (row) => row.undo.linkId === linkId,
+            )?.number ?? null,
+    );
+    const live = rows?.links.find((entry) => entry.link.id === linkId);
+    const which = live
+        ? whichLink(live.title, {
+              by: live.link.maker ? null : nameOf(live.link.madeById),
+              made: madeApart(live, rows!.links),
+          })
+        : 'it';
+    const over = undo && ended ? endedWhen(undo, makerName(undo.madeById)) : '';
     return (
         <>
             <DialogHeader>
                 <DialogTitle>
-                    {ended ? 'Undo what this link did?' : 'Turn off this link?'}
+                    {ended
+                        ? `Undo what ${number ? `link ${number}` : 'this link'} did?`
+                        : 'Turn off this link?'}
                 </DialogTitle>
                 <DialogDescription>
-                    {!ended && 'Nobody can add files with it any more. '}
-                    {which && `${capital(which)}. `}
+                    {!ended && `Nobody can add files with ${which} any more. `}
+                    {over && `${capital(over)}. `}
                     {undo
-                        ? describeUndo(undo)
+                        ? refused
+                            ? `You can’t undo what it did now. ${refused}`
+                            : describeUndo(undo)
                         : counted.isPending
                           ? 'Checking what it brought.'
                           : ended && counted.data && 'Nothing is left to undo.'}
@@ -199,7 +176,7 @@ export function TurnOffAddLink({
                 {(undo || !counted.data) && (
                     <Button
                         variant={ended ? 'destructive' : 'outline'}
-                        disabled={!undo}
+                        disabled={!undo || refused !== null}
                         onClick={() => undo && onOff(undo)}
                     >
                         {ended ? 'Undo' : 'Turn off and undo'}
@@ -214,24 +191,16 @@ export function TurnOffAddLink({
         </>
     );
 }
-const capital = (text: string) => text.replace(/^./, (first) => first.toUpperCase());
-
 /* A link that is over, while something it did can still be undone. */
 export function EndedAddLinkRow({
-    node,
-    undo,
-    ended,
+    row: { undo, name, line },
     working,
     onUndo,
 }: {
-    node: DriveNode;
-    undo: AddLinkUndo;
-    /* All that are over, itself included: what it is told apart from. */
-    ended: readonly AddLinkUndo[];
+    row: ReturnType<typeof endedRows>[number];
     working: boolean;
     onUndo: () => void;
 }) {
-    const words = useEndedWords(node)(undo, ended);
     return (
         <li data-link={undo.linkId} className="flex items-center gap-3 px-3 py-2.5">
             <Link2OffIcon
@@ -240,42 +209,45 @@ export function EndedAddLinkRow({
                 aria-hidden="true"
             />
             <span className="flex min-w-0 flex-1 flex-col">
-                <span className="text-sm font-semibold">Link ended</span>
-                <span className="text-[13px] text-muted-foreground">
-                    {capital(
-                        [
-                            words.ended,
-                            words.made,
-                            undo.files ? `brought ${files(undo.files)}` : null,
-                            undo.waiting ? `${files(undo.waiting)} not added yet` : null,
-                        ]
-                            .filter(Boolean)
-                            .join(' · '),
-                    )}
-                </span>
+                <span className="text-sm font-semibold">{name}</span>
+                <span className="text-[13px] text-muted-foreground">{line}</span>
             </span>
             <Button variant="outline" size="sm" disabled={working} onClick={onUndo}>
-                {working ? 'Undoing…' : 'Undo its changes'}
+                {working ? (
+                    'Undoing…'
+                ) : (
+                    <span>
+                        Undo <span className="max-sm:sr-only">its changes</span>
+                    </span>
+                )}
             </Button>
         </li>
     );
 }
 
+/* The rows of a folder's links that are over, each with its maker's name in a family. */
+export function useEndedRows(node: DriveNode, ended: readonly AddLinkUndo[]) {
+    const { userId, inFamily, nameOf } = useLinkFamily(node);
+    return endedRows(ended, (id) => (!inFamily ? null : id === userId ? 'you' : nameOf(id)));
+}
+
 /*
- * The way to somebody's links in a folder of a family that doesn't let them share, or not now: there
- * is no share sheet, and what their links did can still be undone. It makes none and opens nothing to
- * anybody. Nothing at all where there is no link of theirs, or of anyone's for a manager.
+ * The links of a folder in a family that doesn't let somebody share, or not now: there is no share
+ * sheet, and what their links did can still be undone. It makes none and opens nothing to anybody.
+ * Everyone sees which there are, since anybody with one adds files here (docs/editable-links-design.md
+ * 11); only a link's maker or a manager acts on it.
  */
 export function ManageAddLinks({ node }: { node: DriveNode }) {
     const { offered } = useAddLinksOffered(node);
-    const manager = useFamilyArea()?.manager === true;
-    const { data } = useQuery({ ...addLinksQueryOptions(node), enabled: offered === true });
+    const { manager } = useLinkFamily(node);
+    const { data } = useFolderAddLinks(node, offered);
     const turnOff = useTurnOffAddLink(node);
     const [open, setOpen] = useState(false);
     const [over, setOver] = useState<{ linkId: string; ended: boolean } | null>(null);
     const [working, setWorking] = useState<string | null>(null);
-    const live = data?.links.filter(({ link }) => link.maker || manager) ?? [];
-    const ended = data ? endedOf(data) : [];
+    const live = data?.links ?? [];
+    const ended = useEndedRows(node, data ? endedOf(data) : []);
+    const theirs = ({ link }: TitledAddLink) => link.maker !== null || manager;
     const none = live.length + ended.length === 0;
     if (none && !open) return null;
     return (
@@ -285,7 +257,7 @@ export function ManageAddLinks({ node }: { node: DriveNode }) {
                 onClick={() => setOpen(true)}
                 className="cursor-pointer self-start text-[13px] font-semibold text-primary underline underline-offset-2 hover:text-primary-hover"
             >
-                Manage links
+                {ended.length || live.some(theirs) ? 'Manage links' : 'See links'}
             </button>
             <Dialog
                 open={open}
@@ -304,7 +276,7 @@ export function ManageAddLinks({ node }: { node: DriveNode }) {
                                 setOver(null);
                                 setWorking(over.linkId);
                                 void turnOff(over.linkId, undo, over.ended).finally(() =>
-                                    setWorking(null),
+                                    setWorking((now) => (now === over.linkId ? null : now)),
                                 );
                             }}
                         />
@@ -325,22 +297,28 @@ export function ManageAddLinks({ node }: { node: DriveNode }) {
                                     {live.map((entry) => (
                                         <LiveRow
                                             key={entry.link.id}
+                                            node={node}
                                             entry={entry}
+                                            among={live}
                                             working={working === entry.link.id}
-                                            onTurnOff={() =>
-                                                setOver({ linkId: entry.link.id, ended: false })
+                                            onTurnOff={
+                                                theirs(entry)
+                                                    ? () =>
+                                                          setOver({
+                                                              linkId: entry.link.id,
+                                                              ended: false,
+                                                          })
+                                                    : null
                                             }
                                         />
                                     ))}
-                                    {ended.map((undo) => (
+                                    {ended.map((row) => (
                                         <EndedAddLinkRow
-                                            key={undo.linkId}
-                                            node={node}
-                                            undo={undo}
-                                            ended={ended}
-                                            working={working === undo.linkId}
+                                            key={row.undo.linkId}
+                                            row={row}
+                                            working={working === row.undo.linkId}
                                             onUndo={() =>
-                                                setOver({ linkId: undo.linkId, ended: true })
+                                                setOver({ linkId: row.undo.linkId, ended: true })
                                             }
                                         />
                                     ))}
@@ -359,15 +337,22 @@ export function ManageAddLinks({ node }: { node: DriveNode }) {
     );
 }
 function LiveRow({
-    entry: { link, title },
+    node,
+    entry,
+    among,
     working,
     onTurnOff,
 }: {
+    node: DriveNode;
     entry: TitledAddLink;
+    /* All the folder has, itself included: what it is told apart from. */
+    among: readonly TitledAddLink[];
     working: boolean;
-    onTurnOff: () => void;
+    /* Null where this person may not. */
+    onTurnOff: (() => void) | null;
 }) {
-    const maker = useMakerName(link);
+    const { link, title } = entry;
+    const { nameOf } = useLinkFamily(node);
     return (
         <li data-link={link.id} className="flex items-center gap-3 px-3 py-2.5">
             <Link2Icon
@@ -380,12 +365,17 @@ function LiveRow({
                     {title || 'Anyone with the link can add files'}
                 </span>
                 <span className="text-[13px] text-muted-foreground">
-                    {describeAddLink(link, Boolean(title), maker)}
+                    {describeAddLink(link, Boolean(title), {
+                        by: link.maker ? null : nameOf(link.madeById),
+                        made: madeApart(entry, among),
+                    })}
                 </span>
             </span>
-            <Button variant="outline" size="sm" disabled={working} onClick={onTurnOff}>
-                Turn off
-            </Button>
+            {onTurnOff && (
+                <Button variant="outline" size="sm" disabled={working} onClick={onTurnOff}>
+                    Turn off
+                </Button>
+            )}
         </li>
     );
 }

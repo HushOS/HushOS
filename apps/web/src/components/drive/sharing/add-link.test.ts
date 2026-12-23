@@ -7,7 +7,7 @@ vi.mock('@/lib/auth/session', () => ({ sessionQueryOptions: {} }));
 vi.mock('@/components/drive/drive-shell', () => ({ useDrive: () => ({ userId: 'm' }) }));
 
 const { firstSpace, spaceBytes, spaceChoice } = await import('@/components/drive/sharing/add-link');
-const { describeUndo } = await import('@/components/drive/sharing/add-link-off');
+const { describeUndo } = await import('@/components/drive/sharing/add-link-words');
 
 const GB = 1024n ** 3n;
 const custom = (typed: string) => spaceBytes({ value: 'custom', custom: typed });
@@ -44,7 +44,6 @@ describe('what undoing a link does, in words', () => {
     const undo = {
         linkId: 'l',
         madeById: 'm',
-        createdAt: '2026-12-01T10:00:00Z',
         endedAt: null,
         waitingUntil: null,
     };

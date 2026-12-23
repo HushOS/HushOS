@@ -1,10 +1,11 @@
 import { addPageUrl } from '@hushos/drive/add-links-client';
-import type { AddLinkView } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
 import { LINK_PASSWORD_MIN_LENGTH } from '@hushos/drive/protocol';
 import { type QueryClient, queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useDrive } from '@/components/drive/drive-shell';
 import { useFamilyArea } from '@/components/drive/family-area';
+import type { TitledAddLink } from '@/components/drive/sharing/add-link-words';
 import { type Expiry, expiryDate, EXPIRIES, Segments } from '@/components/drive/sharing/link-row';
 import { PasswordInput } from '@/components/auth/password-input';
 import { Button } from '@/components/ui/button';
@@ -26,11 +27,14 @@ import {
     driveError,
     driveKeys,
     formatDay,
-    formatWhen,
     groupOfSpace,
+    myAddLinksQueryOptions,
 } from '@/lib/drive/drive';
-import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
-import { formatSpace } from '@/lib/platform/format';
+import {
+    canManage,
+    capabilitiesQueryOptions,
+    familyQueryOptions,
+} from '@/lib/families/families-shell';
 import { cue } from '@/lib/platform/sounds';
 
 /*
@@ -52,8 +56,6 @@ export function useAddLinksOffered(node: DriveNode) {
     return { offered, failed: offered === undefined && isError, retry: () => void refetch() };
 }
 
-/* A link with its title as this account's own device opens it: '' for none, null for one that isn't its own or doesn't open. */
-export type TitledAddLink = { link: AddLinkView; title: string | null };
 export const addLinksQueryOptions = (node: Pick<DriveNode, 'id' | 'workspaceId'>) =>
     queryOptions({
         // Under the item's other links, so that whatever refreshes those refreshes these.
@@ -74,32 +76,29 @@ export const addLinksQueryOptions = (node: Pick<DriveNode, 'id' | 'workspaceId'>
         staleTime: 0,
     });
 
+/*
+ * What a folder has of them, and all this person made: only while the server offers them. With them
+ * switched off, what was read before is left out, and an old failure stands in nothing's way.
+ */
+const NONE = { data: undefined, error: null, isError: false, isLoading: false };
+export function useFolderAddLinks(node: DriveNode, offered: boolean | undefined) {
+    const list = useQuery({ ...addLinksQueryOptions(node), enabled: offered === true });
+    return offered ? list : NONE;
+}
+export function useMyAddLinks(offered: boolean) {
+    const list = useQuery({
+        ...myAddLinksQueryOptions,
+        enabled: offered,
+        refetchOnMount: 'always',
+    });
+    return offered ? list : { ...NONE, refetch: list.refetch };
+}
+
 /* After a link of this item was made, changed or ended: its lists, By me and Who can open. */
 export async function refreshLinks(queryClient: QueryClient, node: Pick<DriveNode, 'id'>) {
     await queryClient.invalidateQueries({ queryKey: [...driveKeys.all, 'links', node.id] });
     await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
     await queryClient.invalidateQueries({ queryKey: [...driveKeys.all, 'grants'] });
-}
-
-export const files = (count: number) => (count === 1 ? '1 file' : `${count} files`);
-
-/*
- * "Can add files · 12 files, 340 MB · used today, 14:08 · ends 22 Jan · password". The kind is left out
- * where the row's own heading says it, and how much there is where the link is another member's.
- */
-export function describeAddLink(link: AddLinkView, titled: boolean, madeBy?: string) {
-    const { maker } = link;
-    return [
-        titled ? 'Can add files' : null,
-        madeBy ? `made by ${madeBy}` : null,
-        maker?.files ? `${files(maker.files)}, ${formatSpace(maker.bytes)}` : null,
-        link.lastUsedAt ? `used ${formatWhen(link.lastUsedAt, { lower: true })}` : 'not used yet',
-        `ends ${formatDay(link.expiresAt)}`,
-        link.hasPassword ? 'password' : null,
-    ]
-        .filter(Boolean)
-        .join(' · ')
-        .replace(/^./, (first) => first.toUpperCase());
 }
 
 /* ------------------------------------------------------------------------- */
@@ -245,6 +244,21 @@ const ENDS = EXPIRIES.filter(({ value }) => value);
 /* New link                                                                   */
 /* ------------------------------------------------------------------------- */
 
+/*
+ * Whether a step is still open. What it sent goes on after it was closed, but closes no other step then,
+ * and a failure is said apart.
+ */
+function useStillOpen() {
+    const open = useRef(true);
+    useEffect(() => {
+        open.current = true;
+        return () => {
+            open.current = false;
+        };
+    }, []);
+    return open;
+}
+
 export type ViewLinkChoices = { password: string | null; expiresAt: string | null };
 /*
  * What a new link is for, asked where a folder can have more than one kind. A view link is made by the
@@ -272,6 +286,7 @@ export function NewLinkForm({
     const [space, setSpace] = useState<SpaceChoice>({ value: '', custom: '' });
     const [making, setMaking] = useState(false);
     const [error, setError] = useState('');
+    const stillOpen = useStillOpen();
     // The amount it starts at is settled as the field appears: storage read later doesn't move it.
     function choose(next: 'view' | 'add') {
         setKind(next);
@@ -302,10 +317,16 @@ export function NewLinkForm({
             });
             await onMade(link.id, addPageUrl(window.location.origin, token, secret));
             cue('success');
-            onCancel();
+            if (stillOpen.current) onCancel();
         } catch (cause) {
             cue('error');
-            setError(driveError(cause));
+            if (stillOpen.current) setError(driveError(cause));
+            else
+                toast.add({
+                    type: 'error',
+                    title: 'Couldn’t make a link',
+                    description: driveError(cause),
+                });
         } finally {
             setMaking(false);
         }
@@ -409,6 +430,7 @@ export function AddLinkOptionsForm({
     const space = chosen ?? spaceChoice(link.spaceLimit);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
+    const stillOpen = useStillOpen();
 
     const bytes = chosen ? spaceBytes(chosen) : undefined;
     const spaceChanged = chosen !== null && (bytes?.toString() ?? bytes) !== link.spaceLimit;
@@ -436,9 +458,15 @@ export function AddLinkOptionsForm({
             await refreshLinks(queryClient, node);
             cue('success');
             toast.add({ type: 'success', title: 'Link updated' });
-            onDone();
+            if (stillOpen.current) onDone();
         } catch (cause) {
             cue('error');
+            if (!stillOpen.current)
+                return void toast.add({
+                    type: 'error',
+                    title: 'Couldn’t change the link',
+                    description: driveError(cause),
+                });
             setError(driveError(cause));
             // Changed on another device since, it may be: the next try is held to what it is now.
             const now = await queryClient.fetchQuery(addLinksQueryOptions(node)).catch(() => null);
@@ -519,8 +547,25 @@ export function AddLinkOptionsForm({
     );
 }
 
-/* The name of whoever else made a link, in a family folder: every member sees whose each is. */
-export function useMakerName(link: Pick<AddLinkView, 'madeById' | 'maker'>) {
+/*
+ * The item's family, for whose a link is and whether this person may turn off another's: from the page
+ * where the folder is shown on one, otherwise (Shared, By me) asked of the server.
+ */
+export function useLinkFamily(node: Pick<DriveNode, 'workspaceId'>) {
+    const { userId } = useDrive();
     const area = useFamilyArea();
-    return link.maker ? undefined : (area?.members[link.madeById]?.name ?? 'someone else');
+    const groupId = groupOfSpace(node.workspaceId);
+    const { data } = useQuery({
+        ...familyQueryOptions(userId, groupId ?? ''),
+        enabled: !area && groupId !== null,
+    });
+    const member = (id: string) => data?.members.find((at) => at.userId === id);
+    const me = member(userId);
+    return {
+        userId,
+        inFamily: groupId !== null,
+        manager: area ? area.manager : me?.state === 'active' && canManage(me.roles),
+        nameOf: (id: string) =>
+            (area ? area.members[id]?.name : member(id)?.name) ?? 'someone else',
+    };
 }

@@ -26,23 +26,27 @@ import { ContactFlow, type FlowStart } from '@/components/drive/sharing/contact-
 import { useDrive } from '@/components/drive/drive-shell';
 import { useFamilyArea } from '@/components/drive/family-area';
 import {
-    type AddLinkUndo,
-    endedOf,
     EndedAddLinkRow,
     TurnOffAddLink,
+    useEndedRows,
     useTurnOffAddLink,
 } from '@/components/drive/sharing/add-link-off';
 import {
     AddLinkOptionsForm,
-    addLinksQueryOptions,
-    describeAddLink,
     NewLinkForm,
     refreshLinks,
-    type TitledAddLink,
     useAddLinksOffered,
-    useMakerName,
+    useFolderAddLinks,
+    useLinkFamily,
     type ViewLinkChoices,
 } from '@/components/drive/sharing/add-link';
+import {
+    type AddLinkUndo,
+    describeAddLink,
+    endedOf,
+    madeApart,
+    type TitledAddLink,
+} from '@/components/drive/sharing/add-link-words';
 import { describeLink, LinkOptionsForm } from '@/components/drive/sharing/link-row';
 import { PersonAvatar } from '@/components/shared/person-avatar';
 import { QrCode, shareQrImage } from '@/components/marks/qr-code';
@@ -862,7 +866,7 @@ function ShareForm({
     async function addLinkOff(linkId: string, undo: AddLinkUndo | null, ended: boolean) {
         setPending(linkId);
         await turnOffAddLink(linkId, undo, ended);
-        setPending(null);
+        setPending((now) => (now === linkId ? null : now));
     }
 
     if (over?.kind === 'new-link')
@@ -1807,8 +1811,8 @@ function LinksSection({
     });
     // In the order they were made, so a new link lands at the foot and nothing above it moves.
     const list = links.data ?? [];
-    const adding = useQuery({ ...addLinksQueryOptions(node), enabled: offered === true });
-    const ended = adding.data ? endedOf(adding.data) : [];
+    const adding = useFolderAddLinks(node, offered);
+    const ended = useEndedRows(node, adding.data ? endedOf(adding.data) : []);
     const rows = list.length + (adding.data?.links.length ?? 0) + ended.length;
     const failed = links.error ?? adding.error;
 
@@ -1885,6 +1889,7 @@ function LinksSection({
                             key={entry.link.id}
                             node={node}
                             entry={entry}
+                            among={adding.data!.links}
                             url={made[entry.link.id] ?? null}
                             turningOff={turningOff === entry.link.id}
                             onOptions={() => setOver({ kind: 'add-link-options', entry })}
@@ -1898,17 +1903,15 @@ function LinksSection({
                             }
                         />
                     ))}
-                    {ended.map((undo) => (
+                    {ended.map((row) => (
                         <EndedAddLinkRow
-                            key={undo.linkId}
-                            node={node}
-                            undo={undo}
-                            ended={ended}
-                            working={turningOff === undo.linkId}
+                            key={row.undo.linkId}
+                            row={row}
+                            working={turningOff === row.undo.linkId}
                             onUndo={() =>
                                 setOver({
                                     kind: 'add-link-off',
-                                    linkId: undo.linkId,
+                                    linkId: row.undo.linkId,
                                     from: 'sheet',
                                 })
                             }
@@ -1923,7 +1926,8 @@ function LinksSection({
 /* One that lets people add files. In a family folder another member's is only named, and a manager may turn it off. */
 function AddLinkCard({
     node,
-    entry: { link, title },
+    entry,
+    among,
     url,
     turningOff,
     onOptions,
@@ -1931,13 +1935,15 @@ function AddLinkCard({
 }: {
     node: DriveNode;
     entry: TitledAddLink;
+    /* All the folder has, itself included: what it is told apart from. */
+    among: readonly TitledAddLink[];
     url: string | null;
     turningOff: boolean;
     onOptions: () => void;
     onTurnOff: () => void;
 }) {
-    const manager = useFamilyArea()?.manager === true;
-    const maker = useMakerName(link);
+    const { link, title } = entry;
+    const { manager, nameOf } = useLinkFamily(node);
     return (
         <LinkCard
             node={node}
@@ -1951,7 +1957,10 @@ function AddLinkCard({
                 )
             }
             heading={title || 'Anyone with the link can add files'}
-            detail={describeAddLink(link, Boolean(title), maker)}
+            detail={describeAddLink(link, Boolean(title), {
+                by: link.maker ? null : nameOf(link.madeById),
+                made: madeApart(entry, among),
+            })}
             does="add files to"
             optionsLabel="Change link"
             turningOff={turningOff}

@@ -42,10 +42,11 @@ const brought = (linkIds: string[]) => sql`
     ),
     there as (select * from brought where parent_id not in (select folder from gone))`;
 
+const SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
+
 export type LinkUndo = {
     linkId: string;
     makerUserId: string;
-    createdAt: Date;
     /* Null while it is live, and past its date until the worker has ended it. */
     endedAt: Date | null;
     /* What would go to the Trash, */
@@ -60,7 +61,8 @@ export type LinkUndo = {
 
 /*
  * The links of a folder, live or ended, with something to undo that `userId` may undo: its maker's,
- * or a family manager's, as for turning one off.
+ * or a family manager's, as for turning one off. Always in the same order. All of it from one look:
+ * a file taken in meanwhile is counted once, where it was.
  */
 export async function listUndo(workspaceId: string, nodeId: string, userId: string) {
     return db.transaction(async (tx): Promise<LinkUndo[]> => {
@@ -68,7 +70,6 @@ export async function listUndo(workspaceId: string, nodeId: string, userId: stri
             .select({
                 linkId: driveAddLinks.id,
                 makerUserId: driveAddLinks.makerUserId,
-                createdAt: driveAddLinks.createdAt,
                 endedAt: driveAddLinks.revokedAt,
             })
             .from(driveAddLinks)
@@ -83,7 +84,6 @@ export async function listUndo(workspaceId: string, nodeId: string, userId: stri
                    (count(*) filter (where not alone))::int as changed
             from there group by link`);
         const counts = new Map(rows.map(({ link, files, changed }) => [link, { files, changed }]));
-        // The number and the moment from one look: a file that comes in between is in neither.
         const waits = await tx
             .select({
                 link: driveSentFiles.linkId,
@@ -111,7 +111,7 @@ export async function listUndo(workspaceId: string, nodeId: string, userId: stri
                 found.push({ ...link, files, changed, ...waits });
         }
         return found;
-    });
+    }, SNAPSHOT);
 }
 
 /*
