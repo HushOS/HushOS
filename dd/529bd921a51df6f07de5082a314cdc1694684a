@@ -1,0 +1,21 @@
+.github/undo-second.py
+  s_4677cab5ae2f49::t_950df60bb3f03c 1-17
+.github/workflows/probe-finder.yml
+  s_4677cab5ae2f49::t_2000d8e194d27d 1,4-5,7-9,12-21,23-41
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "dd529bd921a51df6f07de5082a314cdc1694684a",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
