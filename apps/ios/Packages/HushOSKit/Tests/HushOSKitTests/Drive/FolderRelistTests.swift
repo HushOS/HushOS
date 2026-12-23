@@ -143,6 +143,26 @@ extension OnFakeDrive {
     }
 
     /*
+     * The drive goes between a pull and the read of its tags, which hears the refusal first. Fails if it is passed on as the
+     * server's own sentence, which the screens put in an alert, rather than as the drive's.
+     */
+    @Test func aRefusalTheTagsHearFirstIsTheDrives() async throws {
+        let suite = CatalogueFeedTests()
+        let drive = try await suite.openable()
+        let server = drive.feed.drive
+        suite.answers(drive, refusedBy: nil)
+        let vault = try await suite.launched(drive)
+        #expect(await vault.buildCatalogue())
+        let served = server.intercept
+        server.intercept = { method, parts, body in
+            if parts.contains("documents") { return (404, ["message": "This workspace does not exist.", "code": "not-found"]) }
+            return try served?(method, parts, body)
+        }
+        let refused = await #expect(throws: DriveAPIError.self) { try await vault.tags() }
+        #expect(DriveAPIError.refusesDrive(try #require(refused)))
+    }
+
+    /*
      * A folder inside a share, whose row no screen has, is owed its first listing. The screens can't say its drive; the vault,
      * which opened it through the share, can: listed there, and shown. Out of reach it stays owed. Fails if it is looked for
      * in one's own drive, where it never is, and listed at every pull for good.

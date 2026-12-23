@@ -257,7 +257,7 @@ extension Vault {
         let cacheKey = "tags:\(workspaceId)"
         let document: DocumentView?
         do {
-            document = try await api.document(workspaceId: workspaceId, kind: Self.tagsKind)
+            document = try await DriveAPIError.ofDrive { try await api.document(workspaceId: workspaceId, kind: Self.tagsKind) }
             if let data = try? JSONEncoder().encode(Cached(envelope: document?.envelope, version: document?.version ?? 0, envelopeSuite: document?.envelopeSuite)) {
                 try? mirror?.putDocument(cacheKey, data, gate: copyGate(familyWorkspace: nil))
             }

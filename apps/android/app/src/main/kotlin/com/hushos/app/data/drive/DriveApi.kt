@@ -57,6 +57,15 @@ fun refusesDrive(error: Throwable): Boolean = error is NotFound && error.said
 class DriveRefused : NotFound(SENTENCE, said = true) {
     companion object { const val SENTENCE = "Couldn’t load your files. Try again." }
 }
+/*
+ * What `ask` reads of this account's drive itself (the workspace, its tags, its figures): a not-found there is the drive's,
+ * never an item's. Only the workspace and the feed let go of the copy kept here (`Vault.askingDrive`).
+ */
+internal fun <T> ofDrive(ask: () -> T): T = try {
+    ask()
+} catch (error: NotFound) {
+    throw if (refusesDrive(error)) DriveRefused() else error
+}
 /* A share or link this person may end that is ended already (404 `ended`): an earlier end landed and its answer was lost. */
 class AlreadyEnded(message: String) : NotFound(message)
 /* An old share whose person has a newer one for the same item (409 `conflict`): nothing ended, said in the server's words. */

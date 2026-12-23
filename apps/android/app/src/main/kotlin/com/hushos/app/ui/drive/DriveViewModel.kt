@@ -82,6 +82,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import com.hushos.app.data.drive.recentFromDevice
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.DriveRefused
+import com.hushos.app.data.drive.ofDrive
 import com.hushos.app.data.account.SessionUser
 import com.hushos.app.data.drive.ShareCopies
 import com.hushos.app.data.drive.ShareView
@@ -3619,7 +3620,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     fun refreshStorage() = viewModelScope.launch {
-        load { it.api.storage(it.workspaceId) }?.let { storage -> _state.update { it.copy(storage = storage) } }
+        load { ofDrive { it.api.storage(it.workspaceId) } }?.let { storage -> _state.update { it.copy(storage = storage) } }
     }
 
     fun thumbnail(item: Opened) {

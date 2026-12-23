@@ -190,6 +190,26 @@ class DriveViewModelTest {
     }
 
     /*
+     * The drive goes between a pull and the reads beside it: its tags and its figures hear the refusal first. Fails if Home gets
+     * an alert that something was moved or deleted, or if no screen knows the drive was refused.
+     */
+    @Test
+    fun aRefusalTheTagsOrTheFiguresHearFirstIsTheDrives() {
+        for ((read, ask) in listOf("documents" to { model.refreshTags() }, "storage" to { model.refreshStorage() })) {
+            server.extraRoutes = { _, segments, _, _ ->
+                if (read in segments) 404 to org.json.JSONObject().put("message", "This workspace does not exist.").put("code", "not-found") else null
+            }
+            ask()
+            eventually("$read: heard") { model.state.value.let { it.unloaded || it.error != null } }
+            assertEquals(read, true to null, model.state.value.let { it.unloaded to it.error })
+            server.extraRoutes = null
+            model.loadAgain()
+            eventually("$read: served again") { model.state.value.let { !it.unloaded && it.loading.isEmpty() } }
+            settle()
+        }
+    }
+
+    /*
      * The server hangs on the sign-out. Sign-in shows all the same, with nothing of the account on the phone by then; someone
      * signs in, and the server answers. Fails if sign-in shows while the session, a key or the account's files are still here,
      * or if the late answer ends the session stored since.
