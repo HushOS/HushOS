@@ -244,6 +244,64 @@ const ledgerWrapped = fc.record({
     keyEpoch: ledgerEpoch,
     label: fc.constantFrom('node', 'node', 'previous-root'),
 });
+const ledgerRow = fc
+    .tuple(ledgerNode, ledgerParent, ledgerWrapped, fc.option(ledgerWrapped, { nil: undefined }))
+    .map(([node, parent, envelope, prev]) => ({
+        node,
+        parent,
+        ...envelope,
+        ...(prev ? { prev } : {}),
+    }));
+/* Rows as an honest server lists them: random ones alone seldom open under one another. */
+const ledgerTree = fc
+    .record({
+        area: fc.integer({ min: 1, max: 3 }),
+        epoch: fc.integer({ min: 1, max: 3 }),
+        behind: fc.boolean(),
+        order: fc.shuffledSubarray([0, 1, 2, 3], { minLength: 1 }),
+        sorted: fc.boolean(),
+        damaged: fc.nat(3),
+    })
+    .map(({ area, epoch, behind, order, sorted, damaged }) => {
+        const under = behind ? Math.max(1, epoch - 1) : epoch;
+        const plain = { label: 'node', keyEpoch: 1 };
+        const rows = [
+            {
+                ...plain,
+                node: 'ROOT',
+                parent: 'WS',
+                key: `root:${epoch}`,
+                under: `area:${area}`,
+                parentKeyEpoch: area,
+                keyEpoch: epoch,
+                ...(epoch > 1
+                    ? {
+                          prev: {
+                              key: `root:${epoch - 1}`,
+                              under: `area:${area}`,
+                              parentKeyEpoch: area,
+                              keyEpoch: epoch - 1,
+                              label: 'previous-root',
+                          },
+                      }
+                    : {}),
+            },
+            {
+                ...plain,
+                node: 'A',
+                parent: 'ROOT',
+                key: 'k:1',
+                under: `root:${under}`,
+                parentKeyEpoch: under,
+            },
+            { ...plain, node: 'B', parent: 'A', key: 'k:2', under: 'k:1', parentKeyEpoch: 1 },
+            { ...plain, node: 'C', parent: 'B', key: 'k:3', under: 'k:2', parentKeyEpoch: 1 },
+        ];
+        return (sorted ? [...order].sort((a, b) => a - b) : order).map((at) => ({
+            ...rows[at]!,
+            ...(at === damaged ? { damaged: true } : {}),
+        }));
+    });
 const ledgerStep = fc.oneof(
     fc.record({
         op: fc.constant('commit'),
@@ -283,20 +341,10 @@ const ledgerStep = fc.oneof(
         version: ledgerEpoch,
         served: ledgerEpoch,
     }),
+    ledgerRow.map((row) => ({ op: 'list', ...row })),
     fc
-        .tuple(
-            ledgerNode,
-            ledgerParent,
-            ledgerWrapped,
-            fc.option(ledgerWrapped, { nil: undefined }),
-        )
-        .map(([node, parent, envelope, prev]) => ({
-            op: 'list',
-            node,
-            parent,
-            ...envelope,
-            ...(prev ? { prev } : {}),
-        })),
+        .oneof(ledgerTree, fc.array(ledgerRow, { maxLength: 6 }))
+        .map((rows) => ({ op: 'openBatch', rows })),
     fc.record({
         op: fc.constantFrom('create', 'rewrap'),
         node: ledgerNode,

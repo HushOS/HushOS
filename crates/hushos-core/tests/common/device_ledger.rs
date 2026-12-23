@@ -64,6 +64,36 @@ pub fn read(ledger: &AreaLedger, cases: &Value, row: &str) -> CoreResult<String>
         .map(|metadata| metadata.name)
 }
 
+/// The same rows read in one call, those of one folder: each one's name, or none.
+pub fn read_batch(ledger: &AreaLedger, cases: &Value, folder: &str, rows: &[&str]) -> Vec<Option<String>> {
+    let listed = rows
+        .iter()
+        .map(|row| {
+            let row = &cases["rows"][row];
+            AreaRow {
+                node_id: s(row, "id"),
+                parent_id: Some(s(row, "parentId")).filter(|parent| parent != folder),
+                key_epoch: n(row, "keyEpoch"),
+                parent_key_epoch: n(row, "parentKeyEpoch"),
+                key_envelope: s(row, "keyEnvelope"),
+                metadata_version: n(row, "metadataVersion"),
+                metadata_envelope: s(row, "metadataEnvelope"),
+                version: None,
+                previous: None,
+            }
+        })
+        .collect();
+    let Ok(read) = ledger.read_device_batch(s(cases, "groupId"), folder.into(), listed, 0) else {
+        return vec![None; rows.len()];
+    };
+    read.into_iter()
+        .map(|row| match row {
+            DeviceRowRead::Read { metadata, .. } => Some(metadata.name),
+            DeviceRowRead::Failed { .. } => None,
+        })
+        .collect()
+}
+
 /// The family's first `list` lists as the server serves them, held to `guard`: the record it keeps.
 pub fn serve(ledger: &AreaLedger, cases: &Value, list: usize, guard: &GroupPin) -> CoreResult<String> {
     let (served, group) = (&cases["served"], s(cases, "groupId"));

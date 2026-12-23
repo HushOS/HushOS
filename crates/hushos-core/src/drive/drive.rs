@@ -643,6 +643,7 @@ pub(crate) fn metadata_seal_with(
 /// The inverse of [`metadata_seal`]; the version in the context must be the one the envelope was sealed for.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn metadata_open(ctx: MetadataContext, node_key: Vec<u8>, envelope: Vec<u8>) -> CoreResult<NodeMetadata> {
+    let node_key = Zeroizing::new(node_key);
     expect_len("nodeKey", &node_key, KEY_BYTES)?;
     if envelope.len() > NONCE_BYTES + METADATA_MAX_BYTES + TAG_BYTES {
         return Err(CoreError::Sealed("This encrypted envelope is damaged.".into()));
@@ -934,6 +935,7 @@ pub fn version_open(
     envelope: Vec<u8>,
     row_size: Option<u64>,
 ) -> CoreResult<ContentKey> {
+    let node_key = Zeroizing::new(node_key);
     expect_len("nodeKey", &node_key, KEY_BYTES)?;
     let aad = version_context(&ctx, suite)?;
     match suite {
