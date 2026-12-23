@@ -1331,10 +1331,10 @@ export async function createGroup(input: {
     pooled?: boolean;
 }): Promise<CreateResult> {
     const digest = statementDigest(input.roster.statement);
-    const replay = async (): Promise<CreateResult> => {
-        const [group] = await db.select().from(groups).where(eq(groups.id, input.id));
+    const replay = async (tx: Tx | typeof db): Promise<CreateResult> => {
+        const [group] = await tx.select().from(groups).where(eq(groups.id, input.id));
         if (!group) return { status: 'taken' };
-        const first = await storedRoster(db, input.id, 1);
+        const first = await storedRoster(tx, input.id, 1);
         return group.creatorUserId === input.creatorUserId && first?.digest.equals(digest)
             ? { status: 'replayed', head: headOf(group) }
             : { status: 'taken' };
@@ -1359,7 +1359,7 @@ export async function createGroup(input: {
         .select({ id: groups.id })
         .from(groups)
         .where(eq(groups.id, input.id));
-    if (existing) return replay();
+    if (existing) return replay(db);
     return answering<CreateResult>(
         () =>
             db.transaction(async (tx) => {
@@ -1372,7 +1372,7 @@ export async function createGroup(input: {
                     .select({ id: groups.id })
                     .from(groups)
                     .where(eq(groups.id, input.id));
-                if (landed) return refuse(await replay());
+                if (landed) return refuse(await replay(tx));
                 // A purged family's id stays taken: the commitments its rosters listed and its
                 // billing records outlive it, and a family made again under it would be read as
                 // the old one's by anything still naming the id.
@@ -1434,7 +1434,7 @@ export async function createGroup(input: {
                     // first to commit, then finds the row: answered as a replay, or taken.
                     .onConflictDoNothing({ target: groups.id })
                     .returning();
-                if (!group) return refuse(await replay());
+                if (!group) return refuse(await replay(tx));
                 await tx.insert(groupRosters).values(rosterRow(input.id, input.roster, digest));
                 await recordCommitments(tx, input.id, input.roster);
                 await tx.insert(groupMemberships).values({
