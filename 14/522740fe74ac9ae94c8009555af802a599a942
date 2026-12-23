@@ -1,0 +1,107 @@
+apps/web/src/components/drive/arrivals.tsx
+  s_4677cab5ae2f49::t_6a3e166cce7f56 1-2,19-25,28-38,42,55-57,73-77,89,94-95,103-115,117,121-125,127,129-135,137-145,164,167-177,199-206,213,231,235,239-243,246-249,252,260-265,278,288,290-308,310-312,314-315
+apps/web/src/components/drive/command-palette.tsx
+  s_4677cab5ae2f49::t_ca0e186a00f35b 84-85,197,318,629,634
+apps/web/src/components/drive/dialogs/move-backup.test.tsx
+  s_4677cab5ae2f49::t_ad0f07d5408c26 28
+apps/web/src/components/drive/dialogs/move-dialog.tsx
+  s_4677cab5ae2f49::t_824533cb08edbe 165-166,196-197,238
+apps/web/src/components/drive/dialogs/run-question.tsx
+  s_4677cab5ae2f49::t_7e26fbd0683b9f 12,17-21,32,50
+apps/web/src/components/drive/dialogs/storage-full-dialog.tsx
+  s_4677cab5ae2f49::t_404ae8f85ee9b8 28-29,97,241-246,249-251
+apps/web/src/components/drive/dialogs/versions-dialog.tsx
+  s_4677cab5ae2f49::t_719dd3ff342eb6 36,199
+apps/web/src/components/drive/restored-line.tsx
+  s_4677cab5ae2f49::t_4c4deff00851e2 66-67
+apps/web/src/components/drive/trash-view.test.tsx
+  s_4677cab5ae2f49::t_5fdd5971ed5c8f 8,24-26,31-32,72,117,147-150,237-257
+apps/web/src/components/drive/trash-view.tsx
+  s_4499c7887a4b22::t_2eef7151de6ea8 50-51,466-473,475,480,488,897-900,905
+apps/web/src/components/drive/waiting-loss.tsx
+  s_4677cab5ae2f49::t_5e218f3d984399 1-25
+apps/web/src/components/families/delete-folder-dialog.tsx
+  s_4677cab5ae2f49::t_12447943fa9808 12,16,48-51,103,111-115
+apps/web/src/components/families/leave-dialog.tsx
+  s_4677cab5ae2f49::t_61e263a02e2620 27-28,68,147,165-169
+apps/web/src/lib/api/add-links.db.test.ts
+  s_4677cab5ae2f49::t_79e20552d9f9c3 11,14,498-499,572-623
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_238369598e89f2 71,175
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_9f2b9388d0bf40 150
+apps/web/src/lib/drive/arrivals.ts
+  s_4677cab5ae2f49::t_8052600150a06b 2,13,18,24,55-60,62-70,76-81,105-106,143-149
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_755bdd02246056 43,557
+apps/web/src/lib/drive/free-name.test.ts
+  s_4677cab5ae2f49::t_8a2cf6ebcce304 1-26
+apps/web/src/lib/drive/free-name.ts
+  s_4677cab5ae2f49::t_5f12875d93bdfe 1-26
+apps/web/src/lib/drive/sent-by.ts
+  s_4677cab5ae2f49::t_c9937f43f3b5d0 16,18,42-44
+apps/web/src/lib/drive/taking-in.test.ts
+  s_4677cab5ae2f49::t_aaa15c05ad0ad7 7,9,45-46,62,70,180-274
+apps/web/src/lib/drive/taking-in.ts
+  s_4499c7887a4b22::t_82233d00ca3275 2,50-51,74-122,186-187,200,222,224,234-245,249,257-258,292-293
+apps/web/src/lib/drive/transfers/downloads.test.ts
+  s_4677cab5ae2f49::t_bfda2e657d53ad 1-105
+apps/web/src/lib/drive/transfers/downloads.ts
+  s_4677cab5ae2f49::t_9e8774fa31c94f 69,71-75,86,91-93,95-96,99-100,104-107,109-113,115-119,126
+apps/web/src/lib/drive/waiting-loss.test.tsx
+  s_4677cab5ae2f49::t_90e3daa88ebfdd 1-123
+apps/web/src/lib/drive/waiting-loss.ts
+  s_4677cab5ae2f49::t_b075c908dc9c26 1-78
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_01260414e710c9 643-647,650-651
+packages/crypto/src/drive/session-add-links.ts
+  s_4677cab5ae2f49::t_dc931515ab5a74 150-151
+packages/crypto/src/session.add-links.test.ts
+  s_4677cab5ae2f49::t_6b1427431c1cce 243-246
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_857395fae13100 4791
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_ad9b9d8cce26bf 821,915-916
+packages/drive/src/add-links-client.test.ts
+  s_4677cab5ae2f49::t_8c83b7da4881e9 235-264
+packages/drive/src/add-links-client.ts
+  s_4677cab5ae2f49::t_edc4a782f04199 45-52,54-57,59,80-84,102,260-261,265-268,270,322,326-332,339-342,367-371,373-377,383,390-393,425-432,441-449
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_30f19de2826d5f 66-67,913-914
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_d8ef2881cff2f3 7290-7291
+packages/drive/src/downloads.test.ts
+  s_4677cab5ae2f49::t_70e42e27a07cf3 515-540
+packages/drive/src/downloads.ts
+  s_4677cab5ae2f49::t_cba32f8ebbde6b 896-898,903-909,945-953,962-963,978-979
+packages/drive/src/openers.test.ts
+  s_4677cab5ae2f49::t_494dcf73f1fe82 108-109
+packages/drive/src/openers.ts
+  s_4677cab5ae2f49::t_77f8c82b97a319 55,88-89
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_daa6f011863a4e 163,290,2799-2800,3012,3030
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "14522740fe74ac9ae94c8009555af802a599a942",
+  "prompts": {},
+  "sessions": {
+    "s_4499c7887a4b22": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a24a-ee8d-7ca1-8911-af2572573739",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
