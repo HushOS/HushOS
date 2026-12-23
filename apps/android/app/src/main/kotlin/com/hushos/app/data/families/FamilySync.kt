@@ -236,7 +236,8 @@ class FamilySync(
     private val forked: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /* Families route 2 stopped listing that this session wiped on the server's not-member: not asked about again unless listed again. */
     private val settledUnlisted: MutableSet<String> = ConcurrentHashMap.newKeySet()
-
+    /* Members whose new keys no signed link leads to, by family: not tried at every check (newKeysDue). */
+    internal val unlinkedKeys = ConcurrentHashMap<String, Set<String>>()
 
     internal val ledger get() = vault.areaLedger
     internal val userId get() = vault.familyUserId

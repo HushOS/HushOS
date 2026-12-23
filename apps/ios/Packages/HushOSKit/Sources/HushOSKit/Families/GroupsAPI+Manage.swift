@@ -290,6 +290,11 @@ extension GroupsAPI {
                            body: ["rotationId": rotationId, "previousRootKeyEnvelope": base64urlEncode(bytes: envelope)], as: Reply.self)
     }
 
+    /* 9: the family's key sealed again to managers under their new keys, as the core made the seals. */
+    func putKeySeals(_ groupId: String, body: String) async throws -> CallAnswer {
+        try await answer("PUT", try groupPath(groupId) + "/key-seals", body: Data(body.utf8))
+    }
+
     /* 22: a folder's owed grants, as the core made them. */
     func postGrants(_ groupId: String, workspaceId: String, body: String) async throws -> CallAnswer {
         guard FamilyRecords.valid(workspaceId.lowercased()) else { return CallAnswer(status: 400, code: "invalid") }

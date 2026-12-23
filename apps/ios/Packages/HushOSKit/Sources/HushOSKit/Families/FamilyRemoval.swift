@@ -391,7 +391,8 @@ extension FamilySync {
         }
         if plans.contains(where: { !turn.removal.endsLapsed.contains($0.id) }) { return .endsLapsed(plans, turn.removal) }
 
-        if turn.removal.demote, manages(turn, person) {
+        // With a departure waiting on a list that would keep them, the removal takes the role as well.
+        if turn.removal.demote, manages(turn, person), try await !others(groupId, than: person).together {
             onStep(.demote)
             let end = try await callFor(summary, person: person, first: turn.removal.first, operation: .take, unchangedIsDone: true, before: { view in
                 try self.confirmed(turn, view)
@@ -419,8 +420,10 @@ extension FamilySync {
         onStep(.remove)
         for _ in 0 ..< Self.removalRounds {
             // Whoever left goes first: what the folders list of theirs now must never pass as seen while they were in.
-            let departed = try await knownDeparted(groupId)
-            if !departed.isEmpty {
+            // Not where the one being removed has other keys now (`together`): the removal itself marks whoever left then, and
+            // what is on those lists isn't counted as seen.
+            let (departed, changed, together) = try await others(groupId, than: person)
+            if !departed.isEmpty, !together {
                 switch try await finishDepartures(groupId, check: noting) {
                 case nil: break
                 case .wiped?: return .wiped
@@ -439,6 +442,7 @@ extension FamilySync {
                 // Counted from before it is asked: the server's own count starts before its answer gets here.
                 let placed = Self.clock()
                 if let stop = try await pause(summary, turn) { return stop }
+                if together { break }
                 guard let view = turn.view else { return later }
                 looked = try await seeShares(view, while: { Self.clock().timeIntervalSince(placed) < Self.holdLasts })
                 if looked == .changed || Self.clock().timeIntervalSince(placed) < Self.holdLasts { break }
@@ -448,13 +452,21 @@ extension FamilySync {
                 if let stop = try await finishWalks(summary, turn, onStep: onStep) { return stop }
                 continue
             }
+            var managers: [String: String] = [:]
             let staged = try await stageCall(summary, check: noting) { view, revision, kems in
                 guard self.manages(view) else { throw StageRefused(words: PolicyWords.managersOnly) }
                 // The very list it is signed over.
                 try self.confirmed(turn, view)
-                return try self.ledger.removalBody(me: try await self.vault.ownIdentities(), identity: try await self.vault.currentIdentityEnvelope(),
-                                                   groupId: groupId, expectedRevision: revision, userId: person, rotations: try await self.liveRotations(groupId),
-                                                   endsLapsed: turn.removal.endsLapsed, accountKeyVersion: try await self.vault.accountKeyVersion(), kems: kems)
+                let (call, sealAgain) = try await self.takingKeys(groupId, view, changed: changed) { members, history in
+                    try self.ledger.removalBody(me: try await self.vault.ownIdentities(), identity: try await self.vault.currentIdentityEnvelope(),
+                                                groupId: groupId, expectedRevision: revision, userId: person, rotations: try await self.liveRotations(groupId),
+                                                endsLapsed: turn.removal.endsLapsed,
+                                                also: AlsoOnList(left: together ? departed : [], members: members, history: history),
+                                                accountKeyVersion: try await self.vault.accountKeyVersion(), kems: kems)
+                }
+                if case .needsCheck(let people) = call { throw StageRefused(words: ManageWords.accountChanged(try await self.firstName(groupId, people))) }
+                managers = sealAgain
+                return call
             }
             switch staged {
             case .wiped: return .wiped
@@ -462,7 +474,9 @@ extension FamilySync {
             case .unchanged: return .failed(RemovalWords.nothingChanged)
             case .refused(let words): return refusalWaits(groupId) ? later : .failed(words)
             case .call(let call):
-                if let stopped = try await stops(summary, turn, try await sendKept(groupId, outboxId: call.outboxId, entry: call.entry, only: nil)) { return stopped }
+                let end = try await sendKept(groupId, outboxId: call.outboxId, entry: call.entry, only: nil)
+                if end == .landed { try await sealAgain(groupId, managers) }
+                if let stopped = try await stops(summary, turn, end) { return stopped }
             }
             if let stop = try await read(summary, turn) { return stop == .changed ? .removed : stop }
         }
@@ -580,12 +594,20 @@ extension FamilySync {
         return nil
     }
 
-    /* Who left without being marked left yet; nobody when there was no answer: the server refuses the removal then. */
-    private func knownDeparted(_ groupId: String) async throws -> [String] {
+    /*
+     * Beside a removal: who left and isn't marked left yet, and the others whose keys are other ones than the list names. A
+     * list that keeps the one being removed gives them the folders' new keys, so theirs would have to be judged; nobody
+     * accepts someone's keys to remove them. With new keys of theirs, one list therefore marks the departed and removes them
+     * (`together`). As route 3 says; nobody when it doesn't answer (the server refuses the removal then).
+     */
+    private func others(_ groupId: String, than person: String) async throws -> (departed: [String], changed: [String], together: Bool) {
         do {
-            return Self.gone(try await api.group(groupId).due)
+            let due = try await api.group(groupId).due
+            let departed = Self.gone(due)
+            let changed = Self.changedKeys(due).filter { !departed.contains($0) }
+            return (departed, changed.filter { $0 != person }, !departed.isEmpty && changed.contains(person))
         } catch let error as GroupsAPIError where !error.isNotMember {
-            return []
+            return ([], [], false)
         }
     }
 }

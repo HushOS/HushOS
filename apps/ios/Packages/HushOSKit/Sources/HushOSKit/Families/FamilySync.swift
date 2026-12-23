@@ -267,6 +267,8 @@ public actor FamilySync: FamilyJudge {
     var refusals: [String: Refusal] = [:]
     /* When a family's due work last landed something here or was refused (dueNow). */
     var dueSettled: [String: Date] = [:]
+    /* Members whose new keys no signed link leads to, by family: not tried at every check (newKeysDue). */
+    var unlinkedKeys: [String: Set<String>] = [:]
     /*
      * The family folders the chain this process last committed lists as live (every listed folder less its tombstones),
      * lowercase: what marking someone left gives new keys, as the core reads them.

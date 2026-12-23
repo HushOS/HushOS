@@ -450,7 +450,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     /*
      * What route 3 says is due, done by this manager's phone after the outbox (the web's runDue): the departed marked left,
-     * folders owed new keys given them, a previous top-folder key repaired. Refusals are said; the family and its members
+     * members' new keys taken in, folders owed new keys given them, a previous top-folder key repaired. Refusals are said; the family and its members
      * are read again once anything landed, so the page's left-due notice goes.
      */
     private suspend fun runDue(summary: GroupSummary, names: (String) -> String?, s: FamilySession, sayAgain: Boolean = true) {
@@ -472,7 +472,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         }
         did.said.distinct().forEach { if (dueSaid.add(summary.id to it) || sayAgain) model.notice(it, untilRead = true) }
         sayCleared(s)
-        val landed = did.markedLeft || did.rotated > 0
+        val landed = did.markedLeft || did.tookKeys || did.rotated > 0
         if (landed || did.said.isNotEmpty()) dueSettled[summary.id] = now()
         if (landed) refreshFamily(summary, session = s)
         loadMembers(summary.id, s)
@@ -488,7 +488,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         if (dueSettled[summary.id]?.let { now() - it < DUE_AGAIN_MS } == true) return
         val detail = gate.run(s) { s.owner.families.members(summary.id) }?.getOrNull() ?: return
         val due = detail.due ?: return
-        if (!gate.current(s) || (due.markLeft.isEmpty() && due.rotations.isEmpty())) return
+        if (!gate.current(s) || (due.markLeft.isEmpty() && due.rotations.isEmpty() && s.owner.families.newKeysDue(summary.id, due).isEmpty())) return
         details[summary.id] = detail
         runDue(summary, ::memberName, s, sayAgain = false)
     }

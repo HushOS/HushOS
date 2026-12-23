@@ -98,6 +98,88 @@ extension OnFakeDrive {
         }
 
         /*
+         * Grace replaced her keys on her own device: a manager's phone takes them into the member list along the link her old
+         * keys signed, with every folder's key under them, and seals the family's key to them when she manages it too. Fails if
+         * she is left out of the folders until somebody opens the web, or a folder gets new keys for it.
+         */
+        @Test(arguments: [false, true])
+        func aMembersNewKeysAreTaken(manages: Bool) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            let id = m.grace.userId.lowercased()
+            if manages { try m.server.creatorSetsRoles([id: [.members]]) }
+            let grace = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            m.server.lock.withLock { m.server.manage.rosterCalls = [] }
+            #expect(try await Self.due(m) == FamilySync.DueDone(changed: true))
+            let entry = try #require(try m.server.lock.withLock { try m.server.creatorChain() }.roster().members.first { $0.userId.lowercased() == id })
+            #expect(entry.signingPublicKey == grace.keys.signingPublicKey && entry.status == .active)
+            let sent = try #require(m.server.lock.withLock { m.server.manage.rosterCalls }.first)
+            let body = try #require(try JSONSerialization.jsonObject(with: sent) as? [String: Any])
+            let grants = try #require(body["grants"] as? [[String: Any]])
+            #expect(grants.map { ($0["granteeUserId"] as? String)?.lowercased() } == [id])
+            #expect((grants.first?["granteeKeyVersion"] as? NSNumber)?.uint64Value == grace.keys.keyVersion)
+            #expect(body["rotations"] == nil)
+            let seals = m.server.lock.withLock { m.server.manage.keySealPuts }.flatMap { $0 }
+            #expect(seals.map { ($0["holderUserId"] as? String)?.lowercased() } == (manages ? [id] : []))
+            #expect(seals.allSatisfy { ($0["holderKeyVersion"] as? NSNumber)?.uint64Value == grace.keys.keyVersion })
+            #expect(try await Self.due(m) == FamilySync.DueDone())
+        }
+
+        /*
+         * Grace, a manager, left, and this account has new keys of its own: one member list marks her left and takes them,
+         * with a new family key sealed to them, and the folder opens after. Fails if the phone can't sign it, the folder's
+         * new key goes to the account's old keys, or the family's key is sealed to it a second time.
+         */
+        @Test func aDepartureAndTheManagersOwnNewKeysAreOneMemberList() async throws {
+            let m = try await Self.left()
+            defer { m.phone.done() }
+            try m.server.creatorSetsRoles([m.grace.userId.lowercased(): [.members]])
+            let own = try m.server.replaceOwnKeys()
+            let phone = try await m.family.phone(m.server, renewed: own)
+            defer { phone.done() }
+            let before = Self.length(m)
+            #expect(try await Self.due(m, on: phone) == FamilySync.DueDone(changed: true))
+            #expect(try Self.marked(m) == [m.grace.userId.lowercased()] && Self.length(m) == before + 1)
+            let entry = try #require(try m.server.lock.withLock { try m.server.creatorChain() }.roster().members.first { $0.userId.lowercased() == own.userId.lowercased() })
+            #expect(entry.signingPublicKey == own.keys.signingPublicKey)
+            #expect(try await Self.view(m, on: phone).areas.first?.opened == true)
+            #expect(try Self.calls(m).last?["succession"] != nil)
+            #expect(m.server.lock.withLock { m.server.manage.keySealPuts }.isEmpty)
+        }
+
+        /*
+         * Six people's new keys, this account's last on the server's list: five a call, its own in the first. Fails if they go
+         * in one call, whose folder keys wouldn't fit, or if its own wait for a call it can't sign without them.
+         */
+        @Test func onesOwnNewKeysGoInTheFirstCall() {
+            let others = (1...5).map { "00000000-0000-4000-8000-00000000000\($0)" }
+            let me = "00000000-0000-4000-8000-000000000009"
+            #expect(FamilySync.newKeysCalls(others + [me], me: me) == [[me] + others.prefix(4), [others[4]]])
+        }
+
+        /*
+         * Grace started her account over: no link leads to her keys, so they never go on the list, and aren't tried at every
+         * check. A departure beside it says why it waits. Fails if the server's word alone changes an entry.
+         */
+        @Test func keysNoLinkLeadsToAreNeverTaken() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            m.server.lock.withLock {
+                m.server.manage.links = [:]
+                m.server.manage.rosterCalls = []
+            }
+            #expect(try await Self.due(m) == FamilySync.DueDone())
+            let view = try await Self.view(m)
+            #expect(await m.phone.sync.hasDue(view, try await m.phone.sync.members(m.family.groupId)) == false)
+            m.server.lock.withLock { m.server.dueMarkLeft = [m.family.creator.userId.lowercased()] }
+            #expect(try await Self.due(m).said == ["Grace’s account changed. Open the family on the web to let them back in."])
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+        }
+
+        /*
          * Another manager's device marks her left first: this one reads the family again and says nothing. Fails if the one who
          * lost is told a refusal, or marks her again over it.
          */

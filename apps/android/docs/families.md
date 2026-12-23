@@ -419,10 +419,12 @@ Follows the web's `removal.ts`, `rotations.ts`, `outbox.ts`'s rebuild and `space
 2. `demoteFirst` takes `members` from them first (the way out of their hold).
 3. The hold (route 27) before anything is read, and again before each walk and each gather.
 4. Any walk running in a folder is finished (`walk`).
-5. Then `removal_body`.
+5. Then `removal_body`, with the others' new keys (`due.foldIn`) taken in on the same list (`takingKeys`).
 
 - A kept removal of them goes first; a second press signs nothing new.
 - `left-due` marks the departed left (`markDepartedLeft`, route 7) and removes again.
+- Whoever is removed gets no key, so nobody is asked about their new ones (`others`). When a departure waits as well, `removal_body` marks it on the removal's own list: steps 2 and the marking are left out, and the folders' lists of shares don't count as seen.
+- Another member's keys no link leads to stop it: `RosterCall.NeedsCheck`.
 - `stale` is built over.
 - `members-changed` is said as changed.
 - Steps (`RemovalStep`) and outcomes (`RemovalEnd`) are the web's.
@@ -432,10 +434,11 @@ Follows the web's `removal.ts`, `rotations.ts`, `outbox.ts`'s rebuild and `space
 - `deleteFolder` (route 30, `area_delete_body`).
 - `createFolder`: [New family folder](../../../docs/families-clients.md#new-family-folder), its ML-KEM keys from `stageCall`.
 - `replaceKeys` (route 24) and `markDepartedLeft`, for route 3's due. Route 3's `due` is `GroupDetail.Due`.
-- `runDue` runs on a manager's open, after `resumeOutbox`, and after every family check in the foreground that finds `due.markLeft` or `due.rotations` (`FamiliesModel.finishDue`: a refusal said once a session, and not again within 30 seconds of a landing or a refusal):
-    1. `due.markLeft`;
-    2. `due.rotations`;
-    3. `repairPreviousRoots` (route 28, `previous_root_repair`, from route 25's root).
+- `runDue` runs on a manager's open, after `resumeOutbox`, and after every family check in the foreground that finds `due.markLeft`, `due.rotations` or `due.foldIn` (`newKeysDue`) (`FamiliesModel.finishDue`: a refusal said once a session, and not again within 30 seconds of a landing or a refusal):
+    1. `due.markLeft`, and with it the new keys of anyone in `due.foldIn` (`new_keys_body` instead of `mark_left_body`);
+    2. `due.foldIn` (`takeNewKeys`): the members whose own signed link leads from the keys the list names to the ones they have, five a call, this account's own first (signed with the keys the list names, from the identity history). The family's key is then sealed again to the managers among them (route 9, `key_seals_body`). Keys no link leads to are never taken: whoever has them is let back in with Continue on the web, and isn't tried again meanwhile (`unlinkedKeys`);
+    3. `due.rotations`;
+    4. `repairPreviousRoots` (route 28, `previous_root_repair`, from route 25's root).
 - Nothing of due work is staged while the outbox still holds an entry (`DueDone.deferred`).
     - Why: a new roster would overtake a kept removal, which the next resume would drop as superseded.
 - A removal meeting `left-due` likewise waits (Pending) while another change is kept.

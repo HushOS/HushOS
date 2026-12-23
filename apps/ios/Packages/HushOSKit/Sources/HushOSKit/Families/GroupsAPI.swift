@@ -122,6 +122,8 @@ public struct GroupDetail: Codable, Sendable, Equatable {
             public let heldBy: String?
         }
         public var holds: [Hold]? = nil
+        /* The members whose keys aren't the ones the member list names: told to managers. */
+        public var foldIn: [String]? = nil
     }
     /* The member list's version as the server has it now. */
     public struct Head: Codable, Sendable, Equatable {
@@ -178,6 +180,8 @@ public struct MemberIdentity: Codable, Sendable {
         public let signingPublicKey: String
         public let mlDsaPublicKey: String
         public let kemPublicKey: String
+        /* Their own signature over those keys, which the member list takes new ones by. */
+        public var keysSignature: String? = nil
 
         var served: ServedKeys {
             ServedKeys(keyVersion: keyVersion, encryptionPublicKey: encryptionPublicKey, signingPublicKey: signingPublicKey,
@@ -209,6 +213,16 @@ public struct MemberIdentity: Codable, Sendable {
     public let userId: String
     public let identity: Identity?
     public let links: [Link]
+
+    /* As the core takes them into the member list; nil for an account that is gone, or keys served without their signature. */
+    var memberKeys: MemberKeys? {
+        guard let identity, let signature = identity.keysSignature else { return nil }
+        return MemberKeys(
+            userId: userId.lowercased(),
+            identity: PublicIdentity(keyVersion: identity.keyVersion, encryptionPublicKey: identity.encryptionPublicKey, signingPublicKey: identity.signingPublicKey,
+                                     mlDsaPublicKey: identity.mlDsaPublicKey, kemPublicKey: identity.kemPublicKey, keysSignature: signature),
+            links: links.map { .succession($0.link) })
+    }
 }
 
 struct IdentitiesPage: Codable, Sendable {

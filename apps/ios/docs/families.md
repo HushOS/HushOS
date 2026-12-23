@@ -278,11 +278,12 @@ See `docs/optional-verification.md` 3.4, 7.2.
 
 `Families/FamilyDue.swift`, the web's `runDue`, on a manager's phone.
 
-- Asked for after every accepted family check in the foreground (`DriveStore.finishDue`, first in `startRekeys`' pass), when `FamilySync.dueNow` finds any: route 3's `due.markLeft` or `due.rotations`, or a previous top-folder key to put again. Never from the background task.
+- Asked for after every accepted family check in the foreground (`DriveStore.finishDue`, first in `startRekeys`' pass), when `FamilySync.dueNow` finds any: route 3's `due.markLeft`, `due.rotations` or `due.foldIn` (`newKeysDue`), or a previous top-folder key to put again. Never from the background task.
 - `FamilySync.runDue`, in the family's turn: the kept calls first (nothing is signed over one still kept), then
-    1. `finishDepartures`: the departed marked left (route 7, `mark_left_body`), every live folder (`liveAreas`: the chain's, less its tombstones) given new keys in the same call;
-    2. `due.rotations`, by `replaceKeysInTurn`;
-    3. a previous top-folder key that doesn't open while its walk runs, put again (route 28, `previous_root_repair`).
+    1. `finishDepartures`: the departed marked left (route 7, `mark_left_body`), every live folder (`liveAreas`: the chain's, less its tombstones) given new keys in the same call. When `due.foldIn` names anyone, `new_keys_body` instead, which also takes those members' new keys into the list;
+    2. `takeNewKeys`: the members in `due.foldIn` whose own signed link leads from the keys the list names to the ones they have, five a call, this account's own first (signed with the keys the list names, from the identity history). The family's key is then sealed again to the managers among them (route 9, `key_seals_body`). Keys no link leads to are never taken: whoever has them is let back in with Continue on the web, and isn't tried again meanwhile (`unlinkedKeys`);
+    3. `due.rotations`, by `replaceKeysInTurn`;
+    4. a previous top-folder key that doesn't open while its walk runs, put again (route 28, `previous_root_repair`).
 - A change the server answers `left-due` is dropped as `stale`, the departures finished there and then, and the change signed again over them by whoever asked for it. One sent again with nobody waiting for it (`saysLater`) is only dropped and told: the due work finishes the leaving, and leaves its own refusal unsaid in that pass, so there is one notice.
 - Another manager's marking first is read again and says nothing. A refusal is said once a session, and only while someone is still due.
 - Once something landed, the family is read again. For 30 seconds (`dueRest`) after a landing or a refusal, checks leave what the server still says is due. A previous key that can't be put again is that folder's alone: what landed before it is still told.
@@ -298,7 +299,7 @@ See `docs/optional-verification.md` 3.4, 7.2.
 4. `demoteFirst` takes `members` from them (`callFor(.take)`). What that leaves is written with the removal before it is signed (`demoted`), so a landing nobody heard is still the one confirmed.
 5. The pause (route 27), again before each walk and each look at the folders. `held` names whoever paused this manager only when route 3's `due.holds` names exactly one.
 6. A key change running in a folder is finished by `walkToFinish`: on a wait it walks again with `endUnvouched`, ending what the folder's list can't vouch for and leaving the list and its marks alone. A kept call rebuilt after `rotating` uses it too.
-7. Up to three rounds: whoever left is marked left (`finishDepartures`), `seeShares` runs under a fresh pause, and `removal_body` is signed with every live folder's new keys (`liveRotations`). `Looked.changed` goes round again; `Looked.unknown` (no answer from route 3, or the lists read past the pause, `while:`) keeps no mark and goes on, as on the web and Android.
+7. Up to three rounds: whoever left is marked left (`finishDepartures`; in the removal itself, with nothing counted as seen, when `due.foldIn` names the person removed), `seeShares` runs under a fresh pause, and `removal_body` is signed with every live folder's new keys (`liveRotations`) and everyone else's in `due.foldIn` (`takingKeys`). `Looked.changed` goes round again; `Looked.unknown` (no answer from route 3, or the lists read past the pause, `while:`) keeps no mark and goes on, as on the web and Android.
 
 - **What stops with no answer, on a "not yet", or while a call of it is unresolved is `pending`**, which the sheet says, and goes on at the end of `resumeOutbox` (`continueRemovals`) when the family's page is opened, once no call is kept. How it ended is kept to be said (`UnsaidEnd` kind `said`) before the removal is let go of.
 - **Any other failure is `failed` and lets go of the removal** (`removeKept`), so after "Try again" only a new press removes anyone. One going on by itself was said to be kept: a family it can't check (`unsure`) or a lost session leaves it for the next opening. `removalStopped` gives the sheet's words for a turn that threw.

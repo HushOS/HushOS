@@ -46,6 +46,12 @@ final class ManageStub: @unchecked Sendable {
     var beforeAnswer: (@Sendable (String, String) -> Void)?
     /* Route 7 calls (a settings change), their bodies. */
     var rosterCalls: [Data] = []
+    /* Links from the keys a member had to the ones they have, by user id, as route 6 serves them. */
+    var links: [String: [[String: Any]]] = [:]
+    /* The phone's own account's keys since it replaced them on another device. */
+    var renewed: FamilyPerson?
+    /* Route 9: the seals of the family's key each call carried. */
+    var keySealPuts: [[[String: Any]]] = []
     /* Links made (POST /nodes/:id/links), their bodies. */
     var linkPosts: [[String: Any]] = []
     /* Shares and links ended: "DELETE <path>" and the workspace the body named. */
@@ -151,10 +157,40 @@ extension FamilyServer {
         let rosters = rosters ?? chain
         return try onLargeStackNow {
             guard case .accepted(let chain) = try acceptRosters(groupId: f.groupId, firstKeys: try f.firstKeys, anchor: .created, pins: [], rosters: rosters,
-                                                               successions: successions, mlDsaKeys: try f.signerKeys, me: f.creator.own, cache: nil)
+                                                               successions: successions, mlDsaKeys: try signerKeys(), me: f.creator.own, cache: nil)
             else { throw FamilyFailure(message: "the creator's chain didn't accept") }
             return chain
         }
+    }
+
+    /* Every signer's ML-DSA key by digest, as route 5 serves them: with the account's own once it replaced them. Under the lock. */
+    func signerKeys() throws -> [String: String] {
+        var keys = try family.signerKeys
+        if let own = manage.renewed?.keys.mlDsaPublicKey { keys[try digest(own)] = own }
+        return keys
+    }
+
+    /* Grace replaced her keys on her own device: route 6 serves them with the link, and route 3 tells managers. */
+    func replaceKeys(of email: String) throws -> FamilyPerson {
+        guard let held = lock.withLock({ manage.people[email] }) else { throw FamilyFailure(message: "nobody with that address") }
+        let (person, link) = try onLargeStackNow { try held.person.replacingKeys() }
+        lock.withLock {
+            manage.people[email] = (person, held.name)
+            manage.links[person.userId.lowercased()] = [link]
+            dueFoldIn.append(person.userId.lowercased())
+        }
+        return person
+    }
+
+    /* The phone's own account did, on another device. */
+    func replaceOwnKeys() throws -> FamilyPerson {
+        let (person, link) = try onLargeStackNow { [family] in try family.member.replacingKeys() }
+        lock.withLock {
+            manage.renewed = person
+            manage.links[person.userId.lowercased()] = [link]
+            dueFoldIn.append(person.userId.lowercased())
+        }
+        return person
     }
 
     /*
@@ -307,6 +343,11 @@ extension FamilyServer {
             && !(parts.first == "areas" && parts.last != "grants")
         if handled, notMember { return (404, ["code": "not-member", "message": "You are not in this group."]) }
         switch (method, parts) {
+        case ("PUT", ["key-seals"]):
+            return lock.withLock {
+                manage.keySealPuts.append(sent["seals"] as? [[String: Any]] ?? [])
+                return (200, ["ok": true])
+            }
         case ("POST", ["rosters"]):
             let scripted = lock.withLock { () -> (@Sendable () -> (Int, Any)?)? in
                 manage.rosterCalls.append(body ?? Data())
@@ -545,6 +586,8 @@ extension FamilyServer {
         }
         dueMarkLeft = []
         chain += [next]
+        let served = Dictionary((manage.people.values.map(\.person) + [manage.renewed ?? family.member]).map { ($0.userId.lowercased(), $0.keys.keyVersion) }, uniquingKeysWith: { a, _ in a })
+        dueFoldIn.removeAll { id in accepted.roster().members.contains { $0.userId.lowercased() == id && $0.keyVersion == served[id] } }
         if let succession { manage.successions.append(succession) }
         // The family's new key as sealed to the phone's account, a holder who stays: what route 8 serves from now on.
         if var seal = (body["seals"] as? [[String: Any]])?.first(where: { ($0["holderUserId"] as? String)?.lowercased() == family.member.userId.lowercased() }) {

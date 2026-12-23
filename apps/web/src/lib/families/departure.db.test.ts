@@ -4,7 +4,7 @@ import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { closeDatabase, resetDatabase } from '../../../../../packages/db/test/helpers';
 import { deviceOf, family, type Device, type Person } from '@/lib/families/db-testkit';
 import { joinStatus } from '@/lib/groups/join';
-import { stageChange } from '@/lib/groups/outbox';
+import { markDepartedLeft, stageChange } from '@/lib/groups/outbox';
 import { continueFoldIn, removeMember, runDue } from '@/lib/groups/removal';
 import { syncGroup } from '@/lib/groups/sync';
 import { pinOf } from '@/lib/groups/worker-testkit';
@@ -227,6 +227,15 @@ describe('a departure and members’ new keys, on one member list', () => {
         expect(await groups.getKeySeal(f.mallory.userId, f.groupId)).toMatchObject({
             holderKeyVersion: 2,
         });
+    });
+
+    test('a manager’s own departure is refused before anything is sent', async () => {
+        const f = await family();
+        const before = (await groups.getGroup(f.alice.userId, f.groupId)).head;
+        await expect(markDepartedLeft(f.a.ctx, f.groupId, [f.alice.userId])).rejects.toThrow(
+            'another holder signs a departure',
+        );
+        expect((await groups.getGroup(f.alice.userId, f.groupId)).head).toEqual(before);
     });
 
     test('another member whose account was started over is asked about before somebody is removed', async () => {

@@ -450,6 +450,57 @@ extension OnFakeDrive {
         }
 
         /*
+         * Grace started her account over, and Ada left: Grace is removed in one call, which marks Ada left too, with nobody
+         * asked about Grace's new keys and no key made for them. Fails if her new keys have to be accepted to remove her.
+         */
+        @Test func nobodysNewKeysAreAskedAboutToRemoveThem() async throws {
+            let m = try await Self.family(managing: true)
+            defer { m.phone.done() }
+            let ada = try await Self.letAdaIn(m)
+            _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            m.server.lock.withLock {
+                m.server.manage.links = [:]
+                m.server.manage.rosterCalls = []
+                m.server.departed = [ada]
+                m.server.dueMarkLeft = [ada]
+            }
+            let steps = Steps()
+            let end = try await Self.remove(m, demote: true, steps: steps)
+            #expect(end == .removed, "\(end)")
+            #expect(steps.all == [.hold, .remove])
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+            let body = try #require(try Self.sent(m).first)
+            let grants = try #require(body["grants"] as? [[String: Any]])
+            #expect(Set(grants.compactMap { ($0["granteeUserId"] as? String)?.lowercased() }) == [m.me.lowercased(), m.family.creator.userId.lowercased()])
+            #expect(try Self.raw(m).count == 1 && m.kept.isEmpty)
+            #expect(try await Self.stillIn(m, [Self.grace(m), ada]).isEmpty)
+        }
+
+        /*
+         * Ada is removed while Grace has new keys. A link leads to them: they go onto the same list, and the family's key to
+         * her as she manages it. None does: nothing is sent, and it says why. Fails if a removal is stopped by keys a link
+         * vouches for, or gives a folder's new key to ones nobody vouched for.
+         */
+        @Test(arguments: [true, false]) func aRemovalTakesOnlyTheNewKeysALinkLeadsTo(linked: Bool) async throws {
+            let m = try await Self.family(managing: true)
+            defer { m.phone.done() }
+            let ada = try await Self.letAdaIn(m)
+            let grace = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            if !linked { m.server.lock.withLock { m.server.manage.links = [:] } }
+            let entry = try #require(try await Self.view(m).members.first { $0.userId.lowercased() == ada })
+            let end = try await FamilyManageTests.quickly { try await m.phone.sync.removeMember(m.summary, entry, first: "Ada") { _ in } }
+            guard linked else {
+                #expect(end == .failed("Grace’s account changed. Open the family on the web to let them back in."))
+                return #expect(Self.raw(m).isEmpty)
+            }
+            #expect(end == .removed, "\(end)")
+            let now = try #require(try m.server.lock.withLock { try m.server.creatorChain() }.roster().members.first { $0.userId.lowercased() == Self.grace(m) })
+            #expect(now.signingPublicKey == grace.keys.signingPublicKey)
+            let seals = m.server.lock.withLock { m.server.manage.keySealPuts }.flatMap { $0 }
+            #expect(seals.map { ($0["holderUserId"] as? String)?.lowercased() } == [Self.grace(m)])
+        }
+
+        /*
          * Stopped while someone else's leaving is finished: the next process finishes it, then removes Grace. Fails if her
          * removal lives only in the process that began it.
          */

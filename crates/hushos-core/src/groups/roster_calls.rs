@@ -32,6 +32,7 @@
 use crate::account::consent::{served_keys_of, NOT_OWN_IDENTITY};
 use crate::account::device_record::{open_bytes, seal_bytes, OPEN_IDENTITY, RECORD_UNREADABLE};
 use crate::account::identity::{identity_open, IdentityEnvelope, IdentityKeys, PublicIdentity, ServedKeys};
+use crate::account::identity_v3::IdentityLink;
 use crate::drive::drive::{
     metadata_seal_with, node_wrap_checked, MetadataContext, NodeKeyContext, NodeMetadata,
 };
@@ -39,7 +40,7 @@ use crate::groups::area_ledger::{
     area_write_version_of, AreaLedger, CallState, HeldArea, NOT_THIS_ACCOUNT, NO_ACCOUNT, NO_CHAIN,
 };
 use crate::groups::group_trust::{
-    accept_rosters, roster_entry_new, roster_next, AcceptedRosters, OwnIdentities, RosterChain,
+    accept_rosters, fold_in_entry, roster_entry_new, roster_next, AcceptedRosters, OwnIdentities, RosterChain,
 };
 use crate::groups::groups::{
     area_grant_seal, group_key_open, group_key_seal, group_public_key_of, group_succession_sign,
@@ -97,6 +98,12 @@ const KEY_NOT_TAKEN: &str = "The family’s new key would not be taken.";
 const SUCCESSION_WITH_IT: &str = "The family’s key must be replaced in the same change.";
 const STALE_ENTRY: &str =
     "Your entry on the family’s member list is not your current keys. Fold in your new keys first.";
+const EARLIER_KEYS_NEEDED: &str = "Your earlier keys are needed to sign this. Unlock again and retry.";
+/* The worker's words for RosterCall::OpenKeyFirst, where there is no other answer to give. */
+const NO_SEED: &str = "Open the family’s key first.";
+const TOO_MANY_AT_ONCE: &str = "Too many people to fold in at once. Try again.";
+/// Nobody's keys are other ones than the member list names, and nobody left: there is nothing to sign.
+pub const KEYS_UNCHANGED: &str = "Everyone’s keys are up to date.";
 const NOT_ACTIVE: &str = "Areas are granted only to active members.";
 /// An outbox entry that opened but is not one (the web's `isEntry` refuses it, and deletes it).
 const NOT_AN_ENTRY: &str = "This saved change can’t be read on this device.";
@@ -203,6 +210,30 @@ pub enum RosterCall {
     /// A live family folder is not open here (an admission grants each one's
     /// key): open them with [`AreaLedger::open_area`], then build it again.
     OpenFoldersFirst,
+    /// These members' served keys are other ones than the list names, and no
+    /// signed link leads to them ([`AreaLedger::new_keys_body`]): a manager
+    /// lets them back in with Continue first. Nothing was signed.
+    NeedsCheck { user_ids: Vec<String> },
+}
+
+/// A member's identity and links as route 6 serves them, for [`AreaLedger::new_keys_body`].
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MemberKeys {
+    pub user_id: String,
+    pub identity: PublicIdentity,
+    pub links: Vec<IdentityLink>,
+}
+
+/// What a removal's own list takes beside the removal ([`AreaLedger::removal_body`]):
+/// `left`, whoever left and isn't marked so yet (route 3's `due.markLeft`), and
+/// everyone else's new keys, as [`AreaLedger::new_keys_body`] takes them.
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct AlsoOnList {
+    pub left: Vec<String>,
+    pub members: Vec<MemberKeys>,
+    pub history: Vec<IdentityEnvelope>,
 }
 
 /// What [`AreaLedger::invitation_sign`] answers.
@@ -656,11 +687,20 @@ enum Change {
     Remove {
         user_id: String,
         ends_lapsed: Vec<String>,
+        also: AlsoOnList,
         rotations: Vec<AreaRotation>,
         account_key_version: u64,
     },
     MarkLeft {
         user_ids: Vec<String>,
+        rotations: Vec<AreaRotation>,
+        account_key_version: u64,
+    },
+    /* Members' new keys taken into their entries, and in the same roster the departed (`left`) marked left. */
+    NewKeys {
+        members: Vec<MemberKeys>,
+        history: Vec<IdentityEnvelope>,
+        left: Vec<String>,
         rotations: Vec<AreaRotation>,
         account_key_version: u64,
     },
@@ -790,6 +830,24 @@ fn new_outbox_id() -> String {
 
 impl AreaLedger {
     /*
+     * The identity of this account that `entry` names, opened from the ones before: only for the
+     * roster that takes its new keys, which acceptance checks under the entry before it.
+     */
+    fn earlier_keys(
+        &self,
+        entry: Option<&RosterMember>,
+        history: &[IdentityEnvelope],
+    ) -> CoreResult<IdentityKeys> {
+        let account = self.served_account().ok_or_else(|| input(NO_ACCOUNT))?;
+        let root = self.account_root().ok_or_else(|| input(NO_ACCOUNT))?;
+        let named = history
+            .iter()
+            .find(|envelope| served_keys_of(envelope).is_some_and(|keys| entry_names(entry, &keys)))
+            .ok_or_else(|| input(EARLIER_KEYS_NEEDED))?;
+        identity_open(account.user_id, root.to_vec(), named.clone()).map_err(|_| input(EARLIER_KEYS_NEEDED))
+    }
+
+    /*
      * The caller of a roster call, in the worker's order: the account `me`
      * names (`NO_ACCOUNT`), then the family's committed chain (`SyncFirst`,
      * the worker's NO_CHAIN), `members` on it (`NOT_MANAGER`, before any
@@ -878,10 +936,62 @@ impl AreaLedger {
         };
         // The policies a call changes; every other call carries the chain's as they stand.
         let mut policies: Option<HashMap<String, String>> = None;
+        // Whose entries took new keys, and this account's identities before the open one.
+        let mut folded: Vec<String> = vec![];
+        let mut earlier: Vec<IdentityEnvelope> = vec![];
+        // Members' new keys into their entries, each where a signed link leads to them; whoever none
+        // reaches is answered. Whoever goes (`gone`) gets no keys, so theirs are never judged.
+        let mut take_keys = |members: &mut Vec<RosterMember>, served: Vec<MemberKeys>, gone: &[String]| {
+            let mut unknown = vec![];
+            for MemberKeys { user_id, identity, links } in served {
+                let user_id = user_id.to_lowercase();
+                if gone.contains(&user_id) {
+                    continue;
+                }
+                let entry = active(members, &user_id)?;
+                kems.insert(user_id.clone(), identity.kem_public_key.clone());
+                let result = fold_in_entry(entry, identity, &links, next)?;
+                if result.changed {
+                    put(members, result.entry);
+                    folded.push(user_id);
+                } else if result.needs_check {
+                    unknown.push(user_id);
+                }
+            }
+            CoreResult::Ok(unknown)
+        };
         let (route, admits) = match change {
-            Change::Remove { user_id, ends_lapsed, rotations: named, account_key_version } => {
-                let entry = active(&members, &user_id)?;
-                put(&mut members, RosterMember { status: MemberStatus::Left, ..entry });
+            Change::NewKeys { members: served, history, left, rotations: named, account_key_version } => {
+                earlier = history;
+                let unknown = take_keys(&mut members, served, &left)?;
+                // Marking someone left gives every member each folder's new key: one whose keys no
+                // link reaches is let back in by a manager first, and nothing is signed.
+                if !unknown.is_empty() && (!left.is_empty() || folded.is_empty()) {
+                    return Ok(RosterCall::NeedsCheck { user_ids: unknown });
+                }
+                if left.is_empty() && folded.is_empty() {
+                    return Err(input(KEYS_UNCHANGED));
+                }
+                for user_id in &left {
+                    let entry = active(&members, user_id)?;
+                    put(&mut members, RosterMember { status: MemberStatus::Left, ..entry });
+                }
+                rotations = named;
+                self_grant_version = Some(account_key_version);
+                (ChainRoute::Rosters, None)
+            }
+            Change::Remove { user_id, ends_lapsed, also, rotations: named, account_key_version } => {
+                earlier = also.history;
+                let mut gone = also.left;
+                gone.push(user_id.clone());
+                let unknown = take_keys(&mut members, also.members, &gone)?;
+                if !unknown.is_empty() {
+                    return Ok(RosterCall::NeedsCheck { user_ids: unknown });
+                }
+                for user_id in &gone {
+                    let entry = active(&members, user_id)?;
+                    put(&mut members, RosterMember { status: MemberStatus::Left, ..entry });
+                }
                 rotations = named;
                 self_grant_version = Some(account_key_version);
                 (ChainRoute::Remove { user_id, ends_lapsed }, None)
@@ -1034,12 +1144,30 @@ impl AreaLedger {
             Some(ROSTER_FORMAT.max(chain.roster.format).max(if policies.is_some() { 3 } else { 0 })),
             policies,
         )?;
-        // Every one of these calls is signed with the open identity, which the entry before must name.
-        if !entry_names(chain.roster.entry(&me_id), &served) {
+        // Signed with the keys the entry before names: the open identity's, or for the roster that
+        // takes this account's own new keys, the ones it had when the entry was made (the worker's signerFor).
+        let before = chain.roster.entry(&me_id);
+        let older = if entry_names(before, &served) {
+            None
+        } else if folded.contains(&me_id) {
+            Some(self.earlier_keys(before, &earlier)?)
+        } else {
             return Err(input(STALE_ENTRY));
+        };
+        // Who is given every live folder's present key: a newcomer, or members under their new keys, unless
+        // the folders get new ones. Each must be open here, before anything is signed.
+        let receivers = match &route {
+            ChainRoute::Admit { user_id } => vec![user_id.clone()],
+            _ if fresh.is_empty() => folded,
+            _ => vec![],
+        };
+        // Never cut: grants of a present key that a member's new identity is owed are named by no route 3.
+        if !matches!(route, ChainRoute::Admit { .. })
+            && receivers.len() * state.areas.len() > MAX_GRANTS_PER_CALL
+        {
+            return Err(input(TOO_MANY_AT_ONCE));
         }
-        // An admission grants every live folder's key: each must be open here, before anything is signed.
-        if matches!(route, ChainRoute::Admit { .. }) && state.areas.iter().any(|(_, held)| held.is_none()) {
+        if !receivers.is_empty() && state.areas.iter().any(|(_, held)| held.is_none()) {
             return Ok(RosterCall::OpenFoldersFirst);
         }
         // A rotation re-keys a folder under the key it is open at here: each must be open first.
@@ -1050,7 +1178,7 @@ impl AreaLedger {
             return Ok(RosterCall::OpenFoldersFirst);
         }
         let set = GroupKeySet::of(&chain.group_key)?;
-        let signed = roster_sign_as(&roster, &seed, set, &keys)?;
+        let signed = roster_sign_as(&roster, &seed, set, older.as_ref().unwrap_or(&keys))?;
         // A roster that takes a holder away is the last under its key: the succession rides with it.
         let drops = chain.roster.members.iter().any(|entry| {
             entry.active_with(Some(GroupRole::Members))
@@ -1086,7 +1214,7 @@ impl AreaLedger {
         let body = parts(Parts {
             chain: &chain,
             staged: &staged,
-            route: &route,
+            receivers: &receivers,
             areas: &state.areas,
             me: &me_id,
             served: &served,
@@ -1374,10 +1502,39 @@ fn stage_chain(
     Ok(staged)
 }
 
+/* The family key at `chain`'s version sealed to `holder`, as routes 7, 9 and 18 take it. */
+fn key_seal_wire(
+    chain: &Arc<AcceptedRosters>,
+    seed: &[u8],
+    holder: &RosterMember,
+    kem_public_key: Vec<u8>,
+    sealer: &str,
+    keys: &IdentityKeys,
+) -> CoreResult<Value> {
+    let ctx = GroupKeySealContext {
+        group_id: chain.group_id.clone(),
+        group_key_version: chain.group_key_version,
+        holder_user_id: holder.user_id.clone(),
+        holder_key_version: holder.key_version,
+        sealer_user_id: sealer.to_string(),
+        roster_version: chain.roster.roster_version,
+        roster_digest: chain.roster_digest.clone(),
+    };
+    let envelope = group_key_seal(seed.to_vec(), ctx, Arc::clone(chain), kem_public_key, keys.clone())?;
+    Ok(json!({
+        "groupKeyVersion": chain.group_key_version,
+        "holderUserId": holder.user_id,
+        "holderKeyVersion": holder.key_version,
+        "rosterVersion": chain.roster.roster_version,
+        "rosterDigest": chain.roster_digest,
+        "envelope": encode(&envelope),
+    }))
+}
+
 struct Parts<'a> {
     chain: &'a AcceptedRosters,
     staged: &'a Arc<AcceptedRosters>,
-    route: &'a ChainRoute,
+    receivers: &'a [String],
     areas: &'a [(String, Option<HeldArea>)],
     me: &'a str,
     served: &'a ServedKeys,
@@ -1391,7 +1548,8 @@ struct Parts<'a> {
  * The seals and grants a call carries, made against its staged chain (the
  * worker's partsOf): a succession's new seed to every holder on the new
  * roster, else the current seed to the one member it newly gives `members`;
- * an admission's grants of every live area's current key.
+ * and every live area's current key to each of `receivers` (someone let in, or
+ * members under their new keys).
  */
 fn parts(p: Parts<'_>) -> CoreResult<Vec<(String, Value)>> {
     let after = &p.staged.roster;
@@ -1401,31 +1559,8 @@ fn parts(p: Parts<'_>) -> CoreResult<Vec<(String, Value)>> {
         let value = value.ok_or_else(|| input(KEYS_MISSING))?;
         decode("kemPublicKey", value, None)
     };
-    let seal_to = |seed: &[u8], holder: &RosterMember| -> CoreResult<Value> {
-        let ctx = GroupKeySealContext {
-            group_id: p.staged.group_id.clone(),
-            group_key_version: p.staged.group_key_version,
-            holder_user_id: holder.user_id.clone(),
-            holder_key_version: holder.key_version,
-            sealer_user_id: p.me.to_string(),
-            roster_version: at.0,
-            roster_digest: at.1.clone(),
-        };
-        let envelope = group_key_seal(
-            seed.to_vec(),
-            ctx,
-            Arc::clone(p.staged),
-            kem_for(&holder.user_id)?,
-            p.keys.clone(),
-        )?;
-        Ok(json!({
-            "groupKeyVersion": p.staged.group_key_version,
-            "holderUserId": holder.user_id,
-            "holderKeyVersion": holder.key_version,
-            "rosterVersion": at.0,
-            "rosterDigest": at.1,
-            "envelope": encode(&envelope),
-        }))
+    let seal_to = |seed: &[u8], holder: &RosterMember| {
+        key_seal_wire(p.staged, seed, holder, kem_for(&holder.user_id)?, p.me, p.keys)
     };
     let mut out = vec![];
     if let Some(successor) = p.successor {
@@ -1454,9 +1589,9 @@ fn parts(p: Parts<'_>) -> CoreResult<Vec<(String, Value)>> {
             out.push(("keySeal".to_string(), seal_to(p.seed, holder)?));
         }
     }
-    if let ChainRoute::Admit { user_id } = p.route {
+    let mut grants = vec![];
+    for user_id in p.receivers {
         let grantee = after.entry(user_id).ok_or_else(|| input(NOT_FOLLOWING))?;
-        let mut grants = vec![];
         for (workspace_id, held) in p.areas {
             let (version, key, id_seed) = held.as_ref().ok_or_else(|| input(NOT_OPENED))?;
             let ctx = AreaGrantContext {
@@ -1487,9 +1622,9 @@ fn parts(p: Parts<'_>) -> CoreResult<Vec<(String, Value)>> {
                 "envelope": encode(&envelope),
             }));
         }
-        if !grants.is_empty() {
-            out.push(("grants".to_string(), Value::Array(grants)));
-        }
+    }
+    if !grants.is_empty() {
+        out.push(("grants".to_string(), Value::Array(grants)));
     }
     Ok(out)
 }

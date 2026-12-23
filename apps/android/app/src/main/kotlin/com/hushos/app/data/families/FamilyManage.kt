@@ -1114,6 +1114,8 @@ internal fun earlierWaiting(family: String) = "An earlier change is still being 
 
 /* The core's words for the refusal a role change answers differently (roster_calls.rs). */
 internal const val UNCHANGED = "That doesn’t change their roles."
+/* The same for members' new keys: the list names everyone's already. */
+private const val KEYS_UNCHANGED = "Everyone’s keys are up to date."
 
 /* A refusal staging met before anything was signed, in its words. */
 internal class StageRefused(val words: String) : Exception(words)
@@ -1164,7 +1166,7 @@ internal fun FamilySync.stageCall(summary: GroupSummary, beforeKept: (outboxId: 
             return Staged.Refused(refused.words)
         } catch (refused: CoreException) {
             return when (refused.message) {
-                UNCHANGED -> Staged.Unchanged
+                UNCHANGED, KEYS_UNCHANGED -> Staged.Unchanged
                 else -> Staged.Refused(FamilyWords.error(refused))
             }
         }
@@ -1183,6 +1185,8 @@ internal fun FamilySync.stageCall(summary: GroupSummary, beforeKept: (outboxId: 
             }
             // Synced at the top of the next round.
             RosterCall.SyncFirst, RosterCall.OpenFoldersFirst -> {}
+            // Asked only by the calls that take members' new keys, which answer it in their own words (takeNewKeys).
+            is RosterCall.NeedsCheck -> return Staged.Refused(accountChanged(null))
             RosterCall.OpenKeyFirst -> {
                 if (keyOpened) return Staged.Refused("Another manager needs to open the family first. Try again later.", retry = true)
                 keyOpened = true

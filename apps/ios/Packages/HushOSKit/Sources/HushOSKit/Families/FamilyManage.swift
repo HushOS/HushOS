@@ -68,6 +68,10 @@ struct StageRefused: Error { let words: String }
 public enum ManageWords {
     public static let keptOnDevice = "Kept on this device."
     public static let keysUnread = "HushOS couldn’t load everyone’s keys. Try again."
+    /* Someone whose keys were made anew: only a manager's Continue, on the web, takes them back in. */
+    static func accountChanged(_ first: String?) -> String {
+        "\(first.map { "\($0)’s" } ?? "Someone’s") account changed. Open the family on the web to let them back in."
+    }
     public static let noSeal = "Another manager needs to open the family first. Try again later."
     public static let grantsDue = "A folder isn’t ready for everyone yet. Try again in a moment."
     public static let poolFull = "Their files don’t fit in the family’s free space. Free up space, then let them in."
@@ -91,6 +95,8 @@ public enum ManageWords {
     /* NO_ACCOUNT: the ledger hasn't had the account opened in it (no family sync since this process started). */
     static let unlockFirst = "Unlock your account first."
     static let unchanged = "That doesn’t change their roles."
+    /* The same for members' new keys: the list names everyone's already. */
+    static let keysUnchanged = "Everyone’s keys are up to date."
     static let organizerFirst = "Make someone else the organizer first."
     /* The roles the admission would give aren't what Let them in showed: nothing was sent. */
     public static func invitationChanged(_ first: String?) -> String {
@@ -976,7 +982,7 @@ extension FamilySync {
                 return .refused(refused.words)
             } catch let error as CoreError {
                 switch FamilyWords.message(of: error) {
-                case ManageWords.unchanged: return .unchanged
+                case ManageWords.unchanged, ManageWords.keysUnchanged: return .unchanged
                 default: return .refused(FamilyWords.error(error))
                 }
             }
@@ -996,6 +1002,9 @@ extension FamilySync {
                 return .call(call)
             case .syncFirst, .openFoldersFirst:
                 continue
+            // Asked only by the calls that take members' new keys, which answer it in their own words (newKeysCall).
+            case .needsCheck:
+                return .refused(ManageWords.accountChanged(nil))
             case .openKeyFirst:
                 if openedKey { return notYet(ManageWords.noSeal) }
                 openedKey = true
