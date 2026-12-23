@@ -156,7 +156,6 @@ fun FilesScreen(model: DriveViewModel, state: DriveState) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null, onLeave: (() -> Unit)? = null, takesLinks: Boolean = false, openFamily: ((String) -> Unit)? = null) {
-    val alpine = Alpine.colors
     // With `start` the screen opens on that folder (a shared one, or one from Home's Recent) and Back leaves through `onLeave`.
     // Null while its folders are found again after a restart: until then the screen shows that it is opening.
     val stack = rememberFolders(model, state, start, onLeave)
@@ -164,6 +163,14 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
         OpeningScreen()
         return
     }
+    // A folder that closed with its share takes what was open over it along: its menus, pickers and selection.
+    key(stack.closed) { BrowsedFolder(model, state, stack, start, onLeave, takesLinks, openFamily) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: FolderStack, start: Opened?, onLeave: (() -> Unit)?, takesLinks: Boolean, openFamily: ((String) -> Unit)?) {
+    val alpine = Alpine.colors
     val current = stack.top?.item
     val folderId = current?.id ?: state.rootId
     val isTop = current == null

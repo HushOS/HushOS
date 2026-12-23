@@ -132,6 +132,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -523,6 +524,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 undecided = emptyMap()
                 sharesEnded = emptySet()
                 endedTold = emptySet()
+                endQuestions = EndQuestions()
                 _state.update { it.copy(adding = emptyList(), creating = emptyList(), ahead = emptyMap()) }
             }
             field = value
@@ -2180,37 +2182,44 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         kept.forEach { if (it !in open) askEnded(it, folder = false, onScreen = false) }
     }
 
-    /* What is asked about now, on screen or as kept, until its requests are over (their own time limits), however long that is. */
-    private val askedEnd = HashSet<Pair<ShareCopies.Place, Boolean>>()
-    private val keptTurns = kotlinx.coroutines.sync.Semaphore(4)
+    /*
+     * One session's questions: what is asked about, on screen or as kept, until its requests are over (their own time limits),
+     * however long that is, and the turns the kept ones take. The next session begins with none and waits for none of these.
+     */
+    private class EndQuestions { val asked = HashSet<Pair<ShareCopies.Place, Boolean>>(); val keptTurns = kotlinx.coroutines.sync.Semaphore(4) }
+    private var endQuestions = EndQuestions()
     private fun sharesOf(drive: String): Set<String> = state.value.shares.orEmpty().filter { it.share.workspaceId.equals(drive, ignoreCase = true) }.mapTo(HashSet()) { it.share.id }
 
     /*
-     * Whether nothing shares `item` any more. A list that comes meanwhile doesn't end the question. It is asked again if its
-     * owner shared something more since, which may be a folder above it: the answer was about before that. What is only kept
-     * takes its turn, and a file in its owner's Trash stays kept.
+     * Whether nothing shares `item` any more. A list that comes meanwhile doesn't end the question, and its answer counts
+     * whenever it comes. It is asked again if its owner shared something more since, which may be a folder above it: the answer
+     * was about before that. What is only kept takes its turn, and a file in its owner's Trash stays kept.
      */
     private fun askEnded(item: ShareCopies.Place, folder: Boolean, onScreen: Boolean = true) {
         val from = vault ?: return
+        val questions = endQuestions
         val asked = item to onScreen
-        if (!askedEnd.add(asked)) return
+        if (!questions.asked.add(asked)) return
         viewModelScope.launch {
-            var question: kotlinx.coroutines.Deferred<Vault.SharedEnd?>? = null
-            try {
-                if (!onScreen) keptTurns.acquire()
-                val shares = sharesOf(item.workspaceId)
-                val kept = Offline.entries(context).firstOrNull { it.id == item.nodeId && it.via == null && keptFromShare(it) && it.workspaceId.equals(item.workspaceId, ignoreCase = true) }
-                val asking = viewModelScope.async {
-                    try { quietly { it.sharedItemEnd(item.workspaceId, item.nodeId, folder, trash = onScreen) } } finally { askedEnd.remove(asked) }
-                }
-                question = asking
-                val end = try { kotlinx.coroutines.withTimeoutOrNull(ASK_ENDED_MS) { asking.await() } } finally { if (!onScreen) keptTurns.release() }
-                if (end == null || vault !== from) return@launch
-                if (shares.containsAll(sharesOf(item.workspaceId))) takingShares.withLock { if (vault === from) itemEnded(item, kept.takeIf { end == Vault.SharedEnd.GONE }) }
-                else askEnded(item, folder, onScreen)
-            } finally {
-                if (question == null) askedEnd.remove(asked)
-            }
+            val again = try {
+                if (onScreen) wasEnded(item, folder, onScreen, from) else questions.keptTurns.withPermit { wasEnded(item, folder, onScreen, from) }
+            } finally { questions.asked.remove(asked) }
+            if (again && vault === from) askEnded(item, folder, onScreen)
+        }
+    }
+
+    /* Asks `from`, the session `item` is of: once that has ended (it may have while this waited its turn), nobody. True: to be asked again. */
+    private suspend fun wasEnded(item: ShareCopies.Place, folder: Boolean, onScreen: Boolean, from: Vault): Boolean {
+        if (vault !== from) return false
+        val shares = sharesOf(item.workspaceId)
+        val kept = Offline.entries(context).firstOrNull { it.id == item.nodeId && it.via == null && keptFromShare(it) && it.workspaceId.equals(item.workspaceId, ignoreCase = true) }
+        val end = quietly { if (it === from) it.sharedItemEnd(item.workspaceId, item.nodeId, folder, trash = onScreen) else null } ?: return false
+        return takingShares.withLock {
+            // Compared once it is this answer's turn: a list taken while it waited may hold a new share.
+            if (vault !== from) return@withLock false
+            if (!shares.containsAll(sharesOf(item.workspaceId))) return@withLock true
+            itemEnded(item, kept.takeIf { end == Vault.SharedEnd.GONE })
+            false
         }
     }
 
@@ -2284,7 +2293,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             else if (through !in roots(shares) && sharesOf(folder.place.workspaceId).isEmpty()) folder.ended = true
         }
     }
-    private fun folderInDoubt(): OpenFolder? {
+    fun folderInDoubt(): OpenFolder? {
         val shares = state.value.shares.orEmpty()
         return foldersOnScreen?.top?.takeIf { it.through != null && !it.ended && it.through !in roots(shares) && holding(shares, it.place) == null }
     }
@@ -2370,7 +2379,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /*
      * A kept file open here whose copy just left the phone closes with it: a Markdown file, a picture or a PDF, a zip. A page
-     * still shared by itself stays, read from the server from now on.
+     * still shared by itself stays, read from the server from now on, and the viewer with it if that is the one it shows.
      */
     private fun closeRemovedReading() {
         fun left(id: String?, workspace: String?) = state.value.offline.none { it.id == id && it.workspaceId.orEmpty().equals(workspace.orEmpty(), ignoreCase = true) }
@@ -2381,10 +2390,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 viewing = s.viewing?.let { v ->
                     val without = v.pages.filter { com.hushos.app.ui.viewers.ViewerPages.key(it) in v.kept && left(it.id, it.node.workspaceId) }
                     val (stay, go) = without.partition { page -> vault?.item(page.node.workspaceId, page.id) != null && holding(s.shares.orEmpty(), sharePlace(page)) != null }
-                    val keys = stay.map(com.hushos.app.ui.viewers.ViewerPages::key).toSet()
-                    if (go.isNotEmpty()) null
-                    else if (keys.isEmpty()) v
-                    else v.copy(kept = v.kept - keys, fromKept = v.fromKept - keys, pages = v.pages.map { page -> if (page in stay) vault?.item(page.node.workspaceId, page.id) ?: page else page })
+                    val (keys, gone) = stay.map(com.hushos.app.ui.viewers.ViewerPages::key).toSet() to go.map(com.hushos.app.ui.viewers.ViewerPages::key).toSet()
+                    val shown = onScreen(v)
+                    if (shown in gone) null
+                    else if (keys.isEmpty() && gone.isEmpty()) v
+                    else {
+                        val pages = v.pages.filterNot { com.hushos.app.ui.viewers.ViewerPages.key(it) in gone }.map { page -> if (page in stay) vault?.item(page.node.workspaceId, page.id) ?: page else page }
+                        v.copy(kept = v.kept - keys - gone, fromKept = v.fromKept - keys - gone, pages = pages, start = com.hushos.app.ui.viewers.ViewerPages.indexOf(pages, shown, v.start))
+                    }
                 },
             )
         }
@@ -6191,9 +6204,6 @@ private const val KEPT_FAMILIES_MS = 60_000L
 
 /* The longest a pick waits for its folder to catch up with the server before its files are named and queued (catchUp). */
 internal const val CATCH_UP_MS = 5_000L
-
-/* How long one item's question whether it is still shared holds up the next kept file's. */
-private const val ASK_ENDED_MS = 30_000L
 
 /* How long something to add waits for the drive to open (DriveViewModel.intoFolder). */
 internal const val TOP_FOLDER_MS = 60_000L

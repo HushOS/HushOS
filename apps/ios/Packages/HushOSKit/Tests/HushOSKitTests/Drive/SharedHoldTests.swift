@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import os
 import Testing
 @testable import HushOSKit
 
@@ -109,15 +110,14 @@ struct SharedHoldTests {
     @Test func theVaultTakesNoListInThatALaterOneOvertook() async throws {
         let shared = try sharesAnswer()
         SharesAnswer.status = 200
-        SharesAnswer.held = []
-        defer { SharesAnswer.held = nil }
+        SharesAnswer.hold(true)
+        defer { SharesAnswer.hold(false) }
         let first = Task { try await vault.listShares() }
-        while SharesAnswer.held?.count != 1 { try await Task.sleep(for: .milliseconds(5)) }
+        let asked = try await SharesAnswer.request(1)
         let second = Task { try await vault.listShares() }
-        while SharesAnswer.held?.count != 2 { try await Task.sleep(for: .milliseconds(5)) }
-        SharesAnswer.held?[1].answer(Data(#"{"shares":[]}"#.utf8))
+        try await SharesAnswer.request(2).answer(Data(#"{"shares":[]}"#.utf8))
         let newer = try await second.value
-        SharesAnswer.held?[0].answer(shared)
+        asked.answer(shared)
         let late = try await first.value
         #expect(late.number == newer.number && late.mounts.isEmpty)
         #expect(await vault.shareRoles.isEmpty)
@@ -129,21 +129,18 @@ struct SharedHoldTests {
      */
     @Test func aListStuckOnItsWayInHoldsNoLaterOneUp() async throws {
         SharesAnswer.status = 200
-        SharesAnswer.held = []
-        defer { SharesAnswer.held = nil }
-        func isHeld(_ count: Int) async throws { while SharesAnswer.held?.count != count { try await Task.sleep(for: .milliseconds(5)) } }
+        SharesAnswer.hold(true)
+        defer { SharesAnswer.hold(false) }
         let first = Task { try await vault.listShares() }
-        try await isHeld(1)
-        SharesAnswer.held?[0].answer(try sharesAnswer())
+        try await SharesAnswer.request(1).answer(try sharesAnswer())
         // The first asks for something of this account's own.
-        try await isHeld(2)
+        let own = try await SharesAnswer.request(2)
         nonisolated(unsafe) var newer: ShareList?
         let second = Task { newer = try await vault.listShares() }
-        try await isHeld(3)
-        SharesAnswer.held?[2].answer(Data(#"{"shares":[]}"#.utf8))
+        try await SharesAnswer.request(3).answer(Data(#"{"shares":[]}"#.utf8))
         for _ in 0 ..< 400 where newer == nil { try await Task.sleep(for: .milliseconds(5)) }
         #expect(newer?.mounts.isEmpty == true)
-        SharesAnswer.held?[1].answer(Data())
+        own.answer(Data())
         #expect(try await first.value.mounts.isEmpty)
         try await second.value
         #expect(await vault.shareRoles.isEmpty)
@@ -162,9 +159,26 @@ struct SharedHoldTests {
 
 /* What is shared with this account: no connection (nil), a refusal, or nothing at all (200). */
 private final class SharesAnswer: URLProtocol {
-    nonisolated(unsafe) static var status: Int?
-    /* The requests waiting for the test to answer them, while it holds them. */
-    nonisolated(unsafe) static var held: [SharesAnswer]?
+    /* Written by the test and read on the loading thread. `held`: the requests waiting for the test to answer them, while it holds them. */
+    private struct State: @unchecked Sendable { var status: Int?; var held: [SharesAnswer]? }
+    private static let state = OSAllocatedUnfairLock(initialState: State())
+    static var status: Int? {
+        get { state.withLock { $0.status } }
+        set { state.withLock { $0.status = newValue } }
+    }
+
+    static func hold(_ holds: Bool) { state.withLock { $0.held = holds ? [] : nil } }
+    /* The request that came `number`th, once it has: a test that waits in vain fails, and ends. */
+    static func request(_ number: Int) async throws -> SharesAnswer {
+        for _ in 0 ..< 4000 {
+            if let held = state.withLockUnchecked({ $0.held }), held.count >= number { return held[number - 1] }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        throw URLError(.timedOut)
+    }
+
+    private var thread = Thread.current
+    private var body = Data()
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -173,12 +187,24 @@ private final class SharesAnswer: URLProtocol {
         guard let status = Self.status else { client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost)); return }
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        if Self.held != nil { Self.held?.append(self); return }
-        answer(Data(status == 200 ? #"{"shares":[]}"#.utf8 : #"{"message":"No"}"#.utf8))
+        (thread, body) = (Thread.current, Data(status == 200 ? #"{"shares":[]}"#.utf8 : #"{"message":"No"}"#.utf8))
+        let waits = Self.state.withLockUnchecked { state in
+            state.held?.append(self)
+            return state.held != nil
+        }
+        if !waits { finish() }
     }
 
-    func answer(_ data: Data) {
-        client?.urlProtocol(self, didLoad: data)
+    /* From the test: finished on the loading thread, as the system's own loads are. */
+    func answer(_ data: Data) { perform(#selector(finish(_:)), on: thread, with: data, waitUntilDone: false, modes: [RunLoop.Mode.common.rawValue]) }
+
+    @objc private func finish(_ data: Data) {
+        body = data
+        finish()
+    }
+
+    private func finish() {
+        client?.urlProtocol(self, didLoad: body)
         client?.urlProtocolDidFinishLoading(self)
     }
 

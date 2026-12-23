@@ -3,8 +3,10 @@ package com.hushos.app.ui.drive
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,7 +47,9 @@ class SavedFolder(text: String) {
  * restart), it notes the share it is open through, so that Back to it finds that again. `throughOf`: DriveViewModel.openedThrough.
  */
 @Stable
-class FolderStack(private val throughOf: (Opened) -> ShareCopies.Place?) {
+class FolderStack(private val throughOf: (Opened) -> ShareCopies.Place?, private val closings: MutableIntState = mutableIntStateOf(0)) {
+    /* How often folders on it closed with their share: what a screen keeps open over a folder (a menu, a picker) is keyed by it, and goes too. */
+    val closed: Int get() = closings.intValue
     val folders = mutableStateListOf<OpenFolder>()
     val top: OpenFolder? get() = folders.lastOrNull()
     val size: Int get() = folders.size
@@ -58,6 +62,7 @@ class FolderStack(private val throughOf: (Opened) -> ShareCopies.Place?) {
         folders.add(if (saved == null) OpenFolder(item, throughOf(item)) else OpenFolder(item, saved.through ?: throughOf(item), shown = true))
     }
     fun back() { folders.removeAt(folders.lastIndex) }
+    fun close(from: Int) { folders.removeRange(from, size); closings.intValue++ }
     fun show(items: List<Opened>) { folders.clear(); items.forEach(::open) }
 }
 
@@ -72,9 +77,9 @@ fun ClosesWithShare(model: DriveViewModel, state: DriveState, stack: FolderStack
     DisposableEffect(stack) { model.foldersOnScreen = stack; onDispose { if (model.foldersOnScreen === stack) model.foldersOnScreen = null } }
     val lifecycle = LocalLifecycleOwner.current
     val top = stack.top
-    // Back on screen: what the last answer said of it may be old by now. And opened before there was any.
+    // Back on screen: what the last answer said of it may be old by now. And opened before there was any, or out of none of its shares.
     LaunchedEffect(top) {
-        if (top?.through != null && (top.shown || state.shares == null)) model.askSharesNow()
+        if (top?.through != null && (top.shown || model.folderInDoubt() === top)) model.askSharesNow()
         top?.shown = true
     }
     val under = state.viewing != null || state.archive != null || state.reading != null
@@ -85,7 +90,7 @@ fun ClosesWithShare(model: DriveViewModel, state: DriveState, stack: FolderStack
             if (!top.ended || stack.top !== top) return@repeatOnLifecycle
             model.sayShareEnded(top.item.name, top.place, top.through)
             val stays = stack.folders.indexOfLast { !it.ended } + 1
-            if (stays == 0 && leave != null) leave() else stack.folders.removeRange(stays, stack.size)
+            if (stays == 0 && leave != null) leave() else stack.close(stays)
         }
     }
 }
@@ -107,9 +112,10 @@ fun rememberFolders(model: DriveViewModel, state: DriveState, start: Opened?, on
     val at = start?.run { node.workspaceId + "|" + id }
     var savedStack by rememberSaveable(at) { mutableStateOf<List<String>>(emptyList()) }
     val familySpace = familySpaceOf(model, start)
+    val closings = rememberSaveable(at) { mutableIntStateOf(0) }
     val stack = remember(at) {
         val saved = savedStack.map(::SavedFolder)
-        FolderStack(model::openedThrough).apply {
+        FolderStack(model::openedThrough, closings).apply {
             start?.let { reopen(it, saved.firstOrNull()) }
             for (folder in saved.drop(size)) reopen((if (familySpace != null) foundFolder(model, familySpace, folder.place.nodeId) else model.itemIn(folder.place.workspaceId, folder.place.nodeId)) ?: break, folder)
         }

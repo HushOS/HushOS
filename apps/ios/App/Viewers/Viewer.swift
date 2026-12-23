@@ -342,6 +342,8 @@ struct FileViewer: View {
     /* Whether the file shown is still shared, by the list that counts; it closes and says so once it isn't. */
     private func lookWhetherShared() async {
         let (seen, item) = (store.mountsSeen, current)
+        // It was kept, and that is how its end was found out, whatever share it was opened through.
+        if store.keptGone(item.ref) { return closeEnded(item, through: seenShared[item.ref]) }
         let listed = sharedNow?.seen == seen
         if !listed || seenShared[item.ref] == nil {
             // Every file here: one swiped to later may be out of its share by then. The one shown may have left `items`,
@@ -355,6 +357,10 @@ struct FileViewer: View {
         }
         guard let share = seenShared[item.ref], sharedNow?.files.contains(item.ref) == false,
               await store.shareEnded(share, holding: item.ref) != nil, !Task.isCancelled else { return }
+        closeEnded(item, through: share)
+    }
+
+    private func closeEnded(_ item: Opened, through share: NodeRef?) {
         // What was kept is told of as it is removed (DriveStore.sayUnshared), which comes first; and an editor that stays says so itself.
         if !editorSaysEnded(item) { store.sayShareEnded(item, through: share) }
         shareEnded = true

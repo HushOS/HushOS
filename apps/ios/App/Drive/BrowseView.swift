@@ -227,7 +227,7 @@ private struct ClosesWithShare: ViewModifier {
 
     func body(content: Self.Content) -> some View {
         content
-            .task(id: "\(store.mountsSeen)-\(store.viewerOpen)") {
+            .task(id: "\(store.mountsSeen)-\(store.viewerOpen)-\(store.offlineVersion)-\(store.myWorkspace ?? "")") {
                 guard let folder, store.myWorkspace != nil else { return }
                 if open == nil {
                     let through = await store.openedThrough(folder)

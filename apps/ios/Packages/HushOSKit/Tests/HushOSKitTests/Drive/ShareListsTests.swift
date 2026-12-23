@@ -127,13 +127,13 @@ struct ShareListsTests {
         server.answer(1, .gone)
         await idle()
         server.answer(2, nil)
-        for look in looks + [again] { #expect(await look.value == .gone) }
+        for look in looks + [again] { #expect(await look.value?.end == .gone) }
         questions.listed([("sam", "other")])
         let later = Task { await questions.end(of: at("folder")) { await server.ask() } }
         await idle()
         #expect(server.asked == 2)
         server.answer(server.asked, nil)
-        #expect(await later.value == nil)
+        #expect(await later.value?.end == nil)
     }
 
     /*
@@ -149,7 +149,7 @@ struct ShareListsTests {
         server.answer(1, .gone)
         await server.isAsked(2)
         server.answer(2, nil)
-        #expect(await look.value == nil)
+        #expect(await look.value?.end == nil)
     }
 
     /*
@@ -177,8 +177,16 @@ struct ShareListsTests {
         #expect(shown == [["other"], ["other", "new"]])
         try await list(3, [])
         #expect(shown.last == [])
-        #expect(await questions.end(of: at("stuck"), open: false) { await stuck.ask() } == .gone)
+        #expect(await questions.end(of: at("stuck"), open: false) { await stuck.ask() }?.end == .gone)
         #expect(!removed.contains(at("stuck")) && stuck.asked == 1)
         stuck.answer(1, nil)
+    }
+}
+
+/* Where what was on this phone doesn't matter. */
+private extension ShareQuestions {
+    func listed(_ list: [(drive: String, share: String)]) { listed(list, here: SharesHere()) }
+    func end(of item: NodeRef, open: Bool = true, ask: @escaping @Sendable () async -> SharedEnd?) async -> (end: SharedEnd, here: SharesHere)? {
+        await end(of: item, open: open, now: { SharesHere() }, ask: ask)
     }
 }
