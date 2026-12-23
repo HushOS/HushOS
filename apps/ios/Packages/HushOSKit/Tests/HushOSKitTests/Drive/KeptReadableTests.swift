@@ -181,21 +181,27 @@ import Testing
                 }.sorted()
         }
         for end in 0 ..< 200 {
-            var asked = 0, left: [String]?
+            // Over as soon as what was asked last is done, not at the next question.
+            var asked = 0, inside = false, left: [String]?
             try onPhone { phone in
                 for name in ["one.txt", "two.txt"] { try Offline.keepEarly(phone.entry(try phone.place(), name), Data(name.utf8)) }
+                try Data("left".utf8).write(to: Offline.root().appendingPathComponent("left"))
                 let key = try phone.key()
                 KeptLists.opened(key, userId: phone.userId)
                 try phone.store().begin(key, old: Offline.clearLists, drop: Offline.dropClearLists)
                 let store = KeptStore(userId: phone.userId, within: { body in
+                    if inside { try body(); return true }
+                    if left != nil { return false }
                     asked += 1
-                    if asked > end {
-                        if left == nil { left = everything(phone) }
-                        return false
+                    inside = true
+                    defer {
+                        inside = false
+                        if asked == end { left = everything(phone) }
                     }
                     try body()
                     return true
                 })
+                if end == 0 { left = everything(phone) }
                 _ = try? Offline.sealReadable(store, key)
                 if let left { #expect(everything(phone) == left, "ended at \(end)") }
                 #expect(opens() == ["one.txt": Data("one.txt".utf8), "two.txt": Data("two.txt".utf8)], "ended at \(end)")

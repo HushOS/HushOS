@@ -222,11 +222,19 @@ class KeptReadableTest {
         for (end in 0 until 200) {
             fresh()
             for (row in rows) keepReadable(app, row, row.name.toByteArray())
+            File(offline, "left").writeText("left")
             phone.startKept()
+            // Over as soon as what was asked last is done, not at the next question.
             var asked = 0
-            var left: List<String>? = null
+            var inside = false
+            var left = if (end == 0) everything() else null
             val store = KeptStore(kept, phone.api.session.userId, within = { work ->
-                if (asked++ >= end) { if (left == null) left = everything(); false } else { work(); true }
+                if (inside) { work(); true } else if (left != null) false else {
+                    asked++
+                    inside = true
+                    try { work() } finally { inside = false; if (asked == end) left = everything() }
+                    true
+                }
             })
             runCatching { KeptReadable.seal(app, store, KeptLists.sealed(app)!!.key) }
             KeptLists.clear()
