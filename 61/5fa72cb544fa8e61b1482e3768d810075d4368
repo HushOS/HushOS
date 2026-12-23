@@ -1,0 +1,61 @@
+apps/web/src/components/drive/sharing/add-link.test.ts
+  s_4677cab5ae2f49::t_8757d57b4cf1e3 42
+apps/web/src/components/drive/sharing/add-link.tsx
+  s_4677cab5ae2f49::t_8403dd36651851 59,492
+apps/web/src/components/drive/sharing/outgoing.test.ts
+  s_4677cab5ae2f49::t_4797dec974d93e 3,14,166-180
+apps/web/src/components/drive/sharing/outgoing.ts
+  s_4677cab5ae2f49::t_615d133e5d824f 1,12-13,18,24-28,36,49,77,124-129
+apps/web/src/lib/api/add-links-off.test.ts
+  s_4677cab5ae2f49::t_1e319d48882576 55
+apps/web/src/lib/api/add-links.server.ts
+  s_4677cab5ae2f49::t_1f4b9ff23361c0 20,256-260
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_708ad8a9eed282 945,967-968,985-988
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_173d57acf9d0de 22,1864
+apps/web/src/lib/drive/drive-api.test.ts
+  s_4677cab5ae2f49::t_527fb589c521d3 121
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_da16bbe17e3e8a 284
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_7e9aa64d05d9ab 363-387
+apps/web/src/routes/_authenticated/app/_drive/shared.tsx
+  s_4677cab5ae2f49::t_8dde1ea788d9b1 22,28,34,72,83,495-498,506-514,524-543,545,590,592-597,612-618,678,687-691,704,732,735,740,745-748,756,768,777-779,796,803,807-809,840-848,878,880-897
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_d9c1a7f719aa91 637
+packages/db/src/add-links.test.ts
+  s_4677cab5ae2f49::t_e1b1b7863e65b1 117-146
+packages/db/src/add-links.ts
+  s_4677cab5ae2f49::t_c44f6a76f3c1ac 1,9,18,162-189
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_9bb37feb475abf 6400
+packages/db/src/family-shares.test.ts
+  s_4677cab5ae2f49::t_605fd21608686b 26,1337-1341
+packages/drive/src/add-links-client.ts
+  s_4677cab5ae2f49::t_c24e9e9b5a1fac 121,126
+packages/drive/src/add-links.ts
+  s_4677cab5ae2f49::t_ac183a99c54c98 31,173-178
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_fb32c0b98b7444 1555-1556
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_f92adbdbd10a41 1019,6787-6799,6802,6837,7367
+packages/drive/src/write-gate.ts
+  s_4677cab5ae2f49::t_b343bed8cb0555 178
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "615fa72cb544fa8e61b1482e3768d810075d4368",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
