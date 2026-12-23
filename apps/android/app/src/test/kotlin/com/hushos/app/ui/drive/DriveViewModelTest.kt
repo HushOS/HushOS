@@ -1478,20 +1478,38 @@ class DriveViewModelTest {
         assertTrue(kept.walk().none { it.name == "card" })
     }
 
-    /* The server doesn't answer for the drive's list: a file an earlier HushOS kept readable is sealed all the same. */
+    /*
+     * HushOS starts and the server doesn't answer for the drive's list: a file an earlier HushOS kept readable is sealed all the
+     * same. Fails if it stays readable until a list can be built.
+     */
     @Test
     fun whatIsReadableIsSealedWithoutACatalogue() {
         val app = RuntimeEnvironment.getApplication()
-        val vault = model.currentVault!!
-        eventually("nothing is being sealed") { com.hushos.app.data.drive.KeptLists.sealed(app) != null }
-        val file = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { com.hushos.app.data.drive.keepReadable(app, vault.resolve(photo), "photo".toByteArray()) }
-        // As at a start: nothing is built yet, and now nothing can be.
-        vault.catalogueState = com.hushos.app.data.drive.CatalogueState.IDLE
+        eventually("the kept files were looked at") { com.hushos.app.data.drive.KeptLists.sealed(app) != null }
+        // The start before this one is over, its own sealing with it.
+        settle()
+        model.viewModelScope.cancel()
+        settle()
+        val before = model.currentVault!!
+        val file = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { com.hushos.app.data.drive.keepReadable(app, before.resolve(photo), "photo".toByteArray()) }
         server.changePagesLeft = 0
-        begin("buildCatalogue")
+        model = DriveViewModel(app)
+        eventually("the session is open again") { model.state.value.gate == Gate.SIGNED_IN }
+        model.loadRoot()
         eventually("it is sealed") { !file.exists() }
-        assertTrue(vault.catalogueState != com.hushos.app.data.drive.CatalogueState.READY)
+        assertTrue(model.currentVault!!.catalogueState != com.hushos.app.data.drive.CatalogueState.READY)
         assertEquals(listOf(true), com.hushos.app.data.drive.Offline.entries(app).map { it.sealed })
+    }
+
+    /* The server refuses the drive while its list is built. Fails if that is said in an alert, over a page that says it too. */
+    @Test
+    fun aDriveRefusedAsItsListIsBuiltIsSaidInTheListsPlace() {
+        model.currentVault!!.catalogueState = com.hushos.app.data.drive.CatalogueState.IDLE
+        refuseDrive()
+        val build = begin("buildCatalogue")
+        eventually("the build is over") { build.isCompleted }
+        settle()
+        assertEquals(true to null, model.state.value.let { it.unloaded to it.error })
     }
 
     /*
