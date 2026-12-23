@@ -1,0 +1,57 @@
+e2e/sharing.spec.ts
+  s_4677cab5ae2f49::t_7abb135a8803fc 23-24,387-427
+apps/web/src/components/drive/folder-view.tsx
+  s_4677cab5ae2f49::t_76fbc0fb47c015 43,279-283,330-331,353,388,488,495,648,657,664,1180-1190,1241-1242,1252-1263,1452,1563,1826,1863
+apps/web/src/components/drive/home-view.tsx
+  s_4677cab5ae2f49::t_7d4ec471b09e0b 13,33,182-189,192,198,249-280,288,302,304,340-341,347-348,350,357,363,368-369,458-474,480,780,782,802,809
+apps/web/src/components/drive/from-others.tsx
+  s_4677cab5ae2f49::t_320b2ee148cfa4 3,5,8-13,15-16,22,28,63-70,72,76-82,85,87-109,111-130,134-136,138-140,143-149,151-152,154,156-163,167,172-173,175,178,180-182,184,186,204-213,225,231-239,261-262,278,286,288,317-318,320,326-333,344-350,358,362-368,370,372-424,426-430,432-433,435-442
+apps/web/src/components/drive/trash-view.tsx
+  s_4677cab5ae2f49::t_ced32e20cc5b4a 216,497
+apps/web/src/components/drive/file-list.tsx
+  s_4677cab5ae2f49::t_bcef3c788ccd12 49-52,56,61-65,67-71,78-83,219,222-223,227-230,236-237,247-248,255-259,263-264,268-269,282-324,326,330-333,338,360-363,399-400,408,410,419,444-445,448-449,451
+e2e/areas.ts
+  s_4677cab5ae2f49::t_56a574c6a93d82 169,173
+apps/web/src/components/drive/list-actions.tsx
+  s_4677cab5ae2f49::t_aa51f129cd0388 97-100,102-105,155,347-348
+docs/folder-capabilities.md
+  s_4677cab5ae2f49::t_9fc35b150b4da5 52
+DESIGN.md
+  s_4677cab5ae2f49::t_a27de97bc6912b 834
+apps/web/src/components/drive/from-others.test.tsx
+  s_4677cab5ae2f49::t_f5f0f6dda828c6 19-20,31,60-62,72,103-131,135,145,247-269
+apps/web/src/components/drive/virtual-list.tsx
+  s_4677cab5ae2f49::t_ef9f5ab0267183 11,17,20,700-709,723,731-732,747-755,799,808-809,832-857
+e2e/long-list.spec.ts
+  s_4677cab5ae2f49::t_61742a320529e0 285-340,471-502
+apps/web/src/components/drive/node-actions.tsx
+  s_4677cab5ae2f49::t_5d6795606fd1a8 509-510,536-539,573,681-685,718-722
+apps/web/src/components/drive/home-view.test.tsx
+  s_4677cab5ae2f49::t_eae71a5b76166c 30-31,35,113-118,218,529-555
+apps/web/src/styles.css
+  s_a37d7cf3778f34::t_8dc9d2fff77871 574-575,589-593
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "240a2004df120a4666a4c092a678e90bad6bcd8b",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_a37d7cf3778f34": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ad0de5b157cd24610",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
