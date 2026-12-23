@@ -66,6 +66,11 @@ public struct KeptRemoval: Codable, Sendable, Equatable {
     var outboxId: String?
     /* When the manager confirmed it (seconds), or when one kept without a time was first seen. */
     var at: UInt64?
+    /*
+     * A kept call of it landed with nobody waiting on it, said once the family was read: true for one that took them out, false
+     * for a step before that.
+     */
+    var landed: Bool?
 
     init(_ member: FamilyMember, first: String, endsLapsed: [String], demote: Bool) {
         (userId, self.first, self.endsLapsed, self.demote) = (member.userId.lowercased(), first, endsLapsed, demote)
@@ -168,6 +173,10 @@ public enum RemovalWords {
     static func stopped(_ who: String, from family: String, code: String?, said: String? = nil) -> String {
         switch code {
         case "payer" where said != nil: notRemoved(who, from: family, again: false) + " " + said!
+        // What no other press mends before somebody else did something.
+        case "last-holder": notRemoved(who, from: family, again: false) + " " + FamilyLeave.managerFirst
+        case "organizer": notRemoved(who, from: family, again: false) + " " + FamilyLeave.organizerFirst
+        case "root-mid-rotation", "too-large": notRemoved(who, from: family, again: false) + " " + ManageWords.call(CallAnswer(status: 409, code: code), family: family)
         case "ends-lapsed": "\(who) wasn’t removed: that would end a plan they pay for. Remove them again to confirm."
         default: notRemoved(who, from: family, again: code != "forbidden")
         }
@@ -336,12 +345,14 @@ extension FamilySync {
             end = waits ? .pending(RemovalWords.keptForLater(summary.name)) : turn.no((error as? GroupsAPIError)?.code, FamilyWords.error(error))
         }
         if turn.undecided, !pressed { end = .pending(RemovalWords.keptForLater(summary.name)) }
+        if !pressed, end == .changed, asked.landed != nil { end = .removed }
         if case .pending = end {
             // Kept again: a call of it that ended on the way may have let go of it.
             try records.keepRemoval(userId: userId, groupId: groupId, turn.removal)
             return end
         }
-        if let words = saying(end, turn.code) {
+        // One whose call landed ended with that: still in the family, they were let in again.
+        if end == .removed || asked.landed != true, let words = saying(end, turn.code) {
             try records.keepUnsaid(userId: userId, groupId: groupId, FamilyRecords.UnsaidEnd(outboxId: UUID().uuidString, said: words))
         }
         try records.dropRemoval(userId: userId, groupId: groupId, of: asked.userId)

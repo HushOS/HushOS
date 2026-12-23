@@ -186,7 +186,12 @@ class FamilyOutbox(private val folder: File, private val open: () -> Boolean = {
         /* The outbox entry this removal staged last (its demotion, a mark-left or the removal), linked before it is written. */
         val outboxId: String? = null,
         /* When the manager confirmed it (ms), or when one kept without a time was first seen. */
-        val at: Long? = null) {
+        val at: Long? = null,
+        /*
+         * A kept call of it landed with nobody waiting on it, said once the family was read: true for one that took them out,
+         * false for a step before that.
+         */
+        val landed: Boolean? = null) {
         /* Whether `member` (their active entry now) is exactly the membership this removal was confirmed against, or the one its own demotion leaves. */
         fun bound(member: FamilyMember): Boolean {
             val now = Membership.of(member)
@@ -228,7 +233,8 @@ class FamilyOutbox(private val folder: File, private val open: () -> Boolean = {
                 val plans = row.getJSONArray("endsLapsed")
                 Removal(row.getString("userId").takeIf(FamilyRecords::valid) ?: throw OutboxUnreadable(), row.getString("first"),
                     (0 until plans.length()).map(plans::getString), row.getBoolean("demote"), Membership.from(row.optJSONObject("confirmed")),
-                    Membership.from(row.optJSONObject("demoted")), row.optString("outboxId").takeIf(FamilyRecords::valid), row.optLong("at").takeIf { it > 0 })
+                    Membership.from(row.optJSONObject("demoted")), row.optString("outboxId").takeIf(FamilyRecords::valid), row.optLong("at").takeIf { it > 0 },
+                    if (row.has("landed")) row.getBoolean("landed") else null)
             }
         } catch (unreadable: OutboxUnreadable) {
             throw unreadable
@@ -248,7 +254,7 @@ class FamilyOutbox(private val folder: File, private val open: () -> Boolean = {
             folder.mkdirs()
             val json = org.json.JSONArray(list.map {
                 JSONObject().put("userId", it.userId.lowercase()).put("first", it.first).put("endsLapsed", org.json.JSONArray(it.endsLapsed)).put("demote", it.demote)
-                    .apply { it.confirmed?.let { m -> put("confirmed", m.json()) }; it.demoted?.let { m -> put("demoted", m.json()) }; it.outboxId?.let { id -> put("outboxId", id) }; it.at?.let { at -> put("at", at) } }
+                    .apply { it.confirmed?.let { m -> put("confirmed", m.json()) }; it.demoted?.let { m -> put("demoted", m.json()) }; it.outboxId?.let { id -> put("outboxId", id) }; it.at?.let { at -> put("at", at) }; it.landed?.let { on -> put("landed", on) } }
             })
             val next = File(file.path + ".next")
             next.writeText(json.toString())
@@ -617,7 +623,9 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
         // first, durably, when that end is the removal's own: its removal call landed or refused, or any entry of it lost
         // unopened or refused. Nothing then continues it over what the person was told. A step that landed (its demotion, a
         // departure marked left) keeps it: the removal goes on, bound to the membership confirmed.
-        if (over) outbox.dropRemoval(userId, groupId, removal!!.userId)
+        // One that landed with nobody waiting is let go of once the family was read (`landed`, or the next open).
+        if (end == CallEnd.Landed && !goesOn && removal != null) outbox.keepRemoval(userId, groupId, removal.copy(landed = over))
+        else if (over) outbox.dropRemoval(userId, groupId, removal!!.userId)
         // Billing's call of the handover kept here ends: the handover is staged from now on, whatever its marker said (one that
         // couldn't be written after the entry was kept), before the entry goes, so finishHandover never signs billing again.
         val handover = outbox.handover(userId, groupId)
@@ -642,11 +650,13 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
         }
         finish(CallEnd.Landed)
         val now = syncRevised(summary).state
-        if (removal != null && now is FamilyState.Accepted && !inFamily(now.view, removal.userId))
+        if (removal != null && now is FamilyState.Accepted) {
+            val out = !inFamily(now.view, removal.userId)
             try {
-                outbox.keepEnd(userId, groupId, KeptEnd(current.outboxId.lowercase(), KeptEnd.SAID, removedWords(removal.first, summary.name)))
-                outbox.dropRemoval(userId, groupId, removal.userId)
+                if (out) outbox.keepEnd(userId, groupId, KeptEnd(current.outboxId.lowercase(), KeptEnd.SAID, removedWords(removal.first, summary.name)))
+                if (out || about != null) outbox.dropRemoval(userId, groupId, removal.userId)
             } catch (_: OutboxUnsaved) {}
+        }
         return CallEnd.Landed
     }
     while (true) {

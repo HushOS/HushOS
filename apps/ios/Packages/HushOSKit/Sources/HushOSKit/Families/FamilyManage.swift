@@ -470,6 +470,7 @@ extension FamilySync {
             var unsaid = FamilyRecords.UnsaidEnd(outboxId: outboxId, end: end, route: route)
             let removal = try records.removal(userId: userId, groupId: groupId, outboxId: outboxId, route: route)
             var ended: KeptRemoval?
+            var heard: KeptRemoval?
             if let removal {
                 // Its removal ends with it: the call that removes them, one refused, or one lost unopened.
                 let over = switch (route, end) {
@@ -484,10 +485,17 @@ extension FamilySync {
             }
             if saysLater, let unsaid { try records.keepUnsaid(userId: userId, groupId: groupId, unsaid) }
             // Before the entry goes, so nothing removes them again behind that word.
-            if let ended { try records.dropRemoval(userId: userId, groupId: groupId, of: ended.userId) }
+            // One that landed with nobody waiting is let go of once the family was read (`sayRemoved`, or the next opening).
+            if end == .landed, saysLater, var removal {
+                removal.landed = ended != nil
+                try records.keepRemoval(userId: userId, groupId: groupId, removal)
+                heard = removal
+            } else if let ended {
+                try records.dropRemoval(userId: userId, groupId: groupId, of: ended.userId)
+            }
             try handoverHears(end, groupId: groupId, outboxId: outboxId, route: route)
             try records.outboxDelete(userId: userId, groupId: groupId, outboxId: outboxId)
-            return end == .landed && saysLater ? removal : nil
+            return heard
         }
         refusals[groupId] = nil
         while true {
@@ -647,7 +655,11 @@ extension FamilySync {
      * longer has them. Its call may have landed long ago, and they were let in again.
      */
     private func sayRemoved(_ removal: KeptRemoval?, _ now: FamilyState?, _ groupId: String, outboxId: String) {
-        guard let removal, case .accepted(let view)? = now, !view.members.contains(where: { $0.userId.lowercased() == removal.userId }) else { return }
+        guard let removal, case .accepted(let view)? = now else { return }
+        if view.members.contains(where: { $0.userId.lowercased() == removal.userId }) {
+            if removal.landed == true { try? records.dropRemoval(userId: userId, groupId: groupId, of: removal.userId) }
+            return
+        }
         let words = RemovalWords.removed(removal.first, from: familyName(groupId))
         try? records.keepUnsaid(userId: userId, groupId: groupId, FamilyRecords.UnsaidEnd(outboxId: outboxId, said: words))
         // Not only its own call ends it: a list marking them left does, where they left by themselves.

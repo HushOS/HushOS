@@ -332,6 +332,9 @@ private fun FamilySync.removeKept(summary: GroupSummary, removal: FamilyOutbox.R
         if (waits) RemovalEnd.Pending(keptForLater(summary.name)) else turn.no((error as? GroupsApiError)?.code, FamilyWords.error(error))
     }
     if (turn.undecided && !pressed) end = RemovalEnd.Pending(keptForLater(summary.name))
+    // A call of it landed before the family could be read: they're out, which is said now, or were let in again since.
+    if (!pressed && removal.landed != null && end == RemovalEnd.Changed) end = RemovalEnd.Removed
+    else if (removal.landed == true && (end == RemovalEnd.Moved || end is RemovalEnd.Failed)) end = RemovalEnd.Changed
     // No sheet is open that says whom it was about, so the words do.
     val failed = (end as? RemovalEnd.Failed)?.words
     if (!pressed && (end == RemovalEnd.Moved || failed != null)) end = RemovalEnd.Failed(stoppedWords(removal.first, summary.name, turn.code, failed))
@@ -420,6 +423,10 @@ internal fun notRemovedWords(who: String, family: String, again: Boolean) =
 internal fun stoppedWords(who: String, family: String, code: String?, said: String? = null) = when {
     code == "ends-lapsed" -> endsLapsedWords(who)
     code == "payer" && said != null -> "${notRemovedWords(who, family, again = false)} $said"
+    // What no other press mends before somebody else did something.
+    code == "last-holder" -> "${notRemovedWords(who, family, again = false)} ${FamilySync.MANAGER_FIRST}"
+    code == "organizer" -> "${notRemovedWords(who, family, again = false)} ${FamilySync.ORGANIZER_FIRST}"
+    code == "root-mid-rotation" || code == "too-large" -> "${notRemovedWords(who, family, again = false)} ${callWords(CallAnswer(409, code, null, null), null, family)}"
     else -> notRemovedWords(who, family, again = code != "forbidden")
 }
 fun endsLapsedWords(who: String) = "$who wasn’t removed: that would end a plan they pay for. Remove them again to confirm."

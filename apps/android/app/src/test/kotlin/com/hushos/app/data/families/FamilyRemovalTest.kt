@@ -768,7 +768,9 @@ class FamilyRemovalTest {
         keptUnsigned(phone)
         family.dueMarkLeft = listOf(graceId)
         family.holdAnswer = refuse("members-changed")
-        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), reopened(phone).second)
+        val (next, ended) = reopened(phone)
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), ended)
+        assertEquals("said twice", emptyList<String>(), said(next))
         assertEquals(listOf("rosters"), family.rotatingCalls.map { it.first })
         assertTrue(intents(phone).isEmpty())
     }
@@ -787,10 +789,90 @@ class FamilyRemovalTest {
         assertTrue("$waits", waits.single() is RemovalEnd.Pending)
         assertEquals(emptyList<String>(), said(looked))
         assertEquals(1, kept(looked).size)
-        val (next, ended) = reopened(looked)
+        // Heard of by the next change of the family, before any open goes on with removals: it is over at once.
+        val changing = phone(looked.folder)
+        runCatching { changing.sync.replaceKeys(summary, family.workspaceId) }
+        assertTrue(intents(changing).isEmpty())
+        val (next, ended) = reopened(changing)
         assertEquals(emptyList<RemovalEnd>(), ended)
         assertEquals(listOf("Grace is no longer in ${summary.name}."), said(next))
         assertTrue(intents(next).isEmpty())
+    }
+
+    /* An open whose calls land, and that can't read the family from then on. */
+    private fun landsUnread(folder: java.io.File) {
+        val served = server.extraRoutes
+        var fails = false
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && fails) 503 to JSONObject().put("message", "Unavailable.")
+            else {
+                if (method != "GET" && segments.any { it.equals(family.groupId, ignoreCase = true) }) fails = true
+                served?.invoke(method, segments, query, body)
+            }
+        }
+        val phone = phone(folder)
+        runCatching { phone.sync.resumeOutbox(summary) }
+        server.extraRoutes = served
+        assertTrue(kept(phone).isEmpty())
+        assertEquals(1, intents(phone).size)
+        assertEquals(emptyList<String>(), said(phone))
+    }
+
+    /*
+     * Her removal, or a list marking her left, lands with nobody waiting, and the family can't be read right after: what became
+     * of it is said at the next open that reads it, once. Fails if it is let go of before.
+     */
+    @Test
+    fun aRemovalThatLandedIsSaidOnceTheFamilyIsRead() {
+        for (byItsOwnCall in listOf(true, false)) {
+            family = FamilyFixture(server)
+            val first = phone()
+            if (byItsOwnCall) {
+                repeat(3) { family.rotatingAnswers.add { _, _ -> 503 to JSONObject().put("message", "Unavailable.") } }
+                assertTrue(remove(first) is RemovalEnd.Pending)
+            } else {
+                keptUnsigned(first)
+                family.dueMarkLeft = listOf(graceId)
+                repeat(3) { family.rotatingAnswers.add { _, _ -> 503 to JSONObject().put("message", "Unavailable.") } }
+                reopened(first)
+            }
+            assertEquals(1, kept(first).size)
+            landsUnread(first.folder)
+            val (next, ended) = reopened(first)
+            assertEquals("$byItsOwnCall", listOf<RemovalEnd>(RemovalEnd.Removed), ended)
+            assertEquals("said twice", emptyList<String>(), said(next))
+            assertEquals(emptyList<RemovalEnd>(), reopened(first).second)
+            assertTrue(intents(next).isEmpty())
+        }
+    }
+
+    /* The same where Sam let her in again since, and days went by. Fails if she is removed again, or is said to be out or still in. */
+    @Test
+    fun nothingIsSaidOfSomebodyLetInAgainSinceTheirRemovalLanded() {
+        val first = phone()
+        family.repliesLost = 4
+        assertTrue(remove(first) is RemovalEnd.Pending)
+        family.samLetsInAgain(server.grace)
+        landsUnread(first.folder)
+        age(first, 4.0)
+        val removes = bodies("remove").size
+        val (next, ended) = reopened(first)
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Changed), ended)
+        assertEquals(emptyList<String>(), said(next))
+        assertEquals(removes, bodies("remove").size)
+        assertTrue(intents(next).isEmpty())
+    }
+
+    @Test
+    fun aNoOnlySomebodyElseCanMendSaysWhy() {
+        for ((code, why) in listOf("last-holder" to "Let someone else manage the family first.", "organizer" to "Make someone else the organizer first.",
+            "root-mid-rotation" to "A family folder is stuck in a key change. Contact the server’s operator.", "too-large" to "That change is too large for this server.")) {
+            family = FamilyFixture(server)
+            val first = phone()
+            keptUnsigned(first)
+            family.rotatingAnswers.add { _, _ -> 409 to JSONObject().put("code", code).put("message", "No.") }
+            assertEquals(listOf<RemovalEnd>(RemovalEnd.Failed("Grace wasn’t removed from ${summary.name}. $why")), reopened(first).second)
+        }
     }
 
     @Test
@@ -1767,13 +1849,13 @@ class FamilyRemovalTest {
      */
     @Test
     fun aNoEndsARemovalGoingOnAndNamesThem() {
-        val no = { 409 to JSONObject().put("code", "last-holder").put("message", "Someone has to manage the family.") }
+        val no = { 409 to JSONObject().put("code", "invalid").put("message", "Couldn’t save that change.") }
         for (place in listOf("remove-preview", "hold", "remove")) {
             family = FamilyFixture(server)
             val first = phone()
             keptUnsigned(first)
             if (place == "remove") family.rotatingAnswers.add { _, _ -> no() }
-            val (next, ended) = answering(if (place == "remove") "nothing" else place, 409, "last-holder") { reopened(first) }
+            val (next, ended) = answering(if (place == "remove") "nothing" else place, 409, "invalid") { reopened(first) }
             assertEquals(place, listOf<RemovalEnd>(RemovalEnd.Failed("Grace wasn’t removed from ${summary.name}. Remove them again if you still want to.")), ended)
             assertTrue(place, intents(next).isEmpty())
         }
