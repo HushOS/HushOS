@@ -568,18 +568,18 @@ Configuration:
 - A proxy must pass that header through unchanged.
 - A client from before this release used paths with the token in them. Those paths now answer 410 "Update HushOS to open links".
 
-The page itself is still `/s/<token>`, so the token is in the path of that one request. The app's own logs record it as `/s/:token`. Keep `/s/` out of your reverse proxy's access logs too, or log those requests without the path.
+The page itself is still `/s/<token>`, or `/add/<token>` for a link that lets people add files, so the token is in the path of that one request. The app's own logs record it as `/s/:token` and `/add/:token`. Keep `/s/` and `/add/` out of your reverse proxy's access logs too, or log those requests without the path.
 
 With nginx:
 
 ```nginx
-location /s/ {
+location ~ ^/(s|add)/ {
     access_log off;
     proxy_pass http://127.0.0.1:5173;
 }
 ```
 
-With Caddy 2.8 and later: `log_skip /s/*` in the site block.
+With Caddy 2.8 and later: `log_skip /s/*` and `log_skip /add/*` in the site block.
 
 A link page does not ask for the session until the visitor chooses to sign in or save a copy. But the request for the page itself is a top-level navigation. A visitor who is signed in to this instance sends their session cookie with it, and the server could tie that request to their account.
 

@@ -180,6 +180,8 @@ export type PhotoDetails = {
     orientation: number;
     /* Something in it may name a place that isn't in `place` (`Block.placeUnread`). */
     placeUnread: boolean;
+    /* Its GPS directory has something in it, listed here or not: how high it was taken, say. */
+    hasGps: boolean;
     /* The JPEG in IFD1: empty when it isn't in the block whole. */
     thumbnail: Uint8Array | null;
     /* Its GPS directory names a datum that isn't WGS 84, or that can't be read. */
@@ -432,7 +434,8 @@ export function readDetails(source: Uint8Array | null): PhotoDetails | null {
         const orientation = turned >= 1 && turned <= 8 ? turned : 1;
         const thumbnail = block.thumbnail(first);
         const otherDatum = block.otherDatum(gps);
-        return { image, camera, place, orientation, placeUnread, thumbnail, otherDatum };
+        const hasGps = gps.entries.length > 0;
+        return { image, camera, place, orientation, placeUnread, hasGps, thumbnail, otherDatum };
     } catch (error) {
         if (error instanceof Unreadable) return null;
         throw error;

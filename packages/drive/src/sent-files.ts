@@ -253,11 +253,22 @@ export async function sentFilePartUrls(
 export async function completeSentFile(
     token: string,
     address: string,
-    input: { ticket: string; id: string; parts: { partNumber: number; etag: string }[] },
+    input: {
+        ticket: string;
+        id: string;
+        objectId: string;
+        parts: { partNumber: number; etag: string }[];
+    },
 ) {
     const visit = await visiting(token, address, input.ticket);
     const started = await sentFilesRepository.startReceiving(visit, input.id);
     requireOpen(started.status);
+    // Asked again, the answer lost, after the maker's device took it in: received, or it is sent twice.
+    if (
+        started.status === 'not-found' &&
+        (await sentFilesRepository.wasTakenIn(visit, input.objectId))
+    )
+        return { received: true };
     if (started.status !== 'ok') throw noUpload();
     const { row } = started;
     if (row.status === 'waiting') return { received: true };
