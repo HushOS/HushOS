@@ -48,7 +48,7 @@ use crate::groups::group_trust::{
 };
 use crate::groups::groups::{group_key_digest_of, parse_roster, GroupPublicKey, SignedGroupStatement};
 use crate::primitives::bytes::{decode, encode, random, KEY_BYTES, NONCE_BYTES, TAG_BYTES};
-use crate::primitives::canonical::{bytes_of, encode_statement, uuid};
+use crate::primitives::canonical::{bytes_of, encode_statement, integer, uuid};
 use crate::primitives::envelope::{open_with_nonce, seal_with_nonce};
 use crate::primitives::error::{input, CoreError, CoreResult};
 use hkdf::Hkdf;
@@ -137,14 +137,31 @@ pub(crate) fn store_key(account_key: &[u8]) -> CoreResult<Zeroizing<[u8; KEY_BYT
     Ok(key)
 }
 
-fn store_context(user_id: &str, group_id: &str, store: &str) -> CoreResult<Vec<u8>> {
-    encode_statement(&[
+/* A record's associated data: the store it is kept in, and what else it is bound to (`area_context`). */
+fn store_context(user_id: &str, group_id: &str, store: &str, also: &[Value]) -> CoreResult<Vec<u8>> {
+    let mut parts = vec![
         json!(STORE_DOMAIN),
         json!(STORE_VERSION),
         json!(uuid(user_id, "user id")?),
         json!(uuid(group_id, "group id")?),
         json!(store),
-    ])
+    ];
+    parts.extend_from_slice(also);
+    encode_statement(&parts)
+}
+
+/*
+ * A family folder's kept key (device_ledger.rs): the folder and the key's version are bound in too,
+ * so one folder's key, or an older one, never opens as another's.
+ */
+pub(crate) fn area_context(
+    user_id: &str,
+    group_id: &str,
+    workspace_id: &str,
+    key_version: u64,
+) -> CoreResult<Vec<u8>> {
+    let also = [json!(uuid(workspace_id, "workspace id")?), json!(integer(key_version, "key version")?)];
+    store_context(user_id, group_id, "area-key", &also)
 }
 
 /* Bytes sealed in the device store: base64url of [version][24-byte nonce][XChaCha20-Poly1305 of the bytes]. */
@@ -155,9 +172,12 @@ pub(crate) fn seal_bytes(
     store: &str,
     plaintext: &[u8],
 ) -> CoreResult<String> {
-    let context = store_context(user_id, group_id, store)?;
+    seal_under(key, &store_context(user_id, group_id, store, &[])?, plaintext)
+}
+
+pub(crate) fn seal_under(key: &[u8; KEY_BYTES], context: &[u8], plaintext: &[u8]) -> CoreResult<String> {
     let nonce = random(NONCE_BYTES);
-    let sealed = seal_with_nonce(key.as_slice(), &nonce, plaintext, &context)?;
+    let sealed = seal_with_nonce(key.as_slice(), &nonce, plaintext, context)?;
     let mut out = Vec::with_capacity(1 + NONCE_BYTES + sealed.len());
     out.push(STORE_VERSION);
     out.extend_from_slice(&nonce);
@@ -174,13 +194,20 @@ pub(crate) fn open_bytes(
     store: &str,
     envelope: &str,
 ) -> CoreResult<Zeroizing<Vec<u8>>> {
-    let context = store_context(user_id, group_id, store)?;
+    open_under(key, &store_context(user_id, group_id, store, &[])?, envelope)
+}
+
+pub(crate) fn open_under(
+    key: &[u8; KEY_BYTES],
+    context: &[u8],
+    envelope: &str,
+) -> CoreResult<Zeroizing<Vec<u8>>> {
     let unreadable = || CoreError::Sealed(RECORD_UNREADABLE.into());
     let bytes = decode("record", envelope, None).map_err(|_| unreadable())?;
     if bytes.len() < 1 + NONCE_BYTES + TAG_BYTES || bytes[0] != STORE_VERSION {
         return Err(unreadable());
     }
-    open_with_nonce(key.as_slice(), &bytes[1..1 + NONCE_BYTES], &bytes[1 + NONCE_BYTES..], &context)
+    open_with_nonce(key.as_slice(), &bytes[1..1 + NONCE_BYTES], &bytes[1 + NONCE_BYTES..], context)
         .map(Zeroizing::new)
         .map_err(|_| unreadable())
 }
@@ -918,7 +945,7 @@ impl AreaLedger {
     }
 
     /* The unlocked account, or refused before anything is read or sealed. */
-    fn account_for_records(&self) -> CoreResult<ServedAccount> {
+    pub(crate) fn account_for_records(&self) -> CoreResult<ServedAccount> {
         self.served_account().ok_or_else(|| input(NO_ACCOUNT))
     }
 

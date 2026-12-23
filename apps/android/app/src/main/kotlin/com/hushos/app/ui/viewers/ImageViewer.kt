@@ -11,8 +11,10 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -22,6 +24,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -61,6 +65,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -77,8 +82,16 @@ import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.ItemActions
 import com.hushos.app.ui.drive.SendCopy
 import com.hushos.app.ui.drive.capabilitiesOf
-import com.hushos.app.ui.drive.formatBytes
+import com.hushos.app.ui.drive.OPEN_ELSEWHERE
+import com.hushos.app.ui.drive.editsAsImage
+import com.hushos.app.ui.drive.editsAsText
 import com.hushos.app.ui.drive.mimeOf
+import com.hushos.app.ui.drive.receivedVia
+import com.hushos.app.ui.drive.sheetLine
+import com.hushos.app.ui.sharing.FamilyWho
+import com.hushos.app.ui.sharing.WHO_INCOMPLETE
+import com.hushos.app.ui.sharing.familyWho
+import com.hushos.app.ui.sharing.whoCanOpen
 import com.hushos.app.ui.openElsewhere
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.Dispatchers
@@ -87,10 +100,10 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 
 /*
- * Images and PDFs open in the app, a page each, swiped between in the order the list they
+ * Images, PDFs, text and tables to read open in the app, a page each, swiped between in the order the list they
  * were opened from shows them: the folder's sort, a search's hits, Recent. Each page's bytes are read into memory with
- * the tool reader (or from the copy kept on this phone) while it shows; nothing decrypted is written to a file. Open with
- * is the one way a copy leaves, as it always has. The web's viewer and iOS's FileViewer page the same way; the swipe
+ * the tool reader (or from the copy kept on this phone) while it shows; nothing decrypted is written to a file. Open in
+ * another app, in the file's menu, is the one way a copy leaves. The web's viewer and iOS's FileViewer page the same way; the swipe
  * needs a quarter of the width or a flick of 400 dp a second there too.
  */
 
@@ -114,7 +127,7 @@ data class Viewing(
 }
 
 /*
- * A kept copy a page shows: the name and type it was kept under (what Open with and Send a copy hand on; a type nobody
+ * A kept copy a page shows: the name and type it was kept under (what Open in another app and Send a copy hand on; a type nobody
  * recorded goes by the name), and its file, looked for on disk only when its own page needs it.
  */
 class KeptCopy(val name: String, recorded: String?, find: () -> java.io.File) {
@@ -129,14 +142,15 @@ class ViewerTooLarge(val size: Long) : Exception("Too large to show here.")
 class ViewerRefused(message: String) : Exception(message)
 
 object ViewerPages {
-    enum class Kind { IMAGE, PDF }
+    enum class Kind { IMAGE, PDF, TEXT }
 
-    /* What the viewer shows `item` as: an image ImageDecoder takes (One PDF's list), a PDF, or nothing (it opens elsewhere). */
+    /* What the viewer shows `item` as: an image ImageDecoder takes (One PDF's list), a PDF, text or a table to read (Reader), or nothing (it opens elsewhere). */
     fun kindOf(item: Opened): Kind? {
         if (item.isFolder) return null
         if (ImagesPdf.takes(item)) return Kind.IMAGE
         val pdf = item.metadata.mime?.lowercase() == "application/pdf" || item.name.substringAfterLast('.', "").equals("pdf", ignoreCase = true)
-        return if (pdf) Kind.PDF else null
+        if (pdf) return Kind.PDF
+        return if (Reader.takes(item.name, item.metadata.mime, item.size)) Kind.TEXT else null
     }
 
     /* The same row: one node of one workspace (a share's ids are the sharer's, so an id alone could be another's). */
@@ -249,7 +263,7 @@ object ViewerPages {
  */
 object ViewerRead {
     /*
-     * Whether a local copy may be handed to another app now (Open with, Send a copy), judged live, as sendKept judges a
+     * Whether a local copy may be handed to another app now (Open in another app, Send a copy), judged live, as sendKept judges a
      * kept zip: a page opened from On this phone only from its own copy, still on the phone and still allowed to leave
      * (`mayLeave`: Vault.keptMayLeave); a drive row's own kept copy only while it may leave (a download otherwise).
      */
@@ -302,6 +316,7 @@ private sealed interface PageShown {
     data class Picture(val image: ImageBitmap) : PageShown
     data class Animated(val drawable: android.graphics.drawable.AnimatedImageDrawable) : PageShown
     data class Pdf(val document: PdfDocumentHolder) : PageShown
+    data class Read(val shown: Reader.Shown) : PageShown
     data class TooLarge(val size: Long) : PageShown
     data class Failed(val message: String) : PageShown
     data object Undecodable : PageShown
@@ -335,14 +350,16 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
         val want = ViewerPages.indexOf(pages, anchor, pager.currentPage)
         if (want != pager.currentPage) pager.scrollToPage(want)
     }
-    LaunchedEffect(pager.settledPage) { pages.getOrNull(pager.settledPage)?.let { anchor = ViewerPages.key(it) } }
+    LaunchedEffect(pager.settledPage) {
+        pages.getOrNull(pager.settledPage)?.let { val key = ViewerPages.key(it); anchor = key; model.viewerShows(viewing.token, key) }
+    }
     val current = pages[pager.currentPage.coerceIn(0, pages.lastIndex)]
     // Whether the page on screen is zoomed in: its finger pans the picture then, and the pages don't move.
     val zoomed = remember { mutableStateMapOf<String, Boolean>() }
     // Kept in memory across a rotation or a fold (never the saved-state bundle: they are decrypted rows).
     var sheet by retain { mutableStateOf<Opened?>(null) }
     var sending by retain { mutableStateOf<Opened?>(null) }
-    // A page opened from On this phone shows its kept copy: Open with and Send a copy hand on that copy, as it was kept.
+    // A page opened from On this phone shows its kept copy: Open in another app and Send a copy hand on that copy, as it was kept.
     fun keptCopy(item: Opened): KeptCopy? = viewing.kept[ViewerPages.key(item)]
     fun fromKept(item: Opened) = ViewerPages.key(item) in viewing.fromKept
     // Judged again at the tap, never from what was true when the viewer opened: another vault may have let the folder go.
@@ -351,19 +368,24 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
         if (!ok) model.notify(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
         return ok
     }
-    fun openWith(item: Opened) = scope.launch {
-        if (!handsOn(item)) return@launch
+    suspend fun handOver(item: Opened) {
+        if (!handsOn(item)) return
         val (uri, name, mime) = if (fromKept(item)) {
-            val copy = keptCopy(item) ?: return@launch
+            val copy = keptCopy(item) ?: return
             Triple(androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", copy.file), copy.name, copy.mime)
         } else {
-            val (uri, opened) = model.downloadOpened(item) ?: return@launch
+            val (uri, opened) = model.downloadOpened(item) ?: return
             Triple(uri, opened.name, mimeOf(opened))
         }
         // Out of the viewer first: with no app for the type, the notice offering Send a copy is drawn beneath it.
         close()
         openElsewhere(context, uri, mime, model, name)
     }
+    fun openInAnotherApp(item: Opened) = scope.launch { handOver(item) }
+    // The file tapped goes to another app by itself when it turns out not to be text this phone reads, as it did before it
+    // opened here; once, and never one only swiped to.
+    val tapped = retain(viewing.token) { viewing.pages.getOrNull(viewing.start)?.let(ViewerPages::key) }
+    var handed by retain(viewing.token) { mutableStateOf(false) }
     fun send(item: Opened) {
         if (!handsOn(item)) return
         if (fromKept(item)) keptCopy(item)?.let { model.sendKeptCopy(it, item.node.workspaceId.takeIf(String::isNotEmpty), item.id) }
@@ -381,8 +403,14 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
                                 model.itemIn(current.node.workspaceId, current.id)?.node?.currentVersion?.id != current.node.currentVersion.id)) null
                             else capabilitiesOf(model, state, current)
                         val handsOn = if (fromKept(current)) keptCopy(current) != null else can?.open == true
+                        // Edit is for whoever may change the file: the same rule as its menu's.
+                        if (can?.editTools == true) {
+                            val (text, image) = remember(current.node, current.metadata) { editsAsText(current) to editsAsImage(current) }
+                            if (text || image) IconButton(onClick = { if (text) model.edit(current) else model.editImage(current) }) { Icon(Icons.Outlined.Edit, EditorWords.EDIT) }
+                        }
                         if (handsOn) IconButton(onClick = { send(current) }) { Icon(Icons.AutoMirrored.Outlined.Send, "Send a copy") }
-                        if (handsOn) IconButton(onClick = { openWith(current) }) { Icon(Icons.AutoMirrored.Outlined.OpenInNew, "Open with") }
+                        // Kept copies without a row have no menu to hold it.
+                        if (handsOn && can == null) IconButton(onClick = { openInAnotherApp(current) }) { Icon(Icons.AutoMirrored.Outlined.OpenInNew, OPEN_ELSEWHERE) }
                         if (can != null) IconButton(onClick = { sheet = current }) { Icon(Icons.Outlined.MoreVert, "More") }
                     }
                 },
@@ -411,21 +439,14 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
                     ) { index ->
                         val page = pages[index]
                         val key = ViewerPages.key(page)
-                        ViewerPage(model, page, viewing, onZoomed = { zoomed[key] = it }, openWith = { openWith(page) })
+                        ViewerPage(model, page, viewing, onZoomed = { zoomed[key] = it }, openWith = { openInAnotherApp(page) },
+                            unreadable = { if (key == tapped && !handed) { handed = true; handOver(page) } })
                     }
-                    // Where you are, its size and when it changed: the web's and iOS's line.
-                    Text(
-                        listOfNotNull(
-                            if (pages.size > 1) "${pager.currentPage + 1} of ${pages.size}" else null,
-                            current.size?.let { formatBytes(it) },
-                            com.hushos.app.ui.drive.whenText(current.modifiedMillis),
-                        ).joinToString(" · "),
-                        style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1,
-                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S3),
-                    )
+                    // Who can open it, as iOS's foot says; its size and date are in Info.
+                    key(ViewerPages.key(current)) { ViewerWho(model, state, current, Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = AlpineSpace.S4)) }
                 }
             }
-            // The app's notices over the viewer, not under it: a failed Open with, Undo after Move to Trash.
+            // The app's notices over the viewer, not under it: no app for a file, Undo after Move to Trash.
             state.notice?.let { notice ->
                 com.hushos.app.ui.NoticeBar(notice, model, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().widthIn(max = 560.dp).padding(12.dp))
             }
@@ -434,10 +455,36 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
         // under the viewer.
         sheet?.let { item ->
             CompositionLocalProvider(LocalInfo provides null) {
-                ItemActions(model, state, item, trash = ViewerPages.trashTargets(item, model.resolveById(item.id)), dismiss = { sheet = null })
+                ItemActions(model, state, item, openElsewhere = { openInAnotherApp(item) }, trash = ViewerPages.trashTargets(item, model.resolveById(item.id)), dismiss = { sheet = null })
             }
         }
         sending?.let { item -> SendCopy(model, state, listOf(item), dismiss = { sending = null }) }
+    }
+}
+
+/*
+ * Who can open the file on screen, on one line at the foot. A family's: everyone it reaches, as Info says it, never the
+ * family alone while that may not be all. A kept copy with no row of the tree says nothing.
+ */
+@Composable
+private fun ViewerWho(model: DriveViewModel, state: DriveState, item: Opened, modifier: Modifier) {
+    val alpine = Alpine.colors
+    val family = model.families.familyNameOf(item.node.workspaceId)
+    var who by remember(item.id) { mutableStateOf<FamilyWho>(FamilyWho.Loading) }
+    var tries by remember(item.id) { mutableIntStateOf(0) }
+    if (family != null) LaunchedEffect(item.id, item.node.keyEpoch, tries) { who = familyWho(family, model.familyGrants(item), item.id, java.time.Instant.now()) }
+    val line = when {
+        item.node.currentVersion == null -> null
+        family == null -> whoCanOpen(model, state, item)?.let { sheetLine(model, state, item) } ?: receivedVia(model, state, item)?.let { sheetLine(model, state, item) }
+        else -> when (val now = who) {
+            FamilyWho.Loading -> null
+            is FamilyWho.Lines -> now.lines.joinToString(", ")
+            FamilyWho.Incomplete -> WHO_INCOMPLETE
+        }
+    }
+    Row(modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(line.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (family != null && who == FamilyWho.Incomplete) TextButton(onClick = { who = FamilyWho.Loading; tries++ }) { Text("Try again") }
     }
 }
 
@@ -459,7 +506,9 @@ private fun ViewerMarks(model: DriveViewModel, state: DriveState, row: Opened) {
 }
 
 @Composable
-private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, onZoomed: (Boolean) -> Unit, openWith: () -> Unit) {
+private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, onZoomed: (Boolean) -> Unit, openWith: () -> Unit,
+                       /* The bytes aren't what the name says: called once read, before the page says so. */
+                       unreadable: suspend () -> Unit) {
     val alpine = Alpine.colors
     val kind = ViewerPages.kindOf(item)
     val version = item.node.currentVersion?.id
@@ -480,9 +529,11 @@ private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, on
                 withContext(Dispatchers.Default) {
                     made = when (kind) {
                         ViewerPages.Kind.PDF -> PdfDocumentHolder.open(bytes)?.let { PageShown.Pdf(it) }
+                        ViewerPages.Kind.TEXT -> Reader.read(item.name, item.metadata.mime, bytes)?.let { PageShown.Read(it) }
                         else -> (if (ViewerPages.mayAnimate(bytes)) animation(bytes) else null) ?: picture(bytes)?.let { PageShown.Picture(it) }
                     } ?: PageShown.Undecodable
                 }
+                if (made == PageShown.Undecodable && kind == ViewerPages.Kind.TEXT) unreadable()
                 made!!.also { made = null }
             } finally {
                 (made as? PageShown.Pdf)?.document?.close()
@@ -505,8 +556,9 @@ private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, on
             modifier = Modifier.fillMaxSize(),
         )
         is PageShown.Pdf -> PdfView(now.document, onDownload = openWith)
-        is PageShown.TooLarge -> Notice(ArchiveWords.tooLarge(now.size)) { Button(onClick = openWith) { Text("Open with") } }
-        PageShown.Undecodable -> Notice(ArchiveWords.CANT_SHOW) { Button(onClick = openWith) { Text("Open with") } }
+        is PageShown.Read -> ReaderShown(now.shown)
+        is PageShown.TooLarge -> Notice(ArchiveWords.tooLarge(now.size)) { Button(onClick = openWith) { Text(OPEN_ELSEWHERE) } }
+        PageShown.Undecodable -> Notice(ArchiveWords.CANT_SHOW) { Button(onClick = openWith) { Text(OPEN_ELSEWHERE) } }
         is PageShown.Failed -> Notice(ArchiveWords.CANT_SHOW, now.message) { OutlinedButton(onClick = { attempt++ }) { Text(ArchiveWords.TRY_AGAIN) } }
     }
 }

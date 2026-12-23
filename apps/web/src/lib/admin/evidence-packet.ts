@@ -1,5 +1,5 @@
 import type { ReportEventView, ReportItemMark, ReportView } from '@hushos/drive/api';
-import { contentSize, type DriveNode } from '@hushos/drive/client';
+import { contentSize, type DriveNode, type ReportedPage } from '@hushos/drive/client';
 import { makeZip } from 'client-zip';
 import { createMD5, createSHA1 } from 'hash-wasm';
 import { openSink } from '@/lib/drive/transfers/download-sinks';
@@ -7,7 +7,7 @@ import { type PacketTree, packetPaths, printable } from '@/lib/admin/packet-path
 import { clientFor } from '@/lib/drive/drive';
 import { openReader, readAll } from '@/lib/viewers/previews';
 import { DISCLAIMER, GUIDANCE } from '@/lib/admin/authorities';
-import { categoryLabel, STATUS_LABELS } from '@/lib/admin/reports';
+import { categoryLabel, statusLabel } from '@/lib/admin/reports';
 
 /*
  * The evidence packet: everything an operator hands to an authority, built on
@@ -54,11 +54,9 @@ export async function buildEvidencePacket(
     report: ReportView,
     events: ReportEventView[],
     marks: ReadonlyMap<string, ReportItemMark>,
-    root: DriveNode,
+    opened: { node: DriveNode } | { page: ReportedPage },
     onProgress?: (done: number, total: number) => void,
 ) {
-    const guidance = GUIDANCE[report.category];
-    const includeFiles = guidance.includeFiles;
     // Walk the snapshot the way the operator sees it, names decrypted on this device; the
     // paths in the zip come from packetPaths, which keeps them inside it and apart.
     const byId = new Map<string, DriveNode>();
@@ -70,7 +68,20 @@ export async function buildEvidencePacket(
         for (const child of listing.children) children.push(await walk(child));
         return { id: node.id, name: node.name, kind: 'folder', children };
     }
-    const files = packetPaths(await walk(root)).map((entry) => ({
+    // The page of a link has a title and no files.
+    const root = 'node' in opened ? opened.node : null;
+    const page = 'page' in opened ? { linkId: opened.page.linkId, title: opened.page.title } : null;
+    const forFiles = GUIDANCE[report.category];
+    // So neither is there advice on the files "this packet" holds.
+    const guidance = page
+        ? {
+              ...forFiles,
+              handling: forFiles.handling.filter((line) => !/this packet/i.test(line)),
+              includeFiles: false,
+          }
+        : forFiles;
+    const { includeFiles } = guidance;
+    const files = (root ? packetPaths(await walk(root)) : []).map((entry) => ({
         ...entry,
         node: byId.get(entry.nodeId)!,
     }));
@@ -135,8 +146,8 @@ export async function buildEvidencePacket(
     const summary = {
         generatedAt,
         report: { ...reported, owner },
-        item: { id: root.id, name: root.name, kind: root.kind },
-        files: hashed,
+        ...(root ? { item: { id: root.id, name: root.name, kind: root.kind } } : {}),
+        ...(page ? { page } : { files: hashed }),
         record: events,
         guidance: { ...guidance, disclaimer: DISCLAIMER },
     };
@@ -146,12 +157,18 @@ export async function buildEvidencePacket(
         ``,
         `Report ${report.id}`,
         `Category: ${categoryLabel(report.category)}`,
-        `Status: ${STATUS_LABELS[report.status]}${report.heldAt ? ' (on hold)' : ''}`,
+        `Status: ${statusLabel(report)}${report.heldAt ? ' (on hold)' : ''}`,
         `Reported: ${report.createdAt}${report.via ? ` via ${report.via}` : ''}`,
         `Reporter: ${report.reporter.userId ? `account ${report.reporter.userId}` : `anonymous${report.reporter.email ? `, ${report.reporter.email}` : ''}`}`,
-        `Owner of the Drive it is in: ${owner.email ?? 'unknown'}${owner.userId ? ` (account ${owner.userId})` : ''}${owner.suspended ? ', suspended' : ''}`,
+        `${page ? 'Made the link' : 'Owner of the Drive it is in'}: ${owner.email ?? 'unknown'}${owner.userId ? ` (account ${owner.userId})` : ''}${owner.suspended ? ', suspended' : ''}`,
         `Workspace: ${report.workspaceId}`,
-        `Reported item: ${printable(root.name)} (${root.kind}, node ${root.id})`,
+        ...(root ? [`Reported item: ${printable(root.name)} (${root.kind}, node ${root.id})`] : []),
+        ...(page
+            ? [
+                  `Reported: the page of a link that lets people add files (link ${page.linkId})`,
+                  `Its title: ${page.title ? printable(page.title) : 'none'}`,
+              ]
+            : []),
         report.filedWith
             ? `Filed with: ${report.filedWith}${report.filedReference ? ` · ${report.filedReference}` : ''}`
             : `Filed with: nobody yet`,
@@ -159,7 +176,7 @@ export async function buildEvidencePacket(
         `Reason given by the reporter:`,
         report.reason ?? 'Cleared when the report was released.',
         ``,
-        `Files (${hashed.length})`,
+        ...(page ? [] : [`Files (${hashed.length})`]),
         ...hashed.flatMap((file) => [
             `- ${printable(file.path)}  ${file.size} bytes${file.mime ? `  ${file.mime}` : ''}${file.modified ? `  modified ${file.modified}` : ''}`,
             ...(file.senderUnknown ? ['    came through a link; the sender is not known'] : []),
@@ -168,7 +185,7 @@ export async function buildEvidencePacket(
             `    sha256 ${file.sha256 ?? '-'}`,
             ...(file.omitted ? [`    ${file.omitted}`] : []),
         ]),
-        ``,
+        ...(page ? [] : [``]),
         `Record`,
         ...events.map(
             (event) =>
@@ -205,7 +222,7 @@ export async function buildEvidencePacket(
     const entries = [
         { name: 'report.txt', input: encoder.encode(text) },
         { name: 'report.json', input: encoder.encode(JSON.stringify(summary, null, 2)) },
-        { name: 'hashes.txt', input: encoder.encode(`${hashesText}\n`) },
+        ...(page ? [] : [{ name: 'hashes.txt', input: encoder.encode(`${hashesText}\n`) }]),
         ...contents,
     ];
     return { entries, files: hashed, includeFiles };

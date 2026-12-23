@@ -30,7 +30,12 @@ vi.mock('@/lib/drive/runs/save-runs', () => ({
 }));
 vi.mock('@hushos/drive/save-runs', () => ({ endRun: async () => true }));
 vi.mock('@/components/drive/dialogs/storage-full-dialog', () => ({ openStorageFull: vi.fn() }));
-vi.mock('@/lib/drive/drive', () => ({ nodeSize: () => 1000 }));
+/* Each source as it checks now, which is what a result is signed by, not what its row said. */
+const NOW = vi.hoisted(() => ({ metadata: 'verified', version: 'retired-key' }));
+const clientFor = vi.hoisted(() => () => ({
+    checkNow: async (nodes: { id: string }[]) => new Map(nodes.map(({ id }) => [id, NOW])),
+}));
+vi.mock('@/lib/drive/drive', () => ({ nodeSize: () => 1000, clientFor }));
 const rows = vi.hoisted(() => ({
     lines: [] as string[],
     bars: [] as { value: number; max: number }[],
@@ -98,8 +103,10 @@ const pdf = (id: string) =>
     }) as unknown as DriveNode;
 const verified = pdf('verified');
 const unverified = pdf('unverified');
-const signers = (call: { sources: { node: { id: string } }[] }) =>
-    call.sources.map((source) => source.node.id).sort();
+const signers = (call: { sources: { node: { id: string } }[] }) => {
+    for (const { node } of call.sources) expect(node).toMatchObject({ integrity: NOW });
+    return call.sources.map((source) => source.node.id).sort();
+};
 
 beforeEach(() => {
     run.file.mockClear();

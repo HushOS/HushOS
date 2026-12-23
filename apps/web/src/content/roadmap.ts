@@ -50,7 +50,7 @@ export type RoadmapSection = {
 };
 
 /* The day this file last changed what the page says (YYYY-MM-DD). */
-export const updated = '2026-12-22';
+export const updated = '2026-12-23';
 
 export const sections: RoadmapSection[] = [
     {
@@ -108,7 +108,7 @@ export const sections: RoadmapSection[] = [
                 month: 'November 2026',
                 area: 'Platform',
                 title: 'Approving a sign-in on another device',
-                body: 'A device you’re already signed in on can confirm a new sign-in: the new screen shows two digits and a word, and you type them on the other device, or scan the screen with your phone. It sits beside a passkey and the authenticator app as a second step, and you choose which one HushOS asks for first. On the web and in the iPhone and Android apps. Turn it on in Settings → Sign-in and security, or Account → Two-step sign-in on a phone.',
+                body: 'A device you’re already signed in on can confirm a new sign-in: the new screen shows two digits and a word, and you type them on the other device, or scan the screen with your phone. It sits beside a passkey and the authenticator app as a second step, and you choose which one HushOS asks for first. On the web and in the iPhone and Android apps. Turn it on in Settings → Sign-in and security.',
                 links: [
                     {
                         kind: 'blog',
@@ -128,7 +128,7 @@ export const sections: RoadmapSection[] = [
                 month: 'November 2026',
                 area: 'Apps',
                 title: 'Notifications on your phone',
-                body: 'The same notifications in the iPhone and Android apps from version 1.4.1. They pass through push.hushos.com, which hands Apple and Google a random event ID and nothing about what happened. Turn them on in Account → Notifications.',
+                body: 'The same notifications in the iPhone and Android apps from version 1.4.1. They pass through push.hushos.com, which hands Apple and Google a random event ID and nothing about what happened. Turn them on in Settings → Notifications (the Account tab in older versions).',
                 links: [{ kind: 'blog', slug: 'notifications', label: 'How they stay private' }],
             },
             {

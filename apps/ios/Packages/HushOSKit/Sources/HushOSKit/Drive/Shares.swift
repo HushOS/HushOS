@@ -11,6 +11,8 @@ public struct ShareMount: Sendable, Identifiable {
     /* A share from a family folder: the family, who made it, and whether their record checked out here. */
     public var family: FamilyShareFrom? = nil
     public var id: String { share.id }
+    /* What was shared, whether or not it opens here. */
+    public var place: NodeRef { NodeRef(workspaceId: share.workspaceId, nodeId: share.node.id) }
 }
 
 extension Sequence<ShareMount> {
@@ -167,6 +169,10 @@ extension Vault {
      */
     public func mountShares() async throws -> [ShareMount] {
         let shares = try await api.sharedWithMe()
+        // Two on one item: the viewer's, as the server has it.
+        shareRoles = shares.reduce(into: [:]) { roles, share in
+            if roles[share.workspaceId.lowercased()]?[share.node.id] != "viewer" { roles[share.workspaceId.lowercased(), default: [:]][share.node.id] = share.role }
+        }
         if shares.isEmpty { return [] }
         let own = try await loadWorkspace().workspaceId
         let identities = try await allIdentities()

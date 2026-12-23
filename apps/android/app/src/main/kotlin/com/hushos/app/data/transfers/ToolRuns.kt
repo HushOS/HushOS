@@ -18,7 +18,6 @@ import com.hushos.core.VersionReader
 import com.hushos.core.toolBudgetBytes
 import com.hushos.core.toolFailedMessage
 import com.hushos.core.toolWatchdogMillis
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -58,11 +57,42 @@ sealed interface ToolRunState {
 /* A run that failed, in the person's words: the watchdog, or a tool that could not read the file. The cause stays for logs and tests. */
 class ToolFailed(message: String = toolFailedMessage(), cause: Throwable? = null) : Exception(message, cause)
 
-class ToolRuns {
+/*
+ * Every run of a harness, by what ends it. A sign-out marks them all ended in one step and only then
+ * ends each: ending one frees the slot, and whoever is let in meanwhile finds the mark. A run looks
+ * at it when it is let in and again on its thread, before the work; one the list doesn't hold is
+ * ended too.
+ */
+internal class LiveRuns {
+    class Entry(val end: () -> Unit)
+
+    private val entries = LinkedHashMap<Entry, Boolean>()
+
+    val size: Int get() = synchronized(entries) { entries.size }
+
+    fun track(end: () -> Unit): Entry = Entry(end).also { synchronized(entries) { entries[it] = false } }
+
+    fun untrack(entry: Entry) {
+        synchronized(entries) { entries.remove(entry) }
+    }
+
+    fun isEnded(entry: Entry): Boolean = synchronized(entries) { entries[entry] ?: true }
+
+    fun endAll() {
+        val all = synchronized(entries) {
+            entries.replaceAll { _, _ -> true }
+            entries.keys.toList()
+        }
+        for (entry in all) entry.end()
+    }
+}
+
+/* `spawn` makes the thread a run's work goes on. */
+class ToolRuns(private val spawn: (Runnable) -> Thread = { Thread(null, it, "tool-run", 8L shl 20) }) {
     private val slot = Mutex()
     private val current = MutableStateFlow<String?>(null)
-    /* Every run of this harness, running or waiting, by what ends it: what a sign-out calls. */
-    private val live = ConcurrentHashMap.newKeySet<() -> Unit>()
+    /* Every run of this harness, running or waiting: what a sign-out ends. */
+    internal val live = LiveRuns()
 
     /* The run going now, by its label; null when none is. */
     val running: StateFlow<String?> get() = current
@@ -70,14 +100,9 @@ class ToolRuns {
     /* Runs a sign-out would end now: none once every run has finished. */
     internal val tracked: Int get() = live.size
 
-    private fun track(end: () -> Unit): () -> Unit {
-        live.add(end)
-        return { live.remove(end) }
-    }
-
     /* Sign-out and account removal: every run ends, running or waiting, and none starts. */
     fun cancelAll() {
-        for (end in live.toList()) end()
+        live.endAll()
     }
 
     /*
@@ -103,17 +128,22 @@ class ToolRuns {
         // One cancellation for the run's whole life, in place before anything is announced: a
         // sign-out reaches it waiting, being let in, or running. The control is the latch.
         val waiting = AtomicReference<kotlinx.coroutines.Job?>(null)
-        val untrack = track {
+        val entry = live.track {
             control.cancel()
             outcome.complete(Result.failure(CancellationException("Cancelled.")))
             waiting.get()?.cancel(CancellationException("Cancelled."))
+        }
+        // A sign-out's mark comes before it reaches the control, which then ends here.
+        fun isEnded(): Boolean {
+            if (live.isEnded(entry)) control.cancel()
+            return control.isEnded()
         }
         try {
             try {
                 coroutineScope {
                     waiting.set(coroutineContext[kotlinx.coroutines.Job]!!)
                     // Ended before it could wait (a sign-out from the state callback of another run).
-                    if (control.isEnded()) throw CancellationException("Cancelled.")
+                    if (isEnded()) throw CancellationException("Cancelled.")
                     // Fair: first come, first run. While waiting, told whenever the run ahead changes.
                     val watch = launch { current.collect { ahead -> if (ahead != null) state(ToolRunState.Waiting(ahead)) } }
                     try {
@@ -125,18 +155,22 @@ class ToolRuns {
                 }
                 // Mutex's fast path takes a free slot without looking: a caller already cancelled stops here.
                 currentCoroutineContext().ensureActive()
-                if (control.isEnded()) throw CancellationException("Cancelled.")
+                if (isEnded()) throw CancellationException("Cancelled.")
                 current.value = label
                 state(ToolRunState.Running)
                 // A sign-out from the Running callback, or any time until the thread starts: nothing starts.
-                if (control.isEnded()) throw CancellationException("Cancelled.")
+                if (isEnded()) throw CancellationException("Cancelled.")
             } catch (error: CancellationException) {
                 state(ToolRunState.Cancelled)
                 throw error
             }
-            val thread = Thread(null, {
+            val thread = spawn {
                 try {
-                    val result = runCatching { work(control) }.recoverCatching { error ->
+                    val result = runCatching {
+                        // A sign-out while the thread was starting: the work never begins.
+                        if (isEnded()) control.check()
+                        work(control)
+                    }.recoverCatching { error ->
                         when {
                             control.isCancelled() -> throw CancellationException("Cancelled.")
                             control.timedOut() -> throw ToolFailed()
@@ -150,11 +184,11 @@ class ToolRuns {
                     outcome.complete(result)
                 } finally {
                     control.finish()
-                    untrack()
+                    live.untrack(entry)
                     current.value = null
                     slot.unlock(token)
                 }
-            }, "tool-run", 8L shl 20)
+            }
             handedOver = true
             try {
                 thread.start()
@@ -183,7 +217,7 @@ class ToolRuns {
             // However this ended before the thread took over (a cancel, a state callback that threw,
             // a thread that would not start): the run is forgotten and the slot given back here.
             if (!handedOver) {
-                untrack()
+                live.untrack(entry)
                 if (slot.holdsLock(token)) {
                     current.value = null
                     slot.unlock(token)

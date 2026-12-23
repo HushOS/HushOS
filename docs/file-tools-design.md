@@ -124,7 +124,7 @@ What both modes add to the queue:
     - Where the size cannot be known before producing (conversion, compress), the estimate is the sources' total plus 1%.
     - The server's 402 at upload begin stays the backstop. A 402 mid-run stops the run and cleans up as a cancel does.
     - This code handles quota, so it gets a Vitest suite (AGENTS.md).
-- **Signatures by source.** Each output is signed with `copySignatureForms` of its source (integrity-design.md, "Saved copies"): ordinary statements from a verified source, saved statements from a link, re-sealed statements from an Unverified one. An output made from several sources (merge, One PDF, compress) takes the weakest of them, so a zip of an Unverified file shows Unverified. A tool never launders a file's mark.
+- **Signatures by source.** Each output is signed with `copySignatureForms` of its source (integrity-design.md, "Saved copies"): ordinary statements from a verified source, saved statements from a link, re-sealed statements from an Unverified one. An output made from several sources (merge, One PDF, compress) takes the weakest of them, so a zip of an Unverified file shows Unverified. A tool never launders a file's mark. On the web each source is checked again as the run starts, never taken by what its row said; while that check can't run, nothing is made.
 - **Family folders.** The destination's `refuseWrite` and `waitsForKeyChange` are asked once before the run starts, not per file. A family folder that is read-only or whose keys changed refuses the run; one waiting for a key change queues it.
 
 ### The image module: one engine, two entry points

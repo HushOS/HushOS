@@ -1,5 +1,13 @@
 package com.hushos.app.ui.account
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.runtime.retain.retain
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -54,7 +62,7 @@ fun DevicesScreen(model: DriveViewModel, onBack: () -> Unit) {
     var removingOthers by retain { mutableStateOf(false) }
     var loads by remember { mutableIntStateOf(0) }
     LaunchedEffect(loads) { model.loadDevices { list, failure -> devices = list ?: devices; problem = failure } }
-    // Opened from a notice, or by hand: what is waiting is read at once (Account goes on looking while it is up).
+    // Opened from a notice, or by hand: what is waiting is read at once (Settings goes on looking while it is up).
     LaunchedEffect(Unit) { model.approvals.load() }
     val reload: () -> Unit = { loads++ }
     val current = devices?.firstOrNull { it.current }
@@ -177,7 +185,13 @@ private fun DeviceRow(device: AccountDevice, onRename: () -> Unit, onRemove: (()
             Text(device.label, style = MaterialTheme.typography.bodyLarge, color = alpine.ink)
             Text(listOfNotNull(device.approval, activity).joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
         }
-        TextButton(onClick = onRename) { Text("Rename") }
-        onRemove?.let { TextButton(onClick = it) { Text("Remove", color = alpine.danger) } }
+        Box {
+            var open by remember { mutableStateOf(false) }
+            IconButton(onClick = { open = true }) { Icon(Icons.Outlined.MoreVert, "Actions for ${device.label}", tint = alpine.inkMuted) }
+            DropdownMenu(open, onDismissRequest = { open = false }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
+                DropdownMenuItem(text = { Text("Rename") }, onClick = { open = false; onRename() })
+                onRemove?.let { remove -> DropdownMenuItem(text = { Text("Remove", color = alpine.danger) }, onClick = { open = false; remove() }) }
+            }
+        }
     }
 }

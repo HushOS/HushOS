@@ -869,6 +869,68 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         expect([carried.metadataUnopened, carried.openError !== null]).toEqual([true, true]);
     });
 
+    test('waits with a name to put back while who wrote it can’t be checked, and signs it by that once it can', async () => {
+        const junked = await folder(shared, 'Junked');
+        await server.renameNode(editor.userId, owner.workspaceId, junked.id, {
+            metadataVersion: 1,
+            keyEpoch: 1,
+            ...garbageName(junked.id, 2),
+        });
+        let loaded = false;
+        const { client } = await browser(mine, {
+            look: true,
+            client: {
+                // As a family folder's: without the members' keys it answers, but nothing is signed by it.
+                verify: async (_ws, nodes, sure) => {
+                    if (sure && !loaded) throw new Error('No member list.');
+                    return nodes.map((node) => ({
+                        id: node.id,
+                        metadata: 'verified',
+                        via: null,
+                        versions: [],
+                    }));
+                },
+            },
+        });
+        expect(await changeKeys(client)).toMatchObject({
+            message: expect.stringContaining('couldn’t check who wrote'),
+        });
+        expect(await running()).not.toBeNull();
+        loaded = true;
+        await changeKeys(client);
+        expect(await running()).toBeNull();
+        const { client: later } = await browser(await unlocked());
+        const { folder: back } = await later.listFolder(junked.id);
+        expect([back.name, back.integrity]).toMatchObject(['Junked', { metadata: 'verified' }]);
+    });
+
+    test('one whose name is never said how to sign is looked at once, and the rest gets its keys', async () => {
+        const junked = await folder(shared, 'Junked');
+        await server.renameNode(editor.userId, owner.workspaceId, junked.id, {
+            metadataVersion: 1,
+            keyEpoch: 1,
+            ...garbageName(junked.id, 2),
+        });
+        const plans = await folder(shared, 'Plans');
+        const { client, requests, worker } = await looking();
+        const answer = worker.answer;
+        worker.answer = (operation, input) => {
+            if (operation !== 'driveRotateNodes') return answer(operation, input);
+            const { nodes, ...rest } = input as { nodes: { putBackAs?: unknown }[] };
+            const unsaid = nodes.map(({ putBackAs: _never, ...node }) => node);
+            return answer(operation, { ...rest, nodes: unsaid });
+        };
+        expect(whatDoesNotOpen(await changeKeys(client))).toEqual({ name: 1 });
+        expect(requests.filter(({ what }) => what === 'look')).toHaveLength(1);
+        expect(await rekeyed(plans)).toEqual(['Plans']);
+        // Nothing was signed for it, and an app that says so finishes the change.
+        worker.answer = answer;
+        await changeKeys(client);
+        expect(await running()).toBeNull();
+        const { client: later } = await browser(await unlocked());
+        expect((await later.listFolder(junked.id)).folder.name).toBe('Junked');
+    });
+
     test('sets aside an item an editor put in a folder of noise: it finishes, and the item comes out with new keys', async () => {
         const plans = await folder(shared, 'Plans');
         const inPlans = await folder(plans, 'In Plans');
@@ -916,6 +978,23 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         await plant(shared, 3);
         const { client } = await browser();
         expect(whatDoesNotOpen(await changeKeys(client))).toEqual({ key: 3 });
+        // Refused the keys kept for its items too, it ends so only in the server's own words: a page of
+        // something in front of it says nothing of them, and what doesn't open may have one there.
+        const { client: refused, api } = await browser(await unlocked());
+        for (const [code, status] of [
+            ['forbidden', 403],
+            ['not-found', 404],
+            ['unsupported', 501],
+        ] as const) {
+            for (const said of ['unavailable', code] as const) {
+                api.kept = async () => {
+                    throw new DriveApiError('Not now.', said, status);
+                };
+                const stopped = await refused.resumeRotation().catch((error: unknown) => error);
+                if (said === code) expect(whatDoesNotOpen(stopped)).toEqual({ key: 3 });
+                else expect(stopped).toMatchObject({ code: 'unavailable', status });
+            }
+        }
         const { client: owners } = await browser(await unlocked(), { look: true });
         expect(await owners.resumeRotation()).toMatchObject({ rotated: 0 });
         expect(await running()).toBeNull();
@@ -1316,11 +1395,14 @@ describe('a link whose secret opens with no key of its item as it is now', () =>
         // A look that isn't answered ends nothing: the change waits, and the link stands.
         const { client, api } = await looking(await unlocked());
         const lookAt = api.lookAt.bind(api);
-        api.lookAt = async () => {
-            throw new DriveApiError('Try later.', 'unavailable', 503);
-        };
-        expect(await changeKeys(client)).toMatchObject({ status: 503 });
-        expect((await api.nodeLinks(owner.workspaceId, plans.id)).links).toHaveLength(1);
+        // Nor does one that something in front of the server refuses, whatever its status.
+        for (const status of [503, 403, 404, 501]) {
+            api.lookAt = async () => {
+                throw new DriveApiError('Try later.', 'unavailable', status);
+            };
+            expect(await changeKeys(client)).toMatchObject({ status });
+            expect((await api.nodeLinks(owner.workspaceId, plans.id)).links).toHaveLength(1);
+        }
 
         api.lookAt = lookAt;
         const { client: later } = await looking(await unlocked());
@@ -1472,6 +1554,7 @@ describe('a share made while a key change runs', () => {
                 ledger,
                 // As the pin check passes them: the editor's own keys.
                 trustGrantee: async () => ({
+                    keyVersion: theirs.keyVersion,
                     encryptionPublicKey: theirs.encryptionPublicKey,
                     kemPublicKey: theirs.kem.publicKey,
                 }),

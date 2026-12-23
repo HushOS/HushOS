@@ -1,5 +1,6 @@
 package com.hushos.app.data.drive
 
+import com.hushos.app.data.platform.FamilyMarks
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.familyEpoch
@@ -89,14 +90,17 @@ internal fun Vault.areaNow(workspaceId: String, groupId: String): AreaIndex = sy
  * longer names, last changed at or before where the feed now stands, was deleted for good and goes, marked gone, as its
  * tombstone would have had it (the catalogue's rule); one changed later can't be judged yet and stays.
  */
-private fun Vault.buildArea(workspaceId: String, groupId: String, previous: AreaIndex? = null): AreaIndex {
+private fun Vault.buildArea(workspaceId: String, groupId: String, previous: AreaIndex? = null): AreaIndex =
+    FamilyMarks.timed(FamilyMarks.INDEX, { index: AreaIndex -> "${index.ids.size} rows, ${index.pending.size} waiting" }) { readArea(workspaceId, groupId, previous) }
+
+private fun Vault.readArea(workspaceId: String, groupId: String, previous: AreaIndex?): AreaIndex {
     val index = AreaIndex(workspaceId, groupId, familyEpoch(workspaceId))
     val check = familyState.acceptedCheck(groupId)
     val latest = LinkedHashMap<String, NodeView>()
     var cursor = 0
     while (true) {
         val page = api.changes(workspaceId, cursor, AREA_FEED_PAGE)
-        heardKept(workspaceId, page.kept, page.head)
+        heardKept(workspaceId, page.kept, page.head, page.replaced)
         for (change in page.changes) when (change.kind) {
             "node" -> change.node?.let { latest[it.id] = it }
             "tombstone" -> change.nodeId?.let { latest.remove(it); index.tombstones.add(it) }
@@ -128,7 +132,7 @@ private fun Vault.pullArea(index: AreaIndex): Boolean {
     var first = true
     while (true) {
         val page = api.changes(index.workspaceId, cursor, AREA_FEED_PAGE)
-        heardKept(index.workspaceId, page.kept, page.head)
+        heardKept(index.workspaceId, page.kept, page.head, page.replaced)
         if (first && page.resync && cursor > 0) {
             areaIndexes[index.workspaceId.lowercase()] = buildArea(index.workspaceId, index.groupId, previous = index)
             return true

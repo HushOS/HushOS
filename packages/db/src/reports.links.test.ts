@@ -148,28 +148,33 @@ test('a report says of each file whether a link wrote what it holds, and who tou
     expect((await marks(reportId)).get(untouched.id)).toMatchObject({ linkAlone: true });
 });
 
-test('a file counts as shared since when a folder it is in was, but not by a share from before it came', async () => {
-    const guest = await createTestAccount();
-    await createTestIdentity(guest.userId);
-    const [before, after] = [await sentIn(), await sentIn()];
-    const share = async ({ id, keyEpoch }: Item) => {
-        const { status } = await drive.createShare({
-            workspaceId,
-            nodeId: id,
-            granterUserId: userId,
-            granteeUserId: guest.userId,
-            role: 'viewer',
-            keyEpoch,
-            shareEnvelope: randomBytes(4565),
-        });
-        expect(status).toBe('ok');
-    };
-    await share(d.inbox);
-    const later = await sentIn();
-    const said = await marks(await report(d.inbox));
-    for (const { id } of [before, after]) expect(said.get(id)!.linkAlone).toBe(false);
-    expect(said.get(later.id)!.linkAlone).toBe(true);
-});
+test.each([false, true])(
+    'a file counts as shared since when a folder it is in was, but not by a share from before it came, ended since: %s',
+    async (ended) => {
+        const guest = await createTestAccount();
+        await createTestIdentity(guest.userId);
+        const [before, after] = [await sentIn(), await sentIn()];
+        const share = async ({ id, keyEpoch }: Item) => {
+            const made = await drive.createShare({
+                workspaceId,
+                nodeId: id,
+                granterUserId: userId,
+                granteeUserId: guest.userId,
+                role: 'viewer',
+                keyEpoch,
+                shareEnvelope: randomBytes(4565),
+            });
+            if (made.status !== 'ok') throw new Error(made.status);
+            return made.share.id;
+        };
+        const id = await share(d.inbox);
+        const later = await sentIn();
+        if (ended) await drive.revokeShare(workspaceId, id, userId);
+        const said = await marks(await report(d.inbox));
+        for (const { id } of [before, after]) expect(said.get(id)!.linkAlone).toBe(false);
+        expect(said.get(later.id)!.linkAlone).toBe(true);
+    },
+);
 
 test('whose Drive it is may report what a link wrote, not what they wrote over it themselves', async () => {
     const file = await sentIn();
@@ -221,15 +226,15 @@ describe('removing', () => {
         await drive.trashNode(at(purged.id));
         await drive.purgeNode(at(purged.id));
         const reportId = await report(d.inbox);
-        // The folder, the one in its Trash and what is in that; not one deleted for good.
-        expect((await goes(reportId, d.inbox)).peoples).toBe(3);
+        // The one in its Trash and what is in that; not the folder itself, nor one deleted for good.
+        expect((await goes(reportId, d.inbox)).peoples).toBe(2);
         await saved(written);
         const told = await goes(reportId, d.inbox);
-        expect(told.peoples).toBe(4);
+        expect(told.peoples).toBe(3);
         // Being written counts as well, though nothing has changed yet: it would be lost as it arrives.
         await saving(open);
         const now = await goes(reportId, d.inbox);
-        expect(now).toEqual({ ...told, peoples: 5 });
+        expect(now).toEqual({ ...told, peoples: 4 });
 
         expect(await remove(reportId, told, d.inbox)).toBe('changed');
         for (const item of [d.inbox, untouched]) expect(await removed(item)).toBe(false);
@@ -239,18 +244,28 @@ describe('removing', () => {
         expect(await heldByAddLink(on.id)).toEqual([]);
     });
 
+    test('counts a folder in the reported one, and a reported file', async () => {
+        const inner = await d.folder(d.inbox);
+        const file = await sentIn();
+        await saved(file);
+        const whole = await report(d.inbox);
+        expect((await goes(whole, d.inbox)).peoples).toBe(2);
+        expect((await goes(whole, inner)).peoples).toBe(1);
+        expect((await goes(await report(file), file)).peoples).toBe(1);
+    });
+
     test('of a folder says what else is in it that the report doesn’t show, from any link', async () => {
         const reportId = await report(d.inbox);
-        expect(await goes(reportId, d.inbox)).toMatchObject({ peoples: 1, unseen: 0 });
+        expect(await goes(reportId, d.inbox)).toMatchObject({ peoples: 0, unseen: 0 });
         const elsewhere = await d.folder(d.top);
         const moved = await d.takenIn(await d.waiting(on), elsewhere);
         await sentIn();
         await d.takenIn(await d.waiting(await d.link()));
         await into(moved, d.inbox);
-        expect(await goes(reportId, d.inbox)).toMatchObject({ peoples: 1, unseen: 3 });
+        expect(await goes(reportId, d.inbox)).toMatchObject({ peoples: 0, unseen: 3 });
         // What waits to be taken in goes too.
         await d.waiting(on);
-        expect(await goes(reportId, d.inbox)).toMatchObject({ peoples: 1, unseen: 4 });
+        expect(await goes(reportId, d.inbox)).toMatchObject({ peoples: 0, unseen: 4 });
     });
 
     test('is refused once one item was moved out and another in, though there are as many', async () => {

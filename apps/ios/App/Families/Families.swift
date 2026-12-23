@@ -2,7 +2,7 @@ import HushOSKit
 import SwiftUI
 
 /*
- * Families on the phone (docs/groups-mobile-plan.md, iOS 1 and 2): a row per family in Account
+ * Families on the phone (docs/groups-mobile-plan.md, iOS 1 and 2): a row per family in Settings
  * (the web's Families list and sidebar row), the family's page with its folders and members, and
  * each family folder as the same Files list: new folders, uploads, renames, moves and copies
  * within it, and the trash, while this device may write there (the web's areaWrite), and nothing
@@ -305,7 +305,7 @@ extension DriveStore {
     }
 
     /*
-     * Route 2, then every family checked on this phone. Opening Account again within a minute
+     * Route 2, then every family checked on this phone. Opening Settings again within a minute
      * reuses what the last pass found; pulling to refresh always checks. A server without
      * families shows none.
      */
@@ -521,7 +521,7 @@ extension DriveStore {
         // What was kept from it went with its keys.
         offlineVersion += 1
         sayFamilyRemovals()
-        // Its pool and plan, if Account showed them, stop showing: asked afresh, never kept from before.
+        // Its pool and plan, if Settings showed them, stop showing: asked afresh, never kept from before.
         forgetPlan()
         accountGeneration += 1
         Task { await loadAccount() }
@@ -713,10 +713,10 @@ extension DriveStore {
 }
 
 /*
- * Where a stack goes in a family: its folders (from Files' top), its settings (from Account, or from
+ * Where a stack goes in a family: its folders (from Files' top), its settings (from Settings, or from
  * its folders) and a family folder. Pushed by value, as a family folder's own rows push their
  * subfolders (`Opened`): a value link in a view pushed with NavigationLink(destination:) pops that
- * view instead of pushing, so a family folder's subfolders never opened. BrowseView and AccountView
+ * view instead of pushing, so a family folder's subfolders never opened. BrowseView and SettingsView
  * declare the destinations at their stack's root (`familyDestinations`).
  */
 enum FamilyRoute: Hashable {
@@ -868,7 +868,7 @@ extension DriveStore {
 
     /*
      * A leave that landed, for the session: the family shown as removed (or as a wipe that couldn't
-     * finish), its walks dropped, route 2 read again, and Account's plan and storage read again so
+     * finish), its walks dropped, route 2 read again, and Settings' plan and storage read again so
      * the family's pool and plan stop showing.
      */
     private func landLeave(_ groupId: String, _ removed: FamilySync.Revised) async {
@@ -1017,20 +1017,20 @@ extension DriveStore {
 }
 
 
-/* Account's Families: one row per family, opening its settings. Absent on a server without families, or with none. */
-struct FamiliesSection: View {
+/*
+ * Settings' family rows: one per family, opening its settings, with what this person is in it. Somebody in none is
+ * told where one is made, with nothing to press (App Review 3.1.1); no row on a server without families, or before it answered.
+ */
+struct FamilySettingsRows: View {
     @Environment(DriveStore.self) private var store
 
     var body: some View {
         if let list = store.familyList, !list.isEmpty {
-            Section {
-                ForEach(list) { family in
-                    NavigationLink(value: FamilyRoute.settings(family.id)) { FamilyRow(family: family) }
-                        .alpineRow()
-                }
-            } header: {
-                SectionTitle("Families")
+            ForEach(list) { family in
+                NavigationLink(value: FamilyRoute.settings(family.id)) { FamilyRow(family: family) }.alpineRow()
             }
+        } else if store.familiesServed == true {
+            SettingsRow(symbol: "person.2", title: "Family", note: "Made on the web").alpineRow()
         }
     }
 }
@@ -1040,17 +1040,30 @@ private struct FamilyRow: View {
 
     var body: some View {
         HStack(spacing: Alpine.Space.s3) {
-            PersonAvatar(name: family.name, seed: family.id)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(family.name).foregroundStyle(Alpine.ink).lineLimit(1)
-                Text(family.state == "accepted" ? "Waiting to join" : DriveStore.rolesLine(family.roles))
-                    .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1)
+            PersonAvatar(name: family.name, seed: family.id, size: 30)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Alpine.Space.s2) {
+                    Text(family.name).foregroundStyle(Alpine.ink).lineLimit(1)
+                    FamilyStateBadge(groupId: family.id)
+                    Spacer(minLength: 0)
+                    role.lineLimit(1)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(family.name).foregroundStyle(Alpine.ink).lineLimit(2)
+                    role
+                    FamilyStateBadge(groupId: family.id)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Spacer(minLength: 0)
-            FamilyStateBadge(groupId: family.id)
         }
-        .frame(minHeight: Theme.row - 12)
         .contentShape(Rectangle())
+        // The divider starts under the name, as under the other rows, not under the picture's initials.
+        .alignmentGuide(.listRowSeparatorLeading) { _ in 30 + Alpine.Space.s3 }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var role: some View {
+        Text(family.state == "accepted" ? "Waiting to join" : DriveStore.rolesLine(family.roles)).foregroundStyle(Alpine.inkMuted)
     }
 }
 
@@ -1195,7 +1208,7 @@ struct FamilyPage: View {
     let part: Part
     let left: () -> Void
 
-    /* On screen: its settings can be up over its folders, and in Files and Account at once, so only the one seen draws the store's dialogs. */
+    /* On screen: its settings can be up over its folders, and in Files and Settings at once, so only the one seen draws the store's dialogs. */
     @State private var shown = false
 
     private var summary: GroupSummary? { store.familyList?.first { $0.id == groupId } }
@@ -1315,7 +1328,7 @@ struct FamilyPage: View {
         .sheet(isPresented: Binding(get: { shown && part == .settings && store.leaving?.groupId == groupId }, set: { if !$0 { store.dismissLeave() } })) {
             LeaveFamilySheet(name: name, members: store.familyDetails[groupId]?.members).environment(store)
         }
-        // Left: back to Files' or Account's own page.
+        // Left: back to Files' or Settings' own page.
         .onChange(of: store.leftFamily) { _, gone in if gone?.groupId == groupId { left() } }
         .sheet(item: $checking) { check in
             if let summary {

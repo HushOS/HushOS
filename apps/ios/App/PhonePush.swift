@@ -6,7 +6,7 @@ import UserNotifications
 
 /*
  * Notifications on this iPhone, the app's side (PushNotifications in HushOSKit holds the rest):
- * asking iOS for the APNs token, handing it on when Account's "On this phone" is turned on and at
+ * asking iOS for the APNs token, handing it on when Settings' Notifications switch is turned on and at
  * every signed-in start (a token iOS replaced is registered again), and where a tapped notice goes.
  * iOS's permission is asked once per account by itself, on the drive's screen once it settles
  * after a sign-in or sign-up (`askOnce`, PushAsk), and otherwise only from that switch.
@@ -23,7 +23,7 @@ final class PhonePush {
     /* Which request a timeout belongs to: an earlier one's never fails a later request. */
     @ObservationIgnored private var round = 0
     @ObservationIgnored private var catchingUp = false
-    /* Moves when the asking turned notifications on, so Account's switch reads again. */
+    /* Moves when the asking turned notifications on, so Settings' switch reads again. */
     var changed = 0
 
     struct RegistrationFailed: Error {}
@@ -81,7 +81,7 @@ final class PhonePush {
             _ = try? await center.requestAuthorization(options: [.alert, .sound])
         }
         guard await Self.authorized else {
-            throw PushNotifications.PushError.refused("Turn on notifications for HushOS in Settings, then try again.")
+            throw PushNotifications.PushError.refused("Turn on notifications for HushOS in \(PhoneSettings.name), then try again.")
         }
         let token: Data
         do {
@@ -230,10 +230,10 @@ final class PhonePush {
 }
 
 /*
- * Account → Notifications, the web's AccountNotifications: whether this iPhone gets them, and the
- * two kinds a person can turn off. Security notices always come. Hidden on a server with
- * notifications off, or one whose pushes can't reach this app (no relay, or not HushOS's). The
- * state lives here and Account loads it (a section that draws nothing never runs its own task).
+ * Settings → Notifications (NotificationsView), the web's AccountNotifications: whether this iPhone gets
+ * them, and the two kinds a person can turn off. Security notices always come. Its row is hidden on a server
+ * with notifications off, or one whose pushes can't reach this app (no relay, or not HushOS's). The state
+ * lives here and Settings loads it, for the row's On or Off and for the page.
  */
 @MainActor
 @Observable
@@ -244,6 +244,7 @@ final class NotificationSettings {
     var phone = false
     var busy = false
     var problem: String?
+    var available: Bool { toggles != nil && relay != nil }
 
     func load() async {
         // A sideloaded build can't get pushes (its profile grants no aps-environment): nothing to show.
@@ -295,38 +296,4 @@ final class NotificationSettings {
             problem = "Your notification settings weren’t saved. Please try again."
         }
     }
-}
-
-struct NotificationsSection: View {
-    let model: NotificationSettings
-
-    var body: some View {
-        if let toggles = model.toggles, model.relay != nil {
-            Section {
-                Toggle(isOn: Binding(get: { model.phone }, set: { on in Task { await model.setPhone(on) } })) {
-                    label("On this phone")
-                }
-                .disabled(model.busy)
-                .tint(Alpine.primaryFill)
-                .alpineRow()
-                Toggle(isOn: Binding(get: { toggles.shared }, set: { on in Task { await model.set(\.shared, on) } })) {
-                    label("Shared with you")
-                }
-                .tint(Alpine.primaryFill)
-                .alpineRow()
-                Toggle(isOn: Binding(get: { toggles.family }, set: { on in Task { await model.set(\.family, on) } })) {
-                    label("Family invitations and requests")
-                }
-                .tint(Alpine.primaryFill)
-                .alpineRow()
-            } header: {
-                SectionTitle("Notifications")
-            } footer: {
-                if let problem = model.problem { Text(problem).foregroundStyle(Alpine.danger) }
-            }
-        }
-    }
-
-    /* A switch says what it is for in its label, and has no line beneath. */
-    private func label(_ title: String) -> some View { Text(title).foregroundStyle(Alpine.ink) }
 }

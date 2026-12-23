@@ -563,7 +563,7 @@ object PushNotices {
 
 /*
  * What a tapped notice opens (iOS's PushOpening), written into its intent with the notice (PushService, the catch-up) and
- * read back on the tap (MainActivity): Devices, Account, Shared, the families in Account, the app as it was, or for a
+ * read back on the tap (MainActivity): Devices, Settings, Shared, the family in Settings, the app as it was, or for a
  * `family-waiting` event its family's page with Let them in open for whoever it names (`waiting`), or, on an event from
  * before it named anyone, for whoever has waited longest (letInTarget).
  */
@@ -612,7 +612,7 @@ sealed interface PushOpening {
             return Plain(open.takeIf { it in PLAIN } ?: "app")
         }
 
-        /* The screen's `letin:` request read back (AccountScreen): the family and who waits, ids only, else null. */
+        /* The screen's `letin:` request read back (SettingsScreen): the family and who waits, ids only, else null. */
         fun fromRequest(request: String): LetIn? {
             val parts = request.takeIf { it.startsWith("letin:") }?.removePrefix("letin:")?.split(":") ?: return null
             if (parts.size != 2 || !isId(parts[0])) return null

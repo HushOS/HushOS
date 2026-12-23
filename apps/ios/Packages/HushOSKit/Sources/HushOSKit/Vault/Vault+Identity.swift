@@ -27,26 +27,13 @@ extension Auth {
     }
 
     /*
-     * A contact's whole succession chain, from their first identity to the current one. Always
+     * A contact's whole chain of links, from their first identity to the current one. Always
      * the whole chain: asking from the pinned version would tell the server which version this
      * person pinned. The checker finds where the pin's keys join it.
      */
-    static func succession(of userId: String, as owner: SharedKeychain.Session? = nil) async throws -> [SuccessionLink] {
+    static func succession(of userId: String, as owner: SharedKeychain.Session? = nil) async throws -> [IdentityLink] {
         let reply = try await call("/api/auth/contacts/\(userId.lowercased())/succession?from=1", as: owner)
-        return (reply["links"] as? [[String: Any]] ?? []).map { link in
-            SuccessionLink(
-                oldKeyVersion: (link["oldKeyVersion"] as? NSNumber)?.uint64Value ?? 0,
-                newKeyVersion: (link["newKeyVersion"] as? NSNumber)?.uint64Value ?? 0,
-                oldEncryptionPublicKey: link["oldEncryptionPublicKey"] as? String ?? "",
-                oldSigningPublicKey: link["oldSigningPublicKey"] as? String ?? "",
-                oldMlDsaPublicKey: link["oldMlDsaPublicKey"] as? String ?? "",
-                newEncryptionPublicKey: link["newEncryptionPublicKey"] as? String ?? "",
-                newSigningPublicKey: link["newSigningPublicKey"] as? String ?? "",
-                newMlDsaPublicKey: link["newMlDsaPublicKey"] as? String ?? "",
-                newKemPublicKey: link["newKemPublicKey"] as? String ?? "",
-                signature: link["signature"] as? String ?? ""
-            )
-        }
+        return try identityLinksRead(json: String(decoding: JSONSerialization.data(withJSONObject: reply["links"] as? [Any] ?? []), as: UTF8.self))
     }
 }
 

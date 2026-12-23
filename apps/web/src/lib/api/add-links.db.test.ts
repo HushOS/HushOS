@@ -166,6 +166,8 @@ const visitor = (token: string) => {
             edge.call('POST', '/add-links/visits', { pass: b64(pass), ticket }, as),
         send: (method: 'POST' | 'DELETE', path: string, body: object) =>
             edge.call(method, `/add-links/files${path}`, body, as),
+        report: (body: object, cookie?: string) =>
+            edge.call('POST', '/add-links/reports', body, { ...as, cookie }),
     };
 };
 /* What the page works out from the reply, the address's secret and what the sender typed. */
@@ -213,6 +215,68 @@ test('a stranger with the address and the password opens what the maker’s devi
         status: 403,
         body: { code: 'forbidden' },
     });
+});
+
+test('a stranger reports the page with its title as the server has it, and nothing of the folder', async () => {
+    const who = await someone();
+    const { link, secret, token } = await madeBy(who);
+    const operator = await helpers.createTestAccount();
+    await helpers.createTestIdentity(operator.userId);
+    await helpers.setTestAdmin(operator.userId);
+    const { body: opened } = await visitor(token).open();
+    const seen = await page({ body: opened } as Reply, secret, PASSWORD);
+    const { ticket } = (await visitor(token).visit(seen.pass)).body;
+    const made = async (over: object = {}) => {
+        const { id, seed } = await newId('report', who.workspaceId);
+        return {
+            id,
+            reportIdSeed: seed,
+            ticket,
+            title: opened.link.title,
+            category: 'malware',
+            reason: 'It asks for passports.',
+            reporterEmail: null,
+            keys: [{ operatorUserId: operator.userId, keyEnvelope: b64(randomBytes(1224)) }],
+            ...over,
+        };
+    };
+    const rows = () => edge.db.select().from(edge.schema.driveReports);
+    const refused = [
+        // The path and the token alone, as somebody without the password has them.
+        [await made({ ticket: b64(randomBytes(72)) }), undefined, 403],
+        [await made({ title: b64(randomBytes(442)) }), undefined, 409],
+        [
+            await made({
+                keys: [{ operatorUserId: who.userId, keyEnvelope: b64(randomBytes(1224)) }],
+            }),
+            undefined,
+            409,
+        ],
+        [await made(), who.cookie, 409],
+        // An id made for somebody else's workspace.
+        [await made({ reportIdSeed: (await newId('report', randomUUID())).seed }), undefined, 400],
+    ] as const;
+    for (const [body, cookie, status] of refused)
+        expect((await visitor(token).report(body, cookie)).status).toBe(status);
+    expect(await rows()).toEqual([]);
+
+    const sent = await made();
+    expect((await visitor(token).report(sent)).body).toEqual({
+        report: { id: sent.id },
+        duplicate: false,
+    });
+    const [row] = await rows();
+    expect(row).toMatchObject({ linkId: link.id, nodeId: null, reporterUserId: null });
+    expect(b64(row!.pageTitle!)).toBe(opened.link.title);
+
+    // Again is the same report, until this address has sent twenty in the hour.
+    const again = await made();
+    const statuses: number[] = [];
+    while (statuses.length < 20 && statuses.at(-1) !== 429)
+        statuses.push((await visitor(token).report(again)).status);
+    expect(statuses[0]).toBe(200);
+    expect(statuses.at(-1)).toBe(429);
+    expect(await rows()).toHaveLength(1);
 });
 
 /* A file of 1 MB sent through the link by a stranger who has the password. */

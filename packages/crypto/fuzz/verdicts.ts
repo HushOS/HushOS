@@ -63,6 +63,7 @@ import {
 import { checkGroupPin, pinVerified, type GroupPin } from '../src/trust/pins';
 import { judgeKept, keptRef, type KeptInput } from '../src/drive/kept';
 import { judgeLook, type LookInput } from '../src/drive/look';
+import { judgeReplaced, settleReplaced, type ReplacedInput } from '../src/drive/replaced';
 import { openShareKey, type ShareContext } from '../src/drive/shares';
 import {
     keysStatement,
@@ -190,6 +191,7 @@ export const TARGETS = [
     'recovery_phrase',
     'photo',
     'look',
+    'replaced',
 ] as const;
 export type Target = (typeof TARGETS)[number];
 
@@ -2186,6 +2188,8 @@ export async function verdict(target: Target, data: Uint8Array): Promise<Verdict
             return photo(data);
         case 'look':
             return withJson(data, look);
+        case 'replaced':
+            return withJson(data, replaced);
     }
 }
 
@@ -2301,19 +2305,20 @@ const isKeptItem = fields({
         }),
     ),
 });
+const isSteps = every(
+    fields({
+        nodeId: isText,
+        keyEpoch: u64,
+        keyEnvelope: isText,
+        parentId: (value) => value === null || isText(value),
+        parentKeyEpoch: u64,
+        previous: isFlag,
+    }),
+);
 const isKeptPage = fields({
     items: every(isKeptItem),
     above: every(isKeptItem),
-    steps: every(
-        fields({
-            nodeId: isText,
-            keyEpoch: u64,
-            keyEnvelope: isText,
-            parentId: (value) => value === null || isText(value),
-            parentKeyEpoch: u64,
-            previous: isFlag,
-        }),
-    ),
+    steps: isSteps,
     cut: isFlag,
 });
 
@@ -2448,6 +2453,126 @@ async function look(value: Doc): Promise<Verdict | undefined> {
                 })),
             };
         },
+    );
+}
+
+const isReplacedPage = (value: unknown) =>
+    isKeptPage(value) &&
+    fields({
+        replacedSteps: isSteps,
+        items: every(
+            fields({
+                versions: every(
+                    fields({
+                        id: isText,
+                        objectId: isText,
+                        contentSuite: (suite) => whole(suite) && (suite as number) < 2 ** 32,
+                        contentKeyEnvelope: isText,
+                        unopened: isMark,
+                    }),
+                ),
+                replaced: fields({
+                    keys: every(
+                        fields({
+                            keyEpoch: u64,
+                            keyEnvelope: isText,
+                            parentId: isText,
+                            parentKeyEpoch: u64,
+                        }),
+                    ),
+                    parts: every(
+                        fields({
+                            metadataVersion: maybe(u64),
+                            versionId: maybe(isText),
+                            keyEpoch: u64,
+                            envelope: isText,
+                            // As the cases have them, or as the server does.
+                            replacedBy: every((by) => isText(by) || isPerson(by)),
+                        }),
+                    ),
+                }),
+            }),
+        ),
+    })(value);
+
+/*
+ * What a manager's device makes of what a key change's batch replaced
+ * (crates/hushos-core/fixtures/replaced-cases.md): the verdicts, what is asked with the keys of what is
+ * held, and what follows from every answer. Invariants as the core's target states.
+ */
+async function replaced(value: Doc): Promise<Verdict | undefined> {
+    const input = judgeInput(value);
+    if (!input || !(value.changing == null || isFlag(value.changing))) return undefined;
+    if (!isReplacedPage(value.page)) return refused;
+    const sent = value.page as ReplacedInput['page'];
+    const page: ReplacedInput['page'] = {
+        ...sent,
+        items: sent.items.map((item) => ({
+            ...item,
+            replaced: {
+                ...item.replaced,
+                parts: item.replaced.parts.map((part) => ({
+                    ...part,
+                    metadataVersion: part.metadataVersion ?? null,
+                    versionId: part.versionId ?? null,
+                    replacedBy: part.replacedBy.map((by: string | { id: string }) =>
+                        typeof by === 'string' ? by : by.id,
+                    ),
+                })),
+            },
+        })),
+    };
+    const files = ['present', 'kept', 'neither', 'unreachable', 'signed'] as const;
+    const names = [
+        [false, false],
+        [false, true],
+        [true, false],
+        [true, true],
+    ] as const;
+    return either(
+        () => judgeReplaced({ ...input, page, changing: value.changing === true }),
+        ({ verdicts, asks, held }) => ({
+            verdicts,
+            asks: asks.map((ask) => {
+                const had = held.get(ask.id)!;
+                const settled = files.flatMap((file) =>
+                    names.map(([attested, holds]) => {
+                        const verdict = settleReplaced(ask, {
+                            name: { attested, holds },
+                            versions: Object.fromEntries(ask.versions.map(({ id }) => [id, file])),
+                        });
+                        invariant(
+                            verdict.do === 'wait' || !ask.versions.length || file !== 'unreachable',
+                            'decided of a file that wasn’t asked',
+                        );
+                        if (verdict.do === 'put-back') {
+                            invariant(
+                                verdict.versions.every((id) =>
+                                    ask.versions.some((version) => version.id === id),
+                                ),
+                                'put back a record nothing was asked of',
+                            );
+                            invariant(
+                                verdict.name === null || !attested,
+                                'put back a name over its writer’s own',
+                            );
+                        }
+                        return verdict;
+                    }),
+                );
+                return {
+                    ask,
+                    keys: {
+                        key: had.key && encode(had.key),
+                        name: had.name && encode(had.name.key),
+                        versions: Object.fromEntries(
+                            [...had.versions].map(([id, { key }]) => [id, encode(key)]),
+                        ),
+                    },
+                    settled,
+                };
+            }),
+        }),
     );
 }
 

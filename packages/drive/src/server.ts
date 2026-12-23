@@ -3153,7 +3153,7 @@ function reportView(report: ReportRow, uploaderSuspended = false) {
         id: report.id,
         workspaceId: report.workspaceId,
         nodeId: report.nodeId,
-        nodeKind: report.nodeKind,
+        nodeKind: report.nodeKind ?? ('page' as const),
         keyEpoch: report.keyEpoch,
         via: viaOf(report),
         category: report.category,
@@ -3279,29 +3279,78 @@ export async function reportOperators() {
     return { operators: operators.map(servedOperator) };
 }
 
-export async function fileReport(
-    /* `network` is what the hourly limit counts; `address` is exactly where the report came from. */
-    actor: { userId: string | null; address: string; network: string },
-    input: {
-        id: string;
-        reportIdSeed?: string;
-        workspaceId: string;
-        nodeId: string;
-        keyEpoch: number;
-        category: ReportCategory;
-        reason: string;
-        via: { link: string } | { share: true };
-        reporterEmail: string | null;
-        keys: { operatorUserId: string; keyEnvelope: string }[];
-    },
-) {
-    // Derived in the reported item's workspace, which the access checks below hold the request to.
-    requireMadeFor(input.workspaceId, [{ kind: 'report', id: input.id, seed: input.reportIdSeed }]);
+/* `network` is what the hourly limit counts; `address` is exactly where the report came from. */
+export type Reporter = { userId: string | null; address: string; network: string };
+/* What every report says, whatever it is about. */
+export type ReportInput = {
+    id: string;
+    reportIdSeed?: string;
+    category: ReportCategory;
+    reason: string;
+    reporterEmail: string | null;
+    keys: { operatorUserId: string; keyEnvelope: string }[];
+};
+
+export async function limitReports(actor: Reporter) {
     const limits = [hashToken(`report:address:${actor.network}`)];
     if (actor.userId) limits.push(hashToken(`report:user:${actor.userId}`));
     for (const key of limits)
         if (!(await authRepository.consumeRateLimit(key, REPORTS_PER_HOUR, 3600_000)))
             throw new DriveError('conflict', 'Too many reports. Please try again later.', 429);
+}
+
+export function reportFiling(actor: Reporter, input: ReportInput): reportsRepository.ReportFiling {
+    const reason = input.reason.trim();
+    if (!reason) throw new DriveError('invalid', 'Say what is wrong with it.');
+    return {
+        id: input.id,
+        category: input.category,
+        reason,
+        reporterUserId: actor.userId,
+        reporterEmail: actor.userId ? null : input.reporterEmail?.trim() || null,
+        // For one open report per address and thing: keyed under the server hash key, never in
+        // the database, since a plain hash of an IPv4 address is undone in seconds. Released with the report.
+        reporterAddressHash: actor.userId ? null : keyedHash(`report:reporter:${actor.address}`),
+        keys: input.keys.map((key) => ({
+            operatorUserId: key.operatorUserId,
+            keyEnvelope: reportEnvelope(key.keyEnvelope),
+        })),
+    };
+}
+
+/* What a reporter is told, whatever they reported. */
+export function reportFiled(
+    result:
+        | { status: 'stale' | 'operators-changed' | 'conflict' }
+        | { status: 'duplicate'; reportId: string }
+        | { status: 'ok'; report: { id: string } },
+) {
+    switch (result.status) {
+        case 'stale':
+            throw stale();
+        case 'operators-changed':
+            throw operatorsChanged();
+        case 'conflict':
+            throw new DriveError('conflict', 'A report with this id already exists.', 409);
+        case 'duplicate':
+            return { report: { id: result.reportId }, duplicate: true };
+        case 'ok':
+            return { report: { id: result.report.id }, duplicate: false };
+    }
+}
+
+export async function fileReport(
+    actor: Reporter,
+    input: ReportInput & {
+        workspaceId: string;
+        nodeId: string;
+        keyEpoch: number;
+        via: { link: string } | { share: true };
+    },
+) {
+    // Derived in the reported item's workspace, which the access checks below hold the request to.
+    requireMadeFor(input.workspaceId, [{ kind: 'report', id: input.id, seed: input.reportIdSeed }]);
+    await limitReports(actor);
 
     let linkId: string | null = null;
     let shareId: string | null = null;
@@ -3323,41 +3372,16 @@ export async function fileReport(
             throw new DriveError('invalid', 'You cannot report your own files.', 409);
         shareId = access.shareId;
     }
-    const reason = input.reason.trim();
-    if (!reason) throw new DriveError('invalid', 'Say what is wrong with it.');
     const result = await reportsRepository.createReport({
-        id: input.id,
+        ...reportFiling(actor, input),
         workspaceId: input.workspaceId,
         nodeId: input.nodeId,
         keyEpoch: input.keyEpoch,
         linkId,
         shareId,
-        category: input.category,
-        reason,
-        reporterUserId: actor.userId,
-        reporterEmail: actor.userId ? null : input.reporterEmail?.trim() || null,
-        // For one open report per address and node: keyed under the server hash key, never in
-        // the database, since a plain hash of an IPv4 address is undone in seconds. Released with the report.
-        reporterAddressHash: actor.userId ? null : keyedHash(`report:reporter:${actor.address}`),
-        keys: input.keys.map((key) => ({
-            operatorUserId: key.operatorUserId,
-            keyEnvelope: reportEnvelope(key.keyEnvelope),
-        })),
     });
-    switch (result.status) {
-        case 'not-found':
-            throw notFound();
-        case 'stale':
-            throw stale();
-        case 'operators-changed':
-            throw operatorsChanged();
-        case 'conflict':
-            throw new DriveError('conflict', 'A report with this id already exists.', 409);
-        case 'duplicate':
-            return { report: { id: result.reportId }, duplicate: true };
-        case 'ok':
-            return { report: { id: result.report.id }, duplicate: false };
-    }
+    if (result.status === 'not-found') throw notFound();
+    return reportFiled(result);
 }
 
 /* The operator's side. Every function takes an operator the caller has already checked. */
@@ -3428,16 +3452,19 @@ export async function reportRemoval(reportId: string, nodeIds: string[]) {
 const notInReport = () =>
     new DriveError('not-found', 'This report has no such item. Refresh and try again.', 404);
 
-/* Hands the operator their sealed key and the reported node; every open is on the record. */
+/* Hands the operator their sealed key and what was reported, an item or a page; every open is on the record. */
 export async function openReport(operatorUserId: string, reportId: string) {
     const found = await loadHeldReport(reportId);
-    const item = await reportsRepository.getReportItem(reportId, found.report.nodeId);
-    if (!item) throw reportGone();
+    const { nodeId, linkId, pageTitle } = found.report;
+    const item = nodeId && (await reportsRepository.getReportItem(reportId, nodeId));
+    const page = linkId && pageTitle ? { linkId, title: b64(pageTitle) } : null;
+    if (!item && !page) throw reportGone();
     const keyEnvelope = await reportsRepository.getReportKey(reportId, operatorUserId);
     await reportsRepository.addReportEvent(reportId, operatorUserId, 'viewed');
     return {
         report: reportView(found.report, Boolean(found.uploader?.suspendedAt)),
-        node: reportItemView(item, found.report.workspaceId),
+        node: item ? reportItemView(item, found.report.workspaceId) : null,
+        page,
         keyEnvelope: keyEnvelope ? b64(keyEnvelope) : null,
     };
 }
@@ -3516,7 +3543,7 @@ export async function requestEvidence(operatorUserId: string, reportId: string) 
             throw new DriveError(
                 'conflict',
                 result.evidenceStatus === 'skipped'
-                    ? 'No evidence store is configured on this instance, so there is no copy to fetch.'
+                    ? 'No copy was made: this instance has no evidence store, or a page was reported.'
                     : result.evidenceStatus === 'purged'
                       ? 'The evidence copy was deleted when this report was released.'
                       : 'The evidence copy is not complete yet. Try again in a few minutes.',
@@ -3569,11 +3596,13 @@ export async function recordPacket(operatorUserId: string, reportId: string) {
 export type ReportResolution =
     | { status: 'dismissed'; hold: boolean }
     | { status: 'removed'; hold: boolean; nodeIds: string[]; peoples: number; latest: number }
+    | { status: 'link-ended'; hold: boolean }
     | { status: 'filed'; filedWith: string; filedReference: string | null };
 
 /*
  * Closes an open report. Removal takes the items named down with it: trashed, unrestorable, every
  * share and link on them revoked. Refused when something came or changed since the operator was told.
+ * Of a page, only the link ends.
  */
 export async function resolveReport(
     operatorUserId: string,
@@ -3585,6 +3614,8 @@ export async function resolveReport(
     if (result.status === 'released') throw reportReleased();
     if (result.status === 'closed') throw reportClosed();
     if (result.status === 'not-in-report') throw notInReport();
+    if (result.status === 'other-kind')
+        throw new DriveError('invalid', 'This can’t be done with this report.');
     if (result.status === 'changed')
         throw new DriveError(
             'stale',
@@ -4015,14 +4046,23 @@ export async function rotateNodes(
         nodes: nodes.map(rotatedNodeInput),
     });
     // Each node is its own transaction: the ones before a refused one stand, and say so.
-    if (results.some((result) => result.status === 'bad-signature'))
-        throw badSignature({ results });
+    const some = (status: string) => results.some((result) => result.status === status);
+    // Never answered for the one node: on this error the web and Android open the account's keys again,
+    // which may have been replaced on another device, and the next try is signed by those. A 200 with it
+    // on the node would leave them signing with the old ones, and every node of theirs refused. Looked
+    // at first: a device told to wait would sign with the same keys when it comes back.
+    if (some('bad-signature')) throw badSignature({ results });
     // A manager's device is putting something back in this change: anybody's again when it is done, or
     // left it.
-    if (results.some((result) => result.status === 'repair')) throw rotatingElsewhere({ results });
+    if (some('repair')) throw rotatingElsewhere({ results });
     // A record signed in a form this server does not take there (a legacy re-seal of a re-keyed
-    // record, or a family folder's record re-signed as the walker's): an older client.
-    if (results.some((result) => result.status === 'unsupported'))
+    // record, or a family folder's record re-signed as the walker's): an older client. The node keeps
+    // the key it had and says so for itself, the change stays open for it, and the client goes on with
+    // the others. One that has its new key and was sent another (`againAt`) is an error: released
+    // clients count on it there.
+    // By place, as a batch may hold a node twice: the results are in the order of `nodes`.
+    const again = (at: number) => nodes[at]?.rotated?.againAt != null;
+    if (results.some(({ status }, at) => status === 'unsupported' && again(at)))
         throw new DriveError('unsupported', 'Update HushOS to replace these keys.', 409, {
             results,
         });

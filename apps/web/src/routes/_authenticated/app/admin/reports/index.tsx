@@ -15,7 +15,7 @@ import {
     categoryLabel,
     describeDue,
     reportsQueryOptions,
-    STATUS_LABELS,
+    statusLabel,
 } from '@/lib/admin/reports';
 import type { ReportCategory, ReportStatus } from '@hushos/drive/api';
 import { REPORT_CATEGORIES } from '@hushos/drive/api';
@@ -205,17 +205,21 @@ function ReportsPage() {
                                                 <td className={cell}>
                                                     {report.nodeKind === 'folder'
                                                         ? `folder · ${report.itemCount - 1} inside`
-                                                        : 'file'}
+                                                        : report.nodeKind}
                                                     {report.itemsTruncated ? ' (partial)' : ''}
                                                     {report.via ? ` · via ${report.via}` : ''}
                                                 </td>
                                                 <td className={cell}>
                                                     {report.uploader.email ?? '-'}
                                                 </td>
-                                                <td className={cell}>{report.evidenceStatus}</td>
+                                                <td className={cell}>
+                                                    {report.nodeKind === 'page'
+                                                        ? '-'
+                                                        : report.evidenceStatus}
+                                                </td>
                                                 <td className={cell}>
                                                     <Badge variant={statusTone[report.status]}>
-                                                        {STATUS_LABELS[report.status]}
+                                                        {statusLabel(report)}
                                                         {report.heldAt ? ' · held' : ''}
                                                     </Badge>
                                                 </td>

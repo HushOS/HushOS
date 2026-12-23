@@ -17,7 +17,7 @@ final class BackgroundAccess {
 
     /* The question on screen, when a transfer has just started and something is off. */
     var asking = false
-    /* Bumped when the app comes back from Settings, so the Account lines redraw. */
+    /* Bumped when the app comes back from Settings, so the lines in Advanced redraw. */
     var version = 0
 
     private static let notNowKey = "background.notNow"
@@ -107,7 +107,7 @@ struct BackgroundAccessSheet: View {
             HStack(spacing: Alpine.Space.s2) {
                 if access.settingsHelps {
                     Button { access.notNow() } label: { Text("Not now").frame(maxWidth: .infinity) }.buttonStyle(SecondaryCapsuleStyle())
-                    Button { access.openSettings() } label: { Text("Open Settings").frame(maxWidth: .infinity) }.buttonStyle(PrimaryCapsuleStyle())
+                    Button { access.openSettings() } label: { Text(PhoneSettings.open).frame(maxWidth: .infinity) }.buttonStyle(PrimaryCapsuleStyle())
                 } else {
                     Button { access.notNow() } label: { Text("OK").frame(maxWidth: .infinity) }.buttonStyle(PrimaryCapsuleStyle())
                 }
@@ -124,7 +124,7 @@ struct BackgroundAccessSheet: View {
     }
 }
 
-/* Account › Advanced: each setting's state, quietly, with Open Settings when one is off. */
+/* Settings › Advanced, This phone: what iOS lets HushOS do while you're away, and the way to the phone's settings when something is off. */
 struct BackgroundAccessSection: View {
     @State private var access = BackgroundAccess.shared
 
@@ -141,12 +141,12 @@ struct BackgroundAccessSection: View {
             }
             line("Live Activities", on: !access.activitiesOff)
             // Only then does HushOS notify, when transfers end while it's in the background.
-            if access.activitiesOff { line("Notifications", on: access.notifications == .authorized || access.notifications == .provisional) }
+            if access.activitiesOff, access.notificationsOff { line("Notifications", on: false) }
             if access.settingsHelps {
-                Button("Open Settings") { access.openSettings() }.foregroundStyle(Alpine.primary).alpineRow()
+                Button(PhoneSettings.open) { access.openSettings() }.foregroundStyle(Alpine.primary).alpineRow()
             }
         } header: {
-            SectionTitle("While you’re away")
+            SectionTitle(UIDevice.current.userInterfaceIdiom == .pad ? "This iPad" : "This phone")
         }
     }
 

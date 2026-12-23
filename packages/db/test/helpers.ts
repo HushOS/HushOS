@@ -142,6 +142,29 @@ export async function ownFeed(input: { workspaceId: string; since: number; limit
     return read;
 }
 
+/*
+ * `run` with one connection left in the pool. What asks for a second while it has a transaction open
+ * waits for ever there, as a server does once enough requests do so at the same time.
+ */
+export async function onLastConnection<T>(run: () => Promise<T>) {
+    const pool = db.$client;
+    const others = await Promise.all(
+        Array.from({ length: pool.options.max - 1 }, () => pool.connect()),
+    );
+    const running = run();
+    try {
+        return await Promise.race([
+            running,
+            new Promise<never>((_, reject) => {
+                setTimeout(() => reject(new Error('It waits for a second connection.')), 4000);
+            }),
+        ]);
+    } finally {
+        for (const other of others) other.release();
+        await running.catch(() => {});
+    }
+}
+
 export async function closeDatabase() {
     await db.$client.end();
 }
@@ -353,6 +376,41 @@ export async function storeTestIdentity(
         encryptedMlDsaSeed: randomBytes(48),
         keysSignature: b(served.keysSignature),
     });
+}
+
+/* The person's keys replaced by `next`, vouched for by `link`'s signatures, as POST /identity/succession leaves it. */
+export async function replaceTestIdentity(
+    userId: string,
+    next: Parameters<typeof storeTestIdentity>[1],
+    link: { signature: string; consent?: string },
+) {
+    const b = (value: string) => Buffer.from(value, 'base64url');
+    const [current] = await db
+        .select()
+        .from(accountIdentities)
+        .where(eq(accountIdentities.userId, userId));
+    await db.insert(accountIdentityHistory).values({
+        ...current!,
+        replacedByKeyVersion: next.keyVersion,
+        newEncryptionPublicKey: b(next.encryptionPublicKey),
+        newSigningPublicKey: b(next.signingPublicKey),
+        newKemPublicKey: b(next.kemPublicKey),
+        newMlDsaPublicKey: b(next.mlDsaPublicKey),
+        successionSignature: b(link.signature),
+        ...(link.consent ? { successionConsent: b(link.consent) } : {}),
+    });
+    await db.delete(accountIdentities).where(eq(accountIdentities.userId, userId));
+    await storeTestIdentity(userId, next);
+}
+
+/* The person's keys made anew after a reset, with nothing kept of the ones before. */
+export async function resetTestIdentity(
+    userId: string,
+    next: Parameters<typeof storeTestIdentity>[1],
+) {
+    await db.delete(accountIdentityHistory).where(eq(accountIdentityHistory.userId, userId));
+    await db.delete(accountIdentities).where(eq(accountIdentities.userId, userId));
+    await storeTestIdentity(userId, next);
 }
 
 /*

@@ -127,7 +127,7 @@ struct BrowseView: View {
  * A folder as the board draws it: a large title with Add and More in the bar, the
  * access banner when it is shared, then one card of 56pt rows that say who can open
  * each thing. Selecting swaps the tab bar for a labelled toolbar. Trash lives in
- * Account (the user's call over the board, which put it here).
+ * Settings (the user's call over the board, which put it here).
  */
 struct FolderView: View {
     @Environment(DriveStore.self) private var store
@@ -263,6 +263,11 @@ struct FolderView: View {
         .onChange(of: folderId == store.rootId && !children.isEmpty, initial: true) { _, shown in
             if shown { FirstRows.shown("Files") }
         }
+        // A family folder's own time to its rows; on the screen again after another, it opens again.
+        .onAppear { if family { FamilyMarks.opened(folderId, rows: store.folders[folderId]?.count) } }
+        .onChange(of: family) { _, now in if now { FamilyMarks.opened(folderId, rows: store.folders[folderId]?.count) } }
+        .onChange(of: store.folders[folderId]?.count) { _, rows in if let rows { FamilyMarks.shown(folderId, rows: rows) } }
+        .onDisappear { FamilyMarks.left(folderId) }
         .alpineGrouped()
         .screenChrome(title: headerTitle, root: isRoot) { headerActions }
         // "Search in Lisbon 2026": this folder and the ones inside it, in the system's field under the bar as in

@@ -46,7 +46,7 @@ async function visited(tx: Tx, visit: Visit) {
  * The same for a request that writes: under the drive's lock, then the link's, the order in which
  * every act that ends one takes them. So two uploads never both take the last of the space.
  */
-async function visitedLocked(tx: Tx, visit: Visit) {
+export async function visitedLocked(tx: Tx, visit: Visit) {
     const [on] = await tx
         .select({ workspaceId: driveAddLinks.workspaceId })
         .from(driveAddLinks)

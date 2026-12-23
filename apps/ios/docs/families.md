@@ -145,8 +145,8 @@ Files: `Drive/OfflineFamilies.swift` (the records), `Families/FamilyKeeps.swift`
 ## Family screens
 
 - `App/Families/Families.swift`.
-- A family has two pages, `FamilyPage` with a `Part`: its folders, which Files' top row opens (`FamilyPlaceRow`, above this person's own folders), and its settings, which the folders' gear and Account's Families section open. Both are hidden on a server without families or with none. A pass within a minute is reused; pull to refresh always checks.
-    - Pushed by value (`FamilyRoute`), the destinations declared at the stack's root in `BrowseView` and `AccountView` (`familyDestinations`). `DriveStore.familyToOpen` names the page to open: `.folders` goes to Files (a join), `.settings` to Account (a "waiting to join" notice).
+- A family has two pages, `FamilyPage` with a `Part`: its folders, which Files' top row opens (`FamilyPlaceRow`, above this person's own folders), and its settings, which the folders' gear and the family's row in Settings open. Both are hidden on a server without families; with none, Settings' row says where one is made. A pass within a minute is reused; pull to refresh always checks.
+    - Pushed by value (`FamilyRoute`), the destinations declared at the stack's root in `BrowseView` and `SettingsView` (`familyDestinations`). `DriveStore.familyToOpen` names the page to open: `.folders` goes to Files (a join), `.settings` to Settings (a "waiting to join" notice).
     - The settings can be on screen over the folders, and in both tabs at once. The dialogs' state is the store's, so a page presents them only while it is the one seen (`FamilyPage.shown`); each dialog belongs to one part.
     - A leave (`LeftFamily`) takes both tabs' stacks back to their own page: the family's pages see it, and `BrowseView` itself for a family folder a link opened (Info's Folder), which has no family page under it.
     - The count on Files' row is who waits to be let in (`waitingInFamily`), read once a minute while Files' top is on screen (`countWaiting`), a manager's only.
@@ -223,7 +223,7 @@ See `docs/optional-verification.md` 3.4, 7.2.
 
 ## Leaving
 
-[The rules](../../../docs/families-clients.md#leaving) are shared. Leave family sits last on the family page (`GroupsAPI.leave`, `FamilySync.leave`), held back by `FamilyLeave.blocker`. The dialog's state is the store's (`LeaveDialog`), the plans `FamilyLapsedPlan`, and Account reads its plan and storage again through `DriveStore.accountGeneration`.
+[The rules](../../../docs/families-clients.md#leaving) are shared. Leave family sits last on the family page (`GroupsAPI.leave`, `FamilySync.leave`), held back by `FamilyLeave.blocker`. The dialog's state is the store's (`LeaveDialog`), the plans `FamilyLapsedPlan`, and Settings reads its plan and storage again through `DriveStore.accountGeneration`.
 
 ## Walks (members' due work)
 

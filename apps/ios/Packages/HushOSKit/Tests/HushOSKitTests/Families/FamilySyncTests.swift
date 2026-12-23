@@ -1967,6 +1967,9 @@ final class FamilyServer: @unchecked Sendable {
                 earlier[nodeId]?.removeAll { $0.id == rest[1] }
                 return (200, ["ok": true])
             }
+        case (_, let rest) where rest.count >= 3 && rest[0] == "workspaces" && ["kept", "replaced"].contains(rest[2]):
+            // A server that keeps nothing has no such route: it says so of a Drive route it doesn't define.
+            return (501, ["code": "unsupported", "message": "This server needs an update first."])
         default:
             return (404, ["message": "Not here."])
         }

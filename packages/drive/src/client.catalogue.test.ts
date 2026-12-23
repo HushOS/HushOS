@@ -2935,7 +2935,12 @@ describe('the write gate', () => {
                 if (kind === 'share')
                     await client.share(
                         shown,
-                        { userId: 'sam', encryptionPublicKey: 'x', kemPublicKey: 'k' },
+                        {
+                            userId: 'sam',
+                            keyVersion: 1,
+                            encryptionPublicKey: 'x',
+                            kemPublicKey: 'k',
+                        },
                         'viewer',
                     );
                 else await client.createLink(shown, { password: null, expiresAt: null });

@@ -107,7 +107,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.withStyle
 import com.hushos.app.data.trust.AccountChange
 import com.hushos.app.data.trust.AccountChanged
@@ -205,7 +204,9 @@ fun PersonAvatar(name: String, seed: String, size: Dp = 40.dp) {
     val (background, ink) = alpine.avatars[Math.abs(seed.hashCode() % alpine.avatars.size)]
     val initials = name.trim().split(Regex("[\\s@.]+")).filter { it.isNotEmpty() }.take(2).joinToString("") { it.take(1).uppercase() }.ifEmpty { "?" }
     Box(Modifier.size(size).background(background, CircleShape), contentAlignment = Alignment.Center) {
-        Text(initials, color = ink, fontSize = (size.value * 0.38f).sp, fontWeight = FontWeight.SemiBold)
+        // Sized by the circle, not the text size: grown past it, the letters were cut off.
+        val letters = with(LocalDensity.current) { (size * 0.38f).toSp() }
+        Text(initials, color = ink, fontSize = letters, lineHeight = letters, fontWeight = FontWeight.SemiBold)
     }
 }
 

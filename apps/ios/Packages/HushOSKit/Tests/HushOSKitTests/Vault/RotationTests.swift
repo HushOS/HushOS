@@ -522,6 +522,9 @@ final class FakeDrive: @unchecked Sendable {
     var rekeyAtComplete = false
     /* Every amend a begin names is refused for the amend alone (409 `stale` with `amendRefused`), as past the hour. */
     var refuseAmends = false
+    /* The records completions brought along, taken or not; and whether the server leaves the one there (someone else's file). */
+    var completedNames: [[String: Any]] = []
+    var keepsNames = false
     /* A new file's completion filed under this envelope suite (one the device can't open), when set. */
     var landedSuite: Int?
     /* What aborts answer, in order, before the usual answer (a test's upload still finishing). */
@@ -945,6 +948,15 @@ final class FakeDrive: @unchecked Sendable {
                                   "data": ["conflicted": true, "currentVersionId": NSNull()]])
                 }
             }
+            let sent = try JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any] ?? [:]
+            let name = sent["name"] as? [String: Any]
+            // As packages/db startCompleting: a record brought along not signed for the version after the one it names starts nothing.
+            if let name {
+                guard let at = (name["metadataVersion"] as? NSNumber)?.uint64Value, let envelope = name["metadataEnvelope"] as? String,
+                      try statement(metadata: envelope, signature: name["metadataSignature"] as? String, node: (workspace, nodeId, "file", at + 1)) != nil
+                else { return (400, ["message": "This change was not signed by your keys"]) }
+                completedNames.append(name)
+            }
             completed.append(rest[1])
             var version = VersionView(id: versionId, objectId: objectId, contentKeyEnvelope: begun["contentKeyEnvelope"] as? String ?? "", status: "ready",
                                       contentSuite: (begun["contentSuite"] as? NSNumber)?.uint32Value ?? 0, chunkCount: (begun["chunkCount"] as? Int) ?? 1,
@@ -952,13 +964,18 @@ final class FakeDrive: @unchecked Sendable {
             version.signer = writer
             version.signature = begun["versionSignature"] as? String
             if wire["existing"] as? Bool == true, let old = nodes[nodeId] {
-                // The version goes live under the record as it was; the client re-signs the record next.
+                // The version goes live under the record it brought, if the one there is still the one that replaces and it is this
+                // person's to replace (`nameToPublish`); else under the record as it was, which the client may re-sign next.
+                let taken = name.flatMap { name in
+                    !keepsNames && (name["metadataVersion"] as? NSNumber)?.uint64Value == old.metadataVersion
+                        && (name["keyEpoch"] as? NSNumber)?.uint64Value == old.keyEpoch && seen(old, name) != nil ? name : nil
+                }
                 var updated = NodeView(id: old.id, workspaceId: old.workspaceId, parentId: old.parentId, kind: old.kind, keyEpoch: old.keyEpoch,
-                                       parentKeyEpoch: old.parentKeyEpoch, keyEnvelope: old.keyEnvelope, metadataVersion: old.metadataVersion,
-                                       metadataEnvelope: old.metadataEnvelope, currentVersion: version, trashedAt: nil,
+                                       parentKeyEpoch: old.parentKeyEpoch, keyEnvelope: old.keyEnvelope, metadataVersion: old.metadataVersion + (taken == nil ? 0 : 1),
+                                       metadataEnvelope: taken?["metadataEnvelope"] as? String ?? old.metadataEnvelope, currentVersion: version, trashedAt: nil,
                                        changeSeq: bump(old), createdAt: nil, updatedAt: nil)
-                updated.metadataSigner = old.metadataSigner
-                updated.metadataSignature = old.metadataSignature
+                updated.metadataSigner = taken == nil ? old.metadataSigner : writer
+                updated.metadataSignature = taken?["metadataSignature"] as? String ?? old.metadataSignature
                 nodes[nodeId] = updated
                 return (200, ["status": "ready", "node": try json(updated)])
             }
@@ -1026,6 +1043,10 @@ final class FakeDrive: @unchecked Sendable {
         if parts.count == 5, parts[2] == "workspaces", parts[4] == "epochs" {
             target = max(target, 1) + 1
             return (200, ["from": target, "to": target])
+        }
+        if parts.count >= 5, parts[2] == "workspaces", ["kept", "replaced"].contains(parts[4]) {
+            // As a server without it says of a Drive route it doesn't define.
+            return (501, ["code": "unsupported", "message": "This server needs an update first."])
         }
         guard parts.count >= 5, parts[2] == "nodes" else { return (404, ["message": "Not here"]) }
         let id = parts[3]

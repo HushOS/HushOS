@@ -12,9 +12,16 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 const sent = vi.hoisted(() => ({ methods: [] as string[] }));
 vi.mock('@/lib/platform/api-client', () => {
     const VERBS = new Set(['get', 'post', 'put', 'patch', 'delete']);
-    // Answers whatever any route answers with, enough for the gate to learn from.
+    // Answers whatever any route answers with, enough for the gate and the lists to read.
     const answer = {
-        data: { nodes: [], node: { id: 'n' }, upload: { id: 'u' } },
+        data: {
+            nodes: [],
+            node: { id: 'n' },
+            upload: { id: 'u' },
+            shares: [],
+            links: [],
+            people: [],
+        },
         error: null,
         status: 200,
     };

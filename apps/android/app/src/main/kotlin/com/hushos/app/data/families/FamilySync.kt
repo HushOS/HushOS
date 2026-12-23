@@ -10,11 +10,13 @@ import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.editor.DraftStore
 import com.hushos.app.data.editor.removeWorkspaceDrafts
+import com.hushos.app.data.platform.FamilyMarks
 import com.hushos.app.data.trust.ContactPin
 import com.hushos.app.data.trust.GuardUnreadable
 import com.hushos.app.data.trust.GuardUnsaved
 import com.hushos.app.data.trust.GuardWords
 import com.hushos.app.data.trust.Trust
+import com.hushos.app.data.vault.ReplacedGround
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.accountKeyVersion
 import com.hushos.app.data.vault.familyGuardKept
@@ -437,7 +439,8 @@ class FamilySync(
     internal fun run(summary: GroupSummary): FamilyState {
         var accepted = false
         try {
-            return check(summary).also { accepted = it is FamilyState.Accepted }
+            return FamilyMarks.timed(FamilyMarks.CHECK, { state: FamilyState -> if (state is FamilyState.Accepted) "accepted" else "not accepted" }) { check(summary) }
+                .also { accepted = it is FamilyState.Accepted }
         } finally {
             if (!accepted) vault.familyState.checkEnded(summary.id, ok = false)
         }
@@ -1018,11 +1021,22 @@ class FamilySync(
      * else is re-sealed; unchecked refuses.
      */
     fun prior(record: ServedRecord, workspaceId: String): Integrity {
+        val (groupId, writers) = judgingWriters(workspaceId)
+        return ledger.copyForm(groupId, reader(), writers, record, null)
+    }
+
+    /* The family of a folder, and who may have written what it holds; refused while its members aren't known. */
+    private fun judgingWriters(workspaceId: String): Pair<String, List<GroupWriter>> {
         val groupId = groupsOf[workspaceId.lowercase()] ?: throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
         val served = identities[groupId] ?: throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
         val (trust, pinList) = vault.trustAndPins()
-        val pins = pinList.associateBy { it.userId.lowercase() }
-        return ledger.copyForm(groupId, reader(), groupWriters(served, trust, pins, groupId), record, null)
+        return groupId to groupWriters(served, trust, pinList.associateBy { it.userId.lowercase() }, groupId)
+    }
+
+    /* What a comparison of what key changes replaced in the folder goes by (vault/Replaced.kt). */
+    internal fun replacedGround(workspaceId: String): ReplacedGround {
+        val (groupId, writers) = judgingWriters(workspaceId)
+        return ReplacedGround(groupId, reader(), writers, vault.identities(strict = true))
     }
 
     private fun reader(): RecordReader {

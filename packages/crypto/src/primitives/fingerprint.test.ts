@@ -72,6 +72,13 @@ describe('fingerprint words', () => {
         expect(await fingerprintOfKeys(key(1), key(2), mlDsa, otherKem)).not.toBe(one);
         // Keys of the wrong size are refused rather than digested.
         await expect(fingerprintOfKeys(key(1), key(2), key(3), kem)).rejects.toThrow();
+        // The larger pair has words too; one key of each size has none.
+        const [mlDsa87, kem1024] = [new Uint8Array(2592).fill(5), new Uint8Array(1568).fill(6)];
+        expect(await fingerprintOfKeys(key(1), key(2), mlDsa87, kem1024)).toBe(
+            await fingerprint(key(1), key(2), await digestOf(mlDsa87), await digestOf(kem1024)),
+        );
+        await expect(fingerprintOfKeys(key(1), key(2), mlDsa87, kem)).rejects.toThrow();
+        await expect(fingerprintOfKeys(key(1), key(2), mlDsa, kem1024)).rejects.toThrow();
     });
 
     test('is the vector the native core prints for the same keys', async () => {

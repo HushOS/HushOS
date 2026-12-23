@@ -1,9 +1,5 @@
 package com.hushos.app.ui.account
 
-import androidx.compose.runtime.retain.retain
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
@@ -13,8 +9,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -26,29 +22,29 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Logout
-import androidx.compose.material.icons.outlined.Badge
+import androidx.compose.material.icons.outlined.CardGiftcard
+import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Devices
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Password
-import androidx.compose.material.icons.outlined.PrivacyTip
-import androidx.compose.material.icons.outlined.Gavel
-import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -56,7 +52,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -71,6 +66,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,10 +79,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
@@ -94,47 +86,43 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.hushos.app.data.account.PhraseCheck
 import com.hushos.app.data.account.PlanDisplay
 import com.hushos.app.data.account.SignupRules
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.AlpineChip
+import com.hushos.app.ui.Appearance
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.FieldLabel
 import com.hushos.app.ui.Frame
-import com.hushos.app.ui.Meter
 import com.hushos.app.ui.OfflineCapsule
 import com.hushos.app.ui.SecureWindow
 import com.hushos.app.ui.SensitiveClipboard
-import com.hushos.app.ui.Subheader
 import com.hushos.app.ui.TrashScreen
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.formatQuota
 import com.hushos.app.ui.drive.formatSpace
-import com.hushos.app.ui.families.FamiliesSection
 import com.hushos.app.ui.families.FamilyPage
 import com.hushos.app.ui.families.FamilyPart
 import com.hushos.app.ui.families.FamilyRoute
+import com.hushos.app.ui.families.FamilySettingsRows
 import com.hushos.app.ui.openWebPage
-import com.hushos.app.ui.privacyUrl
 import com.hushos.app.ui.readableWidth
-import com.hushos.app.ui.rememberBackgroundAccess
 import com.hushos.app.ui.shareChooser
 import com.hushos.app.ui.sharing.PeopleSheet
 import com.hushos.app.ui.sharing.PersonAvatar
-import com.hushos.app.ui.termsUrl
-import com.hushos.tokens.AlpineRadius
+import com.hushos.app.ui.supportUrl
 import com.hushos.tokens.AlpineSpace
-import kotlinx.coroutines.launch
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.launch
 
 /* "3 Nov": a plan's dates, as the web writes them, never 2026-11-03. */
 private fun shortDate(iso: String?): String? = iso?.let {
@@ -144,27 +132,39 @@ private fun shortDate(iso: String?): String? = iso?.let {
     }.getOrNull()
 }
 
-private enum class Page { MAIN, PLAN, PASSWORD, TWO_STEP, PHRASE, DEVICES, SERVER, RESET, REPLACE, TRASH }
+/* Settings' pages, each with the one Back leads to. */
+private enum class Page(val parent: Page?) {
+    MAIN(null), PROFILE(MAIN), PLAN(MAIN), TRASH(MAIN), SECURITY(MAIN), DEVICES(MAIN), NOTIFICATIONS(MAIN), APPEARANCE(MAIN), ADVANCED(MAIN), INVITE(MAIN), ABOUT(MAIN),
+    PASSWORD(SECURITY), PHRASE(SECURITY), TWO_STEP(SECURITY), RESET(ADVANCED), REPLACE(ADVANCED), BACKGROUND(ADVANCED), SERVER(ADVANCED),
+}
 
 /*
- * Account, a tab of its own (the user's choice over the board's avatar): who is
- * signed in, Plan and storage, sign-in and recovery, Trash, this phone, Advanced
- * (sharing keys, the account's id and server, delete), and Sign out at the foot.
+ * Settings (DESIGN.md), a tab of its own: who is signed in, Plan and storage with Trash, the family and
+ * Contacts, then Sign-in and security, Devices, Notifications, Appearance and Advanced as pages of their own
+ * (SettingsPages.kt), Help and About, and Sign out last, away from Delete account, which is in Profile.
+ * Every row is what it is, what it is now, and an arrow.
  */
-@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AccountScreen(model: DriveViewModel, state: DriveState) {
+fun SettingsScreen(model: DriveViewModel, state: DriveState) {
     val alpine = Alpine.colors
     val context = LocalContext.current
     var page by rememberSaveable { mutableStateOf(Page.MAIN) }
-    // Advanced, folded away until its row is pressed; still open on the way back from one of its pages.
-    var advancedOpen by rememberSaveable { mutableStateOf(false) }
-    var editingName by rememberSaveable { mutableStateOf(false) }
     var signingOut by rememberSaveable { mutableStateOf(false) }
     var showingPeople by rememberSaveable { mutableStateOf(false) }
-    // Where Account is in a family (FamiliesSection): its page or one of its folders, one value, saved.
+    // Kept here, so Back from a page finds the list where it was left, and the row and its page say the same.
+    val listScroll = rememberScrollState()
+    val notifications = rememberNotifications()
+    // Where Settings is in a family (FamilySettingsRows): its page or one of its folders, one value, saved.
     var familyRoute by rememberSaveable { mutableStateOf<String?>(null) }
-    // /app/trash: straight to Trash.
+    // What opened the app names a page: it stands on Settings itself, whatever was open there, so Back leads to Settings.
+    val land = { to: Page ->
+        showingPeople = false
+        (FamilyRoute.of(familyRoute) as? FamilyRoute.Settings)?.let { model.families.dropOpening(it.groupId) }
+        familyRoute = null
+        page = to
+        model.clearRequest()
+    }
     LaunchedEffect(state.request) {
         // A tapped "waiting to join" notice: the family's page, with Let them in open for them once its waiting list is read.
         // Only for the family this account is in (route 2 read first if it hasn't been): a notice for any other lands on the
@@ -175,21 +175,23 @@ fun AccountScreen(model: DriveViewModel, state: DriveState) {
                 if (families.list == null) families.refreshFamilies()
                 val landing = com.hushos.app.ui.families.noticeLanding(families.list, opening.groupId)
                 families.openLetIn(opening.groupId, opening.waiting)
+                showingPeople = false
                 page = Page.MAIN
                 landing.groupId?.let { group -> familyRoute = FamilyRoute.Settings(group).save() }
             }
             model.clearRequest()
         }
         when (state.request) {
-            "trash" -> { page = Page.TRASH; model.clearRequest() }
+            // /app/trash: straight to Trash.
+            "trash" -> land(Page.TRASH)
             // A file picker's "Save your recovery words": the words and, while unconfirmed, their check.
-            "words" -> { page = Page.PHRASE; model.clearRequest() }
+            "words" -> land(Page.PHRASE)
             // A tapped security notice: who is signed in where.
-            "devices" -> { page = Page.DEVICES; model.clearRequest() }
+            "devices" -> land(Page.DEVICES)
         }
     }
     LaunchedEffect(Unit) { model.refreshStorage(); model.refreshAccount(); model.refreshUser(); model.refreshTwoStep() }
-    // Requests from another device to confirm it's you: looked for every five seconds while Account (Devices included)
+    // Requests from another device to confirm it's you: looked for every five seconds while Settings (any page of it)
     // is on screen and the app is in front. Nothing looks in the background.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle) {
@@ -197,20 +199,29 @@ fun AccountScreen(model: DriveViewModel, state: DriveState) {
             while (true) { model.approvals.loadNow(); kotlinx.coroutines.delay(5_000) }
         }
     }
-    // Two-step sign-in's row, kept by the model (loaded once the drive opened) and asked again here.
-    val twoStep = state.twoStep
-    BackHandler(enabled = page != Page.MAIN) { page = Page.MAIN }
+    val back = { page = page.parent ?: Page.MAIN }
+    BackHandler(enabled = page != Page.MAIN) { back() }
     when (page) {
-        Page.TRASH -> { TrashScreen(model, state) { page = Page.MAIN; model.refreshStorage() }; return }
-        Page.PLAN -> { PlanScreen(model, state) { page = Page.MAIN }; return }
-        Page.PASSWORD -> { PasswordScreen(model) { page = Page.MAIN }; return }
-        Page.TWO_STEP -> { TwoStepScreen(model, state) { page = Page.MAIN; model.refreshTwoStep() }; return }
-        Page.PHRASE -> { PhraseScreen(model, fresh = false) { page = Page.MAIN }; return }
-        Page.DEVICES -> { DevicesScreen(model) { page = Page.MAIN }; return }
-        // Advanced's rows are on this page, folded under their row: its pages come back here, where it is still open.
-        Page.SERVER -> { SelfHostingScreen(model, state, signedIn = true) { page = Page.MAIN }; return }
-        Page.RESET -> { ResetKeysScreen(model) { page = Page.MAIN }; return }
-        Page.REPLACE -> { ReplaceKeysScreen(model, state) { page = Page.MAIN }; return }
+        Page.PROFILE -> { ProfileScreen(model, state, back); return }
+        Page.PLAN -> { PlanScreen(model, state, back); return }
+        Page.TRASH -> { TrashScreen(model, state) { back(); model.refreshStorage() }; return }
+        Page.SECURITY -> { SecurityScreen(state, onPassword = { page = Page.PASSWORD }, onPhrase = { page = Page.PHRASE }, onTwoStep = { page = Page.TWO_STEP }, onBack = back); return }
+        Page.PASSWORD -> { PasswordScreen(model, back); return }
+        Page.PHRASE -> { PhraseScreen(model, fresh = false, back); return }
+        Page.TWO_STEP -> { TwoStepScreen(model, state) { back(); model.refreshTwoStep() }; return }
+        Page.DEVICES -> { DevicesScreen(model, back); return }
+        Page.NOTIFICATIONS -> { NotificationsScreen(notifications, back); return }
+        Page.APPEARANCE -> { AppearanceScreen(back); return }
+        Page.ADVANCED -> {
+            AdvancedScreen(state, onReplace = { page = Page.REPLACE }, onRotate = { page = Page.RESET }, onBackground = { page = Page.BACKGROUND }, onServer = { page = Page.SERVER }, onBack = back)
+            return
+        }
+        Page.REPLACE -> { ReplaceKeysScreen(model, state, back); return }
+        Page.RESET -> { ResetKeysScreen(model, back); return }
+        Page.BACKGROUND -> { BackgroundScreen(back); return }
+        Page.SERVER -> { SelfHostingScreen(model, state, signedIn = true, onBack = back); return }
+        Page.INVITE -> { InviteScreen(model, state, back); return }
+        Page.ABOUT -> { AboutScreen(state, back); return }
         Page.MAIN -> {}
     }
     // A family's settings; its folders are in Files.
@@ -225,74 +236,54 @@ fun AccountScreen(model: DriveViewModel, state: DriveState) {
         contentWindowInsets = WindowInsets(0), containerColor = alpine.ground,
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         // A top-level destination: the same header as the other tabs, and no way "back" from a tab.
-        topBar = { DestinationBar("Account", scrollBehavior = scroll) },
+        topBar = { DestinationBar("Settings", scrollBehavior = scroll) },
     ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S8)) {
+        Column(Modifier.padding(padding).fillMaxSize().verticalScroll(listScroll).padding(bottom = AlpineSpace.S8)) {
             if (state.unreachable) OfflineCapsule()
             state.user?.let { user ->
-                Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(start = AlpineSpace.S4, end = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
-                    PersonAvatar(user.name.ifEmpty { user.email }, user.id, 48.dp)
-                    Column(Modifier.weight(1f).padding(start = AlpineSpace.S4)) {
-                        Text(user.name.ifEmpty { "Signed in" }, style = MaterialTheme.typography.titleMedium)
-                        if (user.email.isNotEmpty()) Text(user.email, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                SettingsGroup {
+                    Row(Modifier.settingsRow(Modifier.clickable { page = Page.PROFILE }), verticalAlignment = Alignment.CenterVertically) {
+                        PersonAvatar(user.name.ifEmpty { user.email }, user.id, 48.dp)
+                        Column(Modifier.weight(1f).padding(start = AlpineSpace.S4, top = AlpineSpace.S1, bottom = AlpineSpace.S1)) {
+                            Text(user.name.ifEmpty { "Signed in" }, style = MaterialTheme.typography.titleMedium, color = alpine.ink)
+                            if (user.email.isNotEmpty()) Text(user.email, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = alpine.inkMuted)
                     }
-                    TextButton(onClick = { editingName = true }) { Text("Edit") }
                 }
             }
-            Subheader("Plan and storage")
-            PlanCard(state) { page = Page.PLAN }
-            // As the web's sidebar row and iOS's section: one row per family, absent on a server without families.
-            FamiliesSection(model) { familyRoute = FamilyRoute.Settings(it).save() }
-            NotificationsSection()
-            Subheader("Sign-in and recovery")
-            AccountRow("Change password", null, Icons.Outlined.Password) { page = Page.PASSWORD }
-            // Where this server offers it: nothing shows on one that has two-step off, or before it has answered.
-            twoStep?.let { AccountRow("Two-step sign-in", if (it.on) "On" else "Off", Icons.Outlined.Security) { page = Page.TWO_STEP } }
-            AccountRow("Recovery phrase", null, Icons.Outlined.Key) { page = Page.PHRASE }
-            AccountRow("Devices", null, Icons.Outlined.Devices) { page = Page.DEVICES }
-            // As on iOS: who you share with, and the words they check, beside sign-in and recovery.
-            AccountRow("Contacts", null, Icons.Outlined.Group) { showingPeople = true }
-            AccountRow("Your twelve words", "Read these to someone checking it’s you", Icons.Outlined.Badge) { model.openOwnWords() }
-            Subheader("Your files")
-            // Trash lives here, as it did before the redesign (the user's choice).
-            // Beside the family folders' Trash, which isn't read here, My files' count or "Empty" would speak for both; nor does
-            // it speak before this phone knows whether there is a family.
-            AccountRow("Trash", if (model.families.trashFamily != null || model.families.served == null) "Items stay 30 days" else state.storage?.let { s -> trashSummary(s.trashItems, s.trashBytes) }, Icons.Outlined.Delete) { page = Page.TRASH }
-            Subheader("This phone")
-            AccountRow("HushOS in Files", "Open and save files from the Files app and other apps", Icons.Outlined.FolderOpen, onClick = null)
-            BackgroundStatus()
-            // Folded away, as on the web: the row opens the rest in place, and its chevron turns. Closed until pressed.
-            ExpandRow("Advanced", Icons.Outlined.Settings, advancedOpen) { advancedOpen = !advancedOpen }
-            AnimatedVisibility(advancedOpen) {
-                Column { AdvancedRows(model, state, onReset = { page = Page.RESET }, onReplace = { page = Page.REPLACE }, onServer = { page = Page.SERVER }) }
+            SettingsGroup {
+                val plan = plan(state)
+                // The second line only for what somebody has to know without opening the page.
+                SettingsRow("Plan and storage", state.allowance?.let { "${formatSpace(it.usedBytes)} of ${formatQuota(it.quotaBytes)}" }, Icons.Outlined.Storage,
+                    note = if (plan.overdue || plan.lapsed != null) planLine(state) else null, noteColour = planInk(state)) { page = Page.PLAN }
+                // Beside the family folders' Trash, which isn't read here, My files' size or "Empty" would speak for both; nor does
+                // it speak before this phone knows whether there is a family.
+                SettingsRow("Trash", if (model.families.trashFamily != null || model.families.served == null) null else state.storage?.let { trashSummary(it.trashItems, it.trashBytes) }, Icons.Outlined.Delete) { page = Page.TRASH }
             }
-            // The signed-in server's own pages (hushos.com's by default), as the stores require.
-            Subheader("About")
-            AccountRow("Privacy policy", null, Icons.Outlined.PrivacyTip) { openWebPage(context, privacyUrl(state.origin)) }
-            AccountRow("Terms", null, Icons.Outlined.Gavel) { openWebPage(context, termsUrl(state.origin)) }
-            HorizontalDivider(Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), color = alpine.divider)
-            // Sign out sits below everything else, away from Delete.
-            AccountRow("Sign out", null, Icons.AutoMirrored.Outlined.Logout) { signingOut = true }
-            Text("HushOS ${com.hushos.app.BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted,
-                modifier = Modifier.fillMaxWidth().padding(vertical = AlpineSpace.S6), textAlign = TextAlign.Center)
+            SettingsGroup {
+                FamilySettingsRows(model) { familyRoute = FamilyRoute.Settings(it).save() }
+                SettingsRow("Contacts", count(state.contactCount), Icons.Outlined.Contacts) { showingPeople = true }
+            }
+            SettingsGroup {
+                SettingsRow("Sign-in and security", icon = Icons.Outlined.Security) { page = Page.SECURITY }
+                SettingsRow("Devices", count(state.deviceCount), Icons.Outlined.Devices) { page = Page.DEVICES }
+                // Hidden on a server with notifications off, or with no relay this app can use.
+                notifications?.let { SettingsRow("Notifications", if (it.phone) "On" else "Off", Icons.Outlined.Notifications) { page = Page.NOTIFICATIONS } }
+                SettingsRow("Appearance", Appearance.of(context).words, Icons.Outlined.LightMode) { page = Page.APPEARANCE }
+                SettingsRow("Advanced", icon = Icons.Outlined.Tune) { page = Page.ADVANCED }
+            }
+            SettingsGroup {
+                // Not on a server from before the page.
+                if (state.invite != com.hushos.app.data.account.InviteAnswer.None) SettingsRow("Invite friends", icon = Icons.Outlined.CardGiftcard) { page = Page.INVITE }
+                // The signed-in server's own help page, as its policies are.
+                SettingsRow("Help", icon = Icons.AutoMirrored.Outlined.HelpOutline, web = true) { openWebPage(context, supportUrl(state.origin)) }
+                SettingsRow("About HushOS", com.hushos.app.BuildConfig.VERSION_NAME, Icons.Outlined.Info) { page = Page.ABOUT }
+            }
+            SettingsGroup { SettingsRow("Sign out", icon = Icons.AutoMirrored.Outlined.Logout, danger = true) { signingOut = true } }
         }
     }
     if (showingPeople) PeopleSheet(model, state) { showingPeople = false }
-    if (editingName) {
-        var name by rememberSaveable { mutableStateOf(state.user?.name.orEmpty()) }
-        AlertDialog(
-            onDismissRequest = { editingName = false },
-            title = { Text("Your name") },
-            text = {
-                OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Name") })
-            },
-            confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = {
-                editingName = false
-                model.updateName(name.trim()) { failure -> model.notify(failure ?: "Name saved") }
-            }) { Text("Save") } },
-            dismissButton = { TextButton(onClick = { editingName = false }) { Text("Cancel") } },
-        )
-    }
     // Signing out removes everything of the account from the phone (AccountStore); kept files are the part people would miss.
     val keptHere = signingOut && remember(signingOut) { com.hushos.app.data.drive.Offline.entries(context).isNotEmpty() || com.hushos.app.data.drive.Offline.folders(context).isNotEmpty() }
     if (signingOut) AlertDialog(
@@ -321,71 +312,16 @@ internal fun AccountRow(title: String, detail: String?, icon: ImageVector, dange
     }
 }
 
-/*
- * What lets transfers carry on in the background, quietly: one line each, and Open
- * settings beside any that is off. Read again whenever HushOS comes back from Settings.
- */
-@Composable
-private fun BackgroundStatus() {
-    val alpine = Alpine.colors
-    val context = LocalContext.current
-    val access = rememberBackgroundAccess()
-    val open = { intent: Intent -> runCatching { context.startActivity(intent) }; Unit }
-    Row(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2)) {
-        Icon(Icons.Outlined.Sync, null, tint = alpine.inkMuted, modifier = Modifier.padding(top = 2.dp))
-        Column(Modifier.weight(1f).padding(start = AlpineSpace.S4)) {
-            Text("Background transfers", style = MaterialTheme.typography.bodyLarge, color = alpine.ink)
-            StatusLine(if (access.notifications) "Notifications on" else "Notifications off", ok = access.notifications) {
-                open(com.hushos.app.data.transfers.Background.notificationSettings(context))
-            }
-            StatusLine(if (access.battery) "Battery optimisation off for HushOS" else "Battery optimisation can pause transfers", ok = access.battery) {
-                open(com.hushos.app.data.transfers.Background.batterySettings())
-            }
-            StatusLine(if (access.data) "Background data allowed" else "Data Saver blocks background data", ok = access.data) {
-                open(com.hushos.app.data.transfers.Background.dataSettings(context))
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatusLine(text: String, ok: Boolean, onOpen: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = if (ok) 0.dp else 40.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(text, style = MaterialTheme.typography.bodyMedium, color = Alpine.colors.inkMuted, modifier = Modifier.weight(1f))
-        if (!ok) TextButton(onClick = onOpen) { Text("Open settings") }
-    }
-}
-
-/* Trash in one line, worded as on iOS: empty, or how many top-level items and their size. */
+/* Trash in a word, as on iOS: empty, or the size of what is in it. */
 private fun trashSummary(items: Int, bytes: Long): String = when {
-    items == 0 -> "Empty · items stay 30 days"
-    else -> listOfNotNull(if (items == 1) "1 item" else "$items items", bytes.takeIf { it > 0 }?.let(::formatSpace), "removed after 30 days").joinToString(" · ")
+    items == 0 -> "Empty"
+    bytes > 0 -> formatSpace(bytes)
+    else -> if (items == 1) "1 item" else "$items items"
 }
 
-/* The plan and how full it is, as a card that opens Plan and storage. */
-@Composable
-private fun PlanCard(state: DriveState, onClick: () -> Unit) {
-    val alpine = Alpine.colors
-    val shape = RoundedCornerShape(AlpineRadius.Card)
-    Column(
-        Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2).fillMaxWidth().background(alpine.surface, shape)
-            .then(if (alpine.high) Modifier.border(1.dp, alpine.edge, shape) else Modifier).clickable(onClick = onClick).padding(AlpineSpace.S4),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(plan(state).name, style = MaterialTheme.typography.titleMedium)
-            }
-            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = alpine.inkMuted)
-        }
-        state.allowance?.let {
-            Text("${formatSpace(it.usedBytes)} of ${formatQuota(it.quotaBytes)}", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = AlpineSpace.S2))
-            Meter(it.usedBytes.toFloat() / maxOf(it.quotaBytes, 1L), Modifier.padding(top = AlpineSpace.S2))
-        }
-        planLine(state)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = planInk(state), modifier = Modifier.padding(top = AlpineSpace.S2)) }
-    }
-}
+private fun count(number: Int?): String? = number?.let { if (it == 0) "None" else it.toString() }
 
-/* The plan as Account shows it: the family's while the storage is its pool (docs/families-shared-pool.md 9). */
+/* The plan as Settings shows it: the family's while the storage is its pool (docs/families-shared-pool.md 9). */
 private fun plan(state: DriveState) = PlanDisplay.of(state.allowance, state.billing)
 
 /* Whose plan it is while pooled, else why a lapsed plan gives nothing, or when the live one renews or ends. */
@@ -405,7 +341,7 @@ private fun planInk(state: DriveState) = plan(state).let { plan ->
     }
 }
 
-/* A pushed page inside Account: a back arrow, a title, and its own scrolling column. */
+/* A pushed page inside Settings: a back arrow, a title, and its own scrolling column. */
 @Composable
 internal fun AccountPage(title: String, onBack: (() -> Unit)?, actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {}, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     val alpine = Alpine.colors
@@ -417,14 +353,10 @@ internal fun AccountPage(title: String, onBack: (() -> Unit)?, actions: @Composa
     }
 }
 
-/*
- * Plan and storage: the plan's name and storage, read-only, and what fills the
- * space: files, earlier versions and the trash, each with its way to clear it.
- */
+/* Plan and storage: how full, what fills it (each part a row with its way to clear it), then the plan, read-only. */
 @Composable
 private fun PlanScreen(model: DriveViewModel, state: DriveState, onBack: () -> Unit) {
     val alpine = Alpine.colors
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var removing by retain { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -437,43 +369,38 @@ private fun PlanScreen(model: DriveViewModel, state: DriveState, onBack: () -> U
     }
     AccountPage("Plan and storage", onBack) {
         if (state.unreachable) OfflineCapsule()
-        val shape = RoundedCornerShape(AlpineRadius.Card)
-        Column(Modifier.padding(AlpineSpace.S4).fillMaxWidth().background(alpine.surface, shape).then(if (alpine.high) Modifier.border(1.dp, alpine.edge, shape) else Modifier).padding(AlpineSpace.S4)) {
-            Text(plan(state).name, style = MaterialTheme.typography.titleLarge)
-            // The plan's name and storage only: no way to the web's billing page (Google Play's
-            // payments policy; Apple's 3.1.3(f)). The renewal date is account information; while
-            // pooled, whose plan it is ("Shared with <family>") comes first.
-            val pooled = plan(state).source != null
-            val lapsed = plan(state).lapsed
-            Text((if (pooled) listOfNotNull(planLine(state), state.allowance?.let { formatQuota(it.quotaBytes) })
-                else listOfNotNull(state.allowance?.let { formatQuota(it.quotaBytes) }, planLine(state)?.let { line -> if (lapsed != null) line else line.replaceFirstChar { it.lowercase() } })).joinToString(" · "),
-                style = MaterialTheme.typography.bodyMedium, color = planInk(state))
-            // Said, never linked: the app holds no way to where plans are paid for.
-            if (lapsed != null) Text("${lapsed.room} Nothing is deleted, but uploads pause while you’re over it.",
-                style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted, modifier = Modifier.padding(top = AlpineSpace.S2))
-        }
         val allowance = state.allowance
         val storage = state.storage
+        val plan = plan(state)
         if (allowance != null) {
             val trash = storage?.trashBytes ?: 0L
             val versions = storage?.supersededBytes ?: 0L
             val files = (allowance.usedBytes - trash - versions).coerceAtLeast(0L)
-            Text("${formatSpace(allowance.usedBytes)} of ${formatQuota(allowance.quotaBytes)}", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = AlpineSpace.S4))
+            FlowRow(Modifier.padding(horizontal = AlpineSpace.S4), horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+                Text(formatSpace(allowance.usedBytes), style = MaterialTheme.typography.headlineMedium, color = alpine.ink, modifier = Modifier.alignByBaseline())
+                Text("of ${formatQuota(allowance.quotaBytes)} used", style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted, modifier = Modifier.alignByBaseline())
+            }
             // In a pool the total is counted in whole GB, part by part, and the rest is everyone's
             // (the family folders and each member's own files): no Files row or segment, which
             // would take this person's exact bytes off a rounded total.
-            val family = plan(state).family
+            val family = plan.family
             SplitMeter(if (family == null) listOf(files to alpine.primary, versions to alpine.folderBack, trash to alpine.inkMuted) else listOf(allowance.usedBytes to alpine.primary),
                 allowance.quotaBytes, Modifier.padding(AlpineSpace.S4))
-            if (family == null) StorageRow("Files", formatSpace(files), alpine.primary, null)
-            StorageRow("Earlier versions", formatSpace(versions), alpine.folderBack, if (versions > 0) "Remove" to { removing = true } else null)
-            StorageRow(if (family == null) "Trash" else "Your trash", "${formatSpace(trash)} · empties itself after 30 days", alpine.inkMuted, "Open trash" to { showingTrash = true })
-            if (family != null) Text("Shared with $family, in whole GB. Trash and earlier versions count too. Trash empties itself after 30 days.",
-                style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2))
-            if (busy) Row(Modifier.padding(AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text("Removing…", modifier = Modifier.padding(start = AlpineSpace.S2))
+            SettingsGroup {
+                if (family == null) SettingsRow("Files", formatSpace(files), leading = { MeterDot(alpine.primary) })
+                // Pressed, it asks before anything goes; with none there is nothing to press.
+                SettingsRow("Earlier versions", if (busy) null else if (versions > 0) formatSpace(versions) else "None", leading = { MeterDot(alpine.folderBack) }, label = "Remove earlier versions",
+                    trailing = if (busy) ({ CircularProgressIndicator(Modifier.size(18.dp).semantics { contentDescription = "Removing" }, strokeWidth = 2.dp) }) else null,
+                    onClick = if (versions > 0 && !busy) ({ removing = true }) else null)
+                SettingsRow(if (family == null) "Trash" else "Your trash", if (trash > 0) formatSpace(trash) else "Empty", leading = { MeterDot(alpine.inkMuted) }) { showingTrash = true }
             }
+            if (family != null) SettingsNote("Shared with $family, in whole GB. Trash and earlier versions count too.")
         }
+        // The plan's name and storage only: no way to the web's billing page (Google Play's payments policy; Apple's 3.1.3(f)).
+        // The renewal date is account information.
+        SettingsGroup { SettingsRow("Plan", listOfNotNull(plan.name, allowance?.let { formatQuota(it.quotaBytes) }).joinToString(", "), note = planLine(state), noteColour = planInk(state)) }
+        // Said, never linked: the app holds no way to where plans are paid for.
+        plan.lapsed?.let { SettingsNote("${it.room} Nothing is deleted, but uploads pause while you’re over it.") }
     }
     if (removing) AlertDialog(
         onDismissRequest = { removing = false },
@@ -507,18 +434,9 @@ private fun SplitMeter(parts: List<Pair<Long, androidx.compose.ui.graphics.Color
     }
 }
 
+/* The colour a row's part has in the meter. */
 @Composable
-private fun StorageRow(label: String, value: String, colour: androidx.compose.ui.graphics.Color, action: Pair<String, () -> Unit>?) {
-    val alpine = Alpine.colors
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = AlpineSpace.S4, end = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(12.dp).background(colour, CircleShape))
-        Column(Modifier.weight(1f).padding(start = AlpineSpace.S3)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge)
-            Text(value, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
-        }
-        action?.let { (text, run) -> TextButton(onClick = run) { Text(text) } }
-    }
-}
+private fun MeterDot(colour: androidx.compose.ui.graphics.Color) = Box(Modifier.size(12.dp).background(colour, CircleShape))
 
 /* A password field with the eye, as on sign-in; `says`: Show and Hide in words, where the password is typed only once. `note` goes beneath when there is no error. */
 @Composable
@@ -769,97 +687,6 @@ internal fun CheckWordsScreen(phrase: String, onBack: () -> Unit, onDone: () -> 
             Button(enabled = right, onClick = onDone, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Finish") }
             TextButton(onClick = onBack) { Text("Show my words again") }
         }
-    }
-}
-
-/* A row that opens what is folded under it, in place: its chevron turns, and a screen reader hears whether it is open. */
-@Composable
-private fun ExpandRow(title: String, icon: ImageVector, open: Boolean, onToggle: () -> Unit) {
-    val alpine = Alpine.colors
-    val turn by animateFloatAsState(if (open) 90f else 0f, label = "chevron")
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button, onClick = onToggle)
-            .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }
-            .padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, tint = alpine.inkMuted)
-        Text(title, style = MaterialTheme.typography.bodyLarge, color = alpine.ink, modifier = Modifier.weight(1f).padding(start = AlpineSpace.S4))
-        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = alpine.inkMuted, modifier = Modifier.rotate(turn))
-    }
-}
-
-/* Advanced's rows, shown on Account under its row while that is open: sharing keys, what identifies this account, and deleting it. */
-@Composable
-private fun AdvancedRows(model: DriveViewModel, state: DriveState, onReset: () -> Unit, onReplace: () -> Unit, onServer: () -> Unit) {
-    val alpine = Alpine.colors
-    val context = LocalContext.current
-    var deleting by rememberSaveable { mutableStateOf(false) }
-    Column {
-        // What each does is said by the page it opens, not under its row.
-        AccountRow("Rotate account key", null, Icons.Outlined.Sync, onClick = onReset)
-        AccountRow("Replace sharing keys", state.resealing?.let { (done, total) -> "Sealing your shares again · $done of $total" }, Icons.Outlined.Key, onClick = onReplace)
-        Subheader("About this account")
-        state.user?.id?.let { id ->
-            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable {
-                (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Account ID", id))
-                model.notify("Account ID copied")
-            }.padding(horizontal = AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Account ID", style = MaterialTheme.typography.bodyLarge)
-                    Text(id, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace), color = alpine.inkMuted)
-                }
-                Icon(Icons.Outlined.ContentCopy, "Copy account ID", tint = alpine.inkMuted)
-            }
-        }
-        // The server this phone signs in to; it opens Self-hosting, read-only while signed in.
-        Column(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onServer).padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2)) {
-            Text("Server address", style = MaterialTheme.typography.bodyLarge)
-            Text(state.origin.substringAfter("://").trimEnd('/') + if (state.origin.contains("hushos.com")) "" else " · self-hosted", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
-        }
-        HorizontalDivider(Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), color = alpine.divider)
-        AccountRow("Delete account", null, Icons.Outlined.DeleteForever, danger = true) { deleting = true }
-    }
-    if (deleting) {
-        var password by retain { mutableStateOf("") }
-        var typed by rememberSaveable { mutableStateOf("") }
-        var pending by remember { mutableStateOf(false) }
-        var error by remember { mutableStateOf<String?>(null) }
-        // The second step, for an account that has it on: asked for in the same dialog, before anything is deleted.
-        val step = retain { StepUpHolder(model, com.hushos.app.data.account.StepPurpose.DELETE) }
-        val sheet = rememberKeySheet()
-        val scope = rememberCoroutineScope()
-        LaunchedEffect(Unit) { step.prepare() }
-        AlertDialog(
-            onDismissRequest = { if (!pending) deleting = false },
-            // A dialog is a window of its own: the page's secure flag does not reach it. Whenever the step here can be
-            // answered with the recovery phrase, or with another device (whose code is shown here), the dialog itself
-            // stays out of screenshots, recordings and recents.
-            properties = androidx.compose.ui.window.DialogProperties(
-                securePolicy = if (step.step.methods.any { it.secret }) androidx.compose.ui.window.SecureFlagPolicy.SecureOn
-                    else androidx.compose.ui.window.SecureFlagPolicy.Inherit,
-            ),
-            title = { Text("Delete account") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
-                    Text("Every file, earlier version, share and link is deleted. This can’t be undone.")
-                    PasswordField(password, { password = it; error = null }, "Password", error = error, enabled = !pending)
-                    OutlinedTextField(value = typed, onValueChange = { typed = it }, singleLine = true, label = { Text("Type DELETE to confirm") }, enabled = !pending, modifier = Modifier.fillMaxWidth())
-                    StepUpFields(step, enabled = !pending)
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = !pending && !step.asking && password.isNotEmpty() && typed == "DELETE", onClick = {
-                    scope.withStep(step, sheet) { twoStep ->
-                        pending = true
-                        model.deleteAccount(password, twoStep) { failure ->
-                            if (failure == null) pending = false else scope.launch { error = step.failed(failure); pending = false }
-                        }
-                    }
-                }) { Text(if (pending) "Deleting…" else "Delete forever", color = alpine.danger) }
-            },
-            dismissButton = { TextButton(enabled = !pending, onClick = { deleting = false }) { Text("Cancel") } },
-        )
     }
 }
 

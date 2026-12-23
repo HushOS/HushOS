@@ -209,3 +209,10 @@ path = "fuzz_targets/look.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "replaced"
+path = "fuzz_targets/replaced.rs"
+test = false
+doc = false
+bench = false

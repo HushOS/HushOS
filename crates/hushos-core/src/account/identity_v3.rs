@@ -1,7 +1,8 @@
 //! Version 3 of a person's identity (docs/identity-v3-design.md 1 and 2), as
 //! `packages/crypto/src/account/identity-v3.ts` writes it: X25519 and
-//! ML-KEM-1024 to receive, Ed25519 and ML-DSA-87 to sign. Nothing calls this
-//! yet, and no app sees it: it has no UniFFI export.
+//! ML-KEM-1024 to receive, Ed25519 and ML-DSA-87 to sign. The apps follow their
+//! contacts to one (`trust::contact_follow`); nothing here makes one for them
+//! yet, and only the links have a UniFFI form.
 //!
 //! An account gets there by an upgrade: its Ed25519 key stays, and the other
 //! three are made from its four old seeds, so every device makes the same
@@ -46,6 +47,7 @@ struct Seeds {
 /// An upgrade from version 2, as the server serves it. The Ed25519 key is
 /// named once, because it stays.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct UpgradeLink {
     pub old_key_version: u64,
     pub new_key_version: u64,
@@ -62,6 +64,7 @@ pub struct UpgradeLink {
 
 /// A version 3 identity replaced by another, as the server serves it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ReplacementLink {
     pub old_key_version: u64,
     pub new_key_version: u64,
@@ -79,6 +82,7 @@ pub struct ReplacementLink {
 
 /// One step of an identity from the keys it had to the keys it has.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum IdentityLink {
     Succession(SuccessionLink),
     Upgrade(UpgradeLink),
@@ -692,6 +696,19 @@ impl IdentityLink {
     }
 }
 
+/* The first link that starts at the keys pinned: a chain is checked from there, and nothing before it counts. */
+pub(crate) fn chain_start(links: &[IdentityLink], pinned: &PinnedKeys) -> Option<usize> {
+    let digest = |key: &str| {
+        decode("mlDsaPublicKey", key, None).ok().map(|key| crate::trust::contacts::key_digest(key.to_vec()))
+    };
+    links.iter().position(|link| {
+        let [old, _] = link.ends();
+        old.encryption == pinned.encryption_public_key
+            && old.signing == pinned.signing_public_key
+            && digest(old.ml_dsa).as_deref() == Some(pinned.ml_dsa_public_key_hash.as_str())
+    })
+}
+
 /// Whether `links` carry a contact from the keys pinned to the keys served,
 /// and how. The rules are [`succession_chain_verify`]'s, with an upgrade and
 /// replacements after it: start at the pin, each link signed by the keys the
@@ -705,24 +722,14 @@ impl IdentityLink {
 /// never falls.
 ///
 /// A pin from before ML-DSA has no key to match here, and is None like any that
-/// doesn't. Taking it along the link to a first-seen pin is for the PR in which
-/// the apps upgrade (docs/identity-v3-design.md 2, "What must change with it").
+/// doesn't: [`crate::pin_first_seen_of_legacy`] takes it along an upgrade.
 pub fn follow_identity_links(
     user_id: String,
     pinned: PinnedKeys,
     served: ServedKeys,
     links: Vec<IdentityLink>,
 ) -> Option<FollowedLinks> {
-    let digest = |key: &str| {
-        decode("mlDsaPublicKey", key, None).ok().map(|key| crate::trust::contacts::key_digest(key.to_vec()))
-    };
-    let start = links.iter().position(|link| {
-        let [old, _] = link.ends();
-        old.encryption == pinned.encryption_public_key
-            && old.signing == pinned.signing_public_key
-            && digest(old.ml_dsa).as_deref() == Some(pinned.ml_dsa_public_key_hash.as_str())
-    })?;
-    let chain = &links[start..];
+    let chain = &links[chain_start(&links, &pinned)?..];
     let [mut at, _] = chain[0].ends();
     at.key_version = pinned.key_version.unwrap_or(at.key_version);
     for link in chain {

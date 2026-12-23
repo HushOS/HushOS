@@ -166,7 +166,8 @@ struct ShareSweepTests {
         #expect(ShareHandoff.processRuns(getpid()))
         // launchd: there, but not this process's to signal (EPERM).
         #expect(ShareHandoff.processRuns(1))
-        #expect(!ShareHandoff.processRuns(99_998))
+        // Past the last number macOS gives a process (99,999): nobody's, on any Mac.
+        #expect(!ShareHandoff.processRuns(2_000_000))
         #expect(!ShareHandoff.processRuns(0))
     }
 }

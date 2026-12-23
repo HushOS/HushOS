@@ -602,7 +602,7 @@ extension OnFakeDrive {
         var refused = false
         server.intercept = { _, path, _ in
             // A server from before looks: what is kept is all there is to go by.
-            if path.last == "look" { return (404, ["message": "Not found"]) }
+            if path.last == "look" { return (501, ["code": "unsupported", "message": "This server needs an update first."]) }
             guard !refused, path.last == "kept", !shelf.asked.isEmpty else { return nil }
             refused = true
             return (429, ["message": "Too many requests"])

@@ -1,11 +1,14 @@
+import { createHash } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
+import { fingerprint } from '../src/primitives/fingerprint';
 import { keyCommitment, pinKeysOfServed } from '../src/trust/pins';
 
 /*
  * Writes crates/hushos-core/fixtures/pin-cases.json: the pin rules of
  * docs/optional-verification.md 2 (first-seen pins, key commitments, a pin
  * compared with served keys, the guard's rule without a chain, a kept
- * admission told by its keys, and how the 0.10.0 apps read a first-seen pin),
+ * admission told by its keys, whose keys an old key version was, and how the
+ * 0.10.0 apps read a first-seen pin),
  * as cases both twins must decide alike: packages/drive/src/pin-cases.test.ts
  * and crates/hushos-core/tests/pin_cases.rs. Every expected outcome is stated
  * here by hand; only the keys, their digests and their commitments are
@@ -194,6 +197,29 @@ for (const [what, change] of [
     );
 }
 
+/* Written out from the digests, not by the function the cases are for. */
+const digest = (length: number, fill: number) =>
+    createHash('sha256').update(new Uint8Array(length).fill(fill)).digest();
+const larger = (print: string) => ({
+    encryptionPublicKey: b64(32, 1),
+    signingPublicKey: b64(32, 2),
+    mlDsaPublicKeyHash: digest(2592, 3).toString('hex'),
+    kemPublicKeyHash: digest(1568, 4).toString('hex'),
+    keyVersion: 3,
+    fingerprint: print,
+});
+const LARGER = {
+    seen: larger(''),
+    verified: larger(
+        await fingerprint(
+            new Uint8Array(32).fill(1),
+            new Uint8Array(32).fill(2),
+            digest(2592, 3),
+            digest(1568, 4),
+        ),
+    ),
+};
+
 const servedPins = [
     { name: 'first-seen', served: served(K1, 3), form: 'seen', expected: await pin(K1, 'seen', 3) },
     {
@@ -201,6 +227,25 @@ const servedPins = [
         served: served(K1, 3),
         form: 'verified',
         expected: await pin(K1, 'verified', 3),
+    },
+    // The larger keys (docs/identity-v3-design.md 1): both of them, never one of each.
+    ...(['seen', 'verified'] as const).map((form) => ({
+        name: `the larger keys, ${form}`,
+        served: { ...served(K1, 3), mlDsaPublicKey: b64(2592, 3), kemPublicKey: b64(1568, 4) },
+        form,
+        expected: LARGER[form],
+    })),
+    {
+        name: 'the larger ML-DSA key beside the smaller ML-KEM key',
+        served: { ...served(K1), mlDsaPublicKey: b64(2592, 3) },
+        form: 'seen',
+        expected: null,
+    },
+    {
+        name: 'the larger ML-KEM key beside the smaller ML-DSA key',
+        served: { ...served(K1), kemPublicKey: b64(1568, 4) },
+        form: 'seen',
+        expected: null,
     },
     {
         name: 'a padded key',
@@ -372,6 +417,72 @@ const app = {
     name: 'Maya',
     pinnedAt: '2026-10-26T10:00:00.000Z',
 };
+/* Whose keys a key version was, for a pin that was upgraded from version 3 to 4 and passed version 2 unseen. */
+const sum = (fill: number) => Buffer.from(new Uint8Array(32).fill(fill));
+const was = (keyVersion: number, ed: number, mlDsa: number) => ({
+    keyVersion,
+    signingPublicKey: b64(32, ed),
+    mlDsaPublicKeyHash: sum(mlDsa).toString('hex'),
+});
+const had = (ed: number, mlDsa: number) => ({
+    signingPublicKey: b64(32, ed),
+    mlDsaPublicKeyDigest: sum(mlDsa).toString('base64url'),
+});
+const upgraded = {
+    ...seen1,
+    ...was(4, 2, 6),
+    replacedKeys: [was(1, 1, 5), was(3, 2, 3)],
+};
+const versions = [
+    { name: 'the present one', pin: upgraded, keyVersion: 4, expected: had(2, 6) },
+    {
+        name: 'the one before the upgrade, with the same Ed25519 key',
+        pin: upgraded,
+        keyVersion: 3,
+        expected: had(2, 3),
+    },
+    { name: 'an earlier one', pin: upgraded, keyVersion: 1, expected: had(1, 5) },
+    { name: 'one passed unseen', pin: upgraded, keyVersion: 2, expected: null },
+    { name: 'one newer than the pin', pin: upgraded, keyVersion: 5, expected: null },
+    { name: 'none', pin: upgraded, keyVersion: 0, expected: null },
+    {
+        name: 'none, for a pin without its version',
+        pin: { ...upgraded, keyVersion: null },
+        keyVersion: 0,
+        expected: null,
+    },
+    {
+        name: 'two identities under it: somebody who started over',
+        pin: { ...upgraded, replacedKeys: [was(1, 1, 5), was(1, 3, 8)] },
+        keyVersion: 1,
+        expected: null,
+    },
+    {
+        name: 'another identity under the present one',
+        pin: { ...upgraded, replacedKeys: [was(4, 1, 5)] },
+        keyVersion: 4,
+        expected: null,
+    },
+    {
+        name: 'a digest that is none',
+        pin: { ...upgraded, replacedKeys: [{ ...was(1, 1, 5), mlDsaPublicKeyHash: 'odd' }] },
+        keyVersion: 1,
+        expected: null,
+    },
+    {
+        name: 'no Ed25519 key',
+        pin: { ...upgraded, replacedKeys: [{ ...was(1, 1, 5), signingPublicKey: '' }] },
+        keyVersion: 1,
+        expected: null,
+    },
+    {
+        name: 'the present one of a pin from before ML-DSA',
+        pin: { ...upgraded, mlDsaPublicKeyHash: null },
+        keyVersion: 4,
+        expected: null,
+    },
+];
+
 const { fingerprint: _print, ...unprinted } = seen1;
 const readers = {
     shapes: {
@@ -428,13 +539,14 @@ await writeFile(
     fixture,
     `${JSON.stringify(
         {
-            about: 'First-seen pins (docs/optional-verification.md 2): pinTrust/pin_trust and keyCommitment/key_commitment (`trust`), comparePin/compare_pin (`comparisons`), pinOfServed/pin_of_served (`servedPins`), guardAgrees/guard_agrees without a chain (`guards`), a kept admission read by readOutboxEntry/outbox_entry_read with the admin’s pin by its key commitment (`admissions`), and the 0.10.0 apps’ pin readers (`readers`). Written by packages/crypto/scripts/pin-cases.ts, outcomes stated by hand; read by packages/drive/src/pin-cases.test.ts and crates/hushos-core/tests/pin_cases.rs.',
+            about: 'First-seen pins (docs/optional-verification.md 2): pinTrust/pin_trust and keyCommitment/key_commitment (`trust`), comparePin/compare_pin (`comparisons`), pinOfServed/pin_of_served (`servedPins`), guardAgrees/guard_agrees without a chain (`guards`), a kept admission read by readOutboxEntry/outbox_entry_read with the admin’s pin by its key commitment (`admissions`), whose keys a key version was (`versions`, keysAt/contact_keys_at), and the 0.10.0 apps’ pin readers (`readers`). Written by packages/crypto/scripts/pin-cases.ts, outcomes stated by hand; read by packages/drive/src/pin-cases.test.ts and crates/hushos-core/tests/pin_cases.rs.',
             groupId: GROUP,
             trust,
             comparisons,
             servedPins,
             guards,
             admissions,
+            versions,
             readers,
         },
         null,

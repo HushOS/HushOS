@@ -1,14 +1,16 @@
 package com.hushos.app
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import com.hushos.app.ui.drive.DriveViewModel
+import com.hushos.app.ui.Appearance
 import com.hushos.app.ui.HushOSApp
 import com.hushos.app.ui.HushOSTheme
+import com.hushos.app.ui.drive.DriveViewModel
 
 private const val SHORTCUT = "com.hushos.app.shortcut."
 
@@ -28,6 +30,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private val model: DriveViewModel by viewModels()
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase)
+        Appearance.attach(this)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -78,7 +85,7 @@ class MainActivity : ComponentActivity() {
             com.hushos.app.data.TransferNotices.OPEN_PHONE -> { model.openRequest("phone"); return }
             com.hushos.app.data.TransferNotices.OPEN_FILES -> { model.openRequest("files::"); return }
         }
-        // A tapped push notice: Devices, Account (two-step sign-in), Shared (with me), the families in Account, someone waiting
+        // A tapped push notice: Devices, Settings (two-step sign-in), Shared (with me), the family in Settings, someone waiting
         // to join a family (its page, with Let them in open for them), or the app as it was.
         intent?.let(com.hushos.app.data.platform.PushOpening::from)?.let { opening ->
             opening.request?.let(model::openRequest)

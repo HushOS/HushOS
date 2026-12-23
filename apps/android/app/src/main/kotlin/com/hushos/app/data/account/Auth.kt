@@ -852,8 +852,8 @@ object Auth {
     }
 
     /* The account's devices, this one first. */
-    fun devices(context: Context): List<AccountDevice> {
-        val list = call(context, "/api/auth/devices").optJSONArray("devices") ?: return emptyList()
+    fun devices(context: Context, `as`: Shared.Session? = null): List<AccountDevice> {
+        val list = call(context, "/api/auth/devices", `as` = `as`).optJSONArray("devices") ?: return emptyList()
         return (0 until list.length()).map { AccountDevice.from(list.getJSONObject(it)) }
     }
 
@@ -1118,20 +1118,12 @@ object Auth {
         identityEnvelope(call(context, "/api/auth/identity/upgrade", JSONObject().put("identity", json(identity)), `as` = `as`).getJSONObject("identity"))
 
     /*
-     * A contact's whole succession chain (version 2 links only), in order, for the device to check link by link. Asked from the first version
+     * A contact's whole chain of links, in order, for the device to check link by link. Asked from the first version
      * whatever the pin holds, so the request does not say which version this device pinned.
      */
-    fun succession(context: Context, userId: String, `as`: Shared.Session? = null): List<com.hushos.core.SuccessionLink> {
+    fun succession(context: Context, userId: String, `as`: Shared.Session? = null): List<com.hushos.core.IdentityLink> {
         val links = call(context, "/api/auth/contacts/${java.net.URLEncoder.encode(userId, "UTF-8")}/succession?from=$CHAIN_FROM", `as` = `as`).optJSONArray("links") ?: return emptyList()
-        return (0 until links.length()).map { index ->
-            val link = links.getJSONObject(index)
-            com.hushos.core.SuccessionLink(
-                link.getLong("oldKeyVersion").toULong(), link.getLong("newKeyVersion").toULong(),
-                link.getString("oldEncryptionPublicKey"), link.getString("oldSigningPublicKey"), link.getString("oldMlDsaPublicKey"),
-                link.getString("newEncryptionPublicKey"), link.getString("newSigningPublicKey"), link.getString("newMlDsaPublicKey"),
-                link.getString("newKemPublicKey"), link.getString("signature"),
-            )
-        }
+        return com.hushos.core.identityLinksRead(links.toString())
     }
 
     /* An identity envelope as served: version 1 (a KEM binding at most) or 2 (ML-DSA and the keys statement). */
@@ -1394,6 +1386,14 @@ object Auth {
         StorageAllowance.from(call(context, "/api/auth/storage", `as` = `as`).getJSONObject("storage"))
 
     fun billing(context: Context, `as`: Shared.Session? = null): BillingSummary = BillingSummary.from(call(context, "/api/billing", `as` = `as`))
+
+    /* The account's invite, or that this server doesn't know the page. Throws when it can't be asked or its answer isn't one. */
+    fun invite(session: Shared.Session): InviteAnswer {
+        val reply = requestAt(session, "/api/billing/referrals")
+        InviteAnswer.read(reply.status, reply.body)?.let { return it }
+        if (reply.status !in 200..299) refused(reply, whole = false, lost = StepWords.LOST_CHANGE)
+        throw AuthFailure("Your invite didn’t load.")
+    }
 
     /* A family's plan as this member may see it (FamilyPlan); `groupId` a lowercase UUID, checked by the caller. */
     fun familyBilling(context: Context, groupId: String, session: Shared.Session): JSONObject = call(context, "/api/billing/groups/$groupId", `as` = session)

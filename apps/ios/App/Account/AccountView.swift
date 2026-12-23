@@ -4,156 +4,117 @@ import SwiftUI
 import UIKit
 
 /*
- * Account (DESIGN.md), its own tab by the user's call:
- * who is signed in, the plan with what fills the space, Trash, sign-in and
- * recovery, Advanced for the rare and heavy things, and Sign out last, away from
- * Delete. The app sells nothing and never points to where plans are bought
- * (App Review 3.1.3(f)): it shows the plan's name and storage, and the ways to
- * make room are Empty Trash and Remove earlier versions. A family member whose
- * files draw from the family's pool sees the family's plan and the pool's
- * figures (PlanDisplay, docs/families-shared-pool.md 9).
+ * Settings (DESIGN.md), a tab of its own: who is signed in, Plan and storage with Trash, the family and
+ * Contacts, then Sign-in and security, Devices, Notifications and Advanced as pages of their own
+ * (SettingsPages.swift), Help and About, and Sign out last, away from Delete account, which is in Profile.
+ * Every row is what it is, what it is now, and an arrow. The app sells nothing and never points to where
+ * plans are bought (App Review 3.1.3(f)): it shows the plan's name and storage, and the ways to make room
+ * are Empty Trash and Remove earlier versions. A family member whose files draw from the family's pool sees
+ * the family's plan and the pool's figures (PlanDisplay, docs/families-shared-pool.md 9).
  */
-struct AccountView: View {
+struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(DriveStore.self) private var store
-    /* Kept by the store, loaded once the drive opened, so these are there when Account first shows. */
-    private var allowance: StorageAllowance? { store.accountAllowance }
-    private var billing: BillingSummary? { store.accountBilling }
-    private var breakdown: StorageBreakdown? { store.accountBreakdown }
-    @State private var changingPassword = false
-    @State private var showingPhrase = false
     @State private var showingPeople = false
-    @State private var showingWords = false
-    /* Advanced, folded away until its row is pressed, and the sheets its rows open. */
-    @State private var advancedOpen = false
-    @State private var resetting = false
-    @State private var replacing = false
-    @State private var deleting = false
     @State private var signingOut = false
-    @State private var showingTrash = false
-    @State private var showingDevices = false
     @State private var notifications = NotificationSettings()
-    /* Two-step sign-in, where this server offers it: its row says On or Off. Nil until it answers, and on a server that has it off. */
-    private var twoStep: TwoStepStatus? { store.accountTwoStep }
+    @State private var appearance = Appearance.current
     @Environment(\.scenePhase) private var scenePhase
-    /* Account has finished appearing: a link may push onto its stack. */
+    /* Settings has finished appearing: a link may push onto its stack. */
     @State private var onScreen = false
 
-    /* A family pushed by the app (a join just finished), as Account's own Families row pushes it. */
     /*
-     * Account's stack, as values: a family the app opens (a join just finished) goes in as the same
-     * FamilyRoute its row pushes, so a folder pushed from it stacks above it and Back returns to it.
-     * A view-based destination beside value links popped the family page when a folder was pushed.
+     * Settings' stack, all of it values: its own pages (SettingsRoute) and a family's (FamilyRoute, so a folder
+     * pushed from a family stacks above it and Back returns to it). A view-based destination beside value links
+     * popped the family page when a folder was pushed.
      */
     @State private var path = NavigationPath()
 
+    /* What opened the app names a page: it stands on Settings itself, whatever was open there, so Back leads to Settings. */
+    private func open(_ route: some Hashable) { path = NavigationPath([route]) }
+
+    /* A family opened by the app (a join just finished), as its own row pushes it. */
     private func openFamily(_ route: FamilyRoute?) {
         guard onScreen, case .settings? = route, let route else { return }
         store.familyToOpen = nil
-        path.append(route)
+        open(route)
     }
 
-    /* A tapped security notice: Devices, pushed once Account is on screen. */
+    /* A tapped security notice: Devices, once Settings is on screen. */
     private func openDevices(_ target: PushOpening?) {
         guard onScreen, target == .devices else { return }
         PhonePush.shared.opening = nil
-        showingDevices = true
+        open(SettingsRoute.devices)
     }
 
     private func openTrash(_ link: AppLink?) {
         guard onScreen, link == .trash else { return }
         store.route = nil
-        showingTrash = true
+        open(SettingsRoute.trash)
     }
 
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                // Who is signed in, as the first row (iOS Settings' account row, Android's AccountScreen): a tap edits the name.
                 Section {
-                    Button { editName() } label: { profile }.alpineRow()
+                    NavigationLink(value: SettingsRoute.profile) { profile }.alpineRow()
                 } header: {
                     if store.offline { OfflineCapsule().textCase(nil).listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: Alpine.Space.s3, trailing: 0)) }
                 }
                 Section {
-                    NavigationLink { PlansView(allowance: allowance, billing: billing, breakdown: breakdown) { await load() }.environment(store) } label: { planCard }
-                        .alpineRow()
-                    NavigationLink { TrashView().environment(store) } label: {
-                        row("trash", "Trash", trashSummary)
+                    NavigationLink(value: SettingsRoute.plan) {
+                        SettingsRow(symbol: "externaldrive", title: "Plan and storage", value: storage, note: planNote, noteColour: plan.lineColour)
                     }
                     .alpineRow()
-                } header: {
-                    SectionTitle("Plan and storage")
+                    NavigationLink(value: SettingsRoute.trash) { SettingsRow(symbol: "trash", title: "Trash", value: trash) }.alpineRow()
                 }
-                FamiliesSection()
-                NotificationsSection(model: notifications)
                 Section {
-                    Button { changingPassword = true } label: { row("key", "Change password", nil, chevron: true) }.alpineRow()
-                    if let twoStep {
-                        NavigationLink { TwoStepView().environment(store).environment(model).onDisappear { Task { await loadTwoStep() } } } label: {
-                            row("lock.shield", "Two-step sign-in", twoStep.on ? "On" : "Off")
+                    FamilySettingsRows()
+                    Button { showingPeople = true } label: {
+                        SettingsRow(symbol: "person.text.rectangle", title: "Contacts", value: count(store.accountContacts), end: .opens)
+                    }
+                    .alpineRow()
+                }
+                Section {
+                    NavigationLink(value: SettingsRoute.security) { SettingsRow(symbol: "lock.shield", title: "Sign-in and security") }.alpineRow()
+                    NavigationLink(value: SettingsRoute.devices) {
+                        SettingsRow(symbol: "laptopcomputer.and.iphone", title: "Devices", value: count(store.accountDevices))
+                    }
+                    .alpineRow()
+                    // Hidden on a server with notifications off, or with no relay this app can use.
+                    if notifications.available {
+                        NavigationLink(value: SettingsRoute.notifications) {
+                            SettingsRow(symbol: "bell", title: "Notifications", value: notifications.phone ? "On" : "Off")
                         }
                         .alpineRow()
                     }
-                    Button { showingPhrase = true } label: { row("scroll", "Recovery phrase", nil, chevron: true) }.alpineRow()
-                    NavigationLink { DevicesView().environment(store) } label: {
-                        row("laptopcomputer.and.iphone", "Devices", nil)
-                    }
-                    .alpineRow()
-                    Button { showingPeople = true } label: { row("person.2", "Contacts", nil, chevron: true) }.alpineRow()
-                    Button { showingWords = true } label: { row("person.text.rectangle", "Your twelve words", "Read these to someone checking it’s you", chevron: true) }.alpineRow()
-                } header: {
-                    SectionTitle("Sign-in and recovery")
-                }
-                // Folded away, as on the web: the row opens the rest in place, and its chevron turns. Closed until pressed.
-                Section {
-                    Button { withAnimation { advancedOpen.toggle() } } label: {
-                        HStack(spacing: Alpine.Space.s3) {
-                            SettingsGlyph(symbol: "gearshape.2", muted: true)
-                            Text("Advanced").foregroundStyle(Alpine.ink)
-                            Spacer(minLength: 0)
-                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
-                                .rotationEffect(.degrees(advancedOpen ? 90 : 0))
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .alpineRow()
-                    .accessibilityValue(advancedOpen ? "Expanded" : "Collapsed")
-                }
-                if advancedOpen { AdvancedSections(resetting: $resetting, replacing: $replacing, deleting: $deleting) }
-                Section {
-                    Button { open(Auth.privacyURL(origin: model.origin)) } label: { row("hand.raised", "Privacy policy", nil, external: true) }.alpineRow()
-                    Button { open(Auth.termsURL(origin: model.origin)) } label: { row("doc.text", "Terms", nil, external: true) }.alpineRow()
-                } header: {
-                    SectionTitle("About")
+                    NavigationLink(value: SettingsRoute.appearance) { SettingsRow(symbol: "sun.max", title: "Appearance", value: appearance.words) }.alpineRow()
+                    NavigationLink(value: SettingsRoute.advanced) { SettingsRow(symbol: "slider.horizontal.3", title: "Advanced") }.alpineRow()
                 }
                 Section {
-                    Button("Sign out", role: .destructive) { signingOut = true }.foregroundStyle(Alpine.danger).alpineRow()
-                } footer: {
-                    Text("HushOS \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")")
-                        .frame(maxWidth: .infinity, alignment: .center)
+                    // Not on a server from before the page.
+                    if store.accountInvite != InviteAnswer.none { NavigationLink(value: SettingsRoute.invite) { SettingsRow(symbol: "gift", title: "Invite friends") }.alpineRow() }
+                    // The signed-in server's own help page, as its policies are.
+                    Button { PolicyLinks.open(Auth.supportURL(origin: model.origin)) } label: { SettingsRow(symbol: "questionmark.circle", title: "Help", end: .web) }.alpineRow()
+                    NavigationLink(value: SettingsRoute.about) { SettingsRow(symbol: "info.circle", title: "About HushOS", value: AboutView.version) }.alpineRow()
+                }
+                Section {
+                    Button { signingOut = true } label: { SettingsRow(symbol: "rectangle.portrait.and.arrow.right", title: "Sign out", danger: true) }.alpineRow()
                 }
             }
             .listStyle(.insetGrouped)
             .alpineGrouped()
             .listSectionSpacing(Alpine.Space.s4)
-            .navigationTitle("Account")
-            .screenChrome(title: "Account", root: true)
-            .navigationDestination(isPresented: $showingTrash) { TrashView().environment(store) }
-            .navigationDestination(isPresented: $showingDevices) { DevicesView().environment(store) }
+            .navigationTitle("Settings")
+            .screenChrome(title: "Settings", root: true)
+            .navigationDestination(for: SettingsRoute.self) { page($0).environment(store).environment(model) }
             // A family's settings, pushed by value and declared at the stack's root (FamilyRoute).
             .familyDestinations(store: store) { path = NavigationPath() }
-            .sheet(isPresented: $changingPassword) { ChangePasswordSheet().environment(store) }
-            .sheet(isPresented: $showingPhrase) { RecoveryPhraseSheet().environment(store) }
             .sheet(isPresented: $showingPeople) { PeopleView().environment(store) }
             #if DEBUG
             // Evidence runs: -HushOSPeople YES opens Contacts (DebugStart).
             .task { if DebugStart.people { showingPeople = true } }
             #endif
-            .sheet(isPresented: $showingWords) { OwnWordsSheet().environment(store) }
-            .sheet(isPresented: $resetting) { ResetKeysSheet().environment(store).environment(model) }
-            .sheet(isPresented: $replacing) { ReplaceKeysSheet().environment(store).environment(model) }
-            .sheet(isPresented: $deleting) { DeleteAccountSheet().environment(store).environment(model) }
             .alert("Sign out of HushOS?", isPresented: $signingOut) {
                 Button("Cancel", role: .cancel) {}
                 Button("Sign out", role: .destructive) { Task { await model.signOut() } }
@@ -161,24 +122,8 @@ struct AccountView: View {
                 // Signing out removes the kept copies; say so only when there are some.
                 Text("You’ll need your email and password to get back in." + (Offline.entries().isEmpty ? "" : " Files kept on this iPhone are removed."))
             }
-            // A link to the Trash pushes it once Account has finished appearing, as a tap would (Appeared.swift).
+            // A link to the Trash pushes it once Settings has finished appearing, as a tap would (Appeared.swift).
             .onFinishedAppearing { onScreen = true }
-            .onChange(of: store.route, initial: true) { _, link in openTrash(link) }
-            .onChange(of: onScreen) { _, _ in openTrash(store.route); openFamily(store.familyToOpen); openDevices(PhonePush.shared.opening) }
-            .onChange(of: PhonePush.shared.opening, initial: true) { _, target in openDevices(target) }
-            // Notifications: read on appearing and whenever HushOS comes back (from Settings, the switch follows what iOS allows).
-            .task(id: scenePhase) { if scenePhase == .active { await notifications.load() } }
-            // Requests from another device to confirm it's you: looked for every five seconds while Account (Devices
-            // included) is on screen and the app is in front. Nothing looks in the background.
-            .task(id: scenePhase) {
-                while scenePhase == .active, !Task.isCancelled {
-                    await ApprovalInbox.shared.load()
-                    try? await Task.sleep(for: .seconds(5))
-                }
-            }
-            // The app's own ask turned notifications on: the switch reads again.
-            .onChange(of: PhonePush.shared.changed) { _, _ in Task { await notifications.load() } }
-            .onChange(of: store.familyToOpen, initial: true) { _, route in openFamily(route) }
             .refreshable {
                 await load()
                 await store.refreshFamilies()
@@ -188,16 +133,48 @@ struct AccountView: View {
                 await load()
                 await store.refreshFamilies()
             }
-            // Left a family: its pool and plan stop showing here.
-            .onChange(of: store.accountGeneration) { _, _ in Task { await load() } }
+        }
+        // On the stack and not on its first page, so they go on while any page in it is open.
+        .onChange(of: store.route, initial: true) { _, link in openTrash(link) }
+        .onChange(of: onScreen) { _, _ in openTrash(store.route); openFamily(store.familyToOpen); openDevices(PhonePush.shared.opening) }
+        .onChange(of: PhonePush.shared.opening, initial: true) { _, target in openDevices(target) }
+        .onChange(of: store.familyToOpen, initial: true) { _, route in openFamily(route) }
+        // Notifications: read on appearing and whenever HushOS comes back (from the phone's settings, the switch follows what iOS allows).
+        .task(id: scenePhase) { if scenePhase == .active { await notifications.load() } }
+        // Requests from another device to confirm it's you: looked for every five seconds while Settings (any page of it)
+        // is on screen and the app is in front. Nothing looks in the background.
+        .task(id: scenePhase) {
+            while scenePhase == .active, !Task.isCancelled {
+                await ApprovalInbox.shared.load()
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+        // The app's own ask turned notifications on: the switch reads again.
+        .onChange(of: PhonePush.shared.changed) { _, _ in Task { await notifications.load() } }
+        // Left a family: its pool and plan stop showing here.
+        .onChange(of: store.accountGeneration) { _, _ in Task { await load() } }
+    }
+
+    @ViewBuilder private func page(_ route: SettingsRoute) -> some View {
+        switch route {
+        case .profile: ProfileView()
+        case .plan: PlansView()
+        case .trash: TrashView()
+        case .security: SecurityView()
+        case .twoStep: TwoStepView().onDisappear { Task { await store.loadTwoStep() } }
+        case .devices: DevicesView()
+        case .notifications: NotificationsView(model: notifications)
+        case .appearance: AppearanceView(chosen: $appearance)
+        case .advanced: AdvancedView()
+        case .server: SelfHostingView(readOnly: true)
+        case .invite: InviteView()
+        case .about: AboutView()
         }
     }
 
     private func load() async { await store.loadAccount() }
 
-    private func loadTwoStep() async { await store.loadTwoStep() }
-
-    /* Avatar, name and email, with the chevron that says the row opens something (the name). */
+    /* Avatar, name and email: the row that opens Profile. */
     private var profile: some View {
         HStack(spacing: Alpine.Space.s3) {
             PersonAvatar(name: model.user?.name.isEmpty == false ? model.user!.name : (model.user?.email ?? ""), seed: model.user?.id ?? "", size: 52)
@@ -207,86 +184,30 @@ struct AccountView: View {
                     Text(email).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1).truncationMode(.middle)
                 }
             }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted).accessibilityHidden(true)
-        }
-        .padding(.vertical, Alpine.Space.s2)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Edit name")
-    }
-
-    private var plan: PlanDisplay { PlanDisplay(allowance: allowance, billing: billing) }
-
-    /* The plan at a glance: its name, how full, when it renews or whose it is. The breakdown is one tap in. */
-    private var planCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(plan.name).font(Theme.Text.headline).foregroundStyle(Alpine.ink)
-                Spacer()
-                if let allowance {
-                    Text("\(formatSpace(allowance.used)) of \(formatQuota(allowance.quota))").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
-                }
-            }
-            StorageMeter(used: allowance?.used ?? 0, quota: allowance?.quota ?? 1, simple: true, height: 6)
-            if let planLine { Text(planLine).font(Theme.Text.footnote).foregroundStyle(plan.lineColour) }
         }
         .padding(.vertical, Alpine.Space.s1)
+        .accessibilityElement(children: .combine)
     }
 
-    /* When it renews or whose it is; none for a plan with nothing to say (Free). */
-    private var planLine: String? {
-        if let source = plan.source { return source }
-        if let lapsed = plan.lapsed { return lapsed.line }
-        guard let subscription = plan.subscription else { return nil }
-        if subscription.status == "past_due" { return "Payment overdue" }
-        let date = parseDate(subscription.currentPeriodEnd).map { $0.formatted(.dateTime.day().month(.abbreviated).locale(.dayMonth)) } ?? ""
-        return "\(subscription.cancelAtPeriodEnd ? "Ends" : "Renews") \(date)"
-    }
+    private var plan: PlanDisplay { PlanDisplay(allowance: store.accountAllowance, billing: store.accountBilling) }
 
-    private var trashSummary: String {
-        // Beside the family folders' Trash, which isn't read here: My files' count or "Empty" would speak for both.
+    /* "6.0 MB of 2 GB"; nothing before it was read. */
+    private var storage: String? { store.accountAllowance.map { "\(formatSpace($0.used)) of \(formatQuota($0.quota))" } }
+
+    /* Only what somebody has to know without opening the page: a payment that didn't go through, a plan that gives nothing. */
+    private var planNote: String? { plan.overdue ? PlanDisplay.overdueLine : plan.lapsed?.line }
+
+    private var trash: String? {
+        // Beside the family folders' Trash, which isn't read here: My files' size or "Empty" would speak for both.
         // Neither does it speak before this phone knows whether there is a family, nor before My files' Trash was read.
-        if store.trashFamily != nil || store.familiesServed == nil || store.trashes[.mine]?.loaded != true { return "Items stay 30 days" }
+        if store.trashFamily != nil || store.familiesServed == nil || store.trashes[.mine]?.loaded != true { return nil }
         let number = store.trashes[.mine]?.list.count ?? 0
-        guard number > 0 else { return "Empty · items stay 30 days" }
-        let count = number == 1 ? "1 item" : "\(number) items"
+        guard number > 0 else { return "Empty" }
         let size = store.trash.compactMap(\.item.size).reduce(0, +)
-        return size > 0 ? "\(count) · \(formatBytes(Int64(size))) · removed after 30 days" : "\(count) · removed after 30 days"
+        return size > 0 ? formatBytes(Int64(size)) : number == 1 ? "1 item" : "\(number) items"
     }
 
-
-    private func open(_ url: URL?) { if let url { PolicyLinks.present(url) } }
-
-    private func row(_ symbol: String, _ title: String, _ detail: String?, chevron: Bool = false, muted: Bool = false, external: Bool = false) -> some View {
-        HStack(spacing: Alpine.Space.s3) {
-            SettingsGlyph(symbol: symbol, muted: muted)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).foregroundStyle(Alpine.ink)
-                if let detail { Text(detail).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted) }
-            }
-            Spacer(minLength: 0)
-            if chevron { Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted) }
-            if external { Image(systemName: "arrow.up.right").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted) }
-        }
-        .contentShape(Rectangle())
-    }
-
-    private func editName() {
-        TextPrompt.present(
-            title: "Your name", message: nil, text: model.user?.name ?? "", placeholder: "Name", action: "Save", selectStem: false,
-            validate: { $0.trimmingCharacters(in: .whitespaces).isEmpty ? "Enter a name." : nil }
-        ) { name in
-            Task {
-                do {
-                    model.setUser(try await Auth.updateName(name))
-                    store.notify("Name saved")
-                } catch {
-                    if let words = ErrorWords.say(error) { store.notify(words) }
-                }
-            }
-        }
-    }
+    private func count(_ number: Int?) -> String? { number.map { $0 == 0 ? "None" : "\($0)" } }
 }
 
 /* The board's settings glyph: a small tinted square, the way iOS Settings marks its rows. */
@@ -341,28 +262,38 @@ struct StorageMeter: View {
 /* MARK: Plan and storage */
 
 extension PlanDisplay {
+    static let overdueLine = "Payment overdue"
+    /* A payment didn't go through on the plan shown (never while the storage is a family's pool: that is its payer's). */
+    var overdue: Bool { subscription?.status == "past_due" }
+
+    /* Whose plan it is, why a lapsed one gives nothing, or when the live one renews or ends; nothing for Free. */
+    var line: String? {
+        if let source { return source }
+        if let lapsed { return lapsed.line }
+        guard let subscription else { return nil }
+        if overdue { return Self.overdueLine }
+        guard let date = parseDate(subscription.currentPeriodEnd)?.formatted(.dateTime.day().month(.abbreviated).locale(.dayMonth)) else { return nil }
+        return "\(subscription.cancelAtPeriodEnd ? "Ends" : "Renews") \(date)"
+    }
+
     /* The plan's line: the danger colour while a payment is overdue or failed, ink while paused. */
     var lineColour: Color {
-        if subscription?.status == "past_due" || lapsed?.paused == false { return Alpine.danger }
+        if overdue || lapsed?.paused == false { return Alpine.danger }
         return lapsed != nil ? Alpine.ink : Alpine.inkMuted
     }
 }
 
-/* What fills the space, not just a bar: trash and earlier versions are their own lines with a way to clear them. */
+/* What fills the space, not just a bar: earlier versions and Trash are rows of their own, each with its way to clear it. */
 struct PlansView: View {
     @Environment(DriveStore.self) private var store
-    let allowance: StorageAllowance?
-    let billing: BillingSummary?
-    let breakdown: StorageBreakdown?
-    let reload: () async -> Void
-    @Environment(\.dismiss) private var dismiss
     @State private var removing = false
     @State private var working = false
 
-    private var versions: Int64 { Int64(breakdown?.supersededBytes ?? "0") ?? 0 }
-    private var trash: Int64 { Int64(breakdown?.trashBytes ?? "0") ?? 0 }
+    private var allowance: StorageAllowance? { store.accountAllowance }
+    private var versions: Int64 { Int64(store.accountBreakdown?.supersededBytes ?? "0") ?? 0 }
+    private var trash: Int64 { Int64(store.accountBreakdown?.trashBytes ?? "0") ?? 0 }
     private var used: Int64 { allowance?.used ?? 0 }
-    private var plan: PlanDisplay { PlanDisplay(allowance: allowance, billing: billing) }
+    private var plan: PlanDisplay { PlanDisplay(allowance: allowance, billing: store.accountBilling) }
 
     var body: some View {
         List {
@@ -382,61 +313,26 @@ struct PlansView: View {
             Section {
                 // No Files row in a pool: the rest is everyone's (the family folders and each member's
                 // own files), and this person's exact bytes taken off a rounded total mean nothing.
-                if plan.family == nil {
-                    line(Alpine.primary, "Files", nil, trailing: Text(formatSpace(max(0, used - versions - trash))))
-                }
-                HStack {
-                    swatch(Alpine.primary.opacity(0.45))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Earlier versions").foregroundStyle(Alpine.ink)
-                        let count = breakdown?.supersededVersions ?? 0
-                        Text(count == 0 ? "None" : count == 1 ? "1 earlier version" : "\(count) earlier versions").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
-                    }
-                    Spacer()
-                    if versions > 0 {
-                        Button(working ? "Removing…" : "Remove · \(formatSpace(versions))") { removing = true }
-                            .font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.primary).buttonStyle(.borderless).disabled(working)
-                    } else {
-                        Text("0 GB").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
-                    }
-                }
-                .alpineRow()
-                NavigationLink { TrashView().environment(store) } label: {
-                    HStack { swatch(Alpine.inkMuted); Text(plan.family == nil ? "Trash" : "Your trash").foregroundStyle(Alpine.ink); Spacer(); Text(formatSpace(trash)).foregroundStyle(Alpine.inkMuted) }
-                }
-                .alpineRow()
-            } footer: {
-                if let family = plan.family {
-                    Text("Shared with \(family), in whole GB. Trash and earlier versions count too. Trash empties itself after 30 days.")
+                if plan.family == nil { part(Alpine.primary, SettingsRow(title: "Files", value: formatSpace(max(0, used - versions - trash)))).alpineRow() }
+                // Pressed, it asks before anything goes; with none there is nothing to press.
+                if working {
+                    HStack { part(Alpine.primary.opacity(0.45), SettingsRow(title: "Earlier versions")); ProgressView() }
+                        .accessibilityElement(children: .combine).accessibilityValue("Removing").alpineRow()
+                } else if versions > 0 {
+                    Button { removing = true } label: { part(Alpine.primary.opacity(0.45), SettingsRow(title: "Earlier versions", value: formatSpace(versions), end: .opens)) }
+                        .accessibilityHint("Remove earlier versions").alpineRow()
                 } else {
-                    Text("Trash and earlier versions count too. Trash empties itself after 30 days.")
+                    part(Alpine.primary.opacity(0.45), SettingsRow(title: "Earlier versions", value: "None")).alpineRow()
                 }
+                NavigationLink(value: SettingsRoute.trash) { part(Alpine.inkMuted, SettingsRow(title: plan.family == nil ? "Trash" : "Your trash", value: trash > 0 ? formatSpace(trash) : "Empty")) }.alpineRow()
+            } footer: {
+                if let family = plan.family { Text("Shared with \(family), in whole GB. Trash and earlier versions count too.").foregroundStyle(Alpine.inkMuted) }
             }
             Section {
-                if let source = plan.source {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(plan.name).font(Theme.Text.headline).foregroundStyle(Alpine.ink)
-                        Text("\(source) · \(formatQuota(allowance?.quota ?? 0))").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
-                    }
-                    .alpineRow()
-                } else if let subscription = plan.subscription {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(subscription.productName).font(Theme.Text.headline).foregroundStyle(Alpine.ink)
-                        Text(planDetail(subscription)).font(Theme.Text.footnote).foregroundStyle(plan.lineColour)
-                    }
-                    .alpineRow()
-                } else {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Free").font(Theme.Text.headline).foregroundStyle(Alpine.ink)
-                        Text([formatQuota(allowance?.quota ?? 0), plan.lapsed?.line].compactMap { $0 }.joined(separator: " · ")).font(Theme.Text.footnote).foregroundStyle(plan.lineColour)
-                    }
-                    .alpineRow()
-                }
-            } header: {
-                SectionTitle("Your plan")
+                SettingsRow(title: "Plan", value: "\(plan.name), \(formatQuota(allowance?.quota ?? 0))", note: plan.line, noteColour: plan.lineColour).alpineRow()
             } footer: {
                 // Said, never linked: the app holds no way to where plans are paid for (App Review 3.1.3(f)).
-                if let lapsed = plan.lapsed { Text("\(lapsed.room) Nothing is deleted, but uploads pause while you’re over it.") }
+                if let lapsed = plan.lapsed { Text("\(lapsed.room) Nothing is deleted, but uploads pause while you’re over it.").foregroundStyle(Alpine.inkMuted) }
             }
         }
         .listStyle(.insetGrouped)
@@ -449,31 +345,28 @@ struct PlansView: View {
         } message: {
             Text("The \(formatSpace(versions)) of earlier versions is deleted and can’t be restored.")
         }
-        .refreshable { await reload() }
+        .refreshable { await store.loadAccount() }
+        // Read again on the way back from Trash too, which may have been emptied.
+        .task { await store.loadAccount() }
     }
 
-    private func planDetail(_ subscription: BillingSubscription) -> String {
-        let quota = Int64(subscription.quotaBytes).map(formatQuota) ?? ""
-        if subscription.status == "past_due" { return "\(quota) · payment overdue" }
-        let date = parseDate(subscription.currentPeriodEnd).map { $0.formatted(.dateTime.day().month(.abbreviated).locale(.dayMonth)) } ?? ""
-        return "\(quota) · \(subscription.cancelAtPeriodEnd ? "ends" : "renews") \(date)"
-    }
-
-    private func swatch(_ colour: Color) -> some View { Circle().fill(colour).frame(width: 10, height: 10).accessibilityHidden(true) }
-
-    private func line(_ colour: Color, _ title: String, _ detail: String?, trailing: Text) -> some View {
-        HStack { swatch(colour); Text(title).foregroundStyle(Alpine.ink); Spacer(); trailing.foregroundStyle(Alpine.inkMuted) }.alpineRow()
+    /* A row with the colour its part has in the meter. */
+    private func part(_ colour: Color, _ row: SettingsRow) -> some View {
+        HStack(spacing: Alpine.Space.s2) {
+            Circle().fill(colour).frame(width: 10, height: 10).accessibilityHidden(true)
+            row
+        }
     }
 
     private func removeVersions() {
         working = true
         let freed = versions
-        let count = breakdown?.supersededVersions ?? 0
+        let count = store.accountBreakdown?.supersededVersions ?? 0
         Task {
             if await store.discardEarlierVersions() {
                 store.notify("Removed \(count == 1 ? "1 earlier version" : "\(count) earlier versions") · \(formatSpace(freed)) freed")
             }
-            await reload()
+            await store.loadAccount()
             working = false
         }
     }
@@ -514,7 +407,7 @@ struct StorageFullSheet: View {
                     }
                 } footer: {
                     if trash == 0 && versions == 0 && breakdown != nil {
-                        Text("Move files you don’t need to the Trash, empty it, then try again.")
+                        Text("Move files you don’t need to the Trash, empty it, then try again.").foregroundStyle(Alpine.inkMuted)
                     }
                 }
             }
@@ -573,83 +466,6 @@ struct StorageFullSheet: View {
             let names = waiting.count == 1 ? "“\(waiting[0].name)”" : "\(waiting.count) files"
             store.notify((what == "trash" ? "Trash emptied" : "Earlier versions removed") + (waiting.isEmpty ? "" : " · uploading \(names) again"))
             dismiss()
-        }
-    }
-}
-
-/* MARK: Advanced */
-
-/* The rare, heavy things: replacing sharing keys, rotating the account key, the account ID support may ask for, the server, and deleting the account. */
-/* Advanced's rows, shown in Account's list under its row while that is open. The sheets they open are Account's. */
-struct AdvancedSections: View {
-    @Environment(AppModel.self) private var model
-    @Environment(DriveStore.self) private var store
-    @Binding var resetting: Bool
-    @Binding var replacing: Bool
-    @Binding var deleting: Bool
-
-    var body: some View {
-        Group {
-            Section {
-                Button { replacing = true } label: {
-                    HStack(spacing: Alpine.Space.s3) {
-                        SettingsGlyph(symbol: "key")
-                        Text("Replace sharing keys").foregroundStyle(Alpine.ink)
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .alpineRow()
-            }
-            Section {
-                Button { resetting = true } label: {
-                    HStack(spacing: Alpine.Space.s3) {
-                        SettingsGlyph(symbol: "exclamationmark.shield")
-                        Text("Rotate account key").foregroundStyle(Alpine.ink)
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .alpineRow()
-            }
-            Section {
-                if let id = model.user?.id {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Account ID").foregroundStyle(Alpine.ink)
-                            Text(id).font(.footnote.monospaced()).foregroundStyle(Alpine.inkMuted).lineLimit(1).truncationMode(.middle)
-                        }
-                        Spacer()
-                        Button("Copy") {
-                            // This phone only, and gone in two minutes: not Universal Clipboard, not every app that reads the board later.
-                            UIPasteboard.general.setItems([["public.utf8-plain-text": id]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
-                            store.notify("Account ID copied")
-                        }
-                        .font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.primary).buttonStyle(.borderless)
-                    }
-                    .alpineRow()
-                }
-                // The server this account signed in to; changed from sign-in, shown here read-only.
-                NavigationLink { SelfHostingView(readOnly: true) } label: {
-                    HStack(spacing: Alpine.Space.s3) {
-                        SettingsGlyph(symbol: "server.rack", muted: true)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Server address").foregroundStyle(Alpine.ink)
-                            Text(model.selfHostedName.map { "\($0) · self-hosted" } ?? (URL(string: model.origin)?.host() ?? model.origin))
-                                .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
-                        }
-                    }
-                }
-                .alpineRow()
-            } header: {
-                SectionTitle("About this account")
-            }
-            BackgroundAccessSection()
-            Section {
-                Button("Delete account", role: .destructive) { deleting = true }.foregroundStyle(Alpine.danger).alpineRow()
-            }
         }
     }
 }
@@ -942,7 +758,11 @@ struct RecoveryPhraseSheet: View {
                 }
                 PhraseSections(check: check) { words in
                     let phrase = words.phrase
-                    Section { PhraseGrid(phrase: phrase).padding(.vertical, Alpine.Space.s2).alpineRow() }
+                    Section {
+                        PhraseGrid(phrase: phrase).padding(.vertical, Alpine.Space.s2).alpineRow()
+                    } footer: {
+                        Text("Anyone with these words and access to your email can open your account.").foregroundStyle(Alpine.inkMuted)
+                    }
                     BareSection {
                         HStack(spacing: Alpine.Space.s2) {
                             Button { KitShare.present(phrase: phrase, email: model.user?.email ?? "", accountId: model.user?.id ?? "", as: words.session) } label: {
@@ -1159,7 +979,7 @@ struct ReplaceKeysSheet: View {
                             Text(reason).font(Theme.Text.footnote).foregroundStyle(Alpine.danger).alpineRow()
                         }
                     } footer: {
-                        if !outcome.skipped.isEmpty { Text("Those shares still open with your old keys until you share again.") }
+                        if !outcome.skipped.isEmpty { Text("Those shares still open with your old keys until you share again.").foregroundStyle(Alpine.inkMuted) }
                     }
                 } else {
                     if !error.isEmpty { Section { Text(error).foregroundStyle(Alpine.danger).alpineRow() } }
@@ -1401,6 +1221,9 @@ struct PolicyLinks: View {
         .buttonStyle(.plain)
         .frame(minHeight: Theme.control)
     }
+
+    /* One of the signed-in server's own pages (Auth.privacyURL and the rest). */
+    @MainActor static func open(_ url: URL?) { if let url { present(url) } }
 
     @MainActor static func present(_ url: URL) {
         guard url.scheme == "https" || url.scheme == "http" else { return }

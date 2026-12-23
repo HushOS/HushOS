@@ -1,5 +1,6 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { SignedOutError } from '@hushos/drive/transfers';
+import { RECORD_UNSURE } from '@hushos/drive/trust';
 import type { QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { StoreApi } from 'zustand/vanilla';
@@ -20,6 +21,8 @@ const world = vi.hoisted(() => ({
     holdSeal: null as Promise<void> | null,
     reachedThumbnail: false,
     reachedSeal: false,
+    /* What a source checks as now, or null while that can't be told. */
+    checks: { metadata: 'verified', version: 'verified' } as Record<string, string> | null,
 }));
 type Store = StoreApi<{ unlockedUserId: string | null }>;
 const auth = vi.hoisted(() => ({ store: undefined as unknown as Store }));
@@ -46,6 +49,12 @@ vi.mock('@/lib/drive/transfers/transfers', () => ({ transfers: { enqueue } }));
 vi.mock('@/lib/drive/drive', () => ({
     // What the source's own value says of the file: its id, to tell whose was asked for.
     driveClient: { photoOf: async ({ id }: DriveNode) => ({ of: id }) },
+    clientFor: () => ({
+        checkToSign: async () => {
+            if (!world.checks) throw new Error(RECORD_UNSURE);
+            return world.checks;
+        },
+    }),
     fileNow: async (node: DriveNode) => node,
     folderQueryOptions: () => ({}),
     invalidateFolders: async () => {},
@@ -139,6 +148,7 @@ beforeEach(() => {
         holdSeal: null,
         reachedThumbnail: false,
         reachedSeal: false,
+        checks: { metadata: 'verified', version: 'verified' },
     });
     enqueue.mockReset();
     enqueue.mockImplementation(() => ['upload-1']);
@@ -221,6 +231,44 @@ describe('saving a copy across a sign-out', () => {
 });
 
 describe('what a copy keeps of its source', () => {
+    test('its mark, as it checks now: nothing is copied while that can’t be told', async () => {
+        const { driveClient } = (await import('@/lib/drive/drive')) as unknown as {
+            driveClient: Record<string, unknown>;
+        };
+        const made: unknown[] = [];
+        driveClient.createFolderPath = async (
+            _into: DriveNode,
+            [name]: string[],
+            options: { signAs?: unknown },
+        ) => {
+            made.push(options.signAs);
+            return [{ id: `made-${name}`, name } as DriveNode];
+        };
+        driveClient.listFolder = async () => ({ children: [] });
+        // As they were listed, which may be from before the settings were out of reach.
+        const listed = { integrity: { metadata: 'verified', version: 'verified' } };
+        const [plans, payroll] = [
+            { id: 'plans', name: 'Plans', kind: 'folder', ...listed } as unknown as DriveNode,
+            { ...file, ...listed } as DriveNode,
+        ];
+        world.checks = null;
+        for (const node of [plans, payroll])
+            await expect(saveCopy(queryClient, [node], destination, 'drive')).rejects.toThrow(
+                RECORD_UNSURE,
+            );
+        expect(made).toEqual([]);
+        expect(enqueue).not.toHaveBeenCalled();
+        // What is saved from a link says so, and asks nobody.
+        await saveCopy(queryClient, [payroll], destination, 'link');
+        world.checks = { metadata: 'verified', version: 'retired-key' };
+        await saveCopy(queryClient, [plans, payroll], destination, 'drive');
+        expect(made).toEqual(['ordinary']);
+        expect(enqueue.mock.calls.map(([[input]]) => input)).toMatchObject([
+            { signAs: { metadata: 'saved', version: 'saved' } },
+            { signAs: { metadata: 'ordinary', version: 'resealed' } },
+        ]);
+    });
+
     test('every folder made and every file queued carries its own source’s attributes', async () => {
         const { driveClient } = (await import('@/lib/drive/drive')) as unknown as {
             driveClient: Record<string, unknown>;

@@ -166,9 +166,11 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
         paths: [
             `${DRIVE}/file-`,
             `${DRIVE}/folder-view`,
+            `${DRIVE}/from-others`,
             `${DRIVE}/home-view`,
             `${DRIVE}/list-actions`,
             `${DRIVE}/node-actions`,
+            `${DRIVE}/recent-tiles`,
             `${DRIVE}/search-view`,
             `${DRIVE}/shortcuts`,
             `${DRIVE}/trash-view`,

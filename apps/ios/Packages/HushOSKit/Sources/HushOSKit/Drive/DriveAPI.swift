@@ -210,10 +210,11 @@ public final class DriveAPI: Sendable {
 
     /*
      * Whether a 403, 404 or 410 is this server's own answer about what was asked for (its error, with its code), not a page from
-     * something in front of it: a hotel's sign-in page, a proxy, a server without the route.
+     * something in front of it: a hotel's sign-in page, a proxy, a server without the route. That one says 501 `unsupported`.
      */
     private static func isOwnRefusal(_ status: Int, _ body: [String: Any]?) -> Bool {
         guard let code = body?["code"] as? String, body?["message"] is String else { return false }
+        if status == 501 { return code == "unsupported" }
         return code == "not-found" || (code == "forbidden" && status != 404)
     }
 
@@ -237,7 +238,7 @@ public final class DriveAPI: Sendable {
             let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let message = body?["message"] as? String
             // `certain`: a no takes something away here (the drive's rows, a kept copy), so only the server's own is one.
-            if certain, [403, 404, 410].contains(status), !DriveAPI.isOwnRefusal(status, body) { throw DriveAPIError.transport(DriveAPIError.noReply) }
+            if certain, [403, 404, 410, 501].contains(status), !DriveAPI.isOwnRefusal(status, body) { throw DriveAPIError.transport(DriveAPIError.noReply) }
             // A delete held to a version that the server has no route for, which deleted nothing: its 501 `unsupported`
             // for a Drive route it doesn't define, or an older one's 404 that isn't the route's own "no such version".
             if let path = request.url?.path, path.contains("/beneath/") || path.contains("/while-only/"),
@@ -293,7 +294,7 @@ public final class DriveAPI: Sendable {
     /* Routes added by other files of this package. */
     func requestPublic(_ path: String, query: [URLQueryItem] = []) throws -> URLRequest { try request(path, query: query) }
     func mutationPublic(_ path: String, method: String = "POST", body: [String: Any]) throws -> URLRequest { try mutation(path, method: method, body: body) }
-    func performDataPublic(_ request: URLRequest) async throws -> Data { try await performData(request) }
+    func performDataPublic(_ request: URLRequest, certain: Bool = false) async throws -> Data { try await performData(request, certain: certain) }
     func performPublic<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil) async throws -> T {
         try await perform(request, as: type, kept: kept)
     }
@@ -371,7 +372,8 @@ public final class DriveAPI: Sendable {
     /* A page of what moves and renames replaced, or with `item` that one alone, as the server sent it: the core reads it whole. */
     func kept(workspaceId: String, after: String? = nil, item: String? = nil) async throws -> Data {
         let query = [after.map { URLQueryItem(name: "after", value: $0) }, item.map { URLQueryItem(name: "item", value: $0) }]
-        return try await performData(try request("/workspaces/\(workspaceId)/kept", query: query.compactMap { $0 }))
+        // `certain`, as the other pages of what is kept: a no ends what was asked for (`NotServed`), so only the server's own is one.
+        return try await performData(try request("/workspaces/\(workspaceId)/kept", query: query.compactMap { $0 }), certain: true)
     }
 
     /* The device says so in as many words: every kept key that opens is the present one. The server drops what it kept. */
@@ -452,6 +454,22 @@ public final class DriveAPI: Sendable {
                                    "metadataSignature": metadataSignature]
         if let changeSeq { body["changeSeq"] = changeSeq }
         return try await perform(try mutation("/nodes/\(nodeId)/metadata", body: body), as: NodeResponse.self).node
+    }
+
+    /* A file's name record as it is put in with a new version: as a rename's (`rename`), over the one it was read at. */
+    struct CompletedName: Sendable, Equatable {
+        let metadataVersion: UInt64
+        let keyEpoch: UInt64
+        let metadataEnvelope: String
+        let metadataSignature: String
+        let changeSeq: Int?
+
+        var wire: [String: Any] {
+            var wire: [String: Any] = ["metadataVersion": metadataVersion, "keyEpoch": keyEpoch, "metadataEnvelope": metadataEnvelope,
+                                       "metadataSignature": metadataSignature]
+            if let changeSeq { wire["changeSeq"] = changeSeq }
+            return wire
+        }
     }
 
     /* A node's key wrapped under a new parent's, and the epochs of both keys: the server refuses either that isn't current (409 `stale`). */
@@ -593,8 +611,11 @@ public final class DriveAPI: Sendable {
         ])), as: PartUrls.self)
     }
 
-    public func completeUpload(uploadId: String, workspaceId: String, parts: [[String: Any]]) async throws -> UploadCompleted {
-        try await perform(try mutation("/uploads/\(uploadId)/complete", body: ["workspaceId": workspaceId, "parts": parts]), as: UploadCompleted.self)
+    /* `name`: the file's record, put in with its version in one step (docs/drive-design.md, "Complete"). */
+    func completeUpload(uploadId: String, workspaceId: String, parts: [[String: Any]], name: CompletedName? = nil) async throws -> UploadCompleted {
+        var body: [String: Any] = ["workspaceId": workspaceId, "parts": parts]
+        if let name { body["name"] = name.wire }
+        return try await perform(try mutation("/uploads/\(uploadId)/complete", body: body), as: UploadCompleted.self)
     }
 
     public func abortUpload(uploadId: String, workspaceId: String) async {

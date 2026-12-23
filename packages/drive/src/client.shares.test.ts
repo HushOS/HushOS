@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import type { DriveApi, NodeView } from './api';
-import { createDriveClient, type Rpc } from './client';
+import { createDriveClient, type Rpc, type TrustedGranter } from './client';
 import { createMemoryMirror } from './mirror';
 
 /*
@@ -110,7 +110,9 @@ test('someone else’s folder opens again after its owner changed the key', asyn
     }) as unknown as Rpc;
     const client = createDriveClient(rpc, api, {
         trustGranters: async (asked) =>
-            asked.map(() => ({ keys: { signingPublicKey: 'ed', mlDsaPublicKey: 'ml' } })),
+            asked.map(() => ({
+                keys: { keyVersion: 1, signingPublicKey: 'ed', mlDsaPublicKey: 'ml' },
+            })),
         signers: async () => ({}),
     });
     await client.open('sam');
@@ -174,7 +176,7 @@ test('the people of a listing are judged at once, before any share is opened, ea
         switch (operation) {
             case 'driveOpenShare':
                 steps.push(
-                    `open ${input.nodeId as string} under ${input.granterSigningPublicKey as string}`,
+                    `open ${input.nodeId as string} under ${input.granterSigningPublicKey as string} ${input.granterKeyVersion as number} and ${input.granterUpgrade as string}`,
                 );
                 return { opened: true };
             case 'driveOpenNodes':
@@ -184,8 +186,11 @@ test('the people of a listing are judged at once, before any share is opened, ea
                         metadata: { name: id },
                     })),
                 };
-            case 'familyShareRecordCheck':
+            case 'familyShareRecordCheck': {
+                const { signingPublicKey, upgrade } = input.sharer as Record<string, string>;
+                steps.push(`check the record under ${signingPublicKey} and ${upgrade}`);
                 return { verified: true };
+            }
             case 'driveVerify':
                 return { nodes: [] };
             default:
@@ -201,7 +206,14 @@ test('the people of a listing are judged at once, before any share is opened, ea
             return names.map((name) =>
                 name === 'changed'
                     ? { error: new Error('Their keys changed.') }
-                    : { keys: { signingPublicKey: `${name}’s key`, mlDsaPublicKey: 'ml' } },
+                    : {
+                          keys: {
+                              keyVersion: 3,
+                              signingPublicKey: `${name}’s key`,
+                              mlDsaPublicKey: 'ml',
+                              upgrade: `${name}’s link` as unknown as TrustedGranter['upgrade'],
+                          },
+                      },
             );
         },
         signers: async () => ({}),
@@ -222,10 +234,11 @@ test('the people of a listing are judged at once, before any share is opened, ea
     expect(steps).toEqual([
         'judge changed, maya, jonas',
         'judged',
-        'open plain under maya’s key',
-        'open family under jonas’s key',
+        'open plain under maya’s key 3 and maya’s link',
+        'open family under jonas’s key 3 and jonas’s link',
         'judge maker',
         'judged',
+        'check the record under maker’s key and maker’s link',
     ]);
 });
 

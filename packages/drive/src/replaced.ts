@@ -2,7 +2,9 @@ import type { ReplacedLook, ReplacedVerdict } from '@hushos/crypto';
 import { DriveApiError, type DriveApi, type NodeView, type ReplacedPage } from './api';
 import { chainOf, foldersOf, pageOf, type KeptOptions, type RestoredItem } from './kept';
 import { CHUNK_SIZE } from '@hushos/crypto/drive';
+import { GUARD_LATE, GUARD_NOT_KEPT } from '@hushos/crypto/protocol';
 import { MAX_KEPT_CONFIRM, THUMBNAIL_BATCH } from './protocol';
+import { RECORD_UNSURE } from './trust';
 import { isUnsent } from './write-gate';
 
 /*
@@ -23,13 +25,20 @@ export const FILE_BYTES = 256 * 1024 * 1024;
 /*
  * How often one item is put right on this device before it is left as it is. A record that is replaced
  * again and again would keep a device at it for as long as that goes on. A time nobody answered isn't
- * one of them, nor one that found another key change running: they say nothing of the item.
+ * one of them, nor one that found another key change running, nor one that waits for something on this
+ * device (`passesByItself`): they say nothing of the item.
  */
 export const REPAIRS = 3;
+/*
+ * What passes by itself, and no item is to blame for: a family's guard isn't stored on this device yet, or
+ * couldn't be, so its keys wait; or who wrote a name that goes back couldn't be checked just now.
+ */
+export const passesByItself = (error: unknown) =>
+    error instanceof Error && [GUARD_LATE, GUARD_NOT_KEPT, RECORD_UNSURE].includes(error.message);
 const unanswered = (error: unknown) =>
     error instanceof DriveApiError
         ? error.status < 400 || [408, 429, 502, 503, 504].includes(error.status)
-        : isUnsent(error) || error instanceof TypeError;
+        : isUnsent(error) || error instanceof TypeError || passesByItself(error);
 
 export type ReplacedPass = {
     confirmed: number;
@@ -125,8 +134,9 @@ export function createReplacedPass(does: {
                 else news.add(node.id);
             if (!news.size) return false;
             const page = cutTo(whole, news);
-            const looks = await does.judge(workspaceId, page).catch(() => {
+            const looks = await does.judge(workspaceId, page).catch((error: unknown) => {
                 // The folder isn't open here yet, or the page can't be judged: nothing is decided.
+                if (passesByItself(error)) done.retry = true;
                 for (const id of news) left.set(id, null);
                 return [] as ReplacedLook[];
             });

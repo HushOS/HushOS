@@ -4,6 +4,7 @@ import { THUMBNAIL_MAX_BYTES } from '@hushos/drive/protocol';
 import { endRun, MAY_ASK_AGAIN, type SaveRun } from '@hushos/drive/save-runs';
 import type { QueryClient } from '@tanstack/react-query';
 import { openStorageFull } from '@/components/drive/dialogs/storage-full-dialog';
+import { checkedNodes } from '@/lib/drive/checked';
 import { nodeSize } from '@/lib/drive/drive';
 import { RunStopped, SaveRefused, startSaveRun } from '@/lib/drive/runs/save-runs';
 import { toolRunRows } from '@/lib/drive/runs/tool-run-rows';
@@ -144,6 +145,7 @@ export async function convertImages(queryClient: QueryClient, job: ConvertJob) {
             throw new Error(`At most ${CONVERT_MAX_IMAGES} images, each up to 64 MB.`);
         if (job.images.some((node) => (nodeSize(node) ?? 0) > CONVERT_MAX_BYTES))
             throw new Error('One of these images is too large to convert here.');
+        const images = await checkedNodes(job.images);
         save = await startSaveRun(queryClient, {
             targets: [job.folder],
             results: job.images.map((node) => ({ sourcesSize: nodeSize(node) ?? 0 })),
@@ -161,7 +163,7 @@ export async function convertImages(queryClient: QueryClient, job: ConvertJob) {
          * onto it (a worker given the whole batch could put an unverified image's pixels under a
          * verified one's name). Each also starts with a fresh heap, as the memory plan assumes.
          */
-        for (const [index, source] of job.images.entries()) {
+        for (const [index, source] of images.entries()) {
             if (cancelled) throw new ToolCancelled();
             const ledger = new ConvertLedger(
                 [source.name],

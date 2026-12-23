@@ -44,7 +44,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.layout.fillMaxHeight
 import com.hushos.app.data.account.PlanDisplay
 import com.hushos.app.ui.account.AccountDeletedScreen
-import com.hushos.app.ui.account.AccountScreen
+import com.hushos.app.ui.account.SettingsScreen
 import com.hushos.app.ui.account.ApprovalSheet
 import com.hushos.app.ui.account.AskForNotifications
 import com.hushos.app.ui.account.FirstKitScreen
@@ -82,8 +82,8 @@ import androidx.compose.foundation.background
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.NavigationBarItemDefaults
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.CompositionLocalProvider
@@ -290,7 +290,7 @@ private fun WordsWaiting(model: DriveViewModel) {
     FirstKitScreen(model, signingUp = false) { com.hushos.app.data.account.RecoveryWords.settled() }
 }
 
-private enum class Tab(val label: String) { HOME("Home"), FILES("Files"), SHARED("Shared"), ACCOUNT("Account") }
+private enum class Tab(val label: String) { HOME("Home"), FILES("Files"), SHARED("Shared"), SETTINGS("Settings") }
 
 @OptIn(ExperimentalMaterial3AdaptiveApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -324,9 +324,9 @@ private fun Main(model: DriveViewModel, state: DriveState) {
             request.startsWith("link:") || request.startsWith("shared:") -> tab = Tab.SHARED
             // A folder, or the family's folders (an invitation joined).
             request.startsWith("files:") || request.startsWith("family:") -> tab = Tab.FILES
-            request == "trash" || request == "words" || request.startsWith("letin:") || request == "devices" -> tab = Tab.ACCOUNT
-            // A tapped families or two-step notice: Account, where the families and sign-in settings are.
-            request == "families" || request == "account" -> { tab = Tab.ACCOUNT; model.clearRequest() }
+            request == "trash" || request == "words" || request.startsWith("letin:") || request == "devices" -> tab = Tab.SETTINGS
+            // A tapped families or two-step notice: Settings, where the families and sign-in settings are.
+            request == "families" || request == "account" -> { tab = Tab.SETTINGS; model.clearRequest() }
             request.startsWith("node:") -> scope.launch {
                 // A file or a folder, whichever it is: a folder opens, a file opens in its folder.
                 model.clearRequest()
@@ -480,7 +480,7 @@ private fun Main(model: DriveViewModel, state: DriveState) {
                                 Tab.HOME -> HomeScreen(model, state, home, go = { home = it })
                                 Tab.FILES -> FilesScreen(model, state)
                                 Tab.SHARED -> SharedScreen(model, state)
-                                Tab.ACCOUNT -> AccountScreen(model, state)
+                                Tab.SETTINGS -> SettingsScreen(model, state)
                             }
                         }
                     }
@@ -532,7 +532,7 @@ private fun tabIcon(entry: Tab, on: Boolean) = when (entry) {
     Tab.HOME -> if (on) Icons.Filled.Home else Icons.Outlined.Home
     Tab.FILES -> if (on) Icons.Filled.Folder else Icons.Outlined.Folder
     Tab.SHARED -> if (on) Icons.Filled.Group else Icons.Outlined.Group
-    Tab.ACCOUNT -> if (on) Icons.Filled.Person else Icons.Outlined.Person
+    Tab.SETTINGS -> if (on) Icons.Filled.Settings else Icons.Outlined.Settings
 }
 
 /* The bottom bar, on phones and any window too short or too narrow for a rail. */
@@ -631,7 +631,7 @@ private fun BackgroundSheet(active: Boolean) {
         val notNow = prefs.getLong("background-not-now", 0L).takeIf { it > 0L }
         if (active && com.hushos.app.data.transfers.Background.shouldAsk(com.hushos.app.data.transfers.Background.read(context), notNow, System.currentTimeMillis())) showing = true
     }
-    // Everything turned on in Settings meanwhile: nothing left to ask.
+    // Everything turned on in the phone's settings meanwhile: nothing left to ask.
     LaunchedEffect(access) { if (access.allSet) showing = false }
     if (!showing) return
     val notNow = { showing = false; prefs.edit().putLong("background-not-now", System.currentTimeMillis()).apply() }
@@ -648,15 +648,15 @@ fun BackgroundAsk(access: com.hushos.app.data.transfers.BackgroundAccess, notNow
     Column(Modifier.padding(horizontal = AlpineSpace.S6).padding(bottom = AlpineSpace.S6), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S4)) {
         Text("Let HushOS finish transfers in the background", style = MaterialTheme.typography.titleLarge)
         if (!access.notifications) BackgroundRow(null, "Allow notifications") {
-            // The system prompt once; after that, only Settings can turn it on.
+            // The system prompt once; after that, only the phone's settings can turn it on.
             if (com.hushos.app.data.transfers.Background.asksForNotifications && !prefs.getBoolean("notifications", false)) {
                 prefs.edit().putBoolean("notifications", true).apply(); ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
             } else open(com.hushos.app.data.transfers.Background.notificationSettings(context))
         }
-        if (!access.battery) BackgroundRow("In the list, turn battery optimisation off for HushOS.", "Open settings") {
+        if (!access.battery) BackgroundRow("In the list, turn battery optimisation off for HushOS.", com.hushos.app.ui.account.OPEN_PHONE_SETTINGS) {
             open(com.hushos.app.data.transfers.Background.batterySettings())
         }
-        if (!access.data) BackgroundRow("Data Saver blocks transfers in the background.", "Open settings") {
+        if (!access.data) BackgroundRow("Data Saver blocks transfers in the background.", com.hushos.app.ui.account.OPEN_PHONE_SETTINGS) {
             open(com.hushos.app.data.transfers.Background.dataSettings(context))
         }
         TextButton(onClick = notNow, modifier = Modifier.align(Alignment.End)) { Text("Not now") }
@@ -680,7 +680,11 @@ fun NoticeBar(notice: Notice, model: DriveViewModel, modifier: Modifier = Modifi
         shape = MaterialTheme.shapes.extraSmall,
         containerColor = alpine.snackbar, contentColor = alpine.onSnackbar,
         action = notice.undo?.let { undo -> { TextButton(onClick = { model.dismissNotice(notice.id); undo() }, colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = alpine.snackbarAction)) { Text(notice.action) } } },
-    ) { Text(notice.text, maxLines = 3) }
+    ) {
+        // Taller than half the screen (the largest text), it scrolls, so its button stays in reach.
+        if (notice.whole) Text(notice.text, Modifier.heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp / 2).dp).verticalScroll(rememberScrollState()))
+        else Text(notice.text, maxLines = 3)
+    }
 }
 
 /* What kind of transfer a row is, in the board's terms: up, down, or kept on this phone. */

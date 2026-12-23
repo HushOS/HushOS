@@ -1,6 +1,14 @@
 import type { DriveSigners, GroupIntegrity } from '@hushos/crypto';
 import type { ContactPin } from '@hushos/crypto/contacts';
-import { pinKeysOfServed, pinTrust, servedKeyDigest } from '@hushos/crypto/pins';
+import { linkEnds } from '@hushos/crypto/identity-links';
+import type { MemberLink } from '@hushos/crypto/identity-v3';
+import {
+    pinKeysOfServed,
+    pinTrust,
+    servedKeyDigest,
+    withReplacedKeys,
+    type ReplacedKeys,
+} from '@hushos/crypto/pins';
 import type { Integrity, SignatureForm } from '@hushos/crypto/signatures';
 import type { NodeView, ServedIdentity, Signer, VersionView } from './api';
 
@@ -58,8 +66,8 @@ export function signatureFormFor(
 /* Said when something would be written from a row whose check has not run yet: never a guess at its verdict. */
 export const STILL_CHECKING = 'HushOS is still checking who made this. Try again soon.';
 /*
- * A photo's record that would go in with its new bytes, whose writer can't be checked right now: as the
- * phones say it. A save that takes the time or the place out says it too, for any reason its record can't go in.
+ * A record that would be signed again (a rename, a move to another drive, a photo's new bytes) while who
+ * wrote it can't be checked: as the phones say it. A save that takes the time or the place out says it too, for any reason its record can't go in.
  */
 export const RECORD_UNSURE = 'HushOS couldn’t check who wrote this. Try again later.';
 
@@ -140,10 +148,17 @@ export function sourcesSignatureForms(sources: readonly ResultSource[]): {
  * the person dismissed or compared words after, and `resealShares`, set while
  * what this person shared with the contact waits to be sealed to the new
  * keys. Every client keeps fields it does not know when it saves.
+ *
+ * `keysUpgradedAt` is when it followed the contact's own upgrade to larger keys
+ * (docs/identity-v3-design.md 2). That is no replacement: nobody is told, and
+ * only the contact's details say it. `replacedKeys` notes each identity it moved
+ * on from, by key version (keysAt).
  */
 export type Pin = ContactPin & {
     previousSigningKeys?: string[];
     keysReplacedAt?: string | null;
+    keysUpgradedAt?: string | null;
+    replacedKeys?: ReplacedKeys[];
     replacementSeen?: string | null;
     resealShares?: boolean;
     /*
@@ -153,6 +168,14 @@ export type Pin = ContactPin & {
      */
     trustedViaFamily?: string;
 };
+
+/* When this contact last changed their keys, by a replacement or an upgrade: for their details. */
+export function keysChangedAt(pin: Pin) {
+    return [pin.keysReplacedAt, pin.keysUpgradedAt].reduce<string | null>(
+        (last, at) => (at && (!last || Date.parse(at) > Date.parse(last)) ? at : last),
+        null,
+    );
+}
 
 /* Whether People should still say this contact replaced their keys. */
 export function replacementUnseen(pin: Pin) {
@@ -218,8 +241,8 @@ export async function comparePin(pin: Pin, served: ServedKeys): Promise<PinCompa
             ? 'same'
             : 'changed';
     }
-    // A succession is always to a version 2 identity, and only a verified or first-seen pin is
-    // followed along one.
+    // A succession or an upgrade is always to an identity with all four keys, and only a
+    // verified or first-seen pin is followed along one.
     if (!served.mlDsaPublicKey || !served.kemPublicKey) return 'changed';
     // A pin with no version: the chain is then looked for from 1.
     if (served.keyVersion > (pin.keyVersion ?? 1) && held) return 'succession';
@@ -247,30 +270,42 @@ export async function pinOfServed(
 }
 
 /*
- * The Ed25519 keys a verified succession chain passed through, oldest first:
- * the old signing key of every link from where the chain starts. It starts as
- * the core's verifySuccessionChain does, at the first link whose old X25519,
- * Ed25519 and ML-DSA keys (by digest) are the pin's, so a decoy link served in
- * front of the real chain adds nothing. Only call it with a chain that held.
+ * The identities a chain that held passed through, oldest first: the keys
+ * before every link from where the chain starts. It starts as the core's
+ * followIdentityLinks does, at the first link whose old X25519, Ed25519 and
+ * ML-DSA keys (by digest) are the pin's, so a decoy link served in front of
+ * the real chain adds nothing. Only call it with a chain that held.
  */
 export async function keysPassedThrough(
     pin: Pin,
-    links: {
-        oldEncryptionPublicKey: string;
-        oldSigningPublicKey: string;
-        oldMlDsaPublicKey: string;
-    }[],
-) {
-    for (let index = 0; index < links.length; index++) {
-        const link = links[index]!;
-        if (
-            link.oldEncryptionPublicKey === pin.encryptionPublicKey &&
-            link.oldSigningPublicKey === pin.signingPublicKey &&
-            (await digestOf(link.oldMlDsaPublicKey)) === pin.mlDsaPublicKeyHash
-        )
-            return links.slice(index).map((each) => each.oldSigningPublicKey);
-    }
-    return [];
+    links: readonly MemberLink[],
+): Promise<ReplacedKeys[]> {
+    const passed = await Promise.all(
+        links.map(async (link) => {
+            const { old } = linkEnds(link);
+            return { ...old, mlDsaPublicKeyHash: (await digestOf(old.mlDsaPublicKey)) ?? '' };
+        }),
+    );
+    const start = passed.findIndex(
+        (old) =>
+            old.encryptionPublicKey === pin.encryptionPublicKey &&
+            old.signingPublicKey === pin.signingPublicKey &&
+            old.mlDsaPublicKeyHash === pin.mlDsaPublicKeyHash,
+    );
+    if (start < 0) return [];
+    return passed.slice(start);
+}
+
+/* The identity a pin or a guard entry holds, as replacedKeys notes it; none without its version or ML-DSA key. */
+export function identityOf(held: {
+    keyVersion?: number | null;
+    signingPublicKey: string;
+    mlDsaPublicKeyHash?: string | null;
+}): ReplacedKeys[] {
+    const { keyVersion, signingPublicKey, mlDsaPublicKeyHash } = held;
+    return keyVersion && mlDsaPublicKeyHash
+        ? [{ keyVersion, signingPublicKey, mlDsaPublicKeyHash }]
+        : [];
 }
 
 /*
@@ -283,17 +318,22 @@ export async function keysPassedThrough(
  * kept whatever `passed` holds, so a start keysPassedThrough failed to find
  * cannot drop it. Only call it with a chain that held, from a pin comparePin
  * said `succession` of.
+ *
+ * `replaced`, as the core says of the chain: whether they replaced their keys
+ * somewhere on it. An upgrade alone is noted for their details and told to
+ * nobody, and its Ed25519 key is the one they keep.
  */
 export async function pinAfterSuccession(
     pin: Pin,
     served: ServedKeys & { mlDsaPublicKey: string; kemPublicKey: string },
     now: Date,
-    passed: string[],
+    passed: readonly ReplacedKeys[],
+    replaced: boolean,
 ): Promise<Pin> {
     const previous = (pin.previousSigningKeys ?? []).filter(
         (key) => key !== served.signingPublicKey,
     );
-    for (const key of [pin.signingPublicKey, ...passed])
+    for (const key of [pin.signingPublicKey, ...passed.map((one) => one.signingPublicKey)])
         if (key !== served.signingPublicKey && !previous.includes(key)) previous.push(key);
     const trust = await pinTrust(pin);
     if (trust !== 'verified' && trust !== 'seen')
@@ -302,7 +342,8 @@ export async function pinAfterSuccession(
         ...pin,
         ...(await pinOfServed(served, trust === 'verified' ? 'verified' : 'seen')),
         previousSigningKeys: previous,
-        keysReplacedAt: now.toISOString(),
+        replacedKeys: withReplacedKeys(pin.replacedKeys, ...identityOf(pin), ...passed),
+        [replaced ? 'keysReplacedAt' : 'keysUpgradedAt']: now.toISOString(),
         resealShares: true,
     };
 }
@@ -312,12 +353,22 @@ export async function pinAfterSuccession(
  * key, and the served ML-DSA key only if its digest is the pin's. Keys the pin
  * followed a succession from were replaced because they may be exposed, so a
  * share signed with one waits for the granter to seal it again ("Ask them to
- * share it again"). Null when the served ML-DSA key is not the pinned one.
+ * share it again"). The link of their own upgrade goes along for the worker to check: a share
+ * signed with the keys that one replaced still opens. Null when the served ML-DSA key is not
+ * the pinned one.
  */
-export async function granterKeysOf(pin: Pin, served: Pick<ServedIdentity, 'mlDsaPublicKey'>) {
+export async function granterKeysOf(
+    pin: Pin,
+    served: Pick<ServedIdentity, 'keyVersion' | 'mlDsaPublicKey' | 'upgrade'>,
+) {
     if (!pin.mlDsaPublicKeyHash || !served.mlDsaPublicKey) return null;
     if ((await digestOf(served.mlDsaPublicKey)) !== pin.mlDsaPublicKeyHash) return null;
-    return { signingPublicKey: pin.signingPublicKey, mlDsaPublicKey: served.mlDsaPublicKey };
+    return {
+        keyVersion: pin.keyVersion ?? served.keyVersion,
+        signingPublicKey: pin.signingPublicKey,
+        mlDsaPublicKey: served.mlDsaPublicKey,
+        ...(served.upgrade ? { upgrade: served.upgrade } : {}),
+    };
 }
 
 /*

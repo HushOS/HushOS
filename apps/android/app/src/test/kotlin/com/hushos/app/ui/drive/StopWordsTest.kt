@@ -1,5 +1,6 @@
 package com.hushos.app.ui.drive
 
+import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.vault.RotationStuck
 import org.junit.Assert.assertFalse
@@ -17,5 +18,12 @@ class StopWordsTest {
         )
         said.take(1).forEach { assertTrue(it, "next time you open" in it) }
         said.drop(1).forEach { assertFalse(it, "next time" in it) }
+    }
+
+    /* The server takes no key change from this version: opening the app again won't finish it. Fails if it is said to. */
+    @Test
+    fun aVersionTooOldForItIsToldToUpdate() {
+        val said = StopWords.keysWait("Sam", "Lisbon", ApiError(426, "Update HushOS to finish this.", "unsupported"), kept = true)
+        assertTrue(said, said.endsWith("its keys haven’t changed yet. Update HushOS to finish it."))
     }
 }

@@ -28,7 +28,13 @@ import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { driveApi, linkApi, reportApi, writeGate } from '@/lib/drive/drive-api';
 import { keyChangeWords } from '@/lib/families/key-change-words';
 import { asSaved } from '@/lib/drive/saved-here';
-import { heldToSession, restoreBatch, trashBatch, type TrashParts } from '@/lib/drive/trash-batch';
+import {
+    heldToSession,
+    outermostOf,
+    restoreBatch,
+    trashBatch,
+    type TrashParts,
+} from '@/lib/drive/trash-batch';
 import { trashRun, type TrashPlace } from '@/lib/drive/trash-place';
 import { sharedRefusal } from '@/lib/drive/shared-folder';
 import { folderKey, forgetConfirmed, listingAsked, withConfirmed } from '@/lib/drive/listing-cache';
@@ -446,6 +452,20 @@ export function restoreNodes(
 ) {
     return restoreBatch(nodes, heldToSession(trashParts, stands), onBack);
 }
+
+/*
+ * A selection without what its own folders already bring: Home lists a folder and a file inside it
+ * side by side, and moving both would take the file out of the folder again.
+ */
+export const outermost = (nodes: DriveNode[]) =>
+    outermostOf(nodes, (node) => {
+        try {
+            return clientFor(node.workspaceId).ancestorsOf(node.id);
+        } catch {
+            // A family folder forgotten here: the action itself says so.
+            return [];
+        }
+    });
 
 /* The name a copy takes among `taken`: the original, else "name (copy)", "name (copy 2)", and so on. */
 export function copyName(name: string, taken: Set<string>) {

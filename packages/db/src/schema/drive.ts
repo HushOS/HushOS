@@ -584,8 +584,16 @@ const SHARE_ENVELOPES = oneOf(
  * keys (1), 1160 with an ML-KEM-768 ciphertext beside it (2), 1256 with an
  * ephemeral X25519 key and the granter's Ed25519 signature (3), and 4565 with
  * the granter's hybrid signature (4, the only one written or served now; see
- * docs/identity-pq-design.md). The server holds only public halves. Revocation is a timestamp the walk consults live; the previous envelope
- * exists for rotations, which re-seal the remaining shares under both keys.
+ * docs/identity-pq-design.md). The server holds only public halves. The previous envelope exists
+ * for rotations, which re-seal the remaining shares under both keys.
+ *
+ * Ending is a timestamp the walk consults live, and it empties the row: the database clears a share or
+ * link in the write that sets `revoked_at` (the triggers drive_shares_end and drive_links_end),
+ * whichever path that is, and refuses an ended row that holds more. What is left is its ids, who, and
+ * when it was made and ended: a try to end it whose answer was lost is told it has ended (revokeShare, revokeLink), and a
+ * recipient following the share that it is over (listShareChanges), and a report whether a folder was
+ * shared since a file came through a link (reports.ts). A link past its end date hasn't
+ * ended: its maker can still move the date. A new column on either table goes in its trigger too.
  */
 export const driveShares = pgTable(
     'drive_shares',
@@ -639,7 +647,11 @@ export const driveShares = pgTable(
         ),
         check(
             'drive_shares_envelopes_valid',
-            sql`${table.keyEpoch} >= 1 and octet_length(${table.shareEnvelope}) ${SHARE_ENVELOPES} and (${table.prevShareEnvelope} is null) = (${table.prevKeyEpoch} is null) and (${table.prevShareEnvelope} is null or octet_length(${table.prevShareEnvelope}) ${SHARE_ENVELOPES})`,
+            sql`${table.revokedAt} is not null or (${table.keyEpoch} >= 1 and octet_length(${table.shareEnvelope}) ${SHARE_ENVELOPES} and (${table.prevShareEnvelope} is null) = (${table.prevKeyEpoch} is null) and (${table.prevShareEnvelope} is null or octet_length(${table.prevShareEnvelope}) ${SHARE_ENVELOPES}))`,
+        ),
+        check(
+            'drive_shares_ended_empty',
+            sql`${table.revokedAt} is null or (${table.shareEnvelope} = ''::bytea and ${table.prevShareEnvelope} is null and ${table.prevKeyEpoch} is null and ${table.record} is null)`,
         ),
     ],
 );
@@ -669,7 +681,8 @@ export const driveLinks = pgTable(
             .notNull()
             .references(() => users.id, { onDelete: 'cascade' }),
         role: text().notNull().default('viewer').$type<LinkRole>(),
-        tokenHash: bytea('token_hash').notNull().unique(),
+        // Null once it has ended (above), and never on one that is live.
+        tokenHash: bytea('token_hash').unique(),
         keyEpoch: integer('key_epoch').notNull(),
         linkEnvelope: bytea('link_envelope').notNull(),
         linkSalt: bytea('link_salt').notNull(),
@@ -698,7 +711,11 @@ export const driveLinks = pgTable(
         ),
         check(
             'drive_links_valid',
-            sql`${table.keyEpoch} >= 1 and octet_length(${table.tokenHash}) = 32 and octet_length(${table.linkEnvelope}) = ${bytes(SIZES.keyEnvelope)} and octet_length(${table.linkSalt}) = 16 and (${table.secretEnvelope} is null or octet_length(${table.secretEnvelope}) in (104, 136)) and ${table.useCount} >= 0`,
+            sql`${table.revokedAt} is not null or (${table.keyEpoch} >= 1 and ${table.tokenHash} is not null and octet_length(${table.tokenHash}) = 32 and octet_length(${table.linkEnvelope}) = ${bytes(SIZES.keyEnvelope)} and octet_length(${table.linkSalt}) = 16 and (${table.secretEnvelope} is null or octet_length(${table.secretEnvelope}) in (104, 136)) and ${table.useCount} >= 0)`,
+        ),
+        check(
+            'drive_links_ended_empty',
+            sql`${table.revokedAt} is null or (${table.tokenHash} is null and ${table.linkEnvelope} = ''::bytea and ${table.linkSalt} = ''::bytea and ${table.secretEnvelope} is null and not ${table.hasPassword} and ${table.expiresAt} is null and ${table.useCount} = 0 and ${table.lastUsedAt} is null and ${table.record} is null)`,
         ),
     ],
 );
@@ -1134,6 +1151,10 @@ export const driveReplacedSteps = pgTable(
  * triage needs after the tree moves on: who reported what, how they saw it,
  * whose it was, and where the report stands. Nothing here cascades from the
  * workspace or the node, because a report outlives what it is about.
+ *
+ * The page of an "add files" link is reported by itself (docs/editable-links-design.md 7). Such a
+ * report names the link and no item, has no snapshot and nothing to copy or hold, and its evidence is
+ * `page_title`: the link's sealed title as the server had it then. The uploader is the link's maker.
  */
 export const REPORT_CATEGORIES = [
     'csam',
@@ -1153,9 +1174,13 @@ export const driveReports = pgTable(
     {
         id: uuid().primaryKey(), // client-generated: it is sealed into every key envelope's context
         workspaceId: uuid('workspace_id').notNull(),
-        nodeId: uuid('node_id').notNull(),
-        nodeKind: text('node_kind').notNull().$type<'folder' | 'file'>(),
-        keyEpoch: integer('key_epoch').notNull(),
+        // All three null for a page.
+        nodeId: uuid('node_id'),
+        nodeKind: text('node_kind').$type<'folder' | 'file'>(),
+        keyEpoch: integer('key_epoch'),
+        pageTitle: bytea('page_title'),
+        // The link it was seen through: a `drive_links` id with an item, a `drive_add_links` id with
+        // none, for its page.
         linkId: uuid('link_id'),
         shareId: uuid('share_id'),
         category: text().notNull().$type<ReportCategory>(),
@@ -1188,6 +1213,11 @@ export const driveReports = pgTable(
     (table) => [
         index('drive_reports_queue_idx').on(table.status, table.createdAt),
         index('drive_reports_node_idx').on(table.nodeId),
+        // An item, or a page, whose title goes with the report's release.
+        check(
+            'drive_reports_about_valid',
+            sql`(num_nulls(${table.nodeId}, ${table.nodeKind}, ${table.keyEpoch}) = 0 and ${table.pageTitle} is null) or (num_nonnulls(${table.nodeId}, ${table.nodeKind}, ${table.keyEpoch}, ${table.shareId}) = 0 and ${table.linkId} is not null and ${table.itemCount} = 0 and ${table.evidenceStatus} = 'skipped' and ((${table.releasedAt} is null and ${table.pageTitle} is not null and octet_length(${table.pageTitle}) = ${bytes(SIZES.addFiles.title)}) or (${table.releasedAt} is not null and ${table.pageTitle} is null)))`,
+        ),
         check(
             'drive_reports_category_valid',
             sql`${table.category} in ('csam', 'terrorism', 'ncii', 'malware', 'copyright', 'harassment', 'other')`,
@@ -1215,7 +1245,7 @@ export const driveReports = pgTable(
     ],
 );
 
-/* The node key sealed to one operator, opened only under that operator's identity: a sealed box (112 bytes) or, since the hybrid suite, 1224 bytes with an ML-KEM-768 ciphertext beside it, 1704 with an ML-KEM-1024 one for an operator on version 3 keys. */
+/* The node key, or a page's title key, sealed to one operator, opened only under that operator's identity: a sealed box (112 bytes) or, since the hybrid suite, 1224 bytes with an ML-KEM-768 ciphertext beside it, 1704 with an ML-KEM-1024 one for an operator on version 3 keys. */
 export const driveReportKeys = pgTable(
     'drive_report_keys',
     {

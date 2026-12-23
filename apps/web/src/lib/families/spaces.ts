@@ -119,23 +119,34 @@ function viewOf(state: AreaState): WorkspaceView {
 /*
  * The writers each verdict needs, kept while this person's pins stay the same
  * object (a words check or a removal replaces it) and for a minute at most,
- * since a member may replace their keys.
+ * since a member may replace their keys. Without the members' keys, their
+ * request having failed, for seconds only, so a page of listings doesn't ask
+ * again row by row. `sure`: a check something is signed by asks again at once.
  */
 const WRITERS_FOR_MS = 60_000;
+const UNLOADED_FOR_MS = 10_000;
+type Judges = { writers: GroupWriter[]; loaded: boolean };
 const writers = new Map<
     string,
-    { contacts: Record<string, Pin>; at: number; writers: Promise<GroupWriter[]> }
+    { contacts: Record<string, Pin>; at: number; unloaded: boolean; judges: Promise<Judges> }
 >();
-async function writersFor(userId: string, groupId: string) {
+async function judgesFor(userId: string, groupId: string, sure = false) {
     const contacts = await contactPins(userId);
     const held = writers.get(groupId);
-    if (held && held.contacts === contacts && Date.now() - held.at < WRITERS_FOR_MS)
-        return held.writers;
-    const pending = groupWriters(familyContext(userId), groupId, contacts);
-    writers.set(groupId, { contacts, at: Date.now(), writers: pending });
-    pending.catch(() => writers.delete(groupId));
-    return pending;
+    const keptFor = held?.unloaded ? (sure ? 0 : UNLOADED_FOR_MS) : WRITERS_FOR_MS;
+    if (held && held.contacts === contacts && Date.now() - held.at < keptFor) return held.judges;
+    const judges = groupWriters(familyContext(userId), groupId, contacts);
+    const kept = { contacts, at: Date.now(), unloaded: false, judges };
+    writers.set(groupId, kept);
+    judges.then(
+        // From when it failed, however long the request took to.
+        ({ loaded }) => loaded || Object.assign(kept, { unloaded: true, at: Date.now() }),
+        () => writers.get(groupId) === kept && writers.delete(groupId),
+    );
+    return judges;
 }
+const writersFor = async (userId: string, groupId: string) =>
+    (await judgesFor(userId, groupId)).writers;
 
 /*
  * The client of one family folder, made once and kept up to date with the
@@ -176,13 +187,15 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
         // Every record as the family's member list says (design 2.8); a check that throws is
         // the client's to read as `unchecked`, or to refuse on (`sure`), so one without the list throws.
         verify: async (at, nodes, sure) => {
+            const judges = await judgesFor(userId, groupId, sure);
             const { loaded, nodes: checked } = await authClient.rpc('groupVerify', {
                 groupId,
                 workspaceId: at,
-                writers: await writersFor(userId, groupId),
+                writers: judges.writers,
                 nodes,
             });
-            if (sure && !loaded) throw new Error(RECORD_UNSURE);
+            // Without the members' keys even `verified` may be by a key its writer has replaced.
+            if (sure && !(loaded && judges.loaded)) throw new Error(RECORD_UNSURE);
             // A family taken on first use vouches for nobody's keys (2.6): its word reads `seen`.
             // Settings that can't be read count as first use: an under-claim, never an over-claim.
             const vouched = await familyCheckedOnAccount(userId, groupId).catch(() => false);
@@ -192,11 +205,11 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
         signers: async () => trustedSigners(userId),
         // Copies and key-change walks re-sign records only as the family judges them (1c step
         // 7); the worker refuses either in a family folder without it.
-        rotationTrust: async () => ({
-            groupId,
-            staged: null,
-            writers: await writersFor(userId, groupId),
-        }),
+        rotationTrust: async (judging) => {
+            const judges = await judgesFor(userId, groupId, judging);
+            if (judging && !judges.loaded) throw new Error(RECORD_UNSURE);
+            return { groupId, staged: null, writers: judges.writers };
+        },
         // Shares and links here carry records, and the folder keeps a list of them (design 2, 3).
         familyShares: familySharing(userId, groupId, () => refreshFamily(userId, groupId)),
         openIdentity: (id) => openIdentity(id),

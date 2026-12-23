@@ -3,6 +3,7 @@ import { endRun, MAY_ASK_AGAIN, type SaveRun } from '@hushos/drive/save-runs';
 import { UploadFeed } from '@hushos/drive/upload-feed';
 import type { QueryClient } from '@tanstack/react-query';
 import { openStorageFull } from '@/components/drive/dialogs/storage-full-dialog';
+import { checkedNodes } from '@/lib/drive/checked';
 import { folderQueryOptions } from '@/lib/drive/drive';
 import { RunStopped, SaveRefused, startSaveRun } from '@/lib/drive/runs/save-runs';
 import { toolRunRows } from '@/lib/drive/runs/tool-run-rows';
@@ -161,10 +162,11 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
         const listing = await queryClient.fetchQuery(
             folderQueryOptions(job.folder.id, job.folder.workspaceId),
         );
+        const [archive] = await checkedNodes([job.archive]);
         // Stopped while the folder was looked up: no worker starts.
         if (cancelled) throw new ToolCancelled();
         const destinationDepth = listing.ancestors.length;
-        const sources = [{ node: job.archive, source: 'drive' as const }];
+        const sources = [{ node: archive!, source: 'drive' as const }];
         const saving: Promise<unknown>[] = [];
         let ledger: ExtractLedger | null = null;
         let into: DriveNode[] = [];

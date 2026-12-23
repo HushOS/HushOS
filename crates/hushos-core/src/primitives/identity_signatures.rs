@@ -43,6 +43,14 @@ pub(crate) fn is_kem_public_key(key: &[u8]) -> bool {
     key.len() == ML_KEM_768.public_key || key.len() == ML_KEM_1024.public_key
 }
 
+/* The two lattice keys of one identity version (docs/identity-v3-design.md 1), never one of each. */
+pub(crate) fn is_lattice_pair(ml_dsa_public_key: &[u8], kem_public_key: &[u8]) -> bool {
+    is_ml_dsa_public_key(ml_dsa_public_key)
+        && is_kem_public_key(kem_public_key)
+        && (ml_dsa_public_key.len() == ML_DSA_87.public_key)
+            == (kem_public_key.len() == ML_KEM_1024.public_key)
+}
+
 /* An identity's ML-DSA public key, of either version. */
 pub(crate) fn decode_ml_dsa_public_key(value: &str) -> CoreResult<Vec<u8>> {
     let key = decode("mlDsaPublicKey", value, None)?;

@@ -45,14 +45,19 @@ pub use drive::links::*;
 pub use drive::look::*;
 pub use drive::made::*;
 pub use drive::photo::*;
+pub use drive::replaced::*;
 pub use drive::reports::*;
 pub use drive::reports_v3::*;
 pub use drive::shares::*;
 pub use drive::shares_v3::*;
 pub use drive::signed_records::*;
+pub use drive::stored_file::*;
 pub use drive::walk_looks::*;
+pub use groups::area_batch::*;
 pub use groups::area_ledger::*;
 pub use groups::area_open::*;
+pub use groups::device_ledger::*;
+pub use groups::device_people::*;
 pub use groups::family_shares::*;
 pub use groups::group_trust::*;
 pub use groups::group_verdicts::*;
@@ -61,6 +66,7 @@ pub use groups::invitation::*;
 pub use groups::join::*;
 pub use groups::ledger_settings::*;
 pub use groups::policies::*;
+pub use groups::replaced_look::*;
 pub use groups::roster_calls::*;
 pub use groups::rotation_records::*;
 pub use primitives::bytes::*;
@@ -125,6 +131,7 @@ pub use tools::pdf_tools::{
 pub use tools::photo_info::{
     photo_coordinates, photo_info, photo_info_local, photo_map_address, PhotoInfo, PhotoPlace, PhotoPoint,
 };
+pub use tools::photo_said::{photo_attribute, photo_copied, photo_read, photo_unread};
 pub use tools::table_edit::{
     table_encode, table_fits, table_formula, table_kind, table_max_rows, table_open, TableCell, TableChange,
     TableDialect, TableDocument, TableOpened, TABLE_MAX_BYTES, TABLE_MAX_COLUMNS, TABLE_MAX_ROWS,
@@ -134,6 +141,7 @@ pub use tools::text_edit::{
     TextFormat, TextOpened, TextReadOnly, TEXT_EDIT_LIMIT,
 };
 pub use tools::tools::*;
+pub use trust::contact_follow::*;
 pub use trust::contact_guard::*;
 pub use trust::contacts::*;
 pub use trust::first_seen::*;
