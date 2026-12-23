@@ -129,15 +129,17 @@ function maker(waits: string[]) {
     /* What a file's sealing waits for, by its name; and the drops each request named. */
     const slow = new Map<string, () => Promise<void>>();
     const sent: string[][] = [];
+    const folders: string[] = [];
     const take = ({ id, node }: TakeInInput) => {
         if (waiting.delete(id)) files.set(node.id, id);
         return files.get(node.id) === id
             ? { id, status: 'taken', node: { id: node.id } }
             : { id, status: 'gone' };
     };
-    const rpc = (async (operation: string, input: { name: string }) => {
+    const rpc = (async (operation: string, input: { name: string; node: { parentId: string } }) => {
         if (operation === 'driveSentTakeIn') {
             sealed.push(input.name);
+            folders.push(input.node.parentId);
             await slow.get(input.name)?.();
         }
         return {};
@@ -167,10 +169,10 @@ function maker(waits: string[]) {
         name,
         photo,
     });
-    const takeIn = (id: string, name?: string, beforeSend?: () => void) =>
-        links.takeIn(FOLDER, [drop(id, name)], '', beforeSend);
+    const takeIn = (id: string, name?: string, beforeSend?: () => void, folder = FOLDER) =>
+        links.takeIn(folder, [drop(id, name)], '', beforeSend);
     const takeBoth = () => links.takeIn(FOLDER, [drop('a'), drop('b')], '');
-    return { takeIn, takeBoth, files, filed, sealed, next, slow, sent };
+    return { takeIn, takeBoth, files, filed, sealed, folders, next, slow, sent };
 }
 
 test.each([
@@ -198,6 +200,30 @@ test.each([
         expect(sealed).toEqual(['a.jpg']);
     },
 );
+
+test('one whose answer was lost goes to the folder chosen since, and once it is in the first it stays there', async () => {
+    const { takeIn, files, filed, folders, next } = maker(['a', 'b']);
+    const lose = () => {
+        throw new TypeError('network');
+    };
+    const taxes = { ...FOLDER, id: 'taxes' };
+    next.push(lose, lose);
+    await expect(takeIn('a')).rejects.toThrow('network');
+    await expect(takeIn('a')).rejects.toThrow('network');
+    expect(await takeIn('a', 'a.jpg', undefined, taxes)).toMatchObject([{ status: 'taken' }]);
+    expect(folders).toEqual(['folder', 'taxes']);
+    // The first request of this one arrived.
+    next.push((ask) => {
+        filed.set('object-b', 'made');
+        ask();
+        throw new TypeError('network');
+    });
+    await expect(takeIn('b')).rejects.toThrow('network');
+    expect(await takeIn('b', 'b.jpg', undefined, taxes)).toMatchObject([
+        { status: 'here', nodeId: 'made' },
+    ]);
+    expect(files.size).toBe(2);
+});
 
 test('one that was refused, alone or with all of them, is sealed anew for what is asked then', async () => {
     const { takeIn, sealed, next } = maker(['a']);

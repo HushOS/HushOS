@@ -303,6 +303,7 @@ describe('a departure and members’ new keys, on one member list', () => {
         const sent = sending(f.a);
         const asked = {
             status: 'failed',
+            code: 'continue',
             message: 'Someone’s account changed. Press Continue first, then remove Bob.',
         };
         // Asked for by the removal, by the marking before it, and by the removal that marks.

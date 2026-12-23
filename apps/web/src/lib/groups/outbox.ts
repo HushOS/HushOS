@@ -18,7 +18,9 @@ import { sameSession, type GroupContext, type GroupNotice } from './context';
 import {
     beingRemoved,
     dropRemovalOf,
-    goesOn,
+    keepRemoval,
+    keptRemovals,
+    waits,
     loadRemovals,
     RemovalFirst,
     sayRemoved,
@@ -125,8 +127,6 @@ export type SendOutcome =
           head: ChainHead | null;
           sync: SyncResult | null;
           notices: GroupNotice[];
-          /* From a sync, which says it once it read the member list: the removal this call ended. */
-          removed?: KeptRemoval;
       }
     /* Another roster won at that version: dropped and re-synced; rebuild only if the intent still holds. */
     | { status: 'stale'; data: unknown }
@@ -254,14 +254,16 @@ async function discard(ctx: GroupContext, entry: OutboxEntry) {
 /*
  * The removal this call belongs to, once the call ended for good: let go of before the entry is, so
  * nothing removes anyone again behind what the person is told. Its removal call ends it however that
- * came out; a step before it (the demotion, a departure marked left) only when refused. Said here
- * when it stopped, and handed back when they're out, for whoever reads the member list next. In the
- * removal's own turn (`own`) nothing is touched: it goes on, and says how it ended itself.
+ * came out, but for an answer it only waits on (`waits`); a step before it (the demotion, a
+ * departure marked left) only when refused. Said here when it stopped. When they're out (by that call,
+ * or by a list marking them left, where they left by themselves) it is kept as `landed` and handed
+ * back, for whoever reads the member list next to say (sayRemoved). In the removal's own turn (`own`)
+ * nothing is touched: it goes on, and says how it ended itself.
  */
 async function endRemoval(
     ctx: GroupContext,
     entry: OutboxEntry,
-    end: { landed: true } | { landed?: false; code: string; data: unknown },
+    end: { landed: true } | { landed?: false; code: string; data: unknown; said?: string },
     { own }: SendMode,
 ): Promise<KeptRemoval | undefined> {
     const { route } = entry;
@@ -271,11 +273,26 @@ async function endRemoval(
             kept.outboxId === entry.id || (route.kind === 'remove' && kept.userId === route.userId),
     );
     if (!removal || removal.userId === own) return;
-    if (route.kind !== 'remove' && (end.landed || end.code === 'stale')) return;
-    if (!end.landed && goesOn(end.code)) return;
+    if (end.landed && route.kind !== 'remove' && !marksLeft(entry, removal.userId)) return;
+    if (!end.landed && waits(end.code)) return;
+    if (end.landed) {
+        await keepRemoval(ctx, entry.groupId, { ...removal, landed: true });
+        return removal;
+    }
     await ctx.store.deleteRemoval(removal.id);
-    if (end.landed) return removal;
-    ctx.removalEnded?.(stoppedWords(removal, end.code, end.data), false);
+    ctx.removalEnded?.(stoppedWords(removal, end.code, end.data, end.said), false);
+}
+
+/* Whether a kept call's own signed member list has them as no active member; false when it can't be read. */
+function marksLeft(entry: OutboxEntry, userId: string) {
+    try {
+        const { members } = parseRoster(
+            fromBase64url((entry.body as RosterCallBody).roster.statement),
+        );
+        return members.find((at) => at.userId === userId)?.status === 'left';
+    } catch {
+        return false;
+    }
 }
 
 /* ------------------------------------------------------------------------ */
@@ -499,9 +516,9 @@ async function landed(
     const removed = await endRemoval(ctx, entry, { landed: true }, mode);
     await discard(ctx, entry);
     const notices = entry.notices ?? [];
-    if (mode.inSync) return { status: 'landed', head, sync: null, notices, removed };
+    if (mode.inSync) return { status: 'landed', head, sync: null, notices };
     const sync = await syncLocked(ctx, entry.groupId, { flush: false }).catch(() => null);
-    if (removed && sync?.status === 'accepted') sayRemoved(ctx, [removed], sync.view);
+    if (removed && sync?.status === 'accepted') await sayRemoved(ctx, [removed], sync.view);
     return { status: 'landed', head, sync, notices };
 }
 
@@ -648,7 +665,7 @@ async function refused(
         const finished = await finishCreation(ctx, entry);
         if (finished.status === 'landed' || finished.status === 'pending') return finished;
     }
-    const ended = { code: error.code, data: error.data };
+    const ended = { code: error.code, data: error.data, said: error.message };
     const final = async (): Promise<SendOutcome> => {
         await endRemoval(ctx, entry, ended, mode);
         await discard(ctx, entry);
@@ -798,19 +815,18 @@ export async function dropHeldBack(ctx: GroupContext, groupId: string): Promise<
  * acceptance never meets this device's own staged roster among the served
  * ones it has not let go of. Creations are left to resumeOutbox, and an
  * earlier version's held-back admission is never sent. `removed`: removals that
- * ended with one, said once the sync has the member list. `own`: SendMode's.
+ * ended with one, now or before a list that couldn't be read, said once the
+ * sync has the member list. `own`: SendMode's.
  */
 export async function flushOutbox(ctx: GroupContext, groupId: string, own?: string) {
     const { entries, notices } = await loadOutbox(ctx, groupId);
-    const removed: KeptRemoval[] = [];
     for (const entry of entries) {
         if (entry.state !== 'ready' || entry.route.kind === 'create') continue;
         const outcome = await sendLocked(ctx, entry, { inSync: true, own });
-        if (outcome.status === 'wiped') return { wiped: true, notices, removed };
-        if (outcome.status !== 'landed') continue;
-        notices.push(...outcome.notices);
-        if (outcome.removed) removed.push(outcome.removed);
+        if (outcome.status === 'wiped') return { wiped: true, notices, removed: [] };
+        if (outcome.status === 'landed') notices.push(...outcome.notices);
     }
+    const removed = (await keptRemovals(ctx, groupId)).filter((removal) => removal.landed);
     return { wiped: false, notices, removed };
 }
 
@@ -899,7 +915,7 @@ export type RemovalStage = {
  * A change made from the member list it is signed over and the one answer of route 6 it is sealed to:
  * whose keys are new, those keys and what is sealed to them are all of the same moment. Null: nothing to do.
  */
-type StageBuild = (
+export type StageBuild = (
     view: GroupView,
     identities: Awaited<ReturnType<typeof fetchIdentities>>,
 ) => Promise<GroupStageOp | null>;
@@ -907,7 +923,8 @@ type StageBuild = (
 /*
  * Stages one change on the committed chain, keeps it, then sends it. The
  * family is synced first under the same lock, so the call builds on the head
- * the server has.
+ * the server has. `due`: what a family is owed (runDue), never signed beside
+ * a removal's call that has no answer yet (`RemovalFirst`, thrown).
  */
 export function stageChange(
     ctx: GroupContext,
@@ -917,6 +934,7 @@ export function stageChange(
         writers?: GroupWriter[];
         walking?: SendMode['walking'];
         removal?: RemovalStage;
+        due?: boolean;
     } = {},
 ): Promise<StageOutcome> {
     return ctx.lock(groupId, () => stageLocked(ctx, groupId, op, options));
@@ -932,11 +950,16 @@ async function stageLocked(
         /* An admission's roles as the person was shown them: anything else is never sent. */
         expectRoles?: readonly GroupRole[];
         removal?: RemovalStage;
+        due?: boolean;
     },
 ): Promise<StageOutcome> {
     const { removal } = options;
     const sync = await syncLocked(ctx, groupId, { own: removal?.userId });
     if (sync.status !== 'accepted') return { status: 'not-synced', sync };
+    if (options.due) {
+        const waiting = await unanswered(ctx, groupId);
+        if (waiting.size > 0) throw new RemovalFirst(waiting);
+    }
     // The head, the members' keys and the family key's seal, asked for together: none needs another's
     // answer, and each round trip one after another is what a person waits on. The head decides first.
     const identitiesRead = fetchIdentities(ctx, groupId);
@@ -981,6 +1004,15 @@ async function stageLocked(
     const checked = await refetchReplaced(ctx, groupId, staged.stagedEnvelope, staged);
     if (signedPart(checked.body) !== signedPart(staged.body))
         throw new Error('A rebuilt change must keep its member list.');
+    // Looked at once more: signing takes a moment, and a removal confirmed meanwhile goes first too.
+    if (op.kind === 'foldIn' || op.kind === 'remove') {
+        try {
+            await noneBeingRemoved(ctx, groupId, op.members ?? []);
+        } catch (error) {
+            await ctx.rpc('groupDrop', { outboxId: staged.outboxId });
+            throw error;
+        }
+    }
     const entry: OutboxEntry = {
         v: 1,
         id: staged.outboxId,
@@ -1137,7 +1169,7 @@ export async function markDepartedLeft(
                 ...(await takingKeys(ctx, groupId, members)),
             };
         },
-        { writers, removal },
+        { writers, removal, due: !removal },
     );
     await resealFolded(ctx, staged, members);
     return staged;
@@ -1181,13 +1213,35 @@ export async function takingKeys(
         throw new GroupApiError(NO_ANSWER, 0, null, null);
     const keys = own ? { history: (await ctx.identities()).history } : {};
     // Looked at last: one may be confirmed and kept, in any tab, while the keys are read.
+    await noneBeingRemoved(ctx, groupId, members);
+    return keys;
+}
+
+async function noneBeingRemoved(
+    ctx: GroupContext,
+    groupId: string,
+    members: readonly { userId: string }[],
+) {
     const removing = await beingRemoved(ctx, groupId);
     const first = members.flatMap(({ userId }) => {
         const name = removing.get(userId);
         return name === undefined ? [] : [[userId, name] as const];
     });
     if (first.length > 0) throw new RemovalFirst(new Map(first));
-    return keys;
+}
+
+/* Whose removal, kept here, has a signed call with no answer yet, by first name: that call goes again as it is. */
+async function unanswered(ctx: GroupContext, groupId: string) {
+    const removals = await keptRemovals(ctx, groupId);
+    if (removals.length === 0) return new Map<string, string>();
+    const { entries } = await loadOutbox(ctx, groupId);
+    const waiting = removals.filter(({ userId, outboxId }) =>
+        entries.some(
+            ({ id, route }) =>
+                id === outboxId || (route.kind === 'remove' && route.userId === userId),
+        ),
+    );
+    return new Map(waiting.map(({ userId, first }) => [userId, first]));
 }
 
 /*

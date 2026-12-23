@@ -22,7 +22,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import com.hushos.app.data.account.AccountDevice
 import com.hushos.app.data.account.Auth
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.NameField
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.Subheader
 import com.hushos.app.ui.drive.DriveViewModel
@@ -101,22 +101,18 @@ fun DevicesScreen(model: DriveViewModel, onBack: () -> Unit) {
     renaming?.let { device ->
         var name by remember(device.id) { mutableStateOf(device.name.orEmpty()) }
         var error by remember(device.id) { mutableStateOf<String?>(null) }
+        val save: () -> Unit = {
+            model.changeDevices({ context -> Auth.renameDevice(context, device.id, name.trim()) }) { failure ->
+                if (failure == null) { renaming = null; reload() } else error = failure
+            }
+        }
         AlertDialog(
             onDismissRequest = { renaming = null },
             title = { Text("Rename device") },
             text = {
-                Column {
-                    OutlinedTextField(value = name, onValueChange = { name = it.take(40); error = null }, singleLine = true, label = { Text("Name") },
-                        isError = error != null, supportingText = error?.let { { Text(it) } })
-                }
+                NameField(name, { name = it.take(40); error = null }, error, canSave = name.isNotBlank(), onSave = save)
             },
-            confirmButton = {
-                TextButton(enabled = name.isNotBlank(), onClick = {
-                    model.changeDevices({ context -> Auth.renameDevice(context, device.id, name.trim()) }) { failure ->
-                        if (failure == null) { renaming = null; reload() } else error = failure
-                    }
-                }) { Text("Save") }
-            },
+            confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = save) { Text("Save") } },
             dismissButton = { TextButton(onClick = { renaming = null }) { Text("Cancel") } },
         )
     }

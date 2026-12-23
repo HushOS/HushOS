@@ -85,7 +85,7 @@ async function restoring(
         workspaceId: drives.workspaceId,
         userId: by,
         nodeId: item.id,
-        changeSeq: row.changeSeq!,
+        keyEnvelope: row.keyEnvelope!,
         fromVersionId: past.id,
         expectedVersionId: row.currentVersionId!,
         version: {
@@ -253,9 +253,14 @@ describe('a restore of a file as it no longer is, changes nothing', () => {
         const input = await restoring(own, file, past);
         await (await own.upload({ onto: file })).finish();
         expect(await refused(input)).toBe('stale');
-        // Nor when only the version is named anew: its number says that it was read before.
-        const { currentVersionId } = await rowOf(file.id);
-        expect(await refused({ ...input, expectedVersionId: currentVersionId! })).toBe('stale');
+    });
+    test('moved since with another key at the same epoch, by whoever saw it before', async () => {
+        const past = await older(own, file, owner.userId);
+        const input = await restoring(own, file, past);
+        const other = generateKey();
+        const moved = await own.move(file, folder, owner.userId, { key: other });
+        expect([moved.status, (await rowOf(file.id)).keyEpoch]).toEqual(['ok', file.epoch]);
+        expect(await refused(input)).toBe('stale');
     });
     test('given a new key since', async () => {
         const past = await older(own, file, owner.userId);
@@ -271,6 +276,22 @@ describe('a restore of a file as it no longer is, changes nothing', () => {
         const { version, ...rest } = await restoring(own, now, past);
         const { keyId } = input.version;
         expect(await refused({ ...rest, version: { ...version, keyId } })).toBe('stale');
+    });
+    test('given a new key since, and nothing says that the one before had ended', async () => {
+        const past = await older(own, file, owner.userId);
+        const changed = async (item: Item) => {
+            const run = await change(own, folder);
+            const above = await run.send(folder, root);
+            const { now } = await run.send(item, above.now);
+            await run.finish();
+            folder = above.now;
+            return now;
+        };
+        const second = await changed(file);
+        const input = await restoring(own, second, past);
+        // No earlier version is under the key that ends now, so the file has no past key of that name.
+        await changed(second);
+        expect(await refused(input)).toBe('stale');
     });
     test('another file’s version, the present one, one deleted, or one that isn’t in its form', async () => {
         const past = await older(own, file, owner.userId);

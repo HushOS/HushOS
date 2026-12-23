@@ -57,6 +57,7 @@ import { onStaleIdentity } from '@/lib/drive/drive-api';
 import { pinOf } from '@/lib/families/family-pin';
 import { familyChecked, withFamilyChecks } from '@/lib/groups/family-checks';
 import { openOwnIdentity, type OwnIdentity } from '@/lib/trust/own-identity';
+import { servedIdentities } from '@/lib/trust/served-identities';
 import {
     identitySeen,
     identityVersionSeen,
@@ -150,12 +151,9 @@ export function openIdentity(userId: string, refresh = false) {
             return openOwnIdentity(
                 {
                     fetch: async () => {
-                        const [{ identity }, { identities: history }] = await Promise.all([
-                            authClient.identity(),
-                            authClient.identityHistory(),
-                        ]);
+                        const served = await servedIdentities(authClient);
                         requireUnlocked(userId);
-                        return { identity, history };
+                        return served;
                     },
                     open: (identity, history, refresh) =>
                         authClient.rpc('identityOpen', { userId, identity, history, refresh }),
@@ -242,13 +240,7 @@ export function backfillOwnConsent(userId: string) {
                     (await authClient.contactSuccession(userId, 1)).links.filter(
                         (link) => link.kind !== 'upgrade' && link.kind !== 'replacement',
                     ),
-                identities: async () => {
-                    const [{ identity }, { identities: history }] = await Promise.all([
-                        authClient.identity(),
-                        authClient.identityHistory(),
-                    ]);
-                    return { identity, history };
-                },
+                identities: () => servedIdentities(authClient),
                 consent: async (link, old, next) =>
                     (await authClient.rpc('identityConsent', { userId, link, old, next })).consent,
                 upload: (oldKeyVersion, consent) =>

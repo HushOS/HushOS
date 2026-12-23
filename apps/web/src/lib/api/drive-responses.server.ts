@@ -1,6 +1,7 @@
 import { upgradeLink } from '@/lib/api/auth-responses.server';
 import '@/lib/server-only';
 import type { UploadRefusedView } from '@hushos/drive/api';
+import type { DriveErrorCode } from '@hushos/drive/protocol';
 import type * as drive from '@hushos/drive/server';
 import { t } from 'elysia';
 
@@ -372,6 +373,7 @@ export const historyResponse = t.Object({
         }),
     ),
     nextCursor: t.Nullable(t.String()),
+    whole: t.Boolean(),
 });
 
 /* GET /drive/nodes/:id/shares. */
@@ -552,6 +554,7 @@ export const replacedResponse = t.Object({
                     contentNonce: t.String(),
                     ...signedRecord,
                     unopened: t.Optional(t.Literal(true)),
+                    earlier: t.Optional(t.Literal(true)),
                 }),
             ),
             replaced: t.Object({
@@ -574,6 +577,33 @@ export const replacedResponse = t.Object({
                     }),
                 ),
             }),
+            past: t.Optional(
+                t.Object({
+                    entries: t.Array(
+                        t.Object({
+                            keyId: t.String(),
+                            keyEnvelope: t.Nullable(t.String()),
+                            keyEpoch: t.Integer(),
+                            ofEpoch: t.Nullable(t.Integer()),
+                            waits: t.Boolean(),
+                            listed: t.String(),
+                            signerId: t.String(),
+                            signerKeyVersion: t.Integer(),
+                            signature: t.String(),
+                            rest: t.Nullable(t.String()),
+                        }),
+                    ),
+                    kept: t.Array(
+                        t.Object({
+                            keyId: t.String(),
+                            keyEnvelope: t.String(),
+                            keyEpoch: t.Integer(),
+                            since: t.Optional(t.Literal(true)),
+                        }),
+                    ),
+                    versions: t.Array(t.Object({ id: t.String(), keyId: t.Nullable(t.String()) })),
+                }),
+            ),
         }),
     ),
     ...keptAround,
@@ -865,6 +895,7 @@ export const restoreVersionsResponse = t.Object({
             t.Object({ id: t.String(), status: t.Literal('restored'), node }),
             t.Object({
                 ...refusedFields,
+                code: t.Unsafe<DriveErrorCode>(t.String()),
                 reason: t.Union([
                     t.Literal('not-found'),
                     t.Literal('gone'),

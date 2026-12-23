@@ -269,6 +269,26 @@ jobs:
                   exit 1
             - name: Compile the iPhone app
               run: bun run ios:build
+            # For a look at the pull request in a simulator without building it again. Packed by ditto, as the
+            # upload keeps neither symlinks nor which files can run. The Mac app isn't kept: unsigned, it can't
+            # add its folder to Finder. Not from a fork: nobody here has read what is in that one.
+            - name: Pack the simulator app
+              if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+              env:
+                  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+              run: |
+                  ditto -c -k --keepParent apps/ios/DerivedData/Build/Products/Debug-iphonesimulator/HushOS.app "$RUNNER_TEMP/HushOS.app.zip"
+                  echo "The simulator app of $HEAD_SHA, merged with its base, is among this run's artifacts for three days." >> "$GITHUB_STEP_SUMMARY"
+            - name: Keep it
+              if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+              uses: actions/upload-artifact@v7
+              with:
+                  name: hushos-ios-simulator-${{ github.event.pull_request.head.sha }}
+                  path: ${{ runner.temp }}/HushOS.app.zip
+                  if-no-files-found: error
+                  overwrite: true
+                  compression-level: 0
+                  retention-days: 3
             - name: Compile the Mac app
               if: ${{ !cancelled() && steps.toolchain.outputs.ready == 'true' }}
               run: bun run macos:build
