@@ -93,7 +93,7 @@ public enum DriveAPIError: Error, LocalizedError, Sendable {
     }
 
     /* What `ask` asks of this account's drive itself: a not-found there is the drive's, never an item's. */
-    static func ofDrive<T>(_ ask: () async throws -> T) async throws -> T {
+    static func ofDrive<T: Sendable>(_ ask: @Sendable () async throws -> T) async throws -> T {
         do { return try await ask() } catch DriveAPIError.notFound { throw DriveAPIError.notFound(unloaded) }
     }
 }

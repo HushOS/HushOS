@@ -195,14 +195,19 @@ class DriveViewModelTest {
      */
     @Test
     fun aRefusalTheTagsOrTheFiguresHearFirstIsTheDrives() {
+        val figures = org.json.JSONObject("""{"trashBytes":"0","trashItems":0,"supersededBytes":"0","supersededVersions":0}""")
         for ((read, ask) in listOf("documents" to { model.refreshTags() }, "storage" to { model.refreshStorage() })) {
-            server.extraRoutes = { _, segments, _, _ ->
-                if (read in segments) 404 to org.json.JSONObject().put("message", "This workspace does not exist.").put("code", "not-found") else null
+            fun served(refused: Boolean) {
+                server.extraRoutes = { _, segments, _, _ ->
+                    if (refused && read in segments) 404 to org.json.JSONObject().put("message", "This workspace does not exist.").put("code", "not-found")
+                    else if (segments.lastOrNull() == "storage" && "workspaces" in segments) 200 to figures else null
+                }
             }
+            served(refused = true)
             ask()
             eventually("$read: heard") { model.state.value.let { it.unloaded || it.error != null } }
             assertEquals(read, true to null, model.state.value.let { it.unloaded to it.error })
-            server.extraRoutes = null
+            served(refused = false)
             model.loadAgain()
             eventually("$read: served again") { model.state.value.let { !it.unloaded && it.loading.isEmpty() } }
             settle()
