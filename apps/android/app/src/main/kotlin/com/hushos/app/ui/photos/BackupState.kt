@@ -9,8 +9,11 @@ import java.text.NumberFormat
 sealed interface BackupStatus {
     /* Nothing is outstanding: said only then. */
     data class Done(val last: String, val photos: Int) : BackupStatus
-    /* It ended, and some photos aren't in HushOS or no longer are. */
-    data class Partly(val done: Int, val photos: Int, val lost: List<BackupLoss>) : BackupStatus
+    /*
+     * It ended, and some photos aren't in HushOS or no longer are. `maybe`: not sent, since a file there that doesn't open on this
+     * phone may be the very photo.
+     */
+    data class Partly(val done: Int, val photos: Int, val lost: List<BackupLoss>, val maybe: Int = 0) : BackupStatus
     /* `reopened`: the last run was cut off and has just begun again, `last` being the day of the one before. */
     data class Sending(val done: Int, val photos: Int, val reopened: String? = null, val wasClosed: Boolean = false) : BackupStatus
     /* The older photos on this phone are compared with HushOS; nothing of them is sent meanwhile. */
@@ -109,7 +112,11 @@ object BackupWords {
 
     fun card(status: BackupStatus): BackupCard = when (status) {
         is BackupStatus.Done -> BackupCard(BackupMark.DONE, "Backed up", "${status.last} · ${items(status.photos)}")
-        is BackupStatus.Partly -> BackupCard(BackupMark.PROBLEM, "${count(status.done)} of ${count(status.photos)} backed up", reasons = status.lost.map(::loss))
+        is BackupStatus.Partly -> BackupCard(
+            // Only photos that may be there already: nothing went wrong with them.
+            if (status.lost.isEmpty() && status.maybe > 0) BackupMark.WAITING else BackupMark.PROBLEM, "${count(status.done)} of ${count(status.photos)} backed up",
+            reasons = status.lost.map(::loss) + listOfNotNull(status.maybe.takeIf { it > 0 }?.let(::maybe)),
+        )
         is BackupStatus.Sending -> BackupCard(BackupMark.SENDING, "Backing up", listOfNotNull(
             "${count(status.done)} of ${count(status.photos)} · " + (status.reopened?.let { "last backed up $it" } ?: "newest first"),
             "HushOS was closed. Open it now and then.".takeIf { status.wasClosed },
@@ -146,6 +153,10 @@ object BackupWords {
         is BackupLoss.Removed -> "${if (loss.photos == 1) "1 backed-up photo was" else "${count(loss.photos)} backed-up photos were"} deleted or changed in ${loss.folder}. ${still(loss.photos, loss.onPhone)}"
         is BackupLoss.Unreadable -> "HushOS can’t open ${if (loss.photos == 1) "1 backed-up photo" else "${count(loss.photos)} backed-up photos"}. ${still(loss.photos, loss.onPhone)}"
     }
+
+    private fun maybe(photos: Int) =
+        if (photos == 1) "1 photo may already be in HushOS, in a file that can’t be opened here."
+        else "${count(photos)} photos may already be in HushOS, in files that can’t be opened here."
 
     private fun still(photos: Int, onPhone: Boolean) =
         if (onPhone) if (photos == 1) "It’s still on this phone." else "They’re still on this phone."

@@ -7,8 +7,11 @@ import Foundation
 enum BackupStatus {
     /* Nothing is outstanding: said only then. */
     case done(last: String, photos: Int)
-    /* It ended, and some photos aren't in HushOS or no longer are. */
-    case partly(done: Int, photos: Int, lost: [BackupLoss])
+    /*
+     * It ended, and some photos aren't in HushOS or no longer are. `maybe`: not sent, since a file there that doesn't open on this
+     * phone may be the very photo.
+     */
+    case partly(done: Int, photos: Int, lost: [BackupLoss], maybe: Int = 0)
     /* `reopened`: the last run was cut off and has just begun again, that being the day of the one before. */
     case sending(done: Int, photos: Int, reopened: String? = nil, wasClosed: Bool = false)
     /* The older photos on this phone are compared with HushOS; nothing of them is sent meanwhile. */
@@ -152,8 +155,10 @@ enum BackupWords {
     static func card(_ status: BackupStatus) -> BackupCard {
         switch status {
         case .done(let last, let photos): BackupCard(mark: .done, title: "Backed up", line: "\(last) · \(items(photos))")
-        case .partly(let done, let photos, let lost):
-            BackupCard(mark: .problem, title: "\(done.formatted()) of \(photos.formatted()) backed up", reasons: lost.map(loss))
+        case .partly(let done, let photos, let lost, let maybe):
+            // Only photos that may be there already: nothing went wrong with them.
+            BackupCard(mark: lost.isEmpty && maybe > 0 ? .waiting : .problem, title: "\(done.formatted()) of \(photos.formatted()) backed up",
+                       reasons: lost.map(loss) + (maybe > 0 ? [mayBeThere(maybe)] : []))
         case .sending(let done, let photos, let reopened, let wasClosed):
             BackupCard(mark: .sending, title: "Backing up", line: ["\(done.formatted()) of \(photos.formatted()) · \(reopened.map { "last backed up \($0)" } ?? "newest first")",
                                                                     wasClosed ? "HushOS was closed. Open it now and then." : nil].compactMap { $0 }.joined(separator: "\n"),
@@ -196,6 +201,11 @@ enum BackupWords {
         case .unreadable(let photos, let onPhone):
             "HushOS can’t open " + (photos == 1 ? "1 backed-up photo. " : "\(photos.formatted()) backed-up photos. ") + still(photos, onPhone)
         }
+    }
+
+    private static func mayBeThere(_ photos: Int) -> String {
+        photos == 1 ? "1 photo may already be in HushOS, in a file that can’t be opened here."
+            : "\(photos.formatted()) photos may already be in HushOS, in files that can’t be opened here."
     }
 
     private static func still(_ photos: Int, _ onPhone: Bool) -> String {
