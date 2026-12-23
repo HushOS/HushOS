@@ -381,13 +381,14 @@ object Offline {
 
     /*
      * What was kept out of shares that ended: `folders` and `files` as they were before the shares were asked for, so what was
-     * kept since, or kept anew, stays. The names of what went.
+     * kept since, or kept anew, stays. Answers what went.
      */
-    fun forgetUnshared(context: Context, folders: List<Folder>, files: List<Entry>): List<String> = synchronized(LOCK) {
+    fun forgetUnshared(context: Context, folders: List<Folder>, files: List<Entry>): Unshared = synchronized(LOCK) {
         val foldersNow = folders(context).toSet()
         val now = entries(context).toSet()
-        folders.filter { it in foldersNow && forgetFolder(context, it.key) }.map { it.name } + files.filter { it in now && forget(context, it.key) }.map { it.name }
+        Unshared(folders.filter { it in foldersNow && forgetFolder(context, it.key) }, files.filter { it in now && forget(context, it.key) })
     }
+    class Unshared(val folders: List<Folder>, val files: List<Entry>)
 
     /*
      * Whatever is sealed of `entries` off the phone, in every version that is here: also of one that is still readable, since the

@@ -511,6 +511,10 @@ class FamilyKeepsTest {
         assertEquals(listOf(entry) to "older", Offline.entries(app) to text(mine))
     }
 
+    /* The names of what an ended share took. */
+    private fun unshared(folders: List<Offline.Folder> = emptyList(), files: List<Offline.Entry> = emptyList()): List<String> =
+        Offline.forgetUnshared(app, folders, files).run { this.folders.map { it.name } + this.files.map { it.name } }
+
     /*
      * The person removes a readable file, or its share ends, and its bytes can't go, as where a stop comes between: it isn't said
      * to be gone, but it is off the list at once and nothing opens it any more, not by its record nor by the item, and what is left
@@ -528,7 +532,7 @@ class FamilyKeepsTest {
             val version = keepReadable(app, row, "older".toByteArray()).parentFile!!
             val entry = entry(plan)!!
             assertTrue(version.setWritable(false))
-            if (unshared) assertEquals(emptyList<String>(), Offline.forgetUnshared(app, emptyList(), listOf(entry))) else assertFalse(Offline.forget(app, entry.key))
+            if (unshared) assertEquals(emptyList<String>(), unshared(files = listOf(entry))) else assertFalse(Offline.forget(app, entry.key))
             assertEquals(emptyList<Offline.Entry>() to listOf("older"), Offline.entries(app) to bytes())
             assertFalse(Offline.isHere(app, entry) || Offline.isHere(app, entry.key, row))
             assertNull(KeptReadable.file(app, entry))
@@ -588,7 +592,7 @@ class FamilyKeepsTest {
         KeptLists.change(app) { before }
         newProcess()
         fun objects() = File(app.filesDir, "kept").walk().count { it.name == "object" }
-        fun ended() = Offline.forgetUnshared(app, emptyList(), kept)
+        fun ended() = unshared(files = kept)
 
         val list = File(app.filesDir, "kept/list")
         val good = list.readBytes()
@@ -597,7 +601,7 @@ class FamilyKeepsTest {
         assertEquals(emptyList<String>() to 3, ended() to objects())
         list.writeBytes(good)
         newProcess()
-        assertEquals(listOf("Plan.txt"), Offline.forgetUnshared(app, emptyList(), kept.filter { it.id != stuck }))
+        assertEquals(listOf("Plan.txt"), unshared(files = kept.filter { it.id != stuck }))
         val folder = Offline.sealedFolder(app, entry(stuck)!!)
         assertTrue(folder.setWritable(false))
         assertEquals(emptyList<String>(), ended())
@@ -688,7 +692,7 @@ class FamilyKeepsTest {
         Offline.rememberFolder(app, phone.resolve(trip))
         val folder = Offline.folders(app).single()
         assertTrue(left.parentFile!!.setWritable(false))
-        assertEquals(emptyList<String>(), Offline.forgetUnshared(app, listOf(folder), emptyList()))
+        assertEquals(emptyList<String>(), unshared(folders = listOf(folder)))
         assertEquals(listOf("left"), bytes())
         assertTrue(left.parentFile!!.setWritable(true))
     }

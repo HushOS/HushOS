@@ -818,6 +818,120 @@ class DriveViewModelTest {
         assertEquals("rows kept through a lost network", listOf("t.txt"), model.state.value.folders[s]?.map { it.name })
     }
 
+    /* Grace's folder S, opened as the screens open it; `closed` says how often it asked to be closed. */
+    private class OnScreen(var closed: Int = 0)
+    private fun opened(folder: String): OnScreen {
+        model.refresh(folder)
+        eventually("the folder is listed") { model.state.value.folders[folder]?.isNotEmpty() == true }
+        val row = model.itemIn(server.graceWorkspace, folder)!!
+        val screen = OnScreen()
+        val stack = FolderStack(model::openedThrough).apply { open(row) }
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().get().setContent {
+            val state by androidx.compose.runtime.produceState(model.state.value) { model.state.collect { value = it } }
+            ClosesWithShare(model, state, stack) { screen.closed++ }
+        }
+        eventually("it is on screen") { model.foldersOnScreen === stack }
+        return screen
+    }
+
+    /* The look at what is shared, as the app makes it every half a minute, waited for until the server was asked and answered. */
+    private fun look() {
+        val before = synchronized(server.requests) { server.requests.count { it.endsWith("drive/shares") } }
+        repeat(3) {
+            val round = model.viewModelScope.launch { model.liveSync() }
+            eventually("a round is over") { round.isCompleted }
+        }
+        eventually("the shares were asked for") { synchronized(server.requests) { server.requests.count { it.endsWith("drive/shares") } } > before }
+        repeat(20) { main(); Thread.sleep(10) }
+    }
+
+    /*
+     * The connection drops, the server fails, or a folder above is let go for a moment while its owner's keys change: none of
+     * it says the share ended, and the folder stays. Fails if it closes on anything but the server's list without its share.
+     */
+    @Test
+    fun aSharedFolderStaysUntilTheServerSaysItsShareEnded() {
+        val s = server.folder(server.graceRoot, "S")
+        val inner = server.folder(s, "Inner")
+        server.file(inner, "t.txt", "theirs".toByteArray())
+        server.shareWithMe(s)
+        server.pinGrace()
+        model.refreshShares()
+        eventually("the share is mounted") { model.state.value.shares?.isNotEmpty() == true }
+        model.refresh(s)
+        eventually("the share is listed") { model.state.value.folders[s]?.size == 1 }
+        val screen = opened(inner)
+        fun shares(answer: Pair<Int, org.json.JSONObject>?) {
+            server.extraRoutes = { method, segments, _, _ -> answer.takeIf { method == "GET" && segments == listOf("drive", "shares") } }
+        }
+
+        server.dropReply = { _, path -> path.endsWith("drive/shares") }
+        look()
+        assertEquals("a lost connection", 0, screen.closed)
+        server.dropReply = null
+        for (status in listOf(500, 503, 404)) {
+            shares(status to org.json.JSONObject().put("message", "No"))
+            look()
+            assertEquals("a $status", 0, screen.closed)
+        }
+        shares(null)
+        model.currentVault!!.forget(server.graceWorkspace, inner)
+        look()
+        assertEquals("a folder not held here", 0, screen.closed)
+
+        shares(200 to org.json.JSONObject().put("shares", org.json.JSONArray()))
+        look()
+        eventually("the folder closed") { screen.closed == 1 }
+    }
+
+    /*
+     * Grace shares a folder by itself and the folder it is in, which was never opened here, and ends only the first share: the
+     * folder stays, as the second still lets this person in. Its file open in the viewer stays too. Both close once the server
+     * says no, though something else of Grace's is still shared; a server that can't answer closes nothing. Fails if the end of
+     * one share is taken for the end of access, or if a folder really ended stays open.
+     */
+    @Test
+    fun whatIsSharedTwiceStaysUntilTheServerSaysNo() {
+        val outer = server.folder(server.graceRoot, "Outer")
+        val between = server.folder(outer, "Between")
+        val s = server.folder(between, "S")
+        val file = server.file(s, "t.txt", "theirs".toByteArray())
+        val other = server.folder(server.graceRoot, "Other")
+        server.shareWithMe(s)
+        server.pinGrace()
+        model.refreshShares()
+        eventually("the share is mounted") { model.state.value.shares?.isNotEmpty() == true }
+        val screen = opened(s)
+        val row = model.state.value.folders.getValue(s).single()
+        model.showViewer(row, listOf(row))
+        eventually("the file is open") { model.state.value.viewing != null }
+
+        server.shareWithMe(outer)
+        server.shareWithMe(other)
+        server.stopSharingWithMe(s)
+        look()
+        assertEquals("shared further up", 0, screen.closed)
+        assertTrue("its file too", model.state.value.viewing != null)
+
+        server.stopSharingWithMe(outer)
+        var answer = 503
+        server.extraRoutes = { method, segments, _, _ ->
+            if (method == "GET" && segments.size == 4 && segments[2] in listOf(s, file))
+                answer to org.json.JSONObject().put("code", if (answer == 404) "not-found" else "unavailable").put("message", "No")
+            else null
+        }
+        look()
+        assertEquals("the server can't say", 0, screen.closed)
+        assertTrue(model.state.value.viewing != null)
+        assertEquals(null, model.state.value.notice?.text)
+
+        answer = 404
+        look()
+        eventually("the file closed") { model.state.value.viewing == null }
+        assertEquals("“t.txt” is no longer shared with you.", model.state.value.notice?.text)
+        eventually("the folder closed") { screen.closed == 1 }
+    }
+
     /*
      * A folder on screen is deleted for good on another device: once the feed says so, its rows go rather than staying drawn
      * with an alert. Fails if what was drawn of a folder the server says is gone is kept.
@@ -1371,9 +1485,12 @@ class DriveViewModelTest {
         val vault = model.currentVault!!
         eventually("nothing is being sealed") { com.hushos.app.data.drive.KeptLists.sealed(app) != null }
         val file = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { com.hushos.app.data.drive.keepReadable(app, vault.resolve(photo), "photo".toByteArray()) }
+        // As at a start: nothing is built yet, and now nothing can be.
+        vault.catalogueState = com.hushos.app.data.drive.CatalogueState.IDLE
         server.changePagesLeft = 0
         begin("buildCatalogue")
         eventually("it is sealed") { !file.exists() }
+        assertTrue(vault.catalogueState != com.hushos.app.data.drive.CatalogueState.READY)
         assertEquals(listOf(true), com.hushos.app.data.drive.Offline.entries(app).map { it.sealed })
     }
 

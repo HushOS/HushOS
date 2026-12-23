@@ -1307,7 +1307,7 @@ import Testing
             let old = try phone.place(), again = try phone.place(), stuck = try phone.place()
             for (place, text) in [(old, "old"), (again, "again"), (stuck, "stuck")] { try phone.keep(place, text) }
             KeptLists.opened(try phone.key(), userId: phone.userId)
-            let before = Offline.Kept()
+            let before = SharesHere(files: Set(Offline.entries()))
             try phone.put(try phone.place(old.nodeId), "newer")
             let anew = try phone.place(again.nodeId)
             try phone.keep(anew, "anew")
@@ -1557,6 +1557,12 @@ import Testing
             #expect(try phone.read(place) == "named")
             #expect(try phone.read(newer) == nil)
             #expect(phone.parts().map { $0.deletingLastPathComponent().lastPathComponent } == [other.versionId])
+            // One the list never had, whole here: left behind, the next start would keep it.
+            let unlisted = try phone.place()
+            try phone.put(unlisted, "unlisted")
+            try phone.store().dropUnfinished({ $0.item == unlisted.item }, try phone.key(), coming: { _ in false }, readable: { _ in false })
+            _ = try phone.store().recover(try phone.key())
+            #expect(try phone.read(unlisted) == nil)
             try phone.store().remove(other, try phone.key())
             #expect(!phone.has(phone.store().folder(other)))
         }

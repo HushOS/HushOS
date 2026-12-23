@@ -347,7 +347,7 @@ class DamagedItemTest {
                 if (shared && !folder) {
                     asked.clear()
                     assertEquals("$why, for a file kept on its own", expected == true,
-                        other.sharedFileGone(Offline.Entry(id, "kept.txt", "v", null, null, "2026-12-22T00:00:00Z", workspaceId = workspace)))
+                        other.sharedItemEnd(workspace, id, folder = false, trash = false) == Vault.SharedEnd.GONE)
                 }
                 server.beforeAnswer = null
                 server.extraRoutes = null

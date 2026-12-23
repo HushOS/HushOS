@@ -142,7 +142,7 @@ struct HomeView: View {
             .listSectionSpacing(Alpine.Space.s4)
             .screenChrome(title: "Home", root: true) { addMenu }
             .navigationDestination(for: Opened.self) { folder in
-                FolderView(folderId: folder.id, title: folder.name)
+                FolderView(folderId: folder.id, title: folder.name, opened: folder)
             }
             // A tap on "“Lisbon” is on this phone".
             .navigationDestination(isPresented: $showingPhone) { OnThisPhoneView() }
@@ -777,7 +777,7 @@ struct OnThisPhoneView: View {
         .navigationTitle("On this phone")
         .screenChrome(title: "On this phone")
         .navigationDestination(item: $showing) { folder in
-            FolderView(folderId: folder.id, title: folder.id == store.rootId ? "Files" : folder.name, isRoot: folder.id == store.rootId)
+            FolderView(folderId: folder.id, title: folder.id == store.rootId ? "Files" : folder.name, isRoot: folder.id == store.rootId, opened: folder)
         }
         .nodeActionSheets(action: $action, store: store)
         .fileViewer($viewing, among: entries.compactMap { items[$0.keptID] }, store: store)

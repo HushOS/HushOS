@@ -48,10 +48,11 @@ struct FileViewer: View {
     /* The file on screen, once a loaded listing of its folder showed it: only then can that listing say it's gone. */
     @State private var seenListed: NodeRef?
     /* The share that held each file here when one last did, and whether a copy was kept. Only that share's end ends the file. */
-    @State private var seenShared: [NodeRef: (share: NodeRef, kept: Bool)] = [:]
+    @State private var seenShared: [NodeRef: NodeRef] = [:]
     /* Those a share still holds, by the shares as listed at `seen`. */
     @State private var sharedNow: (seen: Int, files: Set<NodeRef>)?
     @State private var shareEnded = false
+    @State private var openedAt = ContinuousClock.now
 
     init(items: [Opened], start: Opened, version: VersionListView? = nil, versionNote: String? = nil, onRestore: (() -> Void)? = nil) {
         self.items = items.isEmpty ? [start] : items
@@ -235,31 +236,12 @@ struct FileViewer: View {
             if gone, editing == nil, imageEditing == nil { dismiss() }
         }
         .onChange(of: received == nil ? nil : current.ref, initial: true) { _, shared in store.sharedOnScreen = shared }
-        .onDisappear { store.sharedOnScreen = nil }
-        // Its share ended: the person's text in an open editor stays, as when the file was moved.
-        .task(id: "shared-\(current.pageKey)-\(store.mountsSeen)") {
-            let (seen, item) = (store.mountsSeen, current)
-            let listed = sharedNow?.seen == seen
-            if !listed || seenShared[item.ref] == nil {
-                // Every file here: one swiped to later may be out of its share by then. The one shown may have left `items`,
-                // or joined them since the shares were listed.
-                let files = ((listed ? [] : items.filter { $0.ref != item.ref }) + [item]).filter { !store.isFamily($0) && !store.isOwn($0) }
-                guard !files.isEmpty else { return }
-                let held = await store.sharesHolding(files)
-                guard !Task.isCancelled else { return }
-                let kept = Set(Offline.entries().map(\.keptID))
-                var known = seenShared
-                for file in files { if let share = held[file.ref] { known[file.ref] = (share, kept.contains(store.keptID(file))) } }
-                seenShared = known
-                sharedNow = (seen, Set(held.keys).union(listed ? sharedNow?.files ?? [] : []))
-            }
-            guard let shared = seenShared[item.ref], sharedNow?.files.contains(item.ref) == false,
-                  let end = await store.shareEnded(shared.share, holding: item.ref), !Task.isCancelled else { return }
-            // What was kept is told of as it is removed (DriveStore.dropUnshared), which its owner's Trash doesn't do; and an
-            // editor that stays says so itself.
-            if !(shared.kept && end == .gone), !editorSaysEnded(item) { store.notify("“\(item.name)” is no longer shared with you.", important: true) }
-            shareEnded = true
-            if editing == nil, imageEditing == nil { dismiss() }
+        .onAppear { store.viewerOpen = true }
+        .onDisappear { store.sharedOnScreen = nil; store.viewerOpen = false }
+        // Its share ended: the person's text in an open editor stays, as when the file was moved. Looked at again when something
+        // kept left this phone, which may be how that is known.
+        .task(id: "shared-\(current.pageKey)-\(store.mountsSeen)-\(store.offlineVersion)") {
+            await lookWhetherShared()
         }
         // A family's removal takes everything with it, an open editor and its text included, whatever moved before.
         .onChange(of: familyGone) { _, gone in
@@ -356,6 +338,34 @@ struct FileViewer: View {
         store.editorOpen = true
         imageEditing = work.file
         return true
+    }
+
+    /* Whether the file shown is still shared, by the list that counts; it closes and says so once it isn't. */
+    private func lookWhetherShared() async {
+        let (seen, item) = (store.mountsSeen, current)
+        // It was kept, and that is how its end was found out, whatever share it was opened through.
+        if store.keptGone(item.ref, since: openedAt) { return closeEnded(item, through: seenShared[item.ref]) }
+        let listed = sharedNow?.seen == seen
+        if !listed || seenShared[item.ref] == nil {
+            // Every file here: one swiped to later may be out of its share by then. The one shown may have left `items`,
+            // or joined them since the shares were listed.
+            let files = ((listed ? [] : items.filter { $0.ref != item.ref }) + [item]).filter { !store.isFamily($0) && !store.isOwn($0) }
+            guard !files.isEmpty else { return }
+            let held = await store.sharesHolding(files)
+            guard !Task.isCancelled else { return }
+            seenShared.merge(held) { $1 }
+            sharedNow = (seen, Set(held.keys).union(listed ? sharedNow?.files ?? [] : []))
+        }
+        guard let share = seenShared[item.ref], sharedNow?.files.contains(item.ref) == false,
+              await store.shareEnded(share, holding: item.ref) != nil, !Task.isCancelled else { return }
+        closeEnded(item, through: share)
+    }
+
+    private func closeEnded(_ item: Opened, through share: NodeRef?) {
+        // What was kept is told of as it is removed (DriveStore.sayUnshared), which comes first; and an editor that stays says so itself.
+        if !editorSaysEnded(item) { store.sayShareEnded(item, through: share) }
+        shareEnded = true
+        if editing == nil, imageEditing == nil { dismiss() }
     }
 
     /* Whether an editor open over `item`, kept for what is unsaved in it, says that its share ended (EditorWords.ended). */
@@ -595,6 +605,8 @@ enum Opener {
                     guard store.current(session) else { return }
                     if let silence, openOlder(item, after: silence, in: session, store: store, show: show) { return }
                 }
+                if await store.endedWithShare(item, after: error) { return }
+                guard store.current(session) else { return }
                 refused(item, error, store: store)
             }
         }

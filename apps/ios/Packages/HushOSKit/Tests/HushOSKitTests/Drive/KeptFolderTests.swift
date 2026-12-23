@@ -286,15 +286,21 @@ extension OfflineStore {
         Offline.forgetAll()
     }
 
-    /* Sam still shares something: only the file whose own share ended goes, never this drive's or a kept folder's of the same call. */
+    /* Sam still shares something: only the file and the folder whose own share ended go, never this drive's or another folder's of the same call. */
     @Test func aStoppedFileGoesWhileItsOwnerStillSharesSomethingElse() throws {
         Offline.forgetAll()
         try Offline.listEarly(opened("stopped", workspace: "sam"))
         try Offline.listEarly(opened("still", workspace: "sam"))
         try Offline.listEarly(opened("mine", workspace: "own"))
-        let removed = Offline.forgetUnshared(own: "own", shared: ["sam"], ended: [Offline.KeptID(id: "stopped", workspaceId: "sam"), Offline.KeptID(id: "mine", workspaceId: "own")])
-        #expect(removed.map(\.id) == ["stopped"])
-        #expect(Offline.entries().map(\.id).sorted() == ["mine", "still"])
+        Offline.rememberFolder(opened("stopped-folder", folder: true, workspace: "sam"))
+        Offline.rememberFolder(opened("still-folder", folder: true, workspace: "sam"))
+        try Offline.listEarly(opened("in-stopped", workspace: "sam"), folder: "stopped-folder")
+        try Offline.listEarly(opened("in-still", workspace: "sam"), folder: "still-folder")
+        let ended = [("stopped", "sam"), ("stopped-folder", "sam"), ("mine", "own")].map { Offline.KeptID(id: $0.0, workspaceId: $0.1) }
+        let removed = Offline.forgetUnshared(own: "own", shared: ["sam"], ended: Set(ended))
+        #expect(removed.map(\.id).sorted() == ["stopped", "stopped-folder"])
+        #expect(Offline.entries().map(\.id).sorted() == ["in-still", "mine", "still"])
+        #expect(Offline.keptFolders().map(\.id) == ["still-folder"])
         Offline.forgetAll()
     }
 }
