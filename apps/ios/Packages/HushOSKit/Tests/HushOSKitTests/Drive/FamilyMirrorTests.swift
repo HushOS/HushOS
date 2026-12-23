@@ -112,7 +112,7 @@ import Testing
         let store = AccountStore(root: base.appendingPathComponent("group"), temporary: base.appendingPathComponent("tmp"),
                                  emptyMirror: { Mirror(url: file)?.wipe() ?? false })
         func owner() -> AccountOwner { AccountOwner(SharedKeychain.Session(origin: "https://hush.example", token: "t", userId: UUID().uuidString)) }
-        store.claim(owner())
+        try store.claim(owner())
         let mirror = try #require(Mirror(url: file))
         mirror.letGo(of: [other])
         fill(mirror, folder)
@@ -120,7 +120,7 @@ import Testing
         try mirror.putThumbnail("theirs", of: folder, Data([1]), gate: gate, asked: 0)
         switch leaving {
         case .wiped: store.wipe()
-        case .anotherAccountSignsIn: store.claim(owner())
+        case .anotherAccountSignsIn: try store.claim(owner())
         }
         #expect(mirror.commit(folder, batch(start, at(2), "photo"), letGoes: 0) == .failed)
         var db: OpaquePointer?

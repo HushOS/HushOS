@@ -39,6 +39,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        com.hushos.app.data.drive.DecryptedCopies.atStart(applicationContext)
         // A link that started the app; not again when the activity is only recreated (rotation, dark mode).
         if (savedInstanceState == null) handle(intent)
         setContent {

@@ -18,16 +18,7 @@ struct ArchiveScreen: View {
     @Environment(DriveStore.self) private var store
     /* The zip in Drive, or (`kept`) the copy of one this phone keeps with only its offline record. */
     let item: Opened?
-    let kept: URL?
-    /* The kept copy's workspace and node, from its offline record: a proof that the workspace is a family's closes it. */
-    var keptWorkspace: String?
-    var keptNode: String?
-    /* The family it was kept as, if one: it opens whatever the family's check says, until what was kept from it goes. */
-    var keptFamily: String?
-    /* The kept copy's size and type, from its offline record: what the large-file card says, and which reader. */
-    var keptSize: UInt64?
-    var keptMime: String?
-    var keptEntry: Offline.Entry?
+    let kept: Offline.Entry?
     let name: String
     /*
      * Hears of the row the archive opened when it is newer than `item` (a family's file another
@@ -72,34 +63,28 @@ struct ArchiveScreen: View {
         self.adopted = adopted
     }
 
-    init(kept url: URL, entry: Offline.Entry) {
+    init(kept entry: Offline.Entry) {
         item = nil
-        kept = url
+        kept = entry
         name = entry.name
-        keptWorkspace = entry.workspaceId
-        keptNode = entry.id
-        keptFamily = entry.groupId
-        keptSize = entry.size
-        keptMime = entry.mime
-        keptEntry = entry
     }
 
     /* What an item of it goes as: it came as the archive did. */
     private func leaving(_ entry: ArchiveEntry) async -> Leaving? {
-        let whole: Leaving? = if let keptEntry { Leaving(keptEntry, row: await store.vault.row(of: keptEntry.keptID)) } else { (archive?.row ?? item).map { Leaving($0) } }
+        let whole: Leaving? = if let kept { Leaving(kept, row: await store.vault.row(of: kept.keptID)) } else { (archive?.row ?? item).map { Leaving($0) } }
         return whole?.holding(entry.saveName, at: entry.index)
     }
 
     private var title: String { archive?.row?.name ?? name }
     /* A tar or tar.gz by its name, as the core is told when it opens it. */
-    private var isTar: Bool { ArchiveEntries.isTar(name: item?.name ?? name, mime: item?.metadata.mime ?? keptMime) }
-    private var archiveSize: UInt64? { item?.contentSize ?? keptSize }
+    private var isTar: Bool { ArchiveEntries.isTar(name: item?.name ?? name, mime: item?.metadata.mime ?? kept?.mime) }
+    private var archiveSize: UInt64? { item?.contentSize ?? kept?.size }
     private var held: Bool { isTar && (archiveSize ?? 0) > ArchiveWords.tarCardBytes && !listAnyway }
     /* The size the large-file card names: the tapped row's, or the resolved row's (OpenArchive.open's ArchiveListConfirm). */
     private var cardSize: UInt64? { listAnyway ? nil : held ? archiveSize : resolvedLarge }
     private var key: String {
         if let item { return key(of: item) }
-        return "kept-\(kept?.path ?? "")-\(attempt)-\(listAnyway)"
+        return "kept-\(kept?.id ?? "")-\(kept?.versionId ?? "")-\(attempt)-\(listAnyway)"
     }
 
     private func key(of row: Opened) -> String {
@@ -185,7 +170,7 @@ struct ArchiveScreen: View {
             let open: OpenArchive
             do {
                 if let item { open = try await OpenArchive.open(item, vault: store.vault, allowLarge: listAnyway) } else if let kept {
-                    open = try await OpenArchive.openKept(kept, workspace: keptWorkspace, node: keptNode, family: keptFamily, tar: isTar)
+                    open = try await OpenArchive.openKept(kept, tar: isTar)
                 } else { return }
             } catch let large as ArchiveListConfirm {
                 if !Task.isCancelled { resolvedLarge = large.size }

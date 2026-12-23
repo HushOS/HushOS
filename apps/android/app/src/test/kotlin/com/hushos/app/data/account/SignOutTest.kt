@@ -106,6 +106,22 @@ class SignOutTest {
         return cleared
     }
 
+    /* A stored session opens the drive, for the app and for whoever else asks, only on a phone that is its account's or nobody's. */
+    @Test
+    fun aSessionOpensNothingBesideAnotherAccountsFiles() {
+        val owner = File(app.filesDir, "account-owner")
+        fun opens() = Shared.session(app) != null || com.hushos.app.data.vault.Vault.fromShared(app) != null
+        assertTrue(opens())
+        owner.writeText(UUID.randomUUID().toString())
+        assertFalse(opens())
+        owner.writeText(alice.userId)
+        assertTrue(owner.setReadable(false))
+        try { assertFalse(opens()) } finally { owner.setReadable(true) }
+        assertEquals(alice.token, Shared.session(app)?.token)
+        assertTrue(owner.delete() && opens())
+        assertTrue(kept.exists())
+    }
+
     private fun signsOutBeforeTheServerAnswers(drops: Boolean) {
         this.drops = drops
         assertEquals(Auth.SignedOut.WIPED, signOut(alice))
