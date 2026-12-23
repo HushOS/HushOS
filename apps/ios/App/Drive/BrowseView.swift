@@ -156,8 +156,8 @@ struct BrowseView: View {
             path = NavigationPath([FollowingRoute()])
         }
         /* Nil: this time is over, or it can't be told or found, which the link's page says. */
-        func sought(_ id: String, opens: Bool = true) async -> Sought? {
-            let found = await store.seek(id, since: link.since, looking: looking)
+        func sought(_ id: String, in folder: Opened? = nil, opens: Bool = true) async -> Sought? {
+            let found = await store.seek(id, in: folder, since: link.since, looking: looking)
             guard stands else { return nil }
             switch found {
             case .unknown(let why): looking(); link.ended(why)
@@ -178,7 +178,7 @@ struct BrowseView: View {
                 trail = above + [item]
             }
             if let preview {
-                guard let found = await sought(preview, opens: false) else { return }
+                guard let found = await sought(preview, in: trail.last, opens: false) else { return }
                 switch found {
                 case .here(let item, _) where !item.isFolder: file = item
                 case .maybeShared: missing = "This couldn’t be found."

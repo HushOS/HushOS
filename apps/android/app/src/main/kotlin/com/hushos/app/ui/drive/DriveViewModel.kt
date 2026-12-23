@@ -3018,8 +3018,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         fun stands() = vault === from && state.value.following?.let { it.request == following.request && it.asked == following.asked } == true
         fun gone(): LinkedPlace? { unfollow(); notify("This isn’t available any more."); return null }
         /* Null: not known or not found, which its place says, or this was left. */
-        suspend fun sought(id: String, opens: Boolean = true): Sought? {
-            val found = seek(id, following.since) { if (stands()) _state.update { st -> st.copy(following = st.following?.copy(looking = true)) } }
+        suspend fun sought(id: String, folder: Opened? = null, opens: Boolean = true): Sought? {
+            val found = seek(id, following.since, folder) { if (stands()) _state.update { st -> st.copy(following = st.following?.copy(looking = true)) } }
             if (!stands()) return null
             val shared = found is Sought.MaybeShared && opens
             if (found !is Sought.Unknown && !shared) return found
@@ -3040,7 +3040,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // "files:<folder>:<file>": a file that isn't in its folder any more still opens the folder.
         val preview = names.getOrNull(2).orEmpty()
         if (preview.isNotEmpty()) {
-            val found = sought(preview, opens = false) ?: return null
+            val found = sought(preview, folders.lastOrNull(), opens = false) ?: return null
             file = (found as? Sought.Here)?.item?.takeIf { !it.isFolder }
             if (file == null) notify(if (found is Sought.MaybeShared) "This couldn’t be found." else "This isn’t available any more.")
         }
@@ -3066,11 +3066,19 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * The one answer to where an item is. What this phone holds says that it is here or in the Trash, never that it is
      * nowhere: a family's folders are read only after the drive's, and with no connection nothing new is. It is nowhere once
      * the server gave the drive's changes, the families, each one's folders and what is in them, all asked for after `since`,
-     * and it still isn't there, with no folder of somebody else's it could be in. `looking`: told once that takes asking.
+     * and it still isn't there, with no folder of somebody else's it could be in. `folder`: where the link says it is.
+     * `looking`: told once that takes asking.
      */
-    private suspend fun seek(id: String, since: Long, looking: () -> Unit): Sought {
+    private suspend fun seek(id: String, since: Long, folder: Opened? = null, looking: () -> Unit): Sought {
         held(id, asking = false)?.let { return it }
         looking()
+        // What is in a folder somebody shares, only the folder's own listing says.
+        if (folder != null && received(folder)) {
+            val listed = quietly { it.list(folder.id, folder.node.workspaceId) }
+            held(id, asking = false)?.let { return it }
+            // Not answered, or there and not opening.
+            if (listed == null || listed.unread.any { it.id == id }) return Sought.Unknown(com.hushos.app.data.platform.Problems.OFFLINE.takeIf { listed == null && state.value.unreachable })
+        }
         loadRoot().join()
         held(id)?.let { return it }
         val answered = sync(quiet = true)
@@ -3079,17 +3087,22 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val unread = families.unread(id, since)
         held(id)?.let { return it }
         if (unread != null) return Sought.Unknown(unread)
-        // Here, under a folder that isn't, or not opening: there, and no more can be said.
-        if (item(id) != null || vault?.holdsClosed(id) != false) return Sought.Unknown(null)
-        val listed = listShares()
-        viewModelScope.launch { refreshTrust() }
+        // Here, under a folder that isn't, or not opening: there, and no more can be said. A row out of a share is, once the shares are listed.
+        if (item(id)?.let { !received(it) } == true || vault?.holdsClosed(id) != false) return Sought.Unknown(null)
+        // Goes on without this screen: what an ended share left here goes with the list that says so, to its end.
+        val listed = viewModelScope.async { listShares().also { viewModelScope.launch { refreshTrust() } } }.await()
         held(id)?.let { return it }
         if (!listed) return Sought.Unknown(com.hushos.app.data.platform.Problems.OFFLINE.takeIf { state.value.unreachable })
         return if (state.value.shares.orEmpty().any { it.share.isFolder || it.share.node.id == id }) Sought.MaybeShared else Sought.Nowhere
     }
 
+    /* Whether an item is in somebody else's drive, which only a share opens. */
+    private fun received(item: Opened, vault: Vault? = this.vault): Boolean =
+        vault?.ownWorkspaceId?.equals(item.node.workspaceId, ignoreCase = true) == false && !vault.isFamilyWorkspace(item.node.workspaceId)
+
     /*
-     * An item from what this phone holds, with the folders above it: null when it, or a folder it must be in, isn't here.
+     * An item from what this phone holds, with the folders above it: null when it, or a folder it must be in, isn't here. One out
+     * of a share is here while the shares as last listed hold it: a list that ended halfway leaves rows that none names.
      * `asking`: a row it doesn't hold may be looked for in its folder's listing, which asks the server.
      */
     private suspend fun held(id: String, asking: Boolean = true): Sought? {
@@ -3101,6 +3114,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             }
             val item = row(id) ?: return@quietly null
             val ws = item.node.workspaceId
+            if (received(item, vault) && !within(roots(state.value.shares.orEmpty()), sharePlace(item), vault)) return@quietly null
             // In the Trash or taken away, itself or with a folder above it, whether or not that folder opens here.
             if (vault.liveItem(id, ws) == null) return@quietly if (vault.holds(id, ws)) Sought.Trashed else null
             val above = ArrayList<Opened>()
@@ -3108,7 +3122,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             while (lowest.node.trashedAt == null) {
                 val folder = lowest.node.parentId?.takeIf { it != root && above.size < 256 } ?: return@quietly Sought.Here(item, above)
                 // Above what somebody shared there is nothing for this account to find.
-                val held = row(folder, ws) ?: return@quietly if (vault.ownWorkspaceId?.equals(ws, ignoreCase = true) == false && !vault.isFamilyWorkspace(ws)) Sought.Here(item, above) else null
+                val held = row(folder, ws) ?: return@quietly if (received(item, vault)) Sought.Here(item, above) else null
                 above.add(0, held)
                 lowest = held
             }

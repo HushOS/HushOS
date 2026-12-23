@@ -102,13 +102,26 @@ extension DriveStore {
      * The one answer to where an item is. What this phone holds says that it is here or in the Trash, never that it is
      * nowhere: a family's folders are read only after the drive's, and with no connection nothing new is. It is nowhere once
      * the server gave the drive's changes, the families, each one's folders and what is in them, all asked for after `since`,
-     * and it still isn't there, with no folder of somebody else's it could be in. `looking`: told once that takes asking.
+     * and it still isn't there, with no folder of somebody else's it could be in. `folder`: where the link says it is.
+     * `looking`: told once that takes asking.
      */
-    func seek(_ id: String, since: ContinuousClock.Instant, looking: () -> Void = {}) async -> Sought {
+    func seek(_ id: String, in folder: Opened? = nil, since: ContinuousClock.Instant, looking: () -> Void = {}) async -> Sought {
         guard let session = beginSession() else { return .unknown(nil) }
         if let found = await held(id, asking: false) { return found }
         guard current(session) else { return .unknown(nil) }
         looking()
+        // What is in a folder somebody shares, only the folder's own listing says.
+        if let folder, owner(of: folder) == .shared {
+            let at = folder.ref
+            let named: Bool
+            do {
+                guard let found = try await inSession(session, { try await $0.listChildren(of: at.nodeId, in: at.workspaceId).children.contains { $0.id == id } }) else { return .unknown(nil) }
+                named = found
+            } catch { return .unknown(current(session) ? ErrorWords.say(error) : nil) }
+            if current(session), let found = await held(id, asking: false) { return found }
+            // There, and not opening.
+            if named || !current(session) { return .unknown(nil) }
+        }
         let answered = await sync(session: session)
         if current(session), let found = await held(id) { return found }
         guard current(session) else { return .unknown(nil) }
@@ -120,12 +133,11 @@ extension DriveStore {
         // It is here, under a folder that isn't, or doesn't open.
         if await row(id) != nil { return .unknown(nil) }
         if await vault.holdsClosed(id) { return .unknown(nil) }
-        let seen = mountsSeen
         await refreshMounts()
         if current(session), let found = await held(id) { return found }
         guard current(session) else { return .unknown(nil) }
-        // No list came since: which shares there are can't be told.
-        guard mountsSeen > seen, mountsError == nil else { return .unknown(mountsError) }
+        // No list asked for since the tap came: which shares there are can't be told.
+        guard let asked = mountsAsked, asked >= since else { return .unknown(mountsError) }
         return mounts.contains { $0.share.node.isFolder || $0.share.node.id == id } ? .maybeShared : .nowhere
     }
 

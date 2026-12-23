@@ -576,6 +576,8 @@ final class DriveStore {
     /* What the list that counts leaves open, asked of the server: no list waits for the answer. */
     @ObservationIgnored private let shareQuestions = ShareQuestions()
     @ObservationIgnored private var mountsAt = Date.distantPast
+    /* When the list that counts was asked for: what a link followed since goes by (`seek`). Nil before the first. */
+    @ObservationIgnored private(set) var mountsAsked: ContinuousClock.Instant?
     var busy = false
     /* New folders drawn while their creation is at the server (PendingFolders): inert until it answers. */
     @ObservationIgnored let pendingFolders = PendingFolders()
@@ -1265,6 +1267,7 @@ final class DriveStore {
         guard let session = beginSession() else { return nil }
         // Taken before the server is asked: what is kept meanwhile, or by whoever signs in meanwhile, isn't what it answers about.
         let here = Self.sharesHere()
+        let asked = ContinuousClock.now
         var settling: Task<Void, Never>?
         do {
             settling = try await shareLists.list {
@@ -1275,7 +1278,7 @@ final class DriveStore {
             } show: { seen, found in
                 let places = Set(found.map(\.place))
                 sharesEnded = sharesEnded.union(mounts.map(\.place)).subtracting(places)
-                (mounts, mountsError, mountsSeen, mountsAt) = (found, nil, seen, Date())
+                (mounts, mountsError, mountsSeen, mountsAt, mountsAsked) = (found, nil, seen, Date(), asked)
                 let look = SharesLook(session: session, seen: seen, mounts: found, here: here)
                 clearingUp = Task { await dropUnshared(look) }
             } settle: { [weak self] seen, found in
