@@ -1,0 +1,61 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_4677cab5ae2f49::t_b8563593555f84 578,584
+DESIGN.md
+  s_4677cab5ae2f49::t_509a3b293d7a2f 364
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageViewer.kt
+  s_4677cab5ae2f49::t_75a43f2a14d86b 96,612
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamilyJoin.kt
+  s_4677cab5ae2f49::t_a849d86382ce91 43,165
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/SignInScreen.kt
+  s_4677cab5ae2f49::t_10903617adbe6e 65,167
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/TableGrid.kt
+  s_4677cab5ae2f49::t_31d385e661395b 94,198
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamilyCheck.kt
+  s_4677cab5ae2f49::t_77a32c832c7de9 45,182
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LinksUi.kt
+  s_4677cab5ae2f49::t_6c8c4943c8b3d2 143,863-864,898
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ArchiveScreen.kt
+  s_4677cab5ae2f49::t_ab5a2ce0bc8e7b 93,190,428,448
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Components.kt
+  s_4677cab5ae2f49::t_b18e276c915701 124-127,132-133
+  s_4677cab5ae2f49::t_e9c4377afbfb25 10,44,46-47,50-51,53-54,58,113-123,128-131,134-139
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/ContactsUi.kt
+  s_4677cab5ae2f49::t_41770d741f6270 64,135
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/FirstKitScreen.kt
+  s_4677cab5ae2f49::t_dfedf5504d3e95 59,165,167-168
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_038b425f869233 674,830
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/TwoStepScreen.kt
+  s_4677cab5ae2f49::t_af6b02eed63701 108,629,700
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/SettingsPages.kt
+  s_4677cab5ae2f49::t_1521d337ec5147 64,143
+apps/ios/App/Theme.swift
+  s_47c78b8704aa32::t_61262901399655 314,318,322-325,332
+  s_4677cab5ae2f49::t_73e9a3f692d8d5 312-313,315-317,319-321,326-331,333-336
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_4677cab5ae2f49::t_47af1421118bc3 102,556,558,775-776
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a02b175af78832b271d2e4a2063b1ebf1bf1560d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_47c78b8704aa32": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a4df-6961-7bf2-b326-cd07a192560c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
