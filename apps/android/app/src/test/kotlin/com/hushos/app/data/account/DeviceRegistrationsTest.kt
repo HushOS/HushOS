@@ -2,6 +2,7 @@ package com.hushos.app.data.account
 
 import com.hushos.app.data.drive.Shared
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.util.Collections
@@ -37,13 +38,23 @@ class DeviceRegistrationsTest {
         assertEquals(listOf("approved key", "list"), sent.toList())
     }
 
-    /* One that failed is no longer out: the next look at the session tries again, and its error is that caller's to hear. */
+    /*
+     * One that failed is no longer out: the next look at the session tries again, and its error is that caller's to hear.
+     * Often, as the one that is over leaves the list a moment after its caller hears of it. Fails if the next try is handed
+     * the failure of the last, or if the last one's leaving takes the next off the list while it is out.
+     */
     @Test
     fun aFailedRegistrationIsTriedAgain() {
-        val lost = DeviceRegistrations.begin(session) { throw IllegalStateException("lost") }
-        assertEquals("lost", assertThrows(ExecutionException::class.java) { lost.get(10, TimeUnit.SECONDS) }.cause?.message)
-        DeviceRegistrations.settled(session)
-        DeviceRegistrations.begin(session) { sent.add("again") }.get(10, TimeUnit.SECONDS)
-        assertEquals(listOf("again"), sent.toList())
+        repeat(3_000) { round ->
+            val lost = DeviceRegistrations.begin(session) { throw IllegalStateException("lost") }
+            assertEquals("lost", assertThrows(ExecutionException::class.java) { lost.get(10, TimeUnit.SECONDS) }.cause?.message)
+            val answer = CountDownLatch(1)
+            val again = DeviceRegistrations.begin(session) { answer.await(); sent.add("again") }
+            Thread.yield()
+            assertSame("round $round", again, DeviceRegistrations.begin(session) { sent.add("beside it") })
+            answer.countDown()
+            again.get(10, TimeUnit.SECONDS)
+        }
+        assertEquals(List(3_000) { "again" }, sent.toList())
     }
 }

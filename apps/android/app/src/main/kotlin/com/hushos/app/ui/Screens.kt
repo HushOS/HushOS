@@ -224,9 +224,8 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
     var showsFamily by rememberSaveable { mutableStateOf(false) }
     val place = family?.takeIf { showsFamily }?.let { TrashPlace.Family(it.id) } ?: TrashPlace.Mine
     val shown = state.trashes[place] ?: TrashState()
-    val rows = shown.list.rows
-    // Of what was read alone: the phone's own copy, shown until then, is only looked at.
-    val plan = EmptyTrashPlan.of(if (shown.loaded) shown.list else com.hushos.app.data.vault.TrashList()) { model.trashRefused(state, it) }
+    val rows = shown.rows
+    val plan = EmptyTrashPlan.of(shown.list) { model.trashRefused(state, it) }
     var confirmEmpty by rememberSaveable { mutableStateOf(false) }
     var selected by retain { mutableStateOf<com.hushos.app.data.vault.TrashItem?>(null) }
     var deleting by retain { mutableStateOf<com.hushos.app.data.vault.TrashItem?>(null) }

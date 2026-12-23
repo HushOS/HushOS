@@ -1201,7 +1201,8 @@ extension OnFakeDrive {
         let seen = HookLog<String>()
         await vault.setAfterOpenBatch {
             guard seen.all.isEmpty else { return }
-            let rows = await vault.heldTrash()?.rows.map { "\($0.item.name) in \($0.above.first?.name ?? "-")" }
+            var untried: [String] = []
+            let rows = await vault.heldTrash(&untried)?.rows.map { "\($0.item.name) in \($0.above.first?.name ?? "-")" }
             // F, a file of A's that nobody waits for, is still to open.
             let rest = await vault.catalogueChildren(of: server.a) == nil
             seen.add("\(rows ?? []), the rest to open \(rest), asked \(feed.asked.count - asked)")
@@ -1230,8 +1231,8 @@ extension OnFakeDrive {
                                                                    workspaceKey: server.workspaceKey, json: try kept.json()))
             let sent = HookLog<String>()
             server.intercept = { method, parts, _ in
+                sent.add("\(method) \(parts.last ?? "")")
                 guard parts.suffix(2) == ["documents", "tags"] else { return nil }
-                sent.add(method)
                 return (200, ["document": ["kind": "tags", "version": 3, "envelope": envelope, "updatedAt": ""]])
             }
             let file = Self.newMirror(), account = CopyEpoch()
@@ -1240,11 +1241,60 @@ extension OnFakeDrive {
             _ = try await first.tags()
 
             let later = try await vault(feed, at: file, account: account)
+            let before = sent.all
+            #expect(before.contains("GET tags"))
             #expect(await later.tagsFromDevice()?.tags.map(\.name) == ["Recipes"])
-            #expect(sent.all == ["GET"], "asked for before it was shown")
+            // The screens' own confirmation of the workspace, had one been set off, would have been sent by now.
+            #expect(await later.confirmingWorkspace == nil && sent.all == before, "asked for before it was shown")
+            // A phone that kept nothing says so, and doesn't ask either.
+            let fresh = try FeedServer()
+            fresh.drive.intercept = { method, parts, _ in
+                sent.add("\(method) \(parts.last ?? "")")
+                return nil
+            }
+            #expect(await try vault(fresh, at: Self.newMirror()).tagsFromDevice() == nil)
+            #expect(sent.all == before)
             TemporaryCopies.endAccount(account)
             #expect(await later.tagsFromDevice() == nil)
         }
+    }
+
+    /*
+     * A server too old for this app took this device's copy off the screens: the tags kept beside it are not shown again from
+     * the disk. Fails if they are read past the withdrawal.
+     */
+    @Test func theTagsKeptHereGoWithTheCopy() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let envelope = base64urlEncode(bytes: try documentSeal(ctx: DocumentContext(workspaceId: server.workspace, kind: "tags", version: 1),
+                                                               workspaceKey: server.workspaceKey, json: try TagRegistry.empty.json()))
+        server.intercept = { _, parts, _ in
+            parts.suffix(2) == ["documents", "tags"] ? (200, ["document": ["kind": "tags", "version": 1, "envelope": envelope, "updatedAt": ""]]) : nil
+        }
+        let file = Self.newMirror()
+        let first = try await vault(feed, at: file)
+        #expect(await first.buildCatalogue())
+        _ = try await first.tags()
+        let later = try await vault(feed, at: file)
+        #expect(await later.tagsFromDevice() != nil)
+        await later.withdrawCatalogue(because: DriveAPIError.server(426, "Update HushOS."))
+        #expect(await later.tagsFromDevice() == nil)
+    }
+
+    /*
+     * Many files in the Trash of a drive larger than one batch: every one is listed once all are open. Fails if the list is
+     * given with some still to open.
+     */
+    @Test func aTrashOfSeveralBatchesIsListedWhole() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let ids = try server.more(4_500, in: server.a)
+        for (number, id) in ids.enumerated() { feed.trash(id, at: 7 + number) }
+        let file = Self.newMirror()
+        #expect(try await vault(feed, page: 500, at: file).buildCatalogue())
+        let vault = try await vault(feed, page: 500, at: file)
+        await vault.pickRecent(0)
+        #expect(Set(try #require(await vault.trashFromDevice()).rows.map(\.item.id)) == Set(ids))
     }
 
     /*
@@ -2347,7 +2397,7 @@ final class FeedServer: @unchecked Sendable {
     static var noDrive: (Int, Any) { (404, ["message": "Finish account setup to open Drive.", "code": "not-found"]) }
     var outdated = false
     /* After this many requests every one fails: a pull that loops ends in an error, not a hung suite. */
-    private let cap = 40
+    var cap = 40
 
     init(sibling: Bool = false, workspaceKey: ((_ userId: String, _ workspace: String) throws -> Data)? = nil) throws {
         drive = try FakeDrive(sibling: sibling, workspaceKey: workspaceKey)

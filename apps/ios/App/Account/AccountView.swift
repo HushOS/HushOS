@@ -459,13 +459,8 @@ struct StorageFullSheet: View {
     private func free(_ what: String) {
         busy = what
         Task {
-            let ok: Bool
-            if what == "trash" {
-                await store.emptyTrash()
-                ok = true
-            } else {
-                ok = await store.discardEarlierVersions()
-            }
+            // Not all of it went: that was said, and the sheet stays to try again.
+            let ok = what == "trash" ? await store.emptyTrash() : await store.discardEarlierVersions()
             busy = nil
             guard ok else { return }
             for row in waiting {

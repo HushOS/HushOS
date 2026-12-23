@@ -1566,13 +1566,13 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         return null
     }
 
-    /* My files' Trash from this phone's copy until the server's is read: rows to look at, not `loaded`, so nothing is done to them. */
+    /* My files' Trash from this phone's copy until the server's is read: rows to look at (TrashState.kept), so nothing is done to them. */
     suspend fun showTrashFromDevice(session: FamilySession) {
         val held = own(session, {}) { java.util.Optional.ofNullable(it.trashFromDevice()) }?.orElse(null) ?: return
         val place = com.hushos.app.ui.drive.TrashPlace.Mine
         model.updateState { st ->
             val now = st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()
-            if (now.loaded || st.unloaded || session.owner.ownWorkspaceId == null) st else st.copy(trashes = st.trashes + (place to now.copy(list = held)))
+            if (now.loaded || st.unloaded || session.owner.ownWorkspaceId == null) st else st.copy(trashes = st.trashes + (place to now.copy(kept = held)))
         }
     }
 
@@ -1584,7 +1584,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         val place = com.hushos.app.ui.drive.TrashPlace.Mine
         model.updateState { st ->
             val now = st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()
-            st.copy(trashes = st.trashes + (place to now.copy(list = listed, loaded = true, problem = null)))
+            st.copy(trashes = st.trashes + (place to now.read(listed)))
         }
     }
 
@@ -1629,7 +1629,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         } ?: return
         if (!trashStands(mark, s) || read < trashShown) return
         trashShown = read
-        result.onSuccess { list -> update { it.copy(list = list, loaded = true, problem = null) }; model.updateState { it.copy(unreachable = false) } }
+        result.onSuccess { list -> update { it.read(list) }; model.updateState { it.copy(unreachable = false) } }
             .onFailure { error ->
                 error.rethrowIfCancelled()
                 if (error is NotAuthenticated) return model.lostSession()

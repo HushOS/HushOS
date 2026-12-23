@@ -15,7 +15,9 @@ import com.hushos.app.data.signOutEnded
 import com.hushos.app.data.account.SessionUser
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.saveTags
 import com.hushos.app.data.drive.sync
+import com.hushos.app.data.drive.tags
 import com.hushos.app.data.trust.addContact
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
@@ -124,12 +126,112 @@ class DriveViewModelTest {
             model = DriveViewModel(RuntimeEnvironment.getApplication())
             eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
             model.refreshTrash()
-            eventually("the kept rows") { model.state.value.trashes[TrashPlace.Mine]?.list?.rows?.map { it.item.name } == listOf("Trip.txt") }
+            eventually("the kept rows") { model.state.value.trashes[TrashPlace.Mine]?.rows?.map { it.item.name } == listOf("Trip.txt") }
             assertEquals("not what the server says", false, model.state.value.trashes[TrashPlace.Mine]?.loaded)
         } finally {
             let.countDown()
         }
         eventually("the server's") { model.state.value.trashes[TrashPlace.Mine]?.loaded == true }
+    }
+
+    /*
+     * This phone kept Trip.txt in the Trash, another device put it back since, and the server hasn't answered for the Trash
+     * yet when it is asked to be emptied (as the storage-full sheet does, which looks at no list). What goes is the server's to
+     * say: nothing this phone kept is asked to be deleted, restored or deleted by hand, and "Trash emptied" is said only once
+     * nothing is left. Fails if a kept row is taken for one in the Trash.
+     */
+    @Test
+    fun emptyingBeforeTheTrashWasReadIsTheServersToDo() {
+        server.trash(photo)
+        model.refreshTrash(pulled = true)
+        eventually("in the Trash") { model.state.value.trashes[TrashPlace.Mine]?.let { it.loaded && it.rows.size == 1 } == true }
+        model.viewModelScope.cancel()
+        val let = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, asks -> if (asks.substringBefore('?').substringAfterLast('/') in setOf("changes", "trash")) let.await(30, java.util.concurrent.TimeUnit.SECONDS) }
+        var left = 1
+        server.extraRoutes = { method, parts, _, _ ->
+            if (method == "POST" && parts.takeLast(2) == listOf("trash", "empty")) 200 to org.json.JSONObject().put("purged", 0).put("remaining", left) else null
+        }
+        val before = server.requests.size
+        fun sent() = server.requests.drop(before).filter { it.startsWith("DELETE") || it.endsWith("/restore") || it.endsWith("/trash/empty") }
+            .map { it.substringBefore(' ') + " " + it.substringAfterLast('/') }
+        try {
+            model = DriveViewModel(RuntimeEnvironment.getApplication())
+            eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
+            model.refreshTrash()
+            eventually("the kept row") { model.state.value.trashes[TrashPlace.Mine]?.rows?.size == 1 }
+            val kept = model.state.value.trashes.getValue(TrashPlace.Mine).rows
+            model.purgeTrash(TrashPlace.Mine, kept)
+            model.restoreTrash(TrashPlace.Mine, kept)
+            server.putBack(photo)
+            val emptying = model.emptyTrash()
+            eventually("asked for") { sent().isNotEmpty() }
+            let.countDown()
+            eventually("over") { emptying.isCompleted }
+            assertEquals(listOf("POST empty"), sent())
+            assertEquals("Some items are still in the Trash. Try again.", model.state.value.notice?.text)
+            left = 0
+            model.emptyTrash().let { again -> eventually("over again") { again.isCompleted } }
+            assertEquals("Trash emptied", model.state.value.notice?.text)
+            assertEquals(listOf("POST empty", "POST empty"), sent())
+        } finally {
+            let.countDown()
+            server.extraRoutes = null
+        }
+    }
+
+    /*
+     * The tag list this phone kept, before the server's answer: a tag in it is looked at, never renamed or removed. Then a tag
+     * is removed only from as many items as the question said: another device put it on one more meanwhile, so nothing is
+     * removed, and the number is right for the next question. Fails if either is saved.
+     */
+    @Test
+    fun aTagIsRemovedOnlyFromWhatTheQuestionCounted() {
+        val vault = model.currentVault!!
+        val stored = org.json.JSONObject()
+        fun saved(change: (com.hushos.app.data.drive.TagRegistry) -> Unit): com.hushos.app.data.drive.TagRegistry =
+            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { vault.saveTags(change = change) }
+        var let: java.util.concurrent.CountDownLatch? = null
+        var puts = 0
+        server.beforeAnswer = { method, asks -> if (method == "GET" && asks.endsWith("/documents/tags")) let?.await(30, java.util.concurrent.TimeUnit.SECONDS) }
+        server.extraRoutes = { method, parts, _, body ->
+            if (parts.takeLast(2) != listOf("documents", "tags")) null else {
+                if (method == "PUT") {
+                    puts++
+                    stored.put("kind", "tags").put("version", body.getInt("version") + 1).put("envelope", body.getString("envelope")).put("updatedAt", "")
+                }
+                200 to org.json.JSONObject().put("document", if (stored.has("kind")) org.json.JSONObject(stored.toString()) else org.json.JSONObject.NULL)
+            }
+        }
+        try {
+            lateinit var beach: com.hushos.app.data.drive.Tag
+            saved { beach = it.add("Beach"); it.assign(photo, listOf(beach.id)) }
+            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { vault.tags() }
+            let = java.util.concurrent.CountDownLatch(1)
+            model.refreshTags()
+            eventually("the kept list") { model.state.value.tags.tags.size == 1 }
+            assertEquals(false, model.tagsRead(null))
+            model.changeTag(null) { it.rename(beach.id, "Sea") }
+            model.removeTag(null, beach.id, 1)
+            settle()
+            let!!.countDown()
+            let = null
+            eventually("the server's list") { model.tagsRead(null) }
+            settle()
+            assertEquals("changed from the phone's copy", 1 to listOf("Beach"), puts to model.state.value.tags.tags.map { it.name })
+
+            saved { it.assign(trips, listOf(beach.id)) }
+            model.removeTag(null, beach.id, 1)
+            eventually("said") { model.state.value.error?.body == "“Beach” is on 2 items now. Nothing was removed." }
+            eventually("counted again") { model.state.value.tags.nodesWith(beach.id).size == 2 }
+            assertEquals(2, puts)
+            model.clearError()
+            model.removeTag(null, beach.id, 2)
+            eventually("removed") { model.state.value.tags.tags.isEmpty() }
+        } finally {
+            let?.countDown()
+            server.extraRoutes = null
+        }
     }
 
     /*
@@ -533,6 +635,35 @@ class DriveViewModelTest {
         assertTrue(com.hushos.app.data.account.OthersOffer(others).shown)
         server.extraRoutes = { _, segments, _, _ -> if (segments == listOf("auth", "devices")) 200 to org.json.JSONObject().put("devices", org.json.JSONArray()) else null }
         assertEquals(0, kotlinx.coroutines.runBlocking { model.otherDevices() })
+        server.extraRoutes = null
+    }
+
+    /*
+     * The device list waits for this phone's registration, and another session is stored meanwhile. Fails if the list is
+     * asked for before that is over, or if an account's devices are shown or counted once another session took its place.
+     */
+    @Test
+    fun aDeviceListIsOneSessionsFromTheWaitToTheAnswer() {
+        val app = RuntimeEnvironment.getApplication()
+        val first = Shared.session(app)!!
+        val asked = java.util.Collections.synchronizedList(ArrayList<String>())
+        server.extraRoutes = { _, segments, _, _ ->
+            if (segments != listOf("auth", "devices")) null else { asked.add("devices"); 200 to org.json.JSONObject().put("devices", org.json.JSONArray()) }
+        }
+        val let = java.util.concurrent.CountDownLatch(1)
+        val registering = com.hushos.app.data.account.DeviceRegistrations.begin(first) { let.await() }
+        var shown = 0
+        val counted = model.viewModelScope.async { model.otherDevices() }
+        val listed = model.loadDevices { _, _ -> shown++ }
+        settle()
+        assertEquals(emptyList<String>(), asked.toList())
+        val next = first.copy(token = "next")
+        server.renewed.add(next.token)
+        Shared.writeSession(app, next)
+        let.countDown()
+        registering.get(10, java.util.concurrent.TimeUnit.SECONDS)
+        eventually("both over") { counted.isCompleted && listed.isCompleted }
+        assertEquals(null to 0, counted.getCompleted() to shown)
         server.extraRoutes = null
     }
 

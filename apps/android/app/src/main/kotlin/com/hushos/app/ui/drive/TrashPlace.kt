@@ -21,11 +21,11 @@ sealed interface TrashPlace {
 
 /* What a place's Trash shows and what is under way in it (DriveState.trashes). */
 data class TrashState(
+    /* As the server gave it: what is restored, deleted, emptied and counted, and nothing else is. */
     val list: TrashList = TrashList(),
-    /*
-     * Whether it was ever read, and why the last read of it failed: never shown as empty before either. Rows before it are
-     * this phone's copy (`FamiliesModel.showTrashFromDevice`), and take no action.
-     */
+    /* This phone's copy until then (`FamiliesModel.showTrashFromDevice`): only looked at. */
+    val kept: TrashList? = null,
+    /* Whether it was ever read, and why the last read of it failed: never shown as empty before either. */
     val loaded: Boolean = false,
     val problem: String? = null,
     /* Rows being restored or deleted: each shows it is under way. */
@@ -37,7 +37,15 @@ data class TrashState(
     /* A pull on the list, the only thing its refresh ring stands for. */
     val refreshing: Boolean = false,
 ) {
-    fun without(ids: Set<String>) = copy(list = list.copy(rows = list.rows.filter { it.item.id !in ids }))
+    /* What is on screen. */
+    val rows: List<TrashItem> get() = if (loaded) list.rows else kept?.rows.orEmpty()
+
+    fun read(list: TrashList) = copy(list = list, kept = null, loaded = true, problem = null)
+
+    fun without(ids: Set<String>): TrashState {
+        fun TrashList.rest() = copy(rows = rows.filter { it.item.id !in ids })
+        return copy(list = list.rest(), kept = kept?.rest())
+    }
 }
 
 /* Why a row can't be restored or deleted on this phone. */

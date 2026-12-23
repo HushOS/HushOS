@@ -80,6 +80,20 @@ struct TagRegistryTests {
         #expect(lists[nil].tags.isEmpty)
     }
 
+    /*
+     * Another device put the tag on more than the question said: nothing is removed, and the words give the number now. Fails
+     * if a tag comes off items nobody was asked about.
+     */
+    @Test func aTagIsRemovedOnlyFromWhatTheQuestionCounted() throws {
+        var registry = TagRegistry.empty
+        let beach = try registry.add(name: "Beach").id
+        for item in ["a", "b"] { try registry.assign(item, tagIds: [beach]) }
+        #expect(throws: AuthError.message("“Beach” is on 2 items now. Nothing was removed.")) { try registry.remove(beach, count: 1) }
+        #expect(registry.nodes(with: beach).count == 2)
+        try registry.remove(beach, count: 2)
+        #expect(registry.tags.isEmpty && registry.nodes(with: beach).isEmpty)
+    }
+
     @Test func newTagsTakeTheFolderSwatchesInTurnAndOldPresetsAreKept() throws {
         var registry = try TagRegistry(json: Data(document.utf8))
         #expect(registry.tags.first { $0.id == work }?.colour == "blue")

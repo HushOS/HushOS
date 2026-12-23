@@ -855,12 +855,13 @@ object Auth {
     }
 
     /*
-     * The account's devices, this one first, once it has said what it is. An answer without the list is thrown: read as none,
-     * it would hide that turning two-step on removes the others.
+     * The devices of `session`'s account, this one first, once it has said what it is: waited for and asked under that one
+     * session, whichever is stored by then, and shown by its caller only while it is still in use. An answer without the
+     * list is thrown: read as none, it would hide that turning two-step on removes the others.
      */
-    fun devices(context: Context, `as`: Shared.Session? = null): List<AccountDevice> {
-        DeviceRegistrations.settled(`as` ?: Shared.session(context))
-        val list = call(context, "/api/auth/devices", `as` = `as`).optJSONArray("devices") ?: throw AuthFailure("Your devices didn’t load.")
+    fun devices(session: Shared.Session): List<AccountDevice> {
+        DeviceRegistrations.settled(session)
+        val list = callAt(session, "/api/auth/devices").optJSONArray("devices") ?: throw AuthFailure("Your devices didn’t load.")
         return (0 until list.length()).map { AccountDevice.from(list.getJSONObject(it)) }
     }
 

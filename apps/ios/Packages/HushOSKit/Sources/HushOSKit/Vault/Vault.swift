@@ -718,6 +718,9 @@ public actor Vault {
         return true
     }
 
+    /* The workspace this vault holds, or the copy kept here, with nothing asked of the server; nil without either, and once the copy was withdrawn. */
+    func workspaceFromDevice() -> WorkspaceView? { catalogueWithdrawalTold ? nil : workspace ?? savedWorkspace ?? savedCopy() }
+
     /* The copy kept here, opened for reading (`savedWorkspace`); nil without one, under a suspended session, or when it doesn't open. */
     private func savedCopy() -> WorkspaceView? {
         guard refusedCopyGone() else { return nil }

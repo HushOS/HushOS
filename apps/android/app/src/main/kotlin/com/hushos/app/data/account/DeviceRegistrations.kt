@@ -17,9 +17,11 @@ internal object DeviceRegistrations {
 
     /* `work` begun for `session` on a thread of its own, or what is already out for it. */
     fun begin(session: Shared.Session, work: () -> Unit): Future<Unit> = synchronized(running) {
-        running[key(session)]?.let { return it }
+        // One that is over answers its callers before it leaves the list: it is out no longer, whatever the list says.
+        running[key(session)]?.takeIf { !it.isDone }?.let { return it }
         val task = object : FutureTask<Unit>({ work() }) {
-            override fun done() { synchronized(running) { running.remove(key(session)) } }
+            // Its own place only: by now another try may have it.
+            override fun done() { synchronized(running) { running.remove(key(session), this) } }
         }
         running[key(session)] = task
         thread(name = "device-registration", isDaemon = true) { task.run() }

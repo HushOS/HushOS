@@ -43,12 +43,22 @@ struct HomeView: View {
         return store.tagPlaces.contains { $0.workspace == workspace }
     }
 
-    /* The items under `key`, shown only while it is still the filter (a later tap, a cleared family, keeps them out). */
-    private func lookUp(_ key: TagKey) {
-        Task {
-            guard let found = await store.items(tagged: key.tagId, in: key.workspace), tagFilter == key, tagPlaceOpen(key) else { return }
-            tagged = found
-        }
+    /* What the filter's rows are found by: the tag, what its list says carries it, and My files' drive, where a file may be a newer one. */
+    private struct Look: Equatable {
+        let key: TagKey
+        let nodes: [String]
+        let drive: Int
+    }
+
+    private var looking: Look? {
+        tagFilter.map { Look(key: $0, nodes: store.registry(in: $0.workspace).nodes(with: $0.tagId), drive: $0.workspace == nil ? store.catalogueVersion : 0) }
+    }
+
+    /* The filter's items, shown only while they are still what is looked for (a later tap or list, a cleared family, keeps them out). */
+    private func lookUp() async {
+        guard let look = looking, let found = await store.items(tagged: look.key.tagId, in: look.key.workspace),
+              looking == look, tagPlaceOpen(look.key) else { return }
+        tagged = found
     }
 
     private var heading: String {
@@ -157,7 +167,7 @@ struct HomeView: View {
                 await store.refreshSharing()
                 // Each place's list, a family's as much as one's own: others tag in it too.
                 for place in store.tagPlaces { await store.refreshTags(in: place.workspace) }
-                if let key = tagFilter, let found = await store.items(tagged: key.tagId, in: key.workspace), tagFilter == key, tagPlaceOpen(key) { tagged = found }
+                await lookUp()
             }
             .nodeActionSheets(action: $action, store: store)
             .fileViewer($viewing, among: rows, store: store)
@@ -172,6 +182,8 @@ struct HomeView: View {
             .onChange(of: tagFilter.map { store.registry(in: $0.workspace).standing($0.tagId) == nil }) { _, gone in
                 if gone == true { tagFilter = nil; tagged = [] }
             }
+            // Looked for again whenever what carries it changes: the list this phone kept gives way to the server's.
+            .task(id: looking) { await lookUp() }
             .task(id: store.sessionKey) { await load() }
             // Each family folder's own list, as the families' checks open their folders: the tags row grows as they arrive.
             .task(id: store.tagPlaces.compactMap(\.workspace)) {
@@ -233,7 +245,6 @@ struct HomeView: View {
                         Button {
                             tagFilter = tagFilter == key ? nil : key
                             tagged = []
-                            if let tagFilter { lookUp(tagFilter) }
                         } label: {
                             TagPill(tag: tag, selected: tagFilter == key)
                         }
@@ -342,8 +353,7 @@ struct TrashView: View {
 
     private var place: TrashPlace { family ? store.trashFamily.map { .family($0.id) } ?? .mine : .mine }
     private var state: DriveStore.TrashState { store.trashes[place] ?? DriveStore.TrashState() }
-    /* Of what was read alone: the phone's own copy, shown until then, is only looked at. */
-    private var plan: EmptyTrashPlan { EmptyTrashPlan(state.loaded ? state.list : TrashList(), refused: store.trashRefused) }
+    private var plan: EmptyTrashPlan { EmptyTrashPlan(state.list, refused: store.trashRefused) }
 
     /*
      * Select all and Done while selecting; otherwise only Select, as Files' and Photos' Recently
@@ -385,7 +395,7 @@ struct TrashView: View {
     var body: some View {
         let state = state, plan = plan
         List { Section { Group {
-            if state.list.rows.isEmpty {
+            if state.rows.isEmpty {
                 if place == .mine, store.unloaded, !state.loaded {
                     UnloadedView().bareRow(top: Alpine.Space.s12)
                 } else if let problem = state.problem {
@@ -399,7 +409,7 @@ struct TrashView: View {
                     ProgressView().frame(maxWidth: .infinity).bareRow(top: Alpine.Space.s12)
                 }
             }
-            ForEach(state.list.rows) { row in trashRow(row, state) }
+            ForEach(state.rows) { row in trashRow(row, state) }
             // Nothing listed to select, yet something in it: what doesn't open here, which Empty Trash takes.
             if plan.changeable.isEmpty, state.emptying == nil, TrashWords.empties(plan, in: place) {
                 asking(Button("Empty Trash", role: .destructive) { confirmEmpty = true }.foregroundStyle(Alpine.danger), plan)
@@ -503,14 +513,14 @@ struct TrashView: View {
                 }
                 .padding(.horizontal, Alpine.Space.s1)
                 .accessibilityElement(children: .combine)
-            } else if !state.loaded, !state.list.rows.isEmpty, let problem = state.problem {
+            } else if !state.loaded, !state.rows.isEmpty, let problem = state.problem {
                 HStack(spacing: Alpine.Space.s2) {
                     Text(problem).font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
                     Spacer(minLength: 0)
                     Button("Try again") { Task { await retry() } }.font(Theme.Text.callout)
                 }
                 .padding(.horizontal, Alpine.Space.s1)
-            } else if !state.list.rows.isEmpty {
+            } else if !state.rows.isEmpty {
                 Text(TrashWords.kept).font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
                     .padding(.horizontal, Alpine.Space.s1)
             }

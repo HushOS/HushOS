@@ -129,6 +129,15 @@ public struct TagRegistry: Sendable, Equatable {
         items[id] = nil
     }
 
+    /* The same for somebody told it is on `count` items: refused while it is on more by now, as another device saved it. */
+    public mutating func remove(_ id: String, count: Int) throws {
+        let now = nodes(with: id).count
+        guard now <= count else {
+            throw AuthError.message("“\(tags.first { $0.id == id }?.name ?? "")” is on \(now == 1 ? "1 item" : "\(now) items") now. Nothing was removed.")
+        }
+        remove(id)
+    }
+
     public mutating func assign(_ nodeId: String, tagIds: [String]) throws {
         guard tagIds.count <= TagRegistry.maxPerNode else { throw AuthError.message("An item can carry at most 16 tags.") }
         // A tag the node keeps keeps its place in the list, as on the web; only what changed moves.
@@ -257,9 +266,9 @@ extension Vault {
         return (try TagRegistry(json: Data(json.utf8)), document.version)
     }
 
-    /* This account's own list as the sealed copy kept here has it, with nothing asked; nil without one, and once the session or the drive is refused. */
-    public func tagsFromDevice() async -> TagRegistry? {
-        guard sessionEnded() == nil, let workspaceId = (try? await displayWorkspace())?.workspaceId, sessionEnded() == nil,
+    /* This account's own list as the sealed copy kept here has it, with nothing asked; nil without one, and once this device's copy was withdrawn. */
+    public func tagsFromDevice() -> TagRegistry? {
+        guard sessionEnded() == nil, let workspaceId = workspaceFromDevice()?.workspaceId,
               let document = keptTags(workspaceId)?.document else { return nil }
         return try? openTags(document, of: workspaceId).registry
     }

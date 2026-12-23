@@ -922,17 +922,31 @@ extension Vault {
         guard catalogueStands() else { return nil }
         trashWanted = true
         if catalogueState == .idle { _ = startBuild() }
-        let found = await whileOpening { heldTrash() }
+        // Looked through the tree for once, then only at the rows still to be tried: they come a batch at a time, the rest of a
+        // large drive's after them.
+        var untried: [String] = []
+        let found = await whileOpening {
+            untried.removeAll(where: tried)
+            return untried.isEmpty ? heldTrash(&untried) : nil
+        }
         return catalogueStands() ? found : nil
     }
 
-    /* The device's copy of the Trash once every row of it was tried; one that doesn't open is `trashList`'s to say. */
-    func heldTrash() -> TrashList? {
-        guard let feed = listingFeed, let ws = shownWorkspace?.workspaceId else { return nil }
-        var rows: [Opened] = []
-        for id in feed.all(standing: .trashed) {
-            if let row = own(id) { rows.append(row) } else if catalogueClosed[NodeRef(workspaceId: ws, nodeId: id)] == nil { return nil }
-        }
+    /* Whether this row of the own drive was tried: it is open, or doesn't open here. */
+    private func tried(_ id: String) -> Bool {
+        own(id) != nil || shownWorkspace.map { catalogueClosed[NodeRef(workspaceId: $0.workspaceId, nodeId: id)] != nil } == true
+    }
+
+    /*
+     * The device's copy of the Trash once every row of it was tried, or nil with those `untried`; one that doesn't open is
+     * `trashList`'s to say.
+     */
+    func heldTrash(_ untried: inout [String]) -> TrashList? {
+        guard let feed = listingFeed else { return nil }
+        let ids = feed.all(standing: .trashed)
+        untried = ids.filter { !tried($0) }
+        guard untried.isEmpty else { return nil }
+        let rows = ids.compactMap(own)
         return TrashList(rows: rows.sorted(by: Opened.byTrashed).map { row in
             trashRow(row, parentTrashed: row.node.parentId.flatMap { feed.place(id: $0) }?.standing == .trashed)
         })

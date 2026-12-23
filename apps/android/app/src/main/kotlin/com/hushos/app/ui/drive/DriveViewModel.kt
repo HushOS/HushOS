@@ -1442,7 +1442,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* How many other devices are signed in, for the words under "Remove my other devices" only; null when that can't be told. */
-    suspend fun otherDevices(): Int? = withContext(Dispatchers.IO) { runCatching { Auth.devices(context).count { !it.current } }.getOrNull() }
+    suspend fun otherDevices(): Int? {
+        val asked = Shared.session(context) ?: return null
+        val others = withContext(Dispatchers.IO) { runCatching { Auth.devices(asked).count { !it.current } }.getOrNull() }
+        return others.takeIf { Shared.session(context) == asked }
+    }
 
     /*
      * Removes the other devices after the step was turned on with the box ticked. In the view model's
@@ -1618,10 +1622,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* The account's devices, for Settings › Devices. A failure is a message to show; a lost session signs out. */
     fun loadDevices(done: (List<com.hushos.app.data.account.AccountDevice>?, String?) -> Unit) = viewModelScope.launch {
-        val asked = Shared.session(context)
-        val result = withContext(Dispatchers.IO) { runCatching { Auth.devices(context) } }
+        val asked = Shared.session(context) ?: return@launch
+        val result = withContext(Dispatchers.IO) { runCatching { Auth.devices(asked) } }
+        // Another account is signed in by now: this list is not its own.
+        if (Shared.session(context) != asked) return@launch
         result.onSuccess { devices ->
-            if (Shared.session(context) == asked) _state.update { it.copy(deviceCount = devices.size) }
+            _state.update { it.copy(deviceCount = devices.size) }
             done(devices, null)
         }.onFailure { failure ->
             if (failure is NotAuthenticated) sessionEnded(asked) else done(null, com.hushos.app.data.platform.Problems.say(failure, com.hushos.app.data.platform.Problems.SERVER))
@@ -3274,6 +3280,20 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
+    /* Whether a place's list is the one the server gave, not only this phone's copy of it: until then its tags are only looked at. */
+    fun tagsRead(workspaceId: String?): Boolean =
+        workspaceId?.takeIf { families.isFamilyWorkspace(it) }?.let { state.value.tagsIn(it) != null } ?: (state.value.tagsRead == true)
+
+    /* Rename, colour or remove a tag that is listed: never from this phone's copy, whose names and numbers may be old. */
+    fun changeTag(workspaceId: String?, change: (TagRegistry) -> Unit): kotlinx.coroutines.Job? = if (tagsRead(workspaceId)) editTags(workspaceId, change) else null
+
+    /* Removes a tag the question said is on `count` items. On more by now, nothing is removed: said, and the list read again. */
+    fun removeTag(workspaceId: String?, tagId: String, count: Int) = viewModelScope.launch {
+        changeTag(workspaceId) { it.remove(tagId, count) }?.join() ?: return@launch
+        val list = if (workspaceId == null) state.value.tags else state.value.tagsIn(workspaceId)
+        if (list?.tags.orEmpty().any { it.id == tagId }) refreshTags()
+    }
+
     /*
      * The items a family folder's tag names, live: those this session has opened, then the folder walked from its top, a
      * folder at a time, until each is found (a bounded number of folders; one never seen past that is left out).
@@ -3434,7 +3454,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (contacts != null && answered("contacts", ask, asked)) _state.update { it.copy(contactCount = contacts) }
         }
         launch {
-            val devices = withContext(Dispatchers.IO) { runCatching { Auth.devices(context, session).size }.getOrNull() }
+            val devices = withContext(Dispatchers.IO) { runCatching { Auth.devices(session).size }.getOrNull() }
             if (devices != null && answered("devices", ask, asked)) _state.update { it.copy(deviceCount = devices) }
         }
         launch { askInvite(asked, ask) }
@@ -5474,9 +5494,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (stands(run)) readTrash(run.place)
     }
 
+    /* Of the rows asked for, those a run may take: read from the server, never this phone's own copy, and not under way. */
+    private fun forRun(place: TrashPlace, asked: List<TrashItem>): List<TrashItem> =
+        state.value.trashes[place]?.takeIf { it.loaded }?.let { now -> asked.filter { it.item.id !in now.working } }.orEmpty()
+
     /* Restores rows, one or several: one that fails is said in a notice; of several, those that didn't come back stay in the banner. */
     fun restoreTrash(place: TrashPlace, asked: List<TrashItem>) = viewModelScope.launch {
-        val rows = asked.filter { it.item.id !in state.value.trashes[place]?.working.orEmpty() }
+        val rows = forRun(place, asked)
         val run = beginTrash(place) ?: return@launch
         if (rows.isEmpty()) return@launch
         val ids = rows.map { it.item.id }.toSet()
@@ -5503,7 +5527,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* Deletes rows forever, one or several; what sits inside a picked folder goes with it, so it is not asked for twice. */
     fun purgeTrash(place: TrashPlace, asked: List<TrashItem>) = viewModelScope.launch {
-        val rows = asked.filter { it.item.id !in state.value.trashes[place]?.working.orEmpty() }
+        val rows = forRun(place, asked)
         val run = beginTrash(place) ?: return@launch
         if (rows.isEmpty()) return@launch
         val ids = rows.map { it.item.id }.toSet()
@@ -5525,7 +5549,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /*
      * Empty Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
      * bar can say "3 of 12". In My files the server's batches then take whatever the list didn't show, again until nothing
-     * is left or nothing moves; in the family's nothing is asked for that isn't listed here.
+     * is left or nothing moves; in the family's nothing is asked for that isn't listed here. Before My files' list was read
+     * (the storage-full sheet asks too), the server's batches take all of it: this phone's copy says nothing of what to delete.
      */
     fun emptyTrash(place: TrashPlace = TrashPlace.Mine) = viewModelScope.launch {
         if (state.value.trashes[place]?.emptying != null) return@launch
@@ -5539,7 +5564,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         var left = result.gone.size < plan.going.size
         if (place == TrashPlace.Mine && !left && !result.stopped) left = families.drainOwnTrash(run.session) { requestFailed(it, null) }
         if (!result.stopped) settleTrash(run)
-        if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(working = emptySet(), emptying = null) }
+        // Nothing is left, so nothing this phone kept of it is either, read again by now or not.
+        if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(kept = it.kept.takeIf { left }, working = emptySet(), emptying = null) }
         if (result.stopped || !stands(run)) return@launch
         when {
             place != TrashPlace.Mine -> if (!left || !state.value.unreachable) notify(TrashWords.emptied(plan, result.gone))

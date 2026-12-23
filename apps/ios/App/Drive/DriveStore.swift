@@ -108,12 +108,13 @@ final class DriveStore {
     var trash: [TrashRow] { trashes[.mine]?.list.rows ?? [] }
 
     struct TrashState {
-        var list = TrashList()
-        /*
-         * Whether it was ever read, and why the last read of it failed: never shown as empty before either. Rows before it are
-         * this phone's copy (`showTrashFromDevice`), and take no action.
-         */
-        var loaded = false
+        /* The server's list, or until it is read this phone's copy to look at (`showTrashFromDevice`). */
+        var read = TrashRead()
+        var list: TrashList { read.list }
+        /* What is on screen. */
+        var rows: [TrashRow] { read.rows }
+        /* Whether it was ever read, and why the last read of it failed: never shown as empty before either. */
+        var loaded: Bool { read.loaded }
         var problem: String?
         /* Rows being restored or deleted, and the whole Trash being emptied ("4 of 12"): each shows it is under way. */
         var working: Set<String> = []
@@ -121,7 +122,7 @@ final class DriveStore {
         /* A batch restore where some came back and some didn't: stays on screen until dismissed or retried. */
         var restoreProblem: RestoreProblem?
 
-        mutating func drop(_ ids: Set<String>) { list.rows.removeAll { ids.contains($0.id) } }
+        mutating func drop(_ ids: Set<String>) { read.drop(ids) }
     }
 
     struct RestoreProblem {
@@ -1054,6 +1055,7 @@ final class DriveStore {
         recents = []
         recentsRead = false
         latest = []
+        dropUnconfirmed()
         for id in Array(folders.keys) where !isFamilyFolder(id) {
             let drive = workspace(ofFolder: id)
             if drive == nil || drive?.lowercased() == myWorkspace?.lowercased() {
@@ -1786,7 +1788,9 @@ final class DriveStore {
         guard let session = beginSession() else { return false }
         let mark = tagMark(workspace)
         // My files' as this phone kept them, while the server is asked; a change waits for its answer (`tagsRead`).
-        if workspace == nil, !tagLists.holds(nil), let kept = try? await inSession(session, { await $0.tagsFromDevice() }), let kept, current(session), !unloaded {
+        let ticket = listingOrder.begin()
+        if workspace == nil, !tagLists.holds(nil), let kept = try? await inSession(session, { await $0.tagsFromDevice() }), let kept, current(session), !unloaded,
+           listingOrder.admits(ticket, of: Self.keptTags) {
             tagLists.showKept(kept)
         }
         do {
@@ -1813,6 +1817,17 @@ final class DriveStore {
         } catch {
             if current(session) { report(error) }
         }
+    }
+
+    /* Rename, colour or remove a tag that is listed: never from this phone's copy, whose names and numbers may be old. */
+    func changeTag(in workspace: String?, _ change: @escaping @Sendable (inout TagRegistry) throws -> Void) async {
+        if tagsRead(in: workspace) { await editTags(in: workspace, change) }
+    }
+
+    /* Removes a tag the question said is on `count` items. On more by now, nothing is removed: said, and the list read again. */
+    func removeTag(_ id: String, count: Int, in workspace: String?) async {
+        await changeTag(in: workspace) { try $0.remove(id, count: count) }
+        if registry(in: workspace).standing(id) != nil { await refreshTags(in: workspace) }
     }
 
     /* The family a list's folder is in, as it stands when a read or save of it starts (nil for My files). */
@@ -2005,8 +2020,7 @@ final class DriveStore {
                 list = read
             }
             guard stands() else { return }
-            trashes[place, default: TrashState()].list = list
-            trashes[place, default: TrashState()].loaded = true
+            trashes[place, default: TrashState()].read.show(list)
             trashes[place, default: TrashState()].problem = nil
         } catch {
             guard stands(), !ErrorWords.isCancellation(error), !staleRefusal(error) else { return }
@@ -2016,11 +2030,25 @@ final class DriveStore {
         }
     }
 
-    /* My files' Trash from this phone's copy until the server's is read: rows to look at, not `loaded`, so nothing is done to them. */
+    /* My files' Trash from this phone's copy until the server's is read: rows to look at, so nothing is done to them (`TrashRead`). */
     private func showTrashFromDevice(_ session: Session) async {
-        guard let held = try? await inSession(session, { await $0.trashFromDevice() }), let held,
-              current(session), !unloaded, trashes[.mine]?.loaded != true else { return }
-        trashes[.mine, default: TrashState()].list = held
+        let ticket = listingOrder.begin()
+        guard let held = try? await inSession(session, { await $0.trashFromDevice() }), let held, current(session), !unloaded,
+              listingOrder.admits(ticket, of: Self.keptTrash) else { return }
+        trashes[.mine, default: TrashState()].read.showKept(held)
+    }
+
+    /* What of this phone's copies `listingOrder` numbers, beside the server's own lists. */
+    private static let keptTags = "kept:tags", keptTrash = "kept:trash"
+
+    /*
+     * The lists shown from this phone's copy alone, let go of with it (the drive refused, the session out, a server too old),
+     * and none asked for before now shows after it.
+     */
+    private func dropUnconfirmed() {
+        tagLists.dropKept()
+        trashes[.mine]?.read.dropKept()
+        for kept in [Self.keptTags, Self.keptTrash] { listingOrder.close(kept) }
     }
 
     private func familyProblem(_ state: FamilyState) -> String {
@@ -3285,9 +3313,13 @@ final class DriveStore {
         return Set(run.back.compactMap { moved.contains($0.id) ? trashTop($0).id ?? rootId : $0.item.node.parentId })
     }
 
+    private func takingTrash(_ rows: [TrashRow], in place: TrashPlace) -> [TrashRow] {
+        trashes[place].map { $0.read.taking(rows, working: $0.working) } ?? []
+    }
+
     /* Restores one row, or several: one that fails is said in a notice; of several, those that didn't come back stay in the banner. */
     func restore(_ rows: [TrashRow], in place: TrashPlace) async {
-        let rows = rows.filter { trashes[place]?.working.contains($0.id) != true }
+        let rows = takingTrash(rows, in: place)
         guard !rows.isEmpty, let run = beginTrash(place) else { return }
         trashes[place]?.restoreProblem = nil
         trashes[place]?.working.formUnion(rows.map(\.id))
@@ -3317,7 +3349,7 @@ final class DriveStore {
 
     /* Deletes rows forever, one or several; what sits inside a picked folder goes with it, so it is not asked for twice. */
     func purge(_ rows: [TrashRow], in place: TrashPlace) async {
-        let rows = rows.filter { trashes[place]?.working.contains($0.id) != true }
+        let rows = takingTrash(rows, in: place)
         guard !rows.isEmpty, let run = beginTrash(place) else { return }
         trashes[place]?.working.formUnion(rows.map(\.id))
         let result = await TrashRuns.purge(rows, send: { row in await self.sendTrash(row, run) { try await $0.purge(row.item, from: run.place, allowed: $1) } }, landed: { ids in
@@ -3341,9 +3373,12 @@ final class DriveStore {
      * Empty Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
      * bar can say "4 of 12" and only the row going spins. In My files the server's batches then take whatever the list
      * didn't show, until nothing is left or nothing moves; in the family's nothing is asked for that isn't listed here.
+     * Before My files' list was read (the storage-full sheet asks too), those batches take all of it: this phone's copy says
+     * nothing of what to delete. Whether nothing is left; what is, and why, is said.
      */
-    func emptyTrash(in place: TrashPlace = .mine) async {
-        guard trashes[place]?.emptying == nil, let run = beginTrash(place) else { return }
+    @discardableResult
+    func emptyTrash(in place: TrashPlace = .mine) async -> Bool {
+        guard trashes[place]?.emptying == nil, let run = beginTrash(place) else { return false }
         let plan = EmptyTrashPlan(trashes[place]?.list ?? TrashList(), refused: trashRefused)
         // What My files' list doesn't show goes last, with the server's batches.
         let unseen = place == .mine ? plan.unread.count : 0
@@ -3357,29 +3392,29 @@ final class DriveStore {
             self.restoredMarks.remove(Set(plan.going.filter { ids.contains($0.id) }.map(\.item.ref)))
         })
         trashes[place]?.working = []
-        if result.stopped { return }
+        if result.stopped { return false }
         var left = result.gone.count < plan.going.count
         if place == .mine, !left {
             left = true
             let here: @Sendable () async -> Bool = { [weak self] in await self?.stands(run) ?? false }
             do {
-                while let step = try await inSession(run.session, { try await $0.emptyTrash(allowed: here) }) {
-                    left = step.remaining > 0
-                    if !left || step.purged == 0 { break }
-                }
+                left = try await !TrashRuns.drain { try await inSession(run.session) { try await $0.emptyTrash(allowed: here) } }
             } catch {
                 report(error)
             }
         }
-        guard stands(run) else { return }
+        guard stands(run) else { return false }
+        // Nothing is left, so nothing this phone kept of it is either, read again below or not.
+        if place == .mine, !left { trashes[place]?.read.dropKept() }
         await settleTrash(run)
-        guard stands(run) else { return }
+        guard stands(run) else { return false }
         // Done, or what is left and why; offline, the offline line already says why.
         if place == .mine {
             if !left { notify("Trash emptied") } else if !offline { notify("Some items are still in the Trash. Try again.") }
         } else if !left || !offline {
             notify(TrashWords.emptied(plan, gone: result.gone))
         }
+        return !left
     }
 
     /* Every earlier version in this drive, in batches until none are left. Files keep their current version. */
@@ -3657,7 +3692,7 @@ final class DriveStore {
     private func refusedDrive(_ error: Error) -> Bool {
         guard DriveAPIError.refusesDrive(error) else { return false }
         unloaded = true
-        tagLists.dropKept()
+        dropUnconfirmed()
         trashes[.mine] = nil
         // A read of the Trash already on its way says what was there before: it shows nothing when it lands.
         listingOrder.close("trash:\(TrashPlace.mine)")

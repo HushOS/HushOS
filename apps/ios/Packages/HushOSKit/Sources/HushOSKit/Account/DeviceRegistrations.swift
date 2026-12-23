@@ -27,4 +27,19 @@ actor DeviceRegistrations {
         guard let tag = session?.tag, let out = running[tag] else { return }
         _ = await out.result
     }
+
+    /*
+     * What `ask` answers once nothing is out for the session it asks under: found once, for the wait and the request alike.
+     * `owner`'s, whose caller judges the answer; or the one in use, whose answer is nobody's once another took its place.
+     */
+    func reading<T: Sendable>(as owner: SharedKeychain.Session?, _ ask: @Sendable (SharedKeychain.Session) async throws -> T) async throws -> T {
+        let session = try owner ?? Auth.session()
+        func stands() throws { if owner == nil, Auth.currentSession?.tag != session.tag { throw CancellationError() } }
+        await settled(session)
+        try stands()
+        let answer: Result<T, Error>
+        do { answer = .success(try await ask(session)) } catch { answer = .failure(error) }
+        try stands()
+        return try answer.get()
+    }
 }

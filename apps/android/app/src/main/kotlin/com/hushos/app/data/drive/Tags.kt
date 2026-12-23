@@ -104,6 +104,13 @@ class TagRegistry(val tags: MutableList<Tag>, val items: MutableMap<String, Muta
         items.remove(id)
     }
 
+    /* The same for somebody told it is on `count` items: refused while it is on more by now, as another device saved it. */
+    fun remove(id: String, count: Int) {
+        val now = nodesWith(id).size
+        if (now > count) throw AuthFailure("“${tags.firstOrNull { it.id == id }?.name}” is on ${if (now == 1) "1 item" else "$now items"} now. Nothing was removed.")
+        remove(id)
+    }
+
     fun assign(nodeId: String, tagIds: Collection<String>) {
         if (tagIds.size > 16) throw AuthFailure("An item can carry at most 16 tags.")
         // A tag the node keeps keeps its place in the list, as on the web; only what changed moves.
