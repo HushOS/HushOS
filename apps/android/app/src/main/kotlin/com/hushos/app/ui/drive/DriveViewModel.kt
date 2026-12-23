@@ -338,6 +338,13 @@ data class DriveState(
     /* Shares being sealed again (after a key replacement, or for a grantee's new keys): nodes done of how many. */
     val resealing: Pair<Int, Int>? = null,
 ) {
+    /*
+     * What a sign-in of `user` goes on from. Its own account, signed in again, keeps what is drawn, and nobody before it
+     * keeps what waited for a sign-in. Another account's drive, figures and invite are none of this one's: it starts from
+     * nothing but the server's address, as after a sign-out, so a field added here never outlives its account.
+     */
+    fun before(user: SessionUser): DriveState = if (this.user == null || this.user.id.equals(user.id, ignoreCase = true)) this else DriveState(origin = origin)
+
     /* Every item this session has opened, for search across folders. */
     val everything: List<Opened> get() = (folders.values.flatten() + latest).distinctBy { it.id }
 
@@ -689,6 +696,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // An extraction (or its look) begun under the vault this sign-in replaces ends, and nothing of it is shown after.
         endExtract()
         endCompress()
+        // Of another account's (its own is signed in again under them), nothing goes on either: a sign-out's list of ends.
+        if (state.value.before(user) !== state.value) { endImagesPdf(); endConvertImages(); endPdfPages(); endArchive() }
         // So are new words still held, and this phone's own change: a sign-in by any road ends both. But not words of an
         // account that left the phone (a file picker's session opening behind them): nothing else has those.
         if (heldWords?.left != true) heldWords = null
@@ -730,18 +739,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         ownChange = cleared
         userConfirmed = true
         filesAppChanged()
-        refreshOffline()
-        // Account's figures were another account's when this is someone else: none of them carries over. A start from the
-        // stored session (`session`) is pending from the same update: nothing waiting for the gate sees it confirmed.
+        // Nothing of another account carries over (DriveState.before). A start from the stored session (`session`) is
+        // pending from the same update: nothing waiting for the gate sees it confirmed.
         _state.update {
-            val same = it.user?.id == user.id
-            it.copy(
+            it.before(user).copy(
                 gate = Gate.SIGNED_IN, sessionPending = session != null, user = user, linkWaiting = false, step = null, stepNotice = null,
-                allowance = if (same) it.allowance else null, billing = if (same) it.billing else null,
-                twoStep = if (same) it.twoStep else null,
                 restored = com.hushos.app.data.drive.RestoredMarks.read(com.hushos.app.data.drive.RestoredMarks.file(context)),
             )
         }
+        refreshOffline()
         // Words checked on this phone while no session was left to say so, when they were this account's on this
         // server: that phrase's version, never whatever the account holds now. Best effort: unrecorded, they are asked about again.
         if (checkedVersion != null && theirs != null) viewModelScope.launch(Dispatchers.IO) { runCatching { Auth.confirmRecovery(theirs, checkedVersion) } }

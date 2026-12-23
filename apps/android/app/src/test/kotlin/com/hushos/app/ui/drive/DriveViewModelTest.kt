@@ -497,6 +497,43 @@ class DriveViewModelTest {
         assertEquals(picked, Shared.session(app))
     }
 
+    /* Something of another account's in a field of `type`: never the field's default. */
+    private fun anothers(type: Class<*>): Any = when {
+        type == Boolean::class.java || type == java.lang.Boolean::class.java -> true
+        type == Int::class.java || type == Integer::class.java -> 7777
+        type == Long::class.java || type == java.lang.Long::class.java -> 7777L
+        type == String::class.java -> "another account's"
+        type == Map::class.java -> mapOf("another account's" to Any())
+        type == List::class.java -> listOf(Any())
+        type == Set::class.java -> setOf("another account's")
+        type == com.hushos.app.data.trust.TrustState::class.java -> com.hushos.app.data.trust.TrustState.Failed
+        type == com.hushos.app.data.account.InviteAnswer::class.java -> com.hushos.app.data.account.InviteAnswer.None
+        type.isInterface || java.lang.reflect.Modifier.isAbstract(type.modifiers) -> throw AssertionError("Say here what another account's $type is")
+        // Never read, only looked for: made without its constructor.
+        else -> Class.forName("sun.misc.Unsafe").let { unsafe ->
+            unsafe.getMethod("allocateInstance", Class::class.java).invoke(unsafe.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null), type)
+        }
+    }
+
+    /* A changed account starts from nothing: no field of the state carries over, a new one neither, and its own drive opens. */
+    @Test
+    fun aChangedAccountStartsFromNothing() {
+        val fields = DriveState::class.java.declaredFields.filterNot { java.lang.reflect.Modifier.isStatic(it.modifiers) }.onEach { it.isAccessible = true }
+        // The server's address is the phone's; who is signed in is what changes.
+        val kept = setOf("origin", "gate", "user")
+        val theirs = DriveState(gate = Gate.SIGNED_IN, user = SessionUser("somebody-else", "Grace", "grace@example.org", 1uL), origin = server.origin)
+        val filled = fields.filter { it.name !in kept }.associateWith { anothers(it.type) }
+        filled.forEach { (field, value) -> field.set(theirs, value) }
+        @Suppress("UNCHECKED_CAST")
+        (DriveViewModel::class.java.getDeclaredField("_state").apply { isAccessible = true }.get(model) as kotlinx.coroutines.flow.MutableStateFlow<DriveState>).value = theirs
+        DriveViewModel::class.java.getDeclaredMethod("signedIn", SessionUser::class.java).apply { isAccessible = true }.invoke(model, SessionUser(server.userId, "", "", 0uL))
+        val now = model.state.value
+        assertEquals(server.userId, now.user?.id)
+        assertEquals(emptyList<String>(), filled.filter { (field, value) -> field.get(now) == value }.map { it.key.name })
+        model.loadRoot()
+        eventually("their own drive opens") { model.state.value.rootId == server.root }
+    }
+
     /*
      * The recovery words are being picked back out of the kit when a file picker's sign-in replaces the session. They are
      * recorded as saved for the account they were read from; the other's words, which nobody saved, never are, and the end
