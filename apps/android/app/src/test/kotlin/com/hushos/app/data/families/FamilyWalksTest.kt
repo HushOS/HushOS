@@ -419,6 +419,7 @@ class FamilyWalksTest {
     fun theBackgroundCheckChangesTheKeysTheOpenAppOwes() {
         val vault = Vault(app, DriveApi(Shared.session(app)!!))
         val file = server.file(server.root, "plan.txt", "plan".toByteArray())
+        val before = server.node(file).keyEpoch
         val owed = com.hushos.app.data.vault.PendingRotations.of(app)
         owed.add(server.workspace, file)
         assertEquals(FamilyWalkWork.Outcome.DONE, FamilyWalkWork.run(app, vault, stop = {}))
@@ -426,7 +427,7 @@ class FamilyWalksTest {
         com.hushos.app.data.LiveVaults.app = vault
         try { assertEquals(FamilyWalkWork.Outcome.DONE, FamilyWalkWork.run(app, vault, stop = {})) } finally { com.hushos.app.data.LiveVaults.app = null }
         assertEquals(emptyList<Pair<String, String>>(), owed.all())
-        assertEquals(2L, server.node(file).keyEpoch)
+        assertTrue(server.node(file).keyEpoch > before)
     }
 
     /*

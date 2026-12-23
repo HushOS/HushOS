@@ -13,6 +13,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.pullForWrite
 import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.families.FamilySync
 import com.hushos.app.data.families.FamilyWords
@@ -180,10 +181,10 @@ object FamilyWalkWork {
                 } catch (_: Exception) {
                 }
             }
-            // The app's own vault, open behind this check: the key changes it still owes in My files too, as after a sync.
+            // The app's own vault, open behind this check: the key changes it still owes in My files too, after a sync as on screen.
             if (LiveVaults.app === session && current(context, session)) try {
                 checkStop()
-                if (session.rotationsDue()) session.finishRotations(again = true)
+                if (session.rotationsDue() && session.pullForWrite() != null) session.finishRotations(again = true)
             } catch (error: NotAuthenticated) {
                 throw error
             } catch (stopped: JobStopped) {
