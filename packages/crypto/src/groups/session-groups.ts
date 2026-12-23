@@ -474,7 +474,12 @@ export type GroupStageOp =
            * sealed to keys nobody checked.
            */
           continued?: string[];
-          /* With `continued`: every live family folder's rotation (removal's rule, 3.3). */
+          /*
+           * Members who left and aren't marked so yet, marked in this same roster: everyone who
+           * stays gets the folders' new keys under the keys they have.
+           */
+          left?: string[];
+          /* With `continued` or `left`: every live family folder's rotation (removal's rule, 3.3). */
           rotations?: AreaRotationInput[];
       }
     | { kind: 'area'; name: string }
@@ -3881,9 +3886,15 @@ export function createGroupSession(host: GroupHost) {
                         refolded.push(entry.userId);
                     } else if (result.needsCheck) needsCheck.push(member.userId);
                 }
-                if (folded.length === 0) return { outboxId: null, needsCheck };
-                // Only a Continue rotates: a fold-in along signed chains alone carries none.
-                if (refolded.length === 0) rotations = [];
+                const left = op.left ?? [];
+                // Only a Continue or a departure rotates: a fold-in along signed chains alone carries none.
+                const rotates = refolded.length > 0 || left.length > 0;
+                // Every member gets each folder's new key: one whose keys no chain reaches is asked
+                // about first, and nothing is signed.
+                if (rotates ? needsCheck.length > 0 : folded.length === 0)
+                    return { outboxId: null, needsCheck };
+                for (const userId of left) put({ ...active(userId), status: 'left' });
+                if (!rotates) rotations = [];
                 break;
             }
             case 'area': {

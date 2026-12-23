@@ -1,5 +1,4 @@
 import type { GroupView } from '@hushos/crypto';
-import { entryCommitment, keyCommitment, pinKeysOfServed } from '@hushos/crypto/pins';
 import { GroupApiError, isNotMember, lapsedPlansIn, NO_ANSWER, type LapsedPlanNamed } from './api';
 import type { GroupContext } from './context';
 import { errorCopy, namesInWords, refusalCopy } from './copy';
@@ -18,15 +17,18 @@ import {
     type KeptRemoval,
 } from './kept-removals';
 import {
+    changedMembers,
     fillGrants,
+    historyFor,
     loadOutbox,
     markDepartedLeft,
     renewHold,
+    resealFolded,
     stageChange,
     type RemovalStage,
     type StageOutcome,
 } from './outbox';
-import { fetchIdentities, syncGroup, type AreaState, type SyncResult } from './sync';
+import { fetchIdentities, syncGroup, type AreaState } from './sync';
 
 /*
  * Taking someone out of a family, and the work a manager's device does on its
@@ -103,6 +105,10 @@ async function membersChanged(
     if (synced?.status !== 'accepted') return { status: 'moved' };
     return { status: activeEntry(synced.view, userId) ? 'moved' : 'changed' };
 }
+
+/* Marking somebody left waits for a member the page offers Continue for (`theirs`: the one being removed). */
+const continueFirst = ({ first }: { first: string }, theirs: boolean) =>
+    `${theirs ? `${first}’s` : 'Someone’s'} account changed. Press Continue first, then remove ${theirs ? 'them' : first}.`;
 
 const carriesOn = (family: string) =>
     `This isn’t finished. HushOS carries on the next time you open ${family}.`;
@@ -499,6 +505,11 @@ async function removeInTurn(
         // Another manager's device marked them meanwhile: nothing to write, only the family to read.
         if (still.length === 0) return resynced();
         const marked = await markDepartedLeft(ctx, groupId, still, stage);
+        if (marked.status === 'nothing' && marked.needsCheck.length > 0)
+            return {
+                status: 'failed',
+                message: continueFirst(turn.removal, marked.needsCheck.includes(userId)),
+            };
         if (marked.status !== 'sent' || marked.outcome.status !== 'landed') {
             const stopped = await failure(marked as StageOutcome, turn, changed);
             return stopped ?? { status: 'failed', message: 'Nothing was changed.' };
@@ -656,13 +667,10 @@ async function foldInSome(ctx: GroupContext, groupId: string, userIds: readonly 
         return member?.identity ? [{ userId, served: member.identity, links: member.links }] : [];
     });
     if (members.length === 0) return { needsCheck: [] as string[], landed: false, stop: false };
-    const history = members.some((member) => member.userId === ctx.userId)
-        ? (await ctx.identities()).history
-        : undefined;
     const staged = await stageChange(ctx, groupId, {
         kind: 'foldIn',
         members,
-        ...(history ? { history } : {}),
+        ...(await historyFor(ctx, members)),
     });
     if (staged.status === 'nothing')
         return { needsCheck: staged.needsCheck, landed: false, stop: false };
@@ -673,42 +681,8 @@ async function foldInSome(ctx: GroupContext, groupId: string, userIds: readonly 
             landed: false,
             stop: true,
         };
-    await resealFolded(ctx, groupId, staged.outcome.sync, members, identities);
+    await resealFolded(ctx, staged, members);
     return { needsCheck: staged.needsCheck, landed: true, stop: false };
-}
-
-/*
- * After a fold-in landed: the family key sealed again (route 9) to those of
- * `members` who still manage the family on the roster it made, under their
- * new keys. A manager let back in on a Continue over keys nobody checked has
- * lost the role on that roster (the worker's foldIn), so is sealed nothing.
- */
-export async function resealFolded(
-    ctx: GroupContext,
-    groupId: string,
-    sync: SyncResult | null,
-    members: readonly { userId: string }[],
-    identities: Awaited<ReturnType<typeof fetchIdentities>>,
-) {
-    const holders =
-        sync?.status === 'accepted'
-            ? sync.view.members.filter(
-                  (entry) =>
-                      entry.status === 'active' &&
-                      entry.roles.includes('members') &&
-                      entry.userId !== ctx.userId &&
-                      members.some((member) => member.userId === entry.userId),
-              )
-            : [];
-    if (holders.length === 0) return;
-    const { seals } = await ctx.rpc('groupReseal', {
-        groupId,
-        holders: holders.map((holder) => ({
-            userId: holder.userId,
-            kemPublicKey: identities.get(holder.userId)!.identity!.kemPublicKey,
-        })),
-    });
-    await ctx.api.putKeySeals(groupId, seals);
 }
 
 /*
@@ -779,6 +753,8 @@ export async function runDue(
         const marked = await markDepartedLeft(ctx, groupId, due.markLeft);
         if (marked.status === 'sent' && marked.outcome.status === 'landed')
             report.done.push('mark-left');
+        // Marked with Continue, which the family's page offers for them. Nothing goes before it.
+        if (marked.status === 'nothing') return { ...report, needsCheck: marked.needsCheck };
         due = (await ctx.api.group(groupId)).due ?? due;
     }
     if (due.foldIn && due.foldIn.length > 0) {
@@ -836,53 +812,45 @@ export async function continueFoldIn(
     const rotations = ctx.rotations;
     if (!rotations) throw new Error('Open the family’s folders, then try again.');
     if (userIds.length === 0) throw new Error('No one is waiting to be let back in.');
-    const named = new Set(userIds.map((id) => id.toLowerCase()));
     const synced = await syncGroup(ctx, groupId);
     if (synced.status !== 'accepted') throw new Error('HushOS couldn’t check this right now.');
-    const identities = await fetchIdentities(ctx, groupId);
-    const members = userIds.map((userId) => {
+    const { view } = synced;
+    const [identities, detail] = await Promise.all([
+        fetchIdentities(ctx, groupId),
+        ctx.api.group(groupId),
+    ]);
+    // Whoever left meanwhile is marked so on the same roster.
+    const left = (detail.due?.markLeft ?? []).filter((userId) => activeEntry(view, userId));
+    const continued = userIds.filter((userId) => !left.includes(userId));
+    const named = continued.map((userId) => {
         const served = identities.get(userId);
         if (!served?.identity) throw new Error('HushOS couldn’t load their keys. Try again.');
         return { userId, served: served.identity, links: served.links };
     });
-    for (const entry of synced.view.members) {
-        if (
-            entry.status !== 'active' ||
-            named.has(entry.userId.toLowerCase()) ||
-            entry.userId === ctx.userId
-        )
-            continue;
-        const theirs = identities.get(entry.userId)?.identity;
-        if (!theirs) continue;
-        const [listed, now] = await Promise.all([
-            entryCommitment(entry),
-            pinKeysOfServed(theirs, 'seen').then(keyCommitment, () => null),
-        ]);
-        if (listed !== null && now !== null && listed !== now)
-            throw new AnotherChangeWaitsError(
-                names[entry.userId] ?? 'Someone else in the family',
-                namesInWords(userIds.map((userId) => names[userId] ?? 'them')),
-            );
-    }
-    const areas = Object.keys(synced.view.areas).map((workspaceId) => ({ workspaceId, kinds: [] }));
+    // Everyone else whose keys moved on along signed links comes along, this account included.
+    const members = [
+        ...named,
+        ...(await changedMembers(view, identities, new Set([...continued, ...left]))),
+    ];
+    const areas = Object.keys(view.areas).map((workspaceId) => ({ workspaceId, kinds: [] }));
     const staged = await stageChange(
         ctx,
         groupId,
         {
             kind: 'foldIn',
             members,
-            continued: [...userIds],
+            continued,
+            ...(left.length > 0 ? { left } : {}),
             rotations: await rotations.read(groupId, areas),
+            ...(await historyFor(ctx, members)),
         },
         { writers: await rotations.writers(groupId) },
     );
-    if (staged.status === 'sent' && staged.outcome.status === 'landed')
-        await resealFolded(
-            ctx,
-            groupId,
-            staged.outcome.sync,
-            userIds.map((userId) => ({ userId })),
-            await fetchIdentities(ctx, groupId),
+    if (staged.status === 'nothing' && staged.needsCheck.length > 0)
+        throw new AnotherChangeWaitsError(
+            names[staged.needsCheck[0]!] ?? 'Someone else in the family',
+            namesInWords(userIds.map((userId) => names[userId] ?? 'them')),
         );
+    await resealFolded(ctx, staged, members);
     return staged;
 }
