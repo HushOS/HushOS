@@ -123,7 +123,7 @@ private struct FolderPicker: View {
             case nil:
                 ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
             case let .failure(error):
-                Text(ErrorWords.say(error, otherwise: AuthError.unreachable) ?? AuthError.unreachable)
+                Text(DriveAPIError.refusesDrive(error) ? DriveAPIError.unloaded : ErrorWords.say(error, otherwise: AuthError.unreachable) ?? AuthError.unreachable)
                     .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).frame(maxWidth: .infinity).multilineTextAlignment(.center)
                     .listRowBackground(Color.clear)
             case let .success(list) where list.isEmpty:

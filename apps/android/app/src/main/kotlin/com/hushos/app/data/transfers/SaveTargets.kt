@@ -69,7 +69,14 @@ class SaveTargets(private val vault: Vault, private val families: FamilySync, pr
      * `target`'s folders, for the picker (none in the trash, by name). A family folder's are listed in its family's
      * workspace, through the ledger, once the family is checked again.
      */
-    fun folders(target: Places.Folder): List<Opened> = open(target).filter { it.isFolder && it.node.trashedAt == null }.sortedWith(com.hushos.app.data.drive.NameOrder.rows)
+    fun folders(target: Places.Folder): List<Opened> {
+        val found = try { open(target) } catch (missing: NotFound) {
+            // Your own folder not found: gone, or the server refuses the whole drive, which the drive itself says.
+            if (target.family == null) vault.askingWorkspace()
+            throw missing
+        }
+        return found.filter { it.isFolder && it.node.trashedAt == null }.sortedWith(com.hushos.app.data.drive.NameOrder.rows)
+    }
 
     /*
      * `target` opened to save into, and what it holds: your own drive's folder as it is; a family folder only once its

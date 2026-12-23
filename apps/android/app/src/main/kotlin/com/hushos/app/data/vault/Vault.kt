@@ -808,7 +808,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* The server's workspace. One served without a key for this account isn't this account's: refused, and never kept. */
-    private fun askingWorkspace(): JSONObject = ofDrive { api.workspaceJson().also { if (it.isNull("grant")) throw DriveRefused() } }
+    internal fun askingWorkspace(): JSONObject = ofDrive { api.workspaceJson().also { if (it.isNull("grant")) throw DriveRefused() } }
 
     /* What `ask` asks of this account's drive (`workspaceId`, null for whichever it has): a refusal lets go of the drive here, then throws. */
     internal fun <T> askingDrive(workspaceId: String?, ask: () -> T): T = try {
