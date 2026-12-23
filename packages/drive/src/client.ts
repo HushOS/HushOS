@@ -1561,9 +1561,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /*
      * The workspace as the server serves it, opened in the worker, its root made on a first open:
      * what writes, documents, rotations and shares use (rule 9), asked once per session and again
-     * after a failure. Kept on the device for the next load. When it differs from the copy drawn
-     * from, what was drawn is drawn again (`redraw`); when the server refuses it, the copy and
-     * everything drawn from it are withdrawn.
+     * after a failure, or before a key change is taken up again. Kept on the device for the next
+     * load. When it differs from the copy drawn from, what was drawn is drawn again (`redraw`); when
+     * the server refuses it, the copy and everything drawn from it are withdrawn.
      */
     function confirm() {
         if (workspace) return Promise.resolve(workspace);
@@ -1601,7 +1601,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // An account's own workspace never changes: another one served in place of the one drawn is
         // a reset (another account's copy left here, or a server that misbehaves), never a
         // confirmation. Everything drawn is withdrawn, and the drive opens again from the server.
-        if (kept && view.workspaceId !== kept.workspaceId) {
+        const held = workspace ?? kept;
+        if (held && view.workspaceId !== held.workspaceId) {
             const error = new Error('This isn’t the drive this browser kept. Opening it again.');
             await refused(userId, error);
             throw error;
@@ -1657,7 +1658,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         ended();
         const confirmed = { ...view, root };
-        const drawn = kept;
+        const drawn = workspace ?? kept;
         workspace = confirmed;
         // Where the server's feed stood as it answered: writes wait until this catalogue has filed it.
         if (confirmed.workspaceId === catalogueWorkspace) owe(confirmed.changeSeq);
@@ -1677,8 +1678,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // Whatever is waiting for a confirmation (`ready`) is refused with this one; and what was
         // asked of the drive drawn is never let through to whichever is confirmed next.
         confirmations++;
+        const drawn = workspace ?? kept;
         workspace = undefined;
-        const drawn = kept;
         kept = undefined;
         if (drawn) retired.add(drawn.workspaceId);
         const startedIn = session;
@@ -6734,7 +6735,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const pending = workspace?.rotation;
         if (!pending || !workspace) return null;
         const result = await walkRotation(pending, onProgress);
-        workspace = { ...workspace, rotation: null };
+        // Not if the drive was confirmed anew meanwhile (a lock and an unlock, say): that answer stands.
+        if (workspace?.rotation === pending) workspace = { ...workspace, rotation: null };
         return result;
     }
     /*
@@ -6744,13 +6746,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * the own drive's answer would call its change finished.
      */
     async function resumeRotationOf(workspaceId: string, nodeId: string) {
-        // A drive the server refused meanwhile is confirmed first.
         await ready();
-        const served = await api.workspace();
-        if (workspace?.workspaceId !== workspaceId || served.workspaceId !== workspaceId)
+        if (!ownDrive || workspace?.workspaceId !== workspaceId)
             throw new Error('Open Drive first.');
-        workspace = { ...workspace, rotation: served.rotation };
-        return served.rotation?.nodeId === nodeId ? resumeRotation() : null;
+        // Asked again as it was first confirmed: a refusal withdraws the drive, and writes wait for
+        // the changes it names.
+        const { rotation } = await confirmNow();
+        return rotation?.nodeId === nodeId ? resumeRotation() : null;
     }
     /*
      * Walks a rotation running in this workspace to its end, from what the

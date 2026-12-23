@@ -9,7 +9,7 @@ import { toast } from '@/components/ui/toast';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
 import { driveClient, driveError, driveKeys, folderQueryOptions } from '@/lib/drive/drive';
-import { folderWalkLock } from '@/lib/drive/folder-walk-lock';
+import { folderWalkLockIfFree } from '@/lib/drive/folder-walk-lock';
 import { newlyUnopened, unopenedWords } from '@/lib/drive/unopened-items';
 
 /*
@@ -58,14 +58,21 @@ export async function changeKeysInTurn<T>(work: () => Promise<T>): Promise<T> {
  */
 const RETRY_DELAYS_MS = [30_000, 2 * 60_000, 10 * 60_000];
 
-/* The change waiting to be tried again for each item: a newer one of the same item takes its place. */
-const waiting = new Map<string, KeyChange>();
+/* The changes waiting to be tried again. */
+const waiting = new Set<KeyChange>();
+/*
+ * Whether `newer`, as it starts, does all that `older` would: of the same item, unless `older` never
+ * reached the server and `newer` is one the server holds, which may have begun before that stop.
+ */
+const covers = (newer: KeyChange, older: KeyChange) =>
+    newer === older || (newer.nodeId === older.nodeId && (older.held() || !newer.held()));
 
+const shownAndOnline = () => document.visibilityState === 'visible' && navigator.onLine;
 /* Settles once this tab is shown and online; at once when it is. */
-function shownAndOnline() {
+function untilShownAndOnline() {
     return new Promise<void>((resolve) => {
         const look = () => {
-            if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+            if (!shownAndOnline()) return;
             document.removeEventListener('visibilitychange', look);
             window.removeEventListener('online', look);
             resolve();
@@ -77,17 +84,15 @@ function shownAndOnline() {
 }
 
 /*
- * Another try, one tab at a time. One the server holds is taken up where it stands, and is over if
- * another tab or device has finished it meanwhile.
+ * A change begun before, one tab at a time (`busy` while another walks). One the server holds is taken
+ * up where it stands, and is over (null) if another tab or device has finished it meanwhile.
  */
 function again(change: KeyChange) {
-    return folderWalkLock(change.workspaceId, async () => {
-        // Locked, or someone else's by now, while another tab was walking.
-        if (!change.stands()) throw new Error('Unlock your account first.');
-        return change.held()
+    return folderWalkLockIfFree(change.workspaceId, () =>
+        change.held()
             ? driveClient.resumeRotationOf(change.workspaceId, change.nodeId)
-            : change.work();
-    });
+            : change.work(),
+    );
 }
 
 /*
@@ -127,11 +132,17 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
     const signedOut = () => deviceSession.generation() !== change.generation;
     if (signedOut()) return;
     const stands = (change.stands = sessionNow());
-    unsent.delete(change);
-    waiting.delete(change.nodeId);
+    for (const left of [unsent, waiting])
+        for (const older of left) if (covers(change, older)) left.delete(older);
+    let busy = false;
     try {
-        await (attempt ? again(change) : change.work());
-        countFinishedRotation();
+        const result = await (attempt || change.held() ? again(change) : change.work());
+        busy = result === 'busy';
+        if (busy) {
+            // Not a try: looked at again after the same pause, and nothing is said.
+            if (!change.held()) unsent.add(change);
+            tryLater(queryClient, change, attempt, attempt);
+        } else if (result) countFinishedRotation();
     } catch (error) {
         if (signedOut()) return;
         if (!change.held()) {
@@ -158,8 +169,7 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
         const item = driveClient.catalogued(change.nodeId);
         const name = item && !item.openError ? item.name : null;
         // Said as it first stops, and once more when the pauses grow no longer.
-        const longest = RETRY_DELAYS_MS.length - 1;
-        if (attempt === 0 || attempt === longest + 1) {
+        if (attempt === 0 || attempt === RETRY_DELAYS_MS.length) {
             toast.add({
                 type: 'error',
                 title: change.stopping
@@ -168,19 +178,32 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
                 description: `${driveError(error)} HushOS tries again shortly.`,
             });
         }
-        waiting.set(change.nodeId, change);
-        const due = () => stands() && waiting.get(change.nodeId) === change;
-        const next = () => {
-            if (due()) void enqueue(() => quietly(queryClient, change, attempt + 1));
-        };
-        setTimeout(
-            () => (attempt > longest ? void shownAndOnline().then(next) : next()),
-            RETRY_DELAYS_MS[Math.min(attempt, longest)],
-        );
+        tryLater(queryClient, change, attempt, attempt + 1);
     } finally {
         // Every envelope under the root changed: listings and shares are stale.
-        await queryClient.invalidateQueries({ queryKey: driveKeys.all });
+        if (!busy) await queryClient.invalidateQueries({ queryKey: driveKeys.all });
     }
+}
+
+/*
+ * Queues the change once more after the pause that `attempt` earned. Whether it is still wanted, and may
+ * go now, is asked as its turn comes: another walk may have been ahead of it for minutes.
+ */
+function tryLater(queryClient: QueryClient, change: KeyChange, attempt: number, next: number) {
+    const longest = RETRY_DELAYS_MS.length - 1;
+    const ready = () => attempt <= longest || shownAndOnline();
+    const { stands } = change;
+    waiting.add(change);
+    const queue = () =>
+        void enqueue(async () => {
+            if (!stands() || !waiting.has(change)) return;
+            if (ready()) await quietly(queryClient, change, next);
+            else void untilShownAndOnline().then(queue);
+        });
+    setTimeout(
+        () => (ready() ? queue() : void untilShownAndOnline().then(queue)),
+        RETRY_DELAYS_MS[Math.min(attempt, longest)],
+    );
 }
 
 /* One more key change walked to its end on this page (a family folder's too), for tests to wait on. */
@@ -257,9 +280,10 @@ export function resumePendingRotation(queryClient: QueryClient) {
     for (const change of left) unsent.delete(change);
     const resumed = pending && !running ? pending.nodeId : null;
     if (resumed) {
+        const { workspaceId } = driveClient.workspace;
         const change = keyChange(
-            { id: resumed, workspaceId: driveClient.workspace.workspaceId },
-            () => driveClient.resumeRotation(),
+            { id: resumed, workspaceId },
+            () => driveClient.resumeRotationOf(workspaceId, resumed),
             () => true,
             false,
         );

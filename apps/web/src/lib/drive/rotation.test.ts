@@ -99,6 +99,7 @@ vi.mock('@/lib/auth/auth-client', () => ({
 }));
 
 const {
+    changeKeysInTurn,
     CHANGED_SINCE_SHOWN,
     currentNode,
     resumePendingRotation,
@@ -568,33 +569,176 @@ describe('a key change that goes on failing on a page left open', () => {
         expect(server.asked - asked).toBeLessThanOrEqual(6);
     });
 
-    test.each([
-        ['is over once that one is through', 'finished'],
-        ['asks nothing once the account was locked meanwhile', 'locked'],
-    ])('waits for another tab walking the drive’s keys, and %s', async (_what, meanwhile) => {
-        const server = refusing();
-        await pausesUsedUp(queryClient());
-        // The browser's lock on this drive: the other tab has it.
-        let through!: () => void;
-        const otherTab = new Promise<void>((resolve) => (through = resolve));
+    /* The browser's locks, one of them held by another tab until `free`. */
+    function otherTab() {
+        const held = { busy: true, asked: 0, free: () => void (held.busy = false) };
         vi.stubGlobal('navigator', {
-            onLine: true,
+            get onLine() {
+                return page.online;
+            },
             locks: {
-                request: async (name: string, work: () => Promise<unknown>) => {
-                    if (name.endsWith(stale.workspaceId)) await otherTab;
-                    return work();
+                request: async (
+                    name: string,
+                    options: { ifAvailable?: boolean },
+                    work: (lock: object | null) => Promise<unknown>,
+                ) => {
+                    expect(options).toEqual({ ifAvailable: true });
+                    held.asked++;
+                    return work(name.endsWith(FAMILY) || name.endsWith('mine') ? free() : {});
                 },
             },
         });
-        const asked = server.asked;
+        const free = () => (held.busy ? null : {});
+        return held;
+    }
+    const counted = () => Number(document.documentElement.dataset.keyRotations ?? 0);
+
+    /* Two walks at once each stop at what the other has begun. And e2e waits on what was counted. */
+    test.each([
+        ['a page left open', false],
+        ['a page opened meanwhile', true],
+    ])(
+        '%s leaves the keys to the tab walking them, and is over once that one is through',
+        async (_what, opened) => {
+            const server = refusing();
+            if (opened) server.running = true;
+            else await pausesUsedUp(queryClient());
+            const tab = otherTab();
+            const [asked, started, before] = [server.asked, server.started, counted()];
+            said.length = 0;
+            server.served = true;
+            if (opened) resumePendingRotation(queryClient());
+            await vi.advanceTimersByTimeAsync(30 * MINUTE);
+            expect(tab.asked).toBeGreaterThan(0);
+            expect(server.asked).toBe(asked);
+            // Nor does it hold up this tab's own shares and links for as long.
+            await rotationSettled();
+            server.running = false;
+            tab.free();
+            await vi.advanceTimersByTimeAsync(60 * MINUTE);
+            expect(server).toMatchObject({ asked, started });
+            expect(said).toEqual([]);
+            expect(counted()).toBe(before);
+        },
+    );
+
+    test('a page opened meanwhile finishes what the tab walking it left behind', async () => {
+        const server = refusing();
+        server.served = server.running = true;
+        const tab = otherTab();
+        resumePendingRotation(queryClient());
+        await vi.advanceTimersByTimeAsync(5 * MINUTE);
+        expect(server.rekeyed).toBe(0);
+        // Closed half way.
+        tab.free();
+        await vi.advanceTimersByTimeAsync(MINUTE);
+        expect(server.rekeyed).toBe(1);
+    });
+
+    test('one that never reached the server outlives a lock that came while another tab was walking', async () => {
+        const server = refusing();
+        const { rotate } = clients.personal;
+        clients.personal.rotate = async () => Promise.reject(new Error('Failed to fetch'));
+        const client = queryClient();
+        void rotateAfterRevoke(client, stale);
+        await vi.advanceTimersByTimeAsync(1_000);
+        const tab = otherTab();
+        await vi.advanceTimersByTimeAsync(MINUTE);
+        lock();
+        clients.personal.rotate = rotate;
         server.served = true;
-        await vi.advanceTimersByTimeAsync(30 * MINUTE);
-        expect(server.asked).toBe(asked);
-        if (meanwhile === 'finished') server.running = false;
-        else lock();
-        through();
+        tab.free();
+        account.session++;
+        account.unlocked = 'me';
+        resumePendingRotation(client);
+        await vi.advanceTimersByTimeAsync(MINUTE);
+        expect(server.rekeyed).toBe(1);
+    });
+
+    describe('while another walk of this tab is ahead of it', () => {
+        /* That walk, until `through`. */
+        function ahead() {
+            let through!: () => void;
+            void changeKeysInTurn(() => new Promise<void>((resolve) => (through = resolve)));
+            return { through: () => through() };
+        }
+
+        /*
+         * Someone is stopped, then someone else, of the same item. The second stop never reached the
+         * server, and the first is finished by another tab: the second must still be made.
+         */
+        test('gives way to a newer stop of the item, whose own next try goes through', async () => {
+            const server = refusing();
+            const client = queryClient();
+            await pausesUsedUp(client);
+            const walk = ahead();
+            await vi.advanceTimersByTimeAsync(1_000);
+            const { rotate } = clients.personal;
+            clients.personal.rotate = async () => Promise.reject(new Error('Failed to fetch'));
+            void rotateAfterRevoke(client, stale);
+            // The first one's pause ends, behind the second.
+            await vi.advanceTimersByTimeAsync(11 * MINUTE);
+            server.running = false;
+            server.served = true;
+            walk.through();
+            await vi.advanceTimersByTimeAsync(1_000);
+            clients.personal.rotate = rotate;
+            await vi.advanceTimersByTimeAsync(MINUTE);
+            expect(server).toMatchObject({ started: 2, rekeyed: 1 });
+        });
+
+        test('asks nothing if the page is hidden as its turn comes, and goes on as it is shown', async () => {
+            const server = refusing();
+            await pausesUsedUp(queryClient());
+            const walk = ahead();
+            await vi.advanceTimersByTimeAsync(11 * MINUTE);
+            const asked = server.asked;
+            server.served = true;
+            page.shown = false;
+            walk.through();
+            await vi.advanceTimersByTimeAsync(60 * MINUTE);
+            expect(server.asked).toBe(asked);
+            page.shown = true;
+            document.dispatchEvent(new Event('visibilitychange'));
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(server.rekeyed).toBe(1);
+        });
+    });
+
+    /* Else everything is re-keyed once more at the next unlock. */
+    test('one that never reached the server is done with once a newer stop of the item is through', async () => {
+        const server = refusing();
+        const { rotate } = clients.personal;
+        const client = queryClient();
+        clients.personal.rotate = async () => Promise.reject(new Error('Failed to fetch'));
+        void rotateAfterRevoke(client, stale);
+        await vi.advanceTimersByTimeAsync(1_000);
+        clients.personal.rotate = rotate;
+        server.served = true;
+        void rotateAfterRevoke(client, stale);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(server.rekeyed).toBe(1);
+        account.session += 2;
+        resumePendingRotation(client);
         await vi.advanceTimersByTimeAsync(60 * MINUTE);
-        expect(server).toMatchObject({ asked, started: 1 });
+        expect(server).toMatchObject({ started: 1, rekeyed: 1 });
+    });
+
+    /* The one taken up may have gone past what was shared before the stop: the stop needs its own. */
+    test('one that never reached the server isn’t done with by an earlier one taken up', async () => {
+        const server = refusing();
+        const { rotate } = clients.personal;
+        const client = queryClient();
+        clients.personal.rotate = async () => Promise.reject(new Error('Failed to fetch'));
+        void rotateAfterRevoke(client, stale);
+        await vi.advanceTimersByTimeAsync(1_000);
+        clients.personal.rotate = rotate;
+        server.served = server.running = true;
+        resumePendingRotation(client);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(server.rekeyed).toBe(1);
+        await vi.advanceTimersByTimeAsync(MINUTE);
+        expect(server).toMatchObject({ started: 1, rekeyed: 2 });
     });
 });
 

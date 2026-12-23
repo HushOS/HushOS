@@ -1449,3 +1449,137 @@ describe('sharing through the write gate', () => {
         expect(h.client.writeRefusal(WS, null)).toBeNull();
     });
 });
+
+/*
+ * A page left open asks the server for its drive once more before it takes up a key change that had
+ * stopped (`resumeRotationOf`). What that answer says of the drive counts as it does when it opens.
+ */
+describe('the drive asked for again, to take up a key change', () => {
+    const child: NodeView = { ...root, id: 'notes', parentId: 'root', kind: 'file', changeSeq: 2 };
+    const rotation = { id: 'r1', nodeId: 'notes', targetEpoch: 3 };
+    // Read afresh from each answer, as it is off the wire.
+    const running = () => ({ ...view('saved'), rotation: { ...rotation } as never });
+    async function built(more: Record<string, unknown> = {}) {
+        const at = { head: 2, answer: async () => view('saved') };
+        const h = await setup('saved', {
+            api: {
+                ...more,
+                workspace: () => at.answer(),
+                changes: async (): Promise<ChangeFeed> => ({
+                    changes: [root, child].map((node) => ({
+                        kind: 'node',
+                        changeSeq: node.changeSeq!,
+                        node,
+                    })),
+                    nextCursor: at.head,
+                    hasMore: false,
+                    resync: false,
+                    head: at.head,
+                    droppedThrough: 0,
+                }),
+            },
+        });
+        h.identity.resolve();
+        await h.client.open(USER);
+        await h.client.buildCatalogue(WS);
+        await h.client.ready();
+        await vi.waitFor(() => expect(h.client.writeRefusal(WS, null)).toBeNull());
+        return { ...h, at };
+    }
+
+    /* Else a move or a delete goes out over changes this page has just been told of and hasn't read. */
+    test('holds writes until the changes it names are read, though the key change is over', async () => {
+        const { client, at } = await built();
+        at.head = 5;
+        at.answer = async () => ({ ...view('saved'), changeSeq: 5 });
+        expect(await client.resumeRotationOf(WS, 'notes')).toBeNull();
+        expect(client.writeRefusal(WS, null)).not.toBeNull();
+        await client.changesSince(WS, 2);
+        await vi.waitFor(() => expect(client.writeRefusal(WS, null)).toBeNull());
+    });
+
+    /* Else the change waits for yet another opening: this one was told that none is running. */
+    test('an answer from before a lock says nothing to the session after it', async () => {
+        const { client, at } = await built();
+        const late = deferred<ReturnType<typeof view>>();
+        at.answer = () => late.promise;
+        const before = client.resumeRotationOf(WS, 'notes');
+        const refused = expect(before).rejects.toThrow('Unlock your account first.');
+        await new Promise((done) => setTimeout(done, 20));
+        client.close();
+        at.answer = async () => running();
+        await client.open(USER);
+        await client.ready();
+        late.resolve(view('saved'));
+        await refused;
+        expect(client.pendingRotation()).toEqual(rotation);
+    });
+
+    /* The same for a walk that ends only once the next session has begun. */
+    test('a walk that outlives a lock leaves what the session after it was told', async () => {
+        const last = deferred<{ nodes: never[]; next: null; done: boolean }>();
+        const { client, at } = await built({
+            children: async () => ({ folder: root, ancestors: [], children: [], next: null }),
+            rotationWork: () => last.promise,
+        });
+        at.answer = async () => running();
+        const walk = client.resumeRotationOf(WS, 'notes').catch(() => {});
+        await new Promise((done) => setTimeout(done, 50));
+        client.close();
+        await client.open(USER);
+        await client.ready();
+        last.resolve({ nodes: [], next: null, done: true });
+        await walk;
+        expect(client.pendingRotation()).toEqual(rotation);
+        expect(client.workspace?.workspaceId).toBe(WS);
+    });
+
+    test('a new grant has the drive drawn again under it', async () => {
+        const { client, at, opened } = await built();
+        const told: unknown[] = [];
+        client.subscribeWorkspace((news) => told.push(news));
+        at.answer = async () => view('server', 2);
+        await client.resumeRotationOf(WS, 'notes');
+        expect(opened('server')).toBeGreaterThan(0);
+        expect(told).toEqual([{ opened: { workspaceId: WS, root, changeSeq: 1 } }]);
+    });
+
+    test('another drive served in its place is refused, and what was drawn goes', async () => {
+        const { client, at } = await built();
+        at.answer = async () => ({ ...view('saved'), workspaceId: 'another' });
+        await expect(client.resumeRotationOf(WS, 'notes')).rejects.toThrow('isn’t the drive');
+        expect(client.workspace).toBeUndefined();
+        expect(client.localListing('root')).toBeNull();
+    });
+
+    /* A refusal of one's own drive would take the family's folder off the screen. */
+    test('nothing is asked for a family folder’s item', async () => {
+        const asked = vi.fn();
+        const client = createDriveClient(
+            (async () => ({})) as unknown as Rpc,
+            { workspace: asked } as unknown as DriveApi,
+            { view: async () => view('family'), signers: async () => ({}) },
+        );
+        await client.open(USER);
+        await expect(client.resumeRotationOf(WS, 'notes')).rejects.toThrow('Open Drive first.');
+        expect(asked).not.toHaveBeenCalled();
+    });
+
+    test.each([
+        ['the drive is gone', new DriveApiError('Not found.', 'not-found', 404)],
+        ['the session ended', new DriveApiError('Sign in again.', 'forbidden', 401)],
+    ])('a refusal first heard there takes the drive from this device: %s', async (_, refusal) => {
+        const { client, at, mirror } = await built();
+        const told: unknown[] = [];
+        client.subscribeWorkspace((news) => told.push(news));
+        at.answer = async () => {
+            throw refusal;
+        };
+        await expect(client.resumeRotationOf(WS, 'notes')).rejects.toBe(refusal);
+        expect(client.workspace).toBeUndefined();
+        expect(client.localListing('root')).toBeNull();
+        expect(told).toEqual([{ error: refusal }]);
+        expect(await mirror.savedWorkspace!(USER)).toBeNull();
+        expect(await mirror.rows(WS)).toEqual([]);
+    });
+});
