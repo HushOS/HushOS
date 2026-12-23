@@ -29,7 +29,13 @@ extension Offline {
     /* What is there, under the name it has or another it had; nil for nothing. Throws where that can't be told. */
     private static func content(of entry: Entry) throws -> URL? {
         let version = version(of: entry), names = try KeptStore.names(in: version)
-        return (names.first { $0 == leaf(entry.name) } ?? names.sorted().first { !$0.hasSuffix(".part") }).map { version.appendingPathComponent($0) }
+        func file(_ name: String) -> URL { version.appendingPathComponent(name) }
+        if let name = names.first(where: { $0 == leaf(entry.name) }) ?? names.sorted().first(where: { !$0.hasSuffix(KeptStore.part) }) { return file(name) }
+        // An earlier version called what came down of a file by its name and `.part`. A file of such a name is told from that by its length.
+        return try names.sorted().map(file).first { part in
+            guard let size = entry.size else { throw KeptDoubt.unreadable }
+            return try KeptFileSource(part).size() == size
+        }
     }
 
     /* The list's own entry of this very version, a family's being removed too: whoever has held one for a while is answered by what the list says now. */
@@ -102,7 +108,7 @@ extension Offline {
             guard !isGoing(entry.keptID), let place = KeptPlace(entry), let file = readable(entry) else { continue }
             do {
                 let source = ReadableSource(try ReadableSource.opened(file), within: store.within)
-                guard try store.seal(entry, source, key, RunControl(watchdogMillis: toolWatchdogMillis(), clock: nil)) else { continue }
+                guard try KeptLists.whileComing(place, { try store.seal(entry, source, key, RunControl(watchdogMillis: toolWatchdogMillis(), clock: nil)) }) else { continue }
                 sealed.append(entry)
                 size += source.size()
             } catch is ReadableSource.Unread {
@@ -121,13 +127,13 @@ extension Offline {
     /*
      * The old folder, whole, whoever's what is left in it is. Only once it is certain that no file of this account's is: none of
      * the lists in clear is here, the sealed one opens and has no entry whose file is still there, and nothing of the last
-     * account's is owed (KeptOwed).
+     * account's is owed (KeptOwed). A folder that can't be looked into is no empty one.
      */
     static func dropReadableFolder(_ step: (String) throws -> Void = { _ in }) throws {
         guard !KeptOwed.isGone(root()) else { return }
         _ = try changing { () throws -> Void in
             guard case .sealed(let kept) = KeptLists.of(), clearFiles.allSatisfy(KeptOwed.isGone),
-                  kept.listed.readable.allSatisfy({ (try? content(of: $0)) == .some(nil) }) else { return }
+                  (try? kept.listed.readable.allSatisfy({ try content(of: $0) == nil })) == true else { return }
             try step("delete the old folder")
             _ = KeptOwed.delete(root())
         }

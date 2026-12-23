@@ -620,8 +620,39 @@ class KeptStoreTest {
         assertEquals("kept.txt", (store().openList(key) as KeptPresence.There).value.entries.single().name)
         // Another settings key: the file stays as it is.
         val file = root.resolve("kept-key").readBytes()
-        refused(KeptDoubt.DAMAGED) { store().renewKey(next, settingsKeyCreate(userId, next).envelope) }
+        val other = settingsKeyCreate(userId, next).envelope
+        refused(KeptDoubt.DAMAGED) { store().renewKey(next, other) }
         assertArrayEquals(file, root.resolve("kept-key").readBytes())
+        // With the last card gone it opened nothing any more, and must not keep anything new from being kept.
+        store().remove(place, null)
+        store().renewKey(next, other)
+        assertTrue(store().openKey(next) is KeptPresence.There)
+    }
+
+    /*
+     * A version is being sealed, or comes down, while another of the same file does: neither is taken from the other. Only what a
+     * download that isn't under way left goes. Fails if a file on its way in is deleted, so that its keep never comes to an end.
+     */
+    @Test
+    fun whatIsOnItsWayInIsNobodyElsesToDelete() {
+        val old = place()
+        val new = place(old.nodeId)
+        fun begin(place: KeptPlace, here: Boolean = false, coming: Set<KeptPlace> = emptySet()) =
+            store().partial(place, seal("x", byteArrayOf(1)).first.content, here) { it in coming }.also { it.writeBytes(byteArrayOf(1)) }
+        val downloads = listOf(old, new).map { begin(it, coming = setOf(old, new)) }
+        val sealing = begin(old, here = true)
+        val said = { (downloads + sealing).map { it.exists() } }
+        assertEquals(listOf(true, true, true), said())
+        begin(place(old.nodeId), coming = setOf(new))
+        assertEquals(listOf(false, true, true), said())
+        begin(place(old.nodeId))
+        assertEquals(listOf(false, false, true), said())
+        // Asked for twice, and one of the two is done.
+        com.hushos.app.data.drive.KeptLists.whileComing(new) {
+            com.hushos.app.data.drive.KeptLists.whileComing(new) {}
+            assertTrue(com.hushos.app.data.drive.KeptLists.isComing(new))
+        }
+        assertFalse(com.hushos.app.data.drive.KeptLists.isComing(new))
     }
 
     @Test

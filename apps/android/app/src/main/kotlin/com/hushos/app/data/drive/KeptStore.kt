@@ -189,11 +189,14 @@ internal class KeptStore(private val root: File, private val userId: String, int
      * One change of what is kept, whole. The viewers, the families' checks and a sign-out wait for the same lock, so it is held
      * for one file at a time. Nothing is put beside what the last account left (KeptOwed).
      */
-    private fun <T> locked(body: () -> T): T = synchronized(FamilyCopies.LOCK) {
+    private fun <T> locked(body: () -> T): T {
         var result: Result<T>? = null
-        within { result = runCatching { if (KeptOwed.stands(root.absoluteFile.parentFile!!)) throw KeptUnsure(KeptDoubt.UNREADABLE) else body() } }
-        (result ?: throw SessionEnded()).getOrThrow()
+        held { result = runCatching { if (KeptOwed.stands(root.absoluteFile.parentFile!!)) throw KeptUnsure(KeptDoubt.UNREADABLE) else body() } }
+        return (result ?: throw SessionEnded()).getOrThrow()
     }
+
+    /* `within` for what changes something kept: the copies' lock is had first, as everywhere (FamilyCopies.LOCK). */
+    fun held(body: () -> Unit): Boolean = synchronized(FamilyCopies.LOCK) { within(body) }
 
     fun folder(place: KeptPlace): File {
         val drives = if (place.groupId == null) File(root, "drives") else File(File(root, FAMILY), place.groupId)
@@ -237,7 +240,8 @@ internal class KeptStore(private val root: File, private val userId: String, int
             is KeptPresence.CannotTell -> throw KeptUnsure(file.doubt)
             is KeptPresence.There -> when (val renewal = keptFileKeyRenew(userId, accountKey, served, file.value)) {
                 is KeptFileKeyRenewal.Renewed -> store(renewal.sealed.file, accountKey)
-                KeptFileKeyRenewal.DoesNotOpen -> throw KeptUnsure(KeptDoubt.DAMAGED)
+                // As one that doesn't open at all (`makeKey`): with the last card gone it opened nothing any more.
+                KeptFileKeyRenewal.DoesNotOpen -> if (hasCards()) throw KeptUnsure(KeptDoubt.DAMAGED) else store(keptFileKeyCreate(userId, accountKey, served).file, accountKey)
                 KeptFileKeyRenewal.Newer -> throw KeptUnsure(KeptDoubt.NEWER)
             }
         }
@@ -310,10 +314,13 @@ internal class KeptStore(private val root: File, private val userId: String, int
         return File(folder(place), "$OBJECT-${content.objectId.lowercase()}-$size$PART")
     }
 
-    /* The same, ready to be written to. What was left unfinished of another object of this file goes: nobody will ask for the rest. */
+    /*
+     * The same, ready to be written to. What a download that isn't under way left of another version goes: nobody will ask for
+     * the rest. Sealing (`here`) touches no other part than its own.
+     */
     fun partial(place: KeptPlace, content: Content, here: Boolean = false, coming: (KeptPlace) -> Boolean = { false }): File = locked {
         val part = part(place, content, here)
-        for (it in versions(place)) if (it == place || !coming(it)) dropParts(it, except = part.name)
+        if (!here) for (it in versions(place)) if (it == place || !coming(it)) dropParts(it) { name -> name != part.name && name != SEALING }
         makeFolder(folder(place))
         part
     }
@@ -323,9 +330,9 @@ internal class KeptStore(private val root: File, private val userId: String, int
         for (place in places()) if ((nodeId == null || place.nodeId == nodeId.lowercase()) && !coming(place)) dropParts(place)
     }
 
-    private fun dropParts(place: KeptPlace, except: String? = null) {
+    private fun dropParts(place: KeptPlace, which: (String) -> Boolean = { true }) {
         val folder = folder(place)
-        for (name in names(folder)) if (isPart(name) && name != except) delete(File(folder, name))
+        for (name in names(folder)) if (isPart(name) && which(name)) delete(File(folder, name))
         prune(folder)
     }
 
@@ -452,10 +459,10 @@ internal class KeptStore(private val root: File, private val userId: String, int
         }
         val size = source.size()
         val content = contentNew(place.workspaceId, size, 0u)
-        val part = partial(place, content, here = true, coming = KeptLists::isComing)
+        val part = partial(place, content, here = true)
         try {
             if (room() < size.toLong() + KeptReadable.SPARE_ROOM) {
-                locked { dropParts(place) }
+                locked { dropParts(place) { it == SEALING } }
                 return false
             }
             fun write(work: () -> Unit) { if (!within(work)) throw SessionEnded() }
@@ -473,7 +480,7 @@ internal class KeptStore(private val root: File, private val userId: String, int
                 reading = { if (!same(it)) throw KeptUnsure(KeptDoubt.DAMAGED) }, check = { if (!wanted()) throw KeptUnsure(KeptDoubt.MISSING) })
             return true
         } catch (error: Exception) {
-            try { locked { dropParts(place) } } catch (_: IOException) {}
+            try { locked { dropParts(place) { it == SEALING } } } catch (_: IOException) {}
             throw error
         }
     }
@@ -546,6 +553,12 @@ internal class KeptStore(private val root: File, private val userId: String, int
         send(listOf(place))
         finish(key)
     }
+
+    /*
+     * What `going` names goes, without a key or a list: a removal that a stop cut short must not leave a card that then holds up
+     * the key's replacement. It stays written down until the list is put right (`finish`).
+     */
+    fun finishRemovals() = locked { going().forEach(::clear) }
 
     /* Whether this version is here, by its card. */
     fun has(place: KeptPlace): Boolean = hasCard(place)

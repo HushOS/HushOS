@@ -2,6 +2,7 @@ package com.hushos.app.data.drive
 
 import android.content.Context
 import com.hushos.app.data.transfers.Reservations
+import com.hushos.core.CoreException
 import com.hushos.core.KeptFileKey
 import com.hushos.core.SettingsKeyEnvelope
 import com.hushos.core.deviceRestore
@@ -74,7 +75,7 @@ internal object KeptLists {
         if (KeptOwed.isGone(root(context)) || root(context).list()?.isEmpty() == true) return inClear(context)
         val session = Shared.session(context) ?: return State.Unsure(KeptDoubt.UNREADABLE)
         val store = store(context, session.userId, generation)
-        val accountKey = Shared.device(context)?.let { deviceRestore(it.bundle, it.deviceKey) } ?: return State.Unsure(KeptDoubt.UNREADABLE)
+        val accountKey = try { Shared.device(context)?.let { deviceRestore(it.bundle, it.deviceKey) } } catch (_: CoreException) { null } ?: return State.Unsure(KeptDoubt.UNREADABLE)
         val key = try {
             when (val answer = store.openKey(accountKey)) {
                 KeptPresence.None -> return inClear(context)
@@ -128,12 +129,12 @@ internal object KeptLists {
 
     fun sealed(context: Context): State.Sealed? = of(context) as? State.Sealed
 
-    /* Files coming down now: a start leaves their parts alone. */
-    private val coming: MutableSet<KeptPlace> = java.util.concurrent.ConcurrentHashMap.newKeySet()
-    fun isComing(place: KeptPlace) = place in coming
+    /* Files coming down or being sealed now, and how many times over: their parts are left alone. */
+    private val coming = java.util.concurrent.ConcurrentHashMap<KeptPlace, Int>()
+    fun isComing(place: KeptPlace) = coming.containsKey(place)
     fun <T> whileComing(place: KeptPlace, work: () -> T): T {
-        coming.add(place)
-        try { return work() } finally { coming.remove(place) }
+        coming.merge(place, 1, Int::plus)
+        try { return work() } finally { coming.computeIfPresent(place) { _, times -> if (times > 1) times - 1 else null } }
     }
 
     /* The account left, its files with it (Offline.clear). */
@@ -181,6 +182,7 @@ internal object KeptLists {
         // While something of the last account's stays, the store refuses everything below (KeptStore.locked).
         Offline.dropOwed(context)
         val store = store(context, userId, generation)
+        store.finishRemovals()
         val key = when (val answer = store.openKey(accountKey)) {
             is KeptPresence.There -> answer.value
             KeptPresence.None -> store.makeKey(accountKey, served())

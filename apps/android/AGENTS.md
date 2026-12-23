@@ -929,6 +929,7 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
 - `AccountStore.wipe` calls `ToolRuns.shared.cancelAll()` and `ToolRuns.budget.clear()`: nothing runs past a sign-out, and the budget starts empty. A run holds one cancellation from before it is announced until its thread ends, so a sign-out reaches it waiting, being let in or running. It marks every run ended under the list's lock before it ends any (`LiveRuns`), and a run looks at the mark when it is let in and on its thread before the work: ending them one by one lets a waiting one in meanwhile.
 - The watchdog's clock is injectable (`clock =`); tests use one that moves a second per read. The watchdogs and the connection cut-offs run on timer threads of the harness's own (`Timers.watchdogs`, `Timers.cutoffs`), never a shared dispatcher, and never one behind the other.
 - Tests that implement one of the core's foreign traits (`ObjectSource`, `ToolClock`, and any added later) go in the test package `com.hushos.app.foreign`, which runs in a JVM of its own (`:app:testDebugForeignTraits`; `testDebugUnitTest` runs it after the rest). UniFFI keeps one callback table per process, set by whichever class loader loaded the bindings last, and Robolectric loads them again in its sandbox, so in the shared JVM a callback can reach the other loader's objects: garbled answers, a watchdog that never fires. A test elsewhere that implements a foreign trait passes alone and fails in the full run.
+    - Keeping a file reads it back through one (`LocalSource`), so a class that keeps files goes into the same task by name (`foreignTraits` in `app/build.gradle.kts`).
     - One of them alone: `./gradlew :app:testDebugForeignTraits --tests 'com.hushos.app.foreign.ToolRunsTest'`. From Android Studio, the gutter's Run on a class or test there starts a JVM for it alone, which is fine.
 - Tests that run code on `Dispatchers.Unconfined` take their scope from `UnconfinedScopes` and cancel it after each test.
 - `Vault.toolReader` (`toolReaderOf`) gives the core's `VersionReader` over a version, each chunk's range fetched through `StoreSource` with the downloads' retries and address renewal (`DriveApi.range`'s `guard` hands it the `RangeCall` to cut off).
@@ -1202,6 +1203,7 @@ The core rule: the closed edits on disk are the truth. Rows and counters are onl
 - A family's end settles every key a slot's saves reserved under (`slot#<save>`, `TransferQueue.dropSlot`).
 - A removal judges a slot's outcome by the pending save's own reservation.
 - Lock order, everywhere: the copies lock (`FamilyCopies.LOCK`), then the account's (`Reservations`), then the slot's.
+    - What changes a kept file asks `KeptStore.held`, never `within`, which has the account's alone. `whatChangesAKeptFileHasTheCopiesLock` asks at every step.
 
 ### Atomic files and caches
 

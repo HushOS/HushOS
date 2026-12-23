@@ -349,6 +349,33 @@ extension OnFakeDrive {
             }
         }
 
+        /*
+         * The same, and the last file's removal was cut short once it was written down: the next start finishes it, and files are kept
+         * again. Fails if the card it left holds up a new key for ever.
+         */
+        @Test(arguments: [nil, "damaged"]) func aRemovalCutShortHoldsUpNoNewKey(key: String?) async throws {
+            struct Stopped: Error {}
+            let kit = try kit(), family = kit.family
+            let file = kit.home.appendingPathComponent("kept/kept-key")
+            try await on(kit) { phone in
+                try await keep(family.photo.id, kit, phone)
+                KeptLists.clear()
+                try FileManager.default.removeItem(at: file)
+                if let key { try Data(key.utf8).write(to: file) }
+                let version = try #require(family.photo.currentVersion).id, userId = await phone.vault.session.userId
+                let place = try #require(KeptPlace(workspace: family.workspaceId, node: family.photo.id, version: version, family: family.groupId))
+                let store = KeptStore(userId: userId, step: { if $0 == "delete card" { throw Stopped() } })
+                #expect(throws: Stopped.self) { try store.remove(place, nil) }
+                #expect(store.has(place))
+            }
+            try await on(kit) { phone in
+                try await phone.vault.startKept()
+                #expect(kit.files.isEmpty)
+                try await keep(family.photo.id, kit, phone)
+                #expect(Offline.entries().first.flatMap(Offline.bytes) == family.photoBytes)
+            }
+        }
+
         /* A removal that a stop, or the disk, cut short, with the file off the list: the next start finishes it. Fails if the file stays readable. */
         @Test func aRemovalCutShortIsFinishedByTheNextStart() async throws {
             let kit = try kit()

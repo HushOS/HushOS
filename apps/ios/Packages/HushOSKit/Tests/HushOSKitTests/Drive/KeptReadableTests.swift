@@ -244,6 +244,63 @@ import Testing
         }
     }
 
+    /* A stop left a sealed one beside a file that is still readable, and the file is renamed before the next start: that is no comparison, so it stays readable until there was one. */
+    @Test func aRenameTakesNoCopyUncompared() throws {
+        try onPhone { phone in
+            let place = try phone.place(), file = try Offline.keepEarly(phone.entry(place, "plan.txt"), Data("before".utf8))
+            #expect(throws: Stopped.self) {
+                try start(phone, phone.store { if $0 == "write list", phone.files().contains("card") { throw Stopped() } })
+            }
+            try Data("behind".utf8).write(to: file)
+            KeptLists.clear()
+            KeptLists.opened(try phone.key(), userId: phone.userId)
+            Offline.remember(phone.row(place, "Plans.txt"))
+            #expect(Offline.entries().map(\.name) == ["Plans.txt"] && Offline.entries().first?.sealed != true && phone.has(file))
+            try start(phone)
+            #expect(opens() == ["Plans.txt": Data("behind".utf8)] && !phone.has(file))
+        }
+    }
+
+    /*
+     * An earlier version put a file under the name it had then, and called what was still coming down that name and `.part`. A file
+     * that is itself called so is found after a rename all the same; an unfinished one is no file. Where no length tells the two
+     * apart, neither is opened or deleted.
+     */
+    @Test func aFileCalledPartIsAFile() throws {
+        try onPhone { phone in
+            let place = try phone.place(), entry = phone.entry(place, "report.part")
+            let words = Data("the report".utf8), file = try Offline.keepEarly(entry, words)
+            func rename(_ size: UInt64?) throws {
+                try Offline.listEarly(Offline.Entry(id: entry.id, name: "Report.txt", versionId: entry.versionId, size: size, mime: nil, keptAt: entry.keptAt, workspaceId: entry.workspaceId))
+            }
+            try rename(nil)
+            try start(phone)
+            #expect(phone.has(file) && opens().isEmpty)
+            try rename(UInt64(words.count))
+            #expect(opens() == ["Report.txt": words])
+            try Data("the rep".utf8).write(to: file)
+            #expect(!Offline.isHere(entry))
+            try words.write(to: file)
+            try start(phone)
+            #expect(opens() == ["Report.txt": words] && !phone.has(Offline.root()))
+        }
+    }
+
+    /* A folder the disk doesn't let anyone look into isn't one without a file: all of it stays. */
+    @Test func aFolderThatCantBeLookedIntoStays() throws {
+        try onPhone { phone in
+            let version = try Offline.keepEarly(phone.entry(try phone.place(), "plan.txt"), Data("plan".utf8)).deletingLastPathComponent()
+            let left = Offline.root().appendingPathComponent("left")
+            try Data("left".utf8).write(to: left)
+            try mode(0, version)
+            _ = try? start(phone)
+            #expect(phone.has(left))
+            try mode(0o700, version)
+            try start(phone)
+            #expect(opens() == ["plan.txt": Data("plan".utf8)] && !phone.has(Offline.root()))
+        }
+    }
+
     /* The disk doesn't give a file back: it isn't deleted, and is fetched again as one that is missing. Another beside it is sealed. */
     @Test func aFileThatCantBeReadStaysAndIsAskedForAgain() throws {
         try onPhone { phone in
@@ -382,6 +439,44 @@ import Testing
             // Asked for by the entry as it was before.
             #expect(Offline.isHere(entry))
             #expect(try await Offline.openedCopy(entry, own: phone.drive, gate: gate, in: temporary) == opened)
+        }
+    }
+}
+
+extension OnFakeDrive {
+    @Suite struct KeptRefreshTests {
+        /*
+         * A newer version came down and a stop left it unnamed: the next refresh names it, fetching nothing, and the older one goes.
+         * Fails if the file that is here is taken for the one that is kept, so that both stay and the old one opens.
+         */
+        @Test func aNewerVersionThatIsHereAlreadyIsRecorded() async throws {
+            let phone = try KeptStoreTests.Phone(), server = try FakeDrive()
+            try await Offline.$home.withValue(phone.home) {
+                let vault = try await AttributesTests().readyVault(server)
+                await vault.adopt(accountKey: phone.accountKey)
+                let store = KeptStore(userId: server.session.userId)
+                let key = try store.makeKey(accountKey: phone.accountKey, served: try settingsKeyCreate(userId: server.session.userId, accountKey: phone.accountKey).envelope)
+                try await vault.startKept()
+                let item = try #require(await vault.item(server.f)), new = try #require(KeptPlace(item, family: nil))
+                let old = try #require(KeptPlace(workspace: new.workspaceId, node: new.nodeId, version: UUID().uuidString))
+                func put(_ place: KeptPlace, _ words: String) throws {
+                    let (card, object) = try phone.seal(item.name, Data(words.utf8), in: place.workspaceId)
+                    try object.write(to: try store.partial(place, card.content))
+                    _ = try store.place(card, at: place, key, phone.control())
+                }
+                try put(old, "old")
+                try store.record(phone.entry(old, item.name), key)
+                KeptLists.clear()
+                KeptLists.opened(key, userId: server.session.userId)
+                try put(new, "new")
+                #expect(Offline.entries().first.flatMap(Offline.bytes) == Data("old".utf8))
+                #expect(await vault.keptVersionMissing(server.f))
+                server.intercept = { _, parts, _ in parts.contains("objects") || parts.contains("download") ? (500, ["message": "busy"]) : nil }
+                #expect(await vault.refreshOffline([server.f]).isEmpty)
+                #expect(Offline.entries().first.flatMap(Offline.bytes) == Data("new".utf8))
+                #expect(!store.has(old))
+                #expect(await !vault.keptVersionMissing(server.f))
+            }
         }
     }
 }

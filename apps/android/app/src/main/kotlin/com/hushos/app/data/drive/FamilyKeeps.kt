@@ -153,8 +153,8 @@ internal fun Vault.familyReading(folder: Opened, groupId: String): FamilyReading
 private fun Vault.readingOf(workspaceId: String?, family: Offline.Family?, seq: Int): AreaIndex? =
     workspaceId?.let { areaIndexes[it.lowercase()] }?.takeIf { it.groupId.equals(family?.groupId, ignoreCase = true) && mayJudge(it, seq) }
 
-/* Whether the copy of `item`'s version is here under the name it has now. */
-internal fun Vault.keptAsIs(entry: Offline.Entry, item: Opened): Boolean = entry.name == item.name && Offline.isHere(context, entry.key, item)
+/* Whether `item`'s version is kept under the name it has now. */
+internal fun Vault.keptAsIs(entry: Offline.Entry, item: Opened): Boolean = entry.name == item.name && Offline.isUpToDate(context, entry, item)
 
 /* One kept family file brought up to its current version and name, or off the phone when its folder's feed says it is gone. */
 internal fun Vault.refreshFamilyKept(entry: Offline.Entry, progress: (Float) -> Unit) {
@@ -172,7 +172,7 @@ internal fun Vault.refreshFamilyKept(entry: Offline.Entry, progress: (Float) -> 
 /* Whether refreshFamilyKept would fetch `entry` now: its file here, another version than the copy, and its family accepted. */
 internal fun Vault.familyFileStale(entry: Offline.Entry): Boolean {
     val index = readingOf(entry.workspaceId, entry.family, entry.seq) ?: return false
-    return (familyStanding(index, entry.id) as? FamilyStanding.Here)?.let { !Offline.isHere(context, entry.key, it.item) } ?: false
+    return (familyStanding(index, entry.id) as? FamilyStanding.Here)?.let { !Offline.isUpToDate(context, entry, it.item) } ?: false
 }
 
 /*

@@ -380,7 +380,8 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
     - What a start's check (`KeptLists.found`) finds that can't be opened here stays until the person removes it (`Offline.unopened`): on On this phone, a file the list names says so in its own row, and the others are one row with how many they are. Remove needs neither a key nor a list, and takes only those versions. A kept key that doesn't open is replaced once the last kept file is gone.
     - What an earlier HushOS kept readable (`offline/`, `KeptReadable`) is opened only by `Offline.readable`, for an entry of the list, never by where a file lies. `sealReadable` seals it one file at a time, compares what the disk gives back, has the list say so, and only then deletes the file; the folder goes once nothing in the list is marked. Nothing is written into it any more.
     - A field added to `KeptList` raises its version.
-    - A part of an object is left alone for a day: an extension may be writing it, and only the app's own are known (`coming`).
+    - What is on its way in (`KeptLists.whileComing`) keeps its part, whatever else comes down or is sealed meanwhile. Only the app keeps files, so what its process knows is all there is; an extension that kept one would need a mark on the disk.
+    - The kept version is the one the list names (`Offline.isUpToDate`), not one whose pair is only here.
     - Its paths are ids alone (`KeptPlace`). The iPhone's and Android's are twins, with the same tests: change both.
 - iOS Files never offers "Keep Downloaded" to third-party providers, even with `NSExtensionFileProviderSupportsPinning` and `allowsEvicting`. `contentPolicy`'s keep-downloaded case is macOS-only.
 - Files' "Download Now" does work, through `fetchContents`.

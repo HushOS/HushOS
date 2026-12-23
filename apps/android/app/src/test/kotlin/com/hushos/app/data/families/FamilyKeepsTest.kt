@@ -26,6 +26,7 @@ import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.drive.bytes
 import com.hushos.app.data.drive.copyKept
 import com.hushos.app.data.drive.everything
+import com.hushos.app.data.drive.familyFileStale
 import com.hushos.app.data.drive.familyFolderStale
 import com.hushos.app.data.drive.indexAreas
 import com.hushos.app.data.drive.keepKey
@@ -1355,8 +1356,15 @@ class FamilyKeepsTest {
         assertEquals("a file kept since the feed was read was taken for deleted", "one", text(note))
         server.newVersion(note, "two".toByteArray())
         phone.indexAreas(areas)
+        // Come down, and stopped before it was recorded: the older one still is the one that is kept, so the next look takes this up.
+        phone.beforeKeptRecorded = { throw Unreachable() }
+        assertEquals(setOf(note), phone.refreshOffline(listOf(note)).keys)
+        phone.beforeKeptRecorded = null
+        assertEquals("one", text(note))
+        assertTrue(phone.familyFileStale(entry(note)!!))
         assertEquals(emptyMap<String, Exception>(), phone.refreshOffline(listOf(note)))
         assertEquals("two", text(note))
+        assertFalse(phone.familyFileStale(entry(note)!!))
         server.trash(note)
         phone.indexAreas(areas)
         phone.refreshOffline(listOf(note))

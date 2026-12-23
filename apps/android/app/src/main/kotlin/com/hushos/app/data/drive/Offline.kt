@@ -284,8 +284,10 @@ object Offline {
         val list = recorded(context)
         val earlier = list.firstOrNull(key::names)
         val reached = if (family != null) maxOf(seq, item.node.changeSeq ?: 0) else 0
-        val place = KeptPlace.of(item.node.workspaceId, item.id, versionId, family?.groupId)?.takeIf { hasSealed(context, it) }
         val there = earlier != null && isHere(context, earlier)
+        // A pair beside a file that is still readable is no copy yet: KeptReadable.seal compares the two first.
+        val readable = there && !earlier.sealed && earlier.versionId.equals(versionId, ignoreCase = true)
+        val place = KeptPlace.of(item.node.workspaceId, item.id, versionId, family?.groupId)?.takeIf { !readable && hasSealed(context, it) }
         if (place == null && !(there && earlier.versionId.equals(versionId, ignoreCase = true))) {
             if (there) return@synchronized
             throw java.io.IOException("The copy isn't here to be kept.")
@@ -412,6 +414,9 @@ object Offline {
         KeptPlace.of(item.node.workspaceId, item.id, version.id, key.groupId)?.let { hasSealed(context, it) } == true ||
             entry(context, key)?.takeIf { it.versionId.equals(version.id, ignoreCase = true) }?.let { isHere(context, it) } == true
     } == true
+
+    /* Whether the list has exactly this version of `item`, and it is here. A newer one that a stop left unnamed is still to be recorded. */
+    fun isUpToDate(context: Context, entry: Entry, item: Opened): Boolean = entry.versionId.equals(item.node.currentVersion?.id, ignoreCase = true) && isHere(context, entry)
 
     /* What came down of `key` that nothing records, put in its place sealed and never on the list: a newer version of one that is kept, or all there is. */
     internal fun dropUnrecorded(context: Context, key: Key, versionId: String) = synchronized(LOCK) {

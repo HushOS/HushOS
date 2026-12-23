@@ -44,9 +44,14 @@ internal object KeptReadable {
     /* What is there, under the name it has or another it had; null for nothing. Throws where that can't be told. */
     private fun content(context: Context, entry: Offline.Entry): File? {
         val folder = version(context, entry) ?: return null
+        fun size(name: String) = Files.size(File(folder, name).toPath())
         val names = try { Files.newDirectoryStream(folder.toPath()).use { all -> all.map { it.fileName.toString() } } } catch (_: NoSuchFileException) { return null }
             catch (error: DirectoryIteratorException) { throw error.cause!! }
-        return (names.firstOrNull { it == Offline.leaf(entry.name) } ?: names.sorted().firstOrNull { !it.endsWith(KeptStore.PART) })?.let { File(folder, it) }
+        val others = names.sorted().groupBy { it.endsWith(KeptStore.PART) }
+        // An earlier version called what came down of a file by its name and `.part`. A file of such a name is told from that by its length.
+        val name = names.firstOrNull { it == Offline.leaf(entry.name) } ?: others[false]?.first()
+            ?: others[true]?.let { parts -> parts.firstOrNull { size(it) == (entry.size ?: throw IOException("No length to tell it by.")) } }
+        return name?.let { File(folder, it) }
     }
 
     /* The list's own entry of this very version, a family's being removed too: whoever has held one for a while is answered by what the list says now. */
@@ -94,7 +99,7 @@ internal object KeptReadable {
         fun finish() {
             if (sealed.isEmpty()) return
             KeptLists.marking(context) { store.mark(sealed, key) }
-            for (entry in sealed) if (!store.within { store.step("delete the readable file"); drop(context, entry) }) throw SessionEnded()
+            for (entry in sealed) if (!store.held { store.step("delete the readable file"); drop(context, entry) }) throw SessionEnded()
             sealed.clear()
             size = 0
         }
@@ -105,7 +110,7 @@ internal object KeptReadable {
             val control = RunControl(toolWatchdogMillis(), null)
             try {
                 val source = ReadableSource(try { KeptFileSource(file) } catch (_: IOException) { throw ReadableSource.Unread() }, store.within)
-                if (!store.seal(entry, source, key, control) { current(context, entry)?.let { !it.sealed && KeptPlace.of(it) == place } == true }) continue
+                if (!KeptLists.whileComing(place) { store.seal(entry, source, key, control) { current(context, entry)?.let { !it.sealed && KeptPlace.of(it) == place } == true } }) continue
                 sealed += entry
                 size += source.size().toLong()
             } catch (_: ReadableSource.Unread) {
@@ -120,7 +125,7 @@ internal object KeptReadable {
             if (sealed.size >= MANY || size >= MUCH) finish()
         }
         finish()
-        store.within { dropFolder(context, store.step) }
+        store.held { dropFolder(context, store.step) }
         return KeptLists.listed(context)?.readable.orEmpty().filter { entry -> KeptPlace.of(entry)?.let(KeptLists::isUnread) == true }.mapTo(HashSet()) { it.id }
     }
 

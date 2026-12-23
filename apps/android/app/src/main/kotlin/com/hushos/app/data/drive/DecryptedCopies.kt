@@ -94,6 +94,9 @@ object FamilyCopies {
     /*
      * Process-wide: every vault's cleanup of family copies and records, a session's close, and a download's writes take it,
      * so an old vault's late cleanup and a new one's writes never interleave.
+     *
+     * The order, everywhere: this one, then the account's (Reservations.whileAccount), then a slot's. Whoever holds the
+     * account's never asks for this one: two that took them the other way round would wait for each other for ever.
      */
     val LOCK = Any()
 

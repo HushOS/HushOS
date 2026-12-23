@@ -41,8 +41,8 @@ import Testing
         }
 
         /* An object as the server stores one, and its card. */
-        func seal(_ name: String, _ plain: Data, thumbnail: Data = Data(), suite: UInt32? = nil) throws -> (CopyCard, Data) {
-            var content = try contentNew(workspaceId: drive, plaintextSize: UInt64(plain.count), thumbnailBytes: UInt32(thumbnail.count))
+        func seal(_ name: String, _ plain: Data, thumbnail: Data = Data(), suite: UInt32? = nil, in workspace: String? = nil) throws -> (CopyCard, Data) {
+            var content = try contentNew(workspaceId: workspace ?? drive, plaintextSize: UInt64(plain.count), thumbnailBytes: UInt32(thumbnail.count))
             if let suite { content.suite = suite }
             var object = Data()
             for index in 0 ..< (try contentLayout(suite: content.suite, plaintextSize: content.plaintextSize, thumbnailBytes: content.thumbnailBytes)).chunkCount {
@@ -696,6 +696,40 @@ import Testing
             let other = try settingsKeyCreate(userId: phone.userId, accountKey: next).envelope
             #expect(throws: KeptDoubt.damaged) { try phone.store().renewKey(accountKey: next, served: other) }
             #expect(try Data(contentsOf: url) == file)
+            // With the last card gone it opened nothing any more, and must not keep anything new from being kept.
+            try phone.store().remove(place, nil)
+            _ = try phone.store().renewKey(accountKey: next, served: other)
+            guard case .there = phone.store().openKey(accountKey: next) else { Issue.record("no new key"); return }
+        }
+    }
+
+    /*
+     * A version is being sealed, or comes down, while another of the same file does: neither is taken from the other. Only what a
+     * download that isn't under way left goes. Fails if a file on its way in is deleted, so that its keep never comes to an end.
+     */
+    @Test func whatIsOnItsWayInIsNobodyElsesToDelete() throws {
+        try onPhone { phone in
+            let old = try phone.place(), new = try phone.place(old.nodeId)
+            func begin(_ place: KeptPlace, here: Bool = false) throws -> URL {
+                let part = try phone.store().partial(place, try phone.seal("x", Data([1])).0.content, here: here)
+                try Data([1]).write(to: part)
+                return part
+            }
+            var parts: [URL] = []
+            try KeptLists.whileComing(new) {
+                try KeptLists.whileComing(old) { parts = [try begin(old), try begin(new), try begin(old, here: true)] }
+                #expect(parts.map(phone.has) == [true, true, true])
+                // Asked for twice, and one of the two is done.
+                KeptLists.whileComing(new) {}
+                _ = try begin(try phone.place(old.nodeId))
+                #expect(parts.map(phone.has) == [false, true, true])
+                // Nor does a start take it, however long it has been coming.
+                try phone.age(parts[1], days: 31)
+                _ = try phone.store().recover(try phone.key())
+                #expect(phone.has(parts[1]))
+            }
+            _ = try begin(try phone.place(old.nodeId))
+            #expect(!phone.has(parts[1]))
         }
     }
 

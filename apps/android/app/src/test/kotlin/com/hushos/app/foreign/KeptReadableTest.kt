@@ -291,6 +291,137 @@ class KeptReadableTest {
         assertEquals(mapOf("plan.txt" to "plan"), opens())
     }
 
+    /*
+     * Every step of a start and of a keep that changes something kept has the copies' lock, and had it before the account's: a copy
+     * for another app takes the two in that order, and the other way round each would wait for the other for ever.
+     */
+    @Test
+    fun whatChangesAKeptFileHasTheCopiesLock() {
+        val account = com.hushos.app.data.transfers.Reservations::class.java.getDeclaredField("lock").apply { isAccessible = true }.get(null)!!
+        keepReadable(app, file("one.txt"), "one".toByteArray())
+        File(offline, "left").writeText("left")
+        val steps = mutableListOf<String>()
+        stepping({
+            steps += it
+            val held = Thread.holdsLock(com.hushos.app.data.drive.FamilyCopies.LOCK)
+            if (it == "next" || it == "compare") assertFalse(it, Thread.holdsLock(account)) else assertTrue(it, held)
+        }) {
+            start()
+            phone.keepDownloaded(file("two.txt"))
+            Offline.forget(app, Offline.entries(app).first { it.name == "two.txt" }.key)
+        }
+        for (step in listOf("delete the readable file", "delete the old folder", "write card", "move going")) assertTrue(step, step in steps)
+    }
+
+    /* What is remembered of the account on this phone is damaged: nothing can be said of what is kept, and the screens stand. */
+    @Test
+    fun aPhoneThatCantOpenItsAccountCantTell() {
+        phone.keepDownloaded(file("plan.txt", "plan".toByteArray()))
+        val device = Shared.device(app)!!
+        Shared.writeDevice(app, com.hushos.core.DeviceMemory(com.hushos.core.randomBytes(32u), device.bundle))
+        newProcess()
+        assertFalse(Offline.isKnown(app))
+        assertEquals(emptyList<Offline.Entry>(), Offline.entries(app))
+        Shared.writeDevice(app, com.hushos.core.DeviceMemory(device.deviceKey, device.bundle))
+        assertEquals(mapOf("plan.txt" to "plan"), opens())
+    }
+
+    /*
+     * The kept key is missing or damaged, and the last kept file's removal was cut short once it was written down: the next start
+     * finishes it, and files are kept again. Fails if the card it left holds up a new key for ever.
+     */
+    @Test
+    fun aRemovalCutShortHoldsUpNoNewKey() {
+        val row = file("plan.txt", "plan".toByteArray())
+        for (damaged in listOf(false, true)) {
+            fresh()
+            phone.keepDownloaded(row)
+            val key = File(kept, "kept-key")
+            if (damaged) key.writeText("[]") else assertTrue(key.delete())
+            newProcess()
+            assertThrows(IOException::class.java) { phone.startKept() }
+            val gone = Offline.unopened(app).unnamed.single()
+            assertThrows(Stopped::class.java) { stepping({ if (it == "delete card") throw Stopped() }) { Offline.forget(app, gone) } }
+            assertTrue("card" in files())
+            newProcess()
+            phone.startKept()
+            assertEquals(listOf("kept-key", "list"), files())
+            phone.keepDownloaded(row)
+            assertEquals(mapOf("plan.txt" to "plan"), opens())
+        }
+    }
+
+    /*
+     * A newer version came down and a stop left it unnamed: the next refresh names it, fetching nothing, and the older one goes.
+     * Fails if the file that is here is taken for the one that is kept, so that both stay and the old one opens.
+     */
+    @Test
+    fun aNewerVersionThatIsHereAlreadyIsRecorded() {
+        val row = file("plan.txt", "one".toByteArray())
+        phone.keepDownloaded(row)
+        server.newVersion(row.id, "two".toByteArray())
+        phone.sync()
+        phone.beforeKeptRecorded = { throw Stopped() }
+        assertThrows(Stopped::class.java) { phone.refreshOffline(listOf(row.id)) }
+        phone.beforeKeptRecorded = null
+        assertEquals(mapOf("plan.txt" to "one") to 2, opens() to files().count { it == "card" })
+        val fetched = java.util.concurrent.atomic.AtomicInteger()
+        server.beforeAnswer = { _, path -> if ("store/objects" in path) fetched.incrementAndGet() }
+        assertEquals(emptyMap<String, Exception>(), phone.refreshOffline(listOf(row.id)))
+        server.beforeAnswer = null
+        assertEquals(mapOf("plan.txt" to "two") to 1, opens() to files().count { it == "card" })
+        assertEquals(0, fetched.get())
+    }
+
+    /* A stop left a sealed one beside a file that is still readable, and the file is renamed before the next start: that is no comparison, so it stays readable until there was one. */
+    @Test
+    fun aRenameTakesNoCopyUncompared() {
+        val row = file("plan.txt")
+        val file = keepReadable(app, row, "before".toByteArray())
+        assertThrows(Stopped::class.java) { stepping({ if (it == "write list" && "card" in files()) throw Stopped() }, ::start) }
+        file.writeText("behind")
+        newProcess()
+        Offline.remember(app, row.copy(metadata = row.metadata.copy(name = "Plans.txt")))
+        assertEquals(listOf("Plans.txt" to false) to true, Offline.entries(app).map { it.name to it.sealed } to file.exists())
+        start()
+        assertEquals(mapOf("Plans.txt" to "behind") to false, opens() to file.exists())
+    }
+
+    /*
+     * An earlier version put a file under the name it had then, and called what was still coming down that name and `.part`. A file
+     * that is itself called so is found after a rename all the same; an unfinished one is no file. Where no length tells the two
+     * apart, neither is opened or deleted.
+     */
+    @Test
+    fun aFileCalledPartIsAFile() {
+        val row = file("report.part", "the report".toByteArray())
+        val file = keepReadable(app, row, "the report".toByteArray())
+        fun rename(size: Long?) = KeptLists.change(app) { list -> list.copy(entries = list.entries.map { it.copy(name = "Report.txt", size = size) }) }
+        rename(null)
+        phone.sealKept()
+        assertEquals(true to mapOf<String, String?>("Report.txt" to null), file.exists() to opens())
+        rename(row.size)
+        assertEquals(mapOf("Report.txt" to "the report"), opens())
+        file.writeText("the rep")
+        assertFalse(Offline.isHere(app, entry(row)))
+        file.writeText("the report")
+        start()
+        assertEquals(mapOf("Report.txt" to "the report") to false, opens() to offline.exists())
+    }
+
+    /* A folder the disk doesn't let anyone look into isn't one without a file: all of it stays. */
+    @Test
+    fun aFolderThatCantBeLookedIntoStays() {
+        val version = keepReadable(app, file("plan.txt", "plan".toByteArray()), "plan".toByteArray()).parentFile!!
+        val left = File(offline, "left").apply { writeText("left") }
+        locked(version) {
+            start()
+            assertTrue(left.exists())
+        }
+        start()
+        assertEquals(mapOf("plan.txt" to "plan") to false, opens() to offline.exists())
+    }
+
     /* The disk doesn't give a file back: it isn't deleted, and is fetched again as one that is missing. Another beside it is sealed. */
     @Test
     fun aFileThatCantBeReadStaysAndIsAskedForAgain() {

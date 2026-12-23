@@ -360,6 +360,11 @@ public enum Offline {
         return entry.versionId.lowercased() == version.lowercased() && isHere(entry)
     }
 
+    /* Whether the list has exactly this version of `item`, and it is here. A newer one that a stop left unnamed is still to be recorded. */
+    static func isUpToDate(_ entry: Entry, _ item: Opened) -> Bool {
+        entry.versionId.lowercased() == item.node.currentVersion?.id.lowercased() && isHere(entry)
+    }
+
     /* Whether that version is here sealed. */
     static func isSealed(_ item: Opened, family groupId: String? = nil) -> Bool { hasSealed(KeptPlace(item, family: groupId)) }
 
@@ -470,7 +475,9 @@ public enum Offline {
         changing { () -> Bool in
             let at = KeptID(item, family: groupId)
             let existing = entry(at)
-            guard let kept = KeptLists.sealed, let place = KeptPlace(item, family: groupId), kept.store.has(place) else {
+            // A pair beside a file that is still readable is no copy yet: sealing compares the two first (`sealReadable`).
+            let readable = existing.map { $0.sealed != true && isUpToDate($0, item) } == true
+            guard let kept = KeptLists.sealed, let place = KeptPlace(item, family: groupId), kept.store.has(place), !readable else {
                 // Still to be sealed: its name alone is new.
                 guard let existing, isHere(item, family: groupId) else { return false }
                 var list = allEntries()
@@ -656,9 +663,11 @@ extension Vault {
         if !Offline.isHere(item) {
             let store = KeptStore(userId: session.userId, within: { try gate.perform($0); return true })
             // Cut off, it goes on from here at the next try (KeptStore.partLife); given up, `Offline.dropUnfinished` takes it.
-            let opened = try await bring(item.id, ref: item.ref, expectedVersionId: item.node.currentVersion?.id, sealed: true, to: { try store.partial(place, $0) },
-                                         gate: gate, progress: progress)
-            try await Self.putSealed(item, opened.content, at: place, key, userId: session.userId, gate: gate, check: {})
+            try await KeptLists.whileComing(place) {
+                let opened = try await bring(item.id, ref: item.ref, expectedVersionId: item.node.currentVersion?.id, sealed: true, to: { try store.partial(place, $0) },
+                                             gate: gate, progress: progress)
+                try await Self.putSealed(item, opened.content, at: place, key, userId: session.userId, gate: gate, check: {})
+            }
         }
         try recordKept(item, folder: folder, gate: gate)
     }
@@ -686,16 +695,18 @@ extension Vault {
                           fetched directory: URL? = nil, check: @escaping @Sendable () throws -> Void) async throws {
         let card = CopyCard(content: content, name: item.name, mime: item.metadata.mime, modified: item.metadata.modified, sealedHere: false)
         try await KeptLists.apart {
-            let store = KeptStore(userId: userId, within: { try gate.perform($0); return true })
-            let part = try store.partial(place, content)
-            do {
-                if let directory { try Self.assemble(content, from: directory, to: part, gate: gate) }
-                _ = try store.place(card, at: place, key, RunControl(watchdogMillis: toolWatchdogMillis(), clock: nil), check: check)
-            } catch CoreError.Sealed(let words) {
-                // Damage on the way to the disk, or on it: the next try starts from nothing.
-                try? FileManager.default.removeItem(at: part)
-                throw CoreError.Sealed(message: words)
-            } catch KeptDoubt.unreadable { throw Offline.notRecorded }
+            try KeptLists.whileComing(place) {
+                let store = KeptStore(userId: userId, within: { try gate.perform($0); return true })
+                let part = try store.partial(place, content)
+                do {
+                    if let directory { try Self.assemble(content, from: directory, to: part, gate: gate) }
+                    _ = try store.place(card, at: place, key, RunControl(watchdogMillis: toolWatchdogMillis(), clock: nil), check: check)
+                } catch CoreError.Sealed(let words) {
+                    // Damage on the way to the disk, or on it: the next try starts from nothing.
+                    try? FileManager.default.removeItem(at: part)
+                    throw CoreError.Sealed(message: words)
+                } catch KeptDoubt.unreadable { throw Offline.notRecorded }
+            }
         }
     }
 
@@ -886,7 +897,7 @@ extension Vault {
             }
             Offline.recordWorkspace(item)
             if item.isFolder || item.node.trashedAt != nil { Offline.forget(entry.keptID); continue }
-            if Offline.isHere(item) {
+            if Offline.isUpToDate(entry, item) {
                 // Renamed elsewhere: nothing comes down for that.
                 if entry.name != item.name { copySession.whileOpen { Offline.rename(entry, to: item) } }
                 continue
@@ -902,10 +913,10 @@ extension Vault {
         return failed
     }
 
-    /* Whether a kept file's current version needs fetching: not on the phone under any name. */
+    /* Whether a kept file's current version isn't the one that is kept, under any name. */
     public func keptVersionMissing(_ id: String) -> Bool {
         guard let item = opened[id], item.node.currentVersion != nil, item.node.trashedAt == nil else { return false }
-        return !Offline.isHere(item)
+        return Offline.entry(Offline.KeptID(item, family: nil)).map { Offline.isUpToDate($0, item) } != true
     }
 }
 

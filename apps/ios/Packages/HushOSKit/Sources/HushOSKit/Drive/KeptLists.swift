@@ -174,6 +174,32 @@ enum KeptLists {
     static func unread(_ place: KeptPlace) { turn.withLock { _ = unread[KeptStore.root().path, default: []].insert(place) } }
     static func isUnread(_ place: KeptPlace) -> Bool { turn.withLock { unread[KeptStore.root().path]?.contains(place) == true } }
 
+    /*
+     * Files coming down or being sealed now, and how many times over: their parts are left alone. Only the app keeps files, so
+     * what this process knows is all there is; its queue has a vault of its own beside the screens'.
+     */
+    nonisolated(unsafe) private static var coming: [String: [KeptPlace: Int]] = [:]
+    static func isComing(_ place: KeptPlace) -> Bool { turn.withLock { coming[KeptStore.root().path]?[place] != nil } }
+    private static func count(_ place: KeptPlace, _ by: Int) {
+        let root = KeptStore.root().path
+        turn.withLock {
+            let times = coming[root]?[place, default: 0] ?? 0
+            coming[root, default: [:]][place] = times + by > 0 ? times + by : nil
+        }
+    }
+
+    static func whileComing<T>(_ place: KeptPlace, _ work: () throws -> T) rethrows -> T {
+        count(place, 1)
+        defer { count(place, -1) }
+        return try work()
+    }
+
+    static func whileComing<T>(_ place: KeptPlace, isolation: isolated (any Actor)? = #isolation, _ work: () async throws -> T) async rethrows -> T {
+        count(place, 1)
+        defer { count(place, -1) }
+        return try await work()
+    }
+
     /* One change of the sealed list, on the disk when this returns. False where it can't be made: nothing is taken for changed then. */
     static func change(_ body: (inout KeptList) -> Void) -> Bool {
         guard let sealed else { return false }
@@ -263,7 +289,10 @@ extension Vault {
 
     private func checkedKept() async throws {
         // While something of the last account's stays, the store refuses everything below (`KeptStore.locked`).
-        try await KeptLists.apart { Offline.dropOwed() }
+        try await KeptLists.apart {
+            Offline.dropOwed()
+            try self.keptStore.finishRemovals()
+        }
         let accountKey = try unlockAccount()
         let key: KeptFileKey
         switch keptStore.openKey(accountKey: accountKey) {

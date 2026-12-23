@@ -213,6 +213,9 @@ struct KeptStore {
             case .there(let file):
                 switch try keptFileKeyRenew(userId: userId, accountKey: accountKey, settingsKey: served, file: file) {
                 case .renewed(let sealed): return try store(sealed.file, accountKey: accountKey)
+                // As one that doesn't open at all (`makeKey`): with the last card gone it opened nothing any more.
+                case .doesNotOpen where !hasCards():
+                    return try store(try keptFileKeyCreate(userId: userId, accountKey: accountKey, settingsKey: served).file, accountKey: accountKey)
                 case .doesNotOpen: throw KeptDoubt.damaged
                 case .newer: throw KeptDoubt.newer
                 }
@@ -298,11 +301,18 @@ struct KeptStore {
         return folder(place).appendingPathComponent("\(Self.object)-\(content.objectId.lowercased())-\(size)\(Self.part)")
     }
 
-    /* The same, ready to be written to. What was left unfinished of another object of this file goes: nobody will ask for the rest. */
-    func partial(_ place: KeptPlace, _ content: Content, here: Bool = false) throws -> URL {
+    /*
+     * The same, ready to be written to. What a download that isn't under way left of another version goes: nobody will ask for
+     * the rest. Sealing (`here`) touches no other part than its own.
+     */
+    func partial(_ place: KeptPlace, _ content: Content, here: Bool = false, coming: (KeptPlace) -> Bool = KeptLists.isComing) throws -> URL {
         try locked {
             let part = try part(place, content, here: here)
-            for version in try versions(of: place) { try dropParts(version, except: part.lastPathComponent) }
+            if !here {
+                for version in try versions(of: place) where version == place || !coming(version) {
+                    try dropParts(version) { $0 != part.lastPathComponent && $0 != Self.sealing }
+                }
+            }
             try makeFolder(folder(place))
             return part
         }
@@ -321,9 +331,9 @@ struct KeptStore {
         }
     }
 
-    private func dropParts(_ place: KeptPlace, except: String? = nil) throws {
+    private func dropParts(_ place: KeptPlace, _ which: (String) -> Bool = { _ in true }) throws {
         let folder = folder(place)
-        for name in try Self.names(in: folder) where Self.isPart(name) && name != except { try delete(folder.appendingPathComponent(name)) }
+        for name in try Self.names(in: folder) where Self.isPart(name) && which(name) { try delete(folder.appendingPathComponent(name)) }
         try prune(folder)
     }
 
@@ -539,6 +549,12 @@ struct KeptStore {
         }
     }
 
+    /*
+     * What `going` names goes, without a key or a list: a removal that a stop cut short must not leave a card that then holds up
+     * the key's replacement. It stays written down until the list is put right (`finish`).
+     */
+    func finishRemovals() throws { try locked { for place in try going() { try clear(place) } } }
+
     /* Whether this version is here, by its card. */
     func has(_ place: KeptPlace) -> Bool { hasCard(place) }
 
@@ -565,7 +581,7 @@ struct KeptStore {
         let part = try partial(place, content, here: true)
         do {
             if let room = room(), room < Int64(size) + Offline.spareRoom {
-                try locked { try dropParts(place) }
+                try locked { try dropParts(place) { $0 == Self.sealing } }
                 return false
             }
             guard try within({ try Data().write(to: part) }) else { throw CancellationError() }
@@ -587,7 +603,7 @@ struct KeptStore {
             })
             return true
         } catch {
-            try? locked { try dropParts(place) }
+            try? locked { try dropParts(place) { $0 == Self.sealing } }
             throw error
         }
     }
@@ -625,7 +641,7 @@ struct KeptStore {
      * files is then only what to look at again: what the list takes back is decided at the end, by the list and the cards as
      * they are there. A lost list is begun without those in clear, should there be any: what was removed since is still on them.
      */
-    func recover(_ key: KeptFileKey, now: Date = Date(), coming: (KeptPlace) -> Bool = { _ in false },
+    func recover(_ key: KeptFileKey, now: Date = Date(), coming: (KeptPlace) -> Bool = KeptLists.isComing,
                  leaving: (_ groupId: String, _ workspaceId: String) -> Bool = { _, _ in false }) throws -> Recovered {
         func removing(_ place: KeptPlace) -> Bool { place.groupId.map { leaving($0, place.workspaceId) } == true }
         try locked {
