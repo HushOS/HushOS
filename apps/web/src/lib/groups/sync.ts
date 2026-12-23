@@ -340,6 +340,12 @@ export async function acceptServed(
         }
 }
 
+/*
+ * By account and family: the versions of its list that name none of this account's keys, judged with
+ * those the server has. The keys are asked for again only when that changes.
+ */
+const wrongAsServed = new Map<string, string>();
+
 async function acceptOnce(
     ctx: GroupContext,
     groupId: string,
@@ -386,14 +392,27 @@ async function acceptOnce(
     // cache but with the record's pin as a mark, never below the record's version and digest, so
     // a server that gets the cache refused and serves older settings rolls nothing back. The
     // route's answer is the route's, and a lost race is the caller's to read again.
-    let result: Awaited<ReturnType<typeof accept>>;
-    try {
-        result = await acceptFromRecord(
+    const judge = () =>
+        acceptFromRecord(
             row ? (row.rosterVersion ?? 0) : null,
             accept,
             // The route's own answers, and a session or account that changed meanwhile.
             (error) => error instanceof GroupApiError || accountError(error),
         );
+    let result: Awaited<ReturnType<typeof accept>>;
+    try {
+        result = await judge();
+        // A list that names none of this account's keys as they are open here: they may be from
+        // another device, and the record keeps what it says of them. Judged again with those the
+        // server has now, before anything of it is stored.
+        const wrongAt = () =>
+            result.status === 'accepted' ? result.view.ownEntryWrongAt.join() : '';
+        const mine = `${ctx.userId}:${groupId}`;
+        if (wrongAt() && wrongAt() !== wrongAsServed.get(mine)) {
+            await ctx.openIdentity();
+            result = await judge();
+            wrongAsServed.set(mine, wrongAt());
+        }
         if (result.status === 'record-unreadable') {
             await ctx.store.deleteChain(ctx.userId, groupId);
             return result;

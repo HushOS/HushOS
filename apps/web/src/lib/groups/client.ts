@@ -4,6 +4,7 @@ import { authClient } from '@/lib/auth/auth-client';
 import {
     compareAndSetSettings,
     familyGuardStore,
+    openIdentity,
     readSettingsForFamilies,
 } from '@/lib/trust/contacts';
 import { groupsApi } from './api';
@@ -72,6 +73,7 @@ export function groupContext(userId: string): GroupContext {
             ]);
             return { identity, history };
         },
+        openIdentity: () => openIdentity(userId, true),
         // Loaded with the first wipe only: it brings the uploads and the editor's drafts with it.
         forgetFolders: async (workspaceIds) =>
             (await import('./forget-folders')).forgetFolders(userId, workspaceIds),

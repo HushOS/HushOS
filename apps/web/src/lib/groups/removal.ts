@@ -4,12 +4,14 @@ import type { GroupContext } from './context';
 import { errorCopy, namesInWords, refusalCopy } from './copy';
 import {
     activeEntry,
+    beingRemoved,
     demotedEntry,
     goesOn,
     holdsTo,
     keepRemoval,
     lapsedWords,
     loadRemovals,
+    RemovalFirst,
     removedWords,
     sameEntry,
     stoppedWords,
@@ -19,12 +21,13 @@ import {
 import {
     changedMembers,
     fillGrants,
-    historyFor,
     loadOutbox,
     markDepartedLeft,
     renewHold,
     resealFolded,
     stageChange,
+    takingKeys,
+    type FoldInMember,
     type RemovalStage,
     type StageOutcome,
 } from './outbox';
@@ -298,7 +301,8 @@ async function unresolved(ctx: GroupContext, groupId: string, removal: KeptRemov
 /*
  * The removals that stopped part way, each as it was confirmed, after a sync on the device that kept
  * them (lib/families/family-work.ts), a manager's still or not: one of someone who isn't any more is
- * let go of there. True when one ended, so the family is read again.
+ * let go of there. Whoever has other keys than the list names goes first: removing anyone else would
+ * take those in (RemovalFirst). True when one ended, so the family is read again.
  */
 export async function continueRemovals(
     ctx: GroupContext,
@@ -311,7 +315,10 @@ export async function continueRemovals(
         const { removals, lost } = await loadRemovals(ctx, groupId);
         if (lost > 0) ctx.removalEnded?.(stoppedWords({ first: '', family }, 'lost', null), false);
         let ended = false;
-        for (const removal of removals) {
+        const changed =
+            removals.length > 1 ? ((await ctx.api.group(groupId)).due?.foldIn ?? []) : [];
+        const last = (removal: KeptRemoval) => Number(!changed.includes(removal.userId));
+        for (const removal of [...removals].sort((a, b) => last(a) - last(b))) {
             const outcome = await removeKept(ctx, groupId, removal, { pressed: false });
             if (outcome.status === 'pending' || outcome.status === 'wiped') break;
             ended = true;
@@ -397,10 +404,10 @@ async function removeInTurn(
     if (waiting) return later;
 
     /*
-     * Whoever left and isn't marked so yet, and the others whose keys are other ones than the list
-     * names. A list that keeps the one being removed gives them the folders' new keys, so theirs
-     * would have to be judged; nobody accepts someone's keys to remove them. With new keys of
-     * theirs, one list therefore marks the departed and removes them (`together`).
+     * Whoever left and isn't marked so yet. A list that keeps the one being removed gives them the
+     * folders' new keys, so theirs would have to be judged; nobody accepts someone's keys to remove
+     * them. With new keys of theirs, one list therefore marks the departed and removes them
+     * (`together`).
      */
     const others = async () => {
         if (synced.status !== 'accepted')
@@ -414,7 +421,6 @@ async function removeInTurn(
         const moved = await changedMembers(view, identities, new Set(departed));
         return {
             departed,
-            members: moved,
             together: departed.length > 0 && moved.some((member) => member.userId === userId),
         };
     };
@@ -523,14 +529,21 @@ async function removeInTurn(
     };
     /*
      * Marked left first (with every folder rotated), then the removal again; if they left
-     * themselves meanwhile, marking them left is the whole removal.
+     * themselves meanwhile, marking them left is the whole removal. `again`: their keys are new since
+     * they were looked at, so one list marks the departed and removes them.
      */
-    const markedLeft = async (departed: string[]): Promise<RemovalOutcome | null> => {
+    const markedLeft = async (departed: string[]): Promise<RemovalOutcome | 'again' | null> => {
         const here = synced.status === 'accepted' ? synced.view : null;
         const still = departed.filter((id) => here && activeEntry(here, id));
         // Another manager's device marked them meanwhile: nothing to write, only the family to read.
         if (still.length === 0) return resynced();
-        const marked = await markDepartedLeft(ctx, groupId, still, stage);
+        let marked: Awaited<ReturnType<typeof markDepartedLeft>>;
+        try {
+            marked = await markDepartedLeft(ctx, groupId, still, stage);
+        } catch (error) {
+            if (!(error instanceof RemovalFirst)) throw error;
+            return error.people.has(userId) ? 'again' : later;
+        }
         if (marked.status === 'nothing' && marked.needsCheck.length > 0)
             return continueFirst(turn.removal);
         if (marked.status !== 'sent' || marked.outcome.status !== 'landed') {
@@ -551,9 +564,10 @@ async function removeInTurn(
         // refused until then (left-due).
         // Not where the one being removed has other keys now (`together`): the removal itself marks
         // whoever left then, and what is on those lists isn't counted as seen.
-        const { departed, members, together } = await others();
+        const { departed, together } = await others();
         if (departed.length > 0 && !together) {
             const ended = await markedLeft(departed);
+            if (ended === 'again') continue;
             if (ended) return ended;
         }
         // The hold placed again right before the folders are read: a long finish (or a rebuild
@@ -577,17 +591,23 @@ async function removeInTurn(
             if (ended) return ended;
             continue;
         }
-        const staged = await stageChange(
+        const left = together ? departed : [];
+        const read = await rotations.read(groupId, areas);
+        let members: FoldInMember[] = [];
+        const removing = stageChange(
             ctx,
             groupId,
-            {
-                kind: 'remove',
-                userId,
-                rotations: await rotations.read(groupId, areas),
-                ...(endsLapsed.length ? { endsLapsed } : {}),
-                members,
-                ...(together ? { left: departed } : {}),
-                ...(await historyFor(ctx, members)),
+            async (view, identities) => {
+                members = await changedMembers(view, identities, new Set([...left, userId]));
+                return {
+                    kind: 'remove',
+                    userId,
+                    rotations: read,
+                    ...(endsLapsed.length ? { endsLapsed } : {}),
+                    members,
+                    ...(together ? { left } : {}),
+                    ...(await takingKeys(ctx, groupId, members)),
+                };
             },
             {
                 writers: await rotations.writers(groupId),
@@ -596,6 +616,13 @@ async function removeInTurn(
                 removal: stage,
             },
         );
+        let staged: StageOutcome;
+        try {
+            staged = await removing;
+        } catch (error) {
+            if (error instanceof RemovalFirst) return later;
+            throw error;
+        }
         if (staged.status === 'sent' && staged.outcome.status === 'membership-moved') {
             // left-due: someone left since they were asked for, and is marked so on the next try.
             if (staged.outcome.code !== 'left-due') return changed();
@@ -686,17 +713,24 @@ export async function foldIn(ctx: GroupContext, groupId: string, userIds: readon
 export const FOLD_IN_PER_CALL = 5;
 
 async function foldInSome(ctx: GroupContext, groupId: string, userIds: readonly string[]) {
-    const identities = await fetchIdentities(ctx, groupId);
-    const members = userIds.flatMap((userId) => {
-        const member = identities.get(userId);
-        return member?.identity ? [{ userId, served: member.identity, links: member.links }] : [];
-    });
-    if (members.length === 0) return { needsCheck: [] as string[], landed: false, stop: false };
-    const staged = await stageChange(ctx, groupId, {
-        kind: 'foldIn',
-        members,
-        ...(await historyFor(ctx, members)),
-    });
+    let members: FoldInMember[] = [];
+    let staged: StageOutcome;
+    try {
+        staged = await stageChange(ctx, groupId, async (_view, identities) => {
+            members = userIds.flatMap((userId) => {
+                const member = identities.get(userId);
+                return member?.identity
+                    ? [{ userId, served: member.identity, links: member.links }]
+                    : [];
+            });
+            if (members.length === 0) return null;
+            return { kind: 'foldIn', members, ...(await takingKeys(ctx, groupId, members)) };
+        });
+    } catch (error) {
+        // A removal of one of them was kept here since they were found due.
+        if (error instanceof RemovalFirst) return { needsCheck: [], landed: false, stop: true };
+        throw error;
+    }
     if (staged.status === 'nothing')
         return { needsCheck: staged.needsCheck, landed: false, stop: false };
     // Not landed (kept, refused, overtaken): nothing more is staged over it now.
@@ -760,6 +794,10 @@ export type DueReport = {
  * the family: route 7), fold-ins, folders whose keys are owed a change (a
  * share or link stopped there), and a previous top-folder key to repair.
  * Each step reads route 3 again, since the one before may have cleared it.
+ *
+ * A removal confirmed on this device comes before the new keys of whoever it
+ * is about: they aren't taken in while it waits, nor is a departure marked on
+ * a list that would (continueRemovals, right after this, goes on with it).
  */
 export async function runDue(
     ctx: GroupContext,
@@ -775,15 +813,24 @@ export async function runDue(
     }
     if (!options.manager) return report;
     if (due.markLeft && due.markLeft.length > 0) {
-        const marked = await markDepartedLeft(ctx, groupId, due.markLeft);
+        let marked: Awaited<ReturnType<typeof markDepartedLeft>>;
+        try {
+            marked = await markDepartedLeft(ctx, groupId, due.markLeft);
+        } catch (error) {
+            // The removal marks them with it. Until then the server takes no other member list.
+            if (error instanceof RemovalFirst) return report;
+            throw error;
+        }
         if (marked.status === 'sent' && marked.outcome.status === 'landed')
             report.done.push('mark-left');
         // Marked with Continue, which the family's page offers for them. Nothing goes before it.
         if (marked.status === 'nothing') return { ...report, needsCheck: marked.needsCheck };
         due = (await ctx.api.group(groupId)).due ?? due;
     }
-    if (due.foldIn && due.foldIn.length > 0) {
-        const folded = await foldIn(ctx, groupId, due.foldIn);
+    const removing = await beingRemoved(ctx, groupId);
+    const changed = (due.foldIn ?? []).filter((userId) => !removing.has(userId));
+    if (changed.length > 0) {
+        const folded = await foldIn(ctx, groupId, changed);
         report.needsCheck = folded.needsCheck;
         if (folded.landed) report.done.push('fold-in');
         due = (await ctx.api.group(groupId)).due ?? due;
@@ -840,34 +887,36 @@ export async function continueFoldIn(
     const synced = await syncGroup(ctx, groupId);
     if (synced.status !== 'accepted') throw new Error('HushOS couldn’t check this right now.');
     const { view } = synced;
-    const [identities, detail] = await Promise.all([
-        fetchIdentities(ctx, groupId),
-        ctx.api.group(groupId),
-    ]);
+    const detail = await ctx.api.group(groupId);
     // Whoever left meanwhile is marked so on the same roster.
     const left = (detail.due?.markLeft ?? []).filter((userId) => activeEntry(view, userId));
     const continued = userIds.filter((userId) => !left.includes(userId));
-    const named = continued.map((userId) => {
-        const served = identities.get(userId);
-        if (!served?.identity) throw new Error('HushOS couldn’t load their keys. Try again.');
-        return { userId, served: served.identity, links: served.links };
-    });
-    // Everyone else whose keys moved on along signed links comes along, this account included.
-    const members = [
-        ...named,
-        ...(await changedMembers(view, identities, new Set([...continued, ...left]))),
-    ];
     const areas = Object.keys(view.areas).map((workspaceId) => ({ workspaceId, kinds: [] }));
+    const read = await rotations.read(groupId, areas);
+    let members: FoldInMember[] = [];
     const staged = await stageChange(
         ctx,
         groupId,
-        {
-            kind: 'foldIn',
-            members,
-            continued,
-            ...(left.length > 0 ? { left } : {}),
-            rotations: await rotations.read(groupId, areas),
-            ...(await historyFor(ctx, members)),
+        async (now, identities) => {
+            const named = continued.map((userId) => {
+                const served = identities.get(userId);
+                if (!served?.identity)
+                    throw new Error('HushOS couldn’t load their keys. Try again.');
+                return { userId, served: served.identity, links: served.links };
+            });
+            // Everyone else whose keys moved on along signed links comes along, this account included.
+            members = [
+                ...named,
+                ...(await changedMembers(now, identities, new Set([...continued, ...left]))),
+            ];
+            return {
+                kind: 'foldIn',
+                members,
+                continued,
+                ...(left.length > 0 ? { left } : {}),
+                rotations: read,
+                ...(await takingKeys(ctx, groupId, members)),
+            };
         },
         { writers: await rotations.writers(groupId) },
     );

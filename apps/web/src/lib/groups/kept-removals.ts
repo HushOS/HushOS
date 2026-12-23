@@ -109,6 +109,32 @@ export async function loadRemovals(ctx: GroupContext, groupId: string) {
     return { removals, lost };
 }
 
+/*
+ * Whom the removals kept on this device are about, with their first name. One that no longer opens
+ * can never go on, so is about nobody (loadRemovals lets go of it, and says so); a worker that fails
+ * for another reason throws, never read as none.
+ */
+export async function beingRemoved(ctx: GroupContext, groupId: string) {
+    const people = new Map<string, string>();
+    for (const row of await ctx.store.removals(ctx.userId, groupId)) {
+        const kept = await open(ctx, row);
+        if (kept) people.set(kept.userId, kept.first);
+    }
+    return people;
+}
+
+/*
+ * A member list would take in the keys of someone whose removal a manager confirmed here (`people`,
+ * by first name): that removal goes first. Thrown before anything is signed, so their entry stays the
+ * one it was confirmed over.
+ */
+export class RemovalFirst extends Error {
+    override name = 'RemovalFirst';
+    constructor(readonly people: ReadonlyMap<string, string>) {
+        super(`Removing ${[...people.values()][0]} isn’t finished. Reload, then try again.`);
+    }
+}
+
 async function open(ctx: GroupContext, row: RemovalRow) {
     const opened = await ctx.rpc('groupStoreOpen', {
         userId: ctx.userId,

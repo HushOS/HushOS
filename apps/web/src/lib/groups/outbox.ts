@@ -13,12 +13,14 @@ import {
 import { parseRoster } from '@hushos/crypto/groups';
 import { entryCommitment, keyCommitment, pinKeysOfServed, type PinKeys } from '@hushos/crypto/pins';
 import { MAX_GRANTS_PER_CALL } from '@hushos/groups/protocol';
-import { GroupApiError, isNotMember, isRefusal, type ChainHead } from './api';
+import { GroupApiError, isNotMember, isRefusal, NO_ANSWER, type ChainHead } from './api';
 import { sameSession, type GroupContext, type GroupNotice } from './context';
 import {
+    beingRemoved,
     dropRemovalOf,
     goesOn,
     loadRemovals,
+    RemovalFirst,
     sayRemoved,
     stoppedWords,
     type KeptRemoval,
@@ -894,6 +896,15 @@ export type RemovalStage = {
 };
 
 /*
+ * A change made from the member list it is signed over and the one answer of route 6 it is sealed to:
+ * whose keys are new, those keys and what is sealed to them are all of the same moment. Null: nothing to do.
+ */
+type StageBuild = (
+    view: GroupView,
+    identities: Awaited<ReturnType<typeof fetchIdentities>>,
+) => Promise<GroupStageOp | null>;
+
+/*
  * Stages one change on the committed chain, keeps it, then sends it. The
  * family is synced first under the same lock, so the call builds on the head
  * the server has.
@@ -901,7 +912,7 @@ export type RemovalStage = {
 export function stageChange(
     ctx: GroupContext,
     groupId: string,
-    op: GroupStageOp,
+    op: GroupStageOp | StageBuild,
     options: {
         writers?: GroupWriter[];
         walking?: SendMode['walking'];
@@ -914,7 +925,7 @@ export function stageChange(
 async function stageLocked(
     ctx: GroupContext,
     groupId: string,
-    op: GroupStageOp,
+    change: GroupStageOp | StageBuild,
     options: {
         writers?: GroupWriter[];
         walking?: SendMode['walking'];
@@ -937,6 +948,8 @@ async function stageLocked(
     const identities = await identitiesRead;
     await openGroupKey(ctx, groupId, { seal: await sealRead, identities });
     await removal?.over(sync.view);
+    const op = typeof change === 'function' ? await change(sync.view, identities) : change;
+    if (op === null) return { status: 'nothing', needsCheck: [] };
     const kems: Record<string, string> = {};
     for (const [userId, member] of identities)
         if (member.identity) kems[userId] = member.identity.kemPublicKey;
@@ -1094,7 +1107,8 @@ export function dropKeptAdmission(ctx: GroupContext, entry: OutboxEntry) {
  * Members whose keys moved on from their entry are folded in on the same
  * roster, so everyone who stays gets the folders' new keys under the keys they
  * have. Someone no signed chain reaches is let back in with Continue first
- * (`nothing`, in `needsCheck`).
+ * (`nothing`, in `needsCheck`). So is someone a removal kept here is about removed
+ * (`RemovalFirst`, thrown).
  */
 export async function markDepartedLeft(
     ctx: GroupContext,
@@ -1108,27 +1122,20 @@ export async function markDepartedLeft(
     const areas = Object.keys(sync.view.areas).map((workspaceId) => ({ workspaceId, kinds: [] }));
     const rotations = await ctx.rotations.read(groupId, areas);
     const writers = await ctx.rotations.writers(groupId);
-    const members = await changedMembers(
-        sync.view,
-        await fetchIdentities(ctx, groupId),
-        new Set(userIds),
-    );
-    if (members.length === 0)
-        return stageChange(
-            ctx,
-            groupId,
-            { kind: 'markLeft', userIds, rotations },
-            { writers, removal },
-        );
+    let members: FoldInMember[] = [];
     const staged = await stageChange(
         ctx,
         groupId,
-        {
-            kind: 'foldIn',
-            members,
-            left: userIds,
-            rotations,
-            ...(await historyFor(ctx, members)),
+        async (view, identities) => {
+            members = await changedMembers(view, identities, new Set(userIds));
+            if (members.length === 0) return { kind: 'markLeft', userIds, rotations };
+            return {
+                kind: 'foldIn',
+                members,
+                left: userIds,
+                rotations,
+                ...(await takingKeys(ctx, groupId, members)),
+            };
         },
         { writers, removal },
     );
@@ -1158,11 +1165,28 @@ export async function changedMembers(
     return changed;
 }
 
-/* This account's own fold-in is signed with the keys its old entry names, from the history. */
-export async function historyFor(ctx: GroupContext, members: readonly FoldInMember[]) {
-    return members.some((member) => member.userId === ctx.userId)
-        ? { history: (await ctx.identities()).history }
-        : {};
+/*
+ * Before a list takes in the new keys of `members`: none of them is somebody a removal kept here is
+ * about (`RemovalFirst`). This account's own are signed for with the keys its old entry names, from
+ * the history, by the identity those new ones are: opened here first, since another device may have
+ * replaced it. Another one by now is no answer, so whatever asked waits.
+ */
+export async function takingKeys(
+    ctx: GroupContext,
+    groupId: string,
+    members: readonly FoldInMember[],
+) {
+    const removing = await beingRemoved(ctx, groupId);
+    const first = members.flatMap(({ userId }) => {
+        const name = removing.get(userId);
+        return name === undefined ? [] : [[userId, name] as const];
+    });
+    if (first.length > 0) throw new RemovalFirst(new Map(first));
+    const own = members.find((member) => member.userId === ctx.userId);
+    if (!own) return {};
+    if ((await ctx.openIdentity()).kemPublicKey !== own.served.kemPublicKey)
+        throw new GroupApiError(NO_ANSWER, 0, null, null);
+    return { history: (await ctx.identities()).history };
 }
 
 /*
