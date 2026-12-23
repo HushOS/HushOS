@@ -1123,6 +1123,7 @@ export const waitingFilesResponse = t.Object({
             generation: t.Integer(),
             record: t.String(),
             ended: t.Boolean(),
+            path: t.Array(t.String()),
             trashed: t.Array(t.String()),
         }),
     ),

@@ -44,6 +44,10 @@ function drive() {
         frozen: [] as string[],
         shut: [] as string[],
         writable: true,
+        /* What happens while the files are read. */
+        meanwhile: () => {},
+        /* And while they are sealed. */
+        sealing: () => {},
         answer: (id: string): TakenIn => ({ id, status: 'gone' }),
         sent: [] as { into: string; names: string[]; audience: string }[],
         here: true,
@@ -72,8 +76,13 @@ function drive() {
         }),
         openers: async () => server.openers,
         groupOf: () => null,
-        prove: async ({ file: { id } }) => !server.damaged.includes(id),
-        takeIn: async (folder, files, audience) => {
+        prove: async ({ file: { id } }) => {
+            server.meanwhile();
+            return !server.damaged.includes(id);
+        },
+        takeIn: async (folder, files, audience, beforeSend) => {
+            server.sealing();
+            beforeSend();
             server.sent.push({ into: folder.id, names: files.map(({ name }) => name), audience });
             const answers = files.map(({ file: { file: sent } }) => server.answer(sent.id));
             const left = answers.flatMap(({ id, status }) => (status === 'refused' ? [id] : []));
@@ -213,6 +222,43 @@ test('in a family that isn’t checked, or that she can’t change, nothing is a
     await round();
     expect([server.sent, aside()]).toEqual([[], []]);
 });
+
+test('nothing goes in once the folder can’t be changed any more, however far the files are', async () => {
+    const { server, round, now } = drive();
+    server.files = [file('a')];
+    server.sealing = () => (server.writable = false);
+    await round();
+    expect(server.sent).toEqual([]);
+    server.sealing = () => {};
+    server.writable = true;
+    await round();
+    expect(server.sent).toHaveLength(1);
+    expect(now()).toEqual(NO_ARRIVALS);
+});
+
+test.each(['meanwhile', 'sealing'] as const)(
+    'a file sent to another folder while the first is tried again goes there alone (%s)',
+    async (when) => {
+        const { server, takingIn, round, now } = drive();
+        server.files = [file('a'), file('b')];
+        server.frozen = [INBOX];
+        await round();
+        const [a] = now().aside;
+        // The folder takes them again by the time she has chosen.
+        server.frozen = [];
+        server[when] = () => takingIn.choose([a!], { workspaceId: WS, folderId: OTHER });
+        await round();
+        await round();
+        const into = server.sent.flatMap(({ into: at, names }) => names.map((name) => [name, at]));
+        expect(new Map(into as [string, string][])).toEqual(
+            new Map([
+                ['2-a.pdf', OTHER],
+                ['b.pdf', INBOX],
+            ]),
+        );
+        expect(into).toHaveLength(2);
+    },
+);
 
 test('another folder is one of the same drive, or it is none', async () => {
     const { server, takingIn, round, now } = drive();

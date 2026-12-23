@@ -153,7 +153,10 @@ function maker(waits: string[]) {
         worker: rpc,
         rpc,
         api,
-        send: (_ws, send) => send(api),
+        send: async (_ws, send, check) => {
+            check?.();
+            return send(api);
+        },
         keyholder: async () => 'maker',
         epochs: async () => 10,
         ready: async () => {},
@@ -164,7 +167,8 @@ function maker(waits: string[]) {
         name,
         photo,
     });
-    const takeIn = (id: string, name?: string) => links.takeIn(FOLDER, [drop(id, name)], '');
+    const takeIn = (id: string, name?: string, beforeSend?: () => void) =>
+        links.takeIn(FOLDER, [drop(id, name)], '', beforeSend);
     const takeBoth = () => links.takeIn(FOLDER, [drop('a'), drop('b')], '');
     return { takeIn, takeBoth, files, filed, sealed, next, slow, sent };
 }
@@ -205,6 +209,17 @@ test('one that was refused, alone or with all of them, is sealed anew for what i
     await expect(takeIn('a', 'b.jpg')).rejects.toMatchObject({ status: 429 });
     expect(await takeIn('a', 'c.jpg')).toMatchObject([{ status: 'taken' }]);
     expect(sealed).toEqual(['a.jpg', 'b.jpg', 'c.jpg']);
+});
+
+test('stopped as its request leaves, nothing is sent and it is sealed anew for what is asked then', async () => {
+    const { takeIn, sealed, sent } = maker(['a']);
+    const stop = () => {
+        throw new Error('This changed meanwhile.');
+    };
+    await expect(takeIn('a', 'a.jpg', stop)).rejects.toThrow('This changed meanwhile.');
+    expect(sent).toEqual([]);
+    expect(await takeIn('a', 'b.jpg')).toMatchObject([{ status: 'taken' }]);
+    expect(sealed).toEqual(['a.jpg', 'b.jpg']);
 });
 
 test('two batches at once ask for a file in one way, and one that is refused spoils no other', async () => {

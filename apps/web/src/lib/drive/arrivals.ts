@@ -11,7 +11,7 @@ import {
     invalidateFolders,
     nextName,
     onSpacesChanged,
-    refuseChange,
+    refusedIn,
 } from '@/lib/drive/drive';
 import {
     createTakingIn,
@@ -21,7 +21,6 @@ import {
     type AsideFile,
     type TakingInParts,
 } from '@/lib/drive/taking-in';
-import { FAMILY_BEING_CHECKED } from '@/lib/drive/space-registry';
 import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 import { readPhoto } from '@/lib/images/photo-value';
 
@@ -52,13 +51,7 @@ authClient.store.subscribe((state, previous) => {
 
 const EVERY_MS = 60_000;
 
-/* Why nothing in that drive may be changed from here now, or null. */
-function refusedIn(workspaceId: string): string | null {
-    if (workspaceId === driveClient.workspace?.workspaceId) return null;
-    const refused = refuseChange(workspaceId);
-    // A family folder that isn't open here: `clientFor` would answer with this account's own drive.
-    return refused === undefined ? FAMILY_BEING_CHECKED : refused;
-}
+// A family folder that isn't open here refuses: `clientFor` would answer with this account's own drive.
 export const useRefusedIn = (workspaceId: string) =>
     useSyncExternalStore(
         onSpacesChanged,
@@ -83,7 +76,7 @@ const partsOf = (queryClient: QueryClient, stands: () => boolean): TakingInParts
     openers: (folder) => clientFor(folder.workspaceId).whoCanOpen(folder),
     groupOf: groupOfSpace,
     prove: ({ file }) => driveClient.proveWaiting(file),
-    takeIn: async (folder, files, audience) =>
+    takeIn: async (folder, files, audience, beforeSend) =>
         clientFor(folder.workspaceId).takeIn(
             folder,
             await Promise.all(
@@ -94,6 +87,7 @@ const partsOf = (queryClient: QueryClient, stands: () => boolean): TakingInParts
                 })),
             ),
             audience,
+            beforeSend,
         ),
     freeName: nextName,
     landed: (folder) => void invalidateFolders(queryClient, folder.id),

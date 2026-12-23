@@ -50,6 +50,7 @@ export async function waitingFiles(userId: string, after?: string): Promise<Wait
                 generation: row.generation,
                 record: b64(row.makerRecord),
                 ended: row.endedAt !== null,
+                path: row.path,
                 trashed: row.trashed,
             },
         ]),

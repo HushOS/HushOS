@@ -68,7 +68,8 @@ vi.mock('@/lib/drive/drive', () => {
     };
     return {
         clientFor: () => client,
-        refuseChange: () => grants.refused,
+        refusedIn: () =>
+            grants.refused === undefined ? 'Still checking this family.' : grants.refused,
         onSpacesChanged: () => () => {},
         driveKeys: { all: ['drive'], mine: ['drive', 'mine'] },
         driveError: (error: Error) => error.message,

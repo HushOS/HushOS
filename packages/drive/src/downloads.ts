@@ -958,10 +958,11 @@ export function createDownloadManager(options: DownloadManagerOptions) {
                     const asked = current?.(single) ?? single;
                     const file = asked instanceof Promise ? await asked : asked;
                     if (!file.currentVersion) throw new Error('This file has no content yet.');
-                    if (file !== single) set(d, { size: contentSize(file) ?? 0 });
+                    // Saved under the name it is asked about.
+                    if (file !== single) set(d, { name: file.name, size: contentSize(file) ?? 0 });
                     const answer = confirm([file]);
                     if (answer !== true && (await refused(Promise.resolve(answer)))) return;
-                    const sink = await options.openSink({ name, size: d.item.size });
+                    const sink = await options.openSink({ name: file.name, size: d.item.size });
                     d.sink = sink;
                     set(d, { status: 'downloading' });
                     await pump(d, fileStream(d, file), sink);

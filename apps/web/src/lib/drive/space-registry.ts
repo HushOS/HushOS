@@ -199,6 +199,11 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
          * registered here (this account's own Drive, a share, or a family folder not opened yet).
          */
         refuseChange,
+        /* The same where only an explicit yes counts: a workspace never registered here has given none. */
+        refuseUnlessTold: (workspaceId: string): string | null => {
+            const refused = refuseChange(workspaceId);
+            return refused === undefined ? FAMILY_BEING_CHECKED : refused;
+        },
         /*
          * The same for a write from the Trash, which can't be undone: refused too while the family's
          * latest check got no answer, though what it last found still shows.

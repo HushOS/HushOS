@@ -486,12 +486,14 @@ test('a page at a time, each file once, whatever can’t be taken in', async () 
     expect(seen).toContain(elsewhere.id);
 });
 
-test('what waits says which folders above it are in the Trash, the only place it can’t come out of', async () => {
+test('what waits says which folders it is in, and which of them are in the Trash', async () => {
     const shelf = await folder(top);
     const inner = await folder(shelf);
     const on = await link({ nodeId: inner.id });
     await waiting(on);
-    const trashed = async () => (await taking.listWaitingFiles(owner.userId)).rows[0]!.trashed;
+    const row = async () => (await taking.listWaitingFiles(owner.userId)).rows[0]!;
+    const trashed = async () => (await row()).trashed;
+    expect((await row()).path.sort()).toEqual([top.id, shelf.id, inner.id].sort());
     expect(await trashed()).toEqual([]);
     await drive.trashNode(at(inner.id));
     expect(await trashed()).toEqual([inner.id]);

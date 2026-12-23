@@ -57,6 +57,8 @@ export type TakingInParts = {
         folder: Into,
         files: { file: Opened; name: string }[],
         audience: string,
+        /* Throws where nothing may be sent any more: asked as the request leaves. */
+        beforeSend: () => void,
     ) => Promise<TakenIn[]>;
     freeName: (name: string, taken: Set<string>) => string;
     /* Files landed in it. */
@@ -210,7 +212,11 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
         }
     }
     async function take(parts: TakingInParts, at: FolderAt, files: Aside[]) {
-        const cantHold = () => setAside(files.map((one) => ({ ...one, why: 'folder' as const })));
+        // Not one the person sent elsewhere since: the round they asked for takes it there.
+        const stillHere = (one: Aside) =>
+            (instead.get(objectOf(one)) ?? one).folderId === at.folderId;
+        const cantHold = () =>
+            setAside(files.filter(stillHere).map((one) => ({ ...one, why: 'folder' as const })));
         let there;
         try {
             there = await parts.folder(at);
@@ -229,7 +235,8 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
             (opener) =>
                 opener.served && !opener.noted && !agreed.get(folder.id)?.has(openerEntry(opener)),
         );
-        if (by.length) return setAside(files.map((one) => ({ ...one, why: 'seen', by })));
+        if (by.length)
+            return setAside(files.filter(stillHere).map((one) => ({ ...one, why: 'seen', by })));
 
         const whole: (Aside & { file: Opened; name: string })[] = [];
         const nameless: AsideFile[] = [];
@@ -248,6 +255,10 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
             folder,
             whole.map(({ file, name }) => ({ file, name })),
             uploadAudienceDigest(audienceSaid(openers, parts.groupOf(folder.workspaceId))),
+            () => {
+                if (!parts.stands() || !parts.writable(at.workspaceId) || !whole.every(stillHere))
+                    throw new Error('This changed meanwhile.');
+            },
         );
         if (!parts.stands()) return;
         const done = new Set<string>();

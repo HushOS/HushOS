@@ -71,7 +71,7 @@ export async function listWaitingFiles(userId: string, after: string | null = nu
         .orderBy(asc(driveSentFiles.objectId))
         .limit(WAITING_PAGE + 1);
     const page = rows.slice(0, WAITING_PAGE);
-    // What of the way up to each folder is in the Trash, the folder itself included.
+    // The way up to each folder, itself included, and what of that is in the Trash.
     const paths = await db.transaction((tx) =>
         walkAll(tx, [...new Set(page.map(({ nodeId }) => nodeId))]),
     );
@@ -79,7 +79,11 @@ export async function listWaitingFiles(userId: string, after: string | null = nu
         rows: page.map((row) => {
             const path = paths.get(row.nodeId);
             const own = path?.node.trashed_at ? [row.nodeId] : [];
-            return { ...row, trashed: [...(path?.trashedAncestors ?? []), ...own] };
+            return {
+                ...row,
+                path: path ? pathOf(path) : [row.nodeId],
+                trashed: [...(path?.trashedAncestors ?? []), ...own],
+            };
         }),
         more: rows.length > WAITING_PAGE,
     };

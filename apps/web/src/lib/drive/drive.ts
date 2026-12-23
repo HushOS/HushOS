@@ -136,6 +136,12 @@ export const groupOfSpace = spaces.groupOf;
 export const refuseWrite = spaces.refuseWrite;
 /* Why nothing in a family folder may be changed now; undefined for a workspace never registered here. */
 export const refuseChange = spaces.refuseChange;
+/*
+ * The same where only an explicit yes counts: outside the account's own drive (`own`), one that was never
+ * registered here refuses too, as a family folder's whose family hasn't been checked in this tab.
+ */
+export const refusedIn = (workspaceId: string, own = driveClient.workspace?.workspaceId) =>
+    workspaceId === own ? null : spaces.refuseUnlessTold(workspaceId);
 /* Whether this person may share `node`, by its family's member list asked for now (always, outside a family). */
 export const mayShareNow = (node: Pick<DriveNode, 'workspaceId'>) =>
     spaces.mayShareNow(node.workspaceId);

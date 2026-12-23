@@ -538,6 +538,17 @@ describe('download manager', () => {
         }
     });
 
+    test('a file renamed since is saved under the name that was asked about', async () => {
+        const renamed = { ...after, name: 'photo.js' };
+        const h = harness({ current: async () => renamed });
+        const asked: string[] = [];
+        const confirm = (files: DriveNode[]) => asked.push(...files.map(({ name }) => name)) > 0;
+        h.manager.download([before], undefined, { confirm });
+        await settle(1_000);
+        expect([asked, h.sinks.map(({ name }) => name)]).toEqual([['photo.js'], ['photo.js']]);
+        expect(h.manager.getState().downloads[0]!.name).toBe('photo.js');
+    });
+
     test('a version picked as it is downloads, though its file has a newer one', async () => {
         const h = harness({ current });
         h.manager.download([before], undefined, { asPicked: true });

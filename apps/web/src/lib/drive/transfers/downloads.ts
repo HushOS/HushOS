@@ -2,6 +2,7 @@ import type { DriveNode } from '@hushos/drive/client';
 import { createDownloadManager, type DownloadsState, type ZipEntry } from '@hushos/drive/downloads';
 import { makeZip, predictLength } from 'client-zip';
 import { useSyncExternalStore } from 'react';
+import { sessionNow } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
 import {
     downloadWorker,
@@ -71,7 +72,7 @@ export function prepareDownloads() {
 export function downloadAsShown(node: DriveNode, { ask = false } = {}) {
     return downloads.download([node], undefined, {
         asPicked: true,
-        ...(ask ? { confirm: mayRun } : {}),
+        ...(ask ? { confirm: askHere() } : {}),
     });
 }
 
@@ -83,7 +84,7 @@ export function downloadNodes(nodes: DriveNode[], folderName?: string) {
             : folderName && folderName !== 'Drive'
               ? folderName
               : 'HushOS files';
-    return downloads.download(nodes, zipName, { confirm: mayRun });
+    return downloads.download(nodes, zipName, { confirm: askHere() });
 }
 
 /*
@@ -101,6 +102,11 @@ function tell(next: RunQuestion[]) {
     for (const listener of listeners) listener();
 }
 const keyOf = (node: DriveNode) => `${node.id}:${node.currentVersion?.id}`;
+/* For one download, in the session it begins in: once that is over it asks nothing and is given up. */
+function askHere() {
+    const stands = sessionNow();
+    return (planned: DriveNode[]) => stands() && mayRun(planned);
+}
 function mayRun(planned: DriveNode[]): boolean | Promise<boolean> {
     const files = sentToRun(planned).filter((node) => !agreed.has(keyOf(node)));
     if (!files.length) return true;

@@ -102,7 +102,12 @@ export function createMakersLinks(drive: {
     type Asked = { sealed: Promise<Sealed>; lost: Set<string> };
     let asked = new Map<string, Asked>();
 
-    async function createAddLink(folder: DriveNode, choices: AddLinkChoices) {
+    async function createAddLink(
+        folder: DriveNode,
+        choices: AddLinkChoices,
+        /* Throws to send nothing: asked again where the request leaves. */
+        beforeSend?: () => void,
+    ) {
         const userId = await drive.keyholder(true);
         const { workspaceId } = folder;
         const { id: linkId, seed: linkIdSeed } = await newId('link', workspaceId);
@@ -114,15 +119,18 @@ export function createMakersLinks(drive: {
             password: choices.password,
             title: choices.title,
         });
-        const { link } = await drive.send(workspaceId, (server) =>
-            server.createAddLink(workspaceId, folder.id, {
-                ...seal,
-                linkId,
-                linkIdSeed,
-                token,
-                spaceLimit: decimal(choices.spaceLimit),
-                expiresAt: choices.expiresAt,
-            }),
+        const { link } = await drive.send(
+            workspaceId,
+            (server) =>
+                server.createAddLink(workspaceId, folder.id, {
+                    ...seal,
+                    linkId,
+                    linkIdSeed,
+                    token,
+                    spaceLimit: decimal(choices.spaceLimit),
+                    expiresAt: choices.expiresAt,
+                }),
+            beforeSend,
         );
         return { link, token, secret };
     }
@@ -215,15 +223,19 @@ export function createMakersLinks(drive: {
     async function waitingCounts() {
         const counts = new Map<
             string,
-            Pick<WaitingFilesView['links'][number], 'workspaceId' | 'nodeId' | 'trashed'> & {
+            Pick<
+                WaitingFilesView['links'][number],
+                'workspaceId' | 'nodeId' | 'trashed' | 'path'
+            > & {
                 files: number;
             }
         >();
         let after: string | undefined;
         do {
             const page = await api.waitingFiles(after);
-            for (const { id, workspaceId, nodeId, trashed } of page.links)
-                if (!counts.has(id)) counts.set(id, { workspaceId, nodeId, trashed, files: 0 });
+            for (const { id, workspaceId, nodeId, trashed, path } of page.links)
+                if (!counts.has(id))
+                    counts.set(id, { workspaceId, nodeId, trashed, path, files: 0 });
             for (const { linkId } of page.files) counts.get(linkId)!.files++;
             after = page.after ?? undefined;
         } while (after);
@@ -295,6 +307,8 @@ export function createMakersLinks(drive: {
             photo: Omit<PhotoDetails, 'fingerprint'>;
         }[],
         audience: AudienceDigest,
+        /* Throws to send nothing: asked again where the request leaves. */
+        beforeSend?: () => void,
     ): Promise<TakenIn[]> {
         const { workspaceId } = folder;
         // A lock begins another one: what comes of these then is nobody's any more.
@@ -341,13 +355,16 @@ export function createMakersLinks(drive: {
         const coming = batch.filter(({ file }) => requests.get(file.objectId));
         const sending = coming.map(({ file }) => requests.get(file.objectId)!);
         let answers: TakenInView[] = [];
+        let left = false;
         if (coming.length)
             try {
-                answers = (
-                    await drive.send(workspaceId, (server) => server.takeIn(workspaceId, sending))
-                ).results;
+                const send = (server: DriveApi) => {
+                    left = true;
+                    return server.takeIn(workspaceId, sending);
+                };
+                answers = (await drive.send(workspaceId, send, beforeSend)).results;
             } catch (error) {
-                if (grantRefused(error))
+                if (!left || grantRefused(error))
                     // Nothing came of these, but of one sent before it may have.
                     forget(
                         coming.filter(

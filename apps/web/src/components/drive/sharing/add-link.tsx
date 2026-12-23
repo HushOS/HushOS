@@ -30,9 +30,8 @@ import {
     groupOfSpace,
     myAddLinksQueryOptions,
     onSpacesChanged,
-    refuseChange,
+    refusedIn,
 } from '@/lib/drive/drive';
-import { FAMILY_BEING_CHECKED } from '@/lib/drive/space-registry';
 import {
     canManage,
     capabilitiesQueryOptions,
@@ -313,14 +312,18 @@ export function NewLinkForm({
         if (spaceLimit === undefined) return setError(NO_AMOUNT);
         setMaking(true);
         try {
-            requireKnownHere(node.workspaceId, workspaceId);
-            const client = clientFor(node.workspaceId);
-            const { link, token, secret } = await client.createAddLink(node, {
-                title,
-                password: choices.password,
-                spaceLimit,
-                expiresAt: choices.expiresAt!,
-            });
+            const check = () => requireChangeable(node.workspaceId, workspaceId);
+            check();
+            const { link, token, secret } = await clientFor(node.workspaceId).createAddLink(
+                node,
+                {
+                    title,
+                    password: choices.password,
+                    spaceLimit,
+                    expiresAt: choices.expiresAt!,
+                },
+                check,
+            );
             await onMade(link.id, addPageUrl(window.location.origin, token, secret));
             cue('success');
             if (stillOpen.current) onCancel();
@@ -554,12 +557,12 @@ export function AddLinkOptionsForm({
 }
 
 /*
- * Nothing is shared from a folder outside this person's own drive, and no link made in it, before its
- * family has been checked here: until then nothing says whether they may.
+ * Nothing is shared from a folder outside this person's own drive, and no link made in it, while its
+ * family refuses changes here or hasn't been checked yet: it throws the reason.
  */
-export function requireKnownHere(workspaceId: string, own: string) {
-    if (workspaceId !== own && refuseChange(workspaceId) === undefined)
-        throw new Error(FAMILY_BEING_CHECKED);
+export function requireChangeable(workspaceId: string, own: string) {
+    const refused = refusedIn(workspaceId, own);
+    if (refused) throw new Error(refused);
 }
 
 /*

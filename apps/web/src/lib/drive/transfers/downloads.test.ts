@@ -29,6 +29,7 @@ vi.mock('@/lib/drive/drive-api', () => ({ driveApi: null }));
 vi.mock('@/lib/auth/auth-client', () => ({
     authClient: {
         store: {
+            getState: () => ({ unlockedUserId: app.user }),
             subscribe: (watcher: (now: object, before: object) => void) =>
                 app.watchers.add(watcher),
         },
@@ -52,15 +53,21 @@ async function page() {
     const { answerRunQuestion, downloadNodes, useRunQuestion } =
         await import('@/lib/drive/transfers/downloads');
     const { result } = renderHook(() => useRunQuestion());
+    /* One that begins; what it found comes later. */
+    const begin = () => {
+        downloadNodes([file('Summer')]);
+        const confirm = app.confirm.pop()!;
+        return (...files: DriveNode[]) => {
+            let answer!: ReturnType<Confirm>;
+            act(() => void (answer = confirm(files)));
+            return answer;
+        };
+    };
     return {
+        begin,
         asked: () => result.current?.files.map(({ name }) => name) ?? null,
         /* A download that found these files. */
-        found: (...files: DriveNode[]) => {
-            downloadNodes([file('Summer')]);
-            let answer!: ReturnType<Confirm>;
-            act(() => void (answer = app.confirm.pop()!(files)));
-            return answer;
-        },
+        found: (...files: DriveNode[]) => begin()(...files),
         say: (yes: boolean) => act(() => answerRunQuestion(result.current!, yes)),
     };
 }
@@ -102,4 +109,14 @@ test('a lock takes the question away with a no, and what was agreed to before is
     act(() => signIn('maya'));
     void found(file('setup.exe'));
     expect(asked()).toEqual(['setup.exe']);
+});
+
+test('a download begun before a lock asks nothing after it, nor goes on, whoever is here', async () => {
+    const { asked, begin } = await page();
+    const [first, second] = [begin(), begin()];
+    act(() => signIn(null));
+    expect(first(file('setup.exe'))).toBe(false);
+    act(() => signIn('maya'));
+    expect(second(file('setup.exe'))).toBe(false);
+    expect(asked()).toBeNull();
 });
