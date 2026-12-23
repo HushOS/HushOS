@@ -1,0 +1,21 @@
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_f5b24f46fadd0f 2686
+packages/db/drizzle/20261222184414_ended_grants/snapshot.json
+  s_4677cab5ae2f49::t_bfd539235f139b 5-6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a71a49d02037dd6eb707d2a1dd7b1a295af889e4",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
