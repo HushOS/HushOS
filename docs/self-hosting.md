@@ -1727,6 +1727,7 @@ Browsers upload to and download from the bucket directly, through presigned URLs
 | `STORAGE_FORCE_PATH_STYLE`                                                                                                                                                               | `true` for Garage and most self-hosted stores, `false` for R2, B2 and S3                                                                                                                                  |
 | `DRIVE_MAX_FILE_BYTES`                                                                                                                                                                   | Per-file upload limit; default 32 GiB, ceiling just under 80 GiB                                                                                                                                          |
 | `DRIVE_CLIENT_MINIMUMS`                                                                                                                                                                  | Optional. The oldest client version the Drive API still serves, per client name, as product versions. See [Client minimums](#client-minimums).                                                            |
+| `DRIVE_PAST_KEYS_ENABLED`                                                                                                                                                                | Optional, off by default. Leave it off: not every app is ready for it, and it stays on once it was on. See [Earlier versions in a key change](#earlier-versions-in-a-key-change).                         |
 | `STORAGE_REPLICA_ENDPOINT`, `STORAGE_REPLICA_REGION`, `STORAGE_REPLICA_BUCKET`, `STORAGE_REPLICA_ACCESS_KEY_ID`, `STORAGE_REPLICA_SECRET_ACCESS_KEY`, `STORAGE_REPLICA_FORCE_PATH_STYLE` | Optional second bucket the worker copies every object to; set all or none. Only the worker receives these settings                                                                                        |
 | `STORAGE_COLD_CLASS`                                                                                                                                                                     | Optional. The provider's infrequent-access storage class as the S3 API spells it (`STANDARD_IA` on R2 and AWS). Worker only. See [Cold storage](#cold-storage).                                           |
 | `DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL`                                                                                                                                                        | Optional ISO timestamp. Until then the worker skips the orphan sweep. Worker only. See [After restoring the database](#after-restoring-the-database-from-a-backup).                                       |
@@ -1744,6 +1745,28 @@ Browsers upload to and download from the bucket directly, through presigned URLs
 - Clients from before 1.0.0 sent a protocol number (`ios/3`). They count as older than any product-version minimum.
 - Clients with no entry are served whatever their version.
 - Whole-number minimums written before 1.0.0 (`web/3`) still work as they did for those old clients, and every product-version client passes them. The server logs a deprecation warning at startup: replace them with product versions.
+
+#### Earlier versions in a key change
+
+When someone loses access to a folder, the folder and all in it get new keys. As things are, every earlier version of every file in it is sealed again too. With `DRIVE_PAST_KEYS_ENABLED=true` the earlier versions stay as they are and each file takes its past keys along, so a file with many versions costs no more than one with few.
+
+**Once you have turned it on, go forward, not back:** leave it on, and don't go back to a release that doesn't have it.
+
+- **Leave it off for now.** The phone apps can't do it yet. Once it is on, an app that can't is refused every key change (426, "Update HushOS to finish this."). It works as before otherwise. The change stays open until an app that can finishes it.
+- **If it is turned off anyway,** nothing is lost and every version still opens:
+    - A file that has past keys goes on with them, on or off. An app that can't take them along is refused when it comes to such a file (409, `unsupported`), and nothing of the file changes.
+    - Every other file goes the old way, by any app.
+- **While a key change runs** it can be turned on or off. Each file is changed whole in one transaction, one way or the other. An app that read a file's work before and sends it after is told to read it again, and goes on by itself.
+- **If you go back to an earlier release anyway,** the database lets it change no keys of a file that has past keys, since earlier versions there couldn't be opened. Until you go forward again:
+    - A key change that comes to such a file fails there (500) and stays open. Nobody can save or add anything in what the change hasn't reached.
+    - None of that file's earlier versions can be restored, and those under a past key don't open.
+    - Everything else works.
+
+    How many files that concerns; with none, you can go back as from any release:
+
+    ```sql
+    select count(distinct node_id) from drive_history_keys;
+    ```
 
 #### Cold storage
 
@@ -2669,6 +2692,12 @@ To roll back to the previous release:
 - The new table's foreign keys hold off writes to `workspaces`, `drive_nodes` and `users` until the migration commits: milliseconds, since the table is empty. Each waits at most five seconds (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
 - The worker is what empties such a link once its end date has passed: it looks once a minute (`drive.end-add-links`). The web server only refuses it, so while the worker is down the row keeps what it held.
 - Rolling back can leave the table: the previous release never reads it.
+
+#### Earlier versions in a key change (`20261223020813_past_keys`)
+
+- Adds `drive_history_keys` and `drive_replaced_history`, three columns to `file_versions`, and three triggers on `file_versions` and `drive_nodes`. No row is read or rewritten.
+- Writes of `workspaces` and `drive_nodes`, and every use of `file_versions`, wait until drizzle's single transaction commits: milliseconds.
+- Containers of the previous release can run beside the new ones. Turn on `DRIVE_PAST_KEYS_ENABLED` only once none is left, and read [Earlier versions in a key change](#earlier-versions-in-a-key-change) first: after that, go forward, not back.
 
 #### Stored account keys sealed (`20261222053518_account_key_seal`)
 

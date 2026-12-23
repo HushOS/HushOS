@@ -1,0 +1,292 @@
+import { sealVersion } from '@hushos/crypto/drive';
+import { historyKeyId } from '@hushos/crypto/history';
+import { newId } from '@hushos/crypto/ids';
+import { metadataStatement } from '@hushos/crypto/signatures';
+import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import type * as dbHelpers from '../../../../../packages/db/test/helpers';
+import type * as historyDevice from '../../../../../packages/db/test/history-device';
+import type * as dbSignatures from '../../../../../packages/db/src/signatures';
+import type * as keptDevice from '../../../../../packages/db/test/kept-device';
+import { loadEdge, type Edge } from '@/test/auth-edge.server';
+
+/*
+ * A key change that carries a file's past keys (docs/version-history-design.md 4), over the routes and their
+ * schemas: only for an app that says it knows them, and with nothing of them lost on the way, in or out.
+ */
+let edge: Edge;
+let helpers: typeof dbHelpers;
+let device: typeof historyDevice;
+let drives: typeof keptDevice;
+let signatures: typeof dbSignatures;
+
+beforeAll(async () => {
+    vi.stubEnv('DRIVE_PAST_KEYS_ENABLED', 'true');
+    edge = await loadEdge();
+    // After loadEdge: these open the database it chose.
+    helpers = await import('../../../../../packages/db/test/helpers');
+    device = await import('../../../../../packages/db/test/history-device');
+    drives = await import('../../../../../packages/db/test/kept-device');
+    signatures = await import('../../../../../packages/db/src/signatures');
+});
+beforeEach(() => edge.resetDatabase());
+afterAll(async () => {
+    await edge.closeDatabase();
+    vi.unstubAllEnvs();
+});
+
+const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+const raw = (value: string) => Buffer.from(value, 'base64url');
+
+/* A folder whose key change has started, with what `fill` put in it before: nothing is saved there after. */
+async function drive<T>(
+    fill: (
+        own: ReturnType<typeof keptDevice.driveOf>,
+        folder: keptDevice.Item,
+        userId: string,
+    ) => Promise<T>,
+) {
+    const { personalWorkspaces } = edge.schema;
+    const who = await edge.account();
+    const cookie = (await edge.signIn(who)).session!;
+    await edge.db.execute(`delete from account_identities where user_id = '${who.userId}'`);
+    await helpers.createTestIdentity(who.userId);
+    const { workspaceId } = (await edge.db.select().from(personalWorkspaces)).find(
+        (row) => row.userId === who.userId,
+    )!;
+    const own = drives.driveOf(workspaceId, who.userId);
+    const root = await own.root();
+    const folder = await own.folder(root);
+    const filled = await fill(own, folder, who.userId);
+    const as = {
+        cookie,
+        api: '/api/drive',
+        headers: { 'hushos-client': 'web/1.16.0' },
+    };
+    const call = (method: Parameters<Edge['call']>[0], path: string, body?: object) =>
+        edge.call(method, path, body, as);
+    const path = `/nodes/${folder.id}/rotation`;
+    const started = await call('POST', path, { workspaceId });
+    expect(started.status).toBe(200);
+    const { targetEpoch: epoch } = started.body.rotation;
+    return { who, own, workspaceId, root, folder, call, path, epoch, filled };
+}
+
+test('an app that doesn’t say it knows past keys is told to update, wherever a key change asks', async () => {
+    const { call, path, workspaceId, folder } = await drive(async () => {});
+    const asked: ['GET' | 'POST', string, object?][] = [
+        ['GET', `${path}/work?workspaceId=${workspaceId}`],
+        ['POST', `${path}/items`, { workspaceId, items: [folder.id] }],
+        [
+            'POST',
+            `${path}/nodes`,
+            {
+                workspaceId,
+                nodes: [
+                    {
+                        id: folder.id,
+                        changeSeq: 1,
+                        parentKeyEpoch: 1,
+                        keyEnvelope: b64(new Uint8Array(72)),
+                        rotated: null,
+                    },
+                ],
+            },
+        ],
+    ];
+    for (const [method, route, body] of asked) {
+        const { status, body: said } = await call(method, route, body);
+        expect([status, said]).toMatchObject([
+            426,
+            { code: 'unsupported', message: 'Update HushOS to finish this.' },
+        ]);
+    }
+    const { status, body } = await call(
+        'GET',
+        `${path}/work?workspaceId=${workspaceId}&pastKeys=1`,
+    );
+    expect([status, body.nodes.length]).toEqual([200, 1]);
+});
+
+describe('one that knows them', () => {
+    test('gets a file’s past whole, hands it back sealed again, and reads and restores what is under it', async () => {
+        const { who, own, workspaceId, root, folder, call, path, epoch, filled } = await drive(
+            async (its, into, by) => {
+                const item = await its.file(into);
+                return {
+                    item,
+                    past: await device.older(its, item, by),
+                    unnamed: await device.older(its, item, by, { unnamed: true }),
+                };
+            },
+        );
+        const { item, past, unnamed } = filled;
+        const sign = helpers.signerFor(who.userId).sign;
+        const versionSigned = async (nodeId: string, id: string, contentKeyEnvelope: Buffer) => {
+            const row = (await device.versionsOf(nodeId)).find((version) => version.id === id)!;
+            return sign(
+                signatures.versionStatement({
+                    workspaceId,
+                    nodeId,
+                    versionId: id,
+                    objectId: row.objectId!,
+                    contentSuite: 2,
+                    contentKeyEnvelope,
+                }),
+            );
+        };
+        /* Both items, the folder first, as the apps walk them. */
+        const send = async (node: any, now: typeof folder, parent: typeof folder) => {
+            const next = drives.garbage(32);
+            const name = b64(await own.named(node.id, next, node.metadataVersion, 'Name'));
+            const signature = sign(
+                Buffer.from(
+                    await metadataStatement(
+                        {
+                            workspaceId,
+                            nodeId: node.id,
+                            kind: node.kind,
+                            metadataVersion: node.metadataVersion,
+                        },
+                        raw(name),
+                    ),
+                ),
+            );
+            const history = node.history && {
+                entries: node.history.entries.map((entry: any) => ({
+                    ...entry,
+                    keyId: raw(entry.keyId),
+                    keyEnvelope: entry.keyEnvelope && raw(entry.keyEnvelope),
+                })),
+                open: node.history.open.map((key: any) => ({
+                    ...key,
+                    keyId: raw(key.keyId),
+                    listed: key.listed && raw(key.listed),
+                })),
+                unnamed: node.history.unnamed,
+            };
+            const ring =
+                node.kind === 'file'
+                    ? await device.ringOf(own, now, who.userId, { key: next, epoch }, history)
+                    : null;
+            const resealed = await own.resealed(now, next);
+            const answer = await call('POST', `${path}/nodes?pastKeys=1`, {
+                workspaceId,
+                nodes: [
+                    {
+                        id: node.id,
+                        changeSeq: node.changeSeq,
+                        parentKeyEpoch: parent.epoch,
+                        keyEnvelope: b64(await own.wrapped(node.id, next, epoch, parent)),
+                        rotated: {
+                            metadataEnvelope: name,
+                            metadataSignature: b64(signature),
+                            versions: await Promise.all(
+                                resealed.map(async (version) => ({
+                                    id: version.id,
+                                    contentKeyEnvelope: b64(version.contentKeyEnvelope),
+                                    signature: b64(
+                                        await versionSigned(
+                                            node.id,
+                                            version.id,
+                                            version.contentKeyEnvelope,
+                                        ),
+                                    ),
+                                })),
+                            ),
+                            shares: [],
+                            links: [],
+                            unsealableLinks: [],
+                            ring: ring && {
+                                keyId: b64(ring.keyId),
+                                entries: ring.entries.map((entry) => ({
+                                    keyId: b64(entry.keyId),
+                                    keyEnvelope: entry.keyEnvelope && b64(entry.keyEnvelope),
+                                })),
+                                closes: ring.closes.map((close) => ({
+                                    keyId: b64(close.keyId),
+                                    signature: b64(close.signature),
+                                })),
+                                named: ring.named.map(({ versionId, key }) => ({
+                                    versionId,
+                                    key: key && { id: b64(key.id), epoch: key.epoch },
+                                })),
+                            },
+                        },
+                    },
+                ],
+            });
+            expect(answer).toMatchObject({
+                status: 200,
+                body: { results: [{ id: node.id, status: 'ok' }] },
+            });
+            return { id: node.id as string, key: next as Uint8Array, epoch };
+        };
+        const work = () =>
+            call('GET', `${path}/work?workspaceId=${workspaceId}&pastKeys=1`).then((r) => r.body);
+        const top = (await work()).nodes.find((node: any) => node.id === folder.id);
+        const above = await send(top, folder, root);
+        const file = (await work()).nodes.find((node: any) => node.id === item.id);
+        expect(file.history.unnamed).toEqual([unnamed.id]);
+        const now = await send(file, item, above);
+        expect((await work()).done).toBe(true);
+
+        for (const each of [past, unnamed]) {
+            const read = await device.readsPast(own, now, each);
+            expect([b64(read.contentKey), read.listed]).toEqual([b64(each.contentKey), true]);
+        }
+        const { body } = await call('GET', `/nodes/${item.id}/history?workspaceId=${workspaceId}`);
+        expect(body.versions.map((version: any) => version.keyId !== null)).toEqual([
+            true,
+            true,
+            true,
+        ]);
+        expect(body.pastKeys).toHaveLength(1);
+        // Whose list it is and by which of their keys: its signature covers both.
+        expect(body.pastKeys[0].signer).toEqual({ id: who.userId, keyVersion: 1 });
+        expect(raw(body.pastKeys[0].listed)).toHaveLength(64);
+
+        // Restored: `past`'s bytes, under a new record that the file's own key opens.
+        const { id: version, seed: versionIdSeed } = await newId('version', workspaceId);
+        const { objectId } = body.versions.find((each: any) => each.id === past.id);
+        const contentKeyEnvelope = Buffer.from(
+            await sealVersion(
+                { contentKey: past.contentKey, plaintextSize: 10, thumbnailBytes: 0 },
+                now.key,
+                { workspaceId, nodeId: item.id, versionId: version, objectId, suite: 2 },
+            ),
+        );
+        const row = await drives.rowOf(item.id);
+        const restored = await call('POST', `/workspaces/${workspaceId}/versions/restore`, {
+            files: [
+                {
+                    nodeId: item.id,
+                    changeSeq: row.changeSeq,
+                    fromVersionId: past.id,
+                    expectedVersionId: row.currentVersionId,
+                    versionId: version,
+                    versionIdSeed,
+                    contentKeyEnvelope: b64(contentKeyEnvelope),
+                    keyId: b64(await historyKeyId(now.key)),
+                    versionSignature: b64(
+                        sign(
+                            signatures.versionStatement({
+                                workspaceId,
+                                nodeId: item.id,
+                                versionId: version,
+                                objectId,
+                                contentSuite: 2,
+                                contentKeyEnvelope,
+                            }),
+                        ),
+                    ),
+                },
+            ],
+        });
+        expect(restored).toMatchObject({
+            status: 200,
+            body: { results: [{ status: 'restored', node: { currentVersion: { objectId } } }] },
+        });
+        const [kept] = (await device.versionsOf(item.id)).filter((each) => each.id === version);
+        expect(kept!.keyId).not.toBeNull();
+    });
+});

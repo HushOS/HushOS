@@ -74,6 +74,8 @@ import {
     trashResponse,
     uploadStateResponse,
     versionsResponse,
+    historyResponse,
+    restoreVersionsResponse,
     workspaceResponse,
 } from '@/lib/api/drive-responses.server';
 import { loadApi, type ApiRoute } from '@/test/api-app';
@@ -827,6 +829,58 @@ const cases: Record<string, Case> = {
         stray: (v) => v.versions.flatMap((x: any) => [x, x.rekey].filter(Boolean)),
         required: ['versions', (v) => delete v.versions[0].contentNonce],
     },
+    'GET /drive/nodes/:id/history': {
+        schema: historyResponse,
+        samples: {
+            page: {
+                versions: [
+                    {
+                        ...nodes.rekeyed.currentVersion!,
+                        current: true,
+                        supersededAt: null,
+                        createdAt: iso(9),
+                        mayDelete: true,
+                        keyId: b64(16),
+                        keyEpoch: 7,
+                    },
+                    {
+                        ...nodes.legacyFile.currentVersion!,
+                        id: shareId,
+                        current: false,
+                        supersededAt: iso(9),
+                        createdAt: iso(7),
+                        mayDelete: false,
+                        keyId: null,
+                        keyEpoch: null,
+                    },
+                ],
+                pastKeys: [
+                    {
+                        keyId: b64(16),
+                        keyEnvelope: b64(136),
+                        keyEpoch: 7,
+                        listed: b64(64),
+                        signer: { id: owner, keyVersion: 1 },
+                        signature: b64(64),
+                    },
+                    {
+                        keyId: b64(16),
+                        keyEnvelope: null,
+                        keyEpoch: 7,
+                        listed: '',
+                        signer: { id: owner, keyVersion: 1 },
+                        signature: b64(64),
+                    },
+                ],
+                nextCursor: shareId,
+            } satisfies Reply<typeof drive.listHistory>,
+        },
+        stray: (v) =>
+            [...v.versions, ...v.pastKeys].flatMap((x: any) =>
+                [x, x.rekey, x.keyEnvelope !== undefined && x.signer].filter(Boolean),
+            ),
+        required: ['page', (v) => delete v.pastKeys[0].listed],
+    },
     'GET /drive/nodes/:id/shares': {
         schema: nodeSharesResponse,
         samples: {
@@ -1395,6 +1449,24 @@ const cases: Record<string, Case> = {
         stray: (v) => v.results,
         required: ['results', (v) => delete v.results[1].reason],
     },
+    'POST /drive/workspaces/:id/versions/restore': {
+        schema: restoreVersionsResponse,
+        samples: {
+            results: {
+                results: [
+                    { id: fileId, status: 'restored', node: nodes.rekeyed },
+                    {
+                        id: rootId,
+                        status: 'refused',
+                        reason: 'stale',
+                        message: 'This file changed. Try again.',
+                    },
+                ],
+            } satisfies Reply<typeof drive.restoreVersions>,
+        },
+        stray: (v) => [...v.results, v.results[0].node],
+        required: ['results', (v) => delete v.results[1].reason],
+    },
     'POST /drive/workspaces/:id/purge-batch': {
         schema: purgeBatchResponse,
         samples: {
@@ -1836,6 +1908,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'GET /api/drive/shares/given': sharesGivenResponse,
     'GET /api/drive/nodes/:id/children': listingResponse,
     'GET /api/drive/nodes/:id/versions': versionsResponse,
+    'GET /api/drive/nodes/:id/history': historyResponse,
     'GET /api/drive/nodes/:id/shares': nodeSharesResponse,
     'GET /api/drive/nodes/:id/links': nodeLinksResponse,
     'GET /api/drive/workspaces/:id/documents/:kind': documentResponse,
@@ -1883,6 +1956,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/drive/nodes/:id/restore': nodeResponse,
     'POST /api/drive/workspaces/:id/trash-batch': trashBatchResponse,
     'POST /api/drive/workspaces/:id/restore-batch': restoreBatchResponse,
+    'POST /api/drive/workspaces/:id/versions/restore': restoreVersionsResponse,
     'POST /api/drive/workspaces/:id/purge-batch': purgeBatchResponse,
     'POST /api/drive/uploads': beginUploadResponse,
     'GET /api/drive/uploads/:id': uploadStateResponse,

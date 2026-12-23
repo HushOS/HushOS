@@ -301,6 +301,15 @@ export const fileVersions = pgTable(
          * folder, and the file may have been moved out of there.
          */
         writerLink: uuid('writer_link'),
+        /*
+         * Which of the file's keys its record is sealed under (docs/version-history-design.md 4), and that
+         * key's epoch, which a re-keyed record's statement names. Null: from an app that doesn't say, or
+         * before there were past keys. The next key change names it.
+         */
+        keyId: bytea('key_id'),
+        keyEpoch: integer('key_epoch'),
+        // Named, or left without a name, by a member's batch that no manager's device has compared yet.
+        keyIdWaits: boolean('key_id_waits').notNull().default(false),
         status: text().notNull().$type<'pending' | 'ready' | 'purged'>().default('pending'),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
         readyAt: timestamp('ready_at', { withTimezone: true }),
@@ -319,6 +328,10 @@ export const fileVersions = pgTable(
         index('file_versions_superseded_idx')
             .on(table.workspaceId, table.supersededAt)
             .where(sql`superseded_at is not null and purged_at is null`),
+        check(
+            'file_versions_key_id_valid',
+            sql`(${table.keyId} is null) = (${table.keyEpoch} is null) and (${table.keyId} is null or (octet_length(${table.keyId}) = 16 and ${table.keyEpoch} >= 1))`,
+        ),
         check('file_versions_status_valid', sql`${table.status} in ('pending', 'ready', 'purged')`),
         check(
             'file_versions_envelope_valid',
@@ -335,6 +348,47 @@ export const fileVersions = pgTable(
         check(
             'file_versions_origin_valid',
             sql`(${table.originEnvelope} is null and ${table.originKeyEnvelope} is null and ${table.originSignerId} is null and ${table.originSignature} is null and ${table.rekeySignature} is null) or (${table.originEnvelope} is not null and ${table.originSignerId} is not null and ${table.originKeyEnvelope} is not null and ${table.originSignature} is not null and ${table.rekeySignature} is not null and ${table.contentKeyEnvelope} is not null and octet_length(${table.originEnvelope}) in (${bytes(SIZES.versionEnvelope[1])}, ${bytes(SIZES.versionEnvelope[3])}) and octet_length(${table.originEnvelope}) = octet_length(${table.contentKeyEnvelope}) and octet_length(${table.originKeyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and octet_length(${table.originSignature}) = ${bytes(SIZES.writerSignature[1])} and octet_length(${table.rekeySignature}) = ${bytes(SIZES.writerSignature[1])})`,
+        ),
+    ],
+);
+
+/*
+ * A file's past keys, each sealed under its present one with the digests of the lists that close it: one for
+ * every key an earlier version is still under (docs/version-history-design.md 4). `listed` has 32 bytes for each
+ * signed version there was under the key when a key change ended it, those deleted since included, and one account
+ * of those that may signed it, once. Never a folder's: its past key opens what was moved out of it.
+ */
+export const driveHistoryKeys = pgTable(
+    'drive_history_keys',
+    {
+        nodeId: uuid('node_id')
+            .notNull()
+            .references(() => driveNodes.id, { onDelete: 'cascade' }),
+        keyId: bytea('key_id').notNull(),
+        workspaceId: uuid('workspace_id')
+            .notNull()
+            .references(() => workspaces.id, { onDelete: 'cascade' }),
+        // Null for a key no device had so far: somebody named one that never was.
+        keyEnvelope: bytea('key_envelope'),
+        // The file's epoch it was sealed at. Behind the file's own where a device had no key that opens it.
+        keyEpoch: integer('key_epoch').notNull(),
+        // As a file's own, while a key change runs.
+        prevKeyEnvelope: bytea('prev_key_envelope'),
+        prevKeyEpoch: integer('prev_key_epoch'),
+        listed: bytea().notNull(),
+        // Plain ids: a list outlives its signer's account.
+        signerId: uuid('signer').notNull(),
+        signerKeyVersion: integer('signer_key_version').notNull(),
+        signature: bytea().notNull(),
+        // Closed by a member's batch that no manager's device has compared yet.
+        waits: boolean().notNull().default(false),
+    },
+    (table) => [
+        primaryKey({ columns: [table.nodeId, table.keyId] }),
+        index('drive_history_keys_workspace_idx').on(table.workspaceId),
+        check(
+            'drive_history_keys_valid',
+            sql`octet_length(${table.keyId}) = 16 and octet_length(${table.listed}) % 32 = 0 and octet_length(${table.signature}) = ${bytes(SIZES.writerSignature[1])} and ${table.signerKeyVersion} >= 1 and ${table.keyEpoch} >= 1 and (${table.keyEnvelope} is null or octet_length(${table.keyEnvelope}) = ${bytes(SIZES.historyEntry)}) and (${table.prevKeyEnvelope} is null) = (${table.prevKeyEpoch} is null) and (${table.prevKeyEnvelope} is null or (octet_length(${table.prevKeyEnvelope}) = ${bytes(SIZES.historyEntry)} and ${table.prevKeyEpoch} >= 1))`,
         ),
     ],
 );
@@ -1114,6 +1168,30 @@ export const driveReplacedParts = pgTable(
                 when 'name' then ${table.metadataVersion} is not null and ${table.versionId} is null
                 when 'version' then ${table.metadataVersion} is null and ${table.versionId} is not null
                 else false end`,
+        ),
+    ],
+);
+
+/* The entries of a file's past keys as they were, sealed under its key at `key_epoch`: the first since it was confirmed. */
+export const driveReplacedHistory = pgTable(
+    'drive_replaced_history',
+    {
+        nodeId: uuid('node_id')
+            .notNull()
+            .references(() => driveNodes.id, { onDelete: 'cascade' }),
+        keyId: bytea('key_id').notNull(),
+        workspaceId: uuid('workspace_id')
+            .notNull()
+            .references(() => workspaces.id, { onDelete: 'cascade' }),
+        keyEpoch: integer('key_epoch').notNull(),
+        keyEnvelope: bytea('key_envelope').notNull(),
+    },
+    (table) => [
+        primaryKey({ columns: [table.nodeId, table.keyId] }),
+        index('drive_replaced_history_workspace_idx').on(table.workspaceId),
+        check(
+            'drive_replaced_history_valid',
+            sql`octet_length(${table.keyId}) = 16 and octet_length(${table.keyEnvelope}) = ${bytes(SIZES.historyEntry)} and ${table.keyEpoch} >= 1`,
         ),
     ],
 );

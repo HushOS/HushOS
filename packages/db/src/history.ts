@@ -1,0 +1,441 @@
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import type { Tx } from './drive';
+import { uuids } from './kept';
+import { accountIdentities, driveHistoryKeys, fileVersions } from './schema';
+import { digest, historyListStatement, listedVersion, verifySignature } from './signatures';
+
+/*
+ * A file's past keys in a key change (docs/version-history-design.md 4). The change seals the present version again
+ * and leaves the earlier ones as they are, each under the key its row names. For every such key the batch brings the
+ * key sealed under the file's new one, and a signed list of the versions under it when it was ended, once.
+ *
+ * The server can open none of it. What it holds a batch to: every earlier version has a key named, or is said to
+ * open with none; the entries are for exactly the keys that are named; and each list is of the versions that are
+ * there, signed by whoever sends it.
+ */
+
+const LISTED_BYTES = 32;
+export const KEY_ID_BYTES = 16;
+
+/* An earlier version, or a present one that goes along as it is. */
+type Earlier = {
+    node_id: string;
+    id: string;
+    object_id: string;
+    content_suite: number;
+    content_key_envelope: Buffer;
+    signer: string | null;
+    signature: Buffer | null;
+    rekey_signature: Buffer | null;
+    key_id: Buffer | null;
+    key_epoch: number | null;
+    key_id_waits: boolean;
+};
+type EntryRow = {
+    node_id: string;
+    key_id: Buffer;
+    key_envelope: Buffer | null;
+    key_epoch: number;
+    waits: boolean;
+};
+
+const named = (keyId: Uint8Array) => Buffer.from(keyId).toString('base64url');
+
+async function earlierOf(tx: Tx, nodeIds: readonly string[]) {
+    const { rows } = await tx.execute<Earlier>(sql`
+        select v.node_id, v.id, v.object_id, o.content_suite, v.content_key_envelope, v.signer, v.signature,
+               v.rekey_signature, v.key_id, v.key_epoch, v.key_id_waits
+        from file_versions v join drive_objects o on o.id = v.object_id
+        where v.node_id = any(${uuids(nodeIds)}) and v.status = 'ready' and v.superseded_at is not null
+        order by v.node_id, v.id`);
+    return rows;
+}
+async function entriesOf(tx: Tx, nodeIds: readonly string[]) {
+    const { rows } = await tx.execute<EntryRow>(sql`
+        select node_id, key_id, key_envelope, key_epoch, waits from drive_history_keys
+        where node_id = any(${uuids(nodeIds)}) order by node_id, key_id`);
+    return rows;
+}
+
+/* What is on the list of some versions: in the order of the bytes, so that everybody makes the same one. */
+export function listOf(versions: readonly Earlier[]) {
+    return Buffer.concat(
+        versions
+            .map((version) =>
+                listedVersion({
+                    versionId: version.id,
+                    objectId: version.object_id,
+                    contentSuite: version.content_suite,
+                    contentKeyEnvelope: version.content_key_envelope,
+                    signerId: version.signer,
+                    signature: version.signature,
+                    rekeySignature: version.rekey_signature,
+                }),
+            )
+            .filter((entry) => entry !== null)
+            .sort((a, b) => a.compare(b)),
+    );
+}
+
+/* A key that an earlier version is under and no list closes yet. */
+export type OpenKey = {
+    keyId: Buffer;
+    count: number;
+    digest: string;
+    /* The list itself, where the file has versions whose key isn't known: the device adds those it finds under it. */
+    listed: Buffer | null;
+};
+export type HistoryWork = {
+    entries: {
+        keyId: Buffer;
+        keyEnvelope: Buffer | null;
+        /* The epoch of the key it is sealed under. */
+        keyEpoch: number;
+        /* The past key's own, as a version under it names it: for another version found under it. */
+        ofEpoch: number | null;
+    }[];
+    open: OpenKey[];
+    /* The earlier versions nobody has named the key of: with the present one, those the work has whole. */
+    unnamed: string[];
+};
+/* What a key change needs of these files besides their present versions, by file; nothing for one without a past. */
+export async function historyWork(tx: Tx, nodeIds: readonly string[]) {
+    const out = new Map<string, HistoryWork>();
+    if (!nodeIds.length) return out;
+    const of = (nodeId: string) => {
+        let work = out.get(nodeId);
+        if (!work) out.set(nodeId, (work = { entries: [], open: [], unnamed: [] }));
+        return work;
+    };
+    const entries = await entriesOf(tx, nodeIds);
+    const closed = new Set(entries.map((entry) => `${entry.node_id}:${named(entry.key_id)}`));
+    for (const entry of entries)
+        of(entry.node_id).entries.push({
+            keyId: entry.key_id,
+            keyEnvelope: entry.key_envelope,
+            keyEpoch: entry.key_epoch,
+            ofEpoch: null,
+        });
+    const under = new Map<string, Earlier[]>();
+    for (const version of await earlierOf(tx, nodeIds)) {
+        const work = of(version.node_id);
+        if (version.key_id === null) {
+            work.unnamed.push(version.id);
+            continue;
+        }
+        const key = `${version.node_id}:${named(version.key_id)}`;
+        if (!closed.has(key)) under.set(key, [...(under.get(key) ?? []), version]);
+        else
+            for (const entry of work.entries)
+                if (entry.keyId.equals(version.key_id)) entry.ofEpoch ??= version.key_epoch;
+    }
+    for (const versions of under.values()) {
+        const work = of(versions[0]!.node_id);
+        const listed = listOf(versions);
+        work.open.push({
+            keyId: versions[0]!.key_id!,
+            count: listed.length / LISTED_BYTES,
+            digest: digest(listed),
+            listed: work.unnamed.length ? listed : null,
+        });
+    }
+    return out;
+}
+
+/* What a batch says of a file's past, beside its present version. */
+export type RingInput = {
+    /* The name of the key the batch gives the file. */
+    keyId: Buffer;
+    /* One for each past key; without an envelope where the device has no such key. */
+    entries: readonly { keyId: Buffer; keyEnvelope: Buffer | null }[];
+    /* The lists of the keys that had none, signed by the sender. */
+    closes: readonly { keyId: Buffer; signature: Buffer }[];
+    /* The versions whose key the work didn't name: the one that opens each, or null where none does. */
+    named: readonly { versionId: string; key: { id: Buffer; epoch: number } | null }[];
+};
+export type RingPlan = {
+    input: RingInput;
+    entries: { keyId: Buffer; keyEnvelope: Buffer | null; had: boolean }[];
+    closes: Map<string, { listed: Buffer; signature: Buffer }>;
+    signerKeyVersion: number;
+};
+export type RingRefusal = 'stale' | 'bad-signature' | 'unsupported';
+
+const once = (ids: readonly string[]) => new Set(ids).size === ids.length;
+
+/*
+ * A batch's ring against the rows, with nothing written yet. `stale`: it isn't of the versions and keys that are
+ * here, and the device reads again.
+ */
+export async function planRing(
+    tx: Tx,
+    input: {
+        workspaceId: string;
+        nodeId: string;
+        /* The file's epoch before the batch. */
+        keyEpoch: number;
+        ring: RingInput;
+        signer: { userId: string; key: Uint8Array };
+        /* The owner of the drive, or someone who manages the family: what waits may be put right. */
+        holder: boolean;
+    },
+): Promise<RingPlan | RingRefusal> {
+    const { workspaceId, nodeId, ring, signer, holder } = input;
+    const versions = await earlierOf(tx, [nodeId]);
+    const byId = new Map(versions.map((version) => [version.id, version]));
+    const names = new Map(ring.named.map((each) => [each.versionId.toLowerCase(), each.key]));
+    if (!once(ring.named.map((each) => each.versionId.toLowerCase()))) return 'stale';
+    for (const [id, key] of names) {
+        const version = byId.get(id);
+        if (!version) return 'stale';
+        // One named already stays so, but for a name that nobody who may has compared yet.
+        if (version.key_id !== null && !version.key_id_waits) return 'stale';
+        if (version.key_id !== null && !holder) return 'unsupported';
+        if (key && (key.epoch < 1 || key.epoch > input.keyEpoch)) return 'stale';
+    }
+    if (versions.some((version) => version.key_id === null && !names.has(version.id)))
+        return 'stale';
+    const under = new Map<string, Earlier[]>();
+    for (const version of versions) {
+        const key = names.has(version.id) ? names.get(version.id)?.id : version.key_id;
+        if (key) under.set(named(key), [...(under.get(named(key)) ?? []), version]);
+    }
+    // A past key is never the present one.
+    if (under.has(named(ring.keyId))) return 'stale';
+    const sent = new Set(ring.entries.map((entry) => named(entry.keyId)));
+    const had = new Map((await entriesOf(tx, [nodeId])).map((row) => [named(row.key_id), row]));
+    // One there is goes along though nothing is under it any more: what was replaced may name it, and a
+    // release from before past keys leaves it as it deletes the last version under it.
+    if (sent.size !== ring.entries.length) return 'stale';
+    if ([...sent].some((key) => !under.has(key) && !had.has(key))) return 'stale';
+    if ([...under.keys()].some((key) => !sent.has(key))) return 'stale';
+
+    if (!once(ring.closes.map((each) => named(each.keyId)))) return 'stale';
+    const [identity] = ring.closes.length
+        ? await tx
+              .select({ keyVersion: accountIdentities.keyVersion })
+              .from(accountIdentities)
+              .where(eq(accountIdentities.userId, signer.userId))
+        : [];
+    const signerKeyVersion = identity?.keyVersion ?? 0;
+    const closes: RingPlan['closes'] = new Map();
+    for (const { keyId, signature } of ring.closes) {
+        const key = named(keyId);
+        const there = under.get(key);
+        if (!there) return 'stale';
+        const row = had.get(key);
+        // A list is made once, but for one that nobody who may has compared yet.
+        if (row && !row.waits) return 'stale';
+        if (row && !holder) return 'unsupported';
+        const listed = listOf(there);
+        const statement = historyListStatement({
+            workspaceId,
+            nodeId,
+            keyId,
+            signerId: signer.userId,
+            signerKeyVersion,
+            listed,
+        });
+        if (!verifySignature(signer.key, statement, signature)) return 'bad-signature';
+        closes.set(key, { listed, signature });
+    }
+    if ([...under.keys()].some((key) => !had.has(key) && !closes.has(key))) return 'stale';
+    return {
+        input: ring,
+        entries: ring.entries.map((entry) => ({ ...entry, had: had.has(named(entry.keyId)) })),
+        closes,
+        signerKeyVersion,
+    };
+}
+
+/*
+ * Before planRing's batch overwrites anything of a file in a family, sent by someone who doesn't manage it: the
+ * entries it replaces, the first of each since the file was last confirmed (kept.ts, keepReplaced, keeps the rest).
+ */
+export async function keepReplacedHistory(tx: Tx, nodeId: string, plan: RingPlan) {
+    const replaced = plan.entries.filter((entry) => entry.had && entry.keyEnvelope);
+    if (!replaced.length) return;
+    await tx.execute(sql`
+        insert into drive_replaced_history (node_id, key_id, workspace_id, key_epoch, key_envelope)
+        select node_id, key_id, workspace_id, key_epoch, key_envelope from drive_history_keys
+        where node_id = ${nodeId} and key_envelope is not null
+          and ${inArray(
+              driveHistoryKeys.keyId,
+              replaced.map((entry) => entry.keyId),
+          )}
+        on conflict do nothing`);
+}
+
+/* The entries and lists of these past keys of a file, for whoever opens the versions under them. */
+export async function pastKeysOf(tx: Tx, nodeId: string, keyIds: readonly Buffer[]) {
+    if (!keyIds.length) return [];
+    return tx
+        .select({
+            keyId: driveHistoryKeys.keyId,
+            keyEnvelope: driveHistoryKeys.keyEnvelope,
+            keyEpoch: driveHistoryKeys.keyEpoch,
+            listed: driveHistoryKeys.listed,
+            signerId: driveHistoryKeys.signerId,
+            signerKeyVersion: driveHistoryKeys.signerKeyVersion,
+            signature: driveHistoryKeys.signature,
+        })
+        .from(driveHistoryKeys)
+        .where(
+            and(eq(driveHistoryKeys.nodeId, nodeId), inArray(driveHistoryKeys.keyId, [...keyIds])),
+        )
+        .orderBy(driveHistoryKeys.keyId);
+}
+
+/*
+ * Which files a key change carries past keys of: `every` one, or only those that have some already
+ * (`held`). A file that has some can't go the old way any more, whatever the server is set to since.
+ */
+export type PastKeys = 'every' | 'held';
+
+/* Those of the files with anything under a key that isn't its file's own any more. */
+export async function withPastKeys(tx: Tx, nodeIds: readonly string[]) {
+    if (!nodeIds.length) return [];
+    const { rows } = await tx.execute<{ id: string }>(
+        sql`select distinct node_id as id from drive_history_keys where node_id = any(${uuids(nodeIds)})`,
+    );
+    return rows.map((row) => row.id);
+}
+export const hasPastKeys = async (tx: Tx, nodeId: string) =>
+    (await withPastKeys(tx, [nodeId])).length > 0;
+
+/*
+ * Said in the transaction before a file with past keys gets another key: the database takes that only from a release
+ * that says so (the triggers in the migration 20261223020813_past_keys).
+ */
+export async function carriesPastKeys(tx: Tx) {
+    await tx.execute(sql`select set_config('hushos.carries_past_keys', 'yes', true)`);
+}
+
+/* The batch's ring written: `waits` for one a manager's device has still to compare. */
+export async function writeRing(
+    tx: Tx,
+    input: {
+        workspaceId: string;
+        nodeId: string;
+        /* The epoch the file has with the batch. */
+        epoch: number;
+        signerId: string;
+        waits: boolean;
+    },
+    plan: RingPlan,
+) {
+    const { workspaceId, nodeId, waits } = input;
+    for (const entry of plan.entries) {
+        const at = and(
+            eq(driveHistoryKeys.nodeId, nodeId),
+            eq(driveHistoryKeys.keyId, entry.keyId),
+        );
+        const close = plan.closes.get(named(entry.keyId));
+        const list = close && {
+            listed: close.listed,
+            signature: close.signature,
+            signerId: input.signerId,
+            signerKeyVersion: plan.signerKeyVersion,
+        };
+        if (!entry.had)
+            await tx.insert(driveHistoryKeys).values({
+                nodeId,
+                keyId: entry.keyId,
+                workspaceId,
+                keyEnvelope: entry.keyEnvelope,
+                keyEpoch: input.epoch,
+                ...list!,
+                waits,
+            });
+        // One the device has no key for goes along as it is, under the key it is sealed with.
+        else if (entry.keyEnvelope || list)
+            await tx
+                .update(driveHistoryKeys)
+                .set({
+                    ...(entry.keyEnvelope
+                        ? {
+                              prevKeyEnvelope: sql`coalesce(${driveHistoryKeys.prevKeyEnvelope}, ${driveHistoryKeys.keyEnvelope})`,
+                              prevKeyEpoch: sql`case when ${driveHistoryKeys.prevKeyEnvelope} is not null then ${driveHistoryKeys.prevKeyEpoch} when ${driveHistoryKeys.keyEnvelope} is not null then ${driveHistoryKeys.keyEpoch} end`,
+                              keyEnvelope: entry.keyEnvelope,
+                              keyEpoch: input.epoch,
+                          }
+                        : {}),
+                    ...list,
+                })
+                .where(at);
+    }
+    for (const { versionId, key } of plan.input.named)
+        await tx
+            .update(fileVersions)
+            .set({
+                keyId: key?.id ?? null,
+                keyEpoch: key?.epoch ?? null,
+                // Without a name still, it waits on: a kept key this device hasn't got may open it.
+                keyIdWaits: key ? waits : sql`${fileVersions.keyIdWaits} or ${waits}`,
+            })
+            .where(and(eq(fileVersions.id, versionId), eq(fileVersions.nodeId, nodeId)));
+    await dropUnusedKeys(tx, [nodeId]);
+}
+
+/*
+ * The past keys nothing is under any more: their last version was deleted, or was given another key's name. They
+ * stay while the file waits to be compared, as everything that is kept of it does.
+ */
+export async function dropUnusedKeys(tx: Tx, nodeIds: readonly string[]) {
+    if (!nodeIds.length) return;
+    await tx.execute(sql`
+        delete from drive_history_keys k
+        where k.node_id = any(${uuids(nodeIds)})
+          and not exists (select 1 from file_versions v
+                          where v.node_id = k.node_id and v.key_id = k.key_id and v.status = 'ready')
+          and not exists (select 1 from drive_replaced_parts p where p.node_id = k.node_id)`);
+}
+
+/* As a key change finishes, with the files' own previous envelopes. */
+export async function dropPreviousEntries(tx: Tx, nodeIds: readonly string[]) {
+    await tx.execute(sql`
+        update drive_history_keys set prev_key_envelope = null, prev_key_epoch = null
+        where node_id = any(${uuids(nodeIds)}) and prev_key_envelope is not null`);
+}
+
+/*
+ * A file whose key goes back to the one from before the running change (freezeNodeIn): its entries go back with it.
+ * Those this change made are for keys it needs none for now; the next change makes them again.
+ */
+export async function previousEntriesBack(tx: Tx, nodeId: string, epoch: number) {
+    await tx.execute(sql`
+        delete from drive_history_keys
+        where node_id = ${nodeId} and prev_key_envelope is null and key_epoch > ${epoch}`);
+    await tx.execute(sql`
+        update drive_history_keys
+        set key_envelope = prev_key_envelope, key_epoch = prev_key_epoch, prev_key_envelope = null,
+            prev_key_epoch = null
+        where node_id = ${nodeId} and prev_key_envelope is not null`);
+}
+
+/* Whether anything of the past of the file `node` waits for a manager's device. */
+export const pastWaits = (node: SQL) => sql`(
+    exists (select 1 from drive_replaced_history r where r.node_id = ${node})
+    or exists (select 1 from drive_history_keys h where h.node_id = ${node} and h.waits)
+    or exists (select 1 from file_versions w where w.node_id = ${node} and w.key_id_waits))`;
+
+/* A manager's device compared these files with what was kept of them: nothing of their past waits any more. */
+export async function confirmHistory(tx: Tx, nodeIds: readonly string[]) {
+    if (!nodeIds.length) return;
+    const own = uuids(nodeIds);
+    await tx.execute(sql`delete from drive_replaced_history where node_id = any(${own})`);
+    await tx.execute(
+        sql`update drive_history_keys set waits = false where node_id = any(${own}) and waits`,
+    );
+    await tx.execute(
+        sql`update file_versions set key_id_waits = false where node_id = any(${own}) and key_id_waits`,
+    );
+    await dropUnusedKeys(tx, nodeIds);
+}
+
+/* A file deleted for good: its past keys, and what was kept of them. */
+export async function dropHistory(tx: Tx, nodeId: string) {
+    await tx.execute(sql`
+        with replaced as (delete from drive_replaced_history where node_id = ${nodeId})
+        delete from drive_history_keys where node_id = ${nodeId}`);
+}

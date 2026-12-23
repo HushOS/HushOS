@@ -100,6 +100,13 @@ export const BODY_CAPS: readonly Cap[] = [
         bytes: 512 * KiB,
         signedInFirst: true,
     },
+    // 200 files to restore a version of, about 0.7 KB each.
+    {
+        method: 'POST',
+        path: /^\/drive\/workspaces\/[^/]+\/versions\/restore$/,
+        bytes: 256 * KiB,
+        signedInFirst: true,
+    },
     // 10,000 parts' ETags over 50 files, as for one, and 50 name records of 5.7 KB.
     {
         method: 'POST',

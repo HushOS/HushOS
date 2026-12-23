@@ -12,7 +12,7 @@ import {
     type UploadRow,
     type VersionRow,
 } from '@hushos/db';
-import { familySharesRepository, keptRepository } from '@hushos/db';
+import { familySharesRepository, keptRepository, restoreRepository } from '@hushos/db';
 import { log, sanitizeFailure } from '@hushos/logging';
 import {
     documentPadStep,
@@ -23,6 +23,7 @@ import {
 } from '@hushos/crypto/drive';
 import { base64urlLength, SIZES } from '@hushos/crypto/sizes';
 import type {
+    HistoryPage,
     KeptConfirmation,
     KeptPage,
     LookPage,
@@ -1215,7 +1216,11 @@ async function overQuota(userId: string, workspaceId: string, free: bigint, mess
 export const unavailable = () =>
     new DriveError('conflict', 'This file’s data couldn’t be found on the server.', 409);
 
-export type CopyInput = {
+/* The name of the file's key a new version's record is under (@hushos/crypto/history), from an app that gives it. */
+type NamesKey = { keyId?: string };
+const namedKey = (input: NamesKey) => (input.keyId ? keyName(input.keyId) : null);
+
+export type CopyInput = NamesKey & {
     sourceVersionId: string;
     node: { id: string; idSeed?: string; parentId: string } & NodeEnvelopesInput;
     versionId: string;
@@ -1256,6 +1261,7 @@ export async function copyNode(
             id: input.versionId,
             contentKeyEnvelope: anyVersionEnvelope(input.contentKeyEnvelope),
             signature: signature(input.versionSignature),
+            keyId: namedKey(input),
         },
     });
     switch (result.status) {
@@ -1311,6 +1317,122 @@ export async function listVersions(userId: string, workspaceId: string, nodeId: 
     };
 }
 
+/* A page of a file's versions and the past keys they are under (HistoryPage in api.ts). */
+export async function listHistory(
+    userId: string,
+    workspaceId: string,
+    nodeId: string,
+    after?: string,
+) {
+    await requireAccess(userId, workspaceId, nodeId, 'viewer');
+    const page = await driveRepository.listHistory({
+        workspaceId,
+        nodeId,
+        userId,
+        after: after ?? null,
+    });
+    if (!page) throw notFound();
+    return {
+        versions: page.versions.map((version) => ({
+            ...versionView(version)!,
+            current: version.id === page.currentVersionId,
+            supersededAt: version.supersededAt?.toISOString() ?? null,
+            createdAt: version.createdAt.toISOString(),
+            mayDelete: version.mayDelete,
+            keyId: version.keyId ? b64(version.keyId) : null,
+            keyEpoch: version.keyEpoch,
+        })),
+        pastKeys: page.pastKeys.map((key) => ({
+            keyId: b64(key.keyId),
+            keyEnvelope: key.keyEnvelope ? b64(key.keyEnvelope) : null,
+            keyEpoch: key.keyEpoch,
+            listed: b64(key.listed),
+            signer: { id: key.signerId, keyVersion: key.signerKeyVersion },
+            signature: b64(key.signature),
+        })),
+        nextCursor: page.nextCursor,
+    } satisfies HistoryPage;
+}
+
+/* A file to restore (RestoreVersionInput in api.ts). */
+export type RestoreVersionWire = NamesKey & {
+    nodeId: string;
+    changeSeq: number;
+    fromVersionId: string;
+    expectedVersionId: string;
+    versionId: string;
+    versionIdSeed?: string;
+    contentKeyEnvelope: string;
+    versionSignature: string;
+};
+const restoreVersionRefusals = {
+    'not-found': () => notFound(),
+    gone: () => new DriveError('not-found', 'This version no longer exists.', 404),
+    forbidden: () => forbidden(),
+    held: () => paused(),
+    trashed: () => trashed(),
+    frozen: () => frozen(),
+    rotating: () => rotatingElsewhere(),
+    stale: () => new DriveError('stale', 'This file changed. Try again.', 409),
+    'not-superseded': () => new DriveError('conflict', 'This is already the current version.', 409),
+    unavailable: () => unavailable(),
+    invalid: () =>
+        new DriveError('invalid', 'The envelope does not match how this file is stored.'),
+    'bad-signature': () => badSignature(),
+    conflict: () => new DriveError('conflict', 'This version already exists.', 409),
+};
+/*
+ * Earlier versions as new ones on top, each file for itself: the device sealed the record again under the file's
+ * present key, and the server points it at the same stored bytes (packages/db restore.ts).
+ */
+export async function restoreVersions(
+    userId: string,
+    workspaceId: string,
+    files: RestoreVersionWire[],
+) {
+    if (new Set(files.map((file) => file.nodeId)).size !== files.length)
+        throw new DriveError('invalid', 'Name each file once.');
+    requireMadeFor(
+        workspaceId,
+        files.map((file) => ({ kind: 'version', id: file.versionId, seed: file.versionIdSeed })),
+    );
+    const results = [];
+    for (const file of files) {
+        const access = await driveRepository.authorize(userId, workspaceId, file.nodeId);
+        const done = access
+            ? await restoreRepository.restoreAsNew({
+                  workspaceId,
+                  userId,
+                  nodeId: file.nodeId,
+                  changeSeq: file.changeSeq,
+                  fromVersionId: file.fromVersionId,
+                  expectedVersionId: file.expectedVersionId,
+                  version: {
+                      id: file.versionId,
+                      contentKeyEnvelope: anyVersionEnvelope(file.contentKeyEnvelope),
+                      signature: signature(file.versionSignature),
+                      keyId: namedKey(file),
+                  },
+              })
+            : { status: 'not-found' as const };
+        results.push(
+            done.status === 'ok'
+                ? {
+                      id: file.nodeId,
+                      status: 'restored' as const,
+                      node: viewFor(access!)(done.node),
+                  }
+                : {
+                      id: file.nodeId,
+                      status: 'refused' as const,
+                      reason: done.status,
+                      message: restoreVersionRefusals[done.status]().message,
+                  },
+        );
+    }
+    return { results };
+}
+
 export async function restoreVersion(userId: string, workspaceId: string, versionId: string) {
     const view = viewFor(await requireVersionAccess(userId, workspaceId, versionId, 'editor'));
     const result = await driveRepository.restoreVersion(workspaceId, versionId, userId);
@@ -1325,6 +1447,8 @@ export async function restoreVersion(userId: string, workspaceId: string, versio
             throw trashed();
         case 'not-superseded':
             throw new DriveError('conflict', 'This is already the current version.', 409);
+        case 'outdated':
+            throw new DriveError('unsupported', 'Update HushOS to restore this version.', 426);
         case 'unavailable':
             throw unavailable();
     }
@@ -1831,6 +1955,8 @@ export type UploadBeginInput = {
     objectId: string;
     objectIdSeed?: string;
     contentKeyEnvelope: string;
+    /* The name of the key it is sealed under. */
+    keyId?: string;
     /* The writer's signature over the version statement. */
     versionSignature: string;
     contentNonce: string;
@@ -1995,6 +2121,7 @@ function uploadToBegin(workspaceId: string, input: UploadBeginInput) {
             id: input.versionId,
             contentKeyEnvelope: versionEnvelope(input.contentKeyEnvelope),
             signature: signature(input.versionSignature),
+            keyId: namedKey(input),
         },
         object: {
             id: input.objectId,
@@ -2319,14 +2446,21 @@ async function settleUpload(
 }
 
 /* A fresh content-key envelope either way, so a fresh signature over the version where it lands. */
-export type UploadAttachInput =
-    | { mode: 'same-node'; keyEpoch: number; contentKeyEnvelope: string; versionSignature: string }
-    | {
-          mode: 'sibling';
-          node: { id: string; idSeed?: string; parentId: string } & NodeEnvelopesInput;
-          contentKeyEnvelope: string;
-          versionSignature: string;
-      };
+export type UploadAttachInput = NamesKey &
+    (
+        | {
+              mode: 'same-node';
+              keyEpoch: number;
+              contentKeyEnvelope: string;
+              versionSignature: string;
+          }
+        | {
+              mode: 'sibling';
+              node: { id: string; idSeed?: string; parentId: string } & NodeEnvelopesInput;
+              contentKeyEnvelope: string;
+              versionSignature: string;
+          }
+    );
 
 /*
  * Attach publishes a conflicted upload's finished object under fresh keys: the
@@ -2368,6 +2502,7 @@ async function attachOne(
                   keyEpoch: input.keyEpoch,
                   contentKeyEnvelope: versionEnvelope(input.contentKeyEnvelope),
                   versionSignature: signature(input.versionSignature),
+                  keyId: namedKey(input),
               }
             : {
                   mode: 'sibling',
@@ -2380,6 +2515,7 @@ async function attachOne(
                   },
                   contentKeyEnvelope: versionEnvelope(input.contentKeyEnvelope),
                   versionSignature: signature(input.versionSignature),
+                  keyId: namedKey(input),
               },
         userId,
     );
@@ -3742,6 +3878,7 @@ export function rotationWorkView(row: RotationWorkRow) {
             rekey: versionRekey(v),
             ...(v.unopened ? { unopened: true as const } : {}),
         })),
+        ...(row.history ? { history: historyWorkView(row.history) } : {}),
         shares: row.shares.map((share) => ({
             id: share.id,
             granteeUserId: share.granteeUserId,
@@ -3766,6 +3903,35 @@ export function rotationWorkView(row: RotationWorkRow) {
             record: recordView(link.record),
         })),
     };
+}
+/* A file's past keys, and the lists its key change closes (packages/db history.ts). */
+const historyWorkView = (history: NonNullable<RotationWorkRow['history']>) => ({
+    entries: history.entries.map((entry) => ({
+        keyId: b64(entry.keyId),
+        keyEnvelope: entry.keyEnvelope ? b64(entry.keyEnvelope) : null,
+        keyEpoch: entry.keyEpoch,
+        ofEpoch: entry.ofEpoch,
+    })),
+    open: history.open.map((key) => ({
+        keyId: b64(key.keyId),
+        count: key.count,
+        digest: key.digest,
+        listed: key.listed ? b64(key.listed) : null,
+    })),
+    unnamed: history.unnamed,
+});
+/*
+ * Which files' past keys a key change here carries, for an app that says it knows them. One that
+ * doesn't is refused as soon as they are on: a change half in each form would be neither. Turned off
+ * again, the files that have some go on with them, and only they are refused to an app that doesn't.
+ */
+const carried = () => (storageEnv.DRIVE_PAST_KEYS_ENABLED ? 'every' : 'held');
+function pastKeysFor(known: boolean) {
+    const pastKeys = carried();
+    if (known) return pastKeys;
+    if (pastKeys === 'every')
+        throw new DriveError('unsupported', 'Update HushOS to finish this.', 426);
+    return undefined;
 }
 const noRotation = () => new DriveError('not-found', 'No rotation is running here.', 404);
 
@@ -3865,8 +4031,10 @@ export async function rotationWork(
     after?: string | null,
     /* The kinds of link the device names (packages/db rotations.ts, knownLinkRoles). */
     linkRoles?: readonly string[],
+    knowsPastKeys = false,
 ) {
     await requireMember(userId, workspaceId);
+    const pastKeys = pastKeysFor(knowsPastKeys);
     const rotation = await rotationsRepository.getRotation(workspaceId, nodeId);
     if (!rotation) throw noRotation();
     const cursor = after ? CURSOR.exec(after) : null;
@@ -3878,6 +4046,7 @@ export async function rotationWork(
         targetEpoch: rotation.targetEpoch,
         after: cursor ? { depth: Number(cursor[1]), id: cursor[2]! } : null,
         linkRoles,
+        pastKeys,
     });
     if (!work.nodes.length && !after) {
         const finished = await rotationsRepository.finishRotation({
@@ -3901,8 +4070,10 @@ export async function rotationItems(
     workspaceId: string,
     nodeId: string,
     items: string[],
+    knowsPastKeys = false,
 ) {
     await requireMember(userId, workspaceId);
+    const pastKeys = pastKeysFor(knowsPastKeys);
     if (items.length < 1 || items.length > 200)
         throw new DriveError('invalid', 'Ask for between 1 and 200 items at a time.');
     const rotation = await rotationsRepository.getRotation(workspaceId, nodeId);
@@ -3911,6 +4082,7 @@ export async function rotationItems(
         workspaceId,
         rootId: nodeId,
         itemIds: items,
+        pastKeys,
     });
     return { nodes: nodes.map(rotationWorkView) };
 }
@@ -3957,8 +4129,34 @@ export type RotatedNodeWire = {
         prevKeyEnvelope?: string;
         /* The kinds of link the device knows; a client that names none knows view links only. */
         linkRoles?: string[];
+        /* A file's past keys, where the work says `ring`: packages/db history.ts, RingInput. */
+        ring?: RingWire | null;
     } | null;
 };
+export type RingWire = {
+    keyId: string;
+    entries: { keyId: string; keyEnvelope: string | null }[];
+    closes: { keyId: string; signature: string }[];
+    named: { versionId: string; key: { id: string; epoch: number } | null }[];
+};
+const keyName = (value: string) => decodeEnvelope(value, 16);
+const ringInput = (ring: RingWire) => ({
+    keyId: keyName(ring.keyId),
+    entries: ring.entries.map((entry) => ({
+        keyId: keyName(entry.keyId),
+        keyEnvelope: entry.keyEnvelope
+            ? decodeEnvelope(entry.keyEnvelope, SIZES.historyEntry)
+            : null,
+    })),
+    closes: ring.closes.map((close) => ({
+        keyId: keyName(close.keyId),
+        signature: signature(close.signature),
+    })),
+    named: ring.named.map(({ versionId, key }) => ({
+        versionId,
+        key: key && { id: keyName(key.id), epoch: key.epoch },
+    })),
+});
 export type RekeyWire = { originKeyEnvelope: string; signature: string };
 function rekeyInput(rekey: RekeyWire | null | undefined) {
     return rekey
@@ -4038,6 +4236,7 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
                   })),
                   unsealableLinks: node.rotated.unsealableLinks,
                   linkRoles: node.rotated.linkRoles,
+                  ring: node.rotated.ring ? ringInput(node.rotated.ring) : null,
               }
             : null,
     };
@@ -4053,8 +4252,10 @@ export async function rotateNodes(
     workspaceId: string,
     nodeId: string,
     nodes: RotatedNodeWire[],
+    knowsPastKeys = false,
 ) {
     await requireMember(userId, workspaceId);
+    const pastKeys = pastKeysFor(knowsPastKeys);
     const rotation = await rotationsRepository.getRotation(workspaceId, nodeId);
     if (!rotation) throw noRotation();
     const results = await rotationsRepository.rotateNodes({
@@ -4062,6 +4263,7 @@ export async function rotateNodes(
         rootId: nodeId,
         targetEpoch: rotation.targetEpoch,
         userId,
+        pastKeys,
         nodes: nodes.map(rotatedNodeInput),
     });
     // Each node is its own transaction: the ones before a refused one stand, and say so.
@@ -4252,6 +4454,7 @@ export async function lookAt(
         userId,
         items: ask.items,
         had: ask.had ?? [],
+        pastKeys: carried(),
     });
     if (page.status === 'not-holder') throw notKeptHolder();
     const view = keptPageView(page);

@@ -212,8 +212,11 @@ export function signingKeyFromSeed(seed: Buffer) {
         type: 'pkcs8',
     });
     const jwk = createPublicKey(privateKey).export({ format: 'jwk' });
+    const publicKey = Buffer.from(jwk.x!, 'base64url');
     return {
-        publicKey: Buffer.from(jwk.x!, 'base64url'),
+        publicKey,
+        /* As libsodium has it: the seed and the public key. */
+        secretKey: Buffer.concat([seed, publicKey]),
         sign: (message: Buffer) => sign(null, message, privateKey),
     };
 }

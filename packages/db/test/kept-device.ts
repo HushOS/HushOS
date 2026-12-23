@@ -292,9 +292,10 @@ export function driveOf(workspaceId: string, owner: string) {
         by: string,
         to: string | Buffer,
         changeSeq?: number | 'seen',
+        forms: signed.Forms = {},
     ) {
         const row = await rowOf(item.id);
-        return signed.renameNode({
+        const input = {
             workspaceId,
             nodeId: item.id,
             userId: by,
@@ -305,7 +306,8 @@ export function driveOf(workspaceId: string, owner: string) {
                     ? await named(item.id, item.key, row.metadataVersion + 1, to)
                     : to,
             changeSeq: await numbered(item, changeSeq),
-        });
+        };
+        return signed.renameNode(input, forms);
     }
 
     /* The whole of what is kept, as the owner's device reads it. */
@@ -512,6 +514,7 @@ export function driveOf(workspaceId: string, owner: string) {
         named,
         kept,
         keptKeys,
+        keysFrom,
         replaced,
         openPart,
         among,

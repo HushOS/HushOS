@@ -229,6 +229,26 @@ describe('every other write', () => {
         },
     );
 
+    test('a restore of versions of as many files as it takes fits', async () => {
+        const of = (length: number) => 'A'.repeat(length);
+        const file = {
+            nodeId: ID,
+            changeSeq: Number.MAX_SAFE_INTEGER,
+            fromVersionId: ID,
+            expectedVersionId: ID,
+            versionId: ID,
+            versionIdSeed: of(64),
+            contentKeyEnvelope: of(112),
+            keyId: of(22),
+            versionSignature: of(86),
+        };
+        const body = JSON.stringify({ files: Array.from({ length: 200 }, () => file) });
+        expect(body.length).toBeGreaterThan(DEFAULT_BODY_BYTES);
+        const path = `/api/drive/workspaces/${ID}/versions/restore`;
+        expect(await boundBody(send('POST', path, body), signedIn)).toBeInstanceOf(Request);
+        await refused(await boundBody(send('POST', path, body), signedOut), 401);
+    });
+
     test('a read goes on untouched', async () => {
         const request = new Request(`${ORIGIN}/api/drive/workspace`);
         expect(await boundBody(request, signedOut)).toBe(request);

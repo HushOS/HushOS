@@ -549,6 +549,20 @@ export const uploadNodeSchema = t.Union([
         amends: t.Optional(t.Nullable(uuidSchema)),
     }),
 ]);
+/* The name of a file's key (@hushos/crypto/history): which one a record is sealed under. */
+export const keyNameSchema = bytesSchema(16);
+/* An earlier version restored as a new one: its record under the file's present key, in the suite its bytes have. */
+export const restoredVersionSchema = t.Object({
+    nodeId: uuidSchema,
+    changeSeq: t.Integer({ minimum: 1 }),
+    fromVersionId: uuidSchema,
+    expectedVersionId: uuidSchema,
+    versionId: uuidSchema,
+    versionIdSeed: idSeedSchema,
+    contentKeyEnvelope: anyVersionEnvelopeSchema,
+    keyId: t.Optional(keyNameSchema),
+    versionSignature: signatureSchema,
+});
 /* What every begun upload says of its version and its object. */
 export const uploadFieldsSchema = {
     versionId: uuidSchema,
@@ -556,6 +570,7 @@ export const uploadFieldsSchema = {
     objectId: uuidSchema,
     objectIdSeed: idSeedSchema,
     contentKeyEnvelope: versionEnvelopeSchema,
+    keyId: t.Optional(keyNameSchema),
     versionSignature: signatureSchema,
     contentNonce: t.String({
         minLength: 22,
@@ -597,6 +612,7 @@ export const uploadAttachSchema = t.Union([
         mode: t.Literal('same-node'),
         keyEpoch: epochSchema,
         contentKeyEnvelope: versionEnvelopeSchema,
+        keyId: t.Optional(keyNameSchema),
         versionSignature: signatureSchema,
     }),
     t.Object({
@@ -608,6 +624,7 @@ export const uploadAttachSchema = t.Union([
             ...nodeEnvelopesSchema,
         }),
         contentKeyEnvelope: versionEnvelopeSchema,
+        keyId: t.Optional(keyNameSchema),
         versionSignature: signatureSchema,
     }),
 ]);
@@ -760,6 +777,28 @@ export const rekeySchema = t.Object({
  * links only, and a kind this server doesn't know is no error (packages/db rotations.ts).
  */
 export const linkRolesQuery = t.Optional(t.String({ maxLength: 128 }));
+/* That the asking app carries files' past keys through a key change (packages/drive server.ts, pastKeysFor). */
+export const pastKeysQuery = t.Optional(t.Literal('1'));
+/* As many past keys as a file may come with: one for each key change its versions cover. */
+const pastKeys = { maxItems: 1000 };
+const ringSchema = t.Object({
+    keyId: keyNameSchema,
+    entries: t.Array(
+        t.Object({
+            keyId: keyNameSchema,
+            keyEnvelope: t.Nullable(bytesSchema(SIZES.historyEntry)),
+        }),
+        pastKeys,
+    ),
+    closes: t.Array(t.Object({ keyId: keyNameSchema, signature: signatureSchema }), pastKeys),
+    named: t.Array(
+        t.Object({
+            versionId: uuidSchema,
+            key: t.Nullable(t.Object({ id: keyNameSchema, epoch: epochSchema })),
+        }),
+        { maxItems: 1000 },
+    ),
+});
 /* A node of a rotation batch, and a group area root's rotation. */
 export const rotatedNodeSchema = t.Object({
     id: uuidSchema,
@@ -815,6 +854,8 @@ export const rotatedNodeSchema = t.Object({
             }),
             // The kinds of link the device knows, as `linkRolesQuery`: it ends no other.
             linkRoles: t.Optional(t.Array(t.String({ maxLength: 16 }), { maxItems: 8 })),
+            // A file's past keys, in a change that carries them.
+            ring: t.Optional(t.Nullable(ringSchema)),
         }),
     ),
 });

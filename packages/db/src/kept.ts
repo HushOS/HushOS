@@ -341,9 +341,15 @@ export async function keepReplaced(
          * with none of the item's keys: until the item is confirmed, as a rename would keep it.
          */
         nameOnly?: boolean;
+        /* The batch leaves the earlier versions as they are, but for the name of a key it gives one. */
+        ring?: boolean;
     },
 ) {
-    const { workspaceId, nodeId, nameOnly = false } = input;
+    const { workspaceId, nodeId, nameOnly = false, ring = false } = input;
+    // Those it touches: the present one, and those nobody who may has said the key of.
+    const touched = ring
+        ? sql`and (v.superseded_at is null or v.key_id is null or v.key_id_waits)`
+        : sql``;
     const by = nameOnly ? sql`'{}'::uuid[]` : sql`array[${input.writer}::uuid]`;
     const { rows } = await tx.execute<{ added: boolean }>(sql`
         insert into drive_replaced_parts
@@ -368,13 +374,27 @@ export async function keepReplaced(
                v.signer, v.signature, v.origin_envelope, v.origin_key_envelope, v.origin_signer,
                v.origin_signature, v.rekey_signature, v.unopened, ${by}
         from file_versions v join drive_nodes n on n.id = v.node_id
-        where v.node_id = ${nodeId} and v.status = 'ready' and not ${nameOnly}
+        where v.node_id = ${nodeId} and v.status = 'ready' and not ${nameOnly} ${touched}
         on conflict on constraint drive_replaced_parts_once do update
             set replaced_by = drive_replaced_parts.replaced_by || excluded.replaced_by
             where not drive_replaced_parts.replaced_by @> excluded.replaced_by
         returning xmax = 0 as added
     `);
-    if (!rows.some((row) => row.added)) return;
+    /*
+     * The key the batch ends is the only way to an earlier version still under it: kept as well where the
+     * parts were kept before, until a manager's device has compared the file.
+     */
+    const ends =
+        ring && !nameOnly
+            ? await tx.execute<{ any: boolean }>(sql`
+                  select exists (
+                      select 1 from file_versions v join drive_nodes n on n.id = v.node_id
+                      where v.node_id = ${nodeId} and v.status = 'ready' and v.superseded_at is not null
+                        and (v.key_id is null or not exists (
+                            select 1 from drive_history_keys h
+                            where h.node_id = v.node_id and h.key_id = v.key_id))) as any`)
+            : null;
+    if (!rows.some((row) => row.added) && !ends?.rows[0]!.any) return;
     await keepSteps(tx, workspaceId, nodeId, await input.above(), driveReplacedSteps);
     await tx.execute(sql`
         insert into drive_replaced_keys

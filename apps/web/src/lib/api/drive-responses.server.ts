@@ -345,6 +345,33 @@ export const versionsResponse = t.Object({
     ),
 });
 
+/* GET /drive/nodes/:id/history: a page of versions, and the past keys they are under. */
+export const historyResponse = t.Object({
+    versions: t.Array(
+        t.Object({
+            ...versionFields,
+            current: t.Boolean(),
+            supersededAt: t.Nullable(t.String()),
+            createdAt: t.String(),
+            mayDelete: t.Boolean(),
+            keyId: t.Nullable(t.String()),
+            keyEpoch: t.Nullable(t.Integer()),
+        }),
+    ),
+    pastKeys: t.Array(
+        t.Object({
+            keyId: t.String(),
+            keyEnvelope: t.Nullable(t.String()),
+            keyEpoch: t.Integer(),
+            listed: t.String(),
+            // The list's signature covers which of their keys it was made with.
+            signer: t.Object({ id: t.String(), keyVersion: t.Integer() }),
+            signature: t.String(),
+        }),
+    ),
+    nextCursor: t.Nullable(t.String()),
+});
+
 /* GET /drive/nodes/:id/shares. */
 export const nodeSharesResponse = t.Object({ shares: t.Array(t.Object(shareFields)) });
 
@@ -569,7 +596,13 @@ export const replacedConfirmedResponse = t.Object({
             t.Object({
                 id: t.String(),
                 status: t.Literal('refused'),
-                reason: t.Union([t.Literal('not-found'), t.Literal('stale'), t.Literal('yours')]),
+                reason: t.Union([
+                    t.Literal('not-found'),
+                    t.Literal('stale'),
+                    t.Literal('yours'),
+                    t.Literal('unnamed'),
+                    t.Literal('past-keys'),
+                ]),
             }),
         ]),
     ),
@@ -615,6 +648,28 @@ export const rotationWorkNode = t.Object({
             unopened: t.Optional(t.Literal(true)),
         }),
     ),
+    // A file's past keys, in a change that carries them.
+    history: t.Optional(
+        t.Object({
+            entries: t.Array(
+                t.Object({
+                    keyId: t.String(),
+                    keyEnvelope: t.Nullable(t.String()),
+                    keyEpoch: t.Integer(),
+                    ofEpoch: t.Nullable(t.Integer()),
+                }),
+            ),
+            open: t.Array(
+                t.Object({
+                    keyId: t.String(),
+                    count: t.Integer(),
+                    digest: t.String(),
+                    listed: t.Nullable(t.String()),
+                }),
+            ),
+            unnamed: t.Array(t.String()),
+        }),
+    ),
     // In a family folder each carries the record its maker signed, null for none.
     shares: t.Array(
         t.Object({
@@ -648,7 +703,9 @@ export const rotationWorkResponse = t.Object({
 });
 
 /* POST /drive/nodes/:id/rotation/items: items of the running change, as its work has them. */
-export const rotationItemsResponse = t.Object({ nodes: t.Array(rotationWorkNode) });
+export const rotationItemsResponse = t.Object({
+    nodes: t.Array(rotationWorkNode),
+});
 
 /* GET /drive/links/open: the link a visitor's token names, and its node as a visitor sees it. */
 export const openLinkResponse = t.Object({
@@ -782,6 +839,32 @@ export const restoreBatchResponse = t.Object({
         t.Union([
             t.Object({ id: t.String(), status: t.Literal('restored'), changeSeq: t.Integer() }),
             t.Object({ ...refusedFields, reason: restoreRefusal }),
+        ]),
+    ),
+});
+/* POST /drive/workspaces/:id/versions/restore. */
+export const restoreVersionsResponse = t.Object({
+    results: t.Array(
+        t.Union([
+            t.Object({ id: t.String(), status: t.Literal('restored'), node }),
+            t.Object({
+                ...refusedFields,
+                reason: t.Union([
+                    t.Literal('not-found'),
+                    t.Literal('gone'),
+                    t.Literal('forbidden'),
+                    t.Literal('held'),
+                    t.Literal('trashed'),
+                    t.Literal('frozen'),
+                    t.Literal('rotating'),
+                    t.Literal('stale'),
+                    t.Literal('not-superseded'),
+                    t.Literal('unavailable'),
+                    t.Literal('invalid'),
+                    t.Literal('bad-signature'),
+                    t.Literal('conflict'),
+                ]),
+            }),
         ]),
     ),
 });

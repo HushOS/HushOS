@@ -83,6 +83,8 @@ const ARGS: { [K in keyof DriveApi]: Parameters<DriveApi[K]> } = {
     copy: ['w', 'n', { node } as never],
     versions: ['w', 'n'],
     restoreVersion: ['w', 'v'],
+    history: ['w', 'n'],
+    restoreVersions: ['w', []],
     removeUnsharedCopy: ['w', 'n', 'v', { parentId: 'p', metadataVersion: 1 }],
     discardVersion: ['w', 'v'],
     share: ['w', 'n', {} as never],
