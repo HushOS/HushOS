@@ -1,0 +1,71 @@
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_5806bc3f7e5b87 306-332,557-562,608-629,663-665,801-826
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_96c6a0ea2ea096 74-75,732-783,1351-1368,1808,1854
+apps/web/src/lib/api/drive.server.ts
+  s_4677cab5ae2f49::t_8a7ebbadeb057b 45-46,48,115-116,725,743-765,1135,1146,1153,1160-1167,1173,1180-1187
+apps/web/src/lib/api/shared.server.ts
+  s_4677cab5ae2f49::t_5e88dbc2a0f11f 515-528,536,578,590,730-751,807-808
+apps/web/src/lib/drive/drive-api.test.ts
+  s_4677cab5ae2f49::t_a4e4221d45a381 78-79
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_494234a70abb8f 7-8,207-214,326-328,331-335,337-341
+apps/web/src/lib/platform/server/body-caps.test.ts
+  s_4677cab5ae2f49::t_cc3e3ac1732a33 185-204
+apps/web/src/lib/platform/server/body-caps.ts
+  s_4677cab5ae2f49::t_327a42f4733a9c 67-73
+compose.yaml
+  s_4677cab5ae2f49::t_2acaee97f7cc8b 137
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_0c48ad27bfbb64 1729,1746-1767,2655-2660
+docs/version-history-design.md
+  s_4677cab5ae2f49::t_ec6ca79e70093d 279-281
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_45aa1e20a92d52 35,1037,1085,2164-2188,2221-2229,2254,2648,3445-3497,3501,3538-3545,3568,3735-3739,3811-3816,4243,4329,4471-4546,4580-4582,4720-4729,4804,5425-5427,5441,5447-5451,5465-5466,5468-5470,5594-5597
+packages/db/src/index.ts
+  s_4677cab5ae2f49::t_80b12f626d0854 23
+packages/db/src/kept-repair.ts
+  s_4677cab5ae2f49::t_08045ea0c8c7d1 14,349-353,402,495,501-505,836,846-847,871,874-877,895-897,900-904
+packages/db/src/kept.ts
+  s_4677cab5ae2f49::t_4fc61a51347578 344-345,348-352,377,383-397
+packages/db/src/rotations.ts
+  s_4677cab5ae2f49::t_1d20ddc2294038 1,32-45,259-260,305,311-313,334-349,351,435-437,502,576,611,625,688-689,914,944-949,1057-1067,1091-1097,1273-1283,1300-1301,1309,1311-1312,1362-1363,1371-1372,1389-1400,1650,1704,1826
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_8c7239c29ce805 294-302,321-324,345-385,1119-1142
+packages/db/src/signatures.test.ts
+  s_4677cab5ae2f49::t_3cdfbb0ebef0b1 8,10,553-619
+packages/db/src/signatures.ts
+  s_4677cab5ae2f49::t_95e605d256cadd 163-221
+packages/db/test/helpers.ts
+  s_4677cab5ae2f49::t_0c1efe33cf2012 191,193-195
+packages/db/test/kept-device.ts
+  s_4677cab5ae2f49::t_d79689e5a4038f 515
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_cea78e9dab0e6b 3,449-450,454,500-514,589-590,771,778-779,844-891,898-899,1158-1159,1325-1330
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_904fa1c6bd4674 26,175-207,5444-5445,6037,6159,6162-6163,6211
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_0309da5825b9e2 15,26,1206-1210,1251,1307-1422,1437-1438,1896-1897,2062,2387-2401,2443,2456,3738,3764-3792,3891,3894,3906,3930,3933,3942,3989-3990,3993-4016,4096,4112,4115,4123,4305
+packages/drive/src/write-gate.ts
+  s_4677cab5ae2f49::t_1aff0deed8eece 97,157,203
+packages/env/src/storage.ts
+  s_4677cab5ae2f49::t_e5e8e70cbb2231 74-80
+turbo.json
+  s_4677cab5ae2f49::t_d18acca1c755dd 58,140
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fb3044f439d7e174f89b31dc882c34cf01b69474",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
