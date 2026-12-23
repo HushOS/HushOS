@@ -36,7 +36,7 @@ export type Visit = Pick<AddTicket, 'linkId' | 'generation' | 'visitId'> & { tok
  * The link a visit is on, if it still takes files, asked by the token and compared with the ticket:
  * a ticket for one link says nothing with the token of another. `changed`: under a new password.
  */
-export async function visited(tx: Tx, visit: Visit) {
+async function visited(tx: Tx, visit: Visit) {
     const link = await addLinkOpen(tx, eq(driveAddLinks.tokenHash, visit.tokenHash));
     if (!link || link.id !== visit.linkId) return { status: 'gone' as const };
     if (link.generation !== visit.generation) return { status: 'changed' as const };
@@ -46,7 +46,7 @@ export async function visited(tx: Tx, visit: Visit) {
  * The same for a request that writes: under the drive's lock, then the link's, the order in which
  * every act that ends one takes them. So two uploads never both take the last of the space.
  */
-async function visitedLocked(tx: Tx, visit: Visit) {
+export async function visitedLocked(tx: Tx, visit: Visit) {
     const [on] = await tx
         .select({ workspaceId: driveAddLinks.workspaceId })
         .from(driveAddLinks)

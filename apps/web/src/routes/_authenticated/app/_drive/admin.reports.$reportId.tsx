@@ -135,6 +135,8 @@ function ReportDetail() {
                     <div className="flex min-w-0 flex-col gap-5">
                         <Facts report={report} />
                         <Contents
+                            // Shut again once released: its keys are deleted.
+                            key={report.releasedAt ? 'released' : 'kept'}
                             report={report}
                             events={events}
                             marks={marks}

@@ -1162,6 +1162,8 @@ export const driveReports = pgTable(
         nodeKind: text('node_kind').$type<'folder' | 'file'>(),
         keyEpoch: integer('key_epoch'),
         pageTitle: bytea('page_title'),
+        // The link it was seen through: a `drive_links` id with an item, a `drive_add_links` id with
+        // none, for its page.
         linkId: uuid('link_id'),
         shareId: uuid('share_id'),
         category: text().notNull().$type<ReportCategory>(),

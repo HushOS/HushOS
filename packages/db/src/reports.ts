@@ -14,7 +14,7 @@ import {
     type Signer,
     type VersionRow,
 } from './drive';
-import { visited, type Visit } from './sent-files';
+import { visitedLocked, type Visit } from './sent-files';
 import {
     accountIdentities,
     driveAddLinks,
@@ -62,8 +62,8 @@ function withSigners(rows: RawReportItemRow[]): ReportItemRow[] {
 export type ReportEventRow = typeof driveReportEvents.$inferSelect;
 
 /* Every operator a report must be sealed to: admins with a published identity. */
-export async function listOperators() {
-    return db
+export async function listOperators(tx: Tx | typeof db = db) {
+    return tx
         .select({
             userId: users.id,
             identityVersion: accountIdentities.version,
@@ -106,12 +106,12 @@ export type CreateReport = ReportFiling & {
 };
 
 /* Whether every current operator can open it: a report is not filed otherwise. */
-async function sealedToAll(keys: ReportFiling['keys']) {
-    const operators = await listOperators();
+async function sealedToAll(tx: Tx, keys: ReportFiling['keys']) {
+    const operators = await listOperators(tx);
     const sealedTo = new Map(keys.map((key) => [key.operatorUserId, key.keyEnvelope]));
     return (
         operators.length > 0 &&
-        operators.length === sealedTo.size &&
+        operators.length === keys.length &&
         operators.every((operator) => {
             const envelope = sealedTo.get(operator.userId);
             return envelope !== undefined && reportKeyHolds(operator, envelope);
@@ -237,12 +237,15 @@ export async function cameThroughLink(nodeId: string) {
 
 export async function createReport(input: CreateReport) {
     return db.transaction(async (tx) => {
+        // Held to the end, so that of two filings at once the second finds the first.
+        if (!(await lockForRevocation(tx, input.workspaceId)))
+            return { status: 'not-found' as const };
         const chain = await walk(tx, input.nodeId);
         if (!chain || chain.purged || chain.node.workspace_id !== input.workspaceId)
             return { status: 'not-found' as const };
         if (chain.trashed) return { status: 'not-found' as const };
         if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
-        if (!(await sealedToAll(input.keys))) return { status: 'operators-changed' as const };
+        if (!(await sealedToAll(tx, input.keys))) return { status: 'operators-changed' as const };
         const already = await openAlready(tx, input, eq(driveReports.nodeId, input.nodeId));
         if (already) return { status: 'duplicate' as const, reportId: already };
         const [root] = await selectNodes(tx, [input.nodeId]);
@@ -323,13 +326,15 @@ export async function createReport(input: CreateReport) {
  */
 export async function createPageReport(visit: Visit, input: ReportFiling & { title: Buffer }) {
     return db.transaction(async (tx) => {
-        const found = await visited(tx, visit);
+        const found = await visitedLocked(tx, visit);
         if (found.status !== 'ok') return found;
         const { link } = found;
         const { title, ...filing } = input;
         if (!link.title.equals(title)) return { status: 'stale' as const };
-        if (!(await sealedToAll(input.keys))) return { status: 'operators-changed' as const };
-        const already = await openAlready(tx, input, eq(driveReports.linkId, link.id));
+        if (!(await sealedToAll(tx, input.keys))) return { status: 'operators-changed' as const };
+        // An item's report names a link too, and a view link may have this one's id.
+        const samePage = and(isNull(driveReports.nodeId), eq(driveReports.linkId, link.id));
+        const already = await openAlready(tx, input, samePage!);
         if (already) return { status: 'duplicate' as const, reportId: already };
         const [maker] = await tx
             .select({ email: users.email })
@@ -513,7 +518,7 @@ export async function addReportKeys(
         const report = await lockReport(tx, reportId);
         if (!report) return { status: 'not-found' as const };
         if (isReleased(report)) return { status: 'released' as const };
-        const operators = new Map((await listOperators()).map((o) => [o.userId, o]));
+        const operators = new Map((await listOperators(tx)).map((o) => [o.userId, o]));
         const accepted = keys.filter((key) => operators.has(key.operatorUserId));
         if (
             accepted.some(
@@ -735,12 +740,13 @@ export async function resolveReport(reportId: string, actorUserId: string, resol
         const page = current.nodeId === null;
         if (resolution.status === (page ? 'removed' : 'link-ended'))
             return { status: 'other-kind' as const };
-        let ended = 0;
-        if (
-            resolution.status === 'link-ended' &&
-            (await lockForRevocation(tx, current.workspaceId))
-        )
-            ended = await endAddLinks(tx, eq(driveAddLinks.id, current.linkId!));
+        // What the record says of a link that wasn't there to end.
+        let unended = '';
+        if (resolution.status === 'link-ended') {
+            if (!(await lockForRevocation(tx, current.workspaceId))) unended = 'the drive is gone';
+            else if (!(await endAddLinks(tx, eq(driveAddLinks.id, current.linkId!))))
+                unended = 'already off';
+        }
         if (resolution.status === 'removed') {
             const { workspaceId } = current;
             const { nodeIds } = resolution;
@@ -789,12 +795,7 @@ export async function resolveReport(reportId: string, actorUserId: string, resol
             note:
                 resolution.status === 'filed'
                     ? [resolution.filedWith, resolution.filedReference].filter(Boolean).join(' · ')
-                    : [
-                          resolution.status === 'link-ended' && !ended && 'already off',
-                          hold && 'kept on hold',
-                      ]
-                          .filter(Boolean)
-                          .join(' · ') || null,
+                    : [unended, hold && 'kept on hold'].filter(Boolean).join(' · ') || null,
         });
         return { status: 'ok' as const, report: report! };
     });

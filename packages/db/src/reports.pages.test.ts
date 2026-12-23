@@ -1,12 +1,13 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
-import { afterAll, beforeEach, expect, test } from 'vitest';
+import { and, eq, sql } from 'drizzle-orm';
+import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import {
     addLinkSeal,
     closeDatabase,
     createTestAccount,
     createTestIdentity,
     heldByAddLink,
+    onLastConnection,
     resetDatabase,
     sentFileInput,
     setTestAdmin,
@@ -61,11 +62,14 @@ async function reported() {
     return made.report;
 }
 /* The folder itself, seen some other way. */
-async function folderReported() {
-    const { title: _title, ...input } = filing();
+function reportFolder(over?: Partial<Filing>) {
+    const { title: _title, ...input } = filing(over);
     const { id: nodeId, keyEpoch } = d.inbox;
     const seen = { workspaceId, nodeId, keyEpoch, shareId: null, linkId: on.id };
-    const made = await reports.createReport({ ...input, ...seen });
+    return reports.createReport({ ...input, ...seen });
+}
+async function folderReported() {
+    const made = await reportFolder();
     if (made.status !== 'ok') throw new Error(made.status);
     return made.report;
 }
@@ -112,12 +116,49 @@ test('is taken only of the page as it is, from somebody on a visit there', async
 });
 
 test('one person has one open report of a page, beside those of other pages and of the folder', async () => {
+    // Seen through a view link whose id is this one's: its maker makes both ids.
+    await folderReported();
     const first = await reported();
     expect(await report()).toEqual({ status: 'duplicate', reportId: first.id });
     expect((await report({ reporterAddressHash: randomBytes(32) })).status).toBe('ok');
     const other = await d.link();
     expect((await report({ title: other.title }, visitOf(other))).status).toBe('ok');
-    await folderReported();
+});
+
+test('a report’s key is given to another operator on the last free connection', async () => {
+    const { id } = await reported();
+    const { userId: operatorUserId } = await createTestAccount();
+    await createTestIdentity(operatorUserId);
+    await setTestAdmin(operatorUserId);
+    const keys = [{ operatorUserId, keyEnvelope: randomBytes(1224) }];
+    const given = await onLastConnection(() => reports.addReportKeys(id, operatorId, keys));
+    expect(given).toEqual({ status: 'ok', added: 1 });
+});
+
+describe.each([
+    ['a page', (over?: Partial<Filing>): Promise<{ status: string }> => report(over)],
+    ['an item', (over?: Partial<Filing>): Promise<{ status: string }> => reportFolder(over)],
+])('%s', (_what, file) => {
+    test('filed twice at once by one person is one report', async () => {
+        // No report is written until both had the time to look for an open one.
+        let filed: Promise<{ status: string }[]>;
+        await db.transaction(async (tx) => {
+            await tx.execute(sql`lock table ${driveReports} in share mode`);
+            filed = Promise.all([file(), file()]);
+            await new Promise((resolve) => setTimeout(resolve, 500));
+        });
+        expect((await filed!).map(({ status }) => status).sort()).toEqual(['duplicate', 'ok']);
+        expect(await db.$count(driveReports)).toBe(1);
+    });
+
+    test('is refused when it names an operator twice', async () => {
+        const { keys } = filing();
+        expect(await file({ keys: [...keys, ...keys] })).toEqual({ status: 'operators-changed' });
+    });
+
+    test('is filed on the last free connection', async () => {
+        expect((await onLastConnection(() => file())).status).toBe('ok');
+    });
 });
 
 test('ends that link, and leaves the folder, what was added, what waits and the other links', async () => {
@@ -170,6 +211,13 @@ test('says so when the link was off already', async () => {
     await stopAddLink(workspaceId, on.id, d.owner.userId);
     expect(await endLink(id, false)).toBe('ok');
     expect((await notes(id)).at(-1)).toEqual(['link-ended', 'already off']);
+});
+
+test('says so when the drive went with its owner’s account', async () => {
+    const { id } = await reported();
+    await db.delete(workspaces).where(eq(workspaces.id, workspaceId));
+    expect(await endLink(id)).toBe('ok');
+    expect((await notes(id)).at(-1)).toEqual(['link-ended', 'the drive is gone · kept on hold']);
 });
 
 test('closed without a hold, the title and its keys go; held, they stay', async () => {
