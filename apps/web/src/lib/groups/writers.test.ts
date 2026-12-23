@@ -2,7 +2,7 @@ import { fingerprint, hexBytes, publicKeyBytes } from '@hushos/crypto/fingerprin
 import type { Pin } from '@hushos/drive/trust';
 import { describe, expect, test } from 'vitest';
 import type { GroupContext } from './context';
-import { groupWriters, unsureOf } from './writers';
+import { groupWriters } from './writers';
 
 /*
  * The writers a family folder's verdicts are judged by (design 2.8). The worker
@@ -209,22 +209,5 @@ describe('family folder writers', () => {
         expect(answered).toBe(false);
         expect(down).toHaveLength(1);
         expect(down[0]).toMatchObject({ userId: SAM, served: null, links: null });
-    });
-
-    test('nothing is signed again by a check that lacked the list, or by an unchecked record that lacked the keys', () => {
-        const node = (metadata: string, version = 'verified') => ({
-            metadata,
-            versions: [{ integrity: version }],
-        });
-        const all = { list: true, keys: true };
-        // Everything loaded: the check's own word, however little it says.
-        expect(unsureOf([node('unchecked')], all)).toBe(false);
-        // The list gone: an answer about none of them.
-        expect(unsureOf([node('verified')], { list: false, keys: true })).toBe(true);
-        // The keys gone: what verified without them stands, what needed them doesn't.
-        const noKeys = { list: true, keys: false };
-        expect(unsureOf([node('verified'), node('unsigned')], noKeys)).toBe(false);
-        expect(unsureOf([node('verified'), node('unchecked')], noKeys)).toBe(true);
-        expect(unsureOf([node('verified', 'unchecked')], noKeys)).toBe(true);
     });
 });

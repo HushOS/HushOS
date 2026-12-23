@@ -4,6 +4,7 @@ import { THUMBNAIL_MAX_BYTES } from '@hushos/drive/protocol';
 import { endRun, MAY_ASK_AGAIN, type SaveRun } from '@hushos/drive/save-runs';
 import type { QueryClient } from '@tanstack/react-query';
 import { openStorageFull } from '@/components/drive/dialogs/storage-full-dialog';
+import { checkedNodes } from '@/lib/drive/checked';
 import { nodeSize } from '@/lib/drive/drive';
 import { RunStopped, SaveRefused, startSaveRun } from '@/lib/drive/runs/save-runs';
 import { toolRunRows } from '@/lib/drive/runs/tool-run-rows';
@@ -96,12 +97,13 @@ export async function makeImagesPdf(queryClient: QueryClient, job: ImagesPdfJob)
             )
         )
             throw new Error(MIXED_FOLDERS);
+        const images = await checkedNodes(job.images);
         save = await startSaveRun(queryClient, {
             targets: [job.folder],
             results: [{ sourcesSize: total }],
         });
         if (cancelled) throw new ToolCancelled();
-        const sources = job.images.map((node) => ({ node, source: 'drive' as const }));
+        const sources = images.map((node) => ({ node, source: 'drive' as const }));
         let thumbnail: Uint8Array | null = null;
         // Set by onOutput, below: a cast, so the checker doesn't take it for null forever.
         let saving = null as Promise<NodeView | null> | null;
@@ -147,7 +149,7 @@ export async function makeImagesPdf(queryClient: QueryClient, job: ImagesPdfJob)
                 saving.catch(() => {});
             },
         });
-        const images = job.images.length;
+        const count = images.length;
         const show = (state: ToolRunState) => {
             if (cancelled) return;
             if (state.status === 'waiting')
@@ -156,11 +158,11 @@ export async function makeImagesPdf(queryClient: QueryClient, job: ImagesPdfJob)
                     line: `Waiting for ${lower(state.behind)} to finish`,
                 });
             if (state.status === 'running' && !saving) {
-                const done = Math.min(state.done, images);
+                const done = Math.min(state.done, count);
                 row.update({
                     phase: 'making',
-                    line: `${done} of ${images} ${images === 1 ? 'image' : 'images'}`,
-                    progress: { value: state.done, max: state.total ?? images + 1 },
+                    line: `${done} of ${count} ${count === 1 ? 'image' : 'images'}`,
+                    progress: { value: state.done, max: state.total ?? count + 1 },
                 });
             }
         };

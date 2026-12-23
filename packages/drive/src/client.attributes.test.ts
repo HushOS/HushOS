@@ -524,6 +524,36 @@ describe('attributes when a record is sealed again', () => {
         expect(judgedBy).toEqual([{}]);
     });
 
+    test('a folder isn’t copied while who named it can’t be checked: nothing is made', async () => {
+        const h = harness();
+        let reachable = true;
+        const made: unknown[] = [];
+        const client = createDriveClient(
+            (async (operation: string, input: { nodes: { signAs: unknown }[] }) => {
+                if (operation === 'driveCreateNodes') made.push(input.nodes[0]!.signAs);
+                return (h.rpc as (o: string, i: unknown) => Promise<unknown>)(operation, input);
+            }) as unknown as Rpc,
+            h.api,
+            {
+                signers: async () => {
+                    if (!reachable) throw new Error('Try again.');
+                    return {};
+                },
+            },
+        );
+        await client.open('owner');
+        const top = await client.listFolder(ROOT);
+        const at = (id: string) => top.children.find((c) => c.id === id)!;
+        reachable = false;
+        await expect(client.copyTree(at(FOLDER), at(DEST), 'Plans copy')).rejects.toThrow(
+            'couldn’t check who wrote',
+        );
+        expect(made).toEqual([]);
+        reachable = true;
+        await client.copyTree(at(FOLDER), at(DEST), 'Plans copy');
+        expect(made).toEqual(['ordinary', 'ordinary']);
+    });
+
     test('a copied folder’s names are signed by who is trusted as each is made, not by the verdict it was listed with', async () => {
         const h = harness();
         let verdict = 'verified';

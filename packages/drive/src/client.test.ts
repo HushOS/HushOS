@@ -609,6 +609,25 @@ describe('signatures', () => {
         expect(h.verified).toEqual([]);
     });
 
+    test('a link to something of one’s own, opened in the same tab, changes nothing about how it is signed', async () => {
+        const h = harness();
+        const client = createDriveClient(h.rpc, h.api, {
+            signers: async () => ({}),
+            linkApi: {
+                open: async () => ({
+                    link: { id: 'l', workspaceId: WS, keyEpoch: 2, kdfVersion: 2 },
+                    node: node(A, ROOT),
+                }),
+            } as never,
+        });
+        await client.openLink('token', 'secret', null);
+        await client.open('owner');
+        const { folder } = await client.listFolder(ROOT);
+        expect((await client.checkNow([folder])).get(ROOT)?.metadata).toBe('verified');
+        await client.rename(folder, 'top');
+        expect(h.sealedMetadata).toEqual([{ nodeId: ROOT, signAs: 'ordinary' }]);
+    });
+
     test('a rename re-signs as one’s own only metadata that verified', async () => {
         const h = harness();
         const client = createDriveClient(h.rpc, h.api, { signers: async () => ({}) });

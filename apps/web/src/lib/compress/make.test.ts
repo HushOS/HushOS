@@ -36,7 +36,15 @@ vi.mock('@/lib/drive/runs/save-runs', () => ({
 }));
 vi.mock('@hushos/drive/save-runs', () => ({ endRun: async () => true }));
 vi.mock('@/components/drive/dialogs/storage-full-dialog', () => ({ openStorageFull: vi.fn() }));
-vi.mock('@/lib/drive/drive', () => ({ folderQueryOptions: () => ({ queryKey: ['folder'] }) }));
+/* Each source as it checks now, which is what a result is signed by, not what its row said. */
+const NOW = vi.hoisted(() => ({ metadata: 'verified', version: 'retired-key' }));
+const clientFor = vi.hoisted(() => () => ({
+    checkNow: async (nodes: { id: string }[]) => new Map(nodes.map(({ id }) => [id, NOW])),
+}));
+vi.mock('@/lib/drive/drive', () => ({
+    folderQueryOptions: () => ({ queryKey: ['folder'] }),
+    clientFor,
+}));
 const rows = vi.hoisted(() => ({ lines: [] as string[], cancel: null as (() => void) | null }));
 vi.mock('@/lib/drive/runs/tool-run-rows', () => ({
     toolRunRows: {
@@ -95,13 +103,20 @@ const folder = { id: 'top', name: 'Work', workspaceId: 'w1', parentId: 'root' } 
 
 function walkedOf(items: CompressItem[]): Walked {
     const plan = compressPlan(items);
+    const nodes = items.map(
+        (item, i) =>
+            ({
+                id: `n${i}`,
+                kind: 'file',
+                name: item.name,
+                parentId: 'top',
+                workspaceId: 'w1',
+            }) as DriveNode,
+    );
     return {
         items,
-        nodes: items.map(
-            (item, i) =>
-                ({ id: `n${i}`, name: item.name, parentId: 'top', workspaceId: 'w1' }) as DriveNode,
-        ),
-        sources: [],
+        nodes,
+        sources: nodes.map((node) => ({ node, source: 'drive' })),
         plan,
     };
 }
@@ -229,6 +244,9 @@ test('a zip that can be held is saved whole once its last piece comes', async ()
         await worker.onOutput!(charged(ZIP, null, pieceOf(n, length)));
     }
     expect(save.run.file).toHaveBeenCalledTimes(1);
+    expect(save.run.file.mock.calls[0]![0]).toMatchObject({
+        sources: [{ node: { id: 'n0', integrity: NOW }, source: 'drive' }],
+    });
     const parts = save.run.file.mock.calls[0]![0].bytes as Uint8Array[];
     expect(parts.map((part) => new DataView(part.buffer).getUint32(0))).toEqual(
         Array.from({ length: count }, (_, n) => n + 1),

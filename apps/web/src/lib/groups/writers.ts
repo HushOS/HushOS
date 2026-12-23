@@ -15,9 +15,9 @@ import { fetchIdentities } from './sync';
  *
  * Route 6 failing is not a refusal: the members then go without served keys
  * or links, which the worker reads as "did not load" (a signature none of
- * their known keys holds is `unchecked`, never bad). `loaded` is then false:
- * that `unchecked` says nothing of the record, and nothing is signed by it
- * (`unsureOf`).
+ * their known keys holds is `unchecked`, never bad). `loaded` is then false,
+ * and nothing is signed by such a check: a key a member has replaced reads as
+ * theirs still.
  */
 export async function groupWriters(
     ctx: GroupContext,
@@ -85,19 +85,4 @@ export async function groupWriters(
                 personal: signer,
             });
     return { writers: [...out.values()], loaded: answered !== null };
-}
-
-/*
- * Whether a check says too little to sign a record again by: the member list didn't load, or a record
- * reads `unchecked` while the members' keys didn't. With both loaded it is what the check itself found.
- */
-export function unsureOf(
-    checked: { metadata: string; versions: { integrity: string }[] }[],
-    loaded: { list: boolean; keys: boolean },
-) {
-    if (!loaded.list) return true;
-    if (loaded.keys) return false;
-    return checked.some((node) =>
-        [node.metadata, ...node.versions.map((version) => version.integrity)].includes('unchecked'),
-    );
 }

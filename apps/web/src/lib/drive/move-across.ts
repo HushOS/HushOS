@@ -1,8 +1,8 @@
 import { contentSize, type DriveNode } from '@hushos/drive/client';
 import type { MemoryFile } from '@hushos/drive/transfers';
-import { copySignatureForms } from '@hushos/drive/trust';
 import type { QueryClient } from '@tanstack/react-query';
 import { driveApi } from '@/lib/drive/drive-api';
+import { signedAs } from '@/lib/drive/checked';
 import {
     clientFor,
     driveOpenQueryOptions,
@@ -206,12 +206,6 @@ export async function moveAcross(
         await invalidateFolders(queryClient, destination.id);
     }
     return done;
-}
-
-/* How what moves is signed over there: by what it verifies as now, as a rename is, not by what its row last said. */
-async function signedAs(node: DriveNode) {
-    const integrity = await clientFor(node.workspaceId).checkToSign(node);
-    return copySignatureForms({ kind: node.kind, integrity }, 'drive');
 }
 
 async function refuseLarge(node: DriveNode): Promise<void> {
