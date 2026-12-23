@@ -36,6 +36,7 @@ struct ShareItemSheet: View {
     @State private var offeredFailed = false
     @State private var adding = FolderAddLinks()
     @State private var asksNewLink = false
+    @State private var changingLink: TitledAddLink?
     @State private var turningOff: AddLinkQuestion?
     @State private var ending: String?
     /* Review or Check it's Maya, in the sheet's place; the act a changed account stopped, and whether Review settled it. */
@@ -300,7 +301,7 @@ struct ShareItemSheet: View {
                     }
                     ForEach(adding.links) { entry in
                         AddLinkCard(folder: item, entry: entry, among: adding.links, url: urls[entry.id], working: ending == entry.id,
-                                    turnOff: { turningOff = AddLinkQuestion(linkId: entry.id, live: entry) }) { await load(people: false) }
+                                    change: { changingLink = entry }, turnOff: { turningOff = AddLinkQuestion(linkId: entry.id, live: entry) })
                             .alpineRow()
                     }
                     ForEach(over) { row in
@@ -329,31 +330,6 @@ struct ShareItemSheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .contactSteps($step) { settled = true }
             .onChange(of: step) { _, now in if now == nil { flowDone() } }
-            .sheet(item: $person) { share in
-                PersonAccessSheet(item: item, share: share, pin: pins.first { $0.userId.lowercased() == share.grantee.id.lowercased() },
-                                  changed: changed.contains(share.grantee.id.lowercased()),
-                                  settledChange: { changed.remove(share.grantee.id.lowercased()) }) { await load(people: false) }
-                    .environment(store)
-            }
-            .sheet(isPresented: $asksNewLink) {
-                NewLinkSheet(folder: item, view: { password, expiresAt in newLink(choice: choiceNow, password: password, expiresAt: expiresAt) }) { link, url in
-                    urls[link.id] = url
-                    await load(people: false)
-                }
-                .environment(store)
-            }
-            .sheet(item: $turningOff) { asked in
-                TurnOffAddLinkSheet(folder: item, question: asked, among: adding.links) { undo in
-                    ending = asked.linkId
-                    let folder = item
-                    Task {
-                        await store.endAddLink(asked.linkId, of: folder, undo: undo, ended: asked.live == nil)
-                        await load(people: false)
-                        if ending == asked.linkId { ending = nil }
-                    }
-                }
-                .environment(store)
-            }
             .task { await load() }
             .task(id: "\(clean) \(version ?? "")") { await checkVersions() }
             .alert(replacing.map { _ in "Replace “\(item.name)” and delete the original?" } ?? "",
@@ -377,6 +353,39 @@ struct ShareItemSheet: View {
                 closed.now = true
                 if workCleans { work?.cancel() }
             }
+            }
+            // On the reader, not the list in it: there iOS 27 closes a sheet, with what was typed, as the theme, text size or rotation changes.
+            .sheet(item: $person) { share in
+                PersonAccessSheet(item: item, share: share, pin: pins.first { $0.userId.lowercased() == share.grantee.id.lowercased() },
+                                  changed: changed.contains(share.grantee.id.lowercased()),
+                                  settledChange: { changed.remove(share.grantee.id.lowercased()) }) { await load(people: false) }
+                    .environment(store)
+            }
+            .sheet(item: $changingLink) { entry in
+                AddLinkOptionsSheet(folder: item, opened: entry, turnOff: {
+                    changingLink = nil
+                    turningOff = AddLinkQuestion(linkId: entry.id, live: entry)
+                }) { await load(people: false) }
+                .environment(store)
+            }
+            .sheet(isPresented: $asksNewLink) {
+                NewLinkSheet(folder: item, view: { password, expiresAt in newLink(choice: choiceNow, password: password, expiresAt: expiresAt) }) { link, url in
+                    urls[link.id] = url
+                    await load(people: false)
+                }
+                .environment(store)
+            }
+            .sheet(item: $turningOff) { asked in
+                TurnOffAddLinkSheet(folder: item, question: asked, among: adding.links) { undo in
+                    ending = asked.linkId
+                    let folder = item
+                    Task {
+                        await store.endAddLink(asked.linkId, of: folder, undo: undo, ended: asked.live == nil)
+                        await load(people: false)
+                        if ending == asked.linkId { ending = nil }
+                    }
+                }
+                .environment(store)
             }
         }
         .presentationDetents([.large])

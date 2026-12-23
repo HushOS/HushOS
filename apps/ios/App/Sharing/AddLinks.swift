@@ -226,11 +226,10 @@ struct AddLinkCard: View {
     let among: [TitledAddLink]
     let url: URL?
     let working: Bool
+    let change: () -> Void
     let turnOff: () -> Void
-    let changed: () async -> Void
     @State private var copied = false
     @State private var qr = false
-    @State private var options = false
 
     private var link: AddLinkView { entry.link }
     private var own: Bool { link.maker != nil }
@@ -245,7 +244,7 @@ struct AddLinkCard: View {
                 if working { Underway("Turning off") } else if people.mayEnd(link) { Menu {
                     Group {
                         if own {
-                            Button("Change link", systemImage: "slider.horizontal.3") { options = true }
+                            Button("Change link", systemImage: "slider.horizontal.3", action: change)
                             Button(qr ? "Hide QR code" : "Show as QR code", systemImage: "qrcode") { qr.toggle() }.disabled(url == nil)
                             if let url { Button("Send the link", systemImage: "square.and.arrow.up") { LinkShare.present(url) } }
                             Divider()
@@ -275,9 +274,6 @@ struct AddLinkCard: View {
             }
         }
         .padding(.vertical, Alpine.Space.s2)
-        .sheet(isPresented: $options) {
-            AddLinkOptionsSheet(folder: folder, opened: entry, turnOff: { options = false; turnOff() }, changed: changed).environment(store)
-        }
     }
 
     private func copy() {
