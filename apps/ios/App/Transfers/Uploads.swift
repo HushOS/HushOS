@@ -203,7 +203,7 @@ private struct UploadFlow: ViewModifier {
             case .free(let name):
                 free.append(DriveStore.Outgoing(file: file, name: name))
             case .clash:
-                let replaces = existing.first { $0.name.caseInsensitiveCompare(file.name) == .orderedSame }
+                let replaces = existing.first { UploadNames.key($0.name) == UploadNames.key(file.name) }
                 clashing.append(UploadClash(file: file, folderId: folderId, folderName: folderName, replaces: replaces))
             }
         }
@@ -326,10 +326,13 @@ private struct UploadFlow: ViewModifier {
     private func decide(_ asked: UploadClash, _ choice: DriveStore.Conflict, same: Bool) {
         let questions = self.questions
         let answering = same ? questions.clashes.filter { $0.id == asked.id || questions.answers[$0.id] == nil } : [asked]
+        var free: [String: FreeNames] = [:]
         for clash in answering {
             var name = clash.file.name
             if choice == .keepBoth {
-                name = DriveStore.freeName(clash.file.name, among: questions.claimed[clash.folderId] ?? [])
+                let taken = free[clash.folderId] ?? FreeNames(taken: questions.claimed[clash.folderId] ?? [])
+                free[clash.folderId] = taken
+                name = taken.next(name: name)
                 questions.claimed[clash.folderId, default: []].append(name)
             }
             questions.answers[clash.id] = (choice, name)
@@ -579,8 +582,9 @@ struct KeepBothSheet: View {
     private func problem(_ entry: Entry) -> String? {
         let name = name(entry)
         if name.isEmpty { return "Enter a name." }
-        if (taken[entry.folderId] ?? []).contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) { return "“\(name)” is already here too. Try another name." }
-        let twice = entries.contains { $0.id != entry.id && $0.folderId == entry.folderId && self.name($0).caseInsensitiveCompare(name) == .orderedSame }
+        let key = UploadNames.key(name)
+        if (taken[entry.folderId] ?? []).contains(where: { UploadNames.key($0) == key }) { return "“\(name)” is already here too. Try another name." }
+        let twice = entries.contains { $0.id != entry.id && $0.folderId == entry.folderId && UploadNames.key(self.name($0)) == key }
         return twice ? "Another file going here has this name." : nil
     }
 
