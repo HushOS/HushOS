@@ -1,7 +1,6 @@
 package com.hushos.app.ui.viewers
 
 import com.hushos.app.ui.drive.Leaving
-import com.hushos.app.ui.drive.leaving
 import android.graphics.ImageDecoder
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -95,7 +94,6 @@ import com.hushos.app.ui.sharing.WHO_INCOMPLETE
 import com.hushos.app.ui.sharing.familyWho
 import com.hushos.app.ui.sharing.whoCanOpen
 import com.hushos.app.ui.SecondButton
-import com.hushos.app.ui.openElsewhere
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -421,17 +419,7 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
     }
     suspend fun handOver(item: Opened) {
         if (!handsOn(item)) return
-        val (uri, file) = if (fromKept(item)) {
-            val copy = keptCopy(item) ?: return
-            (model.handOn(copy.entry, com.hushos.app.ui.sharing.RunAsk.Way.OPEN, copy.leaving) ?: return) to copy.leaving
-        } else {
-            if (!model.addLinks.mayLeave(listOf(item.leaving()), com.hushos.app.ui.sharing.RunAsk.Way.OPEN)) return
-            val copy = model.downloadOpened(item) ?: return
-            copy.uri to copy.file
-        }
-        // Out of the viewer first: with no app for the type, the notice offering Send a copy is drawn beneath it.
-        close()
-        openElsewhere(context, uri, file, model)
+        model.openFromViewer(context, item, if (fromKept(item)) keptCopy(item) ?: return else null)
     }
     fun openInAnotherApp(item: Opened) = scope.launch { handOver(item) }
     // The file tapped goes to another app by itself when it turns out not to be text this phone reads, as it did before it

@@ -1776,6 +1776,87 @@ class DriveViewModelTest {
     }
 
     /*
+     * A file that came through a link and can run is tapped, and replaced on another device while it is asked about. The yes was
+     * for the version that was named: nothing readable is made of the new one. Fails if the version is chosen after the answer.
+     */
+    @Test
+    fun aYesIsForTheVersionThatWasAskedAbout() {
+        servesFiles()
+        val app = RuntimeEnvironment.getApplication()
+        val setup = server.file(trips, "Setup.exe", "runs".toByteArray(), mapOf("sent-link" to "a link"), mime = "application/x-msdownload")
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 2 }
+        val row = model.state.value.folders.getValue(trips).single { it.id == setup }
+        val tap = model.viewModelScope.launch { model.open(app, row) }
+        eventually("asked") { model.addLinks.running != null }
+        server.newVersion(setup, "runs something else".toByteArray())
+        val heard = model.viewModelScope.async(kotlinx.coroutines.Dispatchers.IO) { model.currentVault!!.list(trips, fresh = true) }
+        eventually("the new version is heard of") { heard.isCompleted }
+        model.addLinks.answerRun(model.addLinks.running!!, true)
+        eventually("the tap is over") { tap.isCompleted }
+        main()
+        val copies = model.currentVault!!.openedCopyFolder(row)!!.walk().filter { it.isFile }.map { it.readText() }.toList()
+        assertEquals(emptyList<String>(), copies - "runs")
+    }
+
+    /*
+     * An earlier version of a small script that came through a link is looked at from Versions: HushOS shows it itself, so nothing is
+     * asked. Fails if its size isn't known there, and it is asked about as if it went to another app.
+     */
+    @Test
+    fun anEarlierVersionHushOSShowsIsNotAskedAbout() {
+        servesFiles()
+        val script = server.file(trips, "Report.js", "first".toByteArray(), mapOf("sent-link" to "a link"))
+        server.newVersion(script, "second".toByteArray())
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 2 }
+        val row = model.state.value.folders.getValue(trips).single { it.id == script }
+        val listed = model.viewModelScope.async { model.versions(row) }
+        eventually("the versions are listed") { listed.isCompleted }
+        val earlier = listed.getCompleted().single { !it.current }
+        val fetched = model.viewModelScope.async { model.fetchToOpen(row, earlier) }
+        eventually("it came down, or it is asked about") { fetched.isCompleted || model.addLinks.running != null }
+        assertEquals(null, model.addLinks.running?.title)
+        assertEquals("Report.js", fetched.getCompleted()?.file?.name)
+    }
+
+    /*
+     * The phone is turned while a tapped file is asked about: the question stays, and the yes opens the file. A tap whose screen went
+     * while the file came down opens nothing over the next one. Fails if the question ends with its screen, or if every tap outlives it.
+     */
+    @Test
+    fun aQuestionOutlivesItsScreenAndATapDoesNot() {
+        servesFiles()
+        val app = RuntimeEnvironment.getApplication()
+        val setup = server.file(trips, "Setup.exe", "runs".toByteArray(), mapOf("sent-link" to "a link"), mime = "application/x-msdownload")
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 2 }
+        val (asks, reads) = model.state.value.folders.getValue(trips).partition { it.id == setup }.let { it.first.single() to it.second.single() }
+        fun screen() = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate + kotlinx.coroutines.SupervisorJob())
+
+        val turned = screen()
+        turned.launch { model.open(app, asks) }
+        eventually("asked") { model.addLinks.running != null }
+        turned.cancel()
+        main()
+        model.addLinks.answerRun(model.addLinks.running!!, true)
+        eventually("it went") { shadowOf(app).nextStartedActivity != null }
+
+        val fetching = java.util.concurrent.CountDownLatch(1)
+        val left = screen()
+        server.beforeAnswer = { method, path -> if (method == "GET" && "store/objects" in path) fetching.await() }
+        try {
+            left.launch { model.open(app, reads) }
+            eventually("it comes down") { reads.id in model.state.value.opening }
+            left.cancel()
+            main()
+        } finally { fetching.countDown(); server.beforeAnswer = null }
+        eventually("nothing comes down any more") { model.state.value.opening.isEmpty() }
+        settle()
+        assertEquals(null to null, model.state.value.reading?.file?.name to shadowOf(app).nextStartedActivity)
+    }
+
+    /*
      * A folder that doesn't open here holds a folder one of this account's links is on. Fails if its deletion for good is asked
      * about without the files that wait there, or if files sent elsewhere are counted with it.
      */

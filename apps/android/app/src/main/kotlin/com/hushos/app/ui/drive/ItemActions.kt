@@ -25,7 +25,6 @@ import com.hushos.app.ui.PillField
 import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.Subheader
 import com.hushos.app.ui.TagDot
-import com.hushos.app.ui.openWith
 import com.hushos.app.ui.raised
 import com.hushos.app.ui.shareChooser
 import com.hushos.app.ui.sharing.ContactStep
@@ -643,7 +642,10 @@ fun SendCopy(model: DriveViewModel, state: DriveState, items: List<Opened>, dism
             // The rows the copies were made from: a file replaced meanwhile is sent as the type and name it is now.
             val sent = ArrayList<Pair<Uri, Leaving>>()
             for (item in items) {
-                val copy = model.downloadOpened(item, quiet = true) ?: run { failed = item; return@launch }
+                // Asked about again where it is another by now.
+                var stays = false
+                val copy = model.downloadOpened(item, quiet = true, way = com.hushos.app.ui.sharing.RunAsk.Way.SEND) { stays = true }
+                    ?: run { if (stays) dismiss() else failed = item; return@launch }
                 sent.add(copy.uri to copy.file)
                 done++
             }
@@ -735,7 +737,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
                         DropdownMenu(expanded = menu?.id == v.id, onDismissRequest = { menu = null }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
                             DropdownMenuItem(text = { Text("Preview") }, leadingIcon = { Icon(Icons.Outlined.Visibility, null) }, onClick = {
                                 menu = null
-                                scope.launch { model.fetchToOpen(current, v)?.let { openWith(context, it, model) } }
+                                scope.launch { model.open(context, current, v) }
                             })
                             if (changes) DropdownMenuItem(text = { Text("Restore") }, leadingIcon = { Icon(Icons.Outlined.Restore, null) }, onClick = {
                                 menu = null; restoring = v.id

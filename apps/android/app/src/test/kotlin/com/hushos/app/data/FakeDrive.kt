@@ -853,7 +853,8 @@ class FakeDrive : AutoCloseable {
     /* `id`'s metadata envelope replaced by bytes no key opens, as an editor who may write it there can leave it. */
     fun damage(id: String) = synchronized(lock) { node(id).metadataEnvelope = base64urlEncode(randomBytes(96u)); bump(node(id)) }
     private fun objectUrl(objectId: String) = "$origin/store/objects/$objectId"
-    private fun versionById(id: String): Pair<Node, Version>? = nodes.values.firstNotNullOfOrNull { n -> n.version?.takeIf { it.id == id }?.let { n to it } }
+    /* Any of a file's versions still here, the earlier ones too. */
+    private fun versionById(id: String): Pair<Node, Version>? = nodes.values.firstNotNullOfOrNull { n -> n.versions.find { it.id == id }?.let { n to it } }
     private fun bump(node: Node) { node.changeSeq = changeSeq++ }
 
     /* Keeps what others' moves and renames replace, as the server does (KeptShelf.kt), from when it is set. */
