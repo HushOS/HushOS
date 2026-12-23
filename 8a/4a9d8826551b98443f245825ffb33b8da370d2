@@ -1,0 +1,21 @@
+packages/crypto/src/session.groups.test.ts
+  s_4677cab5ae2f49::t_07d9d759628231 4731-4748
+packages/crypto/src/session.identity-v3.test.ts
+  s_4677cab5ae2f49::t_61edda4376613c 147-151,166-170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8a4a9d8826551b98443f245825ffb33b8da370d2",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
