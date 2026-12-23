@@ -1858,6 +1858,36 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     function pullFeed(workspaceId: string, from?: number) {
         const mirror = options.mirror!;
         const startedIn = generation;
+        /*
+         * Listen at once, believe in order. What an answer says of the server (its head, the changes of
+         * others, a refusal) counts as it arrives, whether or not its page is ever filed; its rows and
+         * its cursor wait for the page before it to be written.
+         */
+        const ask = async (since: number) => {
+            const page = await api.changes(workspaceId, since, FEED_PAGE);
+            if (generation !== startedIn) return page;
+            saidKept(workspaceId, page);
+            // Where the server stands, as each page says it: writes wait from the first page, before
+            // the next is awaited or this one reaches the mirror, until it is filed.
+            owe(newsOf(page));
+            heardChanges(workspaceId, page.changes);
+            return page;
+        };
+        // The next page's refusal, once what the device holds is withdrawn: it ends the pull, whatever
+        // became of the page before. One that comes after the pull has ended withdraws all the same.
+        let refused: Promise<never> | null = null;
+        let refuse!: (error: unknown) => void;
+        const refusal = new Promise<never>((_, reject) => (refuse = reject));
+        const askAhead = (since: number) => {
+            const page = ask(since);
+            page.catch((error: unknown) => {
+                if (!accessRefused(error)) return;
+                if (generation !== startedIn || catalogueWorkspace !== workspaceId) return;
+                refused = refusal;
+                void withdraw(workspaceId, error).finally(() => refuse(error));
+            });
+            return page;
+        };
         const work = feedChain.then(async () => {
             const arrived: NodeChange[] = [];
             let refile = false;
@@ -1880,14 +1910,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             let firstHead: number | null = null;
             // From nothing, a pull names no deletion: a catalogue that stood anywhere refiles.
             if (cursor === 0 && from) refile = true;
+            // The page after the one being written, asked for meanwhile: one, never more. Nothing of it
+            // is filed until the pull stands where it was asked from, which only the write brings
+            // about; a pull that goes on from elsewhere, or ends, never files it.
+            let ahead: { from: number; page: Promise<ChangeFeed> } | null = null;
             for (;;) {
-                const page = await api.changes(workspaceId, cursor, FEED_PAGE);
+                const page: ChangeFeed = await (ahead?.from === cursor ? ahead.page : ask(cursor));
+                ahead = null;
                 if (generation !== startedIn) break;
-                saidKept(workspaceId, page);
-                // Where the server stands, as each page says it: writes wait from the first page,
-                // before the next is awaited or this one reaches the mirror, until it is filed.
-                owe(newsOf(page));
-                heardChanges(workspaceId, page.changes);
                 // Deletions went by unnamed, on whichever page of an incremental pull it is said:
                 // the mirror may still be current when this pull started from behind it, else it
                 // starts over from nothing.
@@ -1908,16 +1938,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 }
                 for (const change of page.changes)
                     if (change.kind === 'node') remember([change.node]);
-                if (
-                    !(await mirror.apply(
-                        workspaceId,
-                        cursor,
-                        page.changes,
-                        page.nextCursor,
-                        database,
-                        !page.hasMore && confirming && options.confirms?.() === true,
-                    ))
-                ) {
+                if (page.hasMore)
+                    ahead = { from: page.nextCursor, page: askAhead(page.nextCursor) };
+                const written = await mirror.apply(
+                    workspaceId,
+                    cursor,
+                    page.changes,
+                    page.nextCursor,
+                    database,
+                    !page.hasMore && confirming && options.confirms?.() === true,
+                );
+                if (generation !== startedIn) break;
+                if (!written) {
                     cursor = Math.min(cursor, await mirror.cursor(workspaceId));
                     if (cursor === 0 && from) refile = true;
                     continue;
@@ -1932,7 +1964,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             return { arrived, cursor, refile };
         });
         feedChain = work.catch(() => {});
-        return work;
+        const ended = work.then(
+            (pulled) => refused ?? pulled,
+            (error: unknown) => refused ?? Promise.reject(error),
+        );
+        return Promise.race([ended, refusal]);
     }
 
     function holdBack(rows: NodeView[]) {
@@ -1955,10 +1991,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
 
     /*
      * What the screen shows, so a build opens it ahead of the rest (docs/fast-open-design.md, rules
-     * 2 and 8): a folder (the folders above it, then its children), or Home's Recent (`limit` rows).
+     * 2 and 8): a folder (the folders above it, then its children), Home's Recent (`limit` rows), or
+     * the photos on screen (`items`, each with the folders above it).
      * The latest call wins; a folder this device doesn't hold changes nothing.
      */
-    type Want = { folder: string } | { recent: number } | null;
+    type Want = { folder: string } | { recent: number } | { items: readonly string[] } | null;
     let wanted: Want = null;
     function want(target: Want) {
         wanted = target;
@@ -2026,14 +2063,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     function wantedRows(current: Plan): NodeView[] {
         if (!wanted) return [];
         if ('recent' in wanted) return recentRows(current, wanted.recent);
-        const chain: NodeView[] = [];
-        for (
-            let row = current.byId.get(wanted.folder);
-            row && !chain.includes(row);
-            row = row.parentId === null ? undefined : current.byId.get(row.parentId)
-        )
-            chain.unshift(row);
-        return [...chain, ...(current.children.get(wanted.folder) ?? [])];
+        const chainTo = (id: string) => {
+            const chain: NodeView[] = [];
+            for (
+                let row = current.byId.get(id);
+                row && !chain.includes(row);
+                row = row.parentId === null ? undefined : current.byId.get(row.parentId)
+            )
+                chain.unshift(row);
+            return chain;
+        };
+        if ('items' in wanted) return [...new Set(wanted.items.flatMap(chainTo))];
+        return [...chainTo(wanted.folder), ...(current.children.get(wanted.folder) ?? [])];
     }
     /* The next rows to open: what is wanted, alone, while any of it is left; else the next in order. */
     function nextBatch(current: Plan) {
@@ -7351,7 +7392,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         worker,
         rpc,
         api,
-        send: (ws, send) => sendAdmitted(ws, undefined, () => send(server), { waits: true }),
+        send: (ws, send, check) =>
+            sendAdmitted(ws, undefined, () => send(server), { waits: true, check }),
         async keyholder(create) {
             if (!currentUserId || !options.openSettingsKey) throw new Error('Open Drive first.');
             const userId = currentUserId;
@@ -7491,9 +7533,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         get catalogueState() {
             return catalogueState;
         },
-        /* Whether the server refused this account the workspace: nothing of it may stay on screen. */
         /* Whether the catalogue, once it has begun, is this workspace's: the client may go on to another account. */
         catalogues: (workspaceId: string) => catalogueWorkspace === workspaceId,
+        /* Whether the server refused this account the workspace: nothing of it may stay on screen. */
         get withdrawn() {
             return withdrawn;
         },

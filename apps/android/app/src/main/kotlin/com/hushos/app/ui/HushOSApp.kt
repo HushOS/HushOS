@@ -858,11 +858,11 @@ private fun StorageFullSheet(model: DriveViewModel, state: DriveState, waiting: 
                 color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = AlpineSpace.S3))
             if (trash > 0) RoomOption(Icons.Outlined.Delete, "Empty trash", if (busy == "trash") "Emptying…" else "Frees ${formatSpace(trash)}", enabled = busy == null) {
                 busy = "trash"
-                scope.launch { model.emptyTrash().join(); model.refreshAccount().join(); busy = null; retry() }
+                scope.launch { model.makeRoom(versions = false); busy = null; retry() }
             }
             if (versions > 0) RoomOption(Icons.Outlined.History, "Remove earlier versions", if (busy == "versions") "Removing…" else "Frees ${formatSpace(versions)}", enabled = busy == null) {
                 busy = "versions"
-                scope.launch { model.discardEarlierVersions(); model.refreshAccount().join(); busy = null; retry() }
+                scope.launch { model.makeRoom(versions = true); busy = null; retry() }
             }
             if (trash == 0L && versions == 0L && state.storage != null) Text("Move files you don’t need to the Trash, empty it, then try again.",
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp, vertical = AlpineSpace.S2))

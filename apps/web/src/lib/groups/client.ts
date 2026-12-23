@@ -7,12 +7,12 @@ import {
     readSettingsForFamilies,
 } from '@/lib/trust/contacts';
 import { groupsApi } from './api';
+import { forgetCopies } from './forget-copies';
 import { familyGuardOf, groupWriteLock, type GroupContext, type RotationSource } from './context';
 import {
     createIndexedDbGroupStore,
     createUnavailableGroupStore,
     areaMirrors,
-    deleteAreaMirrors,
     type GroupStore,
 } from './store';
 
@@ -75,7 +75,7 @@ export function groupContext(userId: string): GroupContext {
         // Loaded with the first wipe only: it brings the uploads and the editor's drafts with it.
         forgetFolders: async (workspaceIds) =>
             (await import('./forget-folders')).forgetFolders(userId, workspaceIds),
-        forgetCopies: deleteAreaMirrors,
+        forgetCopies,
         mirrored: areaMirrors,
         get rotations() {
             return rotations;

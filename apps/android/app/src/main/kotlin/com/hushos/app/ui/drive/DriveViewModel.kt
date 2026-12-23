@@ -359,6 +359,13 @@ data class DriveState(
     /* Shares being sealed again (after a key replacement, or for a grantee's new keys): nodes done of how many. */
     val resealing: Pair<Int, Int>? = null,
 ) {
+    /*
+     * What a sign-in of `user` goes on from. Its own account, signed in again, keeps what is drawn, and nobody before it
+     * keeps what waited for a sign-in. Another account's drive, figures and invite are none of this one's: it starts from
+     * nothing but the server's address, as after a sign-out, so a field added here never outlives its account.
+     */
+    fun before(user: SessionUser): DriveState = if (this.user == null || this.user.id.equals(user.id, ignoreCase = true)) this else DriveState(origin = origin)
+
     /* Every item this session has opened, for search across folders. */
     val everything: List<Opened> get() = (folders.values.flatten() + latest).distinctBy { it.id }
 
@@ -717,6 +724,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // An extraction (or its look) begun under the vault this sign-in replaces ends, and nothing of it is shown after.
         endExtract()
         endCompress()
+        // Of another account's (its own is signed in again under them), nothing goes on either: a sign-out's list of ends.
+        if (state.value.before(user) !== state.value) { endImagesPdf(); endConvertImages(); endPdfPages(); endArchive() }
         // So are new words still held, and this phone's own change: a sign-in by any road ends both. But not words of an
         // account that left the phone (a file picker's session opening behind them): nothing else has those.
         if (heldWords?.left != true) heldWords = null
@@ -756,18 +765,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         ownChange = cleared
         userConfirmed = true
         filesAppChanged()
-        refreshOffline()
-        // Account's figures were another account's when this is someone else: none of them carries over. A start from the
-        // stored session (`session`) is pending from the same update: nothing waiting for the gate sees it confirmed.
+        // Nothing of another account carries over (DriveState.before). A start from the stored session (`session`) is
+        // pending from the same update: nothing waiting for the gate sees it confirmed.
         _state.update {
-            val same = it.user?.id == user.id
-            it.copy(
+            it.before(user).copy(
                 gate = Gate.SIGNED_IN, sessionPending = session != null, user = user, linkWaiting = false, step = null, stepNotice = null,
-                allowance = if (same) it.allowance else null, billing = if (same) it.billing else null,
-                twoStep = if (same) it.twoStep else null,
                 restored = com.hushos.app.data.drive.RestoredMarks.read(com.hushos.app.data.drive.RestoredMarks.file(context)),
             )
         }
+        refreshOffline()
         // Words checked on this phone while no session was left to say so, when they were this account's on this
         // server: that phrase's version, never whatever the account holds now. Best effort: unrecorded, they are asked about again.
         if (checkedVersion != null && theirs != null) viewModelScope.launch(Dispatchers.IO) { runCatching { Auth.confirmRecovery(theirs, checkedVersion) } }
@@ -1382,7 +1388,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         viewModelScope.launch {
             val result = twoStep(request)
             if (session != twoStepSession) return@launch
-            twoStepFlow = twoStepFlow.copy(reread = twoStepFlow.reread + 1)
+            twoStepFlow = twoStepFlow.copy(edits = twoStepFlow.edits + 1)
             // A session that ended is said by sign-in, which is on screen by now.
             if (result.exceptionOrNull() !is NotAuthenticated) done(result.exceptionOrNull()?.let { com.hushos.app.data.platform.Problems.say(it, com.hushos.app.data.platform.Problems.SERVER) })
         }
@@ -3247,14 +3253,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val asked = vault ?: return@launch
         val session = asked.api.session
         val ask = ++accountAsks
-        launch {
-            val allowance = withContext(Dispatchers.IO) { runCatching { Auth.storage(context, session) }.getOrNull() }
-            if (allowance != null && answered("allowance", ask, asked)) _state.update { it.copy(allowance = allowance) }
-        }
-        launch {
-            val billing = withContext(Dispatchers.IO) { runCatching { Auth.billing(context, session) }.getOrNull() }
-            if (billing != null && answered("billing", ask, asked)) _state.update { it.copy(billing = billing) }
-        }
+        launch { askAllowance(asked, ask) }
+        launch { askBilling(asked, ask) }
         launch {
             val contacts = withContext(Dispatchers.IO) { runCatching { asked.contacts().size }.getOrNull() }
             if (contacts != null && answered("contacts", ask, asked)) _state.update { it.copy(contactCount = contacts) }
@@ -3266,16 +3266,43 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         launch { askInvite(asked, ask) }
     }
 
-    private suspend fun askInvite(asked: Vault, ask: Int) {
-        val session = asked.api.session
-        val invite = withContext(Dispatchers.IO) { runCatching { Auth.invite(session) }.getOrNull() }
-        if (invite != null && answered("invite", ask, asked)) _state.update { it.copy(invite = invite) }
+    /* One figure each: whether the server answered. */
+    private suspend fun askAllowance(asked: Vault, ask: Int): Boolean {
+        val allowance = withContext(Dispatchers.IO) { runCatching { Auth.storage(context, asked.api.session) }.getOrNull() } ?: return false
+        if (answered("allowance", ask, asked)) _state.update { it.copy(allowance = allowance) }
+        return true
     }
 
-    /* The invite alone, as its own page reads it. False when there is none to show, now or from before. */
+    private suspend fun askBilling(asked: Vault, ask: Int): Boolean {
+        val billing = withContext(Dispatchers.IO) { runCatching { Auth.billing(context, asked.api.session) }.getOrNull() } ?: return false
+        if (answered("billing", ask, asked)) _state.update { it.copy(billing = billing) }
+        return true
+    }
+
+    private suspend fun askInvite(asked: Vault, ask: Int): Boolean {
+        val session = asked.api.session
+        val result = change { Auth.invite(session) }
+        // As `refreshTwoStep` does: a 401 ends this session only while it is still the one signed in.
+        if (result.exceptionOrNull() is NotAuthenticated) sessionEnded(session)
+        result.onSuccess { invite -> if (answered("invite", ask, asked)) _state.update { it.copy(invite = invite) } }
+        return result.isSuccess
+    }
+
+    /*
+     * What the invite's own page shows: the invite, and the plan and the storage its rows go by where neither is known yet.
+     * False when one of them couldn't be read, or there is no invite: what is on screen may be old, or not all of it.
+     */
     suspend fun readInvite(): Boolean {
-        vault?.let { askInvite(it, ++accountAsks) }
-        return state.value.invite is com.hushos.app.data.account.InviteAnswer.Served
+        val asked = vault ?: return false
+        val ask = ++accountAsks
+        val whole = kotlinx.coroutines.coroutineScope {
+            listOfNotNull(
+                async { askInvite(asked, ask) },
+                if (state.value.billing == null) async { askBilling(asked, ask) } else null,
+                if (state.value.allowance == null) async { askAllowance(asked, ask) } else null,
+            ).map { it.await() }.all { it }
+        }
+        return whole && state.value.invite is com.hushos.app.data.account.InviteAnswer.Served
     }
 
     /*
@@ -3844,6 +3871,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         } ?: false
         refreshStorage(); refreshAccount()
         return ok
+    }
+
+    /*
+     * Not enough room: empties the Trash or removes every earlier version. Over as soon as that is, and what didn't fit goes
+     * again then, as on the iPhone: the server says what fits, so no upload waits for Settings' figures or the invite,
+     * which are only read again.
+     */
+    suspend fun makeRoom(versions: Boolean) {
+        if (versions) discardEarlierVersions() else { emptyTrash().join(); refreshAccount() }
     }
 
     fun refreshStorage() = viewModelScope.launch {

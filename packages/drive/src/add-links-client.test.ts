@@ -153,7 +153,10 @@ function maker(waits: string[]) {
         worker: rpc,
         rpc,
         api,
-        send: (_ws, send) => send(api),
+        send: async (_ws, send, check) => {
+            check?.();
+            return send(api);
+        },
         keyholder: async () => 'maker',
         epochs: async () => 10,
         ready: async () => {},
@@ -164,7 +167,8 @@ function maker(waits: string[]) {
         name,
         photo,
     });
-    const takeIn = (id: string, name?: string) => links.takeIn(FOLDER, [drop(id, name)], '');
+    const takeIn = (id: string, name?: string, beforeSend?: () => void) =>
+        links.takeIn(FOLDER, [drop(id, name)], '', beforeSend);
     const takeBoth = () => links.takeIn(FOLDER, [drop('a'), drop('b')], '');
     return { takeIn, takeBoth, files, filed, sealed, next, slow, sent };
 }
@@ -207,6 +211,17 @@ test('one that was refused, alone or with all of them, is sealed anew for what i
     expect(sealed).toEqual(['a.jpg', 'b.jpg', 'c.jpg']);
 });
 
+test('stopped as its request leaves, nothing is sent and it is sealed anew for what is asked then', async () => {
+    const { takeIn, sealed, sent } = maker(['a']);
+    const stop = () => {
+        throw new Error('This changed meanwhile.');
+    };
+    await expect(takeIn('a', 'a.jpg', stop)).rejects.toThrow('This changed meanwhile.');
+    expect(sent).toEqual([]);
+    expect(await takeIn('a', 'b.jpg')).toMatchObject([{ status: 'taken' }]);
+    expect(sealed).toEqual(['a.jpg', 'b.jpg']);
+});
+
 test('two batches at once ask for a file in one way, and one that is refused spoils no other', async () => {
     const { takeIn, takeBoth, files, sealed, next, slow, sent } = maker(['a', 'b']);
     let release = () => {};
@@ -230,6 +245,36 @@ test('what couldn’t be sealed is sealed anew at the next try', async () => {
     slow.clear();
     expect(await takeIn('a')).toMatchObject([{ status: 'taken' }]);
     expect(sealed).toEqual(['a.jpg', 'a.jpg']);
+});
+
+test('one that can’t be sealed is said apart, and the one beside it goes in', async () => {
+    const { takeIn, takeBoth, slow, sent, files } = maker(['a', 'b']);
+    slow.set('a.jpg', () => Promise.reject(new Error('This name can’t be used.')));
+    expect(await takeBoth()).toMatchObject([
+        { id: 'a', status: 'unsealed' },
+        { id: 'b', status: 'taken' },
+    ]);
+    expect([sent, files.size]).toEqual([[['b']], 1]);
+    slow.clear();
+    expect(await takeIn('a')).toMatchObject([{ status: 'taken' }]);
+});
+
+test('a file proven once isn’t read again, until the worker holds another record of it', async () => {
+    const read: number[] = [];
+    let proven = false;
+    const rpc = (async (operation: string, input: { index?: number }) => {
+        if (operation === 'driveSentRead') return { chunkCount: 3, proven };
+        if (operation === 'driveDownloadChunk') read.push(input.index!);
+        return { ok: true };
+    }) as unknown as Rpc;
+    const links = createMakersLinks({ worker: rpc, rpc } as never);
+    const waiting = { objectId: 'object-a', url: 'https://store' } as never;
+    expect(await links.proveWaiting(waiting)).toBe(true);
+    proven = true;
+    expect(await links.proveWaiting(waiting)).toBe(true);
+    proven = false;
+    expect(await links.proveWaiting(waiting)).toBe(true);
+    expect(read).toEqual([2, 2]);
 });
 
 test('one the drive already has is not taken in again, whatever the server lists', async () => {

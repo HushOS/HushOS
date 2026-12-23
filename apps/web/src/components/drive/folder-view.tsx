@@ -22,6 +22,7 @@ import { DetailsPanel } from '@/components/drive/details-panel';
 import { FolderColourDialog } from '@/components/drive/dialogs/folder-colour-dialog';
 import { useDrive } from '@/components/drive/drive-shell';
 import { AreaNotice } from '@/components/drive/area-notice';
+import { ArrivalsLine } from '@/components/drive/arrivals';
 import { useFamilyArea, waitsForKeyChange, type FamilyArea } from '@/components/drive/family-area';
 import {
     CornerCheck,
@@ -117,7 +118,9 @@ import {
     type SortKey,
     type SortOrder,
 } from '@/lib/drive/drive';
+import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
 import { saveCopy } from '@/lib/drive/save-copy';
+import { mayReport } from '@/lib/drive/sent-by';
 import { forgetUnshared, sayEnded, useSharedFolder } from '@/lib/drive/share-ended';
 import { SHARE_ENDED, sharedRoles } from '@/lib/drive/shared-folder';
 import { cue } from '@/lib/platform/sounds';
@@ -759,8 +762,7 @@ export function FolderView({ folderId }: { folderId: string }) {
 
     // What was opened from this folder names what is in it: it closes with the rows.
     const [closed, setClosed] = useState(false);
-    if (lost !== closed) {
-        setClosed(lost);
+    function closeAll() {
         for (const close of [
             setRenaming,
             setMoving,
@@ -780,6 +782,11 @@ export function FolderView({ folderId }: { folderId: string }) {
             close(null);
         setCreating(false);
     }
+    if (lost !== closed) {
+        setClosed(lost);
+        closeAll();
+    }
+    useClosesWithFolder(area ? [area] : [], closeAll);
     /* The share this folder came through has ended: the page goes too, once nothing typed is open over it. */
     const left = useRef(false);
     const leaveEnded = useCallback(() => {
@@ -1545,7 +1552,7 @@ export function FolderView({ folderId }: { folderId: string }) {
             onTags: may.tags ? actions.onTags : null,
             onShare: may.share ? actions.onShare : null,
             onSaveCopy: may.saveCopy ? actions.onSaveCopy : null,
-            onReport: may.report ? actions.onReport : null,
+            onReport: may.report || mayReport(targets) ? actions.onReport : null,
             onCopy: may.copy ? actions.onCopy : null,
             onRename: may.change ? actions.onRename : null,
             onMove: may.change ? actions.onMove : null,
@@ -1659,6 +1666,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                 </div>
             )}
             {area && <AreaNotice area={area} waiting={waiting} />}
+            {!shared && <ArrivalsLine folderId={folderId} />}
             {sharedBy && (
                 <AccessBanner
                     text={`Shared by ${sharedBy.granter.name}. You can ${

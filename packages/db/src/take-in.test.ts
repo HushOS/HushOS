@@ -486,6 +486,36 @@ test('a page at a time, each file once, whatever can’t be taken in', async () 
     expect(seen).toContain(elsewhere.id);
 });
 
+test('what waits says which folders it is in, and which of them are in the Trash', async () => {
+    const shelf = await folder(top);
+    const inner = await folder(shelf);
+    const on = await link({ nodeId: inner.id });
+    await waiting(on);
+    const row = async () => (await taking.listWaitingFiles(owner.userId)).rows[0]!;
+    const trashed = async () => (await row()).trashed;
+    expect((await row()).path.sort()).toEqual([top.id, shelf.id, inner.id].sort());
+    expect(await trashed()).toEqual([]);
+    await drive.trashNode(at(inner.id));
+    expect(await trashed()).toEqual([inner.id]);
+    await drive.trashNode(at(shelf.id));
+    expect((await trashed()).sort()).toEqual([inner.id, shelf.id].sort());
+});
+
+test('what waits for a folder in the Trash, or in one, is space that emptying it frees', async () => {
+    const shelf = await folder(top);
+    const inner = await folder(shelf);
+    const free = async () => (await drive.getStorageBreakdown(owner.workspaceId)).trashBytes;
+    const on = await link({ nodeId: inner.id });
+    await waiting(on, 4n * MB);
+    await waiting(await link({ nodeId: shelf.id }), 2n * MB);
+    await waiting(await link(), MB);
+    // Not whole yet: it holds space of its own, which its end gives back.
+    expect(await sent.beginSentFile(sentFileInput(on, { size: MB }))).toEqual({ status: 'ok' });
+    expect(await free()).toBe(0n);
+    await drive.trashNode(at(shelf.id));
+    expect(await free()).toBe(6n * MB);
+});
+
 describe('what a link brought', () => {
     test('counts towards its space while it is stored: taken in, an earlier version, in the Trash', async () => {
         const on = await link({ spaceLimit: 10n * MB });

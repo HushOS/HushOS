@@ -240,6 +240,10 @@ describe('a link that lets people add files', () => {
         });
         // Listed again meanwhile, as every look at what waits does.
         await call('driveSentOpen', { userId: USER, links: [recordOf(link)], files: [waits] });
+        // Known still, so that it isn't read again.
+        const again = { reader: 'again', objectId: waits.objectId };
+        expect(await call('driveSentRead', again)).toEqual({ chunkCount: 2, proven: true });
+        await call('driveDownloadClose', { reader: 'again' });
         const taken = await takeIn(call, waits.objectId);
 
         const at = { workspaceId: WS, nodeId: NODE };

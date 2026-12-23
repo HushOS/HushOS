@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, test, vi } from 'vitest';
+import { createSpaceRegistry } from '@/lib/drive/space-registry';
 
 /*
  * A family tag's page, in a family with two folders, over the query layer the app has. The folders'
@@ -18,6 +19,7 @@ const world = vi.hoisted(() => ({
     state: { phase: 'ready', error: null } as { phase: string; error: string | null },
     built: [] as string[],
 }));
+let spaces: ReturnType<typeof createSpaceRegistry<never>>;
 const client = (workspaceId: string) => ({
     catalogueState: world.state,
     buildCatalogue: async (at: string) => void world.built.push(at),
@@ -26,7 +28,13 @@ const client = (workspaceId: string) => ({
     catchUp: async () => void world.caughtUp.push(workspaceId),
 });
 vi.mock('@/lib/drive/drive', () => ({
-    clientFor: client,
+    // As the app's own: a folder let go of has no client.
+    clientFor: (at: string) => {
+        if (!spaces.stands(at)) throw new Error('This family folder isn’t open here any more.');
+        return client(at);
+    },
+    folderStands: (at: string) => spaces.stands(at),
+    onSpacesChanged: (heard: () => void) => spaces.subscribe(heard),
     driveClient: {},
     driveError: (error: Error) => error.message,
     driveKeys: { all: ['drive'] },
@@ -104,7 +112,8 @@ const show = () =>
             <TagView tagId="trip" workspaceId="photos" />
         </QueryClientProvider>,
     );
-beforeEach(() =>
+beforeEach(() => {
+    spaces = createSpaceRegistry<never>(() => null as never);
     Object.assign(world, {
         opened: [],
         caughtUp: [],
@@ -113,8 +122,8 @@ beforeEach(() =>
         settling: false,
         state: { phase: 'ready', error: null },
         built: [],
-    }),
-);
+    });
+});
 
 test('opens and follows the tag’s own folder, and no other of the family’s', async () => {
     show();
@@ -162,4 +171,20 @@ test('a tag whose folder couldn’t be loaded says so, with a retry, never that 
     expect(screen.queryByText(/Nothing|0 items/)).toBeNull();
     await userEvent.setup().click(screen.getByRole('button', { name: 'Try again' }));
     expect(world.built).toEqual(['photos']);
+});
+
+/* The app hears that a folder went before this page's own list of folders says so. */
+test('a folder let go of here takes its tag’s page along at once', async () => {
+    spaces.register('photos', {
+        groupId: 'holm',
+        client: { close() {}, knows: () => false } as never,
+        refuseWrite: () => null,
+    });
+    show();
+    await screen.findByRole('heading', { name: 'Trip' });
+    act(() => spaces.forget('photos'));
+    expect(
+        screen.getByRole('heading', { name: 'This family folder isn’t open here' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Trip')).toBeNull();
 });

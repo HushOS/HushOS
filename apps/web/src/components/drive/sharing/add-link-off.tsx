@@ -40,9 +40,8 @@ import {
     driveError,
     driveKeys,
     onSpacesChanged,
-    refuseChange,
+    refusedIn,
 } from '@/lib/drive/drive';
-import { FAMILY_BEING_CHECKED } from '@/lib/drive/space-registry';
 import { cue } from '@/lib/platform/sounds';
 
 /*
@@ -51,16 +50,6 @@ import { cue } from '@/lib/platform/sounds';
  * family no longer lets somebody share but links of theirs still have something to undo.
  */
 
-/*
- * Why nothing may be undone in a folder now, null where it may. In a folder that isn't in this person's
- * own drive only its family's yes counts: one that hasn't been checked here yet has given none.
- */
-function undoRefusal(workspaceId: string, own: string) {
-    if (workspaceId === own) return null;
-    const refused = refuseChange(workspaceId);
-    return refused === undefined ? FAMILY_BEING_CHECKED : refused;
-}
-
 /* Turns one off, with `undo` what it did too, and says how it went. */
 export function useTurnOffAddLink(node: DriveNode) {
     const queryClient = useQueryClient();
@@ -68,7 +57,7 @@ export function useTurnOffAddLink(node: DriveNode) {
     return async (linkId: string, undo: AddLinkUndo | null, ended: boolean) => {
         try {
             // To undo is to change the folder, so it is asked for as every change is. Turning a link off never is.
-            const refused = undo && undoRefusal(node.workspaceId, workspaceId);
+            const refused = undo && refusedIn(node.workspaceId, workspaceId);
             if (refused) throw new Error(refused);
             const client = clientFor(node.workspaceId);
             const undone = undo
@@ -136,7 +125,7 @@ export function TurnOffAddLink({
     const { userId, inFamily, nameOf } = useLinkFamily(node);
     const undo = counted.data?.undo.find((one) => one.linkId === linkId);
     const { workspaceId } = useDrive();
-    const refusal = () => undoRefusal(node.workspaceId, workspaceId);
+    const refusal = () => refusedIn(node.workspaceId, workspaceId);
     const refused = useSyncExternalStore(onSpacesChanged, refusal, refusal);
     // As the row that was pressed called it.
     const { data: rows } = useQuery({ ...addLinksQueryOptions(node), enabled: false });

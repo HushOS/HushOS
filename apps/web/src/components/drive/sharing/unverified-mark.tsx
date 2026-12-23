@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { toast } from '@/components/ui/toast';
 import { useAuthView } from '@/lib/auth/auth-view';
+import { sentOf } from '@/lib/drive/sent-by';
 import { settingsQueryOptions } from '@/lib/trust/contacts';
 import { familyWord, pinName, pinOf, pinsById } from '@/lib/families/family-pin';
 import {
@@ -27,7 +28,7 @@ import {
     savedLine,
     type SignerNames,
 } from '@/lib/trust/integrity';
-import { seenLine } from '@/lib/trust/integrity-lines';
+import { changedSince, seenLine } from '@/lib/trust/integrity-lines';
 
 /*
  * Who this person can name as a writer: themselves, and their contacts,
@@ -94,13 +95,15 @@ export function SavedFromLinkLine({
     node,
     className,
 }: {
-    node: Pick<DriveNode, 'metadataSigner' | 'currentVersion' | 'integrity'>;
+    node: Pick<DriveNode, 'metadata' | 'metadataSigner' | 'currentVersion' | 'integrity'>;
     className?: string;
 }) {
     const userId = useAuthView((state) => state.unlockedUserId);
     const integrity = shownIntegrity(node.integrity);
+    // One that somebody sent through a link says that instead (SentLine).
     const saved =
-        integrity?.metadata === 'saved-from-link' || integrity?.version === 'saved-from-link';
+        !sentOf(node) &&
+        (integrity?.metadata === 'saved-from-link' || integrity?.version === 'saved-from-link');
     const names = useSignerNames(userId, saved);
     const text = saved ? savedLine(node, names) : null;
     if (!text) return null;
@@ -118,11 +121,12 @@ export function SavedFromLinkLine({
  * Info's "Added by" for an item whose writer this person's devices first saw
  * and nobody checked (docs/optional-verification.md 2.6, 6.4): their name,
  * then "Not verified" in muted text with Check it's Maya. No mark: nothing is
- * wrong, it just hasn't been checked. Null for anything else.
+ * wrong, it just hasn't been checked. Null for anything else. Of a file that
+ * came through a link it is "Changed by", whoever that was.
  */
 export function useSeenBy(
-    node: Pick<DriveNode, 'metadataSigner' | 'currentVersion' | 'integrity'>,
-): { name: string; email: string | null } | null {
+    node: Pick<DriveNode, 'metadata' | 'metadataSigner' | 'currentVersion' | 'integrity'>,
+): { name: string; email: string | null; checked: boolean } | null {
     const userId = useAuthView((state) => state.unlockedUserId);
     const area = useFamilyArea();
     const names = useSignerNames(userId, true);
@@ -130,16 +134,22 @@ export function useSeenBy(
         ...settingsQueryOptions(userId ?? ''),
         enabled: userId !== null,
     });
-    const seen = seenLine(node, names);
+    const line = seenLine(node, names);
+    const seen = sentOf(node) ? changedSince(node, names) : line && { ...line, checked: false };
     if (!seen) return null;
     const pin = pinOf(settings.data?.settings.contacts ?? {}, seen.signer.id)?.pin;
     const member = area?.members[seen.signer.id.toLowerCase()];
-    return { name: seen.name, email: pin?.email ?? member?.email ?? null };
+    return {
+        name: seen.name,
+        email: pin?.email ?? member?.email ?? null,
+        checked: seen.checked,
+    };
 }
-export function SeenBy({ seen }: { seen: { name: string; email: string | null } }) {
+export function SeenBy({ seen }: { seen: NonNullable<ReturnType<typeof useSeenBy>> }) {
     const userId = useAuthView((state) => state.unlockedUserId);
     const openFlow = useContactFlow();
     const email = seen.email;
+    if (seen.checked) return <span data-changed-by>{seen.name}</span>;
     return (
         <span data-integrity-seen className="flex flex-col">
             <span>{seen.name}</span>

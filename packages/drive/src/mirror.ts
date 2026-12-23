@@ -251,35 +251,46 @@ export function createIndexedDbMirror(
             const db = await openFor(database);
             if (!db) throw new MirrorWiped();
             const tx = db.transaction(['nodes', 'cursors'], 'readwrite');
-            const nodes = tx.objectStore('nodes');
-            const cursors = tx.objectStore('cursors');
-            const wiped = await another(database, cursors);
-            const record = await cursors.get(workspaceId);
-            const current = record?.cursor ?? 0;
-            if (wiped || from > current) {
-                await tx.done;
-                if (wiped) throw new MirrorWiped();
-                return false;
-            }
-            const purged = new Set(record?.purged);
-            for (const change of changes) {
-                if (change.changeSeq <= current) continue;
-                if (change.kind === 'node') await nodes.put(change.node);
-                else if (change.kind === 'tombstone') {
-                    // One never held may be a folder too: a pull from nothing gets what is inside
-                    // a purged folder, and the folder only as its tombstone.
-                    const row = await nodes.get(change.nodeId);
-                    if (row) await nodes.delete(change.nodeId);
-                    if (row?.kind !== 'file') purged.add(change.nodeId);
+            // Whichever of its steps hears first that it ended, the others' word of it is let be.
+            tx.done.catch(() => {});
+            // The first row that failed: it ends the page, and the rest then say only that it ended.
+            let failure: unknown;
+            try {
+                const nodes = tx.objectStore('nodes');
+                const cursors = tx.objectStore('cursors');
+                const wiped = await another(database, cursors);
+                const record = await cursors.get(workspaceId);
+                const current = record?.cursor ?? 0;
+                if (wiped || from > current) {
+                    await tx.done;
+                    if (wiped) throw new MirrorWiped();
+                    return false;
                 }
+                const purged = new Set(record?.purged);
+                for (const change of changes) {
+                    if (change.changeSeq <= current) continue;
+                    // Not waited for one by one, which took most of a large drive's first pull. One that
+                    // fails takes the whole page with it, cursor and all.
+                    if (change.kind === 'node')
+                        nodes.put(change.node).catch((error: unknown) => (failure ??= error));
+                    else if (change.kind === 'tombstone') {
+                        // One never held may be a folder too: a pull from nothing gets what is inside
+                        // a purged folder, and the folder only as its tombstone.
+                        const row = await nodes.get(change.nodeId);
+                        if (row) await nodes.delete(change.nodeId);
+                        if (row?.kind !== 'file') purged.add(change.nodeId);
+                    }
+                }
+                const next: CursorRecord = { workspaceId, cursor: Math.max(current, nextCursor) };
+                if (!record || record.purged) next.purged = [...purged];
+                // Never behind another tab's pull, which may be partway past where this one ended.
+                if (confirmed && nextCursor >= current) next.confirmed = true;
+                await cursors.put(next);
+                await tx.done;
+                return true;
+            } catch (error) {
+                throw failure ?? error;
             }
-            const next: CursorRecord = { workspaceId, cursor: Math.max(current, nextCursor) };
-            if (!record || record.purged) next.purged = [...purged];
-            // Never behind another tab's pull, which may be partway past where this one ended.
-            if (confirmed && nextCursor >= current) next.confirmed = true;
-            await cursors.put(next);
-            await tx.done;
-            return true;
         },
         async confirmed(workspaceId) {
             const db = await open.existing();
