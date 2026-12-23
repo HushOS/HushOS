@@ -151,7 +151,8 @@ test('changes to a file of one’s own are back, unsaved, once the page under th
 test('neither the editor that went nor the one taken up holds the page as it moves on', async () => {
     const { familyLetsGo } = await editing(true);
     const left = asked.holds;
-    expect(left({ action: 'REPLACE' })).toBe(true);
+    // While it is open every move is held, wherever it comes from.
+    for (const action of ['PUSH', 'BACK', 'REPLACE']) expect(left({ action })).toBe(true);
     await familyLetsGo();
     expect(left({ action: 'REPLACE' })).toBe(false);
     await screen.findByText('The photo');
