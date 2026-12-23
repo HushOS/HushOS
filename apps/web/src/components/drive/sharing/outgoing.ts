@@ -122,8 +122,49 @@ export function sharedWith(
     return `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1)}`;
 }
 
-/* "anyone with the link can add files until 22 Jan", said apart: it shares nothing. Null without one. */
-export function addingWords(adding: readonly OutgoingAddLink[], now = Date.now()) {
-    const live = adding.filter((link) => opensStill(link, now));
-    return live.length ? `anyone with the link can add files${until(live)}` : null;
+/*
+ * What an item's row says: `shared` follows "Shared with", `links` is a sentence of its own. A link
+ * to add files shares nothing, so it is never in the first; beside one to view, both are said there
+ * at once: "Links to view, and to add files until 22 Jan". Null where there is nothing to say.
+ */
+export function outgoingWords(
+    { shares, links, adding }: Pick<Outgoing, 'shares' | 'links' | 'adding'>,
+    { most, now = Date.now() }: { most?: number; now?: number } = {},
+) {
+    const live = links.filter((link) => opensStill(link, now));
+    const adds = adding.filter((link) => opensStill(link, now));
+    const [viewed, added] = [byPassword(live), byPassword(adds)];
+    if (!adds.length || !live.length) {
+        const words = [
+            ...(added.open.length
+                ? [`anyone with the link can add files${until(added.open)}`]
+                : []),
+            ...(added.locked.length
+                ? [
+                      added.open.length
+                          ? `anyone with the password for another link${until(added.locked)}`
+                          : `anyone with the link and its password can add files${until(added.locked)}`,
+                  ]
+                : []),
+        ];
+        return {
+            shared: sharedWith({ shares, links }, { most, now }),
+            links: words.length ? words.join(', and ').replace(/^a/, 'A') : null,
+        };
+    }
+    const words = [
+        ...(viewed.open.length ? [`to view${until(viewed.open)}`] : []),
+        ...(viewed.locked.length ? [`to view with a password${until(viewed.locked)}`] : []),
+        ...(added.open.length ? [`to add files${until(added.open)}`] : []),
+        ...(added.locked.length ? [`to add files with a password${until(added.locked)}`] : []),
+    ];
+    return {
+        shared: sharedWith({ shares, links: [] }, { most, now }),
+        links: `Links ${words.slice(0, -1).join(', ')}, and ${words.at(-1)}`,
+    };
 }
+/* A link that asks for a password is never said to open to anyone. */
+const byPassword = <L extends { hasPassword: boolean }>(links: readonly L[]) => ({
+    open: links.filter((link) => !link.hasPassword),
+    locked: links.filter((link) => link.hasPassword),
+});

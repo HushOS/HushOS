@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, count, eq, inArray, isNull, lte, max, sql } from 'drizzle-orm';
 import { dropSentFiles, endAddLinks } from './add-links-end';
 import { db } from './client';
 import { lockWorkspace, markTrashed, MAX_NODE_BATCH, moreChangeSeqs, type Tx } from './drive';
@@ -45,14 +45,17 @@ const brought = (linkIds: string[]) => sql`
 export type LinkUndo = {
     linkId: string;
     makerUserId: string;
-    /* Null while it is live. */
+    createdAt: Date;
+    /* Null while it is live, and past its date until the worker has ended it. */
     endedAt: Date | null;
     /* What would go to the Trash, */
     files: number;
     /* what somebody has changed since and stays, */
     changed: number;
-    /* and what waits to be taken in, which is deleted. */
+    /* and what waits to be taken in, which is deleted: */
     waiting: number;
+    /* when the last of those came, for the undo to delete none that came after. Null without one. */
+    waitingUntil: Date | null;
 };
 
 /*
@@ -65,8 +68,8 @@ export async function listUndo(workspaceId: string, nodeId: string, userId: stri
             .select({
                 linkId: driveAddLinks.id,
                 makerUserId: driveAddLinks.makerUserId,
+                createdAt: driveAddLinks.createdAt,
                 endedAt: driveAddLinks.revokedAt,
-                waiting: driveAddLinks.waiting,
             })
             .from(driveAddLinks)
             .where(
@@ -80,24 +83,49 @@ export async function listUndo(workspaceId: string, nodeId: string, userId: stri
                    (count(*) filter (where not alone))::int as changed
             from there group by link`);
         const counts = new Map(rows.map(({ link, files, changed }) => [link, { files, changed }]));
+        // The number and the moment from one look: a file that comes in between is in neither.
+        const waits = await tx
+            .select({
+                link: driveSentFiles.linkId,
+                waiting: count(),
+                waitingUntil: max(driveSentFiles.receivedAt),
+            })
+            .from(driveSentFiles)
+            .where(
+                and(
+                    inArray(
+                        driveSentFiles.linkId,
+                        links.map(({ linkId }) => linkId),
+                    ),
+                    eq(driveSentFiles.status, 'waiting'),
+                ),
+            )
+            .groupBy(driveSentFiles.linkId);
+        const waitingOf = new Map(waits.map(({ link, ...at }) => [link, at]));
         const found: LinkUndo[] = [];
         for (const link of links) {
             const { files, changed } = counts.get(link.linkId) ?? { files: 0, changed: 0 };
-            if (!files && !link.waiting) continue;
+            const waits = waitingOf.get(link.linkId) ?? { waiting: 0, waitingUntil: null };
+            if (!files && !waits.waiting) continue;
             if (await mayEnd(tx, workspaceId, userId, null, link.makerUserId))
-                found.push({ ...link, files, changed });
+                found.push({ ...link, files, changed, ...waits });
         }
         return found;
     });
 }
 
 /*
- * Turns the link off if it is on, so that nothing races this, deletes what waits, and moves up to
- * MAX_NODE_BATCH of its files to the Trash. `more` says to ask again. Everything is looked at anew
+ * Turns the link off if it is on, so that nothing races this, deletes what waits and came by
+ * `waitingUntil` (what the person was told of; null for none), and moves up to MAX_NODE_BATCH of its files to the Trash. `more` says to ask again. Everything is looked at anew
  * each time, under the lock every write to the drive takes: broken off it goes on where it stopped,
  * and done twice it does nothing more.
  */
-export async function undoLink(workspaceId: string, linkId: string, userId: string) {
+export async function undoLink(
+    workspaceId: string,
+    linkId: string,
+    userId: string,
+    waitingUntil: Date | null,
+) {
     return db.transaction(async (tx) => {
         const seq = await lockWorkspace(tx, workspaceId, userId);
         const [link] = await tx
@@ -110,10 +138,16 @@ export async function undoLink(workspaceId: string, linkId: string, userId: stri
             return { status: 'forbidden' as const };
         await endAddLinks(tx, eq(driveAddLinks.id, linkId));
         // One still on its way is the worker's to close, as for every link that ends.
-        const deleted = await dropSentFiles(
-            tx,
-            and(eq(driveSentFiles.linkId, linkId), eq(driveSentFiles.status, 'waiting'))!,
-        );
+        const deleted = waitingUntil
+            ? await dropSentFiles(
+                  tx,
+                  and(
+                      eq(driveSentFiles.linkId, linkId),
+                      eq(driveSentFiles.status, 'waiting'),
+                      lte(driveSentFiles.receivedAt, waitingUntil),
+                  )!,
+              )
+            : 0;
         const found = await alone(tx, linkId);
         const ids = found.length ? await stillAlone(tx, found) : [];
         if (ids.length) {

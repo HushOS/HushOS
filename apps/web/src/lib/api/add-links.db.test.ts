@@ -566,10 +566,20 @@ test('one that is refused, or gone, says so and holds up none beside it', async 
     // The one that waits deleted, the one taken in to the Trash, and the link over.
     const { id: linkId } = made.link;
     expect(undo).toEqual([
-        { linkId, madeById: who.userId, endedAt: null, files: 1, changed: 0, waiting: 1 },
+        {
+            linkId,
+            madeById: who.userId,
+            createdAt: links[0].createdAt,
+            endedAt: null,
+            files: 1,
+            changed: 0,
+            waiting: 1,
+            waitingUntil: expect.any(String),
+        },
     ]);
     const undone = await who.call('POST', `/add-links/${linkId}/undo`, {
         workspaceId: who.workspaceId,
+        waitingUntil: undo[0].waitingUntil,
     });
     expect(undone).toMatchObject({ status: 200, body: { trashed: 1, deleted: 1 } });
     expect((await who.call('GET', list)).body).toEqual({ links: [], undo: [] });
@@ -680,7 +690,7 @@ test('someone else signed in can do nothing with it by its id', async () => {
         for (const [method, path, body] of [
             ['PATCH', `/add-links/${link.id}`, { workspaceId, generation: 1, spaceLimit: null }],
             ['DELETE', `/add-links/${link.id}`, { workspaceId }],
-            ['POST', `/add-links/${link.id}/undo`, { workspaceId }],
+            ['POST', `/add-links/${link.id}/undo`, { workspaceId, waitingUntil: null }],
         ] as const)
             expect((await other.call(method, path, body)).status, `${method} ${path}`).toBe(404);
     }

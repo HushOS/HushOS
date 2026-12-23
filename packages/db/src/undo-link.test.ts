@@ -15,7 +15,7 @@ import * as links from './add-links';
 import { db } from './client';
 import * as drive from './drive';
 import * as rotations from './rotations';
-import { driveNodes, driveUploads, fileVersions } from './schema';
+import { driveNodes, driveSentFiles, driveUploads, fileVersions } from './schema';
 import * as sent from './sent-files';
 import { listUndo, undoLink } from './undo-link';
 
@@ -41,7 +41,8 @@ const row = async (id: string) =>
     (await db.select().from(driveNodes).where(eq(driveNodes.id, id)))[0]!;
 const trashed = async (...of: { id: string }[]) =>
     Promise.all(of.map(async ({ id }) => (await row(id)).trashedAt !== null));
-const undo = (on: { id: string }) => undoLink(workspaceId, on.id, userId);
+const undo = (on: { id: string }, waitingUntil: Date | null = new Date()) =>
+    undoLink(workspaceId, on.id, userId, waitingUntil);
 const offered = () => listUndo(workspaceId, d.inbox.id, userId);
 
 /* A new version somebody uploads onto it, open until `finish`. */
@@ -132,6 +133,34 @@ test('trashes what it brought, deletes what waits and gives its space back; then
     expect((await drive.restoreNode(at(one.id))).status).toBe('ok');
     expect(await undo(on)).toMatchObject({ trashed: 0 });
     expect(await trashed(one, two)).toEqual([false, true]);
+});
+
+test('deletes nothing that came after what the person was told of', async () => {
+    const on = await d.link();
+    const received = (id: string, minute: number) =>
+        db
+            .update(driveSentFiles)
+            .set({ receivedAt: new Date(Date.UTC(2026, 11, 20, 10, minute)) })
+            .where(eq(driveSentFiles.id, id));
+    await received((await d.waiting(on)).id, 1);
+    await received((await d.waiting(on)).id, 2);
+    const [told] = await offered();
+    expect(told).toMatchObject({
+        waiting: 2,
+        waitingUntil: new Date(Date.UTC(2026, 11, 20, 10, 2)),
+    });
+    const later = await d.waiting(on);
+    await received(later.id, 3);
+
+    // Told of nothing that waits, it deletes nothing.
+    expect(await undo(on, null)).toMatchObject({ status: 'ok', deleted: 0 });
+    expect(await undo(on, told!.waitingUntil)).toMatchObject({ status: 'ok', deleted: 2 });
+    expect(await db.select({ id: driveSentFiles.id }).from(driveSentFiles)).toEqual([
+        { id: later.id },
+    ]);
+    // It is over all the same, and what is left is there to undo.
+    expect(await offered()).toMatchObject([{ endedAt: expect.any(Date), waiting: 1 }]);
+    expect(await d.storage()).toEqual({ used: MB, reserved: 0n });
 });
 
 test('is there after the link ended, for as long as there is something of it', async () => {

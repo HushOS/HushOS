@@ -25,10 +25,9 @@ import { Preview } from '@/components/drive/viewers/preview';
 import { useListActions } from '@/components/drive/list-actions';
 import { NodeMoreMenu, type MenuEntry } from '@/components/drive/node-actions';
 import {
-    addingWords,
+    outgoingWords,
     opensStill,
     outgoingItems,
-    sharedWith,
     shortNames,
     type Outgoing,
     type OutgoingAddLink,
@@ -80,6 +79,7 @@ import { afterTrustChanged } from '@/lib/trust/integrity';
 import { rotateAfterRevoke } from '@/lib/drive/rotation';
 import { useClosesWithShare } from '@/lib/drive/share-ended';
 import { cue } from '@/lib/platform/sounds';
+import { folderTarget } from '@/lib/drive/everywhere';
 import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 import { NOT_UNLISTED } from '@/lib/families/family-share-words';
 import { copySecret } from '@/lib/platform/clipboard';
@@ -167,15 +167,16 @@ function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
 function ItemName({ node, onPreview }: { node: DriveNode; onPreview: (node: DriveNode) => void }) {
     const className = 'truncate text-left text-[15px] font-medium hover:underline';
     return node.kind === 'folder' ? (
-        node.parentId === null ? (
-            <Link to="/app/drive" className={className}>
-                {displayName(node)}
-            </Link>
-        ) : (
-            <Link to="/app/drive/f/$folderId" params={{ folderId: node.id }} className={className}>
-                {node.name}
-            </Link>
-        )
+        <Link
+            {...folderTarget(node.id, {
+                // Only one's own top folder is My files; a family's is a folder of the family.
+                rootId: node.parentId === null ? node.id : null,
+                family: groupOfSpace(node.workspaceId) !== null,
+            })}
+            className={className}
+        >
+            {displayName(node)}
+        </Link>
     ) : (
         <button
             type="button"
@@ -503,13 +504,10 @@ function ByMe() {
     // Fetched again each time the page opens: an item trashed a moment ago leaves the list,
     // without waiting for the feed's next poll.
     const mine = useQuery({ ...mySharingQueryOptions, refetchOnMount: 'always' });
-    const { data: offered } = useQuery({
-        ...capabilitiesQueryOptions,
-        select: (c) => c.addLinks === true,
-    });
+    const capabilities = useQuery(capabilitiesQueryOptions);
     const adding = useQuery({
         ...myAddLinksQueryOptions,
-        enabled: offered === true,
+        enabled: capabilities.data?.addLinks === true,
         refetchOnMount: 'always',
     });
     const [previewing, setPreviewing] = useState<DriveNode | null>(null);
@@ -609,9 +607,11 @@ function ByMe() {
         }
     }
 
-    if (mine.isPending || adding.isLoading) return <SkeletonRows />;
-    // Without either list the page would leave somebody out.
-    const failed = [mine, adding].find((list) => list.isError);
+    if (mine.isPending || capabilities.isPending || adding.isLoading) return <SkeletonRows />;
+    // Without either list, or whether there is a second, the page would leave somebody out.
+    const failed =
+        [mine, adding].find((list) => list.isError) ??
+        (capabilities.data ? undefined : capabilities);
     if (failed || !mine.data)
         return <Failed error={failed?.error} onRetry={() => void failed?.refetch()} />;
     const items = outgoingItems({ ...mine.data, adding: adding.data });
@@ -740,11 +740,10 @@ function OutgoingRow({
     const addListed = adding.slice(0, NAMED);
     // Nothing but links past their end: nobody has it from here, and the menu still turns them off.
     const ended = links.length === 1 ? 'Its link has ended' : 'Its links have ended';
-    const words = sharedWith(item);
-    const all = sharedWith(item, { most: Infinity });
-    const adds = addingWords(adding);
+    const { shared: words, links: byLink } = outgoingWords(item);
+    const { shared: all } = outgoingWords(item, { most: Infinity });
     const capital = (text: string) => text.replace(/^a/, 'A');
-    const whole = [all && `Shared with ${all}`, adds && capital(adds)].filter(Boolean).join('. ');
+    const whole = [all && `Shared with ${all}`, byLink].filter(Boolean).join('. ');
     const several = shares.length + links.length + adding.length > 1;
     // Told apart by when they were made, as in the Share window.
     const about = (link: OutgoingLink) =>
@@ -774,9 +773,7 @@ function OutgoingRow({
             <span className="flex min-w-0 flex-col">
                 <ItemName node={node} onPreview={onPreview} />
                 <span className="line-clamp-3 text-[13px] text-muted-foreground md:hidden">
-                    {[words && `Shared with ${words}`, adds && capital(adds)]
-                        .filter(Boolean)
-                        .join('. ') || ended}
+                    {[words && `Shared with ${words}`, byLink].filter(Boolean).join('. ') || ended}
                 </span>
             </span>
             <span className="flex min-w-0 items-center gap-2 text-[13px] max-md:hidden">
@@ -793,7 +790,7 @@ function OutgoingRow({
                         ))}
                     </span>
                 )}
-                {(live.length > 0 || adds) && (
+                {(live.length > 0 || byLink) && (
                     <Link2Icon
                         className="size-3.5 shrink-0 text-primary"
                         strokeWidth={2.4}
@@ -804,7 +801,7 @@ function OutgoingRow({
                     {/* The column's header says it for the eye alone. */}
                     {words && <span className="sr-only">Shared with </span>}
                     {/* "Anyone with the link" on its own starts the cell. */}
-                    {[words && (shares.length ? words : capital(words)), adds && capital(adds)]
+                    {[words && (shares.length ? words : capital(words)), byLink]
                         .filter(Boolean)
                         .join('. ') || ended}
                 </span>
@@ -837,15 +834,19 @@ function OutgoingRow({
                                         onClick={() => onCopy(link)}
                                     />
                                 ))}
-                            {addListed.map((link) => (
-                                <Entry
-                                    key={link.id}
-                                    icon={<CopyIcon aria-hidden="true" />}
-                                    label={link.title ? `Copy link “${link.title}”` : 'Copy link'}
-                                    about={describeAddLink(link, true)}
-                                    onClick={() => onCopy(link)}
-                                />
-                            ))}
+                            {addListed
+                                .filter((link) => opensStill(link))
+                                .map((link) => (
+                                    <Entry
+                                        key={link.id}
+                                        icon={<CopyIcon aria-hidden="true" />}
+                                        label={
+                                            link.title ? `Copy link “${link.title}”` : 'Copy link'
+                                        }
+                                        about={describeAddLink(link, true)}
+                                        onClick={() => onCopy(link)}
+                                    />
+                                ))}
                             <Entry
                                 icon={<UsersIcon aria-hidden="true" />}
                                 label="Who can open"

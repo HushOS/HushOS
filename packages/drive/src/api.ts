@@ -960,14 +960,17 @@ export type AddLinksView = {
     undo: {
         linkId: string;
         madeById: string;
-        /* Null while it is live. */
+        createdAt: string;
+        /* Null while it is live, and past its date until the server has ended it. */
         endedAt: string | null;
         /* Files that would go to the Trash, */
         files: number;
         /* that somebody has changed since, which stay (a tag is no change here: the server can't read it), */
         changed: number;
-        /* and that wait to be taken in, which are deleted. */
+        /* and that wait to be taken in, which are deleted: */
         waiting: number;
+        /* when the last of those came. Sent back with an undo, it deletes none that came after. */
+        waitingUntil: string | null;
     }[];
 };
 
@@ -1566,8 +1569,12 @@ export interface DriveApi {
         input: AddLinkChange,
     ): Promise<{ link: AddLinkView }>;
     stopAddLink(workspaceId: string, linkId: string): Promise<{ revoked: boolean }>;
-    /* Turns it off too, if it is on. Cut off part way, asking again goes on. */
-    undoAddLink(workspaceId: string, linkId: string): Promise<{ trashed: number; deleted: number }>;
+    /* Turns it off too, if it is on. Cut off part way, asking again goes on. `waitingUntil` is AddLinksView's. */
+    undoAddLink(
+        workspaceId: string,
+        linkId: string,
+        waitingUntil: string | null,
+    ): Promise<{ trashed: number; deleted: number }>;
     /* What waits for this account in every drive, and taking it in, up to MAX_UPLOAD_BATCH at once. */
     waitingFiles(after?: string): Promise<WaitingFilesView>;
     takeIn(workspaceId: string, files: TakeInInput[]): Promise<{ results: TakenInView[] }>;

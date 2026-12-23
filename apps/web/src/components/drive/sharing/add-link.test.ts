@@ -4,9 +4,10 @@ vi.mock('@/lib/drive/drive', () => ({ driveKeys: { all: ['drive'] } }));
 vi.mock('@/lib/families/families-shell', () => ({ capabilitiesQueryOptions: {} }));
 vi.mock('@/lib/billing/queries', () => ({ storageQueryOptions: {} }));
 vi.mock('@/lib/auth/session', () => ({ sessionQueryOptions: {} }));
+vi.mock('@/components/drive/drive-shell', () => ({ useDrive: () => ({ userId: 'm' }) }));
 
-const { describeUndo, firstSpace, spaceBytes, spaceChoice } =
-    await import('@/components/drive/sharing/add-link');
+const { firstSpace, spaceBytes, spaceChoice } = await import('@/components/drive/sharing/add-link');
+const { describeUndo } = await import('@/components/drive/sharing/add-link-off');
 
 const GB = 1024n ** 3n;
 const custom = (typed: string) => spaceBytes({ value: 'custom', custom: typed });
@@ -32,14 +33,21 @@ describe('the space a link may use', () => {
             expect(spaceBytes(spaceChoice(bytes.toString()))).toBe(bytes);
         expect(spaceBytes(spaceChoice(null))).toBeNull();
     });
-    it('starts at 5 GB, and at 1 GB where 5 would be more than a tenth of the storage', () => {
+    it('starts at 5 GB, and at 1 GB where 5 would be more than a tenth of the storage or that isn’t known', () => {
+        expect(firstSpace(undefined).value).toBe('1');
         expect(firstSpace((50n * GB).toString()).value).toBe('5');
         expect(firstSpace((50n * GB - 1n).toString()).value).toBe('1');
     });
 });
 
 describe('what undoing a link does, in words', () => {
-    const undo = { linkId: 'l', madeById: 'm', endedAt: null };
+    const undo = {
+        linkId: 'l',
+        madeById: 'm',
+        createdAt: '2026-12-01T10:00:00Z',
+        endedAt: null,
+        waitingUntil: null,
+    };
     it('names what goes to the Trash, what is deleted and what stays', () => {
         expect(describeUndo({ ...undo, files: 3, changed: 2, waiting: 1 })).toBe(
             'Undo moves 3 files it brought to the Trash for 30 days and deletes 1 file not added yet. 2 files stay, because they were renamed, moved, shared or saved since.',

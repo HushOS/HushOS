@@ -28,6 +28,8 @@ const DAY = 86_400_000;
 const grants = vi.hoisted(() => ({
     shares: {} as Record<string, unknown[]>,
     links: {} as Record<string, unknown[]>,
+    /* What a folder's links that let people add files have to undo. */
+    undo: [] as unknown[],
     /* Items whose shares the server fails to send, this many times more. */
     failShares: {} as Record<string, number>,
 }));
@@ -45,10 +47,24 @@ vi.mock('@/lib/drive/drive', () => {
             return grants.shares[at.id] ?? [];
         },
         nodeLinks: async (at: DriveNode) => grants.links[at.id] ?? [],
+        addLinks: async () => ({ links: [], undo: grants.undo }),
+        addLinkTitles: async () => [],
+        undoAddLink: async (_workspace: string, linkId: string) => {
+            grants.undo = grants.undo.filter(
+                (undo) => (undo as { linkId: string }).linkId !== linkId,
+            );
+            return { trashed: 0, deleted: 2 };
+        },
     };
     return {
         clientFor: () => client,
-        driveKeys: { all: ['drive'] },
+        driveKeys: { all: ['drive'], mine: ['drive', 'mine'] },
+        driveError: (error: Error) => error.message,
+        displayName: (at: DriveNode) => at.name,
+        groupOfSpace: () => 'the-lees',
+        formatDay: () => '3 Dec',
+        formatWhen: () => '3 Dec',
+        formatTime: (iso: string) => iso.slice(11, 16),
         folderQueryOptions: (folderId: string) =>
             queryOptions({
                 queryKey: ['drive', 'folder', folderId],
@@ -57,13 +73,28 @@ vi.mock('@/lib/drive/drive', () => {
     };
 });
 
+vi.mock('@/lib/families/families-shell', () => ({
+    capabilitiesQueryOptions: queryOptions({
+        queryKey: ['capabilities'],
+        queryFn: async () => ({ addLinks: true }),
+    }),
+}));
+vi.mock('@/lib/billing/queries', () => ({
+    storageQueryOptions: queryOptions({ queryKey: ['storage'], queryFn: async () => null }),
+}));
+vi.mock('@/lib/platform/sounds', () => ({ cue: vi.fn() }));
+vi.mock('@/components/drive/drive-shell', () => ({ useDrive: () => ({ userId: 'sam' }) }));
+vi.mock('@/components/drive/family-area', () => ({
+    useFamilyArea: () => ({ manager: true, members: { ana: { name: 'Ana Ruiz' } } }),
+}));
+
 const { FamilyAccess } = await import('./family-access');
 
-function show() {
+function show(at = file, onShare?: () => void) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
         <QueryClientProvider client={client}>
-            <FamilyAccess node={file} family="The Lees" />
+            <FamilyAccess node={at} family="The Lees" {...(onShare ? { onShare } : {})} />
         </QueryClientProvider>,
     );
 }
@@ -130,5 +161,42 @@ describe('who can open a family folder’s item', () => {
         await waitFor(() =>
             expect(lines()).toEqual(['Everyone in The Lees', 'Ana Ruiz, through “Taxes”']),
         );
+    });
+
+    test('links that ended with the family’s sharing are still undone where there is no Share, each told apart', async () => {
+        grants.shares = {};
+        grants.links = {};
+        // All of them end at the one moment the setting changes.
+        const ended = (linkId: string, madeById: string, createdAt: string) => ({
+            linkId,
+            madeById,
+            createdAt,
+            endedAt: '2026-12-20T09:00:00Z',
+            files: 0,
+            changed: 0,
+            waiting: 2,
+            waitingUntil: '2026-12-19T09:00:00Z',
+        });
+        grants.undo = [
+            ended('one', 'sam', '2026-12-03T10:22:00Z'),
+            ended('two', 'sam', '2026-12-03T11:40:00Z'),
+            ended('three', 'ana', '2026-12-03T12:00:00Z'),
+        ];
+        const user = userEvent.setup();
+        show(taxes);
+        await user.click(await screen.findByRole('button', { name: 'Manage links' }));
+        const rows = await screen.findAllByRole('listitem');
+        expect(rows.map((row) => row.textContent)).toEqual([
+            expect.stringContaining('made 3 Dec, 10:22 by you'),
+            expect.stringContaining('made 3 Dec, 11:40 by you'),
+            expect.stringContaining('made by Ana Ruiz'),
+        ]);
+        await user.click(screen.getAllByRole('button', { name: 'Undo its changes' })[1]!);
+        // The question says which one, too.
+        expect(await screen.findByText(/made 3 Dec, 11:40 by you\. Undo deletes 2/)).toBeVisible();
+        await user.click(await screen.findByRole('button', { name: 'Undo' }));
+        // The other of theirs is the only one of its kind now, and needs no date.
+        expect(await screen.findByText(/made by you/)).toBeVisible();
+        expect(grants.undo).toMatchObject([{ linkId: 'one' }, { linkId: 'three' }]);
     });
 });

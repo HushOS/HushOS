@@ -26,14 +26,19 @@ import { ContactFlow, type FlowStart } from '@/components/drive/sharing/contact-
 import { useDrive } from '@/components/drive/drive-shell';
 import { useFamilyArea } from '@/components/drive/family-area';
 import {
+    type AddLinkUndo,
+    endedOf,
+    EndedAddLinkRow,
+    TurnOffAddLink,
+    useTurnOffAddLink,
+} from '@/components/drive/sharing/add-link-off';
+import {
     AddLinkOptionsForm,
     addLinksQueryOptions,
-    type AddLinkUndo,
     describeAddLink,
-    EndedAddLinkRow,
     NewLinkForm,
+    refreshLinks,
     type TitledAddLink,
-    TurnOffAddLink,
     useAddLinksOffered,
     useMakerName,
     type ViewLinkChoices,
@@ -224,7 +229,6 @@ type Over =
     | {
           kind: 'add-link-off';
           linkId: string;
-          undo: AddLinkUndo | undefined;
           entry?: TitledAddLink;
           from: 'sheet' | 'options';
       }
@@ -263,7 +267,8 @@ function ShareForm({
         staleTime: 0,
     });
     useAccountChanges();
-    const addLinksOffered = useAddLinksOffered(node);
+    const addLinks = useAddLinksOffered(node);
+    const turnOffAddLink = useTurnOffAddLink(node);
     const [chosen, setChosen] = useState<Pin | null>(null);
     const [role, setRole] = useState<ShareRole>('viewer');
     /* 'share' while sealing, else the id of the share whose role is changing. */
@@ -765,11 +770,7 @@ function ShareForm({
     }
 
     /* The links' own list, and the By me page's, after a link changed. */
-    const linksChanged = async () => {
-        await queryClient.invalidateQueries({ queryKey: [...driveKeys.all, 'links', node.id] });
-        await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
-        await queryClient.invalidateQueries({ queryKey: [...driveKeys.all, 'grants'] });
-    };
+    const linksChanged = () => refreshLinks(queryClient, node);
     /* A link, with no password and no end date unless asked for, to the item or, as asked, its cleaned copy. */
     async function createLink(
         choice: CleanChoice,
@@ -858,34 +859,10 @@ function ShareForm({
     }
 
     /* One that lets people add files. Nothing it did opens anything, so no key changes with it. */
-    async function turnOffAddLink(linkId: string, undoToo: boolean, ended: boolean) {
+    async function addLinkOff(linkId: string, undo: AddLinkUndo | null, ended: boolean) {
         setPending(linkId);
-        try {
-            const client = clientFor(node.workspaceId);
-            const undone = undoToo ? await client.undoAddLink(node.workspaceId, linkId) : null;
-            if (!undone) await client.stopAddLink(node.workspaceId, linkId);
-            cue('close');
-            toast.add({
-                type: 'success',
-                title: ended ? 'Changes undone' : 'Link turned off',
-                description: undone?.trashed
-                    ? `${undone.trashed === 1 ? '1 file' : `${undone.trashed} files`} moved to the Trash.`
-                    : undefined,
-            });
-            // The files that went are out of the folder, the storage and the Trash's list.
-            if (undone) void queryClient.invalidateQueries({ queryKey: driveKeys.all });
-        } catch (cause) {
-            cue('error');
-            toast.add({
-                type: 'error',
-                title: ended ? 'Couldn’t undo it' : 'Couldn’t turn the link off',
-                description: driveError(cause),
-            });
-        } finally {
-            // Off or not, as it stands now: an undo that was cut off has turned it off first.
-            await linksChanged();
-            setPending(null);
-        }
+        await turnOffAddLink(linkId, undo, ended);
+        setPending(null);
     }
 
     if (over?.kind === 'new-link')
@@ -910,15 +887,11 @@ function ShareForm({
                 node={node}
                 entry={entry}
                 onDone={() => setOver(null)}
-                onChanged={linksChanged}
-                onTurnOff={() =>
+                onTurnOff={(now) =>
                     setOver({
                         kind: 'add-link-off',
-                        linkId: entry.link.id,
-                        undo: queryClient
-                            .getQueryData(addLinksQueryOptions(node).queryKey)
-                            ?.undo.find(({ linkId }) => linkId === entry.link.id),
-                        entry,
+                        linkId: now.link.id,
+                        entry: now,
                         from: 'options',
                     })
                 }
@@ -926,19 +899,20 @@ function ShareForm({
         );
     }
     if (over?.kind === 'add-link-off') {
-        const { linkId, undo, entry, from } = over;
+        const { linkId, entry, from } = over;
         return (
             <TurnOffAddLink
+                node={node}
+                linkId={linkId}
                 ended={!entry}
-                undo={undo}
                 onCancel={() =>
                     setOver(
                         from === 'options' && entry ? { kind: 'add-link-options', entry } : null,
                     )
                 }
-                onOff={(undoToo) => {
+                onOff={(undo) => {
                     setOver(null);
-                    void turnOffAddLink(linkId, undoToo, !entry);
+                    void addLinkOff(linkId, undo, !entry);
                 }}
             />
         );
@@ -1276,11 +1250,11 @@ function ShareForm({
                 busy={pending !== null || cleaning}
                 held={reading}
                 onCreate={() =>
-                    addLinksOffered
+                    addLinks.offered
                         ? setOver({ kind: 'new-link' })
                         : submit({ kind: 'link', choice: choiceNow() })
                 }
-                addLinks={addLinksOffered}
+                addLinks={addLinks}
                 setOver={setOver}
                 turningOff={pending}
                 onOptions={(link) => setOver({ kind: 'link-options', link })}
@@ -1817,10 +1791,14 @@ function LinksSection({
     /* Password and end date, and "Turn off this link?": each in the sheet's own place. */
     onOptions: (link: LinkView) => void;
     onTurnOff: (link: LinkView) => void;
-    /* Links that let people add files are offered here (add-link.tsx), each with steps of its own. */
-    addLinks: boolean;
+    /*
+     * Whether links that let people add files are offered here (add-link.tsx), each with steps of its
+     * own. No link is made before that is known: it would be one to view, unasked.
+     */
+    addLinks: ReturnType<typeof useAddLinksOffered>;
     setOver: (over: Over) => void;
 }) {
+    const { offered } = addLinks;
     const linksKey = [...driveKeys.all, 'links', node.id];
     const links = useQuery({
         queryKey: linksKey,
@@ -1829,9 +1807,8 @@ function LinksSection({
     });
     // In the order they were made, so a new link lands at the foot and nothing above it moves.
     const list = links.data ?? [];
-    const adding = useQuery({ ...addLinksQueryOptions(node), enabled: addLinks });
-    const undoOf = (id: string) => adding.data?.undo.find(({ linkId }) => linkId === id);
-    const ended = adding.data?.undo.filter((undo) => undo.endedAt) ?? [];
+    const adding = useQuery({ ...addLinksQueryOptions(node), enabled: offered === true });
+    const ended = adding.data ? endedOf(adding.data) : [];
     const rows = list.length + (adding.data?.links.length ?? 0) + ended.length;
     const failed = links.error ?? adding.error;
 
@@ -1842,7 +1819,14 @@ function LinksSection({
                 <Button
                     variant="outline"
                     size="sm"
-                    disabled={creating || busy || held || links.isPending || adding.isLoading}
+                    disabled={
+                        creating ||
+                        busy ||
+                        held ||
+                        offered === undefined ||
+                        links.isPending ||
+                        adding.isLoading
+                    }
                     onClick={onCreate}
                 >
                     <Link2Icon />
@@ -1854,11 +1838,21 @@ function LinksSection({
                     {driveError(failed)}
                 </p>
             )}
-            {links.data && (!addLinks || adding.data) && rows === 0 && (
+            {addLinks.failed && (
+                <div className="flex flex-wrap items-center gap-3" role="alert">
+                    <p className="text-[13px] text-destructive">
+                        Couldn’t check which links this folder can have.
+                    </p>
+                    <Button variant="outline" size="sm" onClick={addLinks.retry}>
+                        Try again
+                    </Button>
+                </div>
+            )}
+            {links.data && (offered === false || adding.data) && rows === 0 && (
                 <div className="rounded-xl bg-muted p-4">
                     <p className="text-sm text-muted-foreground">
                         No links yet.
-                        {addLinks ? '' : ` Anyone with a link can view “${node.name}”.`}
+                        {offered ? '' : ` Anyone with a link can view “${node.name}”.`}
                     </p>
                 </div>
             )}
@@ -1898,7 +1892,6 @@ function LinksSection({
                                 setOver({
                                     kind: 'add-link-off',
                                     linkId: entry.link.id,
-                                    undo: undoOf(entry.link.id),
                                     entry,
                                     from: 'sheet',
                                 })
@@ -1908,13 +1901,14 @@ function LinksSection({
                     {ended.map((undo) => (
                         <EndedAddLinkRow
                             key={undo.linkId}
+                            node={node}
                             undo={undo}
+                            ended={ended}
                             working={turningOff === undo.linkId}
                             onUndo={() =>
                                 setOver({
                                     kind: 'add-link-off',
                                     linkId: undo.linkId,
-                                    undo,
                                     from: 'sheet',
                                 })
                             }
@@ -2096,7 +2090,9 @@ function LinkCard({
                     aria-hidden="true"
                 />
                 <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-sm font-semibold">{heading}</span>
+                    <span className="text-sm font-semibold wrap-anywhere max-sm:line-clamp-2 sm:truncate">
+                        {heading}
+                    </span>
                     <span
                         className={cn(
                             'text-[13px] text-muted-foreground',
@@ -2112,6 +2108,7 @@ function LinkCard({
                         size="sm"
                         disabled={busy}
                         data-url={url ?? undefined}
+                        title={copied ? 'Copied' : 'Copy link'}
                         onClick={() => void copy()}
                     >
                         {copied ? <CheckIcon /> : <CopyIcon />}

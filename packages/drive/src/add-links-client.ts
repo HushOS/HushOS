@@ -188,8 +188,8 @@ export function createMakersLinks(drive: {
     const stopAddLink = (workspaceId: string, linkId: string) =>
         drive.send(workspaceId, (server) => server.stopAddLink(workspaceId, linkId));
     /* Turns it off, deletes what waits and moves what is still the link's alone to the Trash. */
-    const undoAddLink = (workspaceId: string, linkId: string) =>
-        drive.send(workspaceId, (server) => server.undoAddLink(workspaceId, linkId));
+    const undoAddLink = (workspaceId: string, linkId: string, waitingUntil: string | null) =>
+        drive.send(workspaceId, (server) => server.undoAddLink(workspaceId, linkId, waitingUntil));
 
     /* A page of what waits in every drive, opened in the worker, which holds it until it is let go. */
     async function waitingFiles(after?: string) {

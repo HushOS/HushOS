@@ -11,7 +11,7 @@ import type { OutgoingAddLink, OutgoingLink, OutgoingShare } from './outgoing';
 vi.mock('@/lib/drive/drive', () => ({
     formatDay: (iso: string) => iso.slice(0, 10),
 }));
-const { addingWords, outgoingItems, sharedWith, shortNames } = await import('./outgoing');
+const { outgoingItems, outgoingWords, sharedWith, shortNames } = await import('./outgoing');
 
 const node = (id: string) => ({ id, name: id, kind: 'file' }) as unknown as DriveNode;
 const share = (
@@ -172,9 +172,28 @@ test('a folder people can only add to is listed, and is never said to be shared 
     ] as unknown as OutgoingAddLink[];
     const [item] = outgoingItems({ shares: [], links: [], adding });
     expect(item).toMatchObject({ node: { id: 'inbox' }, since: '2026-12-03T10:00:00Z' });
-    expect(sharedWith(item!, { now })).toBeNull();
-    expect(addingWords(item!.adding, now)).toBe(
-        'anyone with the link can add files until 2027-01-22',
+    expect(outgoingWords(item!, { now })).toEqual({
+        shared: null,
+        links: 'Anyone with the link can add files until 2027-01-22',
+    });
+    expect(outgoingWords({ ...item!, adding: adding.slice(1) }, { now })).toEqual({
+        shared: null,
+        links: null,
+    });
+    // Beside links to view, both in one sentence, apart from the people. One that ended isn't said.
+    const links = [link('inbox', 1, '2026-12-19T00:00:00Z'), link('inbox', 2, null, true)];
+    expect(
+        outgoingWords({ shares: [share('inbox', 'Sam Ek', 2)], links, adding }, { now }),
+    ).toEqual({
+        shared: 'Sam to view',
+        links: 'Links to view with a password, and to add files until 2027-01-22',
+    });
+    // One that asks for a password is never said to take files from anyone, nor for longer.
+    const locked = link('inbox', 5, '2027-03-01T00:00:00Z', true) as unknown as OutgoingAddLink;
+    expect(outgoingWords({ shares: [], links: [], adding: [locked] }, { now }).links).toBe(
+        'Anyone with the link and its password can add files until 2027-03-01',
     );
-    expect(addingWords(adding.slice(1), now)).toBeNull();
+    expect(outgoingWords({ shares: [], links, adding: [...adding, locked] }, { now }).links).toBe(
+        'Links to view with a password, to add files until 2027-01-22, and to add files with a password until 2027-03-01',
+    );
 });

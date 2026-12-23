@@ -1,9 +1,8 @@
 import { addPageUrl } from '@hushos/drive/add-links-client';
-import type { AddLinksView, AddLinkView } from '@hushos/drive/api';
+import type { AddLinkView } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
 import { LINK_PASSWORD_MIN_LENGTH } from '@hushos/drive/protocol';
-import { queryOptions, useQuery } from '@tanstack/react-query';
-import { Link2OffIcon } from 'lucide-react';
+import { type QueryClient, queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useState, type FormEvent } from 'react';
 import { useFamilyArea } from '@/components/drive/family-area';
 import { type Expiry, expiryDate, EXPIRIES, Segments } from '@/components/drive/sharing/link-row';
@@ -40,9 +39,17 @@ import { cue } from '@/lib/platform/sounds';
  * place, and what a link's row says. Shown only where the server offers them.
  */
 
+/*
+ * Whether they are offered for this item. Undefined until the server has said so: a new link would
+ * otherwise be one to view, to somebody who wants to be sent files.
+ */
 export function useAddLinksOffered(node: DriveNode) {
-    const { data } = useQuery({ ...capabilitiesQueryOptions, select: (c) => c.addLinks === true });
-    return data === true && node.kind === 'folder';
+    const { data, isError, refetch } = useQuery({
+        ...capabilitiesQueryOptions,
+        select: (c) => c.addLinks === true,
+    });
+    const offered = node.kind === 'folder' ? data : false;
+    return { offered, failed: offered === undefined && isError, retry: () => void refetch() };
 }
 
 /* A link with its title as this account's own device opens it: '' for none, null for one that isn't its own or doesn't open. */
@@ -67,7 +74,14 @@ export const addLinksQueryOptions = (node: Pick<DriveNode, 'id' | 'workspaceId'>
         staleTime: 0,
     });
 
-const files = (count: number) => (count === 1 ? '1 file' : `${count} files`);
+/* After a link of this item was made, changed or ended: its lists, By me and Who can open. */
+export async function refreshLinks(queryClient: QueryClient, node: Pick<DriveNode, 'id'>) {
+    await queryClient.invalidateQueries({ queryKey: [...driveKeys.all, 'links', node.id] });
+    await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
+    await queryClient.invalidateQueries({ queryKey: [...driveKeys.all, 'grants'] });
+}
+
+export const files = (count: number) => (count === 1 ? '1 file' : `${count} files`);
 
 /*
  * "Can add files · 12 files, 340 MB · used today, 14:08 · ends 22 Jan · password". The kind is left out
@@ -98,10 +112,10 @@ const AMOUNTS = [1, 5, 20, 100].map((gb) => ({ value: `${gb}`, bytes: BigInt(gb)
 const LEAST = 100n * 1024n * 1024n;
 
 type SpaceChoice = { value: string; custom: string };
-/* 5 GB, or 1 GB where that is more than a tenth of the storage, as on the free plan. */
-export function firstSpace(quotaBytes: string | null): SpaceChoice {
+/* 5 GB, or 1 GB where that is more than a tenth of the storage, as on the free plan, or that isn't known. */
+export function firstSpace(quotaBytes: string | undefined): SpaceChoice {
     const five = 5n * GB;
-    const roomy = quotaBytes === null || BigInt(quotaBytes) >= 10n * five;
+    const roomy = quotaBytes !== undefined && BigInt(quotaBytes) >= 10n * five;
     return { value: roomy ? '5' : '1', custom: '' };
 }
 export function spaceChoice(bytes: string | null): SpaceChoice {
@@ -136,7 +150,14 @@ function SpaceField({
     wrong: boolean;
 }) {
     const id = useId();
-    const family = groupOfSpace(node.workspaceId) !== null;
+    const { data: storage } = useQuery(storageQueryOptions);
+    // Whose storage it takes: somebody's own files draw from their family's too, on its plan.
+    const whose =
+        groupOfSpace(node.workspaceId) !== null || storage?.pool
+            ? 'the family’s'
+            : storage
+              ? 'your'
+              : 'the';
     const labels = {
         ...Object.fromEntries(AMOUNTS.map(({ value }) => [value, `${value} GB`])),
         custom: 'Custom',
@@ -181,7 +202,7 @@ function SpaceField({
             </div>
             {choice.value === 'none' && (
                 <p className="text-[13px] text-muted-foreground">
-                    It can use {family ? 'the family’s' : 'your'} storage until that is nearly full.
+                    It can use {whose} storage until that is nearly full.
                 </p>
             )}
         </div>
@@ -248,10 +269,15 @@ export function NewLinkForm({
     const [password, setPassword] = useState('');
     /* As chosen for each kind: a view link needs no end, one that writes has one. */
     const [ends, setEnds] = useState<{ view: Expiry; add: Expiry }>({ view: '', add: '30' });
-    const [space, setSpace] = useState<SpaceChoice | null>(null);
+    const [space, setSpace] = useState<SpaceChoice>({ value: '', custom: '' });
     const [making, setMaking] = useState(false);
     const [error, setError] = useState('');
-    const chosen = space ?? firstSpace(storage?.quotaBytes ?? null);
+    // The amount it starts at is settled as the field appears: storage read later doesn't move it.
+    function choose(next: 'view' | 'add') {
+        setKind(next);
+        if (next === 'add' && !space.value)
+            setSpace(family ? { value: '5', custom: '' } : firstSpace(storage?.quotaBytes));
+    }
 
     async function make(event: FormEvent) {
         event.preventDefault();
@@ -263,7 +289,7 @@ export function NewLinkForm({
             expiresAt: expiryDate(ends[kind]),
         };
         if (kind === 'view') return onView(choices);
-        const spaceLimit = spaceBytes(chosen);
+        const spaceLimit = spaceBytes(space);
         if (spaceLimit === undefined) return setError(NO_AMOUNT);
         setMaking(true);
         try {
@@ -295,7 +321,7 @@ export function NewLinkForm({
                 <RadioGroup
                     aria-label="What the link is for"
                     value={kind}
-                    onValueChange={(value) => setKind(value as 'view' | 'add')}
+                    onValueChange={(value) => choose(value as 'view' | 'add')}
                 >
                     <RadioItem value="view">Can view</RadioItem>
                     <RadioItem value="add">Can add files</RadioItem>
@@ -328,7 +354,7 @@ export function NewLinkForm({
             {kind === 'add' && (
                 <SpaceField
                     node={node}
-                    choice={chosen}
+                    choice={space}
                     onChange={setSpace}
                     wrong={error === NO_AMOUNT}
                 />
@@ -356,52 +382,68 @@ export function NewLinkForm({
 
 export function AddLinkOptionsForm({
     node,
-    entry: { link, title: titleNow },
+    entry: opened,
     onDone,
-    onChanged,
     onTurnOff,
 }: {
     node: DriveNode;
     entry: TitledAddLink;
     onDone: () => void;
-    onChanged: () => Promise<unknown>;
-    onTurnOff: () => void;
+    onTurnOff: (entry: TitledAddLink) => void;
 }) {
+    const queryClient = useQueryClient();
     const id = useId();
-    const [title, setTitle] = useState(titleNow ?? '');
+    /* The link as it is now: read again after a refusal, with what was typed left as it is. */
+    const [entry, setEntry] = useState(opened);
+    const { link } = entry;
+    const titleNow = entry.title ?? '';
+    /* Null until something is typed. */
+    const [typed, setTyped] = useState<string | null>(null);
+    const title = typed ?? titleNow;
     const [password, setPassword] = useState('');
-    const [removePassword, setRemovePassword] = useState(false);
+    const [removing, setRemoving] = useState(false);
+    const removePassword = removing && link.hasPassword;
     /* 'keep' leaves the end date as it is; the rest set a new one from today. */
     const [ends, setEnds] = useState<Expiry | 'keep'>('keep');
-    const [space, setSpace] = useState(() => spaceChoice(link.spaceLimit));
-    const [spaceTouched, setSpaceTouched] = useState(false);
+    const [chosen, setChosen] = useState<SpaceChoice | null>(null);
+    const space = chosen ?? spaceChoice(link.spaceLimit);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
 
+    const bytes = chosen ? spaceBytes(chosen) : undefined;
+    const spaceChanged = chosen !== null && (bytes?.toString() ?? bytes) !== link.spaceLimit;
+    const changed =
+        title !== titleNow ||
+        removePassword ||
+        password.trim() !== '' ||
+        ends !== 'keep' ||
+        spaceChanged;
+
     async function save(event: FormEvent) {
         event.preventDefault();
-        if (saving) return;
+        if (saving || !changed) return;
         setError('');
         if (!removePassword && passwordTooShort(password)) return setError(SHORT);
-        const spaceLimit = spaceTouched ? spaceBytes(space) : undefined;
-        if (spaceTouched && spaceLimit === undefined) return setError(NO_AMOUNT);
+        if (spaceChanged && bytes === undefined) return setError(NO_AMOUNT);
         setSaving(true);
         try {
             await clientFor(node.workspaceId).updateAddLink(node.workspaceId, link, {
-                title: title === (titleNow ?? '') ? undefined : title,
+                title: title === titleNow ? undefined : title,
                 password: removePassword ? null : password.trim() ? password : undefined,
                 expiresAt: ends === 'keep' ? undefined : expiryDate(ends)!,
-                spaceLimit,
+                spaceLimit: spaceChanged ? bytes : undefined,
             });
-            await onChanged();
+            await refreshLinks(queryClient, node);
             cue('success');
             toast.add({ type: 'success', title: 'Link updated' });
             onDone();
         } catch (cause) {
             cue('error');
             setError(driveError(cause));
-            // Changed on another device since: what this one sends next is held to what it reads now.
-            void onChanged();
+            // Changed on another device since, it may be: the next try is held to what it is now.
+            const now = await queryClient.fetchQuery(addLinksQueryOptions(node)).catch(() => null);
+            const again = now?.links.find((at) => at.link.id === link.id);
+            if (again) setEntry(again);
         } finally {
             setSaving(false);
         }
@@ -413,7 +455,7 @@ export function AddLinkOptionsForm({
                 <DialogTitle>Change link</DialogTitle>
                 <DialogDescription className="wrap-anywhere">{node.name}</DialogDescription>
             </DialogHeader>
-            <TitleField value={title} onChange={setTitle} />
+            <TitleField value={title} onChange={setTyped} />
             <Segments
                 legend="Ends"
                 options={[{ value: 'keep' as const, label: formatDay(link.expiresAt) }, ...ENDS]}
@@ -441,7 +483,7 @@ export function AddLinkOptionsForm({
                         <Checkbox
                             id={`${id}-remove`}
                             checked={removePassword}
-                            onCheckedChange={(value) => setRemovePassword(value === true)}
+                            onCheckedChange={(value) => setRemoving(value === true)}
                         />
                         Remove the password
                     </label>
@@ -450,10 +492,7 @@ export function AddLinkOptionsForm({
             <SpaceField
                 node={node}
                 choice={space}
-                onChange={(next) => {
-                    setSpace(next);
-                    setSpaceTouched(true);
-                }}
+                onChange={setChosen}
                 wrong={error === NO_AMOUNT}
             />
             {error && (
@@ -464,7 +503,7 @@ export function AddLinkOptionsForm({
             <DialogFooter>
                 <button
                     type="button"
-                    onClick={onTurnOff}
+                    onClick={() => onTurnOff(entry)}
                     className="mr-auto cursor-pointer text-sm font-semibold text-destructive underline underline-offset-4 max-sm:order-last max-sm:self-center"
                 >
                     Turn off link
@@ -472,108 +511,11 @@ export function AddLinkOptionsForm({
                 <Button type="button" variant="outline" disabled={saving} onClick={onDone}>
                     Cancel
                 </Button>
-                <Button type="submit" disabled={saving}>
+                <Button type="submit" disabled={saving || !changed}>
                     {saving ? 'Saving…' : 'Save'}
                 </Button>
             </DialogFooter>
         </form>
-    );
-}
-
-/* ------------------------------------------------------------------------- */
-/* Turning one off, and undoing what it did                                   */
-/* ------------------------------------------------------------------------- */
-
-export type AddLinkUndo = AddLinksView['undo'][number];
-
-/* What undoing does, from what the server counted just now. It names only what it knows of: a tag counts for nothing there. */
-export function describeUndo({ files: trashed, changed, waiting }: AddLinkUndo) {
-    const does = [
-        trashed ? `moves ${files(trashed)} it brought to the Trash for 30 days` : null,
-        waiting ? `deletes ${files(waiting)} not added yet` : null,
-    ].filter(Boolean);
-    const stays = !changed
-        ? ''
-        : changed === 1
-          ? ' 1 file stays, because it was renamed, moved, shared or saved since.'
-          : ` ${changed} files stay, because they were renamed, moved, shared or saved since.`;
-    return `Undo ${does.join(' and ')}.${stays}`;
-}
-
-export function TurnOffAddLink({
-    ended,
-    undo,
-    onCancel,
-    onOff,
-}: {
-    /* It is off already: what is left is to undo what it did. */
-    ended: boolean;
-    undo: AddLinkUndo | undefined;
-    onCancel: () => void;
-    onOff: (undoToo: boolean) => void;
-}) {
-    return (
-        <>
-            <DialogHeader>
-                <DialogTitle>
-                    {ended ? 'Undo what this link did?' : 'Turn off this link?'}
-                </DialogTitle>
-                <DialogDescription>
-                    {ended ? '' : 'Nobody can add files with it any more. '}
-                    {undo && describeUndo(undo)}
-                </DialogDescription>
-            </DialogHeader>
-            <DialogFooter>
-                <Button variant="outline" onClick={onCancel}>
-                    Cancel
-                </Button>
-                {undo && (
-                    <Button variant={ended ? 'destructive' : 'outline'} onClick={() => onOff(true)}>
-                        {ended ? 'Undo' : 'Turn off and undo'}
-                    </Button>
-                )}
-                {!ended && (
-                    <Button variant="destructive" onClick={() => onOff(false)}>
-                        Turn off link
-                    </Button>
-                )}
-            </DialogFooter>
-        </>
-    );
-}
-
-/* A link that is off, while something it did can still be undone. */
-export function EndedAddLinkRow({
-    undo,
-    working,
-    onUndo,
-}: {
-    undo: AddLinkUndo;
-    working: boolean;
-    onUndo: () => void;
-}) {
-    return (
-        <li data-link={undo.linkId} className="flex items-center gap-3 px-3 py-2.5">
-            <Link2OffIcon
-                className="size-[18px] shrink-0 text-muted-foreground"
-                strokeWidth={2.2}
-                aria-hidden="true"
-            />
-            <span className="flex min-w-0 flex-1 flex-col">
-                <span className="text-sm font-semibold">Link turned off</span>
-                <span className="text-[13px] text-muted-foreground">
-                    {[
-                        undo.files ? `Brought ${files(undo.files)}` : null,
-                        undo.waiting ? `${files(undo.waiting)} not added yet` : null,
-                    ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                </span>
-            </span>
-            <Button variant="outline" size="sm" disabled={working} onClick={onUndo}>
-                {working ? 'Undoing…' : 'Undo its changes'}
-            </Button>
-        </li>
     );
 }
 
