@@ -975,7 +975,10 @@ describe('a removal kept on this device', () => {
         silent(server, 'remove');
         expect(await remove(ctx, groupId, BOB)).toEqual(LATER);
         server.answer('remove', refusal(409, 'last-holder'));
+        // Nor are his changes paused once more for it.
+        const hold = vi.spyOn(server.api, 'hold');
         for (let at = 0; at < 2; at++) await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(hold).not.toHaveBeenCalled();
         expect(await stateOf(ctx, groupId, BOB)).toBe('active');
         expect(signedRemovals(server)).toBe(1);
         expect(said).toEqual([
