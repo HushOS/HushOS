@@ -29,7 +29,7 @@ import { createFamily, stageChange } from '@/lib/groups/outbox';
 import { createRotationSource } from '@/lib/groups/rotations';
 import { createMemoryGroupStore } from '@/lib/groups/store';
 import { syncGroup } from '@/lib/groups/sync';
-import { account, pinOf } from '@/lib/groups/worker-testkit';
+import { account, browserLock, pinOf } from '@/lib/groups/worker-testkit';
 import { groupWriters } from '@/lib/groups/writers';
 import { liveOf, mergeMarks, movedMark } from '@/lib/families/family-sharing';
 import { createMemoryFamilyGuard } from '@/lib/trust/contact-guard';
@@ -233,7 +233,7 @@ export async function deviceOf(who: Person, pins: Person[]) {
         store: createMemoryGroupStore(),
         settings: opened.settings,
         guard: familyGuardOf(() => guard, me),
-        lock: (_id, work) => work(),
+        lock: browserLock(),
         sleep: async () => {},
         now: () => new Date(),
         identities: async () => who.now,

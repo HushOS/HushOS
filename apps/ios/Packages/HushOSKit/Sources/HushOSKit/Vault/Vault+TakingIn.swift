@@ -188,38 +188,31 @@ extension Vault {
 
     /*
      * The item each object of the drive is the current version of, the Trash included, by this phone's own copy read to its
-     * head. A key change drops rows that no pull brings again: a family's folder is read whole then, and the own drive's are
-     * taken from the copy on the disk.
+     * head. A row that isn't opened here, or was dropped by a key change, is read from the copy on the disk.
      */
     private func filed(in workspaceId: String) async throws -> [String: String] {
         let id = workspaceId.lowercased()
         let family = isFamilyWorkspace(id)
-        func dropped() -> Bool {
-            guard let index = areaIndexes[id] else { return true }
-            return index.ids.contains { opened[NodeRef(workspaceId: id, nodeId: $0)] == nil && index.waiting[$0] == nil }
-        }
-        if family {
-            _ = try await pullArea(id)
-            if dropped() {
-                areaIndexes[id] = nil
-                _ = try await pullArea(id)
-            }
-        } else { try await catchUpBeforeWriting(again: true) }
+        if family { _ = try await pullArea(id) } else { try await catchUpBeforeWriting(again: true) }
         let changed = DriveAPIError.stale("This changed meanwhile. Try again.")
-        guard takesSent(id), !family || !dropped() else { throw changed }
+        let index = areaIndexes[id]
+        guard takesSent(id), let feed = family ? index?.feed : catalogueFeed, let kept = family ? id : workspace?.workspaceId else { throw changed }
         var found: [String: String] = [:]
         func add(_ node: NodeView) { if let object = node.currentVersion?.objectId { found[object.lowercased()] = node.id.lowercased() } }
         for row in opened.values(in: id).values { add(row.node) }
         for (ref, row) in catalogueClosed where ref.workspaceId == id { add(row) }
-        for row in (areaIndexes[id]?.waiting ?? [:]).values { add(row) }
-        if !family, let feed = catalogueFeed, let workspace {
-            let unheld = [HushOSClient.Standing.live, .trashed, .inTrash].flatMap { feed.all(standing: $0) }
-                .filter { own($0) == nil && catalogueClosed[NodeRef(workspaceId: id, nodeId: $0)] == nil }
-            guard let rows = unheld.isEmpty ? [:] : mirror?.bodies(workspace.workspaceId, unheld) else { throw changed }
-            for one in unheld {
-                guard let body = rows[one]?.body, let node = try? JSONDecoder().decode(NodeView.self, from: body) else { throw changed }
-                add(node)
-            }
+        let standings: [HushOSClient.Standing] = family ? [.live, .trashed, .inTrash, .gone, .waiting] : [.live, .trashed, .inTrash]
+        let unheld = standings.flatMap { feed.all(standing: $0) }.filter { one in
+            let ref = NodeRef(workspaceId: id, nodeId: one)
+            return (opened[ref] == nil && catalogueClosed[ref] == nil) || index.map { waits($0, id, one) } == true
+        }
+        guard let rows = unheld.isEmpty ? [:] : (family ? areaMirror() : mirror)?.bodies(kept, unheld) else { throw changed }
+        for one in unheld {
+            guard let row = rows[one] else { throw changed }
+            // One with no body is a folder deleted for good, held for what is still inside it.
+            guard let body = row.body else { continue }
+            guard let node = try? JSONDecoder().decode(NodeView.self, from: body) else { throw changed }
+            add(node)
         }
         return found
     }

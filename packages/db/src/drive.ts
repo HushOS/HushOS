@@ -4727,8 +4727,9 @@ export async function listHistory(input: {
     nodeId: string;
     userId: string;
     after: string | null;
+    pastKeys: boolean;
 }) {
-    const { workspaceId, nodeId, userId, after } = input;
+    const { workspaceId, nodeId, userId, after, pastKeys } = input;
     return db.transaction(async (tx) => {
         const chain = await walk(tx, nodeId);
         if (
@@ -4742,6 +4743,7 @@ export async function listHistory(input: {
         const access = await accessFor(tx, userId, chain);
         if (!holder && !access) return null;
         const writes = holder || (access !== null && atLeast(access.role, 'editor'));
+        const whole = writes || !pastKeys;
         const rows = await tx
             .select({
                 version: versionColumns,
@@ -4757,7 +4759,7 @@ export async function listHistory(input: {
                 and(
                     eq(fileVersions.nodeId, nodeId),
                     eq(fileVersions.status, 'ready'),
-                    writes ? undefined : isNull(fileVersions.supersededAt),
+                    whole ? undefined : isNull(fileVersions.supersededAt),
                     after
                         ? sql`(${fileVersions.readyAt}, ${fileVersions.id}) < (
                               select l.ready_at, l.id from file_versions l
@@ -4788,6 +4790,8 @@ export async function listHistory(input: {
                 page.flatMap((row) => (row.keyId ? [row.keyId] : [])),
             ),
             nextCursor: rows.length > HISTORY_PAGE ? page.at(-1)!.version.id : null,
+            /* Every version there is, on this page and the others; not where a viewer is told of the present one only. */
+            whole,
         };
     });
 }

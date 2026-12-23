@@ -319,6 +319,8 @@ public actor Vault {
     var recentPicked: (ids: [String], all: Bool)?
     /* How many of those are picked: four times Recent's 60, as folders stand in for what they hold. A test picks fewer. */
     var recentPick = 4 * 60
+    /* The Trash was asked for from this device's copy (`trashFromDevice`): its rows open with the first ones. */
+    var trashWanted = false
     /*
      * The screens asked for a folder or Recent's rows since the last batch of rows opened (`want`): the next batch is what
      * they wait for, and opens on the performance cores, on the actor. Every other batch opens away from it, at utility
@@ -342,6 +344,8 @@ public actor Vault {
      * what another device trashed since. The Trash, which Empty Trash counts before the server deletes everything, waits for it.
      */
     var catalogueCaughtUp = false
+    /* Batches of the Trash the server was asked to empty, and how many of them the last pull that got to the end began after: what one took is in the catalogue until then (`catalogueTrash`). */
+    var emptyings = 0, emptyingsPulled = 0
     /* A feed session has rows out to open: lists may lack some of what it brought until it is done. */
     var catalogueOpening = false
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
@@ -404,8 +408,22 @@ public actor Vault {
     public nonisolated let areaLedger = AreaLedger()
     /* Every family folder route 25 named this session, lowercased: refused by the personal key path whatever the ledger holds. */
     var familyWorkspaces: Set<String> = []
-    /* Each family folder's index for search and Recent (Vault+FamilyIndex), by lowercased workspace: in memory, for the session. */
+    /* Each family folder's index for search and Recent (Vault+FamilyIndex), by lowercased workspace: for the session; its rows are in the mirror. */
     var areaIndexes: [String: AreaIndex] = [:]
+    /* Family folders let go of whose sealed rows the mirror couldn't delete yet (`rowsGone`). */
+    var rowsOwed: Set<String> = []
+    /* Family folders refused whose count and mark the mirror couldn't move yet (`refusalsKept`): their sealed rows stay. */
+    var refusalsOwed: Set<String> = []
+    /* A pull of a family folder's feed under way, by workspace, with who waits for its turn. */
+    var areaTurns: [String: [CheckedContinuation<Void, Never>]] = [:]
+    /* The family folders' mirror where this phone has none on its disk. */
+    var areaMemory: Mirror?
+    /* Opens the mirror's file, whether or not it opened as this vault was made; nil where the phone has no place for one. */
+    var mirrorOnDisk: (@Sendable () -> Mirror?)?
+    /* Each family's last check that ended accepted (`familyChecked`), and what one under way began with (`familyChecking`). */
+    var familyChecks: [String: AcceptedCheck] = [:]
+    var checksBegun: [String: [String: Int]] = [:]
+    var familyCheckCount: UInt64 = 0
     /* Things kept from a family folder that its feed didn't name, asked about by themselves and still there (FamilyKeeps.swift). */
     var keptAsked: Set<NodeRef> = []
     /* Tests: runs after a listing page arrives, before it is opened (a forget landing there). */
@@ -442,7 +460,10 @@ public actor Vault {
         indexRead = index?.version()
         parents = index?.read() ?? [:]
         // Of a session no longer stored it writes nothing: its wipe may have been before the mirror was opened.
-        mirror = container.flatMap { Mirror(url: $0.appendingPathComponent("mirror.sqlite"), stands: { SharedKeychain.session == session }) }
+        if let file = container?.appendingPathComponent("mirror.sqlite") {
+            let open: @Sendable () -> Mirror? = { Mirror(url: file, stands: { SharedKeychain.session == session }) }
+            (mirrorOnDisk, mirror) = (open, open())
+        }
     }
 
     #if DEBUG
@@ -718,6 +739,9 @@ public actor Vault {
         refusedCopy = nil
         return true
     }
+
+    /* The workspace this vault holds, or the copy kept here, with nothing asked of the server; nil without either, and once the copy was withdrawn. */
+    func workspaceFromDevice() -> WorkspaceView? { catalogueWithdrawalTold ? nil : workspace ?? savedWorkspace ?? savedCopy() }
 
     /* The copy kept here, opened for reading (`savedWorkspace`); nil without one, under a suspended session, or when it doesn't open. */
     private func savedCopy() -> WorkspaceView? {
@@ -1616,7 +1640,8 @@ public actor Vault {
         var unread: [UnreadTrash] = []
         repeat {
             try refuseEndedSession()
-            let page = try await api.trashListing(workspaceId: workspace.workspaceId, after: after)
+            let from = after
+            let page = try await DriveAPIError.ofDrive { try await api.trashListing(workspaceId: workspace.workspaceId, after: from, certain: true) }
             try refuseEndedSession()
             // Another workspace's row is none of this Trash's, whatever the server lists: deleting it from here would delete
             // it there (a family's file, for everyone in it).
@@ -1633,15 +1658,18 @@ public actor Vault {
     /* This account's own Trash as its screen reads it: each row with the folders above it, and what doesn't open here said to be missing. */
     public func trashList() async throws -> TrashList {
         let read = try await trashRead()
-        return TrashList(rows: read.rows.map { entry in
-            var above: [Opened] = []
-            var cursor = entry.item.node.parentId
-            while let id = cursor, above.count < 256, let folder = item(id) {
-                above.append(folder)
-                cursor = folder.node.parentId
-            }
-            return TrashRow(item: entry.item, parentTrashed: entry.parentTrashed, above: above)
-        }, unread: read.unread)
+        return TrashList(rows: read.rows.map { trashRow($0.item, parentTrashed: $0.parentTrashed) }, unread: read.unread)
+    }
+
+    /* A row of this account's own Trash, with the folders above it as this device knows them. */
+    func trashRow(_ item: Opened, parentTrashed: Bool) -> TrashRow {
+        var above: [Opened] = []
+        var cursor = item.node.parentId
+        while let id = cursor, above.count < 256, let folder = self.item(id) {
+            above.append(folder)
+            cursor = folder.node.parentId
+        }
+        return TrashRow(item: item, parentTrashed: parentTrashed, above: above)
     }
 
     /*

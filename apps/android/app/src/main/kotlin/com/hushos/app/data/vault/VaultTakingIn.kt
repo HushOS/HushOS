@@ -1,5 +1,6 @@
 package com.hushos.app.data.vault
 
+import com.hushos.client.Standing
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.IdField
@@ -9,13 +10,14 @@ import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.TakenInAnswer
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.drive.WaitingPage
-import com.hushos.app.data.drive.areaWhole
+import com.hushos.app.data.drive.areaNow
 import com.hushos.app.data.drive.deleteWaiting
 import com.hushos.app.data.drive.heldNode
 import com.hushos.app.data.drive.pullForWrite
 import com.hushos.app.data.drive.putId
 import com.hushos.app.data.drive.stands
 import com.hushos.app.data.drive.takeIn
+import com.hushos.app.data.drive.waits
 import com.hushos.app.data.drive.waitingFiles
 import com.hushos.app.data.families.unanswered
 import com.hushos.app.data.transfers.rethrowIfCancelled
@@ -204,14 +206,20 @@ internal fun Vault.takesSent(workspaceId: String): Boolean {
 /* The objects that are some item's current version in a drive, the Trash included, by this phone's own copy read to its head. */
 private fun Vault.filed(workspaceId: String): Set<String> {
     val id = workspaceId.lowercase()
-    val family = familyOf(id)
-    if (family != null) areaWhole(id, family) else pullForWrite() ?: throw Unreachable()
+    val index = familyOf(id)?.let { areaNow(id, it) }
+    if (index == null) pullForWrite() ?: throw Unreachable()
     if (!takesSent(id)) throw changed()
-    val rows = nodes.rowsIn(id).map { it.node } + nodes.unreadIn(id) + areaIndexes[id]?.pending?.values.orEmpty() + if (family != null) emptyList() else {
-        // What the copy holds and couldn't place, or was dropped to be read again.
+    // What the copy holds and isn't opened here, or was dropped to be read again.
+    val unheld = if (index != null) {
+        val ids = Standing.entries.flatMap { index.feed.all(it) }.filter { item(id, it) == null || waits(index, it) }
+        val kept = familyMirror.bodies(index.workspaceId, ids)
+        // One with no body is a folder deleted for good, held for what is still inside it.
+        ids.filter { it in kept || index.feed.place(it)?.standing != Standing.GONE }.map { NodeView.from(JSONObject((kept[it] ?: throw changed()).second)) }
+    } else {
         val own = this.workspaceId
         mirror.rowsWith(own, catalogueHeldBack + catalogueChildren.values.flatten().filter { heldNode(own, it) == null })
     }
+    val rows = nodes.rowsIn(id).map { it.node } + nodes.unreadIn(id) + unheld
     return rows.mapNotNullTo(HashSet()) { it.currentVersion?.objectId?.lowercase() }
 }
 

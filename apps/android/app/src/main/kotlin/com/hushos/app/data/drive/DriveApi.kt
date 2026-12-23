@@ -233,7 +233,15 @@ data class NodeChange(val kind: String, val changeSeq: Int, val node: NodeView?,
 data class ChangeFeed(
     val changes: List<NodeChange>, val resync: Boolean, val nextCursor: Int, val hasMore: Boolean, val kept: Boolean? = null, val head: Int? = null,
     val replaced: Boolean? = null,
-)
+) {
+    companion object {
+        fun from(page: JSONObject) = ChangeFeed(page.getJSONArray("changes").objects().map { c ->
+            NodeChange(c.getString("kind"), c.getInt("changeSeq"), c.optJSONObject("node")?.let(NodeView::from), c.optString("nodeId").takeIf { s -> s.isNotEmpty() })
+        }, page.optBoolean("resync"), page.getInt("nextCursor"), page.getBoolean("hasMore"),
+            if (page.isNull("kept")) null else page.getBoolean("kept"), if (page.isNull("head")) null else page.getInt("head"),
+            if (page.isNull("replaced")) null else page.getBoolean("replaced"))
+    }
+}
 data class PartUrl(val partNumber: Int, val url: String)
 /* `expiresAt`: when the server lets the reservation go (epoch ms), as begin's answer says, if it does. */
 data class UploadBegun(val uploadId: String, val parts: List<PartUrl>, val expiresAt: Long? = null)
@@ -478,13 +486,11 @@ class DriveApi(val session: Shared.Session) : RootApi {
     }
 
     fun changes(workspaceId: String, since: Int, limit: Int = 500): ChangeFeed =
-        get("/workspaces/$workspaceId/changes" + q("since" to since.toString(), "limit" to limit.toString())).let {
-            ChangeFeed(it.getJSONArray("changes").objects().map { c ->
-                NodeChange(c.getString("kind"), c.getInt("changeSeq"), c.optJSONObject("node")?.let(NodeView::from), c.optString("nodeId").takeIf { s -> s.isNotEmpty() })
-            }, it.optBoolean("resync"), it.getInt("nextCursor"), it.getBoolean("hasMore"),
-                if (it.isNull("kept")) null else it.getBoolean("kept"), if (it.isNull("head")) null else it.getInt("head"),
-                if (it.isNull("replaced")) null else it.getBoolean("replaced"))
-        }
+        ChangeFeed.from(JSONObject(changesBody(workspaceId, since.toLong(), limit)))
+
+    /* A page of the change feed as the server sent it: what the shared crate reads and the mirror keeps. */
+    fun changesBody(workspaceId: String, since: Long, limit: Int): String =
+        answer(open("/workspaces/$workspaceId/changes" + q("since" to since.toString(), "limit" to limit.toString()), "GET"))
 
     /*
      * A page whose refusal ends what it was asked for (`notServed`): only the server's own is one, with its code, and any other

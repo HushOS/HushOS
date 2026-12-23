@@ -424,6 +424,7 @@ async function acceptOnce(
             result = await look();
             wrongAsServed.set(mine, before);
         }
+        if (!wrongAt()) wrongAsServed.delete(mine);
         if (result.status === 'record-unreadable') {
             await ctx.store.deleteChain(ctx.userId, groupId);
             return result;
@@ -866,7 +867,7 @@ export async function syncLocked(
                 await wiped(ctx, groupId);
                 return { status: 'waiting' };
             }
-            if (synced.status === 'accepted') sayRemoved(ctx, removed, synced.view);
+            if (synced.status === 'accepted') await sayRemoved(ctx, removed, synced.view);
             return synced;
         }
         throw new Error('This device’s saved check of the family could not be opened.');

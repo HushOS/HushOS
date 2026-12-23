@@ -248,7 +248,7 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
     var showsFamily by rememberSaveable { mutableStateOf(false) }
     val place = family?.takeIf { showsFamily }?.let { TrashPlace.Family(it.id) } ?: TrashPlace.Mine
     val shown = state.trashes[place] ?: TrashState()
-    val rows = shown.list.rows
+    val rows = shown.rows
     val plan = EmptyTrashPlan.of(shown.list) { model.trashRefused(state, it) }
     var confirmEmpty by rememberSaveable { mutableStateOf(false) }
     var selected by retain { mutableStateOf<com.hushos.app.data.vault.TrashItem?>(null) }
@@ -320,7 +320,7 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
             else if (rows.isEmpty() && problem != null) EmptyState("The Trash couldn’t be opened", "$problem Nothing in it has been deleted.", modifier = whole) {
                 androidx.compose.material3.FilledTonalButton(onClick = { model.refreshTrash(place, pulled = true) }) { Text("Try again") }
             } else if (rows.isEmpty() && shown.loaded && shown.list.isEmpty) EmptyState("Trash is empty", TrashWords.EMPTY, modifier = whole)
-            else if (!shown.loaded) SkeletonRows(3)
+            else if (rows.isEmpty() && !shown.loaded) SkeletonRows(3)
             else LazyColumn(Modifier.fillMaxSize()) {
                 // Emptying: the count and a bar under the top bar; otherwise how long things stay.
                 val emptying = shown.emptying
@@ -333,6 +333,11 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
                         }
                         LinearProgressIndicator(progress = { if (emptying.second == 0) 1f else emptying.first / emptying.second.toFloat() }, modifier = Modifier.fillMaxWidth(),
                             color = alpine.primary, trackColor = alpine.tint, drawStopIndicator = {})
+                    }
+                } else if (!shown.loaded && problem != null) item(key = "problem") {
+                    Row(Modifier.padding(start = AlpineSpace.S4, end = AlpineSpace.S1), verticalAlignment = Alignment.CenterVertically) {
+                        Text(problem, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { model.refreshTrash(place, pulled = true) }) { Text("Try again") }
                     }
                 } else if (rows.isNotEmpty()) item(key = "retention") {
                     Text(TrashWords.KEPT, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,

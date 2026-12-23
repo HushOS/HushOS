@@ -130,8 +130,10 @@ struct SettingsView: View {
                 await store.refreshFamilies()
             }
             .task {
-                await store.refreshTrash()
-                await load()
+                // Side by side: the plan and storage don't wait for the Trash.
+                async let trash: Void = store.refreshTrash()
+                async let figures: Void = load()
+                _ = await (trash, figures)
                 await store.refreshFamilies()
             }
         }
@@ -153,6 +155,8 @@ struct SettingsView: View {
         }
         // The app's own ask turned notifications on: the switch reads again.
         .onChange(of: PhonePush.shared.changed) { _, _ in Task { await notifications.load() } }
+        // The session replaced under the pages (a sign-in from the Files app).
+        .onChange(of: store.sessionKey) { twoStep.replaced(store) }
         // Left a family: its pool and plan stop showing here.
         .onChange(of: store.accountGeneration) { _, _ in Task { await load() } }
     }
@@ -465,13 +469,8 @@ struct StorageFullSheet: View {
     private func free(_ what: String) {
         busy = what
         Task {
-            let ok: Bool
-            if what == "trash" {
-                await store.emptyTrash()
-                ok = true
-            } else {
-                ok = await store.discardEarlierVersions()
-            }
+            // Not all of it went: that was said, and the sheet stays to try again.
+            let ok = what == "trash" ? await store.emptyTrash() : await store.discardEarlierVersions()
             busy = nil
             guard ok else { return }
             for row in waiting {

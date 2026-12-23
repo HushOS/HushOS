@@ -86,6 +86,35 @@ public struct TrashList: Sendable {
 }
 
 /*
+ * A place's Trash as its screen has it: the server's list, and this phone's copy of it until that is read. The copy is only
+ * looked at: what is restored, deleted, emptied and counted is the server's list alone (`list`, `taking`).
+ */
+public struct TrashRead: Sendable {
+    public private(set) var list = TrashList()
+    private var kept: TrashList?
+    /* Whether the server's list was ever read. */
+    public private(set) var loaded = false
+    public init() {}
+
+    /* What is on screen. */
+    public var rows: [TrashRow] { loaded ? list.rows : kept?.rows ?? [] }
+
+    public mutating func show(_ list: TrashList) { (self.list, kept, loaded) = (list, nil, true) }
+    public mutating func showKept(_ list: TrashList) { if !loaded { kept = list } }
+    public mutating func dropKept() { kept = nil }
+    /* The server said that nothing is left in it: read, and empty. */
+    public mutating func emptied() { show(TrashList()) }
+
+    /* Of the rows asked for, those a run may take: never this phone's own copy, nor one under way already. */
+    public func taking(_ asked: [TrashRow], working: Set<String>) -> [TrashRow] { loaded ? asked.filter { !working.contains($0.id) } : [] }
+
+    public mutating func drop(_ ids: Set<String>) {
+        list.rows.removeAll { ids.contains($0.id) }
+        kept?.rows.removeAll { ids.contains($0.id) }
+    }
+}
+
+/*
  * Whether a row may be restored or deleted from `place` now, as the screens know it: My files' Trash reaches this account's
  * own drive and nothing else, the family's only that family's folders, and those only while this phone may write there. A
  * family that gives no answer keeps its rows on screen but takes no write: `writableArea` needs an accepted check.
@@ -192,6 +221,15 @@ public enum TrashRuns {
             }
         }
         return run
+    }
+
+    /* My files' Trash emptied by the server a batch at a time, until nothing is left or nothing moves: whether nothing is. */
+    @MainActor public static func drain(_ batch: () async throws -> EmptyTrashResult?) async rethrows -> Bool {
+        while let step = try await batch() {
+            if step.remaining == 0 { return true }
+            if step.purged == 0 { return false }
+        }
+        return false
     }
 }
 
