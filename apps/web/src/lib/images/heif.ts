@@ -30,7 +30,7 @@ type Box = { type: string; start: number; end: number };
 
 const NONE: HeifExtras = { icc: null, wide: false, exif: null };
 
-function boxes(bytes: Uint8Array, view: DataView, start: number, end: number): Box[] | null {
+export function boxes(bytes: Uint8Array, view: DataView, start: number, end: number): Box[] | null {
     const out: Box[] = [];
     for (let at = start; at < end;) {
         if (out.length >= BOXES_MAX || at + 8 > end) return null;

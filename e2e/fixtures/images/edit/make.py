@@ -304,6 +304,36 @@ def app(marker, body):
     return bytes([0xFF, marker]) + struct.pack(">H", len(body) + 2) + body
 
 
+def exif_app(make, gps):
+    data = Image.Exif()
+    data[0x010F] = make
+    if gps:
+        data[0x8825] = {1: "N", 2: (51.0, 30.0, 26.5), 3: "W", 4: (0.0, 7.0, 39.0)}
+    return app(0xE1, b"Exif\x00\x00" + data.tobytes().removeprefix(b"Exif\x00\x00"))
+
+
+def exif_by_hand(altitude=False, thumbnail=b""):
+    """An upright photo's EXIF, with a GPS directory that says only the side of the sea, and a thumbnail."""
+    entry = lambda tag, kind, value: struct.pack("<HHII", tag, kind, 1, value)
+    entries = [entry(0x0112, 3, 1)]
+    after = 8 + 2 + 12 * (1 + altitude) + 4
+    if altitude:
+        entries.append(entry(0x8825, 4, after))
+    gps = struct.pack("<H", 1) + entry(0x05, 1, 0) + bytes(4) if altitude else b""
+    second = after + len(gps)
+    first = struct.pack("<H", len(entries)) + b"".join(entries) + struct.pack("<I", second if thumbnail else 0)
+    if thumbnail:
+        at = second + 2 + 24 + 4
+        gps += struct.pack("<H", 2) + entry(0x0201, 4, at) + entry(0x0202, 4, len(thumbnail)) + bytes(4) + thumbnail
+    return app(0xE1, b"Exif\x00\x00II*\x00\x08\x00\x00\x00" + first + gps)
+
+
+def extended_xmp(packet, cut):
+    """A packet of its own in two segments, as Google's cameras write what one can't hold."""
+    head = lambda at: b"http://ns.adobe.com/xmp/extension/\x00" + b"0123456789ABCDEF0123456789ABCDEF" + struct.pack(">II", len(packet), at)
+    return app(0xE1, head(0) + packet[:cut]) + app(0xE1, head(cut) + packet[cut:])
+
+
 def iptc(records):
     data = b"".join(b"\x1c" + bytes([2, dataset]) + struct.pack(">H", len(value)) + value for dataset, value in records)
     resource = b"8BIM" + struct.pack(">H", 0x0404) + b"\x00\x00" + struct.pack(">I", len(data)) + data + (b"\x00" if len(data) % 2 else b"")
@@ -377,6 +407,19 @@ def locations():
                 b'<rdf:Description xmlns:ps="http://ns.adobe.com/photoshop/1.0/" ps:Credit="HushOS"/>'))),
             False,
         ),
+        # Where nothing looks for one by name: only a picture known in every part has none.
+        "second-exif.jpg": (jpeg_with(exif_app(CANARY_MAKE, False) + exif_app(CANARY_MAKE, True)), True),
+        # How high it was, and no point: a GPS directory counts in whichever EXIF it is.
+        "second-exif-altitude.jpg": (jpeg_with(exif_by_hand() + exif_by_hand(altitude=True)), True),
+        "thumbnail-altitude.jpg": (jpeg_with(exif_by_hand(thumbnail=jpeg_with(exif_by_hand(altitude=True)))), True),
+        "thumbnail-plain.jpg": (jpeg_with(exif_by_hand(thumbnail=jpeg_with(exif_by_hand()))), False),
+        "xmp-depth-photo.jpg": (
+            jpeg_with(app(0xE1, b"http://ns.adobe.com/xap/1.0/\x00" + xmp_packet(
+                b'<rdf:Description xmlns:EarthPose="http://ns.google.com/photos/dd/1.0/earthpose/" EarthPose:Latitude="51.5"/>'))),
+            True,
+        ),
+        "xmp-two-segments.jpg": (jpeg_with(extended_xmp(XMP_GPS, XMP_GPS.index(b"GPSLat") + 3)), True),
+        "cut.jpg": (jpeg_with(b"")[:-2], True),
         # EXIF larger than a JPEG segment, where PNG and WebP allow it.
         "big-exif.png": (png_exif(big_exif(True)), True),
         "big-exif-no-gps.png": (png_exif(big_exif(False)), False),

@@ -378,12 +378,13 @@ pub fn image_edited_name(source: String, heic: bool, mark: EditedMark) -> Option
 /// an XMP packet anywhere in the file names GPS coordinates or a place; a JPEG's IPTC names a city,
 /// sub-location, state, country or content location; or a PNG holds metadata this doesn't read
 /// (a compressed XMP packet, a "Raw profile type" text, which can hold EXIF, IPTC or XMP), which is
-/// taken to hold one. A save of an edited image drops all of it; when the file is shared, that save
+/// taken to hold one; or, whatever the rest says, not all of the picture could be read and is known to
+/// name none (`photo_info::names_no_place`). A save of an edited image drops all of it; when the file is shared, that save
 /// offers the redaction's choices, since the earlier version keeps it. Conservative by design: a
 /// false yes asks a question, a false no leaves a place in a shared file's history.
 ///
 /// ```
-/// assert!(!hushos_core::image_has_location(b"not an image".to_vec()));
+/// assert!(hushos_core::image_has_location(b"not an image".to_vec()));
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn image_has_location(bytes: Vec<u8>) -> bool {
@@ -396,6 +397,7 @@ pub(crate) fn location_in(bytes: &[u8]) -> bool {
     crate::tools::image_convert::exif_block(bytes)
         .is_some_and(|tiff| crate::tools::image_convert::is_tiff(&tiff) && tiff_has_gps(&tiff))
         || location_beside_exif(bytes)
+        || !crate::tools::photo_info::names_no_place(bytes)
 }
 
 /// The places besides EXIF a location may be in: XMP, a JPEG's IPTC, a PNG's text this doesn't read.

@@ -117,7 +117,27 @@ def blocks():
     row("a whole XMP packet in a tag", [(0x02BC, d.BYTE, tuple(b"<x:xmpmeta/>"))], said=unread)
     row("a whole IPTC block in a tag", [(0x83BB, d.UNDEFINED, b"\x1c\2\x5a\0\4Nice")], said=unread)
     row("a camera maker's own note", camera=[(0x927C, d.UNDEFINED, b"Apple iOS\0\0\1MM")])
-    row("a Panasonic's, which names the place it was told", camera=[(0x927C, d.UNDEFINED, b"Panasonic\0\0\0")], said=unread)
+    # Where a maker's note names a place: by a tag of its own, in a directory each keeps elsewhere.
+    noted = lambda order, tag: struct.pack(order + "HHHIIHHI4s", 2, 1, 7, 4, 0x30303130, tag, 7, 72, b"Nice") + bytes(4)
+    camera = lambda order, tag: struct.pack(order + "HHHI4sHHI4s", 2, 1, 7, 4, b"0100", tag, 7, 72, b"Nice") + bytes(4)
+    nikon = lambda order, tag: b"Nikon\0\2\x11\0\0" + {"<": b"II*\0", ">": b"MM\0*"}[order] + struct.pack(order + "I", 10) + b"\0\0" + noted(order, tag)
+    for name, note, said in (
+        ("a Panasonic's, with a city", b"Panasonic\0\0\0" + noted("<", 0x6D), unread),
+        ("a Panasonic's, without a place", b"Panasonic\0\0\0" + noted("<", 0x6E), {}),
+        ("a Panasonic's, cut", b"Panasonic\0\0\0" + noted("<", 0x6E)[:20], unread),
+        ("a Leica's made as one, with a landmark", b"LEICA\0\0\0" + noted("<", 0x6F), unread),
+        ("a Leica's made as one, without a place", b"LEICA\0\0\0" + noted("<", 0x70), {}),
+        ("a later Leica's, with a country", b"LEICA CAMERA AG\0\0\0" + noted("<", 0x69), unread),
+        ("a later Leica's, without a place", b"LEICA CAMERA AG\0\0\0" + noted("<", 0x6A), {}),
+        ("a Nikon's in the other order, with the place nearest to it", nikon(">", 0x39), unread),
+        ("a Nikon's, without a place", nikon("<", 0x3A), {}),
+        ("a Nikon's that isn't one", b"Nikon\0\2\x11\0\0here", unread),
+        ("a Samsung camera's, with a place", camera("<", 0x31), unread),
+        ("a Samsung camera's in the other order, with a place", camera(">", 0x30), unread),
+        ("a Samsung camera's, without one", camera("<", 0x35), {}),
+        ("another maker's, whose tags are its own", noted("<", 0x6D), {}),
+    ):
+        row(name, camera=[(0x927C, d.UNDEFINED, note)], said=said, order=">" if "other order" in name and "Samsung" in name else "<")
     upright = [(0x0112, SHORT, (1,))]
     for name, entry, said in (
         ("a thumbnail's directory", (0x0103, SHORT, (6,)), {}),
@@ -466,6 +486,19 @@ def resource_thumbnail(body, kind=1, number=0x040C):
     return resource(number, struct.pack(">IIIIIIHH", kind, 1, 1, 4, 4, len(body), 24, 1) + body)
 
 
+def samsung(*blocks, gap=b"", first=0, longer=0):
+    """What a Samsung phone writes after a picture: (kind, name, value) each, and the list of them."""
+    bodies = [struct.pack("<HHI", 0, kind, len(name)) + name + value for kind, name, value in blocks]
+    before = [sum(map(len, bodies[index:])) for index in range(len(bodies))]
+    listed = b"SEFH" + struct.pack("<II", 107, len(blocks))
+    listed += b"".join(struct.pack("<HHII", first, kind, off + longer, len(body)) for (kind, _, _), off, body in zip(blocks, before, bodies))
+    return gap + b"".join(bodies) + listed + struct.pack("<I", len(listed)) + b"SEFT"
+
+
+TAKEN = (0x0A01, b"Image_UTC_Data", b"1796048405123")
+NETWORK = (0x0AA1, b"MCC_Data", b"234")
+
+
 def riff(*chunks):
     body = b"WEBP" + b"".join(chunks)
     return b"RIFF" + struct.pack("<I", len(body)) + body
@@ -550,12 +583,26 @@ def walks():
     row("a picture after it, with a place", jpeg() + jpeg(exif(there)), unread)
     row("a video after it", jpeg() + box(b"ftyp", b"mp42"), unread)
     row("a few bytes after it", jpeg() + b"\0\0SEFT", unread)
+    # What a Samsung phone writes there: the network's country is a place.
+    row("the time after it", jpeg() + samsung(TAKEN))
+    row("the time after it, past zeros", jpeg() + samsung(TAKEN, gap=bytes(5)))
+    row("the time after a second picture", jpeg() + jpeg() + samsung(TAKEN))
+    row("the time and the network's country after it", jpeg() + samsung(TAKEN, NETWORK), unread)
+    row("the network's country after it, emptied", jpeg() + samsung((0x0AA1, b"MCC_Data", bytes(3)), TAKEN))
+    row("another app's words after it", jpeg() + samsung(TAKEN, (0x0BA1, b"PhotoEditor_Re_Edit_Data", b'{"path":"/Nice"}')), unread)
+    row("something before the blocks after it", jpeg() + samsung(TAKEN, gap=b"\0Nice"), unread)
+    row("a block after it that isn't where the list says", jpeg() + samsung(TAKEN, longer=-1), unread)
+    row("a block after it of another kind than the list says", jpeg() + samsung(TAKEN, first=1), unread)
+    row("a list after it that leaves something out", jpeg() + samsung(TAKEN) + b"Nice" + samsung(TAKEN), unread)
+    row("a list after it of nothing", jpeg() + samsung(), unread)
     row("cut in its pixels", jpeg()[:-2], unread)
     row("cut before them", b"\xff\xd8" + FRAME, unread)
     for marker, body in ((0xE4, b"SEC\0"), (0xEB, b"JP\0\1\0\0\0\1jumb"), (0xE1, b"PIC\0"), (0xE2, b"FPXR\0"), (0xED, b"Photoshop 4.0\0"), (0xF0, b"")):
         row(f"a segment it doesn't know: {marker:X}, {body.split(bytes(1))[0].decode()}", jpeg(segment(marker, body)), unread)
     for kind, body, said in ((0x10, jpeg(), unread), (0x11, bytes(2 + 768 + 4), shown), (0x13, b"\1\1\0\0\0", shown)):
         row(f"a JFXX thumbnail of kind {kind:02X}", jpeg(segment(0xE0, b"JFXX\0" + bytes([kind]) + body)), said)
+    row("Apple's gain curve", jpeg(segment(0xEA, b"AROT\0\0\0\0\0\1" + bytes(4))))
+    row("another segment of its number", jpeg(segment(0xEA, b"AROT\0Nice")), unread)
     row("a second EXIF block with a place", jpeg(exif(nowhere), exif(there)), unread | {"camera": "Apple"})
     row("EXIF that isn't any", jpeg(segment(0xE1, b"Exif\0\0not a block")), unread)
     row("a segment past the end", b"\xff\xd8" + FRAME + b"\xff\xe1\xff\xff", unread)
@@ -680,6 +727,9 @@ def walks():
     row("another picture's EXIF, with a place", heif([(b"Exif", b"", [(0, packed(nowhere))]), (b"Exif", b"", [(1, packed(there))])]), unread | {"camera": "Apple"})
     row("EXIF that describes no picture, with a place", heif([(b"Exif", b"", [(0, packed(there))])], own=1), unread)
     row("a HEIF with a whole JPEG among its items", heif([(b"jpeg", b"", [(0, jpeg(exif(there)))])]), unread)
+    row("a HEIF's own gain map", heif([(b"tmap", b"", [(0, bytes(62))])]), shown)
+    row("a HEIF with the time a Samsung phone adds", heif(boxes=box(b"sefd", samsung(TAKEN))), shown)
+    row("a HEIF with the network's country", heif(boxes=box(b"sefd", samsung(TAKEN, NETWORK))), unread)
     row("a HEIF item it doesn't know", heif([(b"uri ", b"", [(0, b"here")])]), unread)
     row("a HEIF with EXIF that isn't any", heif([(b"Exif", b"", [(0, b"\0\0\0\6Exif")])]), unread)
     row("a HEIF with a video", heif(boxes=box(b"moov", b"")), unread)
@@ -881,7 +931,8 @@ def lists():
         "pngChunks": "IHDR PLTE IDAT tRNS cHRM gAMA iCCP sBIT sRGB cICP mDCV cLLI bKGD hIST pHYs sPLT tIME oFFs sTER acTL fcTL fdAT iDOT orNT vpAg caNv".split(),
         "pngWords": ["Title", "Author", "Description", "Copyright", "Creation Time", "Software", "Disclaimer", "Warning", "Source", "Comment",
                      "date:create", "date:modify", "date:timestamp"],
-        "heifItems": "hvc1 hev1 av01 avc1 vvc1 grid iovl iden".split(),
+        "samsungWords": ["Image_UTC_Data", "Burst_Shot_Info", "Front_Cam_Selfie_Info", "Panorama_Shot_Info"],
+        "heifItems": "hvc1 hev1 av01 avc1 vvc1 grid iovl iden tmap".split(),
         "heifBoxes": "hdlr pitm iinf iloc iref iprp idat dinf grpl free".split(),
         "heifProperties": "hvcC av1C avcC vvcC ispe pixi colr irot imir clap pasp auxC clli mdcv amve cclv rloc lsel a1lx a1op".split(),
     }

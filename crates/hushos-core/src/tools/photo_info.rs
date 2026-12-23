@@ -88,7 +88,7 @@ pub struct PhotoInfo {
 /// a file that isn't a photo, or whose metadata can't be read, has none, and may name a place.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn photo_info(reader: Arc<VersionReader>) -> CoreResult<PhotoInfo> {
-    Ok(described(look(&|offset, length| reader.read_at(offset, length), reader.size(), false)?))
+    Ok(described(look(&|offset, length| reader.read_at(offset, length), reader.size(), false, READ_MAX)?))
 }
 
 /// The same of a copy this phone keeps, under `control`: no key and no network.
@@ -98,7 +98,7 @@ pub fn photo_info_local(source: Arc<dyn LocalSource>, control: Arc<RunControl>) 
         control.check()?;
         source.read_at(offset, length).map_err(|error| crate::primitives::error::input(error.to_string()))
     };
-    Ok(described(look(&read, source.size(), false)?))
+    Ok(described(look(&read, source.size(), false, READ_MAX)?))
 }
 
 /// A place's coordinates as text, latitude first: "51.507361, -0.127500".
@@ -143,8 +143,9 @@ struct Window<'a> {
     size: u64,
     start: u64,
     bytes: Vec<u8>,
-    /// How much was read, all together.
+    /// How much was read, all together, and the most that is.
     spent: u64,
+    most: u64,
 }
 
 impl Window<'_> {
@@ -153,11 +154,11 @@ impl Window<'_> {
         let Some(end) = at.checked_add(length).filter(|&end| end <= self.size) else { return Ok(None) };
         if at < self.start || end > self.start + self.bytes.len() as u64 {
             let wanted = length.max(WINDOW).min(self.size - at);
-            if self.spent + wanted > READ_MAX {
-                self.spent = u64::MAX - READ_MAX;
+            self.spent = self.spent.saturating_add(wanted);
+            if self.spent > self.most {
+                self.spent = u64::MAX;
                 return Ok(None);
             }
-            self.spent += wanted;
             self.bytes = (self.read)(at, wanted)?;
             self.start = at;
         }
@@ -222,20 +223,22 @@ struct Walk<'a> {
     /// Only a walk that ends here at the end of the file may say there is none: whatever is skipped,
     /// too large, in pieces that don't fit, unreadable or not known goes through `unknown`.
     clean: bool,
+    has_gps: bool,
 }
 
 /// Whether a whole JPEG inside a photo, its thumbnail, is known to name no place: it may have EXIF and XMP of
-/// its own. Its place wouldn't be the photo's, so it is never shown.
-fn thumbnail_names_no_place(jpeg: &[u8]) -> bool {
+/// its own. Its place wouldn't be the photo's, so it is never shown. And whether it has a GPS directory.
+fn read_thumbnail(jpeg: &[u8]) -> (bool, bool) {
     let read = |offset: u64, length: u64| Ok(jpeg[offset as usize..(offset + length) as usize].to_vec());
     let has = |found: &Found, tag| {
         found.details.as_ref().is_some_and(|details| number(&details.place, tag).is_some())
     };
-    jpeg.starts_with(&[0xFF, 0xD8, 0xFF])
-        && look(&read, jpeg.len() as u64, true).is_ok_and(|found| {
-            found.clean
-                && ![LATITUDE, LONGITUDE, TO_LATITUDE, TO_LONGITUDE].iter().any(|&tag| has(&found, tag))
-        })
+    if !jpeg.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return (false, false);
+    }
+    let Ok(found) = look(&read, jpeg.len() as u64, true, READ_MAX) else { return (false, false) };
+    let named = [LATITUDE, LONGITUDE, TO_LATITUDE, TO_LONGITUDE].iter().any(|&tag| has(&found, tag));
+    (found.clean && !named, found.has_gps)
 }
 
 /// What the walk found.
@@ -243,10 +246,12 @@ struct Found {
     header: Vec<u8>,
     details: Option<Details>,
     clean: bool,
+    /// An EXIF block it met, a thumbnail's too, has something in its GPS directory.
+    has_gps: bool,
 }
 
-fn look(read: Read, size: u64, inner: bool) -> CoreResult<Found> {
-    let window = Window { read, size, start: 0, bytes: Vec::new(), spent: 0 };
+fn look(read: Read, size: u64, inner: bool, most: u64) -> CoreResult<Found> {
+    let window = Window { read, size, start: 0, bytes: Vec::new(), spent: 0, most };
     let mut walk = Walk {
         window,
         inner,
@@ -255,6 +260,7 @@ fn look(read: Read, size: u64, inner: bool) -> CoreResult<Found> {
         details: None,
         extended: None,
         clean: true,
+        has_gps: false,
     };
     let head = walk.window.get(0, size.min(16))?.unwrap_or_default().to_vec();
     // Whether the walk got to the end of the file, everything in its place.
@@ -269,10 +275,10 @@ fn look(read: Read, size: u64, inner: bool) -> CoreResult<Found> {
     } else {
         false
     };
-    if !ended || walk.window.spent > READ_MAX {
+    if !ended || walk.window.spent > most {
         walk.unknown();
     }
-    Ok(Found { header: walk.header, details: walk.details, clean: walk.clean })
+    Ok(Found { header: walk.header, details: walk.details, clean: walk.clean, has_gps: walk.has_gps })
 }
 
 impl Walk<'_> {
@@ -290,19 +296,30 @@ impl Walk<'_> {
         Ok(found)
     }
 
+    /// Whether a picture in this one is known to name no place. One inside another isn't looked into.
+    fn thumbnail_names_no_place(&mut self, jpeg: &[u8]) -> bool {
+        if self.inner {
+            return false;
+        }
+        let (names_no_place, has_gps) = read_thumbnail(jpeg);
+        self.has_gps |= has_gps;
+        names_no_place
+    }
+
     /// An EXIF block: the picture's `own`, or another one beside it, whose place isn't this picture's.
     fn exif(&mut self, tiff: &[u8], own: bool) {
         let Some(details) = read(tiff) else {
             self.has_exif |= own;
             return self.unknown();
         };
+        self.has_gps |= details.has_gps;
         let has = |tag| number(&details.place, tag).is_some();
         let unread = [(LATITUDE, LONGITUDE), (TO_LATITUDE, TO_LONGITUDE)].into_iter().any(|(north, east)| {
             (has(north) || has(east)) && (!own || coordinates(&details.place, north, east).is_none())
         });
         // The JPEG beside a camera's block, in nearly every photo: walked like any other.
         let thumbnail = details.thumbnail.as_ref();
-        let bare = thumbnail.is_none_or(|jpeg| !self.inner && thumbnail_names_no_place(jpeg));
+        let bare = thumbnail.is_none_or(|jpeg| self.thumbnail_names_no_place(jpeg));
         if unread || details.place_unread || !bare {
             self.unknown();
         }
@@ -339,12 +356,14 @@ impl Walk<'_> {
                 (0xFF, 0x01 | 0xD0..=0xD7) => at += 2,
                 (0xFF, 0xD9) => {
                     self.extended_ends();
-                    at = self.window.past_zeros(at + 2)?;
+                    let end = at + 2;
+                    at = self.window.past_zeros(end)?;
                     if at == self.window.size {
                         return Ok(true);
                     }
                     if self.window.get(at, 3)? != Some(&[0xFF, 0xD8, 0xFF]) {
-                        return Ok(false);
+                        let rest = self.item(end, self.window.size - end)?;
+                        return Ok(rest.is_some_and(|rest| samsung_names_no_place(&rest)));
                     }
                     (at, first) = (at + 2, false);
                 }
@@ -403,14 +422,14 @@ impl Walk<'_> {
                 }
             }
             0xE2 if named(&[b"ICC_PROFILE\0", b"MPF\0", b"urn:iso:std:iso:ts:21496:-1\0"]) => {}
+            // Apple's gain curve: numbers.
+            0xEA if named(&[b"AROT\0\0"]) => {}
             0xEC if named(&[b"Ducky"]) => {}
             0xED if named(&[b"Adobe_CM\0"]) => {}
             0xED if named(&[b"Photoshop 3.0\0"]) => {
-                let inner = self.inner;
-                if !self
-                    .item(at + 14, length - 14)?
-                    .is_some_and(|body| photoshop_names_no_place(&body, inner))
-                {
+                let body = self.item(at + 14, length - 14)?;
+                let bare = &mut |jpeg: &[u8]| self.thumbnail_names_no_place(jpeg);
+                if !body.is_some_and(|body| photoshop_names_no_place(&body, bare)) {
                     self.unknown();
                 }
             }
@@ -578,6 +597,12 @@ impl Walk<'_> {
                     meta = Some((at, bytes));
                 }
                 b"ftyp" | b"mdat" | b"free" | b"skip" => {}
+                b"sefd" => {
+                    let body = self.item(at + least, length - least)?;
+                    if !body.is_some_and(|body| samsung_names_no_place(&body)) {
+                        self.unknown();
+                    }
+                }
                 _ => self.unknown(),
             }
             at += length;
@@ -669,7 +694,46 @@ const PNG_WORDS: [&[u8]; 13] = [
 
 /// A HEIF's items that are nothing but a picture's pixels, its thumbnails and gain maps among them, or put
 /// together of them. Not `jpeg`: a whole file, with whatever it has in it.
-const HEIF_PICTURES: [&[u8; 4]; 8] = [b"hvc1", b"hev1", b"av01", b"avc1", b"vvc1", b"grid", b"iovl", b"iden"];
+const HEIF_PICTURES: [&[u8; 4]; 9] =
+    [b"hvc1", b"hev1", b"av01", b"avc1", b"vvc1", b"grid", b"iovl", b"iden", b"tmap"];
+
+/// What Samsung's phones write after a picture, by name, that is a time or their own mode's name.
+const SAMSUNG_WORDS: [&[u8]; 4] =
+    [b"Image_UTC_Data", b"Burst_Shot_Info", b"Front_Cam_Selfie_Info", b"Panorama_Shot_Info"];
+
+/// What a Samsung phone writes after a picture, or in a HEIF's `sefd` box: blocks, each with its kind, a name
+/// and a value, then a list of them ("SEFH", a version, how many; for each its kind, how far before the list
+/// it is and how long), the list's length and "SEFT". Zeros before the first; everything else must be one of
+/// the blocks, listed in the file's order. One may be the network's country (`MCC_Data`), an app's own words or
+/// a video: only the ones known, and those emptied, name no place.
+fn samsung_names_no_place(tail: &[u8]) -> bool {
+    let word = |at: usize| {
+        let four = tail.get(at..at.checked_add(4)?)?;
+        Some(u32::from_le_bytes([four[0], four[1], four[2], four[3]]) as usize)
+    };
+    let known = || {
+        let end = tail.strip_suffix(b"SEFT")?.len().checked_sub(4)?;
+        let list = end.checked_sub(word(end)?)?;
+        let count = word(list + 8)?;
+        if !tail[list..].starts_with(b"SEFH") || count == 0 || count.checked_mul(12)? != end - list - 12 {
+            return None;
+        }
+        let mut at = list.checked_sub(word(list + 16)?)?;
+        let mut clean = tail[..at].iter().all(|&byte| byte == 0);
+        for entry in (0..count).map(|index| list + 12 + index * 12) {
+            let size = word(entry + 8)?;
+            if list.checked_sub(word(entry + 4)?)? != at || size < 8 || word(at)? != word(entry)? {
+                return None;
+            }
+            let block = tail.get(at + 8..at.checked_add(size)?)?;
+            let (name, value) = (block.get(..word(at + 4)?)?, block.get(word(at + 4)?..)?);
+            clean &= SAMSUNG_WORDS.contains(&name) || value.iter().all(|&byte| byte == 0);
+            at += size;
+        }
+        Some(clean && at == list)
+    };
+    known().unwrap_or(false)
+}
 
 /// A HEIF's boxes in `meta`, and the properties of its pictures, that hold no words.
 const HEIF_PLAIN: [&[u8; 4]; 10] =
@@ -960,9 +1024,9 @@ impl<'a> XmpReader<'a> {
 }
 
 /// Photoshop's image resources ("8BIM", an id, a padded name, a size, padded data), read to their end: IPTC
-/// without a place, no EXIF or XMP of their own, and a thumbnail (28 bytes, then the picture) that has none
-/// either. `inner`: they are a thumbnail's already.
-fn photoshop_names_no_place(resources: &[u8], inner: bool) -> bool {
+/// without a place, no EXIF or XMP of their own, and a thumbnail (28 bytes, then the picture) that is `bare`
+/// of one.
+fn photoshop_names_no_place(resources: &[u8], bare: &mut dyn FnMut(&[u8]) -> bool) -> bool {
     let mut rest = resources;
     while let Some(after) = rest.strip_prefix(b"8BIM") {
         let Some(name) = after.get(2).map(|&length| 1 + usize::from(length)) else { return false };
@@ -980,7 +1044,7 @@ fn photoshop_names_no_place(resources: &[u8], inner: bool) -> bool {
                     (Some(0), _) => false,
                     (Some(1), Some(length)) => {
                         let jpeg = body.get(28..).and_then(|all| all.get(..length as usize));
-                        inner || !jpeg.is_some_and(thumbnail_names_no_place)
+                        !jpeg.is_some_and(&mut *bare)
                     }
                     _ => true,
                 }
@@ -1015,8 +1079,20 @@ fn iptc_names_no_place(records: &[u8]) -> bool {
 
 #[cfg(any(test, feature = "fuzzing"))]
 pub(crate) fn info_of(bytes: &[u8]) -> PhotoInfo {
+    described(look_at(bytes, READ_MAX))
+}
+
+/// Whether a picture that is at hand is known to name no place: all of it walked, however large, and all of
+/// it known. Nor has any EXIF block in it, another beside the picture's own or a thumbnail's, a GPS directory,
+/// though that says no more than how high it was.
+pub(crate) fn names_no_place(bytes: &[u8]) -> bool {
+    let found = look_at(bytes, u64::MAX - 1);
+    found.clean && !found.has_gps
+}
+
+fn look_at(bytes: &[u8], most: u64) -> Found {
     let read = |offset: u64, length: u64| Ok(bytes[offset as usize..(offset + length) as usize].to_vec());
-    described(look(&read, bytes.len() as u64, false).expect("memory never fails"))
+    look(&read, bytes.len() as u64, false, most).expect("memory never fails")
 }
 
 fn described(found: Found) -> PhotoInfo {
