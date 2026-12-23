@@ -31,6 +31,7 @@ import com.hushos.app.data.drive.KeepRules
 import com.hushos.app.data.drive.kept
 import com.hushos.app.data.drive.openedCopy
 import com.hushos.app.data.drive.copyKept
+import com.hushos.app.data.drive.inPlace
 import com.hushos.app.data.drive.olderThan
 import com.hushos.app.data.drive.areaAll
 import com.hushos.app.data.drive.areaGroup
@@ -4949,10 +4950,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun handOn(entry: Offline.Entry): Uri? {
         val vault = vault ?: return null
         fun mayLeave() = vault.keptMayLeave(entry.workspaceId, entry.id)
-        val file = if (!mayLeave()) null else withContext(Dispatchers.IO) { com.hushos.app.data.transfers.attempt { vault.openedCopy(entry) } }.getOrNull()
+        val copy = if (!mayLeave()) null else withContext(Dispatchers.IO) { com.hushos.app.data.transfers.attempt { vault.openedCopy(entry) } }
+        val file = copy?.getOrNull()
         if (this.vault !== vault) return null
         if (file == null || !mayLeave()) {
-            notify(if (mayLeave()) "Couldn’t open “${entry.name}”. Try again." else com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
+            notify(if (mayLeave()) "Couldn’t open “${entry.name}”. ${(copy?.exceptionOrNull() as? com.hushos.app.data.drive.PhoneFull)?.message ?: "Try again."}" else com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
             return null
         }
         return FileProvider.getUriForFile(context, "${context.packageName}.shared", file)
@@ -5959,7 +5961,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val epoch = opening.familyEpoch(item.node.workspaceId)
         // A received share's goes in its workspace's own (opened/share/<workspace>), which a proof deletes whole.
         val folder = opening.openedCopyFolder(item) ?: return null
-        val file = File(folder, "${item.id}/$versionId/${item.name}")
+        val file = withContext(Dispatchers.IO) { opening.inPlace(kept) } ?: File(folder, "${item.id}/$versionId/${item.name}")
         // Opening a file is not a transfer to announce: the row shows a small ring while it comes down.
         _state.update { it.copy(opening = it.opening + (item.id to 0f)) }
         var reason: String? = null

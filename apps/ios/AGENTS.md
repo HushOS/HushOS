@@ -149,7 +149,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - A restore can drop `isExcludedFromBackup`, so `Unbacked.apply()` marks everything again at every launch of the app, the Files extension and the share extension.
 - The temporary folder is never backed up and needs no mark.
 - Group folders and the mirror are `completeUntilFirstUserAuthentication`: background transfers need them while locked.
-- `TemporaryCopies.sweep` runs in the app and the Files extension.
+- `TemporaryCopies.sweep` runs in the app and the Files extension. In the app (`launched`) every opened copy goes, whatever its age.
 - What was opened from a share goes with the share (`DriveStore.dropOpenedCopies`), and its viewer closes. Only on the server's list of shares, never on no answer; only copies that were here before it was asked; `Vault.within` says which are in a share still listed. While something else of that drive is shared, only the server's answer for the file ends it (`Vault.sharedItemEnd`): `DriveStore.goneFromShares` asks once per list, for the viewer and the copy under it together. After it, look again at what is on screen and whether a newer list came (`current(look)`) before anything is deleted. A file in its owner's Trash closes and the app says so; what was kept of it stays, as it may come back.
 
 ### Errors people read

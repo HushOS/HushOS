@@ -12,8 +12,8 @@ struct HushOSApp: App {
         // Decrypted copies and the lists naming them stay out of backups; a restore can drop the mark, so set it again.
         Unbacked.apply()
         ShareHandoff.sweepStaging()
-        // A recovery kit left behind, and decrypted copies older than a day.
-        TemporaryCopies.sweep()
+        // A recovery kit left behind, and decrypted copies.
+        TemporaryCopies.sweep(launched: true)
         // Before launch finishes, or iOS will not run it.
         BackgroundTransfers.registerTask()
         FamilyWalkTasks.register()

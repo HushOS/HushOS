@@ -6,6 +6,7 @@ import android.webkit.MimeTypeMap
 import com.hushos.app.data.families.AreaWrite
 import com.hushos.app.data.drive.kept
 import com.hushos.app.data.drive.copyKept
+import com.hushos.app.data.drive.inPlace
 import com.hushos.app.data.drive.KeptFile
 import com.hushos.app.data.drive.FamilyCopies
 import com.hushos.app.data.families.FamilyRecords
@@ -467,6 +468,7 @@ class ProviderFamilies internal constructor(
         if (entry.behind || (landing != null && landing.version != entry.versionId)) return null
         vault.item(doc.workspaceId, doc.nodeId)?.node?.currentVersion?.let { if (it.id != entry.versionId) return null }
         val kept = Offline.kept(vault.context, entry) ?: return null
+        vault.inPlace(kept)?.let { return it }
         val copy = File(FamilyCopies.folder(vault.context.cacheDir, doc.workspaceId) ?: return null, "files/${doc.nodeId.lowercase()}/${entry.versionId}")
         // Made for this read alone, so two reads never write one file; the first to be whole stays.
         return if (copy.isFile || copied(kept, copy, doc.workspaceId, vault.familyEpoch(doc.workspaceId))) copy else null
@@ -500,6 +502,7 @@ class ProviderFamilies internal constructor(
         afterAccessChecked?.invoke()
         val version = item.node.currentVersion?.id ?: throw FileNotFoundException("This file has no content yet.")
         val kept = vault.keptCopy(item)
+        vault.inPlace(kept)?.let { return it }
         val copies = FamilyCopies.folder(vault.context.cacheDir, folder.workspaceId) ?: throw FileNotFoundException(FamilyWords.COULDNT_CHECK_KEYS)
         val file = File(copies, "files/${item.id.lowercase()}/$version")
         if (file.isFile) return file

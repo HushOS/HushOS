@@ -84,8 +84,7 @@ private fun sealed(context: Context, place: KeptPlace?): KeptFile? {
 
 /*
  * What a kept file is handed on from where only a file will do: a whole copy of it where the copies made to open a file lie, so
- * it goes when they do. One still readable opens from where it is while there is no room for a copy: it isn't sealed without
- * that room either. Null when it isn't here or doesn't open.
+ * it goes when they do (DecryptedCopies). Null when it isn't here or doesn't open; PhoneFull where there is no room for it.
  */
 internal suspend fun Vault.openedCopy(entry: Offline.Entry, room: () -> Long = { context.filesDir.usableSpace }): File? {
     val epoch = entry.workspaceId?.let(::familyEpoch) ?: 0L
@@ -93,13 +92,20 @@ internal suspend fun Vault.openedCopy(entry: Offline.Entry, room: () -> Long = {
     // Its place is a share's or this account's own: none before the own drive is known, and one still readable opens from where it is.
     val itself = (kept as? KeptFile.Readable)?.file
     if (entry.family == null && ownWorkspaceId == null) attempt { loadWorkspace() }.getOrNull() ?: return itself
-    if (itself != null && room() < kept.size + KeptReadable.SPARE_ROOM) return itself
+    inPlace(kept, room)?.let { return it }
     val folder = openedCopyFolder(entry.workspaceId ?: return itself, family = entry.family != null) ?: return null
     val file = File(folder, "${entry.id}/${entry.versionId}/${Offline.leaf(entry.name)}")
     // One still readable may be sealed, and gone, before it is copied: then it is copied from that.
-    return OneCopy.at(file) { file.takeIf { it.isFile && it.length() == kept.size || copyKept(kept, it, entry.workspaceId, epoch) ||
-        (itself != null && copyKept(Offline.kept(context, entry), it, entry.workspaceId, epoch)) } }
+    return OneCopy.at(file) { file.takeIf { it.isFile && it.length() == kept.size || copyKept(kept, it, entry.workspaceId, epoch, room) ||
+        (itself != null && copyKept(Offline.kept(context, entry), it, entry.workspaceId, epoch, room)) } }
 }
+
+/* One still readable, itself, while there is no room for a copy of it: it isn't sealed without that room either. */
+internal fun Vault.inPlace(kept: KeptFile?, room: () -> Long = { context.filesDir.usableSpace }): File? =
+    (kept as? KeptFile.Readable)?.file?.takeIf { room() < kept.size + KeptReadable.SPARE_ROOM }
+
+/* No room here for a whole copy of a kept file. Said after what couldn't be done ("Couldn’t open …"). */
+internal class PhoneFull : Refused("Not enough room", "Not enough room on this phone.")
 
 /*
  * One copy at a time to a path: who comes second waits for the first one's and finds it whole. Two at once would each take the
@@ -131,8 +137,10 @@ private fun <T> KeptFile.pieces(work: (size: Long, piece: (Long) -> ByteArray?) 
  * still readable is copied too: it goes as soon as it is sealed. False when there is none or a piece of it doesn't open: it is fetched then. Written as a download is, only while this vault's
  * session and account last and the file's folder stands (`workspaceId`, its count as it was at `epoch`).
  */
-internal fun Vault.copyKept(kept: KeptFile?, destination: File, workspaceId: String?, epoch: Long = workspaceId?.let { familyEpoch(it) } ?: 0L): Boolean {
+internal fun Vault.copyKept(kept: KeptFile?, destination: File, workspaceId: String?, epoch: Long = workspaceId?.let { familyEpoch(it) } ?: 0L,
+    room: () -> Long = { context.filesDir.usableSpace }): Boolean {
     if (kept == null) return false
+    if (room() < kept.size) throw PhoneFull()
     fun held(step: () -> Unit) = synchronized(FamilyCopies.LOCK) {
         if (closed) throw SessionEnded()
         workspaceId?.let { requireFamilyEpoch(it, epoch) }
@@ -158,5 +166,7 @@ internal fun Vault.copyKept(kept: KeptFile?, destination: File, workspaceId: Str
         }
     } catch (_: java.io.FileNotFoundException) {
         return false
+    } catch (error: IOException) {
+        throw if ((error.cause as? android.system.ErrnoException)?.errno == android.system.OsConstants.ENOSPC) PhoneFull() else error
     } finally { part.delete() }
 }

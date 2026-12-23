@@ -5,12 +5,14 @@ import android.content.ContextWrapper
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.account.AccountStore
+import com.hushos.app.data.drive.DecryptedCopies
 import com.hushos.app.data.drive.KeptLists
 import com.hushos.app.data.drive.KeptOwed
 import com.hushos.app.data.drive.KeptReadable
 import com.hushos.app.data.drive.KeptRemovals
 import com.hushos.app.data.drive.KeptStore
 import com.hushos.app.data.drive.Offline
+import com.hushos.app.data.drive.PhoneFull
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.drive.bytes
@@ -428,6 +430,41 @@ class KeptReadableTest {
         assertFalse(file.exists())
         phone.refreshOffline(listOf(row.id))
         assertEquals(mapOf("plan.txt" to "plan"), opens())
+    }
+
+    /*
+     * The copy a sealed file is opened from is no longer there once the app starts again, and is made anew from the sealed one;
+     * this process's own stays. Fails if a file opened once stays readable on the phone.
+     */
+    @Test
+    fun theCopyASealedFileIsOpenedFromGoesAtTheNextStart() {
+        val row = file("plan.txt", "plan".toByteArray())
+        keepReadable(app, row, "plan".toByteArray())
+        start()
+        fun opened() = runBlocking { phone.openedCopy(entry(row))!! }
+        val copy = opened()
+        val picked = File(app.cacheDir, "files/${row.id}/v").apply { parentFile!!.mkdirs(); writeText("plan") }
+        assertTrue(picked.setLastModified(copy.lastModified()))
+        DecryptedCopies.dropOpened(app.cacheDir, since = copy.lastModified())
+        assertTrue(copy.exists() && picked.exists())
+        DecryptedCopies.dropOpened(app.cacheDir, since = copy.lastModified() + 1)
+        assertFalse(copy.exists() || picked.exists())
+        assertEquals("plan", opened().readText())
+        // Written before the clock was set back.
+        assertTrue(copy.setLastModified(System.currentTimeMillis() + 3_600_000))
+        DecryptedCopies.dropOpened(app.cacheDir, since = 0)
+        assertFalse(copy.exists())
+    }
+
+    /* A whole copy that has no room says that, and leaves nothing of it behind. */
+    @Test
+    fun aCopyWithoutRoomSaysSo() {
+        val row = file("plan.txt", "plan".toByteArray())
+        keepReadable(app, row, "plan".toByteArray())
+        start()
+        assertThrows(PhoneFull::class.java) { runBlocking { phone.openedCopy(entry(row)) { 3 } } }
+        assertEquals(emptyList<File>(), File(app.cacheDir, "opened").walk().filter { it.isFile }.toList())
+        assertEquals("plan", runBlocking { phone.openedCopy(entry(row)) { 4 } }!!.readText())
     }
 
     /* What is open or on its way to another app is held or a copy of its own, and stays there as the file is sealed. */

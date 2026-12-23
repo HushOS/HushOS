@@ -15,6 +15,7 @@ import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
 import android.webkit.MimeTypeMap
 import com.hushos.app.data.drive.copyKept
+import com.hushos.app.data.drive.inPlace
 import com.hushos.app.data.drive.KeptFile
 import com.hushos.app.data.drive.FilesRoots
 import com.hushos.app.data.drive.NotAuthenticated
@@ -445,6 +446,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     private fun cached(vault: Vault, id: String, versionId: String?, kept: KeptFile? = null, workspaceId: String? = null): File {
         val file = cacheFile(id, versionId)
         if (file.isFile) return file
+        vault.inPlace(kept)?.let { return it }
         val incoming = File(context!!.cacheDir, "$INCOMING/${java.util.UUID.randomUUID()}")
         try {
             beforeCacheDownload?.invoke()

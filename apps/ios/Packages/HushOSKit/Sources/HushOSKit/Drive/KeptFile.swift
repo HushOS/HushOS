@@ -60,6 +60,7 @@ extension Offline {
     /*
      * A copy of a kept file at `destination`, for what takes only a file (Quick Look, the share sheet), written under `gate` and there
      * only once it is whole. False when it isn't kept, is being removed, or a piece of it doesn't open: it is fetched then.
+     * Throws PhoneFull where there is no room for it.
      */
     public static func copyKept(_ item: Opened, family groupId: String?, to destination: URL, gate: FamilyCopyGate) async throws -> Bool {
         if let file = localCopy(of: item, family: groupId), try clone(file, to: destination, gate) { return true }
@@ -84,10 +85,12 @@ extension Offline {
 
     /*
      * What a kept file is shown and handed on from where only a file will do: a whole copy of it
-     * where the copies made to open a file lie, so it goes when they do. Nil when neither is here or opens. `own`: this account's
+     * where the copies made to open a file lie, so it goes when they do (TemporaryCopies). Nil when neither is here or opens;
+     * PhoneFull where there is no room for it. `own`: this account's
      * drive; what is kept from any other is a share's, and nothing is copied out before it is known.
      */
-    public static func openedCopy(_ entry: Entry, own: String?, gate: FamilyCopyGate, in temporary: URL = AppGroup.temporary) async throws -> URL? {
+    public static func openedCopy(_ entry: Entry, own: String?, gate: FamilyCopyGate, in temporary: URL = AppGroup.temporary,
+                                  room: @escaping @Sendable () -> Int64? = { nil }) async throws -> URL? {
         guard let entry = current(entry), !isGoing(entry.keptID), isHere(entry) else { return nil }
         guard let workspace = entry.workspaceId, entry.groupId != nil || own != nil, let folder = TemporaryCopies.openedFolder(
             itemId: entry.id, version: entry.versionId, familyWorkspace: entry.groupId == nil ? nil : workspace,
@@ -98,11 +101,12 @@ extension Offline {
             return copy
         }
         if let file = readable(entry), try clone(file, to: copy, gate) { return copy }
-        return try await copySealed(KeptPlace(entry), to: copy, gate: gate) ? copy : nil
+        return try await copySealed(KeptPlace(entry), to: copy, gate: gate, room: room) ? copy : nil
     }
 
-    /* `written`: after each piece, for a test. */
-    static func copySealed(_ place: KeptPlace?, to destination: URL, gate: FamilyCopyGate, written: @escaping @Sendable (UInt64) -> Void = { _ in }) async throws -> Bool {
+    /* `written` (after each piece) and `room`: for a test. */
+    static func copySealed(_ place: KeptPlace?, to destination: URL, gate: FamilyCopyGate, written: @escaping @Sendable (UInt64) -> Void = { _ in },
+                           room: @escaping @Sendable () -> Int64? = { nil }) async throws -> Bool {
         guard let place, hasSealed(place) else { return false }
         let control = RunControl(watchdogMillis: toolWatchdogMillis(), clock: nil)
         defer { control.finish() }
@@ -113,6 +117,7 @@ extension Offline {
                 do { kept = try keptFile(place, readable: nil, family: place.groupId, workspace: place.workspaceId)?.0 } catch is KeepEnded { return false } catch is KeepLater { return false }
                 guard case .sealed(let file, let content)? = kept else { return false }
                 let reader = try VersionReader.overFile(source: file, content: content, control: control)
+                if let free = room() ?? KeptStore.free(), free < Int64(clamping: reader.size()) { throw PhoneFull() }
                 let files = FileManager.default
                 // A name of this run's own: another to the same place writes nothing into it, and deletes nothing of it.
                 let partial = destination.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString).part")
@@ -146,9 +151,20 @@ extension Offline {
                     return true
                 } catch {
                     try? files.removeItem(at: partial)
-                    throw error
+                    throw PhoneFull.is(error) ? PhoneFull() : error
                 }
             }.value
         } onCancel: { control.cancel() }
+    }
+}
+
+/* No room on this phone for a whole copy of a kept file. Said after what couldn't be done ("Couldn’t open …"). */
+public struct PhoneFull: WordedError {
+    public var errorDescription: String? { "Not enough room on this phone." }
+
+    static func `is`(_ error: Error) -> Bool {
+        let error = error as NSError
+        return error.domain == NSCocoaErrorDomain && error.code == NSFileWriteOutOfSpaceError || error.domain == NSPOSIXErrorDomain && error.code == Int(ENOSPC)
+            || (error.userInfo[NSUnderlyingErrorKey] as? Error).map(Self.is) == true
     }
 }

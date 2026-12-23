@@ -246,13 +246,14 @@ public enum LastEmail {
 
 /*
  * Plaintext a temporary folder can be left holding, which iOS empties when it likes rather
- * than when the app would. Run at launch of the app and of the Files extension, before
+ * than when the app would, and never puts in a backup. Run at launch of the app and of the Files extension, before
  * anything new is written there, so nothing found belongs to work in flight:
  * - always removed: a recovery kit a share sheet never finished with (the phrase in plain
  *   text), uploads staged from a picker or the camera (`<uuid>/<name>`, `picked-*`) that a
  *   name prompt or a quit left behind, and the working folders of a copy (`copy-*`) or a
  *   save from a link (`save-*`);
- * - removed after a day: files opened (`opened/`), fetched through a link (`links/`), and the
+ * - removed at the app's launch (`launched`): files opened (`opened/`). A kept file is sealed, and a copy of it is not;
+ * - removed after a day: files opened by an extension, fetched through a link (`links/`), and the
  *   Files extension's decrypted downloads and their partials (`downloads/`), each
  *   `<node>/<version>/<file>`, which a reopen within the day reuses; a family folder's opened
  *   copies are `opened/family/<workspace>/<node>/<version>/<file>` (`openedFolder`).
@@ -277,7 +278,7 @@ public enum TemporaryCopies {
         }
     }
 
-    public static func sweep(in temporary: URL = AppGroup.temporary, now: Date = Date()) {
+    public static func sweep(in temporary: URL = AppGroup.temporary, launched: Bool = false, now: Date = Date()) {
         let files = FileManager.default
         func contents(_ url: URL) -> [URL] {
             (try? files.contentsOfDirectory(at: url, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
@@ -293,6 +294,10 @@ public enum TemporaryCopies {
                 continue
             }
             guard cachedFolders.contains(name) else { continue }
+            if launched, name == "opened" {
+                try? files.removeItem(at: entry)
+                continue
+            }
             // <folder>/<node>/<version>/<file>: a version's folder is as old as the copy in it.
             func sweepNodes(_ folder: URL) {
                 for node in contents(folder) {

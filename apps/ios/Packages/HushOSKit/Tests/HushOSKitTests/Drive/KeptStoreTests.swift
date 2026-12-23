@@ -928,6 +928,43 @@ import Testing
     }
 
     /*
+     * The copy a sealed file is opened from is no longer there once the app starts again, nor after a sign-out, and is made anew
+     * from the sealed one. Fails if a file opened once stays readable on the phone.
+     */
+    @Test func theCopyASealedFileIsOpenedFromGoesAtTheNextStart() async throws {
+        try await onPhone { phone in
+            let place = try phone.place(), drive = phone.drive, gate = self.gate, temporary = phone.home.appendingPathComponent("tmp", isDirectory: true)
+            try phone.keep(place, "a letter", name: "Letter.txt")
+            KeptLists.opened(try phone.key(), userId: phone.userId)
+            let entry = try #require(Offline.entries().first)
+            for leave in [{ TemporaryCopies.sweep(in: temporary, launched: true) }, { TemporaryCopies.claim(nil, in: temporary, account: CopyEpoch()) }] {
+                let copy = try #require(try await Offline.openedCopy(entry, own: drive, gate: gate, in: temporary))
+                #expect(try String(contentsOf: copy, encoding: .utf8) == "a letter")
+                // An extension's start, beside the app: what the app has open stays.
+                TemporaryCopies.sweep(in: temporary)
+                #expect(phone.has(copy))
+                leave()
+                #expect(!phone.has(copy))
+            }
+        }
+    }
+
+    /* A whole copy that has no room says that, and leaves nothing of it behind. */
+    @Test func aCopyWithoutRoomSaysSo() async throws {
+        try await onPhone { phone in
+            let place = try phone.place(), drive = phone.drive, gate = self.gate, temporary = phone.home.appendingPathComponent("tmp", isDirectory: true)
+            try phone.keep(place, "a letter", name: "Letter.txt")
+            KeptLists.opened(try phone.key(), userId: phone.userId)
+            let entry = try #require(Offline.entries().first)
+            await #expect(throws: PhoneFull.self) { _ = try await Offline.openedCopy(entry, own: drive, gate: gate, in: temporary, room: { 7 }) }
+            #expect(!phone.has(temporary))
+            #expect(try await Offline.openedCopy(entry, own: drive, gate: gate, in: temporary, room: { 8 }) != nil)
+            // Filled up while it was written.
+            #expect(PhoneFull.is(CocoaError(.fileWriteOutOfSpace)) && PhoneFull.is(POSIXError(.ENOSPC)) && !PhoneFull.is(CocoaError(.fileWriteUnknown)))
+        }
+    }
+
+    /*
      * What takes only a file gets a copy of a sealed keep where the copies opened of its drive lie, so a share's go with the share
      * and a family's with the family. A damaged one has none.
      */
@@ -1452,6 +1489,8 @@ import Testing
     @Test func aLostListTakesNothingFromTheOldOnesThatAreStillHere() throws {
         try onPhone { phone in
             let place = try phone.place()
+            // Still on the disk as well as handed over: from neither.
+            try Offline.listEarly(phone.entry(try phone.place(), "removed.txt"))
             var old: KeptList? = try clearLists(phone)
             try phone.keep(place, "sealed")
             try FileManager.default.removeItem(at: phone.path("list"))

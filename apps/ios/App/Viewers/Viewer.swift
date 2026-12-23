@@ -735,21 +735,23 @@ private struct KeptCopyViewer: View {
         .task(id: store.offline) { if !store.offline, store.current(session) { await newest?() } }
         .task {
             guard !isArchive, shown == nil else { return }
-            let file = await copy()
+            let (file, full) = await copy()
             guard !Task.isCancelled, store.current(session) else { return }
             if let file { return shown = file }
-            store.notify("Couldn’t open “\(entry.name)”. Try again.")
+            store.notify(notOpened(full))
             dismiss()
         }
     }
 
-    private func copy() async -> URL? {
+    private func notOpened(_ full: PhoneFull?) -> String { "Couldn’t open “\(entry.name)”. \(full?.errorDescription ?? "Try again.")" }
+
+    private func copy() async -> (URL?, PhoneFull?) {
         // Held to what stood as it was asked for: nothing let go of while the drive is waited for is copied out again.
         let vault = store.vault, gate = vault.copyGate(familyWorkspace: entry.groupId == nil ? nil : entry.workspaceId)
         var own = store.myWorkspace
         // Only a sealed file that is no family's is put by whose drive it is.
         if own == nil, entry.sealed == true, entry.groupId == nil { own = try? await vault.displayWorkspaceId() }
-        return try? await Offline.openedCopy(entry, own: own, gate: gate)
+        do { return (try await Offline.openedCopy(entry, own: own, gate: gate), nil) } catch { return (nil, error as? PhoneFull) }
     }
 
     /* Only while it may still leave: its folder not proven a family's, let go of or purged since, asked again once its copy is made. */
@@ -758,8 +760,9 @@ private struct KeptCopyViewer: View {
         copying = true
         Task {
             defer { copying = false }
-            let file = ArchiveSessions.keptMayLeave(entry) ? await copy() : nil
+            let (file, full) = ArchiveSessions.keptMayLeave(entry) ? await copy() : (nil, nil)
             guard store.current(session) else { return }
+            if full != nil { return store.notify(notOpened(full)) }
             guard let file, ArchiveSessions.keptMayLeave(entry) else { return store.notify(FamilyWords.openAgain) }
             sending = file
         }

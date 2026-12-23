@@ -116,7 +116,7 @@ struct KeptStore {
     static let partLife: TimeInterval = 30 * 86_400, partLifeFull: TimeInterval = 86_400
     static let littleRoom: Int64 = 1 << 30
 
-    private static func free() -> Int64? {
+    static func free() -> Int64? {
         let wanted = try? root().resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
         if let wanted, wanted > 0 { return wanted }
         return (try? FileManager.default.attributesOfFileSystem(forPath: root().path)[.systemFreeSize] as? NSNumber)?.int64Value
