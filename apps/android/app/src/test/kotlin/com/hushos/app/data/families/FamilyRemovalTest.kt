@@ -434,7 +434,7 @@ class FamilyRemovalTest {
         assertEquals(emptyList<String>(), phone.sync.newKeysDue(summary.id, due))
         family.mayaReplacedHerKeys()
         family.dueMarkLeft = listOf(ada.id.lowercase())
-        val done = phone.sync.runDue(summary) { if (it.equals(graceId, ignoreCase = true)) "Grace" else null }
+        val done = phone.sync.runDue(summary, { if (it.equals(graceId, ignoreCase = true)) "Grace" else null })
         assertEquals(listOf("Grace’s account changed. Open the family on the web to let them back in."), done.said)
         assertTrue(family.rotatingCalls.isEmpty())
     }
