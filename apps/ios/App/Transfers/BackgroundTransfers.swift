@@ -543,7 +543,7 @@ final class BackgroundTransfers {
 
     /* What a refusal means for a transfer (UploadSetback); one that isn't a sealed upload has nothing to begin again. */
     private func refused(_ id: UUID, _ error: Error, asked: Bool, _ vault: Vault) async {
-        guard let record = record(id), let sealed = record.sealed else { return fail(id, await intoFolder(error, id, vault)) }
+        guard let record = record(id), let sealed = record.sealed else { return await end(id, error, vault) }
         let setback = await vault.setback(of: error, on: sealed, restarts: record.restarts ?? 0, asked: asked, in: folder(id))
         // Cancelled, or sealed again, meanwhile.
         guard let now = self.record(id), now.sealed?.uploadId == sealed.uploadId else { return }
@@ -564,8 +564,18 @@ final class BackgroundTransfers {
         case .wait:
             fail(id, error)
         case .fail:
-            fail(id, await intoFolder(error, id, vault))
+            await end(id, error, vault)
         }
+    }
+
+    /* A refusal that ends an upload, by what became of its folder. Only while it is still what was refused once that is known. */
+    private func end(_ id: UUID, _ error: Error, _ vault: Vault) async {
+        let refused = record(id)
+        let stopped = await intoFolder(error, id, vault)
+        if let now = record(id), now.state != refused?.state || now.sealed?.uploadId != refused?.sealed?.uploadId { return }
+        // Not in the family any more: its file goes with it, as in `endFamily`.
+        if FamilyUploads.notInFamily(stopped) { try? FileManager.default.removeItem(at: folder(id)) }
+        fail(id, stopped)
     }
 
     /* What stopped a new file: `error`, or that its folder is gone (Vault.intoFolder, a family's beside its own top folder). */

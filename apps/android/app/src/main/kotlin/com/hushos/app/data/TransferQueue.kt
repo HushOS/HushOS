@@ -513,6 +513,8 @@ object TransferQueue {
             for (failed in records.all().filter { it.kind == UPLOAD && it.family.equals(groupId, ignoreCase = true) }) {
                 val landed = if (failed.slot != null) dropSlotHere(failed.slot, failed.id) else drop(failed.ledgerKey, failed.file, failed.id)
                 write {
+                    // Retried into Files meanwhile (ofItsOwn): nothing of the family's any more.
+                    if (!records.has(failed.id)) return@write
                     if (landed) { records.forget(failed.id); uploaded(failed.id) }
                     else records.record(failed.copy(file = null, reason = FamilyWords.NOT_IN_FAMILY))
                 }
@@ -535,6 +537,7 @@ object TransferQueue {
      * record goes once the new job is queued. An upload's new job keeps the failed one's ledger key (`ledger`, the first
      * job's id): it settles what that key reserved first, or ends as uploaded by its landed row, never sending the file
      * again. Nothing is moved, so a process dying anywhere in a Retry leaves nothing behind but the row to retry again.
+     * One that goes into Files instead (savesInFiles) is an upload of its own (`ofItsOwn`).
      */
     /* A Retry's outcome: sent (queued again), its file gone, or a save that still couldn't be kept (its edit and row intact). */
     enum class Retry { SENT, GONE, NOT_KEPT }
@@ -636,8 +639,11 @@ object TransferQueue {
             } else if (failed.slot != null) {
                 if (WriteBacks.pending(context, failed.slot) == null) return Retry.GONE
                 enqueueSlot(context, failed.slot, failed.name, failed.family, generation)
+            } else if (savesInFiles(failed.reason)) {
+                val copy = ofItsOwn(context, failed, job, generation) ?: return Retry.GONE
+                enqueueJob(context, job, copy, failed.mime, failed.folder!!, null, null, job.toString(), Shared.session(context))
+                return Retry.SENT
             } else if (!retryUpload(failed, job) { id, ledger ->
-                    if (savesInFiles(failed.reason)) intoFiles(context, failed, generation)
                     enqueueUpload(context, id, File(failed.file!!), failed.name, failed.mime, failed.folder!!, failed.replacing,
                         failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } }, ledger)
                 }) return Retry.GONE
@@ -651,14 +657,41 @@ object TransferQueue {
     }
 
     /*
-     * Its copy goes into your own files from here on, on the disk before its row goes: a process that dies before WorkManager has
-     * the job sends it there too (`adopt`), never to the folder it was first meant for. Throws while the disk refuses: the row stays.
+     * A failed upload's copy made an upload of its own, `job`'s, into `failed.folder` of your own files, and the failed one over
+     * for good: where the copy is now, or null when it is gone. In a folder and under a ledger key of its own, so nothing that
+     * ends the failed one takes the copy with it: its family left, or a completion of it that landed after all (the file may be
+     * in two places then, never in none). The folder's rename is the step: the note is in it already, so a process that dies
+     * after it has the copy sent to Files (`adopt`); before it, the row stands. Throws while the disk refuses: the row stays.
      */
-    private fun intoFiles(context: Context, failed: FailedTransfer, generation: Long) {
+    private fun ofItsOwn(context: Context, failed: FailedTransfer, job: UUID, generation: Long): File? {
+        if (failed.sourceGone() || failed.folder == null) return null
         val copy = File(failed.file!!)
+        val from = copy.parentFile!!
+        val to = File(from.parentFile, job.toString())
+        val jobs = runCatching { WorkManager.getInstance(context).getWorkInfosByTag("ledger:${failed.ledgerKey}").get() }.getOrDefault(emptyList()).map { it.id.toString() }
+        val instead = jobs.toSet() + failed.id
         Reservations.whileAccount(generation) {
-            WaitingCopies.write(copy.parentFile!!, WaitingCopies.Note(Shared.session(context)?.let(::accountTag), failed.name, copy.length(), failed.mime, failed.folder, null, null))
+            WaitingCopies.write(from, WaitingCopies.Note(Shared.session(context)?.let(::accountTag), failed.name, copy.length(), failed.mime, failed.folder, null, null, instead))
+            JobNames.of(context).put(job.toString(), failed.name)
+            WaitingCopies.claim(to)
+            try {
+                if (!from.renameTo(to)) throw java.io.IOException("The upload’s copy couldn’t be moved.")
+                over(context, instead)
+            } catch (error: Exception) {
+                to.renameTo(from)
+                WaitingCopies.release(to)
+                throw error
+            }
+            WaitingCopies.release(from)
         } ?: throw SessionEnded()
+        return File(to, copy.name)
+    }
+
+    /* Failed uploads another one was made from: their rows go, and their jobs WorkManager still lists make no new ones. */
+    private fun over(context: Context, jobs: Set<String>) {
+        if (jobs.isEmpty()) return
+        FailedTransfers.of(context).forgetWhere { it.id in jobs }
+        jobs.forEach(LandedJobs.of(context)::markOrLog)
     }
 
     /* An upload's retry: a new job id, queued (`enqueue`) under the failed one's ledger key; false when its copy is gone. */
@@ -879,8 +912,11 @@ object TransferQueue {
                 note == null && copied == null -> WaitingCopies.drop(dir)
                 // Another account's, which left this phone.
                 note?.account != null && note.account != accountTag(session) -> WaitingCopies.drop(dir)
-                whole && note?.folder != null ->
+                whole && note?.folder != null -> {
+                    // Its own id among them: noted, and the phone died before it was moved. That one isn't over.
+                    over(context, note.instead - dir.name)
                     enqueueUpload(context, UUID.randomUUID(), copy, note.name, note.mime, note.folder, note.replacing, note.family, ledger = dir.name, session = session)
+                }
                 else -> {
                     val name = note?.name ?: JobNames.of(context).get(dir.name)
                     if (whole) FailedTransfers.of(context).record(FailedTransfer(dir.name, UPLOAD, name ?: "File", NO_FOLDER, System.currentTimeMillis(), file = copy.path,

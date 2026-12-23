@@ -951,12 +951,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             row.copy(folder = root, family = null, familyWorkspace = null, name = nameNow(row.name, root, emptyList(), listed).also { pendingUploads.claim(job, root, it) })
         }
         // A ledger that couldn't hand the failed job's reservations over: nothing queued, the row stays.
-        val ok = withContext(Dispatchers.IO) { runCatching { com.hushos.app.data.TransferQueue.retryOutcome(context, failed, job) } }
+        var listed = true
+        val ok = withContext(Dispatchers.IO) {
+            runCatching { com.hushos.app.data.TransferQueue.retryOutcome(context, failed, job) }
+                // Pressed twice: the first took the copy and the row with it, and there is nothing to say.
+                .also { if (failed !== row) listed = com.hushos.app.data.transfers.FailedTransfers.of(context).has(row.id) }
+        }
         if (ok.getOrNull() != com.hushos.app.data.TransferQueue.Retry.SENT) pendingUploads.release(job)
         failedChanged.value++
         ok.onFailure { notify("This didn’t finish. Try again.") }
         when (ok.getOrNull()) {
-            com.hushos.app.data.TransferQueue.Retry.GONE -> notify("The file to upload is gone. Pick it again.")
+            com.hushos.app.data.TransferQueue.Retry.GONE -> if (listed) notify("The file to upload is gone. Pick it again.")
             // Still not kept (a disk still full, say): its edit and row stay, the row's own reason says why.
             com.hushos.app.data.TransferQueue.Retry.NOT_KEPT -> notify(failed.reason)
             else -> Unit

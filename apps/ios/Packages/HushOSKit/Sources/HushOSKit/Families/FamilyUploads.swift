@@ -229,9 +229,13 @@ public struct FamilyUploads: Sendable {
         }
     }
 
-    /* As `intoFolder`, for an upload whose parts are on their way: nothing of its family may be open in this process yet. */
+    /*
+     * As `intoFolder`, for an upload whose parts are on their way: nothing of its family may be open in this process yet. What
+     * its check says comes first: the family is gone (`notInFamily`), or this version is no longer served.
+     */
     public func stopped(_ error: Error, _ upload: FamilyUpload) async -> Error {
-        try? await families.ensureOpen(upload.family.groupId)
+        guard upload.replacingId == nil, Vault.asksFolder(error) else { return error }
+        do { try await families.ensureOpen(upload.family.groupId) } catch where Self.notInFamily(error) || AppUpdate.needed(error) { return error } catch {}
         return await intoFolder(error, upload)
     }
 
@@ -269,7 +273,7 @@ public struct FamilyUploads: Sendable {
     }
 
     /* Route 2 or 3 says this person isn't in the family any more. */
-    static func notInFamily(_ error: Error) -> Bool { (error as? FamilyFailure) == .notInFamily }
+    public static func notInFamily(_ error: Error) -> Bool { (error as? FamilyFailure) == .notInFamily }
 
     /* A completion a key change refused while the parts were in flight. */
     static func refusedInFlight(_ error: Error) -> Bool {

@@ -194,7 +194,7 @@ class WaitingCopiesTest {
 
     /*
      * A copy 1.16.0 left behind says nothing of its folder. Fails if it is deleted, sent anywhere unasked, or offered a Retry
-     * where nobody knows the account's own files (a notification), or if the Retry sends what arrived already.
+     * where nobody knows the account's own files (a notification).
      */
     @Test
     fun aCopyOfAnEarlierVersionWaitsForARetry() {
@@ -230,6 +230,26 @@ class WaitingCopiesTest {
         assertEquals("the row says the file is what's gone", TransferQueue.FOLDER_GONE, TransferQueue.reasonWords(row.reason))
         assertFalse("the notification's Retry doesn't know your folder", TransferNotices.canRetry(row))
         assertTrue(TransferQueue.retry(app, row.copy(folder = server.root)))
+        run(waiting().single(), WorkInfo.State.SUCCEEDED)
+        assertEquals(1, names(server.root).count { it == "Notes.txt" })
+    }
+
+    /*
+     * A file arrived in a folder without the phone hearing of it, and went with that folder. Fails if its Retry into Files takes
+     * that for having sent it: the copy here would go, and the file be nowhere.
+     */
+    @Test
+    fun aFileRetriedIntoFilesIsSentThoughAnEarlierTryArrived() {
+        val gone = server.folder(server.root, "Plans")
+        val dir = queued(folder = gone)
+        server.dropReply = { method, path -> method == "POST" && path.endsWith("/complete") }
+        run(waiting().single(), WorkInfo.State.ENQUEUED)
+        server.dropReply = null
+        assertEquals("it arrived", listOf("Notes.txt"), names(gone))
+        server.bury(gone)
+        restarted()
+        assertTrue(TransferQueue.retry(app, FailedTransfer(dir.name, TransferQueue.UPLOAD, "Notes.txt", TransferQueue.FOLDER_GONE, 0, File(dir, WaitingCopies.COPY).path,
+            "text/plain", server.root)))
         run(waiting().single(), WorkInfo.State.SUCCEEDED)
         assertEquals(1, names(server.root).count { it == "Notes.txt" })
     }
