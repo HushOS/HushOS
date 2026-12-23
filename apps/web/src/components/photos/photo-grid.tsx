@@ -84,6 +84,7 @@ export function PhotoGrid({
     selection,
     menu,
     onMenu,
+    viewing,
     onOpen,
 }: {
     photos: Photos;
@@ -95,6 +96,8 @@ export function PhotoGrid({
     /* What a photo's right-click menu offers, or null for none. */
     menu: (photo: number) => MenuEntry[][] | null;
     onMenu: (open: boolean) => void;
+    /* A photo is open over the grid. */
+    viewing: boolean;
     onOpen: (photo: number) => void;
 }) {
     const list = useRef<HTMLDivElement>(null);
@@ -106,12 +109,21 @@ export function PhotoGrid({
         [photos, width, rem, phone],
     );
     const [view, setView] = useState<Seen>({ top: 0, height: 0 });
+    /* The photo a menu is open on: one menu for them all, worked out for the one it opens on. */
+    const [menuOn, setMenuOn] = useState<string | null>(null);
+    const [menuOpen, setMenuOpen] = useState(false);
     /* The photo a key moves from, and whether it is to be focused once it's drawn. */
     const [active, setActive] = useState<string | null>(null);
     const focusing = useRef(false);
-    /* The photo at the top of the screen and how far past its top the screen begins. */
-    const held = useRef<{ id: string; past: number } | null>(null);
+    /*
+     * The photo that stays where it is as others come in above it, how far past its top the screen began,
+     * and where that was: the one last pressed or given the focus, or else the first on the screen. The same
+     * one until somebody scrolls: what came in above it is the first then, and isn't looked at.
+     */
+    const held = useRef<{ id: string; past: number; top: number } | null>(null);
     const latest = useRef({ photos, layout });
+    /* A finger or a button is down, and on which photo: the one a drag is over by now. */
+    const pressed = useRef<{ id: string | null } | null>(null);
 
     useLayoutEffect(() => {
         const element = list.current!;
@@ -125,7 +137,7 @@ export function PhotoGrid({
         return () => watch.disconnect();
     }, []);
 
-    const look = useCallback((scroller: Scroller) => {
+    const look = useCallback((scroller: Scroller, focused?: string) => {
         const { photos: current, layout: laid } = latest.current;
         if (!list.current || !laid) return;
         const { top, height } = seenOf(list.current, scroller, laid.rem);
@@ -134,31 +146,82 @@ export function PhotoGrid({
         setView((now) =>
             Math.abs(now.top - top) < step && now.height === height ? now : { top, height },
         );
-        const [first] = shownBetween(laid, top, top + 1);
-        const photo = first && Math.min(first.from, laid.count - 1);
-        held.current =
-            top > 0 && photo !== undefined
-                ? { id: current.at(photo).id, past: top - placeOf(laid, photo).top }
-                : null;
         handle.current?.at(top, height);
+        const onScreen = (id: string) => {
+            const photo = current.indexOf(id);
+            const from = photo < 0 ? -Infinity : placeOf(laid, photo).top;
+            return from < top + height && from + laid.tile > top;
+        };
+        const under = pressed.current?.id;
+        const one = focused ?? (under && onScreen(under) ? under : undefined);
+        const still = held.current !== null && Math.abs(held.current.top - top) < 1;
+        if (still && (!one || held.current!.id === one)) return;
+        // Above the first month is the page's title.
+        const from = Math.max(0, top);
+        const [first] = shownBetween(laid, from, from + 1);
+        const photo = one
+            ? current.indexOf(one)
+            : first
+              ? Math.min(first.from, laid.count - 1)
+              : -1;
+        held.current =
+            photo >= 0
+                ? { id: current.idAt(photo), past: top - placeOf(laid, photo).top, top }
+                : null;
     }, []);
+    useEffect(() => {
+        const element = list.current!;
+        const onFocus = ({ target }: FocusEvent) => {
+            const { photo } = (target as HTMLElement).dataset;
+            if (!photo) return;
+            // By Tab too: it is drawn from here on, however far it goes.
+            setActive(photo);
+            look(scrollerOf(element), photo);
+        };
+        const press = ({ target }: PointerEvent) => {
+            // By its check too, which isn't in the photo's own button.
+            const tile = (target as Element).closest('[data-tile]');
+            const id = tile?.querySelector<HTMLElement>('[data-photo]')!.dataset.photo ?? null;
+            pressed.current = { id };
+            look(scrollerOf(element));
+        };
+        const release = () => void (pressed.current = null);
+        element.addEventListener('focusin', onFocus);
+        element.addEventListener('pointerdown', press);
+        window.addEventListener('pointerup', release);
+        window.addEventListener('pointercancel', release);
+        return () => {
+            element.removeEventListener('focusin', onFocus);
+            element.removeEventListener('pointerdown', press);
+            window.removeEventListener('pointerup', release);
+            window.removeEventListener('pointercancel', release);
+        };
+    }, [look]);
 
-    // What was at the top of the screen stays there, whatever came or went above it.
+    // What is looked at stays where it is, whatever comes or goes above it. At the very top with nothing
+    // begun nobody looks at one yet: the newest come in there.
+    const busy = useRef(false);
+    useLayoutEffect(() => {
+        busy.current = viewing || menuOpen || selection.selecting;
+    });
     useLayoutEffect(() => {
         const before = latest.current;
         latest.current = { photos, layout };
         if (!layout || !list.current) return;
         const scroller = scrollerOf(list.current);
         const at = held.current;
-        if (at && before.layout) {
-            const photo = photos.indexOf(at.id);
-            if (photo >= 0) {
-                const by =
-                    placeOf(layout, photo).top +
-                    at.past -
-                    seenOf(list.current, scroller, layout.rem).top;
-                if (Math.abs(by) >= 1) scroller.scrollBy({ top: by, behavior: 'instant' });
-            }
+        const begun =
+            busy.current ||
+            pressed.current !== null ||
+            list.current.contains(document.activeElement);
+        const holds = at && before.layout && (at.top > 0 || begun);
+        const photo = holds ? photos.indexOf(at.id) : -1;
+        held.current = null;
+        if (at && photo >= 0) {
+            const top = placeOf(layout, photo).top + at.past;
+            const by = top - seenOf(list.current, scroller, layout.rem).top;
+            if (Math.abs(by) >= 1) scroller.scrollBy({ top: by, behavior: 'instant' });
+            held.current = { ...at, top };
         }
         look(scroller);
     }, [photos, layout, look]);
@@ -332,13 +395,22 @@ export function PhotoGrid({
             const { left, top } = list.current!.getBoundingClientRect();
             return photos.idAt(photoNear(layout, x - left, y - top));
         },
-        onBegin(id) {
+        onBegin(under) {
+            // The one that was pressed: others may have come in since, and moved it along its row.
+            const { id: down } = pressed.current ?? {};
+            const id = down && photos.indexOf(down) >= 0 ? down : under;
             // Kept drawn while it scrolls away: a finger's drag is its check's.
             setActive(id);
             selection.setDragging(true);
             selection.begin(id);
         },
-        onReach: selection.rangeTo,
+        onReach(id) {
+            if (pressed.current) {
+                pressed.current.id = id;
+                look(scrollerOf(list.current!));
+            }
+            selection.rangeTo(id);
+        },
         onEnd(id) {
             selection.setDragging(false);
             if (photos.indexOf(id) >= 0) focusOn(id);
@@ -362,9 +434,6 @@ export function PhotoGrid({
         [focusOn],
     );
 
-    /* The photo a menu is open on: one menu for them all, worked out for the one it opens on. */
-    const [menuOn, setMenuOn] = useState<string | null>(null);
-    const [menuOpen, setMenuOpen] = useState(false);
     const menuAt = menuOn === null ? -1 : photos.indexOf(menuOn);
     const entries = menuAt >= 0 ? menu(menuAt) : null;
     // Asked for on one that nothing can be done with yet, or that went, it's dropped: never open later.
@@ -614,10 +683,17 @@ function MonthCheck({
 /* The page while nothing is known yet: the tiles' places, still. */
 export function PhotoSkeleton() {
     useHoldFirstPaint();
+    return <Squares />;
+}
+/* Where a page's photos will be; `after` those that are drawn already. */
+export function Squares({ after = false }: { after?: boolean }) {
     return (
         <output
             aria-label="Loading"
-            className="grid grid-cols-3 gap-0.5 pt-12 md:grid-cols-[repeat(auto-fill,minmax(112px,1fr))] md:gap-1"
+            className={cn(
+                'grid grid-cols-3 gap-0.5 md:grid-cols-[repeat(auto-fill,minmax(112px,1fr))] md:gap-1',
+                after ? 'pt-0.5 md:pt-1' : 'pt-12',
+            )}
         >
             {Array.from({ length: 54 }, (_, index) => (
                 <span

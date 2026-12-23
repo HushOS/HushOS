@@ -1,6 +1,6 @@
 import type { DriveClient } from '@hushos/drive/client';
-import { render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { PhotoSelection } from '@/lib/photos/selecting';
 import type { Photos } from '@/lib/photos/timeline';
 
@@ -32,6 +32,7 @@ function photos(named: string | null): Photos {
         months: [{ year: 2024, month: 6, first: 0, count: 2 }],
         count: 2,
         at: (photo: number) => those[photo],
+        idAt: (photo: number) => those[photo]!.id,
         indexOf: (id: string) => those.findIndex((photo) => photo.id === id),
         row: (photo: number) => those[photo],
         clients: [{ want: () => {}, subscribeCatalogue: () => () => {} } as unknown as DriveClient],
@@ -55,16 +56,23 @@ afterEach(() => {
     vi.restoreAllMocks();
     pictures.want.mockClear();
 });
-const grid = (those: Photos, family: typeof LEE | null, marks = true) => (
+const grid = (
+    those: Photos,
+    family: typeof LEE | null,
+    marks = true,
+    over: Partial<Parameters<typeof PhotoGrid>[0]> = {},
+) => (
     <div style={{ overflowY: 'auto' }}>
         <PhotoGrid
             photos={those}
             marks={marks}
             family={family}
-            selection={{ ...UNPICKED, chosen: new Set() }}
             menu={() => null}
             onMenu={() => {}}
+            viewing={false}
             onOpen={() => {}}
+            {...over}
+            selection={{ ...UNPICKED, chosen: new Set(), ...over.selection }}
         />
     </div>
 );
@@ -102,6 +110,125 @@ test('a video without a picture is told from a photo without one, whether its le
     expect(document.querySelector('[data-photo=mine]')!.textContent).toBe('1:23');
     rerender(grid(as({ kind: 'video', lengthMs: null }), null));
     expect(marks()).toEqual(['lucide-play']);
+});
+
+describe('photos that come in above', () => {
+    // The page's title is above the photos.
+    const TOP = -60;
+    let scrolled = TOP;
+    beforeEach(() => {
+        scrolled = TOP;
+        Element.prototype.scrollBy = (({ top }: { top: number }) =>
+            void (scrolled += top)) as never;
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+            this: HTMLElement,
+        ) {
+            return new DOMRect(0, this.tagName === 'SECTION' ? -scrolled : 0, 600, 600);
+        });
+    });
+    /* One month in rows of five: `above` photos that came in, then a to j, then `below` more. */
+    const month = (above: number, below = 0) => {
+        const ids = 'a b c d e f g h i j'.split(' ');
+        ids.unshift(...Array.from({ length: above }, (_, n) => `new${n}`));
+        ids.push(...Array.from({ length: below }, (_, n) => `old${n}`));
+        return {
+            ...photos(null),
+            months: [{ year: 2024, month: 6, first: 0, count: ids.length }],
+            count: ids.length,
+            at: (photo: number) => ({ ...photos(null).at(0), id: ids[photo]! }),
+            idAt: (photo: number) => ids[photo]!,
+            row: () => null,
+            indexOf: (id: string) => ids.indexOf(id),
+        } as unknown as Photos;
+    };
+    const tile = (id: string) => document.querySelector<HTMLElement>(`[data-photo=${id}]`)!;
+    /* Where a photo is on the screen. */
+    const place = (id: string) =>
+        Math.round(parseFloat(tile(id).closest<HTMLElement>('[data-tile]')!.style.top) - scrolled);
+    const scrollTo = (top: number) => {
+        scrolled = top;
+        fireEvent.scroll(document.querySelector('section')!.parentElement!);
+        vi.advanceTimersByTime(50);
+    };
+
+    test('are at the top of the page for whoever has done nothing there, or no more', () => {
+        const { rerender } = render(grid(month(0), null));
+        rerender(grid(month(5), null));
+        expect([scrolled, place('new0') < place('a')]).toEqual([TOP, true]);
+        // Down, back up, and the focus let go of.
+        scrollTo(100);
+        act(() => tile('a').focus());
+        scrollTo(TOP);
+        act(() => tile('a').blur());
+        rerender(grid(month(10), null));
+        expect(scrolled).toBe(TOP);
+    });
+
+    test.each<[string, () => void, Parameters<typeof grid>[3]?]>([
+        ['has scrolled', () => scrollTo(100)],
+        ['has the focus on a photo of the second row', () => act(() => tile('g').focus())],
+        ['has a photo open', () => {}, { viewing: true }],
+        ['has selected one', () => {}, { selection: { selecting: true } as PhotoSelection }],
+        ['has a finger or a button down', () => void fireEvent.pointerDown(tile('b'))],
+        ['has a menu open', () => void fireEvent.contextMenu(tile('b')), { menu: () => [] }],
+    ])('move nothing for somebody who %s, however often', (_who, begin, over) => {
+        const { rerender } = render(grid(month(0), null, true, over));
+        begin();
+        const looked = scrolled < 0 ? 'f' : 'a';
+        const stood = place(looked);
+        rerender(grid(month(5), null, true, over));
+        expect(place(looked)).toBe(stood);
+        // Between it and those that came in before.
+        rerender(grid(month(10, 5), null, true, over));
+        expect(place(looked)).toBe(stood);
+        window.dispatchEvent(new Event('pointerup'));
+    });
+
+    test('the one pressed stays where it is, not the one with the focus: by its check too', () => {
+        for (const check of [false, true]) {
+            const { rerender, unmount } = render(grid(month(0), null));
+            act(() => tile('a').focus());
+            const [first, stood] = [place('a'), place('e')];
+            const pressed = check ? tile('e').parentElement!.querySelector('input')! : tile('e');
+            fireEvent.pointerDown(pressed);
+            // The first of the row stays in it; the last goes to the next.
+            rerender(grid(month(3), null));
+            expect(place('e')).toBe(stood);
+            expect(place('a')).toBeLessThan(first);
+            window.dispatchEvent(new Event('pointerup'));
+            unmount();
+            scrolled = TOP;
+        }
+    });
+
+    test('a drag begins at the one pressed, though it is in another column by then', () => {
+        const begin = vi.fn();
+        const over = {
+            selection: { begin, setDragging: () => {}, rangeTo: () => {} },
+        } as unknown as Parameters<typeof grid>[3];
+        const { rerender } = render(grid(month(0), null, true, over));
+        const check = tile('b').parentElement!.querySelector('input')!;
+        const [x, y] = [150, place('b') + 10];
+        const pointer = { pointerId: 1, isPrimary: true, button: 0, pointerType: 'mouse' };
+        fireEvent.pointerDown(check, { ...pointer, clientX: x, clientY: y });
+        rerender(grid(month(2), null, true, over));
+        fireEvent.pointerMove(check, { ...pointer, clientX: x, clientY: y + 20 });
+        expect(begin).toHaveBeenCalledExactlyOnceWith('b');
+        fireEvent.pointerUp(check, pointer);
+    });
+
+    test('the one with the focus stays where it is when those beside it move on by a row', () => {
+        const { rerender } = render(grid(month(0), null));
+        act(() => tile('e').focus());
+        const stood = place('e');
+        rerender(grid(month(3), null));
+        expect([place('a'), place('e')]).toEqual([stood - (place('e') - place('a')), stood]);
+        expect(place('a')).toBeLessThan(stood);
+        // Further than the page draws.
+        rerender(grid(month(200), null));
+        expect(place('e')).toBe(stood);
+        expect(tile('e')).toHaveFocus();
+    });
 });
 
 test('the page left, no picture is wanted any more', () => {

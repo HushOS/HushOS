@@ -194,7 +194,7 @@ class WaitingCopiesTest {
 
     /*
      * A copy 1.16.0 left behind says nothing of its folder. Fails if it is deleted, sent anywhere unasked, or offered a Retry
-     * where nobody knows the account's own files (a notification), or if the Retry sends what arrived already.
+     * where nobody knows the account's own files (a notification).
      */
     @Test
     fun aCopyOfAnEarlierVersionWaitsForARetry() {
@@ -211,18 +211,47 @@ class WaitingCopiesTest {
         assertEquals(emptyList<FailedTransfer>(), rows())
     }
 
-    /* The folder went while the copy had no job. Fails if the file lands anywhere else, or its copy goes. */
+    /*
+     * The folder went while the copy waited, on another device: the upload ends with a row. Fails if it is tried again for
+     * ever, if the file lands anywhere unasked, or if its Retry can't save it in Files.
+     */
     @Test
-    fun aCopyWhoseFolderIsGoneGoesNowhereElse() {
+    fun aCopyWhoseFolderIsGoneIsSavedInFilesOnlyByItsRetry() {
         val gone = server.folder(server.root, "Plans")
         val dir = queued(folder = gone)
         server.bury(gone)
         restarted()
         sweep()
-        // As any upload into a folder that is gone does: tried again later.
-        run(waiting().single(), WorkInfo.State.ENQUEUED)
+        run(waiting().single(), WorkInfo.State.FAILED)
         assertEquals(0, begins())
         assertTrue("its copy is kept", File(dir, WaitingCopies.COPY).isFile)
+        val row = rows().single()
+        assertEquals(TransferQueue.FOLDER_GONE, row.reason)
+        assertEquals("the row says the file is what's gone", TransferQueue.FOLDER_GONE, TransferQueue.reasonWords(row.reason))
+        assertFalse("the notification's Retry doesn't know your folder", TransferNotices.canRetry(row))
+        assertTrue(TransferQueue.retry(app, row.copy(folder = server.root)))
+        run(waiting().single(), WorkInfo.State.SUCCEEDED)
+        assertEquals(1, names(server.root).count { it == "Notes.txt" })
+    }
+
+    /*
+     * A file arrived in a folder without the phone hearing of it, and went with that folder. Fails if its Retry into Files takes
+     * that for having sent it: the copy here would go, and the file be nowhere.
+     */
+    @Test
+    fun aFileRetriedIntoFilesIsSentThoughAnEarlierTryArrived() {
+        val gone = server.folder(server.root, "Plans")
+        val dir = queued(folder = gone)
+        server.dropReply = { method, path -> method == "POST" && path.endsWith("/complete") }
+        run(waiting().single(), WorkInfo.State.ENQUEUED)
+        server.dropReply = null
+        assertEquals("it arrived", listOf("Notes.txt"), names(gone))
+        server.bury(gone)
+        restarted()
+        assertTrue(TransferQueue.retry(app, FailedTransfer(dir.name, TransferQueue.UPLOAD, "Notes.txt", TransferQueue.FOLDER_GONE, 0, File(dir, WaitingCopies.COPY).path,
+            "text/plain", server.root)))
+        run(waiting().single(), WorkInfo.State.SUCCEEDED)
+        assertEquals(1, names(server.root).count { it == "Notes.txt" })
     }
 
     /* The disk refuses `file` while `body` runs: something is in its way that no write replaces. */

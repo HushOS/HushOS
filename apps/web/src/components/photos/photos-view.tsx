@@ -21,7 +21,7 @@ import { AccessCell, FamilyAccess, useAccessIndex } from '@/components/drive/sha
 import { inLayer } from '@/components/drive/shortcuts';
 import { UploadInputs, type UploadPicker } from '@/components/drive/upload-controls';
 import { Preview } from '@/components/drive/viewers/preview';
-import { PhotoGrid, PhotoSkeleton, type FamilyMark } from '@/components/photos/photo-grid';
+import { PhotoGrid, PhotoSkeleton, Squares, type FamilyMark } from '@/components/photos/photo-grid';
 import { PageHeader } from '@/components/shared/page-header';
 import { PersonAvatar } from '@/components/shared/person-avatar';
 import { Button } from '@/components/ui/button';
@@ -161,11 +161,13 @@ function Timeline() {
                         selection={selection}
                         menu={(photo) => entriesOf(photo, photos, selection, list)}
                         onMenu={onMenu}
+                        viewing={viewing}
                         onOpen={(photo) => {
                             const node = photos.settled(photo);
                             if (node) show(node);
                         }}
                     />
+                    {photos.early && <Squares after />}
                 </div>
             ) : library.shows === 'failed' ? (
                 <NotLoaded onRetry={tryAgain} />
