@@ -531,11 +531,12 @@ final class BackgroundTransfers {
         try versionKept(record.id)
         let directory = folder(record.id)
         let content = QueuedFile.url(in: directory)
+        let thumbnail = await Thumbnails.make(for: content, mime: record.mime)
         let look = try await WriteMarks.$upload.withValue(uploadMarks[record.id]) {
             try await vault.sealQueued(
                 fileURL: content, name: record.name, mime: record.mime, in: record.folderId!, replacingId: record.replacingId,
                 replacingVersionId: record.replacingVersionId, goesOver: { try await BackgroundTransfers.shared.goesOver($0, record.id) },
-                thumbnail: Thumbnails.make(for: content, mime: record.mime), into: directory, since: record.keyChangeSince
+                thumbnail: thumbnail, into: directory, since: record.keyChangeSince
             )
         }
         switch look {
@@ -664,7 +665,7 @@ final class BackgroundTransfers {
         let directory = folder(id)
         sealing[id] = Task { @MainActor in
             defer { sealing[id] = nil }
-            let thumbnail = Thumbnails.make(for: FamilyUpload.content(in: directory), mime: upload.mime)
+            let thumbnail = await Thumbnails.make(for: FamilyUpload.content(in: directory), mime: upload.mime)
             let step = await WriteMarks.$upload.withValue(uploadMarks[id]) {
                 await FamilyUploads(vault: vault, families: families)
                     .seal(&upload, in: directory, thumbnail: thumbnail, goesOver: { try await BackgroundTransfers.shared.goesOver($0, id) }) { began in

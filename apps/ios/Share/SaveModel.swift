@@ -259,7 +259,7 @@ final class SaveModel {
                 Unbacked.folder(ShareHandoff.transfers)
                 // Failing or cancelled before the note is written, the sheet still has the copy for Try again (StagedSave).
                 let note = try await StagedSave.seal(copy, in: ShareHandoff.directory(id)) { content in
-                    let thumbnail = Thumbnails.make(for: content, mime: item.mime)
+                    let thumbnail = await Thumbnails.make(for: content, mime: item.mime)
                     let sealed: Vault.SealedUpload
                     if let family = target.family {
                         var upload = FamilyUpload(family: family, folderId: target.id, name: name, mime: item.mime, replacingId: nil, replacingVersionId: nil)

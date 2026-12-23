@@ -729,7 +729,7 @@ final class DriveStore {
             do {
                 _ = try await vault.upload(
                     fileURL: upload.url, name: upload.name, mime: upload.mime, in: upload.folder, replacing: upload.replacing,
-                    thumbnail: Thumbnails.make(for: upload.url, mime: upload.mime)
+                    thumbnail: await Thumbnails.make(for: upload.url, mime: upload.mime)
                 ) { fraction in Task { @MainActor in self.progress(ticket, fraction) } }
             } catch is UploadLanded {
                 // On the server; only its row couldn't be looked up. Done, never a failure offering to send it again.
