@@ -1,0 +1,21 @@
+.github/try.py
+  s_5738c69af940c7::t_6d689bd722c387 1-53
+.github/workflows/cases.yml
+  s_5738c69af940c7::t_fb5054dfa234fc 1-57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f0b091fd0c3df773b3c85c0812fea6277bbee260",
+  "prompts": {},
+  "sessions": {
+    "s_5738c69af940c7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a6e4382ce7dcd6433",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
