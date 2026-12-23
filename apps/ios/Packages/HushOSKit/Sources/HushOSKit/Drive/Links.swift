@@ -19,6 +19,8 @@ public struct LinkView: Codable, Sendable, Identifiable, Hashable {
     public var recordDigest: String? = nil
     /* In a family folder: its record as served, which an end derives the digest from. */
     public var record: SharedWithMeView.Record? = nil
+    /* Past its end by the server's clock: it opens nothing any more. */
+    public var ended: Bool? = nil
 }
 
 /*

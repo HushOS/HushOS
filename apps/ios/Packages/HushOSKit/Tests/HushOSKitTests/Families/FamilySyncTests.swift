@@ -1574,7 +1574,7 @@ final class FamilyServer: @unchecked Sendable {
      * A folder's listing from the tree: its ancestors top first, and its children not in the trash.
      * Asked in another workspace than the folder's, none, as the server answers (no such node there).
      */
-    private func listing(_ id: String, in workspaceId: String) -> (Int, Any) {
+    func listing(_ id: String, in workspaceId: String) -> (Int, Any) {
         lock.withLock {
             guard let folder = tree[id], workspaceId.isEmpty || folder.workspaceId.lowercased() == workspaceId.lowercased() else {
                 return (404, ["message": "This item no longer exists."])

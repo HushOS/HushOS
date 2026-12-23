@@ -451,10 +451,10 @@ extension Vault {
         #if DEBUG
         if let beforeGate { await beforeGate(workspaceId) }
         #endif
-        // What the screens know of a write held to it, asked of them here and not only as the write began.
-        if let permit = SendPermit.current, !(await permit()) { throw FamilyWriteError.notOpen }
         let id = workspaceId.lowercased()
         try await guardsStored(id)
+        // What the screens know of a write held to it, asked of them past the wait for a guard, during which they may have changed.
+        if let permit = SendPermit.current, !(await permit()) { throw FamilyWriteError.notOpen }
         // Nothing awaited from here to the send's start: a proof or a guard landing now is seen.
         if heldUnderOwedGuard(id) { throw GuardError.unsaved }
         // A copy writes only where it was checked to stay within its place, as both sides were classed then (CopyBinding).
@@ -648,7 +648,8 @@ final class WriteEntry: @unchecked Sendable {
 
 /*
  * Leave the screens give a write that can't be undone, carried on its task to the final gate: a delete or a restore from
- * the Trash goes only while its run still may (a session that ended, a family check that got no answer since).
+ * the Trash goes only while its run still may (a session that ended, a family check that got no answer since), and a file that
+ * came through a link only while it is still meant for the folder it was sealed for.
  */
 enum SendPermit {
     @TaskLocal static var current: (@Sendable () async -> Bool)?

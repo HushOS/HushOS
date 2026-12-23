@@ -256,7 +256,7 @@ test('a copy Sam saves of what Maya shared, which he checked, carries no mark', 
         .locator('button')
         .first()
         .click({ position: { x: 16, y: 12 }, button: 'right' });
-    await sam.getByRole('menuitem', { name: 'Save a copy to my files' }).click();
+    await sam.getByRole('menuitem', { name: 'Save a copy to My files' }).click();
     await expect(sam.getByText(/to your files/)).toBeVisible({ timeout: 60_000 });
     // That says it started. The copy uploads from this page, and a browser that cannot
     // stash the bytes (WebKit) loses it to a navigation, so wait for it to land.

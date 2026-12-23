@@ -695,7 +695,7 @@ function SaveToDrive({ opened }: { opened: Opened }) {
         <>
             <Button variant="outline" disabled={saving} onClick={() => void start()}>
                 <CopyPlusIcon />
-                {saving ? 'Saving…' : 'Save a copy to my files'}
+                {saving ? 'Saving…' : 'Save a copy to My files'}
             </Button>
             <Dialog open={unlocking && user !== null} onOpenChange={setUnlocking}>
                 <DialogContent>

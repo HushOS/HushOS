@@ -120,7 +120,7 @@ private struct NodeActionSheets: ViewModifier {
                 case .compress(let items): CompressSheet(items: items).environment(store)
                 case .info(let item): InfoSheet(item: item, open: { next in action = next }).environment(store)
                 case .report(let item):
-                    ReportSheet(item: item, from: store.mounts.first { $0.share.workspaceId == item.node.workspaceId }?.share.granter.name) { category, reason, email in
+                    ReportSheet(item: item, from: item.mayReportSent ? "Whoever sent it" : store.mounts.first { $0.share.workspaceId == item.node.workspaceId }?.share.granter.name) { category, reason, email in
                         try await store.vault.report(item, category: category, reason: reason, email: email)
                     }
                 }
@@ -205,7 +205,7 @@ struct NodeMenu: View {
                 }
                 if can.keepOffline { KeepItems(item: item, store: store) }
             }
-            if can.saveCopy { Button("Save a copy to my files", systemImage: "plus.square.on.square") { Task { await store.saveCopy(item) } } }
+            if can.saveCopy { Button("Save a copy to My files", systemImage: "plus.square.on.square") { Task { await store.saveCopy(item) } } }
             // A new file beside it: only where this person may add one.
             if can.editTools {
                 if ImagesPdf.takes(item) {
@@ -235,7 +235,7 @@ struct NodeMenu: View {
             if !item.isFolder && can.versions { Button("Versions", systemImage: "clock.arrow.circlepath") { action = .versions(item) } }
             if can.info { Button("Info", systemImage: "info.circle") { action = .info(item) } }
         }
-        if can.report {
+        if can.report || item.mayReportSent {
             Section { Button("Report", systemImage: "flag") { action = .report(item) } }
         }
         if list.trash {
@@ -556,7 +556,10 @@ enum OpenIn {
     /* Held while the system's list is up: it goes away when the controller does. */
     private static var controller: UIDocumentInteractionController?
 
-    static func present(_ item: Opened, store: DriveStore) {
+    /* Asked about ahead of the fetch, as the row has it, and as it goes: a newer version may come down instead, by another name. */
+    static func present(_ item: Opened, store: DriveStore) { store.handOver(Leaving(item), .open) { fetch(item, store: store) } }
+
+    private static func fetch(_ item: Opened, store: DriveStore) {
         Task {
             let file: URL
             // The row the copy is of: a newer version may have come down instead (a replacement can rename or retype it).
@@ -566,20 +569,23 @@ enum OpenIn {
                 if let words = ErrorWords.say(error, otherwise: "Try again.") { store.notify("Couldn’t open “\(item.name)”. " + words) }
                 return
             }
-            let interaction = UIDocumentInteractionController(url: file)
-            let ext = (item.name as NSString).pathExtension
-            interaction.uti = (UTType(filenameExtension: ext) ?? UTType(mimeType: item.metadata.mime ?? "") ?? .data).identifier
-            interaction.name = item.name
-            controller = interaction
-            guard let top = TextPrompt.topController() else { return }
-            let anchor = CGRect(x: top.view.bounds.midX, y: top.view.bounds.maxY - 80, width: 1, height: 1)
-            if !interaction.presentOpenInMenu(from: anchor, in: top.view, animated: true) {
-                controller = nil
-                // Android's words: no app here takes this type, so the copy goes somewhere else.
-                store.notify("No app here opens “\(item.name)”. Send a copy instead.", undo: {
-                    TextPrompt.topController()?.present(UIActivityViewController(activityItems: [file], applicationActivities: nil), animated: true)
-                }, actionLabel: "Send a copy")
-            }
+            let (row, leaving) = (item, Leaving(item, file: file))
+            store.handOver(leaving, .open) { open(file, of: row, as: leaving, store: store) }
+        }
+    }
+
+    private static func open(_ file: URL, of item: Opened, as leaving: Leaving, store: DriveStore) {
+        let interaction = UIDocumentInteractionController(url: file)
+        let ext = (leaving.name as NSString).pathExtension
+        interaction.uti = (UTType(filenameExtension: ext) ?? UTType(mimeType: item.metadata.mime ?? "") ?? .data).identifier
+        interaction.name = leaving.name
+        controller = interaction
+        guard let top = TextPrompt.topController() else { return }
+        let anchor = CGRect(x: top.view.bounds.midX, y: top.view.bounds.maxY - 80, width: 1, height: 1)
+        if !interaction.presentOpenInMenu(from: anchor, in: top.view, animated: true) {
+            controller = nil
+            // Android's words: no app here takes this type, so the copy goes somewhere else.
+            store.notify("No app here opens “\(leaving.name)”. Send a copy instead.", undo: { store.sendCopy(file, as: leaving) }, actionLabel: "Send a copy")
         }
     }
 }

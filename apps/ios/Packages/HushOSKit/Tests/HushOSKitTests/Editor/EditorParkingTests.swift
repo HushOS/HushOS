@@ -207,6 +207,25 @@ import Testing
     }
 
     /*
+     * Saved to the person's own files, the editor goes on in that copy: the family it was opened from goes, and what was typed
+     * since stays, on screen and across a rebuild. Fails if its file is still the family's.
+     */
+    @Test func aFamilyGoingAwayLeavesACopyInTheirOwnFiles() {
+        let parking = EditorParking<Session, ParkedEdit<Work, String>>()
+        let session = Session()
+        let family = file("notes", workspace: "family-area")
+        let parked = ParkedEdit<Work, String>(file: family, box: Work("typed after the copy, not saved"))
+        parking.hold(parked, key: family.ref, owner: session)
+        let access: (NodeRef, ParkedEdit<Work, String>) -> EditAccess = { _, work in
+            work.target.node.workspaceId == "family-area" ? .family(removed: true, write: nil) : .allowed
+        }
+        parked.moved(to: file("notes-copy", workspace: "mine"), grant: nil)
+        #expect(parking.check(access: access) == nil)
+        #expect(parking.held(key: family.ref, owner: session, access: access) === parked)
+        #expect(parked.box.text == "typed after the copy, not saved")
+    }
+
+    /*
      * The share ends, or becomes a viewer's, over text nobody saved: it stays, on screen, parked and across a rebuild, with
      * saves off. With nothing unsaved the editor goes, and a family's removal takes the text whatever is unsaved.
      */
@@ -230,7 +249,7 @@ import Testing
             #expect(parking.isEmpty)
         }
         parking.hold(work, key: shared.ref, owner: session)
-        #expect(parking.check { _, _ in .family(removed: true, writable: true) }?.value === work)
+        #expect(parking.check { _, _ in .family(removed: true, write: .writable) }?.value === work)
     }
 
     /* What counts as a confirmed loss of a share, and what only couldn't be checked. */
@@ -250,8 +269,10 @@ import Testing
 
     /* A family folder: removal is a loss; a folder not writable here right now only stops saves (never offered Save back). */
     @Test func aFamilyFileIsLostOnlyWhenTheFamilyIsRemoved() {
-        #expect(EditAccess.family(removed: true, writable: true) == .lost)
-        #expect(EditAccess.family(removed: false, writable: true) == .allowed)
-        #expect(EditAccess.family(removed: false, writable: false) == .uncertain)
+        #expect(EditAccess.family(removed: true, write: .writable) == .lost)
+        #expect(EditAccess.family(removed: false, write: .writable) == .allowed)
+        #expect(EditAccess.family(removed: false, write: nil) == .uncertain)
+        #expect(EditAccess.family(removed: false, write: .keysChanged) == .uncertain)
+        #expect(EditAccess.family(removed: false, write: .readOnly) == .viewOnly)
     }
 }
