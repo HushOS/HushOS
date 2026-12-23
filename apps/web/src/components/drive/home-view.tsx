@@ -269,7 +269,7 @@ function RecentView({ page }: { page: RecentPage }) {
     const others = useFromOthers(showOthers, hidden);
     const recentIds = useMemo(() => new Set<string>(rows.map((row) => row.id)), [rows]);
     // Everything on the page is one selection, in the order it stands. Something in both lists
-    // is one item, at its place in Recent, and shows as selected in both. Only settled rows can be
+    // is one item with two rows (`ids`), and shows as selected in both. Only settled rows can be
     // selected, so no key, menu or bar acts on the others.
     const items = useMemo(() => {
         const all = new Map<string, DriveNode>();
@@ -277,7 +277,11 @@ function RecentView({ page }: { page: RecentPage }) {
         for (const node of others.nodes) if (!recentIds.has(node.id)) all.set(node.id, node);
         return [...all.values()];
     }, [rows, unsettled, others.nodes, recentIds]);
-    const ids = useMemo(() => items.map((item) => item.id), [items]);
+    const ids = useMemo(
+        () =>
+            [...rows, ...others.nodes].flatMap((node) => (unsettled.has(node.id) ? [] : [node.id])),
+        [rows, unsettled, others.nodes],
+    );
     const dropRef = useRef<HTMLDivElement>(null);
     const mobile = useIsMobile();
     const {
@@ -370,7 +374,7 @@ function RecentView({ page }: { page: RecentPage }) {
     });
     const { trashing, download } = list;
     const can = list.capsOf(selection);
-    // A row's ⋯ menu, or something of From others', open over the page.
+    // A row's menu, or something of From others', open over the page.
     const [layer, setLayer] = useState(false);
     const enabled = !(creating || list.open || paletteOpen || previewing !== null || layer);
     // Nothing else acts on a selection while part of it is on its way to the trash.
@@ -399,7 +403,8 @@ function RecentView({ page }: { page: RecentPage }) {
         'Enter',
         (event) => {
             if (!(event.target instanceof Element)) return;
-            if (isTyping(event.target)) return;
+            // A menu's Enter is its item's, though choosing one has closed it by now.
+            if (isTyping(event.target) || inLayer(event.target)) return;
             const control = event.target.closest('a, button');
             const id = control?.matches('[data-row-name], [data-row-thumb]')
                 ? control.closest<HTMLElement>('[data-node-id]')?.dataset.nodeId
@@ -462,12 +467,12 @@ function RecentView({ page }: { page: RecentPage }) {
             now={now}
             onLayer={setLayer}
             selected={selected}
-            // One place wears the arrows' outline, though both wear the selection.
-            focusShown={(id) => !recentIds.has(id) && focusShown(id)}
+            // Of an item in Recent too, this is the second row.
+            focusShown={(id) => focusShown(id, Number(recentIds.has(id)))}
             revealed={coarse && selection.length > 0}
             entriesFor={entriesFor}
-            onSelect={select}
-            onToggle={toggle}
+            onSelect={(id, event) => select(id, event, Number(recentIds.has(id)))}
+            onToggle={(id) => toggle(id, Number(recentIds.has(id)))}
             onOpen={open}
         />
     );
@@ -580,6 +585,7 @@ function RecentView({ page }: { page: RecentPage }) {
                                     onSelect={select}
                                     onToggle={toggle}
                                     onOpen={open}
+                                    onMenu={setLayer}
                                 />
                             )}
                             {!home && rows.length > 0 && (
@@ -630,7 +636,7 @@ function RecentView({ page }: { page: RecentPage }) {
                                             const isSelected = selected.has(node.id);
                                             const entries = entriesFor(node);
                                             return (
-                                                <ContextMenu key={node.id}>
+                                                <ContextMenu key={node.id} onOpenChange={setLayer}>
                                                     <ContextMenuTrigger
                                                         render={
                                                             <tr
@@ -800,6 +806,13 @@ function RecentView({ page }: { page: RecentPage }) {
             )}
 
             {firstRun && fromOthers}
+            {/*
+             * The bar's room, kept while there is none: with nothing above to scroll, it would take
+             * it from the empty state, and the rows would move under the pointer.
+             */}
+            {firstRun && ids.length > 0 && selection.length === 0 && (
+                <div aria-hidden="true" className="h-16 shrink-0 sm:h-18" />
+            )}
 
             {selection.length > 0 && (
                 <NodeSelectionBar

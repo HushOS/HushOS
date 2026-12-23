@@ -50,6 +50,20 @@ export type Modifiers = { metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boole
 export type Box = { left: number; top: number; right: number; bottom: number };
 /* The items a box touches, by a list that draws only some of them (virtual-list.tsx). */
 export type ItemsIn = (box: Box) => readonly string[];
+/* One row of an item: Home draws an item in both its lists twice, and `nth` says which row (0 first). */
+type Place = { id: string; nth: number };
+const placeIn = (ids: readonly string[], place: Place) => {
+    const first = ids.indexOf(place.id);
+    const second = place.nth > 0 ? ids.indexOf(place.id, first + 1) : -1;
+    return second === -1 ? first : second;
+};
+
+const rowsOf = (root: HTMLElement, id: string) =>
+    root.querySelectorAll<HTMLElement>(`[data-node-id="${CSS.escape(id)}"]`);
+const placeOf = (root: HTMLElement, row: HTMLElement): Place => {
+    const id = row.dataset.nodeId!;
+    return { id, nth: Math.max(0, [...rowsOf(root, id)].indexOf(row)) };
+};
 
 /* Presses that start on these belong to the control under them, never to the list. */
 const OWN_PRESS =
@@ -63,6 +77,8 @@ const OWN_PRESS =
  * screen every tap adds or removes, as there is no modifier to hold. Arrows move the
  * one picked item; with Shift they stretch. A list that draws only the items near the
  * screen says which a box touches (`itemsIn`); otherwise they are read from the page.
+ * `ids` is every row in the order it stands: an item drawn twice is in it twice, selected
+ * as one, while a range and the arrows go by the row that was clicked.
  */
 export function useListSelection(
     ids: string[],
@@ -71,8 +87,8 @@ export function useListSelection(
 ) {
     const coarse = useCoarsePointer();
     const [selected, setSelected] = useState<Set<string>>(new Set());
-    const [anchor, setAnchor] = useState<string | null>(null);
-    const [focused, setFocused] = useState<string | null>(null);
+    const [anchor, setAnchor] = useState<Place | null>(null);
+    const [focused, setFocused] = useState<Place | null>(null);
     /* Whether the arrows put the focus where it is, rather than a click. */
     const [keyed, setKeyed] = useState(false);
     /*
@@ -82,7 +98,7 @@ export function useListSelection(
     const [marquee, setMarquee] = useState(false);
     const marqueeRef = useRef<HTMLDivElement>(null);
     /* The row the arrows just moved to, to scroll to (and focus) once it is drawn. */
-    const reveal = useRef<{ id: string; takeKeys: boolean } | null>(null);
+    const reveal = useRef<(Place & { takeKeys: boolean }) | null>(null);
     /*
      * The row holding the page's real keyboard focus (its name, its thumbnail, its ⋯ button),
      * whatever the selection says: a long list keeps it drawn, so a scroll never takes the
@@ -90,20 +106,20 @@ export function useListSelection(
      */
     const [holding, setHolding] = useState<string | null>(null);
 
-    function select(id: string, event?: Modifiers) {
+    function select(id: string, event?: Modifiers, nth = 0) {
         const toggle = coarse || Boolean(event?.metaKey || event?.ctrlKey);
-        setFocused(id);
+        setFocused({ id, nth });
         setKeyed(false);
         if (event?.shiftKey && anchor !== null) {
-            const from = ids.indexOf(anchor);
-            const to = ids.indexOf(id);
+            const from = placeIn(ids, anchor);
+            const to = placeIn(ids, { id, nth });
             if (from !== -1 && to !== -1) {
                 const [start, end] = from < to ? [from, to] : [to, from];
                 setSelected(new Set(ids.slice(start, end + 1)));
                 return;
             }
         }
-        setAnchor(id);
+        setAnchor({ id, nth });
         if (toggle)
             setSelected((current) => {
                 const next = new Set(current);
@@ -114,10 +130,10 @@ export function useListSelection(
         else setSelected(new Set([id]));
     }
     /* The corner badge's toggle: always adds or removes, whatever the pointer or modifier. */
-    function toggle(id: string) {
-        setFocused(id);
+    function toggle(id: string, nth = 0) {
+        setFocused({ id, nth });
         setKeyed(false);
-        setAnchor(id);
+        setAnchor({ id, nth });
         setSelected((current) => {
             const next = new Set(current);
             if (next.has(id)) next.delete(id);
@@ -134,9 +150,10 @@ export function useListSelection(
     }
     function moveFocus(delta: number, extend = false) {
         if (!ids.length) return;
-        const index = focused ? ids.indexOf(focused) : -1;
-        const next = ids[Math.min(ids.length - 1, Math.max(0, index + delta))]!;
-        select(next, extend ? { shiftKey: true } : undefined);
+        const index = focused ? placeIn(ids, focused) : -1;
+        const at = Math.min(ids.length - 1, Math.max(0, index + delta));
+        const next = { id: ids[at]!, nth: ids.indexOf(ids[at]!) === at ? 0 : 1 };
+        select(next.id, extend ? { shiftKey: true } : undefined, next.nth);
         setKeyed(true);
         // The keys are on a row's name (Tab) or its thumbnail (a click, in Chromium): they move
         // along with the arrows to the next row's name, so one row has focus and Enter acts there.
@@ -147,15 +164,13 @@ export function useListSelection(
         // A long list draws only what is near the screen, so the next row may not be drawn
         // yet: it is once the focus is on it (the list keeps the focused row), and is
         // scrolled to after that render.
-        reveal.current = { id: next, takeKeys };
+        reveal.current = { ...next, takeKeys };
     }
     useLayoutEffect(() => {
         const pending = reveal.current;
         if (!pending) return;
         reveal.current = null;
-        const item = root.current?.querySelector<HTMLElement>(
-            `[data-node-id="${CSS.escape(pending.id)}"]`,
-        );
+        const item = root.current && rowsOf(root.current, pending.id)[pending.nth];
         item?.scrollIntoView({ block: 'nearest' });
         if (pending.takeKeys)
             item?.querySelector<HTMLElement>('[data-row-name]')?.focus({ preventScroll: true });
@@ -165,8 +180,8 @@ export function useListSelection(
      * tint alone says selected, not here; after a click only on an item the click left
      * unselected, so a plain click shows the tint and nothing more.
      */
-    function focusShown(id: string) {
-        return focused === id && (keyed || !selected.has(id));
+    function focusShown(id: string, nth = 0) {
+        return focused?.id === id && focused.nth === nth && (keyed || !selected.has(id));
     }
 
     /*
@@ -183,11 +198,11 @@ export function useListSelection(
         const follow = (event: FocusEvent) => {
             const name =
                 event.target instanceof Element ? event.target.closest('[data-row-name]') : null;
-            const id =
+            const row =
                 name && root.current?.contains(name)
-                    ? name.closest<HTMLElement>('[data-node-id]')?.dataset.nodeId
-                    : undefined;
-            if (id) setFocused(id);
+                    ? name.closest<HTMLElement>('[data-node-id]')
+                    : null;
+            if (row) setFocused(placeOf(root.current!, row));
             setKeyed(false);
             const holder = rowOf(event.target);
             if (holder) setHolding(holder);
@@ -223,7 +238,7 @@ export function useListSelection(
             top: number;
             additive: boolean;
             base: Set<string>;
-            row: string | null;
+            row: Place | null;
             /* A drag from here moves the row. */
             moves: boolean;
             /* Only a drag counts: a click is the thumbnail's, or falls between the column names. */
@@ -264,7 +279,7 @@ export function useListSelection(
                 top: event.clientY - bounds.top,
                 additive: event.metaKey || event.ctrlKey || event.shiftKey,
                 base: new Set(latest.current.selected),
-                row: pressed,
+                row: row && placeOf(element, row),
                 moves: row?.draggable ?? false,
                 dragOnly: padding || target.closest('thead') !== null,
                 second:
@@ -337,7 +352,9 @@ export function useListSelection(
             if (!start) return;
             if (!dragging && !start.dragOnly && event.type !== 'pointercancel') {
                 const id =
-                    start.row && latest.current.ids.includes(start.row) ? start.row : undefined;
+                    start.row && latest.current.selectable.has(start.row.id)
+                        ? start.row.id
+                        : undefined;
                 const { metaKey, ctrlKey, shiftKey } = start.modifiers;
                 const plain = !metaKey && !ctrlKey && !shiftKey;
                 // The blank part of a row: a plain click there on the one selected row lets
@@ -353,7 +370,7 @@ export function useListSelection(
                 if (letGo || id === undefined) {
                     setSelected(new Set());
                     setFocused(null);
-                } else latest.current.select(id, start.modifiers);
+                } else latest.current.select(id, start.modifiers, start.row!.nth);
             }
             start = null;
             dragging = false;
@@ -413,7 +430,7 @@ export function useListSelection(
         coarse,
         selected,
         setSelected,
-        focused,
+        focused: focused?.id ?? null,
         setFocused,
         marquee,
         marqueeRef,

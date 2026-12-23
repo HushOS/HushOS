@@ -18,6 +18,7 @@ import {
     familyAccessOf,
     familySpaceOf,
     folderQueryOptions,
+    outermost,
     placeOf as pathOf,
 } from '@/lib/drive/drive';
 import {
@@ -119,6 +120,12 @@ export function useListActions({
     const [renaming, setRenaming] = useState<DriveNode | null>(null);
     const [moving, setMoving] = useState<DriveNode[] | null>(null);
     const [copying, setCopying] = useState<DriveNode[] | null>(null);
+    /*
+     * What takes a folder with all it holds (Move, Copy, Download, Save a copy, Compress) is given the
+     * outermost items; the rest (Info, Tags, Colour, the count) the whole selection.
+     */
+    const move = (nodes: DriveNode[]) => setMoving(outermost(nodes));
+    const copy = (nodes: DriveNode[]) => setCopying(outermost(nodes));
     const [versionsOf, setVersionsOf] = useState<DriveNode | null>(null);
     const [infoOf, setInfoOf] = useState<DriveNode | null>(null);
     const [sharing, setSharing] = useState<DriveNode | null>(null);
@@ -190,10 +197,11 @@ export function useListActions({
         else setInfoOf(node);
     }
     function download(nodes: DriveNode[]) {
-        if (nodes.length) downloadNodes(nodes);
+        if (nodes.length) downloadNodes(outermost(nodes));
     }
     /* A re-encrypted copy of something shared with this person, into the top of their own files. */
-    async function saveToMine(nodes: DriveNode[]) {
+    async function saveToMine(picked: DriveNode[]) {
+        const nodes = outermost(picked);
         try {
             const root = (await queryClient.fetchQuery(folderQueryOptions(rootId))).folder;
             const made = await saveCopy(queryClient, nodes, root, 'drive');
@@ -280,7 +288,8 @@ export function useListActions({
         });
         if (at) setPagesFor({ ...at, files: nodes });
     }
-    async function compress(nodes: DriveNode[]) {
+    async function compress(picked: DriveNode[]) {
+        const nodes = outermost(picked);
         const at = await folderOf(nodes, async () => {
             const { compressWords } = await import('@/lib/compress/words');
             return compressWords.mixedFolders;
@@ -308,8 +317,8 @@ export function useListActions({
             onOpen,
             onDownload: download,
             onRename: may.change ? setRenaming : null,
-            onMove: may.move ? setMoving : null,
-            onCopy: may.copy ? setCopying : null,
+            onMove: may.move ? move : null,
+            onCopy: may.copy ? copy : null,
             onVersions: may.versions ? setVersionsOf : null,
             onInfo: showInfo,
             onTags: may.tags ? setTagging : null,
@@ -338,8 +347,8 @@ export function useListActions({
         return {
             onShare: may.onShare,
             onDownload: () => download(selection),
-            onMove: may.onMove ? () => setMoving(selection) : null,
-            onCopy: may.onCopy ? () => setCopying(selection) : null,
+            onMove: may.onMove ? () => move(selection) : null,
+            onCopy: may.onCopy ? () => copy(selection) : null,
             onRename: may.onRename,
             onTags: may.onTags ? () => setTagging(selection) : null,
             onTrash: may.onTrash ? () => void trash(selection) : null,
@@ -601,8 +610,8 @@ export function useListActions({
         dialogs,
         /* Each a menu's own way in, for a list's keys and its details panel. */
         rename: (node: DriveNode) => capsOf([node]).change && setRenaming(node),
-        move: (nodes: DriveNode[]) => nodes.length > 0 && capsOf(nodes).move && setMoving(nodes),
-        copy: (nodes: DriveNode[]) => nodes.length > 0 && capsOf(nodes).copy && setCopying(nodes),
+        move: (nodes: DriveNode[]) => nodes.length > 0 && capsOf(nodes).move && move(nodes),
+        copy: (nodes: DriveNode[]) => nodes.length > 0 && capsOf(nodes).copy && copy(nodes),
         tag: (nodes: DriveNode[]) => nodes.length > 0 && capsOf(nodes).tags && setTagging(nodes),
         share: (node: DriveNode) => capsOf([node]).share && setSharing(node),
         showInfo,

@@ -879,7 +879,8 @@ export function FolderView({ folderId }: { folderId: string }) {
         'Enter',
         (event) => {
             if (!(event.target instanceof Element)) return;
-            if (isTyping(event.target)) return;
+            // A menu's Enter is its item's, though choosing one has closed it by now.
+            if (isTyping(event.target) || inLayer(event.target)) return;
             const control = event.target.closest('a, button');
             const id = control?.matches('[data-row-name], [data-row-thumb]')
                 ? control.closest<HTMLElement>('[data-node-id]')?.dataset.nodeId
@@ -1179,10 +1180,17 @@ export function FolderView({ folderId }: { folderId: string }) {
     };
     /*
      * Whether an item drags: to move it, or, one that may only be read, to copy it with Alt while
-     * something here takes a copy.
+     * something here takes a copy, looked for once a listing rather than at every selection.
      */
-    const copyLands = [...crumbs.slice(0, -1), ...rows].some(
-        (other) => other.kind === 'folder' && takes(other),
+    const { family: inFamily, editor, besideIt } = scope;
+    const copyLands = useMemo(
+        () =>
+            [...crumbs.slice(0, -1), ...rows].some(
+                (other) => other.kind === 'folder' && takes(other),
+            ),
+        // What `takes` reads; the family's own state by its values, as `scope` is made each time.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [crumbs, rows, mounts, workspaceId, editor, besideIt, inFamily?.writable, waiting],
     );
     const moves = (node: DriveNode) => {
         const may = capsOf([node]);

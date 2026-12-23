@@ -1,6 +1,6 @@
 import { recentAcross, type DriveNode } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider, queryOptions, useQuery } from '@tanstack/react-query';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 /*
@@ -116,9 +116,21 @@ vi.mock('@/components/drive/from-others', () => ({
         isEditor: () => false,
         setPreviewing: () => {},
     }),
-    FromOthers: ({ onLayer }: { onLayer: (open: boolean) => void }) => {
+    FromOthers: ({
+        others,
+        onLayer,
+        onSelect,
+    }: {
+        others: { nodes: { id: string }[] };
+        onLayer: (open: boolean) => void;
+        onSelect: (id: string, event?: object) => void;
+    }) => {
         world.layer = onLayer;
-        return null;
+        return others.nodes.map(({ id }) => (
+            <button key={id} data-other={id} onClick={(event) => onSelect(id, event)}>
+                {id}
+            </button>
+        ));
     },
 }));
 vi.mock('@/components/drive/restored-line', () => ({
@@ -552,4 +564,24 @@ test('all recent files selects nothing of From others, which isn’t there', asy
     await press('a', { metaKey: true });
     await press('Delete');
     expect(world.acted).toEqual(['trash mine']);
+});
+
+/* The rows between are Recent's, which nobody clicked: they would go to the Trash with the two. */
+test('a range between two rows of From others takes those two, though the first is in Recent as well', async () => {
+    world.families = [];
+    world.rows = [recentRow('rules', 'mine'), recentRow('mine', 'mine'), recentRow('todo', 'mine')];
+    world.others = [recentRow('rules', 'mine'), recentRow('minutes', 'sam')];
+    await show();
+    const other = (id: string) => document.querySelector(`[data-other="${id}"]`)!;
+    fireEvent.click(other('rules'));
+    fireEvent.click(other('minutes'), { shiftKey: true });
+    await press('Delete');
+    expect(world.acted).toEqual(['trash rules,minutes']);
+
+    // The same by the keys: down from the lower row, not from Recent's.
+    world.acted = [];
+    fireEvent.click(other('rules'));
+    await press('ArrowDown', { shiftKey: true });
+    await press('Delete');
+    expect(world.acted).toEqual(['trash rules,minutes']);
 });

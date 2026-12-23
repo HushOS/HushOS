@@ -369,7 +369,7 @@ function OtherRow({
 }) {
     const fileMark = <FileMark node={node} size="list" />;
     return (
-        <ContextMenu disabled={!entries}>
+        <ContextMenu disabled={!entries} onOpenChange={onMenu}>
             <ContextMenuTrigger
                 render={
                     <li
