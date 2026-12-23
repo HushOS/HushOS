@@ -1350,13 +1350,16 @@ describe('what a key change carried, and what it froze, afterwards', () => {
                 Object.assign(api, {
                     [name]: async (...input: never[]) => {
                         if (locked) sent.push(name);
-                        return call(...input).finally(async () => {
-                            if (name !== asked || locked) return;
-                            locked = true;
-                            client.close();
-                            await client.open(owner.userId);
-                            sent.length = 0;
-                        });
+                        try {
+                            return await call(...input);
+                        } finally {
+                            if (name === asked && !locked) {
+                                locked = true;
+                                client.close();
+                                await client.open(owner.userId);
+                                sent.length = 0;
+                            }
+                        }
                     },
                 });
             }
