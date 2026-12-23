@@ -161,6 +161,7 @@ export type VersionView = {
     originDropped: DroppedView | null;
     /* A key change carried its envelope as it was: it doesn't open, and no reader tries. */
     unopened?: true;
+    byLink?: true;
 };
 /*
  * A rotation dropped the record's kept origin: who the server says dropped it.
@@ -287,6 +288,7 @@ function versionView(version: VersionRow | null | undefined): VersionView | null
         rekey: versionRekey(version),
         originDropped: droppedView(version.droppedSignerId, version.originDroppedBy),
         ...(version.unopened ? { unopened: true as const } : {}),
+        ...(version.writerLink ? { byLink: true as const } : {}),
     };
 }
 export function nodeView(node: NodeRow & { currentVersion?: VersionRow | null }): NodeView {
@@ -2930,6 +2932,8 @@ function linkView(
         hasPassword: row.hasPassword,
         kdfVersion: row.kdfVersion,
         expiresAt: row.expiresAt?.toISOString() ?? null,
+        // By the rule and the clock `openedTo` counts it out (packages/db/src/drive.ts).
+        ...(row.expiresAt && row.expiresAt <= new Date() ? { ended: true as const } : {}),
         useCount: row.useCount,
         lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
         createdAt: row.createdAt.toISOString(),
@@ -3141,7 +3145,7 @@ export async function limited(what: string, most: number, during: number) {
  */
 export type VisitorVersionView = Omit<
     VersionView,
-    'createdAt' | 'signer' | 'signature' | 'rekey' | 'originDropped'
+    'createdAt' | 'signer' | 'signature' | 'rekey' | 'originDropped' | 'byLink'
 >;
 export type VisitorNodeView = Omit<
     NodeView,
@@ -3159,6 +3163,7 @@ function visitorVersion(version: VersionView): VisitorVersionView {
         signature: _signature,
         rekey: _rekey,
         originDropped: _dropped,
+        byLink: _byLink,
         ...rest
     } = version;
     return rest;

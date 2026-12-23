@@ -25,6 +25,8 @@ import { billingQueryOptions, catalogueQueryOptions } from '@/lib/billing/billin
 import { driveClient, driveError, formatBytes, invalidateFolders } from '@/lib/drive/drive';
 import { sessionNow } from '@/lib/account/device-session';
 import { drainTrash } from '@/lib/drive/trash-place';
+import { useWaitingLoss, waitingInMyTrash } from '@/lib/drive/waiting-loss';
+import { WaitingLossLine } from '@/components/drive/waiting-loss';
 import { formatQuota, storageQueryOptions, useBillingEnabled } from '@/lib/billing/queries';
 import { cue } from '@/lib/platform/sounds';
 import { onTransferEvent, transfers, useTransfers } from '@/lib/drive/transfers/transfers';
@@ -92,6 +94,7 @@ export function StorageFullDialog() {
         enabled: open,
         staleTime: 0,
     });
+    const lost = useWaitingLoss(open, undefined, waitingInMyTrash);
     const billing = useBillingEnabled();
     const catalogue = useQuery({ ...catalogueQueryOptions, enabled: open && billing });
     const summary = useQuery({ ...billingQueryOptions, enabled: open && billing });
@@ -235,9 +238,17 @@ export function StorageFullDialog() {
                                     ? 'Nothing in it'
                                     : `Frees ${formatBytes(trashBytes)}`
                         }
-                        disabled={working !== null || breakdown.isPending || trashBytes === 0n}
+                        disabled={
+                            working !== null ||
+                            breakdown.isPending ||
+                            trashBytes === 0n ||
+                            lost.state !== 'known'
+                        }
                         onClick={() => void emptyTrash()}
                     />
+                    {trashBytes > 0n && (
+                        <WaitingLossLine loss={lost} through="links to what’s in the Trash" />
+                    )}
                     <Way
                         icon={HistoryIcon}
                         label="Remove earlier versions"

@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider, queryOptions } from '@tanstack/react-
 import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import type { Pin } from '@/lib/trust/contacts';
 
 /*
@@ -39,6 +39,7 @@ const item = {
     name: 'notes.md',
     kind: 'file',
     parentId: 'root',
+    workspaceId: 'w1',
     metadata: { mime: 'text/markdown' },
     currentVersion: { id: 'v1', objectStatus: 'ready' },
 } as unknown as DriveNode;
@@ -57,7 +58,11 @@ const nodeShares = vi.fn(async (_node: DriveNode): Promise<unknown[]> => []);
 /* A family folder's item, and what this device may do there. */
 const FAMILY_WS = 'w-family';
 /* Whether that folder's family is known here yet, and who hears when it is. */
-const known = vi.hoisted(() => ({ family: true, watchers: new Set<() => void>() }));
+const known = vi.hoisted(() => ({
+    family: true,
+    refused: null as string | null,
+    watchers: new Set<() => void>(),
+}));
 const familyKnown = () => {
     known.family = true;
     for (const heard of known.watchers) heard();
@@ -223,8 +228,11 @@ vi.mock('@/lib/drive/drive', () => {
         driveClient,
         // My files' own client: the sheet asks for the item's folder's (a family folder has its own).
         clientFor: () => driveClient,
-        refuseChange: (workspaceId: string) =>
-            workspaceId === FAMILY_WS && known.family ? null : undefined,
+        refusedIn: (workspaceId: string, own: string) => {
+            if (workspaceId === own) return null;
+            const told = workspaceId === FAMILY_WS && known.family;
+            return told ? known.refused : 'HushOS is still checking this family. Try again.';
+        },
         onSpacesChanged: (heard: () => void) => {
             known.watchers.add(heard);
             return () => known.watchers.delete(heard);
@@ -1692,6 +1700,50 @@ describe('links that let people add files', () => {
         expect(screen.queryByText(/still checking this family/)).toBeNull();
         await user.click(both);
         expect(undoAddLink).toHaveBeenCalledTimes(1);
+    });
+
+    test('no link is made in a family’s folder before the family is known here', async () => {
+        known.family = false;
+        const user = userEvent.setup();
+        open(theirs);
+        const make = async (kind: 'Can view' | 'Can add files') => {
+            await vi.waitFor(async () => expect(await newLink()).toBeEnabled());
+            await user.click(await newLink());
+            await user.click(await screen.findByRole('radio', { name: kind }));
+            await user.click(screen.getByRole('button', { name: 'Make link' }));
+        };
+        await make('Can view');
+        await make('Can add files');
+        expect(await screen.findByText(/HushOS is still checking this family\./)).toBeVisible();
+        expect(createLink).not.toHaveBeenCalled();
+        expect(createAddLink).not.toHaveBeenCalled();
+        act(familyKnown);
+        await user.click(screen.getByRole('button', { name: 'Make link' }));
+        await vi.waitFor(() => expect(createAddLink).toHaveBeenCalledTimes(1));
+        await make('Can view');
+        await vi.waitFor(() => expect(createLink).toHaveBeenCalledTimes(1));
+    });
+
+    test('no link is made once the family refuses changes, before it is asked for or while it is made', async () => {
+        onTestFinished(() => void (known.refused = null));
+        const user = userEvent.setup();
+        open(theirs);
+        await vi.waitFor(async () => expect(await newLink()).toBeEnabled());
+        await user.click(await newLink());
+        await user.click(await screen.findByRole('radio', { name: 'Can add files' }));
+        known.refused = 'This folder is read-only here.';
+        const make = () => user.click(screen.getByRole('button', { name: 'Make link' }));
+        await make();
+        expect(await screen.findByText('This folder is read-only here.')).toBeVisible();
+        expect(createAddLink).not.toHaveBeenCalled();
+        known.refused = null;
+        createAddLink.mockImplementationOnce(async (_node, _choices, beforeSend) => {
+            known.refused = 'The keys of this folder changed.';
+            (beforeSend as () => void)();
+            throw new Error('It was sent.');
+        });
+        await make();
+        expect(await screen.findByText('The keys of this folder changed.')).toBeVisible();
     });
 
     test.each(['New link', 'Change link', 'Turn off link'])(

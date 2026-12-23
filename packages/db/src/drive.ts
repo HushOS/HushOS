@@ -819,6 +819,7 @@ const versionColumns = {
     droppedSignerId: fileVersions.droppedSignerId,
     originDroppedBy: fileVersions.originDroppedBy,
     unopened: fileVersions.unopened,
+    writerLink: fileVersions.writerLink,
 };
 /*
  * What every write that sets a record's envelope outside a rotation clears: the
@@ -912,6 +913,8 @@ export type VersionRow = {
     originDroppedBy: string | null;
     /* A key change carried its envelope as it was: no reader tries it. */
     unopened: boolean;
+    /* The link it was sent through; null for one an account wrote. */
+    writerLink: string | null;
     status: 'pending' | 'ready' | 'purged';
     /* Suite 1 only; null under suite 2, where the envelope carries it. */
     plaintextSize: bigint | null;

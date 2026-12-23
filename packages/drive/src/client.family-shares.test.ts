@@ -268,7 +268,14 @@ describe('who can open a family’s folder', () => {
     test('by the family’s own signed list, also when the server names nobody', async () => {
         const h = harness({ mine: SHARE.entry, more: { ...listing, ...none } });
         expect(await h.client.whoCanOpen({ id: N1, workspaceId: WS })).toEqual([
-            { kind: 'person', id: GRANTEE, email: null, shares: [] },
+            {
+                kind: 'person',
+                id: GRANTEE,
+                email: null,
+                shares: [],
+                served: false,
+                noted: true,
+            },
         ]);
     });
 

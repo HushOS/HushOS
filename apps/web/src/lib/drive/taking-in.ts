@@ -1,0 +1,325 @@
+import { uploadAudienceDigest } from '@hushos/crypto/backup-record';
+import { checkName } from '@hushos/crypto/drive';
+import type { TakenIn, WaitingFile } from '@hushos/drive/add-links-client';
+import { DriveApiError, type WaitingFilesView } from '@hushos/drive/api';
+import type { DriveNode } from '@hushos/drive/client';
+import { audienceSaid, openerEntry, type Opener } from '@hushos/drive/openers';
+
+/*
+ * Taking in what came through this person's links that let people add files
+ * (docs/editable-links-design.md 3): looked for in rounds, each file put into the folder its link is
+ * on, or set aside with why it can't be. Kept free of the app's Drive client (lib/drive/arrivals.ts
+ * gives it what it asks through), so what is asked of whom is tested without one.
+ */
+
+export type FolderAt = { workspaceId: string; folderId: string };
+/* A file's: its object's id is unique among all the drives. */
+type Aside = FolderAt & {
+    file: WaitingFile;
+    /* `linkFolderId`: the folder its link is on, whatever other one was chosen since. */
+    linkFolderId: string;
+};
+export type AsideFile = Aside &
+    (
+        | {
+              /*
+               * `unopened`: the link's keys don't open on this device, which says nothing of the file.
+               * `damaged`: the file itself. `folder`: it is fine, and the folder can't take it.
+               */
+              why: 'unopened' | 'damaged' | 'folder';
+          }
+        /* Somebody can open the folder whom none of this account's devices noted: asked about first. */
+        | { why: 'seen'; by: Opener[] }
+    );
+export type Arrivals = {
+    /* How many files are being added, by folder. */
+    adding: ReadonlyMap<string, number>;
+    aside: readonly AsideFile[];
+};
+export const NO_ARRIVALS: Arrivals = { adding: new Map(), aside: [] };
+
+type Opened = Extract<WaitingFile, { error?: undefined }>;
+type Page = { files: WaitingFile[]; links: WaitingFilesView['links']; after: string | null };
+type Into = Pick<DriveNode, 'id' | 'workspaceId' | 'keyEpoch' | 'frozen'>;
+export type TakingInParts = {
+    /* The session the round began in is still the one here. */
+    stands: () => boolean;
+    waiting: (after?: string) => Promise<Page>;
+    /* Whether this device may add to that drive now. While it may not, what is for it waits unsaid. */
+    writable: (workspaceId: string) => boolean;
+    /* The folder as the server has it now, whether it and all above it open here, and the names in it. */
+    folder: (at: FolderAt) => Promise<{ folder: Into; opens: boolean; names: Set<string> }>;
+    openers: (folder: Into) => Promise<Opener[]>;
+    groupOf: (workspaceId: string) => string | null;
+    /* Reads the last piece of it: false for a damaged one, and it throws where that couldn't be told. */
+    prove: (file: Opened) => Promise<boolean>;
+    takeIn: (
+        folder: Into,
+        files: { file: Opened; name: string }[],
+        audience: string,
+        /* Throws where nothing may be sent any more: asked as the request leaves. */
+        beforeSend: () => void,
+    ) => Promise<TakenIn[]>;
+    freeName: (name: string, taken: Set<string>) => string;
+    /* Files landed in it. */
+    landed: (folder: Into) => void;
+};
+
+/* What a file is called whose sender's page gave it no name an item may have. */
+export const NAMELESS = 'Unnamed file';
+/* Read at once, each up to 8 MB. */
+const PROVEN_AT_ONCE = 3;
+
+/* What the folder can't take, now or later; the rest is worth another try by itself. */
+const NOT_THERE = new Set(['not-found', 'frozen', 'too-deep', 'policy']);
+
+const objectOf = ({ file }: Pick<Aside, 'file'>) => file.file.objectId;
+/*
+ * Those that are answered together: one folder's, for one reason, and where it is who can open it, for
+ * the very same people. `key` names all of that, whichever files there are.
+ */
+export function asideGroups(aside: readonly AsideFile[]) {
+    const groups = new Map<string, AsideFile[]>();
+    for (const one of aside) {
+        const by = one.why === 'seen' ? one.by.map(openerEntry).sort() : [];
+        const key = [one.why, one.folderId, ...by].join(' ');
+        groups.set(key, [...(groups.get(key) ?? []), one]);
+    }
+    return [...groups].map(([key, files]) => ({ key, files }));
+}
+/* Whether these are the same files, in whatever order. */
+export const sameFiles = (one: readonly AsideFile[], other: readonly AsideFile[]) =>
+    one.length === other.length &&
+    one.every((file) => other.some((also) => objectOf(also) === objectOf(file)));
+
+/*
+ * Deletes these for good, one after another. `refused` is asked before each and again as its request
+ * leaves: what it answers is why nothing more goes. Nothing goes, nor is said, once the session is over.
+ */
+export async function deleteEach(
+    files: readonly AsideFile[],
+    parts: {
+        stands: () => boolean;
+        refused: (workspaceId: string) => string | null;
+        remove: (file: AsideFile, beforeSend: () => void) => Promise<void>;
+        gone: (file: AsideFile) => void;
+    },
+) {
+    for (const one of files) {
+        const check = () => {
+            const refused = parts.refused(one.workspaceId);
+            if (!parts.stands() || refused) throw new Error(refused ?? 'This session is over.');
+        };
+        try {
+            check();
+            await parts.remove(one, check);
+        } catch (error) {
+            if (!parts.stands()) return;
+            throw error;
+        }
+        if (!parts.stands()) return;
+        parts.gone(one);
+    }
+}
+
+export function createTakingIn(changed: (now: Arrivals) => void) {
+    let now = NO_ARRIVALS;
+    /* What the person said, for as long as the page is open: where a file goes instead, by object, */
+    const instead = new Map<string, FolderAt>();
+    /* and who may see what comes into a folder. */
+    const agreed = new Map<string, Set<string>>();
+
+    function show(next: Partial<Arrivals>) {
+        now = { ...now, ...next };
+        changed(now);
+    }
+    function setAside(files: AsideFile[]) {
+        const ids = new Set(files.map(objectOf));
+        show({ aside: [...now.aside.filter((one) => !ids.has(objectOf(one))), ...files] });
+    }
+    const settled = (ids: ReadonlySet<string>) => {
+        if (now.aside.some((one) => ids.has(objectOf(one))))
+            show({ aside: now.aside.filter((one) => !ids.has(objectOf(one))) });
+    };
+    function adding(folderId: string, by: number) {
+        const count = (now.adding.get(folderId) ?? 0) + by;
+        const next = new Map(now.adding);
+        if (count > 0) next.set(folderId, count);
+        else next.delete(folderId);
+        show({ adding: next });
+    }
+
+    /* Looks through all that waits, once. */
+    async function round(parts: TakingInParts) {
+        const listed = new Set<string>();
+        let after: string | undefined;
+        do {
+            const page = await parts.waiting(after);
+            if (!parts.stands()) return;
+            const links = new Map(page.links.map((link) => [link.id, link]));
+            const places = new Map<string, { at: FolderAt; files: Aside[] }>();
+            for (const file of page.files) {
+                const link = links.get(file.file.linkId);
+                // For a folder in the Trash it waits unsaid: until the folder is back, or is deleted
+                // for good, which deletes both.
+                if (!link || link.trashed.length) continue;
+                const linkFolderId = link.nodeId;
+                listed.add(file.file.objectId);
+                const at = instead.get(file.file.objectId) ?? {
+                    workspaceId: file.workspaceId,
+                    folderId: linkFolderId,
+                };
+                const place = places.get(at.folderId) ?? { at, files: [] };
+                place.files.push({ ...at, file, linkFolderId });
+                places.set(at.folderId, place);
+            }
+            for (const { at, files } of places.values()) {
+                await into(parts, at, files);
+                if (!parts.stands()) return;
+            }
+            after = page.after ?? undefined;
+        } while (after);
+        // Taken in or deleted by another device or tab.
+        settled(new Set(now.aside.map(objectOf).filter((id) => !listed.has(id))));
+    }
+
+    /* One folder's share of a page. */
+    async function into(parts: TakingInParts, at: FolderAt, files: Aside[]) {
+        // Not to be changed from here now: nothing is done with them, nor asked about them.
+        if (!parts.writable(at.workspaceId)) return settled(new Set(files.map(objectOf)));
+        const before = new Map(now.aside.map((one) => [objectOf(one), one.why]));
+        const broken = files.filter(({ file }) => file.error !== undefined);
+        if (broken.length)
+            setAside(
+                broken.map((one) => ({
+                    ...one,
+                    why: one.file.error === 'link' ? 'unopened' : 'damaged',
+                })),
+            );
+        const sound = files.filter(
+            (one) => one.file.error === undefined && before.get(objectOf(one)) !== 'damaged',
+        );
+        if (!sound.length) return;
+        // What was set aside before is tried again without a word.
+        const fresh = sound.filter((one) => !before.has(objectOf(one))).length;
+        if (fresh) adding(at.folderId, fresh);
+        try {
+            await take(parts, at, sound);
+        } catch {
+            // No answer, or not now: at the next round.
+        } finally {
+            if (fresh) adding(at.folderId, -fresh);
+        }
+    }
+    async function take(parts: TakingInParts, at: FolderAt, files: Aside[]) {
+        // Not one the person sent elsewhere since: the round they asked for takes it there.
+        const stillHere = (one: Aside) =>
+            (instead.get(objectOf(one)) ?? one).folderId === at.folderId;
+        const cantHold = () =>
+            setAside(files.filter(stillHere).map((one) => ({ ...one, why: 'folder' as const })));
+        let there;
+        try {
+            there = await parts.folder(at);
+        } catch (error) {
+            if (error instanceof DriveApiError && error.status === 404 && parts.stands())
+                cantHold();
+            throw error;
+        }
+        const { folder, opens, names } = there;
+        if (!parts.stands()) return;
+        if (folder.frozen || !opens) return cantHold();
+
+        const openers = await parts.openers(folder);
+        if (!parts.stands()) return;
+        const by = openers.filter(
+            (opener) =>
+                opener.served && !opener.noted && !agreed.get(folder.id)?.has(openerEntry(opener)),
+        );
+        if (by.length)
+            return setAside(files.filter(stillHere).map((one) => ({ ...one, why: 'seen', by })));
+
+        const whole: (Aside & { file: Opened; name: string })[] = [];
+        const nameless: AsideFile[] = [];
+        for (const one of await proven(parts, files)) {
+            const name = parts.freeName(one.file.opened.name ?? NAMELESS, names);
+            try {
+                names.add(checkName(name));
+                whole.push({ ...one, name });
+            } catch {
+                nameless.push({ ...one, why: 'folder' });
+            }
+        }
+        if (nameless.length) setAside(nameless);
+        if (!whole.length || !parts.stands()) return;
+        const answers = await parts.takeIn(
+            folder,
+            whole.map(({ file, name }) => ({ file, name })),
+            uploadAudienceDigest(audienceSaid(openers, parts.groupOf(folder.workspaceId))),
+            () => {
+                if (!parts.stands() || !parts.writable(at.workspaceId) || !whole.every(stillHere))
+                    throw new Error('This changed meanwhile.');
+            },
+        );
+        if (!parts.stands()) return;
+        const done = new Set<string>();
+        const refused: AsideFile[] = [];
+        for (const [index, answer] of answers.entries()) {
+            const one = whole[index]!;
+            if (answer.status === 'unsealed') refused.push({ ...one, why: 'folder' });
+            else if (answer.status !== 'refused') done.add(objectOf(one));
+            else if (NOT_THERE.has(answer.code)) refused.push({ ...one, why: 'folder' });
+            else if (answer.code === 'invalid') refused.push({ ...one, why: 'damaged' });
+        }
+        settled(done);
+        if (refused.length) setAside(refused);
+        if (answers.some(({ status }) => status === 'taken')) parts.landed(folder);
+    }
+    /* Those whose sizes hold; a damaged one is set aside, and one that couldn't be read waits. */
+    async function proven(parts: TakingInParts, files: Aside[]) {
+        const verdicts: (boolean | null)[] = [];
+        let next = 0;
+        await Promise.all(
+            Array.from({ length: PROVEN_AT_ONCE }, async () => {
+                while (next < files.length && parts.stands()) {
+                    const index = next++;
+                    verdicts[index] = await parts
+                        .prove(files[index]!.file as Opened)
+                        .catch(() => null);
+                }
+            }),
+        );
+        if (!parts.stands()) return [];
+        const damaged = files.filter((_, index) => verdicts[index] === false);
+        if (damaged.length) setAside(damaged.map((one) => ({ ...one, why: 'damaged' })));
+        return files
+            .filter((_, index) => verdicts[index] === true)
+            .map((one) => ({ ...one, file: one.file as Opened }));
+    }
+
+    return {
+        round,
+        /* Where these go at the next round. A folder of the drive they were sent to. */
+        choose(files: readonly AsideFile[], at: FolderAt) {
+            for (const one of files)
+                if (one.workspaceId === at.workspaceId) instead.set(objectOf(one), at);
+        },
+        /* Whoever these were set aside for may see what comes into their folder. */
+        agree(files: readonly AsideFile[]) {
+            for (const one of files)
+                if (one.why === 'seen')
+                    agreed.set(
+                        one.folderId,
+                        new Set([...(agreed.get(one.folderId) ?? []), ...one.by.map(openerEntry)]),
+                    );
+        },
+        /* Deleted for good. */
+        gone: (files: readonly AsideFile[]) => settled(new Set(files.map(objectOf))),
+        /* A lock or a sign-out. */
+        forget() {
+            instead.clear();
+            agreed.clear();
+            now = NO_ARRIVALS;
+            changed(now);
+        },
+    };
+}
