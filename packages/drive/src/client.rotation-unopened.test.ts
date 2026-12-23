@@ -7,8 +7,8 @@ import {
     openIdentityEncryptionKey,
     openIdentityKemKey,
 } from '@hushos/crypto/identity';
+import { openShareKey } from '@hushos/crypto/shares';
 import { generateKey, openNodeKey, wrapNodeKey } from '../../crypto/src/drive/drive';
-import { openShareKey } from '../../crypto/src/drive/shares';
 import { createWorkspaceGrant, openWorkspaceKey } from '../../crypto/src/drive/workspace';
 import { db } from '../../db/src/client';
 import { metadataStatement } from '../../db/src/signatures';
@@ -1788,5 +1788,23 @@ describe('a change begun before a stop', () => {
         // Over: asked once more, as after another tab finished it, there is nothing left to do.
         expect(await client.rotateSince(shared, stop)).toBeNull();
         expect(await lastTarget()).toBe(own);
+    });
+
+    /* Left half-way by a tab that closed, and the server starts none beside it. */
+    test('of another item is finished first too', async () => {
+        const [plans, trips] = [await folder(shared, 'Plans'), await folder(shared, 'Trips')];
+        const left = await browser(await unlocked());
+        left.hooks.beforeBatch = async () => {
+            throw new TypeError('Failed to fetch');
+        };
+        await expect(left.client.rotate(plans)).rejects.toThrow('Failed');
+        const before = await lastTarget();
+        const { client } = await browser(await unlocked());
+        await client.rotateSince(trips, stopped());
+        expect(await running()).toBeNull();
+        expect(await lastTarget()).toBeGreaterThan(before);
+        expect(await rekeyed(plans)).toEqual([]);
+        expect((await rowNow(plans.id)).key_epoch).toBe(before);
+        expect((await rowNow(trips.id)).key_epoch).toBe(await lastTarget());
     });
 });

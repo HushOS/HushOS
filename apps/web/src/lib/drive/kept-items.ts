@@ -11,7 +11,7 @@ import {
     onKeptSaid,
     onSpaceForgotten,
 } from '@/lib/drive/drive';
-import { folderWalkLock, folderWalkLockIfFree } from '@/lib/drive/folder-walk-lock';
+import { folderWalkLock } from '@/lib/drive/folder-walk-lock';
 import { forgetRestoredIn, noteRestored } from '@/lib/drive/restored';
 import { changeKeysInTurn, countFinishedRotation } from '@/lib/drive/rotation';
 
@@ -183,7 +183,7 @@ async function look(workspaceId: string, drive: Drive) {
     const options = {
         stands,
         onRestored: noteRestored,
-        changeKeys: (node: NodeView) => changeKeys(client, node),
+        changeKeys: (node: NodeView) => changeKeys(client, node, stands),
     };
     try {
         const known = new Map(Object.entries(checked.left));
@@ -226,11 +226,15 @@ async function look(workspaceId: string, drive: Drive) {
     }
 }
 /* New keys for one item, behind whatever this browser is walking in that drive already. */
-async function changeKeys(client: DriveClient, node: NodeView) {
-    const work = () => client.changeKeptKeys(node);
-    if (groupOfSpace(node.workspaceId) === null)
-        return changeKeysInTurn(() => folderWalkLockIfFree(node.workspaceId, work));
-    const outcome = await folderWalkLock(node.workspaceId, work);
+async function changeKeys(client: DriveClient, node: NodeView, stands: () => boolean) {
+    const walk = () =>
+        folderWalkLock(node.workspaceId, async () => {
+            // The wait may have been long: locked by then, nothing of it goes to the server.
+            if (!stands()) throw new Error('Unlock your account first.');
+            return client.changeKeptKeys(node);
+        });
+    if (groupOfSpace(node.workspaceId) === null) return changeKeysInTurn(walk);
+    const outcome = await walk();
     if (outcome === 'rekeyed') countFinishedRotation();
     return outcome;
 }

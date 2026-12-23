@@ -6750,7 +6750,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /*
      * The change of an item's keys that a stop of someone's access owes. Only one that started after
      * the stop landed is it: one running by then may have given the item's new key to them already,
-     * so that one is finished first and a new one follows, as on the phones. `started` is set once the
+     * so that one is finished first and a new one follows, as on the phones. So is another item's,
+     * left half-way by a tab that closed: the server starts none beside it. `started` is set once the
      * server has the one of this stop, and kept by the caller until it is through. Null when that one
      * runs no more: another tab or device finished it.
      */
@@ -6760,12 +6761,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     ) {
         const startedIn = session;
         const running = await runningNow(node.workspaceId);
-        const same = running?.nodeId === node.id;
         // One change runs at a time: of this item, it is the stop's own by now, or a later one.
-        if (stop.started) return same ? resumeRotation() : null;
-        if (same) await resumeRotation();
+        if (stop.started) return running?.nodeId === node.id ? resumeRotation() : null;
+        if (running) await resumeRotation();
         // Locked meanwhile: nothing is started for whoever comes next.
         if (session !== startedIn) throw new Error('Unlock your account first.');
+        // What the server named of the drive just now is filed first: the write gate starts nothing before.
+        await admitQueued(node.workspaceId);
         return rotate(node, undefined, () => (stop.started = true));
     }
     /*

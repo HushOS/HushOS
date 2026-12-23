@@ -9,7 +9,7 @@ import { toast } from '@/components/ui/toast';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
 import { driveClient, driveError, driveKeys, folderQueryOptions } from '@/lib/drive/drive';
-import { folderWalkLockIfFree } from '@/lib/drive/folder-walk-lock';
+import { folderWalkLock } from '@/lib/drive/folder-walk-lock';
 import { newlyUnopened, unopenedWords } from '@/lib/drive/unopened-items';
 
 /*
@@ -26,10 +26,11 @@ let finished = 0;
  * Puts `work` behind whatever key change this tab is walking, and empties the queue when the last
  * one ends, only if nothing was queued after it: until then rotationSettled must wait for that one,
  * or a link made meanwhile is sealed under the key it replaces, and stops with it. Emptied, a later
- * opening of Drive (after a lock and an unlock, say) resumes what is pending again.
+ * opening of Drive (after a lock and an unlock, say) resumes what is pending again. One that failed
+ * holds up nothing behind it.
  */
 function enqueue(work: () => Promise<void>) {
-    const tail: Promise<void> = (running ?? Promise.resolve()).then(work).finally(() => {
+    const tail: Promise<void> = (running ?? Promise.resolve()).then(work, work).finally(() => {
         if (running === tail) running = null;
     });
     running = tail;
@@ -85,10 +86,13 @@ function untilShownAndOnline() {
     });
 }
 
-/* One tab at a time walks this drive's keys: `busy` while another does. */
+/*
+ * One tab at a time walks this drive's keys, and the others wait: a share or a link made here meanwhile
+ * goes out once this tab's own change is through, under the new key.
+ */
 function walk(change: KeyChange) {
-    return folderWalkLockIfFree(change.workspaceId, async () => {
-        // The browser grants it a moment later: locked by then, nothing of it goes to the server.
+    return folderWalkLock(change.workspaceId, async () => {
+        // The wait may have been long: locked by then, nothing of it goes to the server.
         if (!change.stands()) throw new Error('Unlock your account first.');
         return change.work();
     });
@@ -135,16 +139,8 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
     const stands = (change.stands = sessionNow());
     for (const left of [unsent, waiting])
         for (const older of left) if (covers(change, older)) left.delete(older);
-    let busy = false;
     try {
-        const result = await walk(change);
-        busy = result === 'busy';
-        if (busy) {
-            // Not a try: looked at again after the same pause, and nothing is said.
-            if (unstarted(change)) unsent.add(change);
-            const pause = Math.max(attempt - 1, 0);
-            tryLater(queryClient, change, { pause, whenShown: true, attempt });
-        } else if (result) countFinishedRotation();
+        if (await walk(change)) countFinishedRotation();
     } catch (error) {
         if (signedOut()) return;
         if (unstarted(change)) {
@@ -180,36 +176,31 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
                 description: `${driveError(error)} HushOS tries again shortly.`,
             });
         }
-        const whenShown = attempt >= RETRY_DELAYS_MS.length;
-        tryLater(queryClient, change, { pause: attempt, whenShown, attempt: attempt + 1 });
+        tryLater(queryClient, change, attempt);
     } finally {
         // Every envelope under the root changed: listings and shares are stale.
-        if (!busy) await queryClient.invalidateQueries({ queryKey: driveKeys.all });
+        await queryClient.invalidateQueries({ queryKey: driveKeys.all });
     }
 }
 
 /*
- * Queues the change once more after a pause, and `whenShown` only while the tab is shown and online.
- * Whether it is still wanted, and may go now, is asked as its turn comes: another walk may have been
- * ahead of it for minutes.
+ * Queues the change once more after the pause that `attempt` earned. Whether it is still wanted, and may
+ * go now, is asked as its turn comes: another walk may have been ahead of it for minutes.
  */
-function tryLater(
-    queryClient: QueryClient,
-    change: KeyChange,
-    { pause, whenShown, attempt }: { pause: number; whenShown: boolean; attempt: number },
-) {
-    const ready = () => !whenShown || shownAndOnline();
+function tryLater(queryClient: QueryClient, change: KeyChange, attempt: number) {
+    const longest = RETRY_DELAYS_MS.length - 1;
+    const ready = () => attempt <= longest || shownAndOnline();
     const { stands } = change;
     waiting.add(change);
     const queue = () =>
         void enqueue(async () => {
             if (!stands() || !waiting.has(change)) return;
-            if (ready()) await quietly(queryClient, change, attempt);
+            if (ready()) await quietly(queryClient, change, attempt + 1);
             else void untilShownAndOnline().then(queue);
         });
     setTimeout(
         () => (ready() ? queue() : void untilShownAndOnline().then(queue)),
-        RETRY_DELAYS_MS[Math.min(pause, RETRY_DELAYS_MS.length - 1)],
+        RETRY_DELAYS_MS[Math.min(attempt, longest)],
     );
 }
 
@@ -244,9 +235,9 @@ export function rotateAfterRevoke(queryClient: QueryClient, node: DriveNode) {
 
 export const CHANGED_SINCE_SHOWN = 'This item changed. Look at it again, then share it.';
 
-/* Settles when any rotation this tab started has finished; at once when none has. */
-export function rotationSettled(): Promise<unknown> {
-    return running ?? Promise.resolve();
+/* Settles when any rotation this tab started has ended, however it did; at once when none runs. */
+export async function rotationSettled(): Promise<void> {
+    await running?.catch(() => {});
 }
 
 /*
@@ -272,8 +263,8 @@ export async function currentNode(queryClient: QueryClient, node: DriveNode): Pr
 
 /*
  * On opening Drive: a rotation left unfinished, by this tab or another device, then the stops of this
- * account's that this tab knows no change was started for. One of the item whose change is running
- * finishes that itself, before its own.
+ * account's that this tab knows no change was started for. Each of those finishes whatever runs
+ * itself, before its own.
  */
 export function resumePendingRotation(queryClient: QueryClient) {
     const account = here();
@@ -285,7 +276,7 @@ export function resumePendingRotation(queryClient: QueryClient) {
     );
     for (const change of left) unsent.delete(change);
     const resumed = pending && !running ? pending.nodeId : null;
-    if (resumed && !left.some((change) => change.nodeId === resumed)) {
+    if (resumed && !left.length) {
         const { workspaceId } = driveClient.workspace;
         const change = keyChange(
             { id: resumed, workspaceId },

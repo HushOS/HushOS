@@ -1554,6 +1554,22 @@ describe('the drive asked for again, to take up a key change', () => {
         expect(startRotation).not.toHaveBeenCalled();
     });
 
+    /* The server's answer names changes this page hasn't read, which hold every write back. */
+    test('a stop reads what the server names before it starts its change', async () => {
+        const held: (string | null)[] = [];
+        const { client, at } = await built({
+            startRotation: async () => {
+                held.push(client.writeRefusal(WS, null));
+                throw new Error('Asked, and enough.');
+            },
+        });
+        at.head = 5;
+        at.answer = async () => ({ ...view('saved'), changeSeq: 5 });
+        const item = { id: 'notes', workspaceId: WS, kind: 'file', parentId: 'root' } as const;
+        await expect(client.rotateSince(item, { started: false })).rejects.toThrow('enough');
+        expect(held).toEqual([null]);
+    });
+
     test('a new grant has the drive drawn again under it', async () => {
         const { client, at, opened } = await built();
         const told: unknown[] = [];

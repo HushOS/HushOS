@@ -10,17 +10,3 @@ export function folderWalkLock<T>(workspaceId: string, work: () => Promise<T>): 
         return navigator.locks.request(`hushos-area-walk:${workspaceId}`, work) as Promise<T>;
     return work();
 }
-
-/*
- * The same, never waited for: `busy` at once while another tab walks. What waits here holds up this
- * tab's shares and links too (rotationSettled), and a browser may stop the other tab for hours.
- */
-export function folderWalkLockIfFree<T>(workspaceId: string, work: () => Promise<T>) {
-    if (typeof navigator !== 'undefined' && navigator.locks)
-        return navigator.locks.request(
-            `hushos-area-walk:${workspaceId}`,
-            { ifAvailable: true },
-            async (lock) => (lock ? work() : ('busy' as const)),
-        ) as Promise<T | 'busy'>;
-    return work();
-}

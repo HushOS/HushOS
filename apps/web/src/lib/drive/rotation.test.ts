@@ -42,11 +42,12 @@ const clients = vi.hoisted(() => ({
             _onProgress?: undefined,
             _onStarted?: () => void,
         ): Promise<unknown> => null,
-        /* As the client's: one running already is finished first, and the stop's own is started after it. */
+        /* As the client's: whatever runs is finished first, and the stop's own is started after it. */
         rotateSince: async (node: { id: string }, stop: { started: boolean }): Promise<unknown> => {
-            const same = clients.personal.pendingRotation()?.nodeId === node.id;
-            if (stop.started) return same ? clients.personal.resumeRotation() : null;
-            if (same) await clients.personal.resumeRotation();
+            const running = clients.personal.pendingRotation();
+            if (stop.started)
+                return running?.nodeId === node.id ? clients.personal.resumeRotation() : null;
+            if (running) await clients.personal.resumeRotation();
             return clients.personal.rotate(node, undefined, () => (stop.started = true));
         },
     },
@@ -148,9 +149,10 @@ describe('a key change queued behind one resumed on opening Drive', () => {
         let endResumed!: () => void;
         let endQueued!: () => void;
         let queuedStarted = false;
-        clients.personal.pendingRotation = () => ({ nodeId: 'another' });
+        let pending: { nodeId: string } | null = { nodeId: 'another' };
+        clients.personal.pendingRotation = () => pending;
         clients.personal.resumeRotation = () =>
-            new Promise((resolve) => (endResumed = () => resolve(null)));
+            new Promise((resolve) => (endResumed = () => resolve((pending = null))));
         clients.personal.rotate = async () => {
             queuedStarted = true;
             await new Promise<void>((resolve) => (endQueued = resolve));
@@ -576,26 +578,23 @@ describe('a key change that goes on failing on a page left open', () => {
         expect(server.asked - asked).toBeLessThanOrEqual(6);
     });
 
-    /* The browser's locks, one of them held by another tab until `free`. */
+    /* The browser's locks, one of them held by another tab until `free`: whoever asks waits for it. */
     function otherTab() {
-        const held = { busy: true, asked: 0, free: () => void (held.busy = false) };
+        let free!: () => void;
+        const over = new Promise<void>((resolve) => (free = resolve));
+        const held = { asked: 0, free };
         vi.stubGlobal('navigator', {
             get onLine() {
                 return page.online;
             },
             locks: {
-                request: async (
-                    name: string,
-                    options: { ifAvailable?: boolean },
-                    work: (lock: object | null) => Promise<unknown>,
-                ) => {
-                    expect(options).toEqual({ ifAvailable: true });
+                request: async (name: string, work: (lock: object) => Promise<unknown>) => {
                     held.asked++;
-                    return work(name.endsWith(FAMILY) || name.endsWith('mine') ? free() : {});
+                    if (name.endsWith(FAMILY) || name.endsWith('mine')) await over;
+                    return work({});
                 },
             },
         });
-        const free = () => (held.busy ? null : {});
         return held;
     }
     const counted = () => Number(document.documentElement.dataset.keyRotations ?? 0);
@@ -618,8 +617,6 @@ describe('a key change that goes on failing on a page left open', () => {
             await vi.advanceTimersByTimeAsync(30 * MINUTE);
             expect(tab.asked).toBeGreaterThan(0);
             expect(server.asked).toBe(asked);
-            // Nor does it hold up this tab's own shares and links for as long.
-            await rotationSettled();
             server.running = false;
             tab.free();
             await vi.advanceTimersByTimeAsync(60 * MINUTE);
@@ -642,41 +639,49 @@ describe('a key change that goes on failing on a page left open', () => {
         if (opened) resumePendingRotation(queryClient());
         await vi.advanceTimersByTimeAsync(5 * MINUTE);
         expect(server.rekeyed).toBe(0);
-        // Closed half way. Looking whether it is free cost nothing, so the pause hasn't grown.
+        // Closed half way.
         tab.free();
-        await vi.advanceTimersByTimeAsync(30_000);
+        await vi.advanceTimersByTimeAsync(1_000);
         expect(server.rekeyed).toBe(1);
     });
 
-    test('a stop made while another tab is walking waits for it, and starts its own then', async () => {
+    /* A share made here meanwhile would be sealed under the key that goes, and end with it. */
+    test('a stop made while another tab is walking waits for it, starts its own at once then, and a share after that', async () => {
         const server = refusing();
         server.served = true;
         const tab = otherTab();
         void rotateAfterRevoke(queryClient(), stale);
+        let shared = 0;
+        void currentNode(queryClient(), stale).then(() => (shared = server.rekeyed));
         await vi.advanceTimersByTimeAsync(5 * MINUTE);
         expect(server.started).toBe(0);
         expect(said).toEqual([]);
         tab.free();
-        await vi.advanceTimersByTimeAsync(MINUTE);
+        await vi.advanceTimersByTimeAsync(1);
         expect(server).toMatchObject({ started: 1, rekeyed: 1 });
+        expect(shared).toBe(1);
     });
 
-    test('looks for another tab’s end only while the page is shown', async () => {
+    test('is tried again though another change of this tab, ahead of it, came to nothing', async () => {
         const server = refusing();
-        server.served = server.running = true;
-        const tab = otherTab();
-        resumePendingRotation(queryClient());
+        void rotateAfterRevoke(queryClient(), stale);
+        await vi.advanceTimersByTimeAsync(1_000);
+        server.served = true;
+        let fails!: () => void;
+        const ahead = changeKeysInTurn(
+            () => new Promise((_, reject) => (fails = () => reject(new Error('Failed to fetch')))),
+        );
+        const refused = expect(ahead).rejects.toThrow('Failed to fetch');
+        // Nor is a share that waits for it refused with its words.
+        const shared = currentNode(queryClient(), stale);
+        shared.catch(() => {});
         await vi.advanceTimersByTimeAsync(MINUTE);
-        const looked = tab.asked;
-        page.shown = false;
-        tab.free();
-        await vi.advanceTimersByTimeAsync(60 * MINUTE);
-        expect(tab.asked).toBe(looked);
-        expect(server.asked).toBe(0);
-        page.shown = true;
-        document.dispatchEvent(new Event('visibilitychange'));
+        expect(server.rekeyed).toBe(0);
+        fails();
+        await refused;
         await vi.advanceTimersByTimeAsync(1_000);
         expect(server.rekeyed).toBe(1);
+        expect((await shared).keyEpoch).toBe(clients.epoch);
     });
 
     /* The browser answers a moment after it was asked, and the account may be locked by then. */
@@ -691,9 +696,9 @@ describe('a key change that goes on failing on a page left open', () => {
         vi.stubGlobal('navigator', {
             onLine: true,
             locks: {
-                request: async (...given: Parameters<typeof request>) => {
+                request: async (name: string, work: () => Promise<unknown>) => {
                     if (account.unlocked) lock();
-                    return request(...given);
+                    return request(name, work);
                 },
             },
         });
