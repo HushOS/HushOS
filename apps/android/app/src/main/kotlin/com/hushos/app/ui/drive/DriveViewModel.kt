@@ -6,6 +6,7 @@ import com.hushos.app.data.families.familyItemNamed
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.asAndroidBitmap
 import android.app.Application
 import android.content.Context
 import android.net.Uri
@@ -521,6 +522,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private var sharesEnded: Set<ShareCopies.Place> = emptySet()
     /* Those of them the app has told of, and what it named: whatever else was open through that share closes without a second notice. */
     private var endedTold: Set<ShareCopies.Place> = emptySet()
+    /* The pictures opened last; they go with the vault, and when the app leaves the screen. */
+    private val lastPictures = com.hushos.app.ui.viewers.LastPictures()
+    private val leavesScreen = object : android.content.ComponentCallbacks2 {
+        override fun onTrimMemory(level: Int) { if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) lastPictures.clear() }
+        override fun onConfigurationChanged(newConfig: android.content.res.Configuration) = Unit
+        @Deprecated("Deprecated in Java") override fun onLowMemory() = lastPictures.clear()
+    }
     private var vault: Vault? = null
         set(value) {
             // Its session ended or was replaced: the drive's load of it stops, and nothing here holds it (its keys, its tree,
@@ -532,6 +540,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 sharesEnded = emptySet()
                 endedTold = emptySet()
                 endQuestions = EndQuestions()
+                lastPictures.clear()
                 _state.update { it.copy(adding = emptyList(), creating = emptyList(), ahead = emptyMap()) }
             }
             field = value
@@ -1632,6 +1641,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // The model going (not a rotation, which keeps it): the editor's session closes, its text and its work with it.
         endTextEdit()
         runCatching { connectivity.unregisterNetworkCallback(network) }
+        context.unregisterComponentCallbacks(leavesScreen)
         super.onCleared()
     }
 
@@ -2247,6 +2257,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (vault !== from) return
         val copied = undecided[item] == true
         closeOpened(setOf(item))
+        lastPictures.dropUnless { ShareCopies.Place(it.workspace, it.node) != item }
         undecided = undecided - item
         foldersOnScreen?.folders?.forEach { if (it.place == item && it.through != null) it.ended = true }
         if (copied) forgetCopies(setOf(item)) { vault === from }
@@ -2287,6 +2298,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         undecided = unsure.associateWith { undecided[it] == true || it in look.copies }
         closeOpened(certain.toSet())
         settleFolders()
+        // What the last pictures were of goes with its share too.
+        lastPictures.dropUnless { it.workspace.equals(from?.ownWorkspaceId, ignoreCase = true) || it.mark.family || within(now, ShareCopies.Place(it.workspace, it.node), from) }
         forgetCopies(look.copies.filterNotTo(HashSet()) { it in undecided || within(now, it, from) }) { vault === from }
     }
 
@@ -4506,6 +4519,21 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      */
     private val viewerMarks = java.util.concurrent.ConcurrentLinkedQueue<Pair<Long, com.hushos.app.data.vault.ViewerMark>>()
 
+    /* This file's picture as this row has it, if it was among the last opened and its read still stands. */
+    fun lastPicture(item: Opened, viewing: com.hushos.app.ui.viewers.Viewing): androidx.compose.ui.graphics.ImageBitmap? {
+        if (com.hushos.app.ui.viewers.ViewerPages.key(item) in viewing.fromKept) return null
+        val held = lastPictures.of(item)?.takeIf { vault?.viewerStands(it.mark) == true } ?: return null
+        viewerMarks.add(viewing.token to held.mark)
+        return held.image
+    }
+
+    fun keepPicture(item: Opened, viewing: com.hushos.app.ui.viewers.Viewing, image: androidx.compose.ui.graphics.ImageBitmap) {
+        if (com.hushos.app.ui.viewers.ViewerPages.key(item) in viewing.fromKept) return
+        val at = item.node.workspaceId.lowercase()
+        val mark = viewerMarks.lastOrNull { (token, mark) -> token == viewing.token && mark.workspace == at && mark.node == item.id.lowercase() }?.second ?: return
+        lastPictures.keep(item, image, image.asAndroidBitmap().allocationByteCount.toLong(), mark)
+    }
+
     /* The session's revocations (a proof, a forget, the end), whichever vault recorded them: the viewer listens. */
     fun familyRevocations(): kotlinx.coroutines.flow.StateFlow<Long>? = vault?.familyState?.revocations
 
@@ -6243,7 +6271,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * before this constructor returns (the main dispatcher can run its continuation in place), so every property it touches
      * must be set up first. Here, after all of them.
      */
-    init { checkSession() }
+    init { context.registerComponentCallbacks(leavesScreen); checkSession() }
 }
 
 /*

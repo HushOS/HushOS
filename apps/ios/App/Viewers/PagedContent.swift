@@ -15,12 +15,14 @@ import HushOSKit
 struct ZoomableImageView: UIViewRepresentable {
     let url: URL
     let name: String
+    /* Said once the picture is on screen. */
+    var drawn: () -> Void
     var failed: () -> Void
 
     func makeUIView(context: Context) -> ZoomingImage { ZoomingImage() }
 
     func updateUIView(_ view: ZoomingImage, context: Context) {
-        view.show(url, name: name, failed: failed)
+        view.show(url, name: name, drawn: drawn, failed: failed)
     }
 
     static func dismantleUIView(_ view: ZoomingImage, coordinator: ()) { view.stop() }
@@ -90,7 +92,7 @@ final class ZoomingImage: UIScrollView, UIScrollViewDelegate {
         zoom(to: CGRect(x: at.x - size.width / 2, y: at.y - size.height / 2, width: size.width, height: size.height), animated: true)
     }
 
-    func show(_ url: URL, name: String, failed: @escaping () -> Void) {
+    func show(_ url: URL, name: String, drawn: @escaping () -> Void, failed: @escaping () -> Void) {
         picture.accessibilityLabel = name
         guard url != shown else { return }
         shown = url
@@ -106,6 +108,8 @@ final class ZoomingImage: UIScrollView, UIScrollViewDelegate {
             if let image = decoded.image {
                 self.picture.image = image
                 self.setNeedsLayout()
+                self.layoutIfNeeded()
+                drawn()
             } else {
                 failed()
             }
@@ -132,6 +136,23 @@ final class ZoomingImage: UIScrollView, UIScrollViewDelegate {
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
         return UIImage(cgImage: image)
+    }
+}
+
+/* How far a file has come down, said only once it takes a moment: over a thumbnail that already shows the picture. */
+struct LateProgress: View {
+    let value: Double
+    @State private var late = false
+
+    var body: some View {
+        ProgressView(value: value).tint(Alpine.primary).frame(maxWidth: 200)
+            .padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s3)
+            .background(Alpine.surface, in: Capsule()).alpineRaised(Capsule())
+            .opacity(late ? 1 : 0)
+            .task {
+                try? await Task.sleep(for: .milliseconds(700))
+                late = !Task.isCancelled
+            }
     }
 }
 
