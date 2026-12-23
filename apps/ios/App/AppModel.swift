@@ -22,11 +22,15 @@ final class AppModel {
     static let defaultOrigin = "https://hushos.com"
     #endif
 
-    private(set) var state: State = .checking
+    private(set) var state: State = .checking {
+        willSet { if state == .signedIn, newValue != .signedIn { OpenSearch.close() } }
+    }
     private(set) var user: SessionUser?
     private(set) var vault: Vault?
     /* The account this model shows (user id and server), to notice a sign-in to another one from the Files sheet. */
-    private var owner: AccountOwner?
+    private var owner: AccountOwner? {
+        willSet { if state == .signedIn, newValue != owner { OpenSearch.close() } }
+    }
     /* Whose drive the signed-in screens show: they are made afresh for another account, never adopted (RootView). */
     var shownOwner: AccountOwner? { owner }
     var origin: String = SharedKeychain.config?.origin ?? AppModel.defaultOrigin
