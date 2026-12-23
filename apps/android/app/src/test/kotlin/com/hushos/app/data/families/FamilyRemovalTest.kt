@@ -431,15 +431,20 @@ class FamilyRemovalTest {
         val ada = adaBesideGrace()
         family.graceReplacesHerKeys()
         val served = server.extraRoutes
-        var answer = 503
+        var ending = false
+        // Once she is removed the server answers nothing about this account's keys, which the seal is made with; the next time, a session that ended.
         server.extraRoutes = { method, segments, query, body ->
-            if (method == "PUT" && segments.last() == "key-seals") answer to JSONObject().put("message", "No.") else served?.invoke(method, segments, query, body)
+            when {
+                !ending && method == "GET" && segments == listOf("auth", "identity") && bodies("remove").isNotEmpty() -> 503 to JSONObject().put("message", "No.")
+                ending && segments.last() == "key-seals" -> 401 to JSONObject().put("message", "No.")
+                else -> served?.invoke(method, segments, query, body)
+            }
         }
         val removed = { who: String -> phone.sync.removeMember(summary, who, "Them", view(phone).members.single { it.userId.equals(who, ignoreCase = true) }) }
         assertEquals(RemovalEnd.Removed, removed(ada.id))
         val ben = server.another("ben@example.org", "Ben Okri").also(family::samLetsIn)
         family.graceReplacesHerKeys()
-        answer = 401
+        ending = true
         val ended = runCatching { removed(ben.id) }.exceptionOrNull()
         assertTrue("$ended", ended is com.hushos.app.data.drive.NotAuthenticated)
         assertEquals(2, bodies("remove").size)

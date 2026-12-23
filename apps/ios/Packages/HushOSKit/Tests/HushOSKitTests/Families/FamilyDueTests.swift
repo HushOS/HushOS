@@ -139,7 +139,8 @@ extension OnFakeDrive {
             let phone = try await m.family.phone(m.server, renewed: own)
             defer { phone.done() }
             let before = Self.length(m)
-            #expect(try await Self.due(m, on: phone) == FamilySync.DueDone(changed: true))
+            let done = try await Self.due(m, on: phone)
+            #expect(done == FamilySync.DueDone(changed: true), "\(done)")
             #expect(try Self.marked(m) == [m.grace.userId.lowercased()] && Self.length(m) == before + 1)
             let entry = try #require(try m.server.lock.withLock { try m.server.creatorChain() }.roster().members.first { $0.userId.lowercased() == own.userId.lowercased() })
             #expect(entry.signingPublicKey == own.keys.signingPublicKey)
@@ -192,7 +193,8 @@ extension OnFakeDrive {
             #expect(await m.phone.sync.hasDue(view, try await m.phone.sync.members(m.family.groupId)) == false)
             _ = try m.server.replaceOwnKeys()
             m.server.lock.withLock { m.server.dueMarkLeft = [m.family.creator.userId.lowercased()] }
-            #expect(try await Self.due(m).said == ["Grace’s account changed. Open the family on the web to let them back in."])
+            let said = try await Self.due(m).said
+            #expect(said == ["Grace’s account changed. Open the family on the web to let them back in."], "\(said)")
             #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
         }
 

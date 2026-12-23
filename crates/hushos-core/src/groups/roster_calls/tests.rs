@@ -3009,6 +3009,21 @@ fn somebody_is_removed_without_judging_their_new_keys_and_a_departure_marked_bes
 }
 
 #[test]
+fn a_departure_waits_for_a_member_no_link_reaches_whoever_else_could_go_in() {
+    // Person 4 left; a link leads to person 2's new keys, none to person 3's.
+    let four = family_with(
+        &[],
+        &[|p| {
+            let manager = p[0].entry(&[GroupRole::Billing, GroupRole::Members], 1, MemberStatus::Active);
+            [vec![manager], p[1..4].iter().map(|p| p.entry(&[], 1, MemberStatus::Active)).collect()].concat()
+        }],
+    );
+    let m = moved(four, &[2, 3], &[3]);
+    let named = vec![m.f.p[2].user_id.clone()];
+    assert_eq!(m.call(&m.ledger(), vec![], &[4]).unwrap(), RosterCall::NeedsCheck { user_ids: named });
+}
+
+#[test]
 fn a_removal_waits_for_another_member_no_link_reaches() {
     let m = moved(family(), &[2, 3], &[2, 3]);
     let named = vec![m.f.p[2].user_id.clone()];

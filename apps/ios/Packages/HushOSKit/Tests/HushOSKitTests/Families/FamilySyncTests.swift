@@ -1306,8 +1306,9 @@ final class FamilyServer: @unchecked Sendable {
     }
     /* Route 3's members where a test sets none: whoever the member list says is in the family and hasn't left. Under the lock. */
     private var activeMembers: [[String: Any]] {
-        ((try? creatorChain())?.roster().members ?? []).filter { $0.status == .active && !departed.contains($0.userId.lowercased()) }
-            .map { ["userId": $0.userId, "name": "", "email": NSNull(), "state": "active", "roles": [String]()] }
+        let names = Dictionary(manage.people.values.map { ($0.person.userId.lowercased(), $0.name) }, uniquingKeysWith: { a, _ in a })
+        return ((try? creatorChain())?.roster().members ?? []).filter { $0.status == .active && !departed.contains($0.userId.lowercased()) }
+            .map { ["userId": $0.userId, "name": names[$0.userId.lowercased()] ?? "", "email": NSNull(), "state": "active", "roles": [String]()] }
     }
     /* Route 25 lists the family's folder (false: it was deleted, and the family's space lists no folder). */
     var areaListed = true
