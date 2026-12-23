@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { isAnimated } from './animation';
-import { hasLocation, iptcPlace, photoshopIptcPlace, pngUnreadMetadata } from './location';
+import { iptcPlace, photoshopIptcPlace, pngUnreadMetadata } from './location';
+import { hasLocation } from './photo-info';
 
 /*
  * What an edit asks before it saves a version over a shared photo (a place in the metadata it
@@ -20,8 +21,8 @@ const file = (name: string) => new Uint8Array(readFileSync(join(EDIT, name)));
 
 describe('a place in the metadata an edit drops', () => {
     for (const row of table.locations)
-        it(`${row.file}: ${row.location ? 'a place' : 'none'}`, () => {
-            expect(hasLocation(file(row.file))).toBe(row.location);
+        it(`${row.file}: ${row.location ? 'a place' : 'none'}`, async () => {
+            expect(await hasLocation(file(row.file))).toBe(row.location);
         });
 
     it('stops at bounds rather than reading past them', () => {

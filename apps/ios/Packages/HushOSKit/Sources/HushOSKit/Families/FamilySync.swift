@@ -736,7 +736,9 @@ public actor FamilySync: FamilyJudge {
         let groupId = summary.id
         guard FamilyRecords.valid(groupId) else { return .failed("Please try again.") }
         unlisted[groupId] = nil
+        let mark = FamilyMarks.marks.beginInterval("Check family", id: FamilyMarks.marks.makeSignpostID())
         let state = await check(summary)
+        if case .accepted = state { FamilyMarks.marks.endInterval("Check family", mark, "accepted") } else { FamilyMarks.marks.endInterval("Check family", mark, "not accepted") }
         if case .accepted = state { await endedAccepted(groupId) } else { checkedAccepted.remove(groupId.lowercased()) }
         return state
     }
@@ -1273,13 +1275,13 @@ public actor FamilySync: FamilyJudge {
         return root ? .keysChanged : .readOnly
     }
 
-    /* Route 6, every page: each member's identity and links, by lowercase user id. */
+    /* Route 6, every page: each member's identity and links, by lowercase user id. One it didn't answer for is left out, as if never served. */
     func fetchIdentities(_ groupId: String) async throws -> [String: MemberIdentity] {
         var out: [String: MemberIdentity] = [:]
         var after: String?
         for _ in 0 ..< 64 {
             let page = try await api.identities(groupId, after: after)
-            for member in page.identities { out[member.userId.lowercased()] = member }
+            for member in page.identities where member.answered { out[member.userId.lowercased()] = member }
             guard let next = page.next else { return out }
             after = next
         }
@@ -1395,7 +1397,9 @@ public actor FamilySync: FamilyJudge {
         var out: [String: GroupWriter] = [:]
         for (id, member) in served {
             out[id] = GroupWriter(userId: member.userId, pinned: pinned(id), served: member.identity?.served,
-                                  links: member.identity == nil ? nil : member.links.map(\.link), personal: personal(id))
+                                  links: member.identity == nil ? nil : member.links.map(\.link), personal: personal(id),
+                                  // From this answer alone, kept nowhere: said wrongly once, it is right next time.
+                                  gone: member.identity == nil)
         }
         for id in signers.keys.keys where out[id] == nil && id != me {
             out[id] = GroupWriter(userId: id, pinned: pinned(id), served: nil, links: nil, personal: personal(id))
@@ -1487,6 +1491,11 @@ public actor FamilySync: FamilyJudge {
     public func mayShare(in workspaceId: String) async -> Bool {
         guard let groupId = groupsOf[workspaceId.lowercased()], let chain = acceptedChain(groupId) else { return false }
         return chain.mayShare(userId: userId.lowercased())
+    }
+
+    public func manages(in workspaceId: String) async -> Bool? {
+        guard let groupId = groupsOf[workspaceId.lowercased()], let chain = acceptedChain(groupId) else { return nil }
+        return chain.roster().members.contains { $0.userId.lowercased() == userId.lowercased() && $0.status == .active && $0.roles.contains(.members) }
     }
 
     public func mayShareNow(in workspaceId: String) async throws -> Bool {

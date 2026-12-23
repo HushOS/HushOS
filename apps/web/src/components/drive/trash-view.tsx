@@ -213,6 +213,7 @@ export function TrashView({
         selected,
         setSelected,
         marquee,
+        marqueeRef,
         select,
         toggle,
         clear,
@@ -493,7 +494,7 @@ export function TrashView({
             )}
             data-family-trash={place.kind === 'family' || undefined}
         >
-            <MarqueeBox marquee={marquee} />
+            <MarqueeBox ref={marqueeRef} />
             <PageHeader
                 title="Trash"
                 // Empty, the message in the middle says the same.

@@ -348,7 +348,8 @@ export type ServedChain = {
 /*
  * A writer as a group verdict takes them: the reader's pin of them (with its
  * origin), their identity and links as route 6 served them (null when they did
- * not load), and the personal keys driveVerify would use, for records the
+ * not load; `gone` when it answered and has none, as after the account was
+ * deleted: groupWriterTrust), and the personal keys driveVerify would use, for records the
  * roster does not speak for.
  */
 export type GroupWriter = {
@@ -356,6 +357,7 @@ export type GroupWriter = {
     pinned: WriterPin | null;
     served: ServedKeys | null;
     links: MemberLink[] | null;
+    gone?: boolean;
     personal: { current: string; retired: string[]; seen?: boolean } | null;
 };
 /* driveRotateNodes in a group's area: whose roster judges each record before it is signed again. */
@@ -437,6 +439,9 @@ export type AdmitInvitation = SignedInvitation & {
     now: number;
 };
 
+/* A member's served keys, and the signed links that lead to them. */
+export type FoldInInput = { userId: string; served: ServedIdentity; links: MemberLink[] };
+
 export type GroupStageOp =
     /*
      * The newcomer's contact pin is the one in the settings this worker last
@@ -456,12 +461,21 @@ export type GroupStageOp =
           invitation?: AdmitInvitation | null;
       }
     /* `endsLapsed`: the lapsed plans (ids) the person pays for that the remover confirmed end. */
-    | { kind: 'remove'; userId: string; rotations: AreaRotationInput[]; endsLapsed?: string[] }
+    | {
+          kind: 'remove';
+          userId: string;
+          rotations: AreaRotationInput[];
+          endsLapsed?: string[];
+          /* As foldIn's: whoever else left, and everyone else's new keys, on the same roster. */
+          left?: string[];
+          members?: FoldInInput[];
+          history?: IdentityEnvelope[];
+      }
     | { kind: 'markLeft'; userIds: string[]; rotations: AreaRotationInput[] }
     | { kind: 'roles'; userId: string; roles: GroupRole[] }
     | {
           kind: 'foldIn';
-          members: { userId: string; served: ServedIdentity; links: MemberLink[] }[];
+          members: FoldInInput[];
           /* The account's earlier identities, for one's own fold-in signed with the keys the old entry names. */
           history?: IdentityEnvelope[];
           /*
@@ -474,7 +488,12 @@ export type GroupStageOp =
            * sealed to keys nobody checked.
            */
           continued?: string[];
-          /* With `continued`: every live family folder's rotation (removal's rule, 3.3). */
+          /*
+           * Members who left and aren't marked so yet, marked in this same roster: everyone who
+           * stays gets the folders' new keys under the keys they have.
+           */
+          left?: string[];
+          /* With `continued` or `left`: every live family folder's rotation (removal's rule, 3.3). */
           rotations?: AreaRotationInput[];
       }
     | { kind: 'area'; name: string }
@@ -498,6 +517,8 @@ export type GroupView = {
     members: RosterMember[];
     /* Each area's write version: its latest key version on the chain. */
     areas: Record<string, number>;
+    /* The folders deleted from the family, which `areas` names no more. */
+    retiredAreas: string[];
     successionDue: boolean;
     ownEntryWrongAt: number[];
     ownEntryBehindAt: number[];
@@ -1263,6 +1284,8 @@ export type GroupHost = {
  * secrets) are opened only here; `outbox`, `removals`, `joins` and `states` are the data layer's.
  */
 const STORE_INFO = 'hushos/group/device-store/v1';
+/* A saved record that did not open: another account, family or store, a changed account key, or damaged. */
+const RECORD_UNREADABLE = 'This saved family record could not be opened on this account.';
 const STORE_DOMAIN = 'hushos/group/device-store';
 const STORE_VERSION = DEVICE_STORE_VERSION;
 type Store = DeviceStore | 'chains' | 'staged' | 'joins' | 'holds';
@@ -1302,8 +1325,7 @@ async function openDeviceBytes(
     store: Store,
     envelope: string,
 ) {
-    const refused = () =>
-        new CryptoError('This saved family record could not be opened on this account.');
+    const refused = () => new CryptoError(RECORD_UNREADABLE);
     const context = storeContext(userId, groupId, store);
     const key = await storeKey(root);
     try {
@@ -1317,7 +1339,12 @@ async function openDeviceBytes(
  * key's version bound in too, so one folder's key, or an older one, never opens as another's.
  *   [u32 header length][header JSON: the folder's id seed, the family's name][32 key bytes]
  */
-function keptAreaContext(userId: string, groupId: string, workspaceId: string, version: number) {
+export function keptAreaContext(
+    userId: string,
+    groupId: string,
+    workspaceId: string,
+    version: number,
+) {
     return encodeStatement([
         STORE_DOMAIN,
         STORE_VERSION,
@@ -1328,7 +1355,7 @@ function keptAreaContext(userId: string, groupId: string, workspaceId: string, v
         integer(version, 'key version'),
     ]);
 }
-async function sealKeptArea(
+export async function sealKeptArea(
     root: Uint8Array<ArrayBuffer>,
     context: Uint8Array,
     area: { idSeed: string; family: string; key: Uint8Array },
@@ -1354,8 +1381,7 @@ async function openKeptArea(
     context: Uint8Array,
     envelope: string,
 ): Promise<{ idSeed: string; family: string; key: Uint8Array<ArrayBuffer> }> {
-    const refused = () =>
-        new CryptoError('This saved family record could not be opened on this account.');
+    const refused = () => new CryptoError(RECORD_UNREADABLE);
     const storing = await storeKey(root);
     let plaintext: Uint8Array;
     try {
@@ -1410,7 +1436,7 @@ export async function openDeviceRecord(
     try {
         return JSON.parse(new TextDecoder().decode(plaintext));
     } catch {
-        throw new CryptoError('This saved family record could not be opened on this account.');
+        throw new CryptoError(RECORD_UNREADABLE);
     } finally {
         plaintext.fill(0);
     }
@@ -1610,6 +1636,7 @@ function viewOf(chain: AcceptedRosters): GroupView {
                 .filter(([workspaceId]) => !chain.retiredAreas.includes(workspaceId))
                 .map(([workspaceId, list]) => [workspaceId, list.length]),
         ),
+        retiredAreas: [...chain.retiredAreas],
         successionDue: chain.successionDue,
         ownEntryWrongAt: [...chain.ownEntryWrongAt],
         ownEntryBehindAt: [...chain.ownEntryBehindAt],
@@ -2003,6 +2030,11 @@ export function createGroupSession(host: GroupHost) {
     const forgets = new Map<string, number>();
     /* Groups whose last acceptance was a fork: roster verdicts are personal until it is sorted, and their folders' keys are held back (area-ledger.ts heldBack). */
     const forked = new Set<string>();
+    /*
+     * Groups whose list was refused, a fork or not, and none accepted since: nothing of them is opened
+     * from what this device kept, whose list is the one from before the refusal (groupOpenDevice).
+     */
+    const refused = new Set<string>();
     /* Group seeds by `${groupId}:${groupKeyVersion}`. */
     const seeds = new Map<string, Uint8Array>();
     /* Staged chains and their secrets, by outbox id. */
@@ -2090,6 +2122,7 @@ export function createGroupSession(host: GroupHost) {
         ledger.commit(chain);
         chains.set(chain.groupId, chain);
         forked.delete(chain.groupId);
+        refused.delete(chain.groupId);
         // Seeds of keys the group has replaced sign nothing any more.
         for (const [at, seed] of seeds) {
             const [groupId, version] = at.split(':');
@@ -2112,6 +2145,7 @@ export function createGroupSession(host: GroupHost) {
         ledger.uncommit(groupId);
         devices.close(groupId);
         chains.delete(groupId);
+        refused.add(groupId);
         if (fork) forked.add(groupId);
         else forked.delete(groupId);
     }
@@ -2157,6 +2191,7 @@ export function createGroupSession(host: GroupHost) {
         chains.clear();
         generation++;
         forked.clear();
+        refused.clear();
         opened.clear();
         verified.clear();
         settingsPins = null;
@@ -2385,11 +2420,12 @@ export function createGroupSession(host: GroupHost) {
                 zero: () => {},
             };
         const after = next.members.find((member) => member.userId === me.userId);
-        if (op.kind !== 'foldIn' || !(await entryNames(after, me.served)))
+        const history = op.kind === 'foldIn' || op.kind === 'remove' ? op.history : undefined;
+        if (!(await entryNames(after, me.served)))
             throw new CryptoError(
                 'Your entry on the family’s member list is not your current keys. Fold in your new keys first.',
             );
-        for (const envelope of op.history ?? []) {
+        for (const envelope of history ?? []) {
             if (envelope.version !== 2) continue;
             const served = publicIdentity(envelope);
             if (!(await entryNames(before, served))) continue;
@@ -3739,8 +3775,8 @@ export function createGroupSession(host: GroupHost) {
         // A newcomer's and a folded-in member's ML-KEM keys are the ones their entry is made from.
         const kems: Record<string, string> = { ...input.kems };
         if (op.kind === 'admit') kems[op.userId] = op.served.kemPublicKey;
-        if (op.kind === 'foldIn')
-            for (const member of op.members) kems[member.userId] = member.served.kemPublicKey;
+        if (op.kind === 'foldIn' || op.kind === 'remove')
+            for (const member of op.members ?? []) kems[member.userId] = member.served.kemPublicKey;
         const me = host.identity();
         const next = chain.roster.rosterVersion + 1;
         // Only a holder of `members` changes the member list: refused before any key is asked for.
@@ -3770,6 +3806,22 @@ export function createGroupSession(host: GroupHost) {
         const folded: string[] = [];
         /* Members let back in on a Continue (foldIn's `continued`): every family folder rotates. */
         const refolded: string[] = [];
+        /* A member's new keys where a signed chain leads to them; true for one Continue lets back in. */
+        const takeKeys = async (
+            { userId, served, links }: FoldInInput,
+            continued: ReadonlySet<string> = new Set(),
+        ) => {
+            const entry = active(userId);
+            const result = await foldInEntry(entry, served, links, next);
+            if (result.changed) {
+                put(result.entry);
+                folded.push(userId);
+            } else if (result.needsCheck) {
+                if (continued.has(entry.userId)) return true;
+                needsCheck.push(userId);
+            }
+            return false;
+        };
         switch (op.kind) {
             case 'admit': {
                 if (activeWith(entryOf(op.userId)))
@@ -3803,10 +3855,17 @@ export function createGroupSession(host: GroupHost) {
                 put(entry);
                 break;
             }
-            case 'remove':
-                put({ ...active(op.userId), status: 'left' });
+            case 'remove': {
+                // Nothing is made to the keys of whoever goes, so theirs are never judged. Every
+                // other member gets each folder's new key: no roster is signed while one's are unknown.
+                const gone = new Set([op.userId, ...(op.left ?? [])]);
+                for (const member of op.members ?? [])
+                    if (!gone.has(member.userId)) await takeKeys(member);
+                if (needsCheck.length > 0) return { outboxId: null, needsCheck };
+                for (const userId of gone) put({ ...active(userId), status: 'left' });
                 rotations = op.rotations;
                 break;
+            }
             case 'markLeft':
                 if (op.userIds.length === 0)
                     throw new CryptoError('No one is due to be marked as left.');
@@ -3842,12 +3901,8 @@ export function createGroupSession(host: GroupHost) {
                 const continued = new Set((op.continued ?? []).map((id) => id.toLowerCase()));
                 rotations = op.rotations ?? [];
                 for (const member of op.members) {
-                    const entry = active(member.userId);
-                    const result = await foldInEntry(entry, member.served, member.links, next);
-                    if (result.changed) {
-                        put(result.entry);
-                        folded.push(member.userId);
-                    } else if (result.needsCheck && continued.has(entry.userId)) {
+                    if (await takeKeys(member, continued)) {
+                        const entry = active(member.userId);
                         // Continue on an account change no signed chain explains (3.3): the entry
                         // from this account's own pin of the served keys, which Continue (or a
                         // check) wrote, and the role that holds the family's key only over a
@@ -3866,11 +3921,17 @@ export function createGroupSession(host: GroupHost) {
                         );
                         folded.push(member.userId);
                         refolded.push(entry.userId);
-                    } else if (result.needsCheck) needsCheck.push(member.userId);
+                    }
                 }
-                if (folded.length === 0) return { outboxId: null, needsCheck };
-                // Only a Continue rotates: a fold-in along signed chains alone carries none.
-                if (refolded.length === 0) rotations = [];
+                const left = op.left ?? [];
+                // Only a Continue or a departure rotates: a fold-in along signed chains alone carries none.
+                const rotates = refolded.length > 0 || left.length > 0;
+                // Every member gets each folder's new key: one whose keys no chain reaches is asked
+                // about first, and nothing is signed.
+                if (rotates ? needsCheck.length > 0 : folded.length === 0)
+                    return { outboxId: null, needsCheck };
+                for (const userId of left) put({ ...active(userId), status: 'left' });
+                if (!rotates) rotations = [];
                 break;
             }
             case 'area': {
@@ -4609,7 +4670,7 @@ export function createGroupSession(host: GroupHost) {
         // Whatever this one comes to, what was open of the family from before goes.
         devices.close(groupId);
         const guard = checkGroupPin(groupId, input.guard);
-        if (forked.has(groupId)) throw new CryptoError(NO_CHAIN);
+        if (refused.has(groupId)) throw new CryptoError(NO_CHAIN);
         const { userId, root } = host.unlocked();
         const device = createAreaLedger();
         let opened = false;
@@ -4622,7 +4683,8 @@ export function createGroupSession(host: GroupHost) {
                 'chains',
                 input.record,
             )) as { v?: number; cache?: GroupChainCache; pin?: GroupPin } | null;
-            if (record?.v !== 1 || !record.cache) throw new CryptoError(NO_CHAIN);
+            if (record?.v !== 1) throw new CryptoError(RECORD_UNREADABLE);
+            if (!record.cache) throw new CryptoError(NO_CHAIN);
             const chain = await acceptKept({
                 groupId,
                 cache: record.cache,
@@ -4669,7 +4731,7 @@ export function createGroupSession(host: GroupHost) {
             // Locked, let go of or refused meanwhile: nothing of it opens here now.
             stillTheSession(began.generation, userId);
             stillTheFamily(groupId, began.epoch);
-            if (forked.has(groupId)) throw new CryptoError(NO_CHAIN);
+            if (refused.has(groupId)) throw new CryptoError(NO_CHAIN);
             devices.hold(groupId, device);
             opened = true;
             return { areas };

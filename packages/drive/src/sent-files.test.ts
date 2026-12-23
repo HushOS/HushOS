@@ -7,6 +7,7 @@ import { addLinkInput, closeDatabase, resetDatabase } from '../../db/test/helper
 import { folder, member, minted, root, type Account } from '../test/fixtures';
 import { startAddVisit } from './add-links';
 import { endAddLinks } from './jobs';
+import type { SendFileInput } from './api';
 import * as sending from './sent-files';
 import { hashToken } from './server';
 import type { ObjectStore } from './storage';
@@ -65,7 +66,7 @@ async function link(over: Partial<Parameters<typeof addLinkInput>[1]> = {}) {
         (await startAddVisit(token, ADDRESS, b64(pass), earlier)).ticket;
     return { id: input.id, token, visit };
 }
-function input(ticket: string, over: Partial<sending.SentFileInput> = {}): sending.SentFileInput {
+function input(ticket: string, over: Partial<SendFileInput> = {}): SendFileInput {
     const object = minted('object', owner.workspaceId);
     return {
         ticket,
@@ -82,6 +83,8 @@ function input(ticket: string, over: Partial<sending.SentFileInput> = {}): sendi
     };
 }
 const PARTS = [{ partNumber: 1, etag: 'e' }];
+/* Its object's id matters only once the file was taken in (add-links.db.test.ts in the web app). */
+const END = { parts: PARTS, objectId: randomUUID() };
 const rows = () => db.select().from(driveSentFiles);
 async function storage() {
     const { used, reserved } = (await driveRepository.getStorage(owner.workspaceId))!;
@@ -106,7 +109,7 @@ describe('a ticket', () => {
                 sending.completeSentFile(token, ADDRESS, {
                     ticket: shown,
                     id: begun.id,
-                    parts: PARTS,
+                    ...END,
                 }),
             () => sending.cancelSentFile(token, ADDRESS, { ticket: shown, id: begun.id }),
         ];
@@ -129,7 +132,7 @@ describe('a ticket', () => {
         vi.useFakeTimers({ now: Date.now() + 31 * 60_000, toFake: ['Date'] });
         try {
             const end = (ticket: string) =>
-                sending.completeSentFile(on.token, ADDRESS, { ticket, id, parts: PARTS });
+                sending.completeSentFile(on.token, ADDRESS, { ticket, id, ...END });
             await expect(end(first)).rejects.toMatchObject({ code: 'forbidden' });
             // One that doesn't show the last, or shows another link's, is a visit of its own.
             const elsewhere = await other.visit();
@@ -184,6 +187,74 @@ describe('beginning', () => {
             data: undefined,
         });
         expect(store.dropped).toEqual([store.opened[1]]);
+        expect(await storage()).toEqual({ used: 0n, reserved: BigInt(SIZE) });
+    });
+
+    test('asked again because the answer was lost, it goes on, with the last space, place and try taken', async () => {
+        const on = await link({ spaceLimit: BigInt(5 * SIZE) });
+        const ticket = await on.visit();
+        await used(`add:sends:visit:${openAddTicket(ticket)!.visitId}`, 295);
+        for (let i = 0; i < 4; i++) await sending.beginSentFile(on.token, ADDRESS, input(ticket));
+        const last = input(ticket);
+        const first = await sending.beginSentFile(on.token, ADDRESS, last);
+        const opened = store.opened.length;
+        // The addresses are signed anew, for the parts of the same upload.
+        expect(await sending.beginSentFile(on.token, ADDRESS, last)).toEqual({
+            ...first,
+            urlExpiresAt: expect.any(String),
+        });
+        expect([store.opened.length, store.dropped]).toEqual([opened, []]);
+        expect(await storage()).toEqual({ used: 0n, reserved: BigInt(5 * SIZE) });
+        // Another file under its id, and the same one from another visit, are no such thing.
+        for (const other of [input(ticket, { id: last.id }), { ...last, ticket: await on.visit() }])
+            await expect(sending.beginSentFile(on.token, ADDRESS, other)).rejects.toMatchObject({
+                name: 'DriveError',
+            });
+        // The same one said to be otherwise: its parts wouldn't open under what is kept.
+        for (const over of [
+            { ciphertextSize: String(SIZE + 1) },
+            { chunkCount: 2, ciphertextSize: String(12 * SIZE) },
+            { contentNonce: b64(randomBytes(16)) },
+            { keyEnvelope: b64(randomBytes(1704)) },
+            { body: b64(randomBytes(340)) },
+        ])
+            await expect(
+                sending.beginSentFile(on.token, ADDRESS, { ...last, ...over }),
+                Object.keys(over).join(),
+            ).rejects.toMatchObject({ code: 'conflict' });
+        const whole = { ticket, id: last.id, ...END };
+        expect(await sending.completeSentFile(on.token, ADDRESS, whole)).toEqual({
+            received: true,
+        });
+    });
+
+    test('asked again a day later it is over, though the clean-up hasn’t come yet', async () => {
+        const on = await link();
+        const file = input(await on.visit());
+        await sending.beginSentFile(on.token, ADDRESS, file);
+        const endsIn = (seconds: number) =>
+            db.$client.query(
+                'update drive_sent_files set expires_at = now() + make_interval(secs => $1) where id = $2',
+                [seconds, file.id],
+            );
+        await endsIn(60);
+        await sending.beginSentFile(on.token, ADDRESS, file);
+        await endsIn(-1);
+        await expect(sending.beginSentFile(on.token, ADDRESS, file)).rejects.toMatchObject({
+            code: 'not-found',
+        });
+        expect(store.opened).toHaveLength(1);
+    });
+
+    test('asked twice at once, it is one upload, and the other is closed at the store', async () => {
+        const on = await link();
+        const once = input(await on.visit());
+        const both = await Promise.all(
+            [once, once].map((file) => sending.beginSentFile(on.token, ADDRESS, file)),
+        );
+        expect(both[0]).toEqual({ ...both[1], urlExpiresAt: expect.any(String) });
+        expect(await rows()).toHaveLength(1);
+        expect(store.dropped).toHaveLength(store.opened.length - 1);
         expect(await storage()).toEqual({ used: 0n, reserved: BigInt(SIZE) });
     });
 
@@ -288,7 +359,7 @@ describe('ending', () => {
         expect(parts.map(({ length }) => length).reduce((a, b) => a + b)).toBe(12 * SIZE);
         for (const listed of [PARTS, [...PARTS, ...PARTS]])
             await expect(
-                sending.completeSentFile(on.token, ADDRESS, { ticket, id, parts: listed }),
+                sending.completeSentFile(on.token, ADDRESS, { ticket, id, ...END, parts: listed }),
             ).rejects.toMatchObject({ code: 'invalid' });
         expect(await storage()).toEqual({ used: 0n, reserved: BigInt(size) });
     });
@@ -301,7 +372,7 @@ describe('ending', () => {
             await addLinksRepository.stopAddLink(owner.workspaceId, on.id, owner.userId);
         };
         await expect(
-            sending.completeSentFile(on.token, ADDRESS, { ticket, id, parts: PARTS }),
+            sending.completeSentFile(on.token, ADDRESS, { ticket, id, ...END }),
         ).rejects.toMatchObject({ code: 'not-found' });
         expect(await rows()).toEqual([]);
         expect(await storage()).toEqual({ used: 0n, reserved: 0n });
@@ -317,7 +388,7 @@ describe('the clean-up', () => {
         const { id } = await sending.beginSentFile(on.token, ADDRESS, input(ticket));
         store.meanwhile = () => Promise.reject(new Error('cut off'));
         await expect(
-            sending.completeSentFile(on.token, ADDRESS, { ticket, id, parts: PARTS }),
+            sending.completeSentFile(on.token, ADDRESS, { ticket, id, ...END }),
         ).rejects.toThrow('cut off');
         await db.$client.query(
             "update drive_sent_files set completing_at = now() - interval '61 minutes' where id = $1",

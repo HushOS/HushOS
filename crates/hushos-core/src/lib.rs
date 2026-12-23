@@ -33,6 +33,7 @@ pub use account::signup::*;
 pub use account::two_step::*;
 pub use account::typed_password::*;
 pub use drive::add_files::*;
+pub use drive::backup_photo::*;
 pub use drive::backup_record::*;
 pub use drive::batch::*;
 pub use drive::colour::*;
@@ -41,6 +42,7 @@ pub use drive::content_v4::*;
 pub use drive::device_copies::*;
 pub use drive::drive::*;
 pub use drive::kept::*;
+pub use drive::link_note::*;
 pub use drive::links::*;
 pub use drive::look::*;
 pub use drive::made::*;
@@ -53,8 +55,11 @@ pub use drive::shares_v3::*;
 pub use drive::signed_records::*;
 pub use drive::stored_file::*;
 pub use drive::walk_looks::*;
+pub use groups::area_batch::*;
 pub use groups::area_ledger::*;
 pub use groups::area_open::*;
+pub use groups::device_ledger::*;
+pub use groups::device_people::*;
 pub use groups::family_shares::*;
 pub use groups::group_trust::*;
 pub use groups::group_verdicts::*;
@@ -66,6 +71,7 @@ pub use groups::policies::*;
 pub use groups::replaced_look::*;
 pub use groups::roster_calls::*;
 pub use groups::rotation_records::*;
+pub use groups::stored_family::*;
 pub use primitives::bytes::*;
 pub use primitives::error::*;
 pub use primitives::ids::*;
@@ -128,6 +134,7 @@ pub use tools::pdf_tools::{
 pub use tools::photo_info::{
     photo_coordinates, photo_info, photo_info_local, photo_map_address, PhotoInfo, PhotoPlace, PhotoPoint,
 };
+pub use tools::photo_said::{photo_attribute, photo_copied, photo_read, photo_unread};
 pub use tools::table_edit::{
     table_encode, table_fits, table_formula, table_kind, table_max_rows, table_open, TableCell, TableChange,
     TableDialect, TableDocument, TableOpened, TABLE_MAX_BYTES, TABLE_MAX_COLUMNS, TABLE_MAX_ROWS,

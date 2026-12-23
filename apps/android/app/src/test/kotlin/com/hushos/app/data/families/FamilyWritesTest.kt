@@ -25,7 +25,14 @@ import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.familyGuardKept
 import com.hushos.app.data.vault.forgetWorkspaces
 import com.hushos.app.data.vault.movedMeanwhile
+import com.hushos.app.data.vault.ownPhoto
+import com.hushos.app.data.vault.photoValue
 import com.hushos.core.Integrity
+import com.hushos.core.PhotoSpot
+import com.hushos.core.PhotoTaken
+import com.hushos.core.base64urlEncode
+import com.hushos.core.photoAttribute
+import com.hushos.core.photoUnread
 import com.hushos.core.pinOfServed
 import org.json.JSONObject
 import org.junit.After
@@ -41,6 +48,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.security.MessageDigest
 
 /*
  * Writes in family folders (Android 6c; iOS 2 on main) through the real Vault, GroupsApi and the core's area ledger
@@ -491,8 +499,18 @@ class FamilyWritesTest {
         val phone = opened()
         val vault = phone.vault
         val version = server.node(family.fileId).version!!.id
+        // What this account said of the file before: a time its bytes don't name, no place, and the hash of something else.
+        val before = vault.openVersion(vault.item(family.workspaceId, family.fileId)!!).content
+        val old = photoUnread("Recipes.txt", null).copy(taken = PhotoTaken.Utc(5), place = PhotoSpot.None, fingerprint = base64urlEncode(ByteArray(32) { 9 }))
+        server.renameAs(family.fileId, "Recipes.txt", mapOf(photoAttribute() to vault.photoValue(old, before.key, family.workspaceId, before.objectId)))
+        vault.listChildren(family.rootId, family.workspaceId)
         val sent = server.requests.size
         val moved = vault.moveAcross(family.fileId, server.root, family.workspaceId)!!
+        // Its value is of these bytes, sealed anew. The old one lends only what they weren't read for, and never that there is no place.
+        val own = vault.ownPhoto(moved)!!
+        assertEquals(PhotoTaken.Utc(5), own.taken)
+        assertEquals(PhotoSpot.Unknown, own.place)
+        assertEquals(base64urlEncode(MessageDigest.getInstance("SHA-256").digest("marker-family".toByteArray())), own.fingerprint)
         val source = server.begins.last().getJSONObject("moveOf")
         assertEquals(family.workspaceId, source.getString("workspaceId"))
         assertEquals(family.fileId, source.getString("nodeId"))

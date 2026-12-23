@@ -124,6 +124,7 @@ const cases: ({
 } & {
     checks?: Check[];
     news?: News[];
+    keys?: string[];
     change?: Change;
 })[] = [];
 
@@ -387,6 +388,9 @@ cases.push({
     },
 });
 
+/* A key of photo tags: 32 bytes of `n`. */
+const photoKey = (n: number) => Buffer.alloc(32, n).toString('base64url');
+
 /* What isn't a record: each read twice already, so it is `broken`. */
 const yes = (yes: unknown) => record({ folders: [{ ...SUMMER, yes: [yes] }] });
 const nested = (depth: number) => `${'['.repeat(depth)}${']'.repeat(depth)}`;
@@ -419,6 +423,9 @@ for (const [name, document] of [
     ['a share made by a device that is none', yes({ who: SAM, seen: [], sharing: '1' })],
     ['a yes to a link without an id', yes({ who: 'link:' })],
     ['a family nobody was told in', record({ families: [{ id: FAMILY_ID }] })],
+    ['keys that are no list', record({ keys: photoKey(1) })],
+    ['a key too short', record({ keys: [photoKey(1), photoKey(1).slice(0, 42)] })],
+    ['a key spelled another way', record({ keys: [`${photoKey(1).slice(0, 42)}F`] })],
     ['half a character', withField('"\\ud800"')],
     ['a number past every number', withField('1e999')],
     ['nested too deep', withField(nested(127))],
@@ -924,6 +931,54 @@ changed(
                 ],
             },
         ],
+    },
+);
+
+/* ---- The keys photo tags were made with before ---- */
+
+/* `n` was replaced: 99 is the one in use. */
+const addKey = (n: number): BackupChange => ({
+    do: 'old-key',
+    key: photoKey(n),
+    now: photoKey(99),
+});
+const keys = (...ns: number[]) => ({ keys: ns.map(photoKey) });
+changed('the first key of photo tags that was replaced', {}, [addKey(1)], keys(1));
+changed('another was replaced, and the one before stays', keys(1), [addKey(2)], keys(1, 2));
+changed('a key another device added already changes nothing', keys(1, 2), [addKey(1)], null);
+changed(
+    'eight are kept, and the oldest goes',
+    keys(1, 2, 3, 4, 5, 6, 7),
+    [addKey(8), addKey(9)],
+    keys(2, 3, 4, 5, 6, 7, 8, 9),
+);
+changed(
+    'a record of an app that keeps more loses the oldest, never the one just added',
+    keys(1, 2, 3, 4, 5, 6, 7, 8, 9, 10),
+    [addKey(11)],
+    keys(4, 5, 6, 7, 8, 9, 10, 11),
+);
+cases.push(
+    {
+        name: 'the keys, to know one’s own photos by',
+        row: row(5, record(keys(1, 2))),
+        mark: mark(5),
+        reading: reading('ready', mark(5)),
+        keys: keys(1, 2).keys,
+    },
+    {
+        name: 'the newest eight of a record of an app that keeps more',
+        row: row(5, record(keys(1, 2, 3, 4, 5, 6, 7, 8, 9, 10))),
+        mark: mark(5),
+        reading: reading('ready', mark(5)),
+        keys: keys(3, 4, 5, 6, 7, 8, 9, 10).keys,
+    },
+    {
+        name: 'no keys from a record that can’t be gone by',
+        row: row(4, record(keys(1))),
+        mark: mark(5),
+        reading: reading('again', mark(5, 4)),
+        keys: [],
     },
 );
 

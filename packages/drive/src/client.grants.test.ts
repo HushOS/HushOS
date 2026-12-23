@@ -31,7 +31,7 @@ const photo = {
     changeSeq: 11,
     currentVersion: { id: 'v-1' },
 } as unknown as DriveNode;
-const sam = { userId: 'sam', encryptionPublicKey: 'x', kemPublicKey: 'k' };
+const sam = { userId: 'sam', keyVersion: 1, encryptionPublicKey: 'x', kemPublicKey: 'k' };
 const SHARE = { id: 'share-1' };
 const LINK = { id: 'link-1' };
 
@@ -39,6 +39,7 @@ const notFound = () => new DriveApiError('Not found.', 'not-found', 404);
 
 function setup(ledgerFails = false) {
     const calls: string[] = [];
+    const sealedTo: string[] = [];
     let sealing: (() => void) | null = null;
     let hold = false;
     /* The name an item listed again opens to. */
@@ -91,7 +92,11 @@ function setup(ledgerFails = false) {
                 sealing = resolve;
                 if (!hold) resolve();
             });
-        if (operation === 'driveSealShare') return { shareEnvelope: 'env' };
+        if (operation === 'driveSealShare') {
+            const to = input as { granteeKemPublicKey: string; granteeKeyVersion: number };
+            sealedTo.push(`${to.granteeKemPublicKey}@${to.granteeKeyVersion}`);
+            return { shareEnvelope: 'env' };
+        }
         if (operation === 'driveSealLink')
             return {
                 token: 'tok',
@@ -120,6 +125,7 @@ function setup(ledgerFails = false) {
         api,
         ledger,
         calls,
+        sealedTo,
         listed,
         holdSealing: () => {
             hold = true;
@@ -167,6 +173,51 @@ describe('a grant for one version', () => {
         const h = setup();
         await h.client.share(photo, sam, 'viewer');
         expect(h.calls).toEqual(['share']);
+    });
+});
+
+/*
+ * The server says `stale` for an item that moved and for keys that did. Where the item didn't, the
+ * person's keys are read once more, and the share goes again only if theirs are others by now.
+ */
+describe('someone whose keys moved while the sheet was open', () => {
+    const stale = () => new DriveApiError('This item changed.', 'stale', 409);
+    const later = { ...sam, keyVersion: 2, kemPublicKey: 'larger' };
+
+    test('gets the share sealed to their keys of now', async () => {
+        const h = setup();
+        h.api.share.mockRejectedValueOnce(stale());
+        await h.client.share(photo, sam, 'viewer', { keysAgain: async () => later });
+        expect(h.sealedTo).toEqual(['k@1', 'larger@2']);
+        expect(h.calls).toEqual(['share']);
+    });
+
+    test('is refused with the same keys again, or with others again: never tried a third time', async () => {
+        const h = setup();
+        const keysAgain = vi.fn(async () => sam);
+        h.api.share.mockRejectedValueOnce(stale());
+        await expect(h.client.share(photo, sam, 'viewer', { keysAgain })).rejects.toThrow(
+            'This item changed.',
+        );
+        expect(h.sealedTo).toEqual(['k@1']);
+        h.api.share.mockRejectedValueOnce(stale()).mockRejectedValueOnce(stale());
+        keysAgain.mockResolvedValue(later);
+        await expect(h.client.share(photo, sam, 'viewer', { keysAgain })).rejects.toThrow(
+            'This item changed.',
+        );
+        expect(h.sealedTo).toEqual(['k@1', 'k@1', 'larger@2']);
+        expect(keysAgain).toHaveBeenCalledTimes(2);
+        expect(h.ledger.addShare).not.toHaveBeenCalled();
+    });
+
+    test('is asked about for no other refusal', async () => {
+        const h = setup();
+        const keysAgain = vi.fn(async () => later);
+        h.api.share.mockRejectedValueOnce(notFound());
+        await expect(h.client.share(photo, sam, 'viewer', { keysAgain })).rejects.toBeInstanceOf(
+            DriveApiError,
+        );
+        expect(keysAgain).not.toHaveBeenCalled();
     });
 });
 

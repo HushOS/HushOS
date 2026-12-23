@@ -3,6 +3,8 @@ package com.hushos.app.data.families
 import android.content.Context
 import com.hushos.app.data.drive.FamilyCopies
 import com.hushos.app.data.drive.Refused
+import com.hushos.core.KeptArea
+import com.hushos.core.StoredFamily
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -78,12 +80,67 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
         Unit
     }
 
+    /*
+     * Where this account stands with the family, kept for the next launch (iOS's FamilyStates.swift, the web's `states`;
+     * docs/family-fast-open-design.md 3.1). The core makes every row and says what one means (AreaLedger.changeFamily,
+     * familyStanding), so nothing here decides whether a family may show. Null when none is kept. Throws when one is there and
+     * the disk didn't give it: that is no answer, and a family removed must not be taken for one never heard of. One that is
+     * damaged says nothing may show.
+     */
+    fun state(userId: String, groupId: String): StoredFamily? {
+        val file = file(userId, groupId, "state") ?: return null
+        if (!file.exists()) return null
+        val text = try { file.readText() } catch (_: java.io.IOException) { throw Unsaved() }
+        return try {
+            val json = JSONObject(text)
+            val folders = json.getJSONArray("folders")
+            val keys = json.getJSONArray("keys")
+            StoredFamily(
+                envelope = if (json.isNull("envelope")) null else json.getString("envelope"),
+                folders = (0 until folders.length()).map { folders.getString(it) },
+                keys = (0 until keys.length()).map { keys.getJSONObject(it) }.map {
+                    val version = it.getLong("keyVersion")
+                    if (version < 0) throw org.json.JSONException("no version")
+                    KeptArea(it.getString("workspaceId"), version.toULong(), it.getString("envelope"))
+                },
+            )
+        } catch (_: org.json.JSONException) {
+            StoredFamily(envelope = null, folders = emptyList(), keys = emptyList())
+        }
+    }
+
+    /*
+     * The row `change` makes of the one stored, read and written under one hold of the lock: null leaves it as it is. Throws
+     * when the read or the write failed, and what follows from the change must not be done then.
+     */
+    fun changeState(userId: String, groupId: String, change: (StoredFamily?) -> StoredFamily?): StoredFamily? = synchronized(LOCK) {
+        val file = file(userId, groupId, "state") ?: throw Unsaved()
+        sameSession()
+        val stored = state(userId, groupId)
+        val next = change(stored) ?: return stored
+        val keys = JSONArray(next.keys.map { JSONObject().put("workspaceId", it.workspaceId).put("keyVersion", it.keyVersion.toLong()).put("envelope", it.envelope) })
+        write(file, JSONObject().put("envelope", next.envelope ?: JSONObject.NULL).put("folders", JSONArray(next.folders)).put("keys", keys).toString())
+        next
+    }
+
+    /* The last of a family's cleanup: throws when the row is still there, and the cleanup is tried again then. */
+    fun deleteState(userId: String, groupId: String): Unit = synchronized(LOCK) {
+        val file = file(userId, groupId, "state") ?: return
+        sameSession()
+        if (file.exists() && !file.delete()) throw Unsaved()
+    }
+
+    /* The families this account has a row of on this phone: one whose record is gone and whose cleanup isn't done, too. */
+    fun stateGroups(userId: String): List<String> = groups(userId, ".state")
+
     /* The families this account holds a device record of on this phone, by the files' names. */
-    fun groups(userId: String): List<String> {
+    fun groups(userId: String): List<String> = groups(userId, ".json")
+
+    private fun groups(userId: String, suffix: String): List<String> {
         val prefix = "${userId.lowercase()}_"
         return folder.list().orEmpty().mapNotNull { name ->
-            if (!name.startsWith(prefix) || !name.endsWith(".json")) return@mapNotNull null
-            name.removePrefix(prefix).removeSuffix(".json").takeIf(::valid)
+            if (!name.startsWith(prefix) || !name.endsWith(suffix)) return@mapNotNull null
+            name.removePrefix(prefix).removeSuffix(suffix).takeIf(::valid)
         }
     }
 

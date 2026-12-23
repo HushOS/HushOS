@@ -7256,6 +7256,34 @@
             "location": false
         },
         {
+            "file": "location/second-exif.jpg",
+            "location": true
+        },
+        {
+            "file": "location/second-exif-altitude.jpg",
+            "location": true
+        },
+        {
+            "file": "location/thumbnail-altitude.jpg",
+            "location": true
+        },
+        {
+            "file": "location/thumbnail-plain.jpg",
+            "location": false
+        },
+        {
+            "file": "location/xmp-depth-photo.jpg",
+            "location": true
+        },
+        {
+            "file": "location/xmp-two-segments.jpg",
+            "location": true
+        },
+        {
+            "file": "location/cut.jpg",
+            "location": true
+        },
+        {
             "file": "location/big-exif.png",
             "location": true
         },

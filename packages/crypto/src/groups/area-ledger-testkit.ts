@@ -12,9 +12,11 @@ import {
 import { areaKeyCommitment } from './area-keys';
 import {
     openDocument,
+    openMetadata,
     openNodeKey,
     openPreviousRootKey,
     sealDocument,
+    sealMetadata,
     wrapNodeKey,
     wrapPreviousRootKey,
 } from '../drive/drive';
@@ -218,6 +220,8 @@ type Wrapped = {
     keyEpoch: number;
     label: 'node' | 'previous-root';
 };
+/* A row as a listing serves it. */
+type Listed = { node: string; parent: string; envelope: Wrapped; prev: Wrapped | null };
 export type Step =
     | { op: 'commit'; chain: ChainName }
     /* `fork`: the worker's uncommit after a fork (its `forked` set is the session's, not the ledger's). */
@@ -231,13 +235,12 @@ export type Step =
           key: string;
           idSeed: string;
       }
-    | {
-          op: 'list';
-          node: string;
-          parent: string;
-          envelope: Wrapped;
-          prev: Wrapped | null;
-      }
+    | ({ op: 'list' } & Listed)
+    /*
+     * The rows of one driveOpenNodes, each opened to its name too (`damaged`: one that doesn't open).
+     * The core opens them in one call (open_batch), which must come to what one at a time does.
+     */
+    | { op: 'openBatch'; rows: (Listed & { damaged: boolean })[] }
     | { op: 'create'; node: string; parent: string; parentKeyEpoch: number; keyEpoch: number }
     | { op: 'writable'; node: string }
     | { op: 'requireWritable' }
@@ -282,6 +285,16 @@ function wrappedOf(value: unknown): Wrapped | undefined {
     if (!key || !under || parentKeyEpoch === undefined || keyEpoch === undefined || !label)
         return undefined;
     return { key, under, parentKeyEpoch, keyEpoch, label };
+}
+
+function listedOf(value: unknown): Listed | undefined {
+    if (!isObject(value)) return undefined;
+    const node = nodeOf(value.node);
+    const parent = parentOf(value.parent);
+    const envelope = wrappedOf(value);
+    const prev = value.prev === undefined ? null : wrappedOf(value.prev);
+    if (!node || !parent || !envelope || prev === undefined) return undefined;
+    return { node, parent, envelope, prev };
 }
 
 /* One step from JSON; undefined when it does not fit. */
@@ -347,12 +360,19 @@ export function readStep(value: unknown): Step | undefined {
             return { op: 'openArea', group, version, served, key, idSeed };
         }
         case 'list': {
-            const node = nodeOf(value.node);
-            const parent = parentOf(value.parent);
-            const envelope = wrappedOf(value);
-            const prev = value.prev === undefined ? null : wrappedOf(value.prev);
-            if (!node || !parent || !envelope || prev === undefined) return undefined;
-            return { op: 'list', node, parent, envelope, prev };
+            const listed = listedOf(value);
+            return listed && { op: 'list', ...listed };
+        }
+        case 'openBatch': {
+            if (!Array.isArray(value.rows) || value.rows.length > 16) return undefined;
+            const rows: (Listed & { damaged: boolean })[] = [];
+            for (const row of value.rows) {
+                const listed = listedOf(row);
+                const damaged = (row as Doc).damaged ?? false;
+                if (!listed || typeof damaged !== 'boolean') return undefined;
+                rows.push({ ...listed, damaged });
+            }
+            return { op: 'openBatch', rows };
         }
         case 'create':
         case 'rewrap': {
@@ -598,21 +618,34 @@ export async function runSteps(steps: Step[], foreign: ReadonlyMap<number, strin
                 openedBy.add(step.group);
                 return { version: step.version, writable: reason === null, reason };
             }
-            case 'list': {
-                const keyEnvelope = await envelopeOf(step.node, step.parent, step.envelope);
-                const prev = step.prev && (await envelopeOf(step.node, step.parent, step.prev));
-                if (!keyEnvelope || prev === undefined) throw new CryptoError('unknown key');
-                const key = await ledger.openListedNode(AREA, {
-                    id: id(step.node),
-                    parentId: id(step.parent),
-                    parentKeyEpoch: step.envelope.parentKeyEpoch,
-                    keyEpoch: step.envelope.keyEpoch,
-                    keyEnvelope,
-                    prevKeyEnvelope: prev,
-                    prevKeyEpoch: step.prev?.keyEpoch ?? null,
-                    prevParentKeyEpoch: step.prev?.parentKeyEpoch ?? null,
-                });
-                return { key: nameOf(key) };
+            case 'list':
+                return { key: nameOf(await ledger.openListedNode(AREA, await servedOf(step))) };
+            case 'openBatch': {
+                const listed = [];
+                for (const row of step.rows) {
+                    const node = await servedOf(row);
+                    const metadata = await sealMetadata(
+                        { name: `item ${row.node}`, mime: null, size: null, modified: null },
+                        resolve(row.envelope.key)!,
+                        { workspaceId: AREA, nodeId: node.id, metadataVersion: 1 },
+                    );
+                    if (row.damaged) metadata[metadata.length - 1]! ^= 1;
+                    listed.push({ node, metadata });
+                }
+                const rows = [];
+                for (const { node, metadata } of listed)
+                    try {
+                        const key = await ledger.openListedNode(AREA, node);
+                        const { name } = await openMetadata(metadata, key, {
+                            workspaceId: AREA,
+                            nodeId: node.id,
+                            metadataVersion: 1,
+                        });
+                        rows.push({ key: nameOf(key), name });
+                    } catch (error) {
+                        rows.push({ error: codeOf(error) });
+                    }
+                return { rows };
             }
             case 'create': {
                 ledger.requireWritable(AREA);
@@ -850,6 +883,23 @@ export async function runSteps(steps: Step[], foreign: ReadonlyMap<number, strin
                 throw failure;
             }
         }
+    }
+
+    /* A listed row as the server serves it. */
+    async function servedOf({ node, parent, envelope, prev }: Listed) {
+        const keyEnvelope = await envelopeOf(node, parent, envelope);
+        const prevKeyEnvelope = prev && (await envelopeOf(node, parent, prev));
+        if (!keyEnvelope || prevKeyEnvelope === undefined) throw new CryptoError('unknown key');
+        return {
+            id: id(node),
+            parentId: id(parent),
+            parentKeyEpoch: envelope.parentKeyEpoch,
+            keyEpoch: envelope.keyEpoch,
+            keyEnvelope,
+            prevKeyEnvelope,
+            prevKeyEpoch: prev?.keyEpoch ?? null,
+            prevParentKeyEpoch: prev?.parentKeyEpoch ?? null,
+        };
     }
 
     function attemptRead(read: () => number | null) {

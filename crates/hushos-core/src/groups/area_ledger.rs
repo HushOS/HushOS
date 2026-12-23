@@ -49,12 +49,13 @@
 
 use crate::account::identity::IdentityKeys;
 use crate::drive::drive::{
-    document_open, document_seal, node_open_checked, node_wrap_checked, previous_root_key_open,
-    DocumentContext, NodeKeyContext,
+    document_open, document_seal, node_open_checked, node_wrap_checked, DocumentContext, NodeKeyContext,
 };
 use crate::drive::kept::{judge_kept_in, KeptFamily, KeptKeys, KeptWorkspaceKey};
 use crate::drive::look::{judge_look_in, KeptLook, LookPaths};
 use crate::drive::walk_looks::{LookStep, WalkLooks};
+use crate::groups::area_batch::{AheadKeys, Unwrapped};
+use crate::groups::device_people::DevicePeople;
 use crate::groups::family_shares::{EndedShare, FamilyCarry};
 use crate::groups::group_trust::{AcceptedRosters, GroupPin};
 use crate::groups::group_trust::{GroupReading, GroupVerdict, SuccessionCache};
@@ -98,6 +99,8 @@ const OPEN_PARENT: &str = "Open the containing folder first.";
 const OLDER_FOLDER_KEY: &str = "This item was wrapped under an older folder key.";
 const OWN_WORKSPACE: &str = "This was refused: it claims to be a folder of your own.";
 pub(crate) const NO_CHAIN: &str = "Check the family’s member list first.";
+/// Nothing of the family is open from what this device kept ([`AreaLedger::open_device`]).
+pub const DEVICE_CLOSED: &str = "This family isn’t open from this device.";
 pub(crate) const NOT_THE_FAMILYS: &str = "This folder does not belong to the family.";
 pub(crate) const NOT_LISTED: &str = "This folder is not on the family’s member list.";
 const ITEM_CHANGED: &str = "This item changed since it was opened. Refresh and retry.";
@@ -394,6 +397,11 @@ struct State {
     opened: HashMap<String, BTreeMap<String, OpenedArea>>,
     /* Families whose last acceptance was the fork (uncommit with fork): verdicts by personal keys alone; their folders' keys are held back (held_back). */
     forked: std::collections::HashSet<String>,
+    /*
+     * Families whose list was refused, a fork or not, and none accepted since: nothing of them is opened
+     * from what this device kept, whose list is the one from before the refusal (begin_device).
+     */
+    refused: std::collections::HashSet<String>,
     /* The unlocked account: its user id and current signing public key (open_account). */
     account: Option<(String, Vec<u8>)>,
     /* The device store key, derived from the account root at open_account; wiped when dropped. */
@@ -426,8 +434,50 @@ struct State {
      * family to a later key drops the earlier ones, as the worker's `seeds`.
      */
     seeds: HashMap<(String, u64), Zeroizing<Vec<u8>>>,
+    /* What this device kept of each family, open to be read before the server is asked (device_ledger.rs). */
+    devices: HashMap<String, Device>,
     /* What a look at a member's batch still asks of an item, or puts back in its key change (replaced_look.rs). */
     waiting: HashMap<Slot, Waiting>,
+}
+
+/*
+ * A family's device ledger: an area ledger apart from this one, so no key, lineage or root seen
+ * crosses either way. `closed` counts how often it was taken back, by a refused list, a wipe or the
+ * app: an opening begun before that holds nothing (hold_device).
+ */
+#[derive(Default)]
+struct Device {
+    ledger: Option<Arc<AreaLedger>>,
+    /* Its writers as they were kept (device_people.rs), none until they are open too. */
+    people: Option<DevicePeople>,
+    closed: u64,
+}
+
+/* A family folder's key as this session opened it, at the version the member list has now (area_to_keep). */
+pub(crate) struct AreaToKeep {
+    pub(crate) user_id: String,
+    pub(crate) store_key: Zeroizing<[u8; 32]>,
+    pub(crate) chain: Arc<AcceptedRosters>,
+    pub(crate) version: u64,
+    pub(crate) id_seed: String,
+    pub(crate) key: Zeroizing<Vec<u8>>,
+}
+
+/* A family as its accepted member list and this session have it (stored_family.rs). */
+pub(crate) struct FamilyNow {
+    pub(crate) account: ServedAccount,
+    pub(crate) member: bool,
+    /* The folders the list names now, those deleted from it, and those opened here at the version they are written under. */
+    pub(crate) listed: Vec<String>,
+    pub(crate) retired: Vec<String>,
+    pub(crate) opened: HashMap<String, u64>,
+}
+
+/* What an opening from the device began with: the account, and how often the family was taken back. */
+pub(crate) struct DeviceBegun {
+    pub(crate) account: ServedAccount,
+    epoch: u64,
+    closed: u64,
 }
 
 /*
@@ -461,6 +511,13 @@ pub(crate) enum HeldPin {
     Raw(serde_json::Value),
     #[cfg(feature = "fixtures")]
     Typed(GroupPin),
+}
+
+/* The session rows opened in, and whether their folder was open: what `still_opens` asks afterwards. */
+#[derive(Clone, Copy)]
+pub(crate) struct LeftAs {
+    generation: u64,
+    open: bool,
 }
 
 fn slot(workspace_id: &str, node_id: &str) -> Slot {
@@ -728,6 +785,7 @@ impl State {
             }
         }
         self.forked.remove(&group_id);
+        self.refused.remove(&group_id);
         // The floor moves to a later roster, or to a later group key at the same roster (a
         // succession the roster that dropped a holder ties to itself, served after it).
         let higher = self.floors.get(&group_id).is_none_or(|floor| {
@@ -741,13 +799,27 @@ impl State {
         // Seeds of keys the family has replaced sign nothing any more.
         let current = chain.group_key_version;
         self.seeds.retain(|(group, version), _| *group != group_id || *version >= current);
+        // The check has answered: from here on its word says who wrote what, not the device's (device_people.rs).
+        if let Some(device) = self.devices.get_mut(&group_id) {
+            device.people = None;
+        }
         self.chains.insert(group_id, chain);
         Ok(())
     }
 
+    /* What the device kept of the family is read no more: none of its keys stays here. */
+    fn close_device(&mut self, group_id: &str) {
+        let device = self.devices.entry(group_id.to_string()).or_default();
+        device.ledger = None;
+        device.people = None;
+        device.closed += 1;
+    }
+
     fn uncommit(&mut self, group_id: &str, fork: bool) {
+        self.close_device(group_id);
         self.area_write.retain(|(group, _), _| group != group_id);
         self.chains.remove(group_id);
+        self.refused.insert(group_id.to_string());
         if fork {
             self.forked.insert(group_id.to_string());
         } else {
@@ -756,6 +828,7 @@ impl State {
     }
 
     fn forget_group(&mut self, group_id: &str) {
+        self.close_device(group_id);
         let opened: Vec<String> =
             self.opened.get(group_id).map(|areas| areas.keys().cloned().collect()).unwrap_or_default();
         for workspace_id in opened {
@@ -1059,6 +1132,16 @@ impl State {
     /* ------------------------------------------------------------ */
 
     fn open_listed_node(&mut self, workspace_id: &str, node: &ServedNodeKey) -> CoreResult<Vec<u8>> {
+        self.open_listed_with(workspace_id, node, &Unwrapped::default())
+    }
+
+    /* The same, with what its envelopes opened to ahead of it (area_batch.rs). */
+    fn open_listed_with(
+        &mut self,
+        workspace_id: &str,
+        node: &ServedNodeKey,
+        ahead: &Unwrapped,
+    ) -> CoreResult<Vec<u8>> {
         if self.held_back(workspace_id) {
             return Err(refused(NO_CHAIN));
         }
@@ -1072,11 +1155,7 @@ impl State {
         let cached = self.node_key(workspace_id, &node.node_id).map(|held| (held.key.to_vec(), held.epoch));
         // A group area's root is taken from the cache only under the area key version it was
         // opened under: a row that names another is opened again.
-        let mut key = cached.as_ref().and_then(|(key, epoch)| {
-            (*epoch == node.key_epoch
-                && (!area_root || self.root_opened_under.get(&at) == Some(&node.parent_key_epoch)))
-            .then(|| Zeroizing::new(key.clone()))
-        });
+        let mut key = self.held_listed(workspace_id, node, area_root).cloned();
         // An area root re-keyed since this device opened it: the key it held is the root's
         // previous one, kept if the served previous envelope does not open.
         let mut held_previous: Option<Zeroizing<Vec<u8>>> = match (&cached, key.is_none()) {
@@ -1090,7 +1169,7 @@ impl State {
         if key.is_none() {
             let (parent_key, rooted_at) =
                 self.parent_key_and_root(workspace_id, &node.parent_id, node.parent_key_epoch)?;
-            let opened = Zeroizing::new(node_open_checked(
+            let opened = Zeroizing::new(ahead.current(
                 &ctx(workspace_id, &node.node_id, &node.parent_id, node.parent_key_epoch, node.key_epoch),
                 &parent_key,
                 &node.key_envelope,
@@ -1125,17 +1204,7 @@ impl State {
                     self.parent_key_and_root(workspace_id, &node.parent_id, prev_parent_epoch)?;
                 let context =
                     ctx(workspace_id, &node.node_id, &node.parent_id, prev_parent_epoch, prev_epoch);
-                if envelope.len() != 72 {
-                    return Err(input("Invalid key envelope."));
-                }
-                // An area root's previous key under the new area key is option A's, under its own
-                // label; one a Drive batch kept is a plain node key.
-                if area_root {
-                    previous_root_key_open(context.clone(), previous_parent.to_vec(), envelope.clone())
-                        .or_else(|_| node_open_checked(&context, &previous_parent, &envelope))
-                } else {
-                    node_open_checked(&context, &previous_parent, &envelope)
-                }
+                ahead.previous(area_root, &context, &previous_parent, &envelope)
             })()
             .ok()
             .map(Zeroizing::new);
@@ -1160,6 +1229,19 @@ impl State {
             }
         }
         Ok(key.to_vec())
+    }
+
+    /* The key held for a listed row, where it answers for it: a family folder's top level only as opened
+     * under the area key version the row names. */
+    fn held_listed(
+        &self,
+        workspace_id: &str,
+        node: &ServedNodeKey,
+        area_root: bool,
+    ) -> Option<&Zeroizing<Vec<u8>>> {
+        let held = self.node_key(workspace_id, &node.node_id).filter(|held| held.epoch == node.key_epoch)?;
+        let under = || self.root_opened_under.get(&slot(workspace_id, &node.node_id));
+        (!area_root || under() == Some(&node.parent_key_epoch)).then_some(&held.key)
     }
 
     fn new_node_key(
@@ -1414,6 +1496,12 @@ impl State {
 }
 
 impl State {
+    fn served_account(&self) -> Option<ServedAccount> {
+        let (user_id, signing_public_key) = self.account.clone()?;
+        let store_key = self.store_key.clone()?;
+        Some(ServedAccount { user_id, signing_public_key, store_key, generation: self.generation })
+    }
+
     /*
      * The verdict glue's view of a family (the worker's verdicts): its
      * committed chain, or the fork its last acceptance was, or nothing; the
@@ -2123,27 +2211,7 @@ impl AreaLedger {
                 record.key_epoch.and_then(|epoch| state.key_at_epoch(workspace_id, node_id, epoch));
             (state.judge(&group_id, workspace_id, reader, writers, cache), node_key)
         };
-        let node_key = node_key.map(Zeroizing::new);
-        Ok(match &record.rekey {
-            Some(rekey) => RecordVerdict::Rekeyed {
-                verdict: judge.rekeyed(
-                    &record.statement,
-                    record.key_epoch.unwrap_or(0),
-                    &record.envelope,
-                    rekey,
-                    record.signer.as_deref(),
-                    node_key.as_ref().map(|key| key.to_vec()),
-                ),
-            },
-            None => RecordVerdict::Signed {
-                verdict: judge.signed(
-                    &record.statement,
-                    &record.envelope,
-                    record.signer.as_deref(),
-                    record.signature.as_deref(),
-                ),
-            },
-        })
+        Ok(judge.record(&record, node_key.map(Zeroizing::new)))
     }
 
     /// How a copy of `record` out of a family folder signs it: the prior to
@@ -2921,10 +2989,7 @@ impl State {
 impl AreaLedger {
     /* The unlocked account as an acceptance runs for it: user id, signing key, store key and generation. */
     pub(crate) fn served_account(&self) -> Option<ServedAccount> {
-        let state = self.lock();
-        let (user_id, signing_public_key) = state.account.clone()?;
-        let store_key = state.store_key.clone()?;
-        Some(ServedAccount { user_id, signing_public_key, store_key, generation: state.generation })
+        self.lock().served_account()
     }
 
     /*
@@ -3163,6 +3228,248 @@ impl AreaLedger {
         }
     }
 
+    /* The key a folder of the family is kept with: refused unless its list has a committed chain and
+     * this session opened the folder at the version it is written under. */
+    pub(crate) fn area_to_keep(&self, group_id: &str, workspace_id: &str) -> CoreResult<AreaToKeep> {
+        let state = self.lock();
+        let (user_id, _) = state.account.clone().ok_or_else(|| refused(NO_ACCOUNT))?;
+        let store_key = state.store_key.clone().ok_or_else(|| refused(NO_ACCOUNT))?;
+        let chain = state.chains.get(group_id).cloned().ok_or_else(|| refused(NO_CHAIN))?;
+        let version = area_write_version_of(&chain, workspace_id).ok_or_else(|| refused(NOT_LISTED))?;
+        let opened = state.opened.get(group_id).and_then(|areas| areas.get(workspace_id));
+        let key = state.workspace_keys.get(workspace_id).and_then(|held| held.keys.get(&version));
+        let (Some(opened), Some(key)) = (opened, key) else {
+            return Err(refused(NOT_CHECKED_KEYS));
+        };
+        Ok(AreaToKeep {
+            user_id,
+            store_key,
+            version,
+            id_seed: opened.id_seed.clone(),
+            key: key.clone(),
+            chain,
+        })
+    }
+
+    /* The family as it is after an accepted check: refused without one, or once a list was refused since. */
+    pub(crate) fn family_now(&self, group_id: &str) -> CoreResult<FamilyNow> {
+        let state = self.lock();
+        let account = state.served_account().ok_or_else(|| refused(NO_ACCOUNT))?;
+        // A refusal let go of the list (uncommit).
+        let chain = state.chains.get(group_id).ok_or_else(|| refused(NO_CHAIN))?;
+        let versions = (chain.area_keys.keys())
+            .filter_map(|id| Some((id.clone(), area_write_version_of(chain, id)?)))
+            .collect::<HashMap<_, _>>();
+        let listed = versions.keys().cloned().collect();
+        let opened = (versions.into_iter())
+            .filter(|(id, version)| {
+                state.opened.get(group_id).is_some_and(|areas| areas.contains_key(id))
+                    && state.workspace_keys.get(id).is_some_and(|held| held.keys.contains_key(version))
+            })
+            .collect();
+        let member = chain.roster.entry(&account.user_id).is_some_and(|entry| entry.active_with(None));
+        Ok(FamilyNow { account, member, listed, retired: chain.retired_areas.clone(), opened })
+    }
+
+    /*
+     * An opening from the device begins: what was open of the family from before goes, whatever this
+     * one comes to. Refused for a family whose last list was.
+     */
+    pub(crate) fn begin_device(&self, group_id: &str) -> CoreResult<DeviceBegun> {
+        let account = self.served_account().ok_or_else(|| refused(NO_ACCOUNT))?;
+        let mut state = self.lock();
+        let epoch = state.forgets.get(group_id).copied().unwrap_or(0);
+        state.still_began(group_id, account.generation, epoch)?;
+        if state.refused.contains(group_id) {
+            return Err(refused(NO_CHAIN));
+        }
+        state.close_device(group_id);
+        let closed = state.devices[group_id].closed;
+        Ok(DeviceBegun { account, epoch, closed })
+    }
+
+    /* Held only as it began: a lock, a wipe, a refused list or a close meanwhile, and nothing opens. */
+    pub(crate) fn hold_device(
+        &self,
+        group_id: &str,
+        begun: &DeviceBegun,
+        ledger: Arc<AreaLedger>,
+    ) -> CoreResult<()> {
+        let mut state = self.lock();
+        state.still_began(group_id, begun.account.generation, begun.epoch)?;
+        match state.devices.get_mut(group_id) {
+            Some(device) if device.closed == begun.closed => device.ledger = Some(ledger),
+            _ => return Err(refused(DEVICE_CLOSED)),
+        }
+        Ok(())
+    }
+
+    /*
+     * Something read of the family's device ledger, under this ledger's lock: closed meanwhile, it is
+     * read before that or not at all.
+     */
+    pub(crate) fn read_device<R>(
+        &self,
+        group_id: &str,
+        read: impl FnOnce(&AreaLedger) -> CoreResult<R>,
+    ) -> CoreResult<R> {
+        let state = self.lock();
+        let device = state.devices.get(group_id).and_then(|device| device.ledger.as_ref());
+        read(device.ok_or_else(|| refused(DEVICE_CLOSED))?)
+    }
+
+    /* The accepted list a family's writers are kept beside, and the account, whose reader it has to be. */
+    pub(crate) fn list_to_keep(
+        &self,
+        group_id: &str,
+        reader: &RecordReader,
+    ) -> CoreResult<(ServedAccount, Arc<AcceptedRosters>)> {
+        let account = self.served_account().ok_or_else(|| refused(NO_ACCOUNT))?;
+        let state = self.lock();
+        state.check_reader(reader)?;
+        let chain = state.chains.get(group_id).filter(|_| state.generation == account.generation);
+        Ok((account, chain.cloned().ok_or_else(|| refused(NO_CHAIN))?))
+    }
+
+    /* The writers held beside the family's device ledger, for the list `roster` only, and this account as it is. */
+    pub(crate) fn hold_people(
+        &self,
+        group_id: &str,
+        account: &ServedAccount,
+        roster: &str,
+        people: DevicePeople,
+    ) -> CoreResult<()> {
+        let mut state = self.lock();
+        state.check_reader(&people.reader)?;
+        let waits = state.generation == account.generation && !state.chains.contains_key(group_id);
+        let device = state.devices.get_mut(group_id).filter(|_| waits);
+        let open = device.filter(|device| {
+            device.ledger.as_ref().is_some_and(|ledger| {
+                ledger.lock().chains.get(group_id).is_some_and(|chain| chain.roster_digest == roster)
+            })
+        });
+        open.ok_or_else(|| refused(DEVICE_CLOSED))?.people = Some(people);
+        Ok(())
+    }
+
+    /* What records of a folder open from the device are judged with, and the ledger that has their keys. */
+    pub(crate) fn device_judge(
+        &self,
+        group_id: &str,
+        workspace_id: &str,
+    ) -> CoreResult<(Arc<AreaLedger>, Judge)> {
+        let state = self.lock();
+        let device = state.devices.get(group_id);
+        let (Some(ledger), Some(people)) = (
+            device.and_then(|device| device.ledger.as_ref()),
+            device.and_then(|device| device.people.as_ref()),
+        ) else {
+            return Err(refused(DEVICE_CLOSED));
+        };
+        let held = ledger.lock();
+        held.check_family(group_id, workspace_id)?;
+        let cache = Some(Arc::clone(&people.cache));
+        let judge = held.judge(group_id, workspace_id, people.reader.clone(), people.writers.clone(), cache);
+        Ok((Arc::clone(ledger), judge))
+    }
+
+    /* The key a record of `workspace_id` was re-keyed under, if this ledger holds it; refused for another folder's. */
+    pub(crate) fn record_key(
+        &self,
+        workspace_id: &str,
+        record: &ServedRecord,
+    ) -> CoreResult<Option<Zeroizing<Vec<u8>>>> {
+        let (named, node_id) = record_node(&record.statement);
+        if named != workspace_id {
+            return Err(refused(NOT_THIS_FAMILYS));
+        }
+        let key = record.key_epoch.and_then(|epoch| self.lock().key_at_epoch(named, node_id, epoch));
+        Ok(key.map(Zeroizing::new))
+    }
+
+    /* The family's device ledger, to read many rows of without this one held (area_batch.rs). */
+    pub(crate) fn device_of(&self, group_id: &str) -> CoreResult<Arc<AreaLedger>> {
+        let state = self.lock();
+        let device = state.devices.get(group_id).and_then(|device| device.ledger.clone());
+        device.ok_or_else(|| refused(DEVICE_CLOSED))
+    }
+
+    /* Whether `device` is still what the family is read from. */
+    pub(crate) fn still_the_device(&self, group_id: &str, device: &Arc<AreaLedger>) -> CoreResult<()> {
+        let now = self.device_of(group_id)?;
+        if !Arc::ptr_eq(&now, device) {
+            return Err(refused(DEVICE_CLOSED));
+        }
+        Ok(())
+    }
+
+    /* What this ledger holds now for each row, to open its envelopes ahead with (area_batch.rs). */
+    pub(crate) fn keys_ahead(&self, workspace_id: &str, nodes: &[ServedNodeKey]) -> Vec<AheadKeys> {
+        let state = self.lock();
+        if state.held_back(workspace_id) {
+            return nodes.iter().map(|_| AheadKeys::default()).collect();
+        }
+        let is_area = state.is_area(workspace_id);
+        nodes
+            .iter()
+            .map(|node| {
+                let area_root = is_area && node.parent_id == workspace_id;
+                let under = |epoch: u64| {
+                    state.parent_key_and_root(workspace_id, &node.parent_id, epoch).ok().map(|(key, _)| key)
+                };
+                AheadKeys {
+                    held: state.held_listed(workspace_id, node, area_root).cloned(),
+                    parent: under(node.parent_key_epoch),
+                    previous_parent: node.prev_parent_key_epoch.and_then(under),
+                    area_root,
+                }
+            })
+            .collect()
+    }
+
+    /*
+     * The rows opened in order under one hold of the ledger, with what was opened ahead; and what
+     * `still_opens` asks afterwards.
+     */
+    pub(crate) fn open_listed_nodes(
+        &self,
+        workspace_id: &str,
+        nodes: &[ServedNodeKey],
+        ahead: &[Unwrapped],
+    ) -> (LeftAs, Vec<CoreResult<Zeroizing<Vec<u8>>>>) {
+        let mut state = self.lock();
+        let opened = nodes
+            .iter()
+            .zip(ahead)
+            .map(|(node, ahead)| state.open_listed_with(workspace_id, node, ahead).map(Zeroizing::new))
+            .collect();
+        let open = state.workspace_keys.contains_key(workspace_id);
+        (LeftAs { generation: state.generation, open }, opened)
+    }
+
+    /* Whether a workspace is still as `open_listed_nodes` left it: the same session, its folder held or
+     * not as it was, none of its keys held back. A refusal that an accepted list followed in the meantime is
+     * not seen: the rows are then the accepted family's again, as for a row opened alone. */
+    pub(crate) fn still_opens(&self, workspace_id: &str, left: LeftAs) -> bool {
+        let state = self.lock();
+        state.generation == left.generation
+            && !state.held_back(workspace_id)
+            && state.workspace_keys.contains_key(workspace_id) == left.open
+    }
+
+    /* The family's device ledger let go of, or one folder of it. */
+    pub(crate) fn drop_device(&self, group_id: &str, workspace_id: Option<&str>) {
+        let mut state = self.lock();
+        match workspace_id {
+            None => state.close_device(group_id),
+            Some(workspace_id) => match state.devices.get(group_id).and_then(|at| at.ledger.as_ref()) {
+                Some(device) => device.lock().drop_workspace(workspace_id),
+                // One may be opening with the folder in it: it holds nothing then.
+                None => state.close_device(group_id),
+            },
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         // A panic inside a call leaves nothing half-written that a later call would trust.
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -3170,7 +3477,7 @@ impl AreaLedger {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::drive::drive::{node_open, node_wrap, previous_root_key_wrap};
     use crate::groups::group_trust::{accept_rosters, GroupAnchor, RosterChain};
@@ -3186,16 +3493,16 @@ mod tests {
     mod replaced;
 
     /* What these tests give an area's top level at an area version, and a folder's key. */
-    fn root_key(version: u64) -> Vec<u8> {
+    pub(crate) fn root_key(version: u64) -> Vec<u8> {
         vec![150 + version as u8; 32]
     }
-    fn key(n: u8) -> Vec<u8> {
+    pub(crate) fn key(n: u8) -> Vec<u8> {
         vec![200 + n; 32]
     }
-    fn node(n: u32) -> String {
+    pub(crate) fn node(n: u32) -> String {
         format!("0e0e0e0e-0000-4000-8000-{n:012x}")
     }
-    const ROOT: u32 = 1;
+    pub(crate) const ROOT: u32 = 1;
 
     enum Row {
         Key(u64),
@@ -3294,7 +3601,7 @@ mod tests {
             .unwrap()
     }
 
-    fn served(
+    pub(crate) fn served(
         node_id: &str,
         parent_id: &str,
         parent_key_epoch: u64,
@@ -3315,7 +3622,7 @@ mod tests {
     }
 
     /* The top level at area version `v`, with option A's previous key (root `v - 1`) under the new area key. */
-    fn root_row(v: u64) -> ServedNodeKey {
+    pub(crate) fn root_row(v: u64) -> ServedNodeKey {
         let mut row = served(&node(ROOT), AREA, v, v, &area_key_at(AREA, v), &root_key(v));
         if v > 1 {
             row.prev_key_envelope = Some(
@@ -3342,13 +3649,25 @@ mod tests {
         result.unwrap_err().to_string()
     }
 
-    /* A ledger with the area at `v` (of a chain listing versions 1..=v), its top level opened. */
-    fn writable_at(v: u64) -> Arc<AreaLedger> {
+    /* A ledger with the area at `v`, nothing in it listed yet. */
+    pub(crate) fn unlisted_at(v: u64) -> Arc<AreaLedger> {
         let ledger = AreaLedger::new();
         ledger.commit(chain((1..=v).map(|at| vec![Row::Key(at)]).collect())).unwrap();
         open(&ledger, v, v);
+        ledger
+    }
+
+    /* A ledger with the area at `v` (of a chain listing versions 1..=v), its top level opened. */
+    pub(crate) fn writable_at(v: u64) -> Arc<AreaLedger> {
+        let ledger = unlisted_at(v);
         ledger.open_listed_node(AREA.into(), root_row(v)).unwrap();
         ledger
+    }
+
+    /* The family's next member list, with the area under its next key, taken by a ledger at version 1. */
+    pub(crate) fn next_list(ledger: &AreaLedger) {
+        ledger.commit(chain(vec![vec![Row::Key(1)], vec![Row::Key(2)]])).unwrap();
+        open(ledger, 2, 2);
     }
 
     #[test]
@@ -4043,6 +4362,7 @@ mod tests {
                         }),
                         links: Some(vec![]),
                         personal: Some(self.keys(n)),
+                        gone: false,
                     }
                 })
                 .collect()
@@ -5155,6 +5475,18 @@ mod tests {
             trusted_via: Some(String::new()),
         });
         assert!(form(&records[1], unsure).is_err());
+        // A key nobody can place: refused while their links may still come, re-sealed once the server
+        // says the account is gone, and refused again if it said so wrongly and only fails to answer now.
+        let writers = |gone: bool| {
+            let mut writers = f.writers();
+            writers[1] = GroupWriter { served: None, links: None, gone, ..writers[1].clone() };
+            writers
+        };
+        let replaced = plain(&f, 7, Some(2), Some(3));
+        assert!(form(&replaced, writers(false)).is_err());
+        assert_eq!(form(&replaced, writers(true)), Ok(Integrity::Resealed));
+        assert!(form(&replaced, writers(false)).is_err());
+        assert_eq!(form(&records[1], writers(true)), Ok(Integrity::Verified), "the listed keys");
         // Only out of a folder this family's chain lists and this device opened under it.
         assert_eq!(
             message(reading.copy_form(

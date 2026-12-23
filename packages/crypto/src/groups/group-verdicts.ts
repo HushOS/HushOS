@@ -65,6 +65,7 @@ export function recordVerdicts(input: VerdictInput) {
                 pinned: writer?.pinned ?? null,
                 served: writer?.served ?? null,
                 links: writer?.links ?? null,
+                gone: writer?.gone,
                 verified,
             }).catch(() => null);
             trust.set(userId, held);

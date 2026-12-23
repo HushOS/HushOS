@@ -81,7 +81,7 @@ fn reads_a_large_photo_only_where_it_says_something() {
             reads.borrow_mut().push((offset, length));
             Ok(bytes[offset as usize..(offset + length) as usize].to_vec())
         };
-        let found = look(&read, bytes.len() as u64, false).unwrap();
+        let found = look(&read, bytes.len() as u64, false, READ_MAX).unwrap();
         assert_eq!(written(described(found)), row["info"], "{name}");
         let reads = reads.into_inner();
         if row["reads"].is_null() {
@@ -141,7 +141,7 @@ fn knows_what_the_web_knows_and_nothing_more() {
     assert_eq!(
         json!({
             "xmp": xmp, "pngChunks": words(&PNG_PLAIN), "heifItems": words(&HEIF_PICTURES),
-            "pngWords": PNG_WORDS.map(String::from_utf8_lossy), "heifBoxes": words(&HEIF_PLAIN), "heifProperties": words(&HEIF_PROPERTIES),
+            "pngWords": PNG_WORDS.map(String::from_utf8_lossy), "samsungWords": SAMSUNG_WORDS.map(String::from_utf8_lossy), "heifBoxes": words(&HEIF_PLAIN), "heifProperties": words(&HEIF_PROPERTIES),
         }),
         all["lists"]
     );

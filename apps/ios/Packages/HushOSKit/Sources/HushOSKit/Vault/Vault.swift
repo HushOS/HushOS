@@ -87,6 +87,8 @@ public actor Vault {
     public nonisolated let api: DriveAPI
     let session: SharedKeychain.Session
     private var accountKey: Data?
+    /* What a waiting upload's file was found to say (`sealUpload`), by where the file is; dropped once it is sealed. */
+    var photosRead: [URL: PhotoSaid] = [:]
     /* The workspace as the server last answered for it (or, out of reach at the start, as kept here): what writes and keys use. */
     var workspace: WorkspaceView? {
         didSet { nodeKeys.own = shownWorkspace?.workspaceId; opened.own = shownWorkspace?.workspaceId }
@@ -240,6 +242,12 @@ public actor Vault {
     var keptSaid: [String: KeptSaid] = [:]
     /* Items set aside that a look here found nothing opens, at the change number each had then (Vault+Looks). */
     var shutHere: [NodeRef: UInt64] = [:]
+    /* What this phone keeps of the backup record, as last read or written here (Vault+Backup). */
+    var backupHeld: BackupKept?
+    /* This device's id in the account, in place of the keychain's: a test's own. */
+    var backupDeviceId: String?
+    /* A yes is written right after the share it is for, so a look in between finds the share alone: the rest before the second. */
+    var backupRest: Duration = .seconds(5)
     /* How long a walk rests when the server has had too many looks from this account (429). */
     var lookRest: Duration = .seconds(10)
     var keptWalks: [String: KeptWalk] = [:]
@@ -378,6 +386,10 @@ public actor Vault {
     var latestSettings: Settings?
     /* The clock the reuse window is measured on (tests move it). */
     var settingsNow: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+    /* The clock a photo's owed record is given up by (tests move it). */
+    var photoNow: @Sendable () -> Date = { Date() }
+    /* Each received share's role by its root, by lowercased workspace, as last listed (`mountShares`). */
+    var shareRoles: [String: [String: String]] = [:]
     /* GET /shares/mine on its way from the sharing listing, which the upgrade pass joins rather than asking again. */
     var sharedByMeRequest: Task<SharedByMeResponse, Error>?
 
@@ -627,7 +639,7 @@ public actor Vault {
             throw ended
         }
         guard let grant = view.grant else {
-            let refused = DriveAPIError.server(404, "No workspace grant")
+            let refused = DriveAPIError.notFound(DriveAPIError.unloaded)
             if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: refused) } else { letGoOfRefused(nil, because: refused) }
             throw refused
         }
@@ -1285,19 +1297,22 @@ public actor Vault {
 
     /*
      * Which of `items` are one of `roots` (what the server just listed as shared with this account) or in one, by the rows
-     * held here. One whose folders aren't known here isn't among them.
+     * held here, and which root that is. One whose folders aren't known here isn't among them.
      */
-    public func within(_ roots: Set<NodeRef>, _ items: Set<NodeRef>) -> Set<NodeRef> {
-        items.filter { item in
+    public func holders(_ roots: Set<NodeRef>, of items: Set<NodeRef>) -> [NodeRef: NodeRef] {
+        var found: [NodeRef: NodeRef] = [:]
+        for item in items {
             var cursor = item
             for _ in 0 ..< 256 {
-                if roots.contains(cursor) { return true }
-                guard let above = opened[cursor]?.node.parentId else { return false }
+                if roots.contains(cursor) { found[item] = cursor; break }
+                guard let above = opened[cursor]?.node.parentId else { break }
                 cursor = NodeRef(workspaceId: item.workspaceId, nodeId: above)
             }
-            return false
         }
+        return found
     }
+
+    public func within(_ roots: Set<NodeRef>, _ items: Set<NodeRef>) -> Set<NodeRef> { Set(holders(roots, of: items).keys) }
 
     enum NearestFolder { case held(Opened), trashed, gone, unknown }
 

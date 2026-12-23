@@ -22,7 +22,12 @@ import {
 } from '@hushos/crypto/identity-v3';
 import { CONTACTS_FULL, pinTrust } from '@hushos/crypto/pins';
 import { signUpgrade, upgradeStatement } from '@hushos/crypto/signatures-v3';
-import { keysChangedAt, pinOfServed, replacementUnseen } from '@hushos/drive/trust';
+import {
+    GranteeRefusedError,
+    keysChangedAt,
+    pinOfServed,
+    replacementUnseen,
+} from '@hushos/drive/trust';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { account } from '@/lib/groups/worker-testkit';
 import { createIndexedDbContactGuard, type GuardSealer } from './contact-guard';
@@ -237,6 +242,7 @@ async function known({ words = true } = {}) {
     return { ...w, her };
 }
 const keysOf = (contact: Served) => ({
+    keyVersion: contact.keyVersion,
     encryptionPublicKey: contact.encryptionPublicKey,
     kemPublicKey: contact.kemPublicKey,
 });
@@ -287,8 +293,11 @@ describe('a contact who upgraded', () => {
         serve(contact);
         expect(await listed(contact)).toEqual({
             keys: {
+                keyVersion: contact.keyVersion,
                 signingPublicKey: contact.signingPublicKey,
                 mlDsaPublicKey: contact.mlDsaPublicKey,
+                // For what she shared before the upgrade, which her old key signed.
+                upgrade: contact.upgrade,
             },
         });
         // Never checked before, and not made Verified by an upgrade.
@@ -420,10 +429,113 @@ describe('a contact who upgraded', () => {
         w.serve(theirs);
         await expect(trustGrantee(ME, MAYA, theirs)).rejects.toBeInstanceOf(AccountChangedError);
         expect(await w.pin()).toEqual(legacy);
+        // Called version 1 by the server, with all four keys beside it.
+        const one = { ...contact, identityVersion: 1 as const };
+        w.serve(one);
+        await expect(trustGrantee(ME, MAYA, one)).rejects.toBeInstanceOf(AccountChangedError);
+        expect(await w.pin()).toEqual(legacy);
         w.serve(contact);
         expect(await trustGrantee(ME, MAYA, contact)).toEqual(keysOf(contact));
         expect(await pinTrust(await w.pin())).toBe('seen');
         expect(await w.pin()).toMatchObject({ resealShares: true, keyVersion: 2 });
+    });
+});
+
+/*
+ * A key change's work names whom it seals to again without the link of their upgrade, and the server
+ * ends the share of whoever the change leaves out: the item would be gone for them, and nobody told.
+ */
+describe('a key change, to a contact who upgraded', () => {
+    const without = (served: Served) => ({ ...served, upgrade: undefined });
+
+    test('seals to the larger keys, having asked for the link once', async () => {
+        const { serve, pin, her, server } = await known();
+        const { contact, link } = await her.upgrade();
+        serve(contact, [link]);
+        // Nothing is saved, so every item shared with her finds the pin from before.
+        server.full = true;
+        for (let item = 0; item < 3; item++)
+            expect(await trustGrantee(ME, MAYA, without(contact))).toEqual(keysOf(contact));
+        expect(auth.contactSuccession.mock.calls).toEqual([[MAYA, 1]]);
+        server.full = false;
+        expect((await pin()).keyVersion).toBe(1);
+    });
+
+    test('is no changed account where another device followed the upgrade first', async () => {
+        const { serve, stored, replace, her } = await known();
+        const { contact, link } = await her.upgrade();
+        const held = await stored();
+        await replace({
+            ...held,
+            contacts: {
+                [MAYA]: { ...held.contacts[MAYA]!, ...(await pinOfServed(contact, 'verified')) },
+            },
+        });
+        serve(contact, [link]);
+        expect(await trustGrantee(ME, MAYA, without(contact))).toEqual(keysOf(contact));
+    });
+
+    test('is no verdict on her when the link can’t be asked for, and is asked again', async () => {
+        const { serve, her } = await known();
+        const { contact, link } = await her.upgrade();
+        serve(contact, [link]);
+        auth.contactSuccession.mockRejectedValueOnce(new Error('No connection.'));
+        const refused = await trustGrantee(ME, MAYA, without(contact)).catch((error) => error);
+        expect(refused).not.toBeInstanceOf(GranteeRefusedError);
+        expect(refused).toMatchObject({ message: 'No connection.' });
+        expect(await trustGrantee(ME, MAYA, without(contact))).toEqual(keysOf(contact));
+    });
+
+    test('picks no link out of a reply with one in it that can’t be read, and asks again', async () => {
+        const { serve, pin, her } = await known();
+        const before = await pin();
+        const { contact, link } = await her.upgrade();
+        for (const unread of [{ ...link, kind: 'handover' }, null])
+            for (const links of [
+                [unread, link],
+                [link, unread],
+            ]) {
+                serve(contact, links as MemberLink[]);
+                const refused = await trustGrantee(ME, MAYA, without(contact)).catch((e) => e);
+                // No verdict on her, or the server would end her share.
+                expect(refused).toBeInstanceOf(Error);
+                expect(refused).not.toBeInstanceOf(GranteeRefusedError);
+                expect(await pin()).toEqual(before);
+            }
+        serve(contact, [link]);
+        expect(await trustGrantee(ME, MAYA, without(contact))).toEqual(keysOf(contact));
+    });
+
+    test('finds a link that came a moment after the keys', async () => {
+        const { serve, her } = await known();
+        const { contact, link } = await her.upgrade();
+        const began = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(began);
+        serve(contact, []);
+        for (let item = 0; item < 3; item++)
+            await expect(trustGrantee(ME, MAYA, without(contact))).rejects.toBeInstanceOf(
+                GranteeRefusedError,
+            );
+        expect(auth.contactSuccession).toHaveBeenCalledTimes(1);
+        serve(contact, [link]);
+        clock.mockReturnValue(began + 10_000);
+        expect(await trustGrantee(ME, MAYA, without(contact))).toEqual(keysOf(contact));
+        clock.mockRestore();
+    });
+
+    test('leaves out somebody who replaced their keys, as before, or whose link is another’s', async () => {
+        const { serve, her } = await known();
+        const upgraded = await her.upgrade();
+        const last = await her.replaceAfter(upgraded.identity);
+        serve(last.contact, [upgraded.link, last.link]);
+        await expect(trustGrantee(ME, MAYA, last.contact)).rejects.toBeInstanceOf(
+            GranteeRefusedError,
+        );
+        const theirs = await (await herDevice()).upgrade();
+        serve(upgraded.contact, [theirs.link]);
+        await expect(trustGrantee(ME, MAYA, without(upgraded.contact))).rejects.toBeInstanceOf(
+            GranteeRefusedError,
+        );
     });
 });
 
@@ -517,6 +629,13 @@ describe('a lying server', () => {
         'raises the link’s key version': async ({ contact, link }) => ({
             contact: { ...contact, keyVersion: 9, upgrade: { ...link, newKeyVersion: 9 } },
         }),
+        'calls her larger keys version 1': async ({ contact }) => ({
+            contact: { ...contact, identityVersion: 1 },
+        }),
+        'gives her larger keys no version': async ({ contact }) => {
+            const { identityVersion: _, ...bare } = contact;
+            return { contact: bare as Served };
+        },
         'names the upgrade a succession': async ({ contact, link }) => {
             const { kind: _kind, signingPublicKey, ...rest } = link;
             const { upgrade: _, ...bare } = contact;
@@ -556,6 +675,8 @@ describe('a lying server', () => {
             const { contact, links } = await lie(await her.upgrade(), her);
             serve(contact, links ?? (contact.upgrade ? [contact.upgrade] : []));
             await expect(trustGrantee(ME, MAYA, contact)).rejects.toThrow();
+            // A link that came and doesn't hold is no reason to ask for the rest: that says who is pinned here.
+            if (contact.upgrade) expect(auth.contactSuccession).not.toHaveBeenCalled();
             await expect(trustGrantee(ME, MAYA, contact, { follow: true })).rejects.toBeInstanceOf(
                 AccountChangedError,
             );

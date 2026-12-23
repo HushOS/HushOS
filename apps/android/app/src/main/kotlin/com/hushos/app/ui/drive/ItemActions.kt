@@ -13,6 +13,7 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.foundation.selection.selectable
 import com.hushos.app.ui.AccessText
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.EmptyState
 import com.hushos.app.ui.FieldHeight
 import com.hushos.app.ui.LocalInfo
 import com.hushos.app.ui.Meter
@@ -27,6 +28,7 @@ import com.hushos.app.ui.sharing.ContactStep
 import com.hushos.app.ui.sharing.ReportSheet
 import com.hushos.app.ui.sharing.ShareSheet
 import com.hushos.app.ui.sharing.UnverifiedMark
+import com.hushos.app.ui.UnloadedState
 import com.hushos.app.ui.sharing.WhoCanOpen
 import com.hushos.app.ui.sharing.label
 import com.hushos.app.ui.sharing.names
@@ -463,7 +465,8 @@ private fun MovePickerSheet(model: DriveViewModel, state: DriveState, items: Lis
     val first = items.first()
     val excluded = items.map { it.id }.toSet()
     val source = first.node.workspaceId
-    val own = state.rootId?.let { model.item(it) }?.node?.workspaceId
+    // From the state, which keeps it when the server refuses the drive: the rows are gone then.
+    val own = state.ownWorkspace
     // One's own files or a family folder: the places a move may cross between (the vault decides again when the own drive
     // isn't known yet).
     fun ownPlace(workspaceId: String) = own == null || workspaceId.equals(own, ignoreCase = true) || model.families.isFamilyWorkspace(workspaceId)
@@ -483,7 +486,10 @@ private fun MovePickerSheet(model: DriveViewModel, state: DriveState, items: Lis
     LaunchedEffect(Unit) { if (state.shares == null) model.refreshShares() }
     // The shares loaded after the sheet opened: a share's items start in their share, not in Files they can't move to.
     LaunchedEffect(shareTop?.id) { if (shareTop != null && trail == listOf(files)) trail = listOf(Place(shareTop.id, shareTop.name, shareTop.node.workspaceId)) }
-    LaunchedEffect(folderId) { folderId?.let { if (!state.folders.containsKey(it)) model.refresh(it) } }
+    // As Files' screen: asked for whenever it has no rows and nobody is reading them. One that couldn't be opened isn't, so once
+    // the drive is served again it comes back one way only (DriveViewModel.loadAgain).
+    val missing = needsLoad(folderId, state.folders, state.loading, state.failedFolders)
+    LaunchedEffect(folderId, missing) { if (missing && folderId != null) model.refresh(folderId) }
     // A place takes the items when its capabilities let them in: files where it takes uploads, folders where it takes new
     // folders (a family folder waiting on a key change takes no new folder).
     fun takes(place: FolderPlace) = FolderCapabilities.of(place).let { if (items.any { it.isFolder }) it.newFolder else it.add }
@@ -495,6 +501,9 @@ private fun MovePickerSheet(model: DriveViewModel, state: DriveState, items: Lis
     val placeCount = (if (inShare) 0 else 1) + families.size + editable.size
     val folders = if (here == null) emptyList() else (folderId?.let { state.folders[it] }?.filter { it.isFolder && it.id !in excluded } ?: emptyList())
     val already = folderId != null && items.all { it.node.parentId == folderId }
+    // The folder shown couldn't be loaded: nothing is moved into it until it is.
+    val waits = state.unloaded && here?.workspaceId.equals(own, ignoreCase = true)
+    val notLoaded = folderId != null && !state.folders.containsKey(folderId) && (waits || folderId in state.failedFolders)
     val destination = here?.workspaceId
     val across = destination != null && !destination.equals(source, ignoreCase = true)
     // Into or out of someone's share nothing moves across drives.
@@ -551,6 +560,12 @@ private fun MovePickerSheet(model: DriveViewModel, state: DriveState, items: Lis
                             trail = listOf(Place(root.id, root.name, root.node.workspaceId))
                         }
                     }
+                } else if (waits && !state.folders.containsKey(here.id)) {
+                    UnloadedState(Modifier.padding(vertical = AlpineSpace.S6), again = model::loadAgain)
+                } else if (notLoaded && folderId != null) {
+                    EmptyState("This folder couldn’t be opened", modifier = Modifier.padding(vertical = AlpineSpace.S6)) {
+                        Button(onClick = { model.refresh(folderId) }) { Text("Try again") }
+                    }
                 } else if (folderId != null && !state.folders.containsKey(folderId)) {
                     Box(Modifier.fillMaxWidth().padding(AlpineSpace.S8), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 } else if (folders.isEmpty()) {
@@ -568,7 +583,7 @@ private fun MovePickerSheet(model: DriveViewModel, state: DriveState, items: Lis
                 if (across && !refused) Text("Only the current version of each file moves. Earlier versions are deleted.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
                     textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                 Button(
-                    enabled = folderId != null && !already && !refused && taken,
+                    enabled = folderId != null && !already && !refused && taken && !notLoaded,
                     // Asked again as it is pressed: what went since isn't moved, nor what may no longer be changed here.
                     onClick = {
                         val moving = standing(items, model::isGone) { model.itemIn(it.node.workspaceId, it.id) }.filter { capabilitiesOf(model, state, it).change }

@@ -18,7 +18,10 @@ import {
     SIGNED_SHARE_ENVELOPE_BYTES,
     type ShareContext,
 } from './shares';
+import { openIdentityV3, publicIdentityV3, upgradeToV3 } from '../account/identity-v3';
 import { createCryptoSession } from '../session';
+import { openReportWithAny } from './reports';
+import { granterKeysFor, openShareWithAny, sealShareTo } from './share-form';
 import { createWorkspaceGrant } from './workspace';
 import { decode } from '../primitives/keys';
 import { reusedWhileHashing } from '../primitives/reused-buffer-testkit';
@@ -439,6 +442,7 @@ describe('shares through the session', () => {
             granteeUserId: GUEST,
             granteePublicKey: guest.identity.encryptionPublicKey,
             granteeKemPublicKey: guest.identity.kem!.publicKey,
+            granteeKeyVersion: guest.identity.keyVersion,
         })) as { shareEnvelope: string };
         expect(decode(shareEnvelope)).toHaveLength(SIGNED_SHARE_ENVELOPE_BYTES);
         // A stale epoch is refused before anything is sealed.
@@ -451,6 +455,7 @@ describe('shares through the session', () => {
                 granteeUserId: GUEST,
                 granteePublicKey: guest.identity.encryptionPublicKey,
                 granteeKemPublicKey: guest.identity.kem!.publicKey,
+                granteeKeyVersion: guest.identity.keyVersion,
             }),
         ).rejects.toThrow(/changed/);
 
@@ -459,6 +464,7 @@ describe('shares through the session', () => {
             nodeId: SHARED,
             keyEpoch: 2,
             granterUserId: OWNER,
+            granterKeyVersion: owner.identity.keyVersion,
             granterSigningPublicKey: owner.identity.signingPublicKey,
             granterMlDsaPublicKey: owner.identity.mlDsa!.publicKey,
             granteeUserId: GUEST,
@@ -522,5 +528,139 @@ describe('shares through the session', () => {
         await expect(
             third.call('driveOpenShare', { ...open, granteeUserId: CHILD }),
         ).rejects.toThrow();
+    });
+});
+
+/*
+ * An account's own identity is on version 2 here still; the people it shares with, and those who
+ * share with it, may be on version 3.
+ */
+describe('people who moved to version 3 keys, through the session', () => {
+    async function moved(who: Awaited<ReturnType<typeof person>>, userId: string) {
+        if (who.identity.version !== 2) throw new Error('A version 2 identity.');
+        const { identity, link } = await upgradeToV3(who.root, userId, who.identity);
+        const own = await openIdentityV3(who.root, userId, identity);
+        return {
+            served: publicIdentityV3(identity),
+            link,
+            signer: {
+                keyVersion: identity.keyVersion,
+                signingKey: own.signingKey,
+                mlDsaSecretKey: own.mlDsaSecretKey,
+            },
+            opener: {
+                keyVersion: identity.keyVersion,
+                publicKey: decode(identity.encryptionPublicKey, 32),
+                privateKey: own.encryptionPrivateKey,
+                kemSecretKey: own.kemSecretKey,
+            },
+        };
+    }
+    /* An owner with one folder open, at epoch 2. */
+    async function withFolder() {
+        const owner = await person(OWNER);
+        const grant = await createWorkspaceGrant(owner.root, OWNER, WS, 1);
+        await owner.call('driveOpenWorkspace', { userId: OWNER, workspaceId: WS, grant });
+        await owner.call('driveCreateNodes', {
+            workspaceId: WS,
+            nodes: [
+                {
+                    id: SHARED,
+                    kind: 'folder',
+                    parentId: WS,
+                    parentKeyEpoch: 1,
+                    keyEpoch: 2,
+                    metadata: meta('Project'),
+                },
+            ],
+        });
+        return owner;
+    }
+    const at = { workspaceId: WS, nodeId: SHARED, keyEpoch: 2 };
+
+    test('a share to one is made for the keys they have now', async () => {
+        const [owner, guest] = await Promise.all([withFolder(), person(GUEST)]);
+        const now = await moved(guest, GUEST);
+        const { shareEnvelope } = (await owner.call('driveSealShare', {
+            ...at,
+            granterUserId: OWNER,
+            granteeUserId: GUEST,
+            granteePublicKey: now.served.encryptionPublicKey,
+            granteeKemPublicKey: now.served.kemPublicKey,
+            granteeKeyVersion: now.served.keyVersion,
+        })) as { shareEnvelope: string };
+        const granter = await granterKeysFor(OWNER, {
+            keyVersion: owner.identity.keyVersion,
+            signingPublicKey: owner.identity.signingPublicKey,
+            mlDsaPublicKey: owner.identity.mlDsa!.publicKey,
+        });
+        expect(
+            await openShareWithAny(decode(shareEnvelope), granter, [now.opener], {
+                ...at,
+                granteeUserId: GUEST,
+                granterUserId: OWNER,
+            }),
+        ).toHaveLength(32);
+    });
+
+    test('a share from one opens, made after their upgrade or, with its link, before', async () => {
+        const [granter, guest] = await Promise.all([person(OWNER), person(GUEST)]);
+        const now = await moved(granter, OWNER);
+        const nodeKey = crypto.getRandomValues(new Uint8Array(32));
+        const { identity } = guest;
+        const to = {
+            keyVersion: identity.keyVersion,
+            encryptionPublicKey: decode(identity.encryptionPublicKey, 32),
+            kemPublicKey: decode(identity.kem!.publicKey),
+        };
+        const old = await account(OWNER);
+        const made = { ...at, granteeUserId: GUEST, granterUserId: OWNER };
+        const open = (nodeId: string, envelope: Uint8Array, link?: typeof now.link) =>
+            guest.call('driveOpenShare', {
+                ...made,
+                nodeId,
+                granterKeyVersion: now.served.keyVersion,
+                granterSigningPublicKey: now.served.signingPublicKey,
+                granterMlDsaPublicKey: now.served.mlDsaPublicKey,
+                granterUpgrade: link,
+                shareEnvelope: Buffer.from(envelope).toString('base64url'),
+            });
+        await open(SHARED, await sealShareTo(nodeKey, to, now.signer, made));
+
+        const before = await sealShareTo(
+            nodeKey,
+            to,
+            {
+                keyVersion: granter.identity.keyVersion,
+                signingKey: await openIdentitySigningKey(granter.root, OWNER, granter.identity),
+                mlDsaSecretKey: (await openIdentityMlDsaKey(granter.root, OWNER, granter.identity))!
+                    .secretKey,
+            },
+            { ...made, nodeId: CHILD },
+        );
+        await expect(open(CHILD, before)).rejects.toThrow('not signed');
+        await open(CHILD, before, now.link);
+        // Not by somebody else's hand, link or no link.
+        const forged = await sealShareTo(
+            nodeKey,
+            to,
+            { ...signerOf(old), keyVersion: 1 },
+            { ...made, nodeId: ROOT },
+        );
+        await expect(open(ROOT, forged, now.link)).rejects.toThrow('not signed');
+    });
+
+    test('a report is sealed for the keys each operator has now', async () => {
+        const [owner, operator] = await Promise.all([withFolder(), person(GUEST)]);
+        const now = await moved(operator, GUEST);
+        const { envelopes } = (await owner.call('driveSealReport', {
+            ...at,
+            reportId: 'report',
+            operators: [{ userId: GUEST, ...now.served }],
+        })) as { envelopes: { keyEnvelope: string }[] };
+        const report = { ...at, reportId: 'report', operatorUserId: GUEST };
+        expect(
+            await openReportWithAny(decode(envelopes[0]!.keyEnvelope), [now.opener], report),
+        ).toHaveLength(32);
     });
 });

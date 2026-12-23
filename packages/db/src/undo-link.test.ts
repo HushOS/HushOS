@@ -15,7 +15,7 @@ import * as links from './add-links';
 import { db } from './client';
 import * as drive from './drive';
 import * as rotations from './rotations';
-import { driveNodes, driveUploads, fileVersions } from './schema';
+import { driveAddLinks, driveNodes, driveSentFiles, driveUploads, fileVersions } from './schema';
 import * as sent from './sent-files';
 import { listUndo, undoLink } from './undo-link';
 
@@ -41,7 +41,9 @@ const row = async (id: string) =>
     (await db.select().from(driveNodes).where(eq(driveNodes.id, id)))[0]!;
 const trashed = async (...of: { id: string }[]) =>
     Promise.all(of.map(async ({ id }) => (await row(id)).trashedAt !== null));
-const undo = (on: { id: string }) => undoLink(workspaceId, on.id, userId);
+// All that waits, unless told otherwise: the database's clock and this one's may differ a little.
+const undo = (on: { id: string }, waitingUntil: Date | null = new Date(Date.now() + 60_000)) =>
+    undoLink(workspaceId, on.id, userId, waitingUntil);
 const offered = () => listUndo(workspaceId, d.inbox.id, userId);
 
 /* A new version somebody uploads onto it, open until `finish`. */
@@ -132,6 +134,81 @@ test('trashes what it brought, deletes what waits and gives its space back; then
     expect((await drive.restoreNode(at(one.id))).status).toBe('ok');
     expect(await undo(on)).toMatchObject({ trashed: 0 });
     expect(await trashed(one, two)).toEqual([false, true]);
+});
+
+test('deletes nothing that came after what the person was told of', async () => {
+    const on = await d.link();
+    const received = (id: string, minute: number) =>
+        db
+            .update(driveSentFiles)
+            .set({ receivedAt: new Date(Date.UTC(2026, 11, 20, 10, minute)) })
+            .where(eq(driveSentFiles.id, id));
+    await received((await d.waiting(on)).id, 1);
+    await received((await d.waiting(on)).id, 2);
+    const [told] = await offered();
+    expect(told).toMatchObject({
+        waiting: 2,
+        waitingUntil: new Date(Date.UTC(2026, 11, 20, 10, 2)),
+    });
+    const later = await d.waiting(on);
+    await received(later.id, 3);
+
+    // Told of nothing that waits, it deletes nothing.
+    expect(await undo(on, null)).toMatchObject({ status: 'ok', deleted: 0 });
+    expect(await undo(on, told!.waitingUntil)).toMatchObject({ status: 'ok', deleted: 2 });
+    expect(await db.select({ id: driveSentFiles.id }).from(driveSentFiles)).toEqual([
+        { id: later.id },
+    ]);
+    // It is over all the same, and what is left is there to undo.
+    expect(await offered()).toMatchObject([{ endedAt: expect.any(Date), waiting: 1 }]);
+    expect(await d.storage()).toEqual({ used: MB, reserved: 0n });
+});
+
+test('a file that comes later is after the moment told, whatever the clock says and whatever was taken in since', async () => {
+    const on = await d.link();
+    const first = await d.waiting(on);
+    // It came under a clock that ran ahead: the next are there at an earlier hour.
+    const ahead = new Date(Date.now() + 3_600_000);
+    const next = new Date(ahead.getTime() + 1);
+    await db
+        .update(driveSentFiles)
+        .set({ receivedAt: ahead })
+        .where(eq(driveSentFiles.id, first.id));
+    await db.update(driveAddLinks).set({ lastUsedAt: ahead }).where(eq(driveAddLinks.id, on.id));
+    const second = await d.waiting(on);
+    const [told] = await offered();
+    expect(told).toMatchObject({ waiting: 2, waitingUntil: next });
+    // The newest leaves the files that wait, and the one after it still comes later.
+    const taken = await d.takenIn(second);
+    const later = await d.waiting(on);
+
+    expect(await undo(on, told!.waitingUntil)).toMatchObject({ status: 'ok', deleted: 1 });
+    expect(await db.select({ id: driveSentFiles.id }).from(driveSentFiles)).toEqual([
+        { id: later.id },
+    ]);
+    expect(await trashed(taken)).toEqual([true]);
+});
+
+test('a file taken in while it counts is counted where it was', async () => {
+    const on = await d.link();
+    const file = await d.waiting(on);
+    let counted: ReturnType<typeof offered>;
+    await db.transaction(async (tx) => {
+        await tx.execute(sql`lock table drive_sent_files in access exclusive mode`);
+        counted = offered();
+        // It has counted what is in the drive, and is about to count what waits.
+        await vi.waitFor(async () => {
+            const { rows } = await db.execute<{ pid: number }>(
+                sql`select l.pid from pg_locks l join pg_stat_activity a using (pid)
+                    where not l.granted and l.locktype = 'relation'
+                      and a.datname = current_database()`,
+            );
+            expect(rows).toHaveLength(1);
+        }, 5000);
+        // As taking it in does.
+        await tx.delete(driveSentFiles).where(eq(driveSentFiles.id, file.id));
+    });
+    expect(await counted!).toMatchObject([{ linkId: on.id, files: 0, waiting: 1 }]);
 });
 
 test('is there after the link ended, for as long as there is something of it', async () => {

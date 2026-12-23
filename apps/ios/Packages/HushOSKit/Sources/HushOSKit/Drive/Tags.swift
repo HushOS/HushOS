@@ -200,8 +200,9 @@ extension DriveAPI {
     /*
      * A workspace's document, nil when the server says there is none yet. An answer without the field says nothing and is
      * no answer (every release has always sent it): read as "none", a folder's shares would end as listed nowhere.
+     * `certain`: a not-found takes something away here, so only the server's own is one (DriveAPI.performData).
      */
-    public func document(workspaceId: String, kind: String) async throws -> DocumentView? {
+    public func document(workspaceId: String, kind: String, certain: Bool = false) async throws -> DocumentView? {
         struct Body: Decodable {
             let document: DocumentView?
             enum CodingKeys: CodingKey { case document }
@@ -210,7 +211,7 @@ extension DriveAPI {
                 document = try body.decodeNil(forKey: .document) ? nil : body.decode(DocumentView.self, forKey: .document)
             }
         }
-        return try await performPublic(try requestPublic("/workspaces/\(workspaceId)/documents/\(kind)"), as: Body.self).document
+        return try await performPublic(try requestPublic("/workspaces/\(workspaceId)/documents/\(kind)"), as: Body.self, certain: certain).document
     }
 
     /*
@@ -257,7 +258,7 @@ extension Vault {
         let cacheKey = "tags:\(workspaceId)"
         let document: DocumentView?
         do {
-            document = try await api.document(workspaceId: workspaceId, kind: Self.tagsKind)
+            document = try await DriveAPIError.ofDrive { try await api.document(workspaceId: workspaceId, kind: Self.tagsKind, certain: true) }
             if let data = try? JSONEncoder().encode(Cached(envelope: document?.envelope, version: document?.version ?? 0, envelopeSuite: document?.envelopeSuite)) {
                 try? mirror?.putDocument(cacheKey, data, gate: copyGate(familyWorkspace: nil))
             }

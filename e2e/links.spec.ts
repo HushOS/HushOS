@@ -346,8 +346,8 @@ test('a link made right after stopping one opens, and a stopped link leaves no p
     await expect(visitor.getByRole('heading', { name: 'Public' })).toBeVisible({ timeout: 60_000 });
     await expect(row(visitor, 'inner')).toBeVisible();
     // Left for another page in the same tab, while the link still works.
-    await visitor.getByRole('contentinfo').getByRole('link', { name: 'Security' }).click();
-    await expect(visitor).toHaveURL(/\/security$/);
+    await visitor.getByRole('contentinfo').getByRole('link', { name: 'Privacy' }).click();
+    await expect(visitor).toHaveURL(/\/privacy$/);
 
     // Turning the link off takes its address and QR code with it.
     await linkAction(dialog(owner).locator('[data-link]').first(), 'Turn off link');

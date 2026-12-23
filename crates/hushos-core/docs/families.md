@@ -229,6 +229,9 @@ The model: every device verifies the roster chain from version 1, or continues f
 - Key versions are a holder's claim.
     - Chains are followed from an entry's keys with no key-version floor (`pinned_of` has `key_version: None`).
 - `links_loaded` false (served identity or links not loaded) turns `BadSignature` into `Unchecked`.
+- `gone` (`GroupWriter`, `group_writer_trust`): the server answered and has no identity for the writer.
+    - The links then count as loaded, and a pin the entry disagrees with is `KeyConflict`, never `Roster`.
+    - The apps set it from each answer and store it nowhere; `keep_people` leaves it out. It is ignored when an identity was served.
 
 ### Checking the next statement
 
@@ -263,7 +266,7 @@ The model: every device verifies the roster chain from version 1, or continues f
 
 ## Writer trust
 
-- `group_writer_trust(group_id, areas, reading, workspace_id, writer_user_id, pinned: Option<WriterPin>, served, links, cache: Option<Arc<SuccessionCache>>)`.
+- `group_writer_trust(group_id, areas, reading, workspace_id, writer_user_id, pinned: Option<WriterPin>, served, links, gone, cache: Option<Arc<SuccessionCache>>)`.
 - `WriterPin` carries the keys and `trusted_via` together.
     - An empty `trusted_via` reads `Unchecked`.
     - A pin that agrees returns its `trusted_via` as `via`.
@@ -370,6 +373,17 @@ The model: every device verifies the roster chain from version 1, or continues f
 - `rotate_key` (the key half alone) is `#[doc(hidden)]` and not exported.
     - The shared scenarios and the fuzz target call it.
     - Apps never see a walk's keys.
+
+### Many rows at once (`area_batch.rs`)
+
+- `AreaLedger::open_batch(workspace_id, rows, parallelism)` opens a family folder's rows across the device's cores. `AreaLedger::read_device_batch` does the same for a family open from the device, and gives no keys. No app calls them yet.
+- The answers are `open_listed_node`'s, row by row in the batch's order, and the ledger is left the same. A folder comes before what is in it.
+    - Key envelopes are opened ahead, without the ledger held, under the parent key each is likely wrapped under (`Unwrapped`).
+    - Then every row goes through `open_listed_with` under one hold of the ledger. It takes what was opened ahead only where it comes to the same parent key itself, and opens the envelope there otherwise.
+    - Names and sizes open last. A key that opened is held whether or not the name did.
+- A lock, a wipe or a refused list while the rows open: none is handed out.
+- Use it, not `open_batch` from `drive/batch.rs`, for a family folder: that one knows none of the family rules.
+- An item that needs another key looked for stays with the per-row path (`kept.rs`, `look.rs`).
 
 ### Area ledger fixtures
 
@@ -573,6 +587,48 @@ Twin of the worker's device store and `accept` (`session-groups.ts`), the data l
     - Any JSON sealed as the chain record, served `through` roster 1 to 3, with a `held` chain committed first.
     - An accepted chain never goes below the held one.
     - It reaches and passes through the record's pin whenever it is one.
+
+## A family read from the device (`device_ledger.rs`)
+
+The core's part of [the family folder draw](../../../docs/family-fast-open-design.md) (section 3): a family's folders read from what the device kept, before the server is asked. No app calls it yet. The web's twin is `groupKeepArea`, `groupOpenDevice` and `groupReadDevice` in `session-groups.ts`, with `device-ledgers.ts`.
+
+- `AreaLedger::keep_area` seals a folder's key as the chain record is sealed. The associated data adds the folder and the key's version: `["hushos/group/device-store",1,userId,groupId,"area-key",workspaceId,keyVersion]`. The bytes are `[u32 header length][{"idSeed","family"} as JSON][32 key bytes]`.
+    - It keeps a key only at the version the committed member list has now, and only once the stored guard covers that list (`GUARD_NOT_KEPT`). The web asks its worker's own guard debts instead of taking the guard.
+- `AreaLedger::open_device` takes the chain record, the family guard and the kept keys.
+    - The list is held to the guard and to the record's pin with nothing served (`accept_kept` in `group_trust.rs`). A list that disagrees is refused as a fork, one that doesn't reach a mark as an older list.
+    - The account must be a member on that list.
+    - A folder opens only at the version the list has now, never below the guard's, and only where the list names its top folder. Any other is left out.
+    - A refusal leaves the family to its sync. The app shows nothing for it.
+- What opens lies in an `AreaLedger` of its own inside the session's. No key, lineage or root seen crosses, and no write finds it.
+- `AreaLedger::read_device_node` gives an item's name and details and never its key. `read_device_batch` gives many at once.
+- A refused list, a fork, a wipe, a lock, another account and `close_device` end it. An opening that one of them overtook holds nothing (`begin_device`, `hold_device`).
+    - After a refused list, a fork or not, nothing of the family opens from the device until a list is accepted (`State::refused`): the kept one is from before the refusal and would still agree with the guard.
+    - An accepted newer list ends nothing by itself. The app calls `close_device` for a folder that list re-keyed or deleted.
+- Fixtures: `fixtures/device-ledger-cases.json`, with members on identity versions 2 and 3 side by side and a family key of either set. Both twins read it. `core-device-ledger.json` is what the core kept, for the web to open.
+
+## Where the account stands with a family (`stored_family.rs`)
+
+The row a phone stores beside the family's record, so the next launch knows before it draws anything whether the family was refused, left or let go of. No app calls it yet.
+
+- The row is the sealed state (the store `states`), the folders' ids in the clear and their sealed keys (`KeptArea`). The ids are in the clear so the copies can be deleted while the account is locked.
+- `AreaLedger::change_family` makes the next row from the stored one and what happened. The app reads, asks and writes under one lock, and writes before it does what follows.
+    - `Suspended`, `Removed` and `Leaving` take the keys with them. On a locked account the sealed state goes too, and a row without one shows nothing.
+    - `Accepted` takes the member list and the opened folders from the ledger. A key stays only at the version this session opened. A folder the list says was deleted is retired, and `Cleared` forgets it once its copy has gone; one the list never had counts for nothing, whoever named it.
+    - `Accepted` doesn't end a leave, since the check may have begun before the leave was sent. Only `Stays` does, or the removal. On the web a check under the family's lock ends it too, since that one began after the leave was answered or given up.
+    - After a refusal there is no committed list, so a check that ends late writes nothing.
+- `AreaLedger::family_standing` says what a row allows: the keys for `open_device`, and what is left to clean up.
+
+## Who wrote a row read from the device (`device_people.rs`)
+
+What the last accepted check judged by, kept for the next launch: each member as `record_verdict` takes them, with this person's pin, this account's own signing keys and the names. No app calls it yet.
+
+- `AreaLedger::keep_people` seals it like the chain record, in the store `people`, once the stored guard covers the committed list.
+- `AreaLedger::open_people` opens it beside `open_device`, only for the same list (its digest), the same `contacts` word and the same account signing key.
+- `AreaLedger::device_verdicts` judges as `record_verdict` does, with two differences:
+    - a signature that fits none of the kept keys is `Unchecked`, never `BadSignature` or `UnknownSigner`: its writer may have new keys since;
+    - anybody the list doesn't name is `Unchecked`, whoever this person checked.
+- An accepted list closes it, and it can't be opened after one (`State::commit`, `hold_people`). All that closes the device ledger closes it too.
+- `contacts` is the app's: anything that changes with the contacts this device goes by.
 
 ## Joining (`join.rs`)
 

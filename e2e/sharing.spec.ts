@@ -20,7 +20,8 @@ import {
  * folder with a file in it, the other person opens it from "Shared with me" at
  * once (the owner's keys pinned on first open), previews the file, adds files,
  * folders and a tool's result of their own as an editor, is offered none of it as
- * a viewer, and loses everything the moment the owner stops sharing.
+ * a viewer, and loses everything the moment the owner stops sharing. Last, a shared
+ * file is picked with the guest's own on Home.
  */
 
 test.describe.configure({ mode: 'serial' });
@@ -382,4 +383,45 @@ test('a shared file, with no folder to open it from, opens in the viewer on both
     await expect(sent).toBeVisible({ timeout: 60_000 });
     await sent.getByRole('button', { name: 'notes.md', exact: true }).click();
     await expect(dialog(owner).locator('.rt-markdown')).toContainText('Notes', { timeout: 60_000 });
+});
+
+test('on Home a box takes the guest’s own files and what was shared with them, and offers what both allow', async () => {
+    await guest.goto('/app/drive');
+    await guest
+        .locator('input[type=file]')
+        .first()
+        .setInputFiles({ name: 'own.txt', mimeType: 'text/plain', buffer: Buffer.from('own') });
+    await expect(row(guest, 'own.txt')).toBeVisible({ timeout: 60_000 });
+    await expect(guest.locator('[data-pending-row]')).toHaveCount(0, { timeout: 60_000 });
+    await guest.goto('/app');
+    const own = guest.getByRole('list', { name: 'Recent' }).locator('[data-node-id]');
+    const shared = guest.locator('[data-from-others]').filter({ hasText: 'notes.md' });
+    await expect(own.filter({ hasText: 'own.txt' })).toBeVisible({ timeout: 60_000 });
+    await expect(shared).toBeVisible({ timeout: 60_000 });
+    const bar = guest.locator('[data-selection-bar]');
+
+    // From the blank part of the shared row, up over the heading and into Recent, where the
+    // guest's own copy of notes.md (from the viewer's test above) stands second.
+    await expect(own.nth(1)).toContainText('notes.md');
+    const from = (await shared.boundingBox())!;
+    const to = (await own.filter({ hasText: 'own.txt' }).boundingBox())!;
+    await guest.mouse.move(from.x + from.width * 0.4, from.y + from.height / 2);
+    await guest.mouse.down();
+    await guest.mouse.move(to.x + 30, to.y + 40, { steps: 6 });
+    await guest.mouse.up();
+    await expect(bar).toContainText('3 selected');
+    for (const item of [own.nth(0), own.nth(1), shared])
+        await expect(item.getByRole('checkbox', { includeHidden: true })).toBeChecked();
+    // Moving or trashing is not this person's to do with the shared one.
+    await expect(bar.getByRole('button', { name: 'Download' })).toBeVisible();
+    for (const name of ['Move', 'Move to Trash', 'Copy', 'Tags'])
+        await expect(bar.getByRole('button', { name, exact: true })).toHaveCount(0);
+    await guest.keyboard.press('Delete');
+    await expect(bar).toContainText('3 selected');
+
+    await guest.keyboard.press('Escape');
+    await expect(bar).toHaveCount(0);
+    // The name still opens it.
+    await shared.getByRole('button', { name: 'notes.md', exact: true }).click();
+    await expect(dialog(guest).locator('.rt-markdown')).toContainText('Notes', { timeout: 60_000 });
 });

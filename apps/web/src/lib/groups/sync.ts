@@ -39,7 +39,7 @@ import {
     saysRefused,
     type FailedSync,
 } from './refused';
-import { changeState, closeState, familyState, openState, sealState } from './kept-state';
+import { changeState, closeState, familyState, mayShow, openState, sealState } from './kept-state';
 import type { FamilyState } from './store';
 
 /*
@@ -533,10 +533,13 @@ async function putSelfGrants(ctx: GroupContext, groupId: string, areas: readonly
 /*
  * What an accepted and settled check says of this account, kept on the device: a member or not, no
  * longer suspended, and no leave on its way, since a leave holds the family's write lock from
- * before it is asked to its answer (leaveFamily): any check since began after it. A folder counts
- * once its key opened here. One the member list has no more was deleted from the family (a member
- * list only ever loses one so), and its copy here goes. `pinned`: the folders the settings pin
- * names, each opened on one of the account's devices, for a device that kept no state yet.
+ * before it is asked to its answer (leaveFamily): any check under that lock began after it. One that
+ * may run without it (`unheld`) may have begun before a leave, a removal or a refusal, so it leaves
+ * alone what lets nothing show. No check writes over a later one's answer. A folder counts
+ * once its key opened here. One the member list says was deleted from the family has its copy here
+ * go; one the list never had is no folder of this family's, whoever named it, and keeps what is
+ * here. `pinned`: the folders the settings pin names, each opened on one of the account's devices,
+ * for a device that kept no state yet.
  */
 async function keepState(
     ctx: GroupContext,
@@ -544,19 +547,25 @@ async function keepState(
     view: GroupView,
     areas: readonly AreaState[],
     pinned: readonly string[],
+    unheld = false,
 ) {
     const me = ctx.userId.toLowerCase();
     const active = view.members.some((at) => at.userId === me && at.status === 'active');
     await ctx.store.putState(ctx.userId, groupId, async (row) => {
+        // Read here, so each retry asks again: a check stores its record before its state, and a
+        // family let go of meanwhile has none.
+        const record = await ctx.store.chain(ctx.userId, groupId);
+        if (record?.rosterVersion !== view.rosterVersion) return null;
         const state = await openState(ctx, groupId, row);
+        if (unheld && !mayShow(state)) return null;
         // Sealed under an earlier account key, or closed while locked: its folders are checked again.
         const known = new Set(
             state ? Object.keys(state.folders) : [...pinned, ...(row?.folders ?? [])],
         );
         const folders: FamilyState['folders'] = {};
         for (const id of known)
-            if (!(id in view.areas)) folders[id] = 'retired';
-            else if (state) folders[id] = 'open';
+            if (view.retiredAreas.includes(id)) folders[id] = 'retired';
+            else if (state && id in view.areas) folders[id] = 'open';
         for (const { workspaceId, opened } of areas) if (opened) folders[workspaceId] = 'open';
         // Only the keys this check opened again: another is not one the family's keys stand at now.
         const keys = row?.keys?.filter(({ workspaceId, keyVersion }) =>
@@ -601,7 +610,7 @@ export async function afterAccept(
     groupId: string,
     accepted: Accepted,
     notices: GroupNotice[] = [],
-    options: { created?: boolean } = {},
+    options: { created?: boolean; unheld?: boolean } = {},
 ): Promise<Extract<SyncResult, { status: 'accepted' }> | Fork> {
     const began = ctx.session?.();
     let { view } = accepted;
@@ -631,7 +640,8 @@ export async function afterAccept(
     }
     if (accepted.record) {
         sameSession(ctx, began);
-        await keepState(ctx, groupId, view, areas, Object.keys(settled.pin?.areas ?? {}));
+        const pinned = Object.keys(settled.pin?.areas ?? {});
+        await keepState(ctx, groupId, view, areas, pinned, options.unheld);
         ctx.rotations?.opened?.(groupId, areas);
         await putSelfGrants(ctx, groupId, areas);
     }
@@ -753,7 +763,8 @@ export function leaveFamily(
  * roster turns up among the served ones; the outbox itself passes `flush:
  * false`. `creating` is the creator's staged envelope, passed by the outbox
  * only while nothing marks the family on this device. `own`: a removal's own
- * turn (outbox.ts, SendMode).
+ * turn (outbox.ts, SendMode). `unheld`: a caller that can't tell whether the
+ * lock is held, so a leave may be on its way (keepState).
  */
 export async function syncLocked(
     ctx: GroupContext,
@@ -764,6 +775,7 @@ export async function syncLocked(
         state?: string;
         flush?: boolean;
         own?: string;
+        unheld?: boolean;
     } = {},
 ): Promise<SyncResult> {
     const notices: GroupNotice[] = [];
@@ -807,6 +819,7 @@ export async function syncLocked(
             // The creator's own entry (`owner`) finishing: its seed vouched for the family.
             const synced = await afterAccept(ctx, groupId, accepted, notices, {
                 created: Boolean(options.owner),
+                unheld: options.unheld,
             });
             // Invited again after a removal this device had not heard of: the list says accepted, and
             // the member list, signed and checked here, that this account left. What was kept of its

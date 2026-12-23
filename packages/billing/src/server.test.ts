@@ -6,6 +6,7 @@ import type { EndPersonalPlanJob } from './endings';
 import { PolarClientError } from '@polar-sh/sdk';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { familyPlaces } from './protocol';
+import { elsewhere } from '../../db/test/one-connection';
 
 /*
  * Runs the billing server against the test database with Polar's client
@@ -790,7 +791,8 @@ const fakeClient = {
             polar.calls.push(`discounts.delete:${id}`);
             const hook = polar.beforeDiscountDelete;
             polar.beforeDiscountDelete = null;
-            await hook?.();
+            // Asked under the affiliate's lock, in its transaction.
+            if (hook) await elsewhere(hook);
             const index = polar.discounts.findIndex((d) => d.id === id);
             if (index < 0) throw new PolarClientError(404, { error: 'ResourceNotFound' });
             polar.discounts.splice(index, 1);
@@ -2987,7 +2989,7 @@ describe('affiliates', () => {
             .spyOn(growthRepository, 'getAffiliate')
             .mockImplementationOnce(async (...args: Parameters<typeof read>) => {
                 const row = await read(...args);
-                await between();
+                await elsewhere(between);
                 return row;
             });
     }

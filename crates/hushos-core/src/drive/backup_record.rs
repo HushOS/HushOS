@@ -16,11 +16,12 @@
 //! The rule under all of it: no answer is never "nobody", and never a yes.
 
 use crate::drive::drive::DOCUMENT_MAX_BYTES;
-use crate::primitives::bytes::encode;
+use crate::primitives::bytes::{decode, encode, Redacted, SecretBytes, KEY_BYTES};
 use crate::primitives::error::{input, CoreResult};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::fmt;
 use std::sync::Arc;
 
 const VERSION: u64 = 1;
@@ -32,12 +33,16 @@ const SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 /// is cleared away after this long. Only tidying: the time is the server's word.
 const SHARE_WAIT_SECONDS: u64 = 600;
 
+/// How many earlier keys of photo tags count, the oldest going first. Files
+/// tagged under one that went are compared by what is in them.
+const KEYS_MOST: usize = 8;
+
 /* ------------------------------------------------------------------ */
 /* What goes in and out                                                */
 /* ------------------------------------------------------------------ */
 
 /// The record's row as the server gave it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum BackupRow {
     /// Nothing came back.
@@ -103,6 +108,15 @@ pub enum BackupState {
     Broken,
     /// Written by a later app: never written over.
     Later,
+}
+
+/// A device that backs up, and to which folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct BackupDevice {
+    pub id: String,
+    pub name: String,
+    pub to: Vec<BackupPlace>,
 }
 
 /// What a question was shown on.
@@ -189,6 +203,14 @@ pub enum BackupChange {
         add: Vec<String>,
         gone: Vec<String>,
     },
+    /// A key this account's photo tags were made with before its account key
+    /// was replaced ([`crate::photo_tag_key`]), so that its own files are known
+    /// all the same. Never `now`, the one in use: a new account key keeps the
+    /// workspace key, so whoever had the old one can still open this record.
+    OldKey {
+        key: SecretBytes,
+        now: SecretBytes,
+    },
     /// Drops the devices that aren't among `devices`, the account's own (none
     /// if not known), and each yes whose share never came: after any `Seen` of
     /// the same write, which names one.
@@ -197,7 +219,7 @@ pub enum BackupChange {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct BackupWrite {
     /// What to seal as version `over` + 1; none when nothing changes.
@@ -211,6 +233,38 @@ pub struct BackupWrite {
     /// To be kept once the server took it, or at once where there is nothing to
     /// send. A record started over an older row has a lower version than before.
     pub mark: Option<BackupMark>,
+}
+
+/* What the record holds is never printed: the keys of the photo tags are in it. */
+impl fmt::Debug for BackupRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BackupRow::NoAnswer => f.write_str("NoAnswer"),
+            BackupRow::Missing => f.write_str("Missing"),
+            BackupRow::Served { version, age, .. } => {
+                f.debug_struct("Served").field("version", version).field("age", age).finish_non_exhaustive()
+            }
+        }
+    }
+}
+impl fmt::Debug for BackupWrite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BackupWrite")
+            .field("document", &self.document.as_ref().map(|_| Redacted))
+            .field("over", &self.over)
+            .field("applied", &self.applied)
+            .field("full", &self.full)
+            .field("mark", &self.mark)
+            .finish()
+    }
+}
+impl fmt::Debug for BackupReading {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BackupReading")
+            .field("state", &self.state)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -270,6 +324,12 @@ fn is_folder(value: &Value) -> bool {
 fn is_device(value: &Value) -> bool {
     uuid_at(value, "id") && value["name"].is_string() && list_of(&value["to"], is_place)
 }
+fn photo_key(value: &Value) -> Option<SecretBytes> {
+    decode("photo key", value.as_str()?, Some(KEY_BYTES)).ok().map(SecretBytes::new)
+}
+fn is_photo_key(value: &Value) -> bool {
+    photo_key(value).is_some()
+}
 fn is_family(value: &Value) -> bool {
     uuid_at(value, "id") && list_of(&value["told"], is_id)
 }
@@ -288,7 +348,8 @@ fn parse(document: &str) -> Parsed {
         && count(&value["undone"]).is_some()
         && list_of(&value["devices"], is_device)
         && list_of(&value["folders"], is_folder)
-        && list_of(&value["families"], is_family);
+        && list_of(&value["families"], is_family)
+        && (value.get("keys").is_none() || list_of(&value["keys"], is_photo_key));
     match value {
         Value::Object(record) if valid => Parsed::Record(record),
         _ => Parsed::Broken,
@@ -349,7 +410,6 @@ fn union(a: &[String], b: &[String]) -> Vec<String> {
 /// One answer of the server, read. Everything is asked of this, never of the
 /// row again: the mark it gives already counts this read, and one bad answer
 /// looked at twice would pass for two.
-#[derive(Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
 pub struct BackupReading {
     state: BackupState,
@@ -480,6 +540,40 @@ impl BackupReading {
         self.started_by.clone()
     }
 
+    /// The devices that back up, as the record names them; none without one that
+    /// can be gone by. A device follows its own entry here: another one may have
+    /// moved the folder.
+    pub fn devices(&self) -> Vec<BackupDevice> {
+        let Some(record) = &self.record else { return vec![] };
+        let place =
+            |to: &Value| BackupPlace { space: text(to, "space").into(), folder: text(to, "folder").into() };
+        list(record, "devices")
+            .iter()
+            .map(|device| BackupDevice {
+                id: text(device, "id").into(),
+                name: text(device, "name").into(),
+                to: list(device, "to").iter().map(place).collect(),
+            })
+            .collect()
+    }
+
+    /// The keys this account's photo tags were made with before, for
+    /// [`crate::photo_tagged_before`]: the newest eight, whatever another app
+    /// kept. None without a record that can be gone by.
+    pub fn photo_keys(&self) -> Vec<SecretBytes> {
+        let keys = self.record.as_ref().map_or(&[][..], |record| list(record, "keys"));
+        keys[keys.len().saturating_sub(KEYS_MOST)..].iter().filter_map(photo_key).collect()
+    }
+
+    /// What a question shown now is an answer to.
+    pub fn asked(&self) -> BackupAsked {
+        let record = self.record.as_ref();
+        BackupAsked {
+            record: record.map(|record| text(record, "id").to_owned()),
+            undone: record.and_then(|record| count(&record["undone"])).unwrap_or(0),
+        }
+    }
+
     /// Whether a photo may go up to where `open` can see it, the backup folder
     /// being `place`. Asked before a batch begins and again before one is
     /// finished, with the record as it is then.
@@ -504,12 +598,7 @@ impl BackupReading {
             .collect();
         let first = self.state == BackupState::Ready && !self.mark.as_ref().is_some_and(|mark| mark.agreed);
         if !asked.is_empty() || first {
-            let record = self.record.as_ref();
-            let asked_on = BackupAsked {
-                record: record.map(|record| text(record, "id").to_owned()),
-                undone: record.and_then(|record| count(&record["undone"])).unwrap_or(0),
-            };
-            return BackupVerdict::Ask { who: asked, first, asked: asked_on };
+            return BackupVerdict::Ask { who: asked, first, asked: self.asked() };
         }
         let seen = open
             .iter()
@@ -796,6 +885,23 @@ fn apply(
             let mut told = union(&strings(&families[at], "told"), &add);
             told.retain(|id| !gone.contains(id));
             families[at]["told"] = json!(told);
+            Ok(true)
+        }
+        BackupChange::OldKey { key, now } => {
+            if key.len() != KEY_BYTES || now.len() != KEY_BYTES {
+                return Err(input("This isn’t a key of photo tags."));
+            }
+            if key == now {
+                return Err(input("This key of photo tags is still in use."));
+            }
+            let key = json!(encode(&key));
+            let keys = list_mut(record, "keys");
+            // Where it is already it stays: the device that replaced the account key adds it, and so does every
+            // other as it finds the new one.
+            if !keys.contains(&key) {
+                keys.push(key);
+                keys.drain(..keys.len().saturating_sub(KEYS_MOST));
+            }
             Ok(true)
         }
         BackupChange::Tidy { devices } => {

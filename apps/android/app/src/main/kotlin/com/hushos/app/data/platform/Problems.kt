@@ -3,6 +3,7 @@ package com.hushos.app.data.platform
 import com.hushos.app.data.account.AuthFailure
 import com.hushos.app.data.account.AuthUnreachable
 import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.DriveRefused
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Refused
@@ -25,6 +26,8 @@ object Problems {
     const val SERVER = "Something went wrong. Try again in a moment."
     /* The server no longer serves this version (426): as on iPhone (AppUpdate). The person stays signed in. */
     const val UPDATE = "Update HushOS to keep using it."
+    /* Where one thing waits for the update and the app goes on. */
+    const val UPDATE_TO_FINISH = "Update HushOS to finish it."
     const val ROOM = "Not enough storage. Free up space to upload it."
     /* The server's own words for a 409 `rotating` (packages/drive/src/server.ts), as the web says them. */
     const val KEY_CHANGE = "This folder is being updated. Try again in a moment."
@@ -39,6 +42,7 @@ object Problems {
             error is AuthFailure -> raw?.let { Problem("That didn’t work", it) } ?: GENERIC
             // Refusals carry a sentence the app wrote (a later format, an old link, older settings): said as written.
             error is Refused -> Problem(error.title, raw ?: SERVER)
+            refusedDrive(error) -> refused("Try again in a moment.")
             error is NotFound -> GONE
             // A write refused because this drive couldn't be brought up to date: its own sentence, which says nothing changed.
             error is com.hushos.app.data.drive.NotCaughtUp -> raw?.let { Problem("That didn’t work", it) } ?: GENERIC
@@ -65,16 +69,23 @@ object Problems {
 
     /*
      * What a line under a field or a notice says: the alert's sentence for what is known (`alone`), and
-     * `fallback` (what this screen was doing, in its words) for anything else. An AuthFailure is the
+     * `fallback` (what this screen was doing, in its words) for anything else, a refused drive among it. An AuthFailure is the
      * app's own sentence, or the server's chosen by signIn, so it is said as written.
      */
-    fun say(error: Throwable, fallback: String): String = of(error).let { if (it == GENERIC) fallback else it.alone }
+    fun say(error: Throwable, fallback: String): String = of(error).let { if (it == GENERIC || refusedDrive(error)) fallback else it.alone }
 
     /* This version is no longer served: by the drive, by a family's reads, or by what a write asked for first (NotCaughtUp). */
     internal fun refusedAsOld(error: Throwable?): Boolean = when (error) {
         is ApiError -> error.status == 426
         is com.hushos.app.data.families.GroupsApiError -> error.outdated
         is com.hushos.app.data.drive.NotCaughtUp -> refusedAsOld(error.cause)
+        else -> false
+    }
+
+    /* The server refused this account's drive: to what was asked, or to what a write asked for first (NotCaughtUp). */
+    internal fun refusedDrive(error: Throwable?): Boolean = when (error) {
+        is DriveRefused -> true
+        is com.hushos.app.data.drive.NotCaughtUp -> refusedDrive(error.cause)
         else -> false
     }
 
@@ -86,6 +97,12 @@ object Problems {
     /* The app that installed this one, as the system tells it: null when nothing did (adb). */
     fun installer(context: android.content.Context): String? =
         runCatching { context.packageManager.getInstallSourceInfo(context.packageName).installingPackageName }.getOrNull()
+
+    /*
+     * The server refused this account's drive (DriveRefused) to something the person did: `words` say what. A screen that waits
+     * for the drive says it in its place instead (DriveState.unloaded).
+     */
+    fun refused(words: String) = Problem("That didn’t work", words, alone = DriveRefused.SENTENCE)
 
     private val GONE = Problem("It’s no longer here", "It was moved, deleted, or isn’t shared with you any more.")
     private val GENERIC = Problem("That didn’t work", "Try again, or sign out and back in.")

@@ -1,7 +1,5 @@
 package com.hushos.app.ui.account
 
-import androidx.compose.runtime.retain.retain
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
@@ -11,8 +9,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -24,27 +22,29 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.Storage
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -66,6 +66,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -87,12 +88,14 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.hushos.app.data.account.PhraseCheck
 import com.hushos.app.data.account.PlanDisplay
 import com.hushos.app.data.account.SignupRules
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.AlpineChip
+import com.hushos.app.ui.Appearance
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.FieldLabel
 import com.hushos.app.ui.Frame
@@ -115,11 +118,11 @@ import com.hushos.app.ui.sharing.PeopleSheet
 import com.hushos.app.ui.sharing.PersonAvatar
 import com.hushos.app.ui.supportUrl
 import com.hushos.tokens.AlpineSpace
-import kotlinx.coroutines.launch
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.launch
 
 /* "3 Nov": a plan's dates, as the web writes them, never 2026-11-03. */
 private fun shortDate(iso: String?): String? = iso?.let {
@@ -131,13 +134,13 @@ private fun shortDate(iso: String?): String? = iso?.let {
 
 /* Settings' pages, each with the one Back leads to. */
 private enum class Page(val parent: Page?) {
-    MAIN(null), PROFILE(MAIN), PLAN(MAIN), TRASH(MAIN), SECURITY(MAIN), DEVICES(MAIN), NOTIFICATIONS(MAIN), ADVANCED(MAIN), ABOUT(MAIN),
+    MAIN(null), PROFILE(MAIN), PLAN(MAIN), TRASH(MAIN), SECURITY(MAIN), DEVICES(MAIN), NOTIFICATIONS(MAIN), APPEARANCE(MAIN), ADVANCED(MAIN), INVITE(MAIN), ABOUT(MAIN),
     PASSWORD(SECURITY), PHRASE(SECURITY), TWO_STEP(SECURITY), RESET(ADVANCED), REPLACE(ADVANCED), BACKGROUND(ADVANCED), SERVER(ADVANCED),
 }
 
 /*
  * Settings (DESIGN.md), a tab of its own: who is signed in, Plan and storage with Trash, the family and
- * Contacts, then Sign-in and security, Devices, Notifications and Advanced as pages of their own
+ * Contacts, then Sign-in and security, Devices, Notifications, Appearance and Advanced as pages of their own
  * (SettingsPages.kt), Help and About, and Sign out last, away from Delete account, which is in Profile.
  * Every row is what it is, what it is now, and an arrow.
  */
@@ -208,6 +211,7 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
         Page.TWO_STEP -> { TwoStepScreen(model, state) { back(); model.refreshTwoStep() }; return }
         Page.DEVICES -> { DevicesScreen(model, back); return }
         Page.NOTIFICATIONS -> { NotificationsScreen(notifications, back); return }
+        Page.APPEARANCE -> { AppearanceScreen(back); return }
         Page.ADVANCED -> {
             AdvancedScreen(state, onReplace = { page = Page.REPLACE }, onRotate = { page = Page.RESET }, onBackground = { page = Page.BACKGROUND }, onServer = { page = Page.SERVER }, onBack = back)
             return
@@ -216,6 +220,7 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
         Page.RESET -> { ResetKeysScreen(model, back); return }
         Page.BACKGROUND -> { BackgroundScreen(back); return }
         Page.SERVER -> { SelfHostingScreen(model, state, signedIn = true, onBack = back); return }
+        Page.INVITE -> { InviteScreen(model, state, back); return }
         Page.ABOUT -> { AboutScreen(state, back); return }
         Page.MAIN -> {}
     }
@@ -265,9 +270,12 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
                 SettingsRow("Devices", count(state.deviceCount), Icons.Outlined.Devices) { page = Page.DEVICES }
                 // Hidden on a server with notifications off, or with no relay this app can use.
                 notifications?.let { SettingsRow("Notifications", if (it.phone) "On" else "Off", Icons.Outlined.Notifications) { page = Page.NOTIFICATIONS } }
+                SettingsRow("Appearance", Appearance.of(context).words, Icons.Outlined.LightMode) { page = Page.APPEARANCE }
                 SettingsRow("Advanced", icon = Icons.Outlined.Tune) { page = Page.ADVANCED }
             }
             SettingsGroup {
+                // Not on a server from before the page.
+                if (state.invite != com.hushos.app.data.account.InviteAnswer.None) SettingsRow("Invite friends", icon = Icons.Outlined.CardGiftcard) { page = Page.INVITE }
                 // The signed-in server's own help page, as its policies are.
                 SettingsRow("Help", icon = Icons.AutoMirrored.Outlined.HelpOutline, web = true) { openWebPage(context, supportUrl(state.origin)) }
                 SettingsRow("About HushOS", com.hushos.app.BuildConfig.VERSION_NAME, Icons.Outlined.Info) { page = Page.ABOUT }
@@ -335,9 +343,9 @@ private fun planInk(state: DriveState) = plan(state).let { plan ->
 
 /* A pushed page inside Settings: a back arrow, a title, and its own scrolling column. */
 @Composable
-internal fun AccountPage(title: String, onBack: (() -> Unit)?, actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {}, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+internal fun AccountPage(title: String, onBack: (() -> Unit)?, actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {}, badge: String? = null, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     val alpine = Alpine.colors
-    Scaffold(contentWindowInsets = WindowInsets(0), containerColor = alpine.ground, topBar = { DestinationBar(title, onBack = onBack, actions = actions) }) { padding ->
+    Scaffold(contentWindowInsets = WindowInsets(0), containerColor = alpine.ground, topBar = { DestinationBar(title, onBack = onBack, badge = badge, actions = actions) }) { padding ->
         // A settings page is a form: on a wide window its fields and buttons keep a phone's width.
         Column(Modifier.padding(padding).fillMaxSize().readableWidth(Frame.Form).verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S8)) {
             content()

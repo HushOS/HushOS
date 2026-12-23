@@ -680,7 +680,11 @@ fun NoticeBar(notice: Notice, model: DriveViewModel, modifier: Modifier = Modifi
         shape = MaterialTheme.shapes.extraSmall,
         containerColor = alpine.snackbar, contentColor = alpine.onSnackbar,
         action = notice.undo?.let { undo -> { TextButton(onClick = { model.dismissNotice(notice.id); undo() }, colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = alpine.snackbarAction)) { Text(notice.action) } } },
-    ) { Text(notice.text, maxLines = 3) }
+    ) {
+        // Taller than half the screen (the largest text), it scrolls, so its button stays in reach.
+        if (notice.whole) Text(notice.text, Modifier.heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp / 2).dp).verticalScroll(rememberScrollState()))
+        else Text(notice.text, maxLines = 3)
+    }
 }
 
 /* What kind of transfer a row is, in the board's terms: up, down, or kept on this phone. */

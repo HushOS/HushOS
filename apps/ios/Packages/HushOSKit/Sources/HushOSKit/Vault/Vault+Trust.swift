@@ -380,9 +380,11 @@ extension Vault {
 
     /*
      * What `check` makes of the links that lead to a person's served keys: the one of their own upgrade first, which came with
-     * the keys, on sight; then, on the person's act (`follow`), the whole chain, asked of the server. Nil when none holds.
+     * the keys, on sight; then, on the person's act (`follow`), the whole chain, asked of the server. Nil when none holds,
+     * and for an identity that isn't of version 2 or 3 with a keys statement that holds: no pin moves on to one.
      */
     private func along<T>(_ contact: Contact, follow: Bool, _ check: ([IdentityLink]) -> T?) async -> T? {
+        guard contact.upgraded else { return nil }
         if let upgrade = contact.upgrade, let held = check([.upgrade(upgrade.core)]) { return held }
         guard follow, let links = try? await Auth.succession(of: contact.userId, as: session) else { return nil }
         return check(links)
@@ -395,7 +397,7 @@ extension Vault {
 
     /* A legacy (or malformed) pin as a first-seen pin of the served keys (2.5, `pin_first_seen_of_legacy`); nil when the rule doesn't apply. */
     private func firstSeenOfLegacy(_ pin: ContactPin, _ contact: Contact) -> ContactPin? {
-        guard let version = contact.keyVersion, let mlDsa = contact.mlDsaPublicKey, let kem = contact.kemPublicKey,
+        guard contact.upgraded, let version = contact.keyVersion, let mlDsa = contact.mlDsaPublicKey, let kem = contact.kemPublicKey,
               let statement = contact.keysSignature else { return nil }
         let served = PublicIdentity(keyVersion: version, encryptionPublicKey: contact.encryptionPublicKey, signingPublicKey: contact.signingPublicKey,
                                     mlDsaPublicKey: mlDsa, kemPublicKey: kem, keysSignature: statement)

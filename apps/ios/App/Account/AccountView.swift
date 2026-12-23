@@ -18,6 +18,8 @@ struct SettingsView: View {
     @State private var showingPeople = false
     @State private var signingOut = false
     @State private var notifications = NotificationSettings()
+    @State private var twoStep = TwoStepSettings()
+    @State private var appearance = Appearance.current
     @Environment(\.scenePhase) private var scenePhase
     /* Settings has finished appearing: a link may push onto its stack. */
     @State private var onScreen = false
@@ -87,9 +89,12 @@ struct SettingsView: View {
                         }
                         .alpineRow()
                     }
+                    NavigationLink(value: SettingsRoute.appearance) { SettingsRow(symbol: "sun.max", title: "Appearance", value: appearance.words) }.alpineRow()
                     NavigationLink(value: SettingsRoute.advanced) { SettingsRow(symbol: "slider.horizontal.3", title: "Advanced") }.alpineRow()
                 }
                 Section {
+                    // Not on a server from before the page.
+                    if store.accountInvite != InviteAnswer.none { NavigationLink(value: SettingsRoute.invite) { SettingsRow(symbol: "gift", title: "Invite friends") }.alpineRow() }
                     // The signed-in server's own help page, as its policies are.
                     Button { PolicyLinks.open(Auth.supportURL(origin: model.origin)) } label: { SettingsRow(symbol: "questionmark.circle", title: "Help", end: .web) }.alpineRow()
                     NavigationLink(value: SettingsRoute.about) { SettingsRow(symbol: "info.circle", title: "About HushOS", value: AboutView.version) }.alpineRow()
@@ -130,6 +135,7 @@ struct SettingsView: View {
                 await store.refreshFamilies()
             }
         }
+        .twoStepSheets(twoStep, email: model.user?.email ?? "", store: store)
         // On the stack and not on its first page, so they go on while any page in it is open.
         .onChange(of: store.route, initial: true) { _, link in openTrash(link) }
         .onChange(of: onScreen) { _, _ in openTrash(store.route); openFamily(store.familyToOpen); openDevices(PhonePush.shared.opening) }
@@ -157,11 +163,17 @@ struct SettingsView: View {
         case .plan: PlansView()
         case .trash: TrashView()
         case .security: SecurityView()
-        case .twoStep: TwoStepView().onDisappear { Task { await store.loadTwoStep() } }
+        case .twoStep: TwoStepView(settings: twoStep).onDisappear { Task { await store.loadTwoStep() } }
+        case .twoStepWay(let kind): TwoStepWayView(settings: twoStep, kind: kind)
+        case .twoStepKey(let id): TwoStepWayView(settings: twoStep, kind: .webauthn, keyId: id)
+        case .backupCodes: BackupCodesView(settings: twoStep)
+        case .twoStepActivity: TwoStepActivityView(settings: twoStep)
         case .devices: DevicesView()
         case .notifications: NotificationsView(model: notifications)
+        case .appearance: AppearanceView(chosen: $appearance)
         case .advanced: AdvancedView()
         case .server: SelfHostingView(readOnly: true)
+        case .invite: InviteView()
         case .about: AboutView()
         }
     }

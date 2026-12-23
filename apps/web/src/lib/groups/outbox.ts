@@ -11,7 +11,7 @@ import {
     type RosterCallBody,
 } from '@hushos/crypto';
 import { parseRoster } from '@hushos/crypto/groups';
-import { keyCommitment, type PinKeys } from '@hushos/crypto/pins';
+import { entryCommitment, keyCommitment, pinKeysOfServed, type PinKeys } from '@hushos/crypto/pins';
 import { MAX_GRANTS_PER_CALL } from '@hushos/groups/protocol';
 import { GroupApiError, isNotMember, isRefusal, type ChainHead } from './api';
 import { sameSession, type GroupContext, type GroupNotice } from './context';
@@ -1090,6 +1090,11 @@ export function dropKeptAdmission(ctx: GroupContext, entry: OutboxEntry) {
  * route 7 first, rotating every family folder (a family roster that marks
  * anyone left must), and with the succession when one held `members`. The
  * change that met left-due is then rebuilt by its own flow, never resent.
+ *
+ * Members whose keys moved on from their entry are folded in on the same
+ * roster, so everyone who stays gets the folders' new keys under the keys they
+ * have. Someone no signed chain reaches is let back in with Continue first
+ * (`nothing`, in `needsCheck`).
  */
 export async function markDepartedLeft(
     ctx: GroupContext,
@@ -1103,10 +1108,97 @@ export async function markDepartedLeft(
     const areas = Object.keys(sync.view.areas).map((workspaceId) => ({ workspaceId, kinds: [] }));
     const rotations = await ctx.rotations.read(groupId, areas);
     const writers = await ctx.rotations.writers(groupId);
-    return stageChange(
+    const members = await changedMembers(
+        sync.view,
+        await fetchIdentities(ctx, groupId),
+        new Set(userIds),
+    );
+    if (members.length === 0)
+        return stageChange(
+            ctx,
+            groupId,
+            { kind: 'markLeft', userIds, rotations },
+            { writers, removal },
+        );
+    const staged = await stageChange(
         ctx,
         groupId,
-        { kind: 'markLeft', userIds, rotations },
+        {
+            kind: 'foldIn',
+            members,
+            left: userIds,
+            rotations,
+            ...(await historyFor(ctx, members)),
+        },
         { writers, removal },
     );
+    await resealFolded(ctx, staged, members);
+    return staged;
+}
+
+export type FoldInMember = Extract<GroupStageOp, { kind: 'foldIn' }>['members'][number];
+
+/* The active members, `except` left out, whose served keys are other ones than their entry names. */
+export async function changedMembers(
+    view: GroupView,
+    identities: Awaited<ReturnType<typeof fetchIdentities>>,
+    except: ReadonlySet<string>,
+) {
+    const changed: FoldInMember[] = [];
+    for (const entry of view.members) {
+        const member = identities.get(entry.userId);
+        if (entry.status !== 'active' || except.has(entry.userId) || !member?.identity) continue;
+        const [listed, now] = await Promise.all([
+            entryCommitment(entry),
+            pinKeysOfServed(member.identity, 'seen').then(keyCommitment, () => null),
+        ]);
+        if (listed !== null && now !== null && listed !== now)
+            changed.push({ userId: entry.userId, served: member.identity, links: member.links });
+    }
+    return changed;
+}
+
+/* This account's own fold-in is signed with the keys its old entry names, from the history. */
+export async function historyFor(ctx: GroupContext, members: readonly FoldInMember[]) {
+    return members.some((member) => member.userId === ctx.userId)
+        ? { history: (await ctx.identities()).history }
+        : {};
+}
+
+/*
+ * After a fold-in landed: the family key sealed again (route 9) to those of
+ * `members` who still manage the family on the roster it made, under their
+ * new keys. A manager let back in on a Continue over keys nobody checked has
+ * lost the role on that roster (the worker's foldIn), so is sealed nothing.
+ * Nor is anyone after a succession: the call itself carried its key's seals.
+ */
+export async function resealFolded(
+    ctx: GroupContext,
+    staged: StageOutcome,
+    members: readonly { userId: string; served: { kemPublicKey: string } }[],
+) {
+    if (staged.status !== 'sent' || staged.outcome.status !== 'landed') return;
+    const { sync } = staged.outcome;
+    if (sync?.status !== 'accepted') return;
+    const { groupId, body } = staged.entry;
+    if ((body as RosterCallBody).succession) return;
+    const holders = members.filter(
+        (member) =>
+            member.userId !== ctx.userId &&
+            sync.view.members.some(
+                (entry) =>
+                    entry.userId === member.userId &&
+                    entry.status === 'active' &&
+                    entry.roles.includes('members'),
+            ),
+    );
+    if (holders.length === 0) return;
+    const { seals } = await ctx.rpc('groupReseal', {
+        groupId,
+        holders: holders.map(({ userId, served }) => ({
+            userId,
+            kemPublicKey: served.kemPublicKey,
+        })),
+    });
+    await ctx.api.putKeySeals(groupId, seals);
 }

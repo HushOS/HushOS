@@ -10,6 +10,7 @@ import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.editor.DraftStore
 import com.hushos.app.data.editor.removeWorkspaceDrafts
+import com.hushos.app.data.platform.FamilyMarks
 import com.hushos.app.data.trust.ContactPin
 import com.hushos.app.data.trust.GuardUnreadable
 import com.hushos.app.data.trust.GuardUnsaved
@@ -438,7 +439,8 @@ class FamilySync(
     internal fun run(summary: GroupSummary): FamilyState {
         var accepted = false
         try {
-            return check(summary).also { accepted = it is FamilyState.Accepted }
+            return FamilyMarks.timed(FamilyMarks.CHECK, { state: FamilyState -> if (state is FamilyState.Accepted) "accepted" else "not accepted" }) { check(summary) }
+                .also { accepted = it is FamilyState.Accepted }
         } finally {
             if (!accepted) vault.familyState.checkEnded(summary.id, ok = false)
         }
@@ -974,7 +976,9 @@ class FamilySync(
         }
         fun personal(id: String): TrustedKeys? = if (id.lowercase() == me) null else trust.keysFor(id)
         val out = HashMap<String, GroupWriter>()
-        for ((id, member) in served) out[id] = GroupWriter(member.userId, pinned(id), member.identity, member.identity?.let { member.links }, personal(id))
+        // `gone` from this answer alone, kept nowhere: said wrongly once, it is right next time.
+        for ((id, member) in served)
+            out[id] = GroupWriter(member.userId, pinned(id), member.identity, member.identity?.let { member.links }, personal(id), gone = member.identity == null)
         for (id in pins.keys) if (out[id] == null && id != me) out[id] = GroupWriter(id, pinned(id), null, null, personal(id))
         return out.values.toList()
     }

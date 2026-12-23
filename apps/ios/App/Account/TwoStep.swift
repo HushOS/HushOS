@@ -4,9 +4,9 @@ import UIKit
 
 /*
  * Two-step sign-in (docs/two-step-design.md 3 to 7 and 12), as the web has it: the step a sign-in
- * stops at, the step a security change asks for, and Settings › Two-step sign-in, where a passkey or
- * security key or an authenticator app is added, renamed, removed or made the default, the backup
- * codes are shown once and made again, and the account's recent security activity is listed. Codes
+ * stops at, the step a security change asks for, and the sheets of Settings › Two-step sign-in, where a
+ * passkey or security key, an authenticator app or approving on another device is set up, renamed or
+ * removed, and the backup codes are shown once and made again (its pages: TwoStepPages.swift). Codes
  * are checked on the server; the recovery phrase is signed on this iPhone and never leaves it; a
  * passkey or security key is asked by the system's sheet (PasskeySheet), only when a button is
  * pressed. The words are the web's and the server's own.
@@ -486,276 +486,7 @@ struct SignInStepView: View {
     }
 }
 
-/* MARK: Settings › Two-step sign-in */
-
-struct TwoStepView: View {
-    @Environment(AppModel.self) private var model
-    @Environment(DriveStore.self) private var store
-    @State private var status: TwoStepStatus?
-    @State private var loaded = false
-    @State private var problem = ""
-    @State private var events: [SecurityEvent] = []
-    @State private var allEvents = false
-    @State private var open: Open?
-    /* Whether this iPhone can use a passkey or security key for the server it is signed in to: read with the settings. */
-    @State private var passkeys = false
-    /* The default is being moved: one change at a time. */
-    @State private var moving = false
-    /* Whether this iPhone holds the account's device key: it asks another device with it. */
-    @State private var ownKey = false
-
-    enum Open: Identifiable {
-        case app(AuthenticatorSheet.Mode)
-        case key(first: Bool)
-        case device(first: Bool)
-        case rename(TwoStepStatus.Method)
-        case remove(TwoStepStatus.Method, last: Bool)
-        case codes
-
-        var id: String {
-            switch self {
-            case .app(let mode): "app-\(mode.rawValue)"
-            case .key: "key"
-            case .device: "device"
-            case .rename(let method): "rename-\(method.id)"
-            case .remove(let method, _): "remove-\(method.id)"
-            case .codes: "codes"
-            }
-        }
-    }
-
-    private static let shown = 5
-
-    var body: some View {
-        List {
-            if !problem.isEmpty {
-                Section {
-                    Text(problem).foregroundStyle(Alpine.danger).alpineRow()
-                    Button("Try again") { Task { await load() } }.foregroundStyle(Alpine.primary).alpineRow()
-                }
-            } else if !loaded {
-                Section { ProgressView().frame(maxWidth: .infinity).alpineRow() }
-            } else if let status {
-                // The state, once: one row, its value at the trailing edge as the system's settings show theirs.
-                Section {
-                    LabeledContent("Status") { Text(status.on ? "On" : "Off").foregroundStyle(Alpine.inkMuted) }
-                        .foregroundStyle(Alpine.ink).alpineRow()
-                }
-                keys(status)
-                app(status)
-                device(status)
-                if status.on {
-                    Section {
-                        Text(status.codesLeft).fontWeight(status.codesLow ? .semibold : .regular)
-                            .foregroundStyle(status.codesLow ? Alpine.warning : Alpine.inkMuted).alpineRow()
-                        Button("New codes") { open = .codes }.foregroundStyle(Alpine.primary).alpineRow()
-                    } header: {
-                        SectionTitle("Backup codes")
-                    }
-                }
-                activity
-            }
-        }
-        .listStyle(.insetGrouped)
-        .alpineGrouped()
-        .navigationTitle("Two-step sign-in")
-        .screenChrome(title: "Two-step sign-in")
-        .task { await load() }
-        .refreshable { await load() }
-        .sheet(item: $open) { which in
-            switch which {
-            case .app(let mode):
-                AuthenticatorSheet(mode: mode, email: model.user?.email ?? "") { said in finish(said) }
-            case .key(let first):
-                KeySheet(first: first, email: model.user?.email ?? "") { said in finish(said) }
-            case .device(let first):
-                DeviceMethodSheet(first: first, approvers: status?.approvers ?? [], email: model.user?.email ?? "") { said in finish(said) }
-            case .rename(let method):
-                RenameKeySheet(method: method) { said in finish(said) }
-            case .remove(let method, let last):
-                RemoveMethodSheet(method: method, last: last) { said in finish(said) }
-            case .codes:
-                NewCodesSheet(email: model.user?.email ?? "") { said in finish(said) }
-            }
-        }
-    }
-
-    /* A kind's name over its rows, with Default beside it while it is the one asked for first. */
-    private func kindTitle(_ kind: StepKind, _ status: TwoStepStatus) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Alpine.Space.s2) {
-            SectionTitle(kind.words)
-            if status.isDefault(kind) {
-                Text("Default").font(Theme.Text.footnote.weight(.semibold)).foregroundStyle(Alpine.onTint).textCase(nil)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Alpine.tint, in: RoundedRectangle(cornerRadius: Alpine.Radius.chip, style: .continuous))
-            }
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    /* Offered on the kind that is not asked for first, and only while the account has both. */
-    @ViewBuilder private func makeDefault(_ kind: StepKind, _ status: TwoStepStatus) -> some View {
-        if status.canMakeDefault(kind) {
-            Button("Make default") { move(to: kind) }
-                .foregroundStyle(Alpine.primary).disabled(moving).alpineRow()
-                .accessibilityLabel("Make \(kind.words.lowercased()) the default")
-        }
-    }
-
-    @ViewBuilder private func keys(_ status: TwoStepStatus) -> some View {
-        Section {
-            if status.keys.isEmpty {
-                Text("Not added").foregroundStyle(Alpine.inkMuted).alpineRow()
-            }
-            ForEach(status.keys) { key in
-                HStack(spacing: Alpine.Space.s3) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(key.shownName).foregroundStyle(Alpine.ink)
-                        Text(key.line(day: Self.day)).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
-                    }
-                    Spacer(minLength: 0)
-                    Menu {
-                        Group {
-                            Button("Rename") { open = .rename(key) }
-                            // The last method is not removed: turning it off is turning the step off.
-                            Button(status.removeWords, role: .destructive) { open = .remove(key, last: status.removesLast) }
-                        }.menuItems()
-                    } label: {
-                        Image(systemName: "ellipsis").foregroundStyle(Alpine.inkMuted).frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("Actions for \(key.shownName)")
-                }
-                .alpineRow()
-            }
-            // Only where this iPhone can make a key for this server; on any other, keys are added in a browser.
-            if status.canAddKey(passkeys: passkeys) {
-                // "Add another" once there is a key: the row adds to the list, and is not an action on the key above it.
-                Button(status.addKeyWords) { open = .key(first: !status.on) }
-                    .foregroundStyle(Alpine.primary).alpineRow().accessibilityLabel(status.keys.isEmpty ? "Add passkey or security key" : "Add another passkey or security key")
-            }
-            makeDefault(.webauthn, status)
-        } header: {
-            kindTitle(.webauthn, status)
-        } footer: {
-            VStack(alignment: .leading, spacing: Alpine.Space.s2) {
-                ForEach(status.keyNotes(passkeys: passkeys), id: \.self) { Text($0) }
-            }
-        }
-    }
-
-    @ViewBuilder private func app(_ status: TwoStepStatus) -> some View {
-        Section {
-            if let app = status.app {
-                VStack(alignment: .leading, spacing: 2) {
-                    if status.totpFrozen { Text("Paused").fontWeight(.semibold).foregroundStyle(Alpine.warning) }
-                    Text(app.latest(day: Self.day)).font(status.totpFrozen ? Theme.Text.footnote : .body).foregroundStyle(Alpine.inkMuted)
-                }
-                .alpineRow()
-                Button("Replace") { open = .app(.replace) }.foregroundStyle(Alpine.primary).alpineRow()
-                Button(status.removeWords, role: .destructive) { open = .remove(app, last: status.removesLast) }
-                    .foregroundStyle(Alpine.danger).alpineRow().accessibilityLabel("\(status.removeWords) authenticator app")
-            } else {
-                Text("Not added").foregroundStyle(Alpine.inkMuted).alpineRow()
-                // Beside a key the step is already on: the app is added, and nothing is turned on.
-                Button("Add") { open = .app(status.on ? .add : .on) }
-                    .foregroundStyle(Alpine.primary).alpineRow().accessibilityLabel("Add authenticator app")
-            }
-            makeDefault(.totp, status)
-        } header: {
-            kindTitle(.totp, status)
-        } footer: {
-            if status.totpFrozen {
-                Text("A backup code or your recovery phrase lifts the pause.")
-            }
-        }
-    }
-
-    /*
-     * Approve on another device: what it is now (On, Off, or that it needs a device this account
-     * has none of signed in), then Turn on or Turn off, and Make default. Only on a server that
-     * knows the method. Turning it off is removing it, as for any other method.
-     */
-    @ViewBuilder private func device(_ status: TwoStepStatus) -> some View {
-        if status.showsDevice {
-            Section {
-                Text(status.deviceValue).foregroundStyle(Alpine.inkMuted).alpineRow()
-                if let device = status.device {
-                    Button("Turn off", role: .destructive) { open = .remove(device, last: status.removesLast) }
-                        .foregroundStyle(Alpine.danger).alpineRow().accessibilityLabel("Turn off \(StepKind.device.words)")
-                } else if status.canTurnOnDevice(ownKey: ownKey) {
-                    Button("Turn on") { open = .device(first: !status.on) }
-                        .foregroundStyle(Alpine.primary).alpineRow().accessibilityLabel("Turn on \(StepKind.device.words)")
-                }
-                makeDefault(.device, status)
-            } header: {
-                kindTitle(.device, status)
-            }
-        }
-    }
-
-    @ViewBuilder private var activity: some View {
-        if !events.isEmpty {
-            Section {
-                ForEach(allEvents ? events : Array(events.prefix(Self.shown))) { event in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(event.words).foregroundStyle(Alpine.ink)
-                        Text([event.device, event.createdAt.map(Self.when)].compactMap { $0 }.joined(separator: " · "))
-                            .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
-                    }
-                    .alpineRow()
-                }
-                if events.count > Self.shown {
-                    Button(allEvents ? "Show fewer" : "Show all \(events.count)") { allEvents.toggle() }.foregroundStyle(Alpine.primary).alpineRow()
-                }
-            } header: {
-                SectionTitle("Recent security activity")
-            }
-        }
-    }
-
-    /* "13 Nov", and the minute as the emails carry it: "13 Nov, 14:08". */
-    fileprivate static func day(_ date: Date) -> String { DayWords.day(date) }
-    private static func when(_ date: Date) -> String { "\(day(date)), \(date.formatted(date: .omitted, time: .shortened))" }
-
-    private func finish(_ said: String) {
-        if !said.isEmpty { store.notify(said) }
-        Task { await load() }
-    }
-
-    /* Which kind is asked for first: it changes only an order, so no password and no step. */
-    private func move(to kind: StepKind) {
-        guard !moving else { return }
-        moving = true
-        Task {
-            do {
-                try await TwoStep.makeDefault(kind)
-                finish(kind.nowFirst)
-            } catch {
-                if endsSession(error) { store.report(error) } else if let words = ErrorWords.say(error) { store.notify(words, important: true) }
-                // The refusal, or a lost reply, may sit beside a default that moved: the settings are read again.
-                await load()
-            }
-            moving = false
-        }
-    }
-
-    private func load() async {
-        do {
-            let next = try await TwoStep.status()
-            passkeys = Passkeys.usableNow
-            ownKey = DeviceApprovals.ownKey != nil
-            status = next
-            problem = ""
-            loaded = true
-            // The log is beside the settings, never instead of them: a failure there leaves it out.
-            if next != nil { events = (try? await TwoStep.securityEvents()) ?? events }
-        } catch {
-            // An ended session is said as everywhere (the signed-out alert), not swallowed here.
-            if endsSession(error) { store.report(error); return }
-            if let words = ErrorWords.say(error, otherwise: "Two-step sign-in couldn’t be loaded.") { problem = words }
-        }
-    }
-}
+/* MARK: The sheets of Settings › Two-step sign-in (its pages are in TwoStepPages.swift) */
 
 /* The password, asked again before any change to the step. */
 private struct ConfirmPassword: View {
@@ -807,17 +538,27 @@ private extension View {
 /* The offer to remove the other devices when the step is turned on, as every method's setup makes it. */
 private struct RemoveOthersOffer: View {
     @Binding var ticked: Bool
-    /* How many other devices are signed in, for the words only: nil until the list answers, or when it doesn't. */
-    let others: Int?
+    let offer: OthersOffer
     let disabled: Bool
-    /* Approve on another device: the device that approves stays signed in, because it is the method. */
-    var keepsApprover = false
 
     var body: some View {
-        Section {
-            Toggle("Remove my other devices", isOn: $ticked).tint(Alpine.primaryFill).disabled(disabled).alpineRow()
-        } footer: {
-            Text(keepsApprover ? StepWords.othersButApprover : TotpEnrolment.othersLine(others))
+        if offer.shown {
+            Section {
+                Button { ticked.toggle() } label: {
+                    HStack(spacing: Alpine.Space.s3) {
+                        Image(systemName: ticked ? "checkmark.circle.fill" : "circle").font(.title2)
+                            .foregroundStyle(ticked ? Alpine.primary : Alpine.inkMuted).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(offer.title).foregroundStyle(Alpine.ink)
+                            Text(offer.note).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .disabled(disabled).alpineRow()
+                .accessibilityRepresentation { Toggle("\(offer.title). \(offer.note)", isOn: $ticked).disabled(disabled) }
+            }
         }
     }
 }
@@ -833,13 +574,12 @@ private struct TurnedOnCodes: View {
     let done: () -> Void
 
     var body: some View {
-        BackupCodesList(codes: codes, email: email)
+        BackupCodesList(codes: codes, email: email, intro: StepWords.codesIntro, done: done)
         if removing == .running {
             Section {} footer: { Text("Removing your other devices") }
         } else if removing == .failed {
             Section {} footer: { Text(StepWords.othersNotRemoved).foregroundStyle(Alpine.danger) }
         }
-        primaryRow("Done", disabled: false, action: done)
     }
 }
 
@@ -856,13 +596,18 @@ private func primaryRow(_ title: String, disabled: Bool, action: @escaping () ->
     UIPasteboard.general.setItems([["public.utf8-plain-text": text]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
 }
 
-/* The ten codes, shown once: to copy, or to share to wherever the person keeps such things. */
+/* The ten codes, shown once: to save wherever the person keeps such things, to copy, or to write down. */
 private struct BackupCodesList: View {
     let codes: [String]
     let email: String
+    let intro: String
+    let done: () -> Void
     @State private var capture = ScreenCapture.shared
+    /* Saved or copied: nobody has to say they wrote them down. */
+    @State private var kept = false
 
     var body: some View {
+        SheetIntro(text: intro)
         Section {
             if capture.active {
                 Label("Hidden while your screen is recorded or shared.", systemImage: "eye.slash")
@@ -880,20 +625,23 @@ private struct BackupCodesList: View {
                 .accessibilityElement(children: .contain).accessibilityLabel("Backup codes")
                 .alpineRow()
             }
-        } footer: {
-            Text("Each code works once. They aren’t shown again.")
         }
-        Section {
-            Button("Copy") {
-                copyBriefly(codes.joined(separator: "\n"))
-                NoticeCenter.shared.show("Backup codes copied. Cleared from the clipboard in two minutes.")
-            }
-            .foregroundStyle(Alpine.primary).alpineRow()
+        BareSection {
+            VStack(spacing: Alpine.Space.s3) {
             // The share sheet without its own Copy: that one puts the codes on the general pasteboard for good, where
             // every app reads them and Universal Clipboard carries them to other devices. Copy above is the only way
             // they reach the clipboard, on this phone only and for two minutes (`copyBriefly`).
-            Button("Share") { CodesShare.present(TwoStep.codesNote(codes, email: email)) }
-                .foregroundStyle(Alpine.primary).alpineRow()
+                Button { CodesShare.present(TwoStep.codesNote(codes, email: email)) { kept = true } } label: { Text("Save the codes").frame(maxWidth: .infinity) }
+                    .buttonStyle(PrimaryCapsuleStyle())
+                Button {
+                    copyBriefly(codes.joined(separator: "\n"))
+                    kept = true
+                    NoticeCenter.shared.show("Backup codes copied. Cleared from the clipboard in two minutes.")
+                } label: { Text("Copy").frame(maxWidth: .infinity) }
+                    .buttonStyle(SecondaryCapsuleStyle())
+                Button(kept ? "Done" : "I wrote them down", action: done)
+                    .font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.primary).frame(minHeight: 44)
+            }
         }
     }
 }
@@ -904,9 +652,11 @@ enum CodesShare {
     /* What the sheet may not do with them. */
     static let excluded: [UIActivity.ActivityType] = [.copyToPasteboard]
 
-    static func present(_ note: String) {
+    /* `saved`: something took them; closed without a choice, nothing did. */
+    static func present(_ note: String, saved: @escaping () -> Void) {
         let sheet = UIActivityViewController(activityItems: [CodesNote(text: note)], applicationActivities: nil)
         sheet.excludedActivityTypes = excluded
+        sheet.completionWithItemsHandler = { _, completed, _, _ in if completed { saved() } }
         TextPrompt.topController()?.present(sheet, animated: true)
     }
 }
@@ -1001,13 +751,13 @@ struct AuthenticatorSheet: View {
                     } footer: {
                         if tried && !codeReady { Text("Enter the 6-digit code the app shows.").foregroundStyle(Alpine.danger) }
                     }
-                    // Offered whenever the step is being turned on, whatever the device list said or didn't; never beside a key or for a new app.
-                    if mode == .on { RemoveOthersOffer(ticked: $signOutOthers, others: others, disabled: pending) }
                     FormProblem(text: error)
                     primaryRow(pending ? "Checking" : mode == .replace ? "Replace app" : mode == .on ? "Turn on" : "Add app", disabled: pending) { confirm() }
                 } else {
                     ConfirmPassword(password: $password, tried: tried)
                     StepUpSections(step: step, disabled: pending)
+                    // Offered whenever the step is being turned on; never beside a key or for a new app.
+                    if mode == .on { RemoveOthersOffer(ticked: $signOutOthers, offer: OthersOffer(listed: others), disabled: pending) }
                     FormProblem(text: error)
                     primaryRow(pending ? "Checking" : "Continue", disabled: pending) { start() }
                 }
@@ -1026,11 +776,7 @@ struct AuthenticatorSheet: View {
     private var title: String {
         if codes != nil { return "Save your backup codes" }
         if app != nil { return replacing ? "Add your new authenticator app" : "Add your authenticator app" }
-        switch mode {
-        case .on: return "Turn on two-step sign-in?"
-        case .add: return "Add an authenticator app?"
-        case .replace: return "Replace your authenticator app?"
-        }
+        return replacing ? "Replace your authenticator app?" : "Add an authenticator app"
     }
 
     private func start() {
@@ -1144,8 +890,7 @@ struct RemoveMethodSheet: View {
 
     private var intro: String {
         if turnsOff { return "Your password alone will sign you in. Your backup codes stop working." }
-        // The title says it all.
-        if device { return "" }
+        if device { return "Your other devices will no longer approve your sign-ins." }
         if app { return "Its codes will stop working for sign-in." }
         return "\(method.name.flatMap { $0.isEmpty ? nil : $0 } ?? "This key") will stop working for sign-in."
     }
@@ -1238,8 +983,7 @@ struct KeySheet: View {
 
     private var title: String {
         if codes != nil { return "Save your backup codes" }
-        if started != nil { return "Add your passkey or security key" }
-        return first ? "Turn on two-step sign-in?" : "Add a passkey or security key?"
+        return started != nil ? "Add your passkey" : "Add a passkey"
     }
 
     var body: some View {
@@ -1252,6 +996,7 @@ struct KeySheet: View {
                         dismiss()
                     }
                 } else if started != nil {
+                    SheetIntro(text: "Your phone asks for your fingerprint, face or security key next.")
                     Section {
                         TextField("Security key", text: Binding(get: { name }, set: { name = Self.fitted($0); error = "" }))
                             .autocorrectionDisabled().disabled(pending).alpineRow()
@@ -1260,14 +1005,14 @@ struct KeySheet: View {
                     } footer: {
                         Text("Optional.")
                     }
-                    // Offered whenever the step is being turned on, whatever the device list said or didn't.
-                    if first { RemoveOthersOffer(ticked: $signOutOthers, others: others, disabled: pending) }
                     FormProblem(text: error)
                     // The system's sheet opens on this press, and only on it.
                     primaryRow(pending ? "Waiting for your key" : first ? "Add and turn on" : "Add", disabled: pending) { add() }
                 } else {
                     ConfirmPassword(password: $password, tried: tried)
                     StepUpSections(step: step, disabled: pending)
+                    // Offered whenever the step is being turned on.
+                    if first { RemoveOthersOffer(ticked: $signOutOthers, offer: OthersOffer(listed: others), disabled: pending) }
                     FormProblem(text: error)
                     primaryRow(pending ? "Checking" : "Continue", disabled: pending) { start() }
                 }
@@ -1395,6 +1140,8 @@ struct DeviceMethodSheet: View {
     @State private var code = ""
     /* The typed code is with the server, which alone can check it. */
     @State private var checking = false
+    /* How many other devices are signed in, for the words only: nil until the list answers, or when it doesn't. */
+    @State private var others: Int?
 
     /* `first`: the account has no method yet, so this turns the step on. `approvers`: the devices that could approve, as the settings listed them. */
     init(first: Bool, approvers: [TwoStepStatus.Approver], email: String, done: @escaping (String) -> Void) {
@@ -1409,7 +1156,7 @@ struct DeviceMethodSheet: View {
     private var title: String {
         if setup.codes != nil { return "Save your backup codes" }
         if asked, let chosen = setup.chosen { return StepWords.approveOn(chosen.shownName) }
-        return "Turn on \(StepKind.device.words)?"
+        return setup.first ? StepKind.device.words : "Turn on \(StepKind.device.words)?"
     }
 
     var body: some View {
@@ -1439,7 +1186,7 @@ struct DeviceMethodSheet: View {
                     ConfirmPassword(password: $password, tried: tried)
                     StepUpSections(step: step, disabled: pending)
                     // Offered, ticked, whenever this turns the step on, as the authenticator app's setup offers it.
-                    if setup.first { RemoveOthersOffer(ticked: $setup.removeOthers, others: nil, disabled: pending, keepsApprover: true) }
+                    if setup.first { RemoveOthersOffer(ticked: $setup.removeOthers, offer: OthersOffer(listed: others, keepsApprover: true), disabled: pending) }
                     FormProblem(text: error)
                     primaryRow(pending ? "Checking" : "Continue", disabled: pending) { start() }
                 }
@@ -1456,6 +1203,7 @@ struct DeviceMethodSheet: View {
             .interactiveDismissDisabled(pending || !setup.mayClose)
             // Once the step is on it is needed from the start: its fields are there when the sheet opens.
             .task { if !setup.first { await step.prepare() } }
+            .task { if setup.first { others = (try? await Devices.list())?.filter { !$0.current }.count } }
             .onDisappear {
                 asking.stop()
                 setup.close()
@@ -1468,7 +1216,7 @@ struct DeviceMethodSheet: View {
         Section {
             ForEach(setup.approvers) { device in
                 let on = setup.chosenId == device.id
-                let line = device.line(day: TwoStepView.day)
+                let line = device.line { DayWords.day($0) }
                 Button { setup.choose(device.id) } label: {
                     HStack(spacing: Alpine.Space.s3) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -1667,8 +1415,7 @@ struct NewCodesSheet: View {
         NavigationStack {
             Form {
                 if let codes {
-                    BackupCodesList(codes: codes, email: email)
-                    primaryRow("Done", disabled: false) {
+                    BackupCodesList(codes: codes, email: email, intro: StepWords.newCodesIntro) {
                         done("")
                         dismiss()
                     }

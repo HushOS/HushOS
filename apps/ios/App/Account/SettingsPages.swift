@@ -9,7 +9,9 @@ import UIKit
  * can open one and Back always leads to Settings.
  */
 enum SettingsRoute: Hashable {
-    case profile, plan, trash, security, twoStep, devices, notifications, advanced, server, about
+    case profile, plan, trash, security, twoStep, devices, notifications, appearance, advanced, server, invite, about
+    /* Two-step sign-in's own pages: a way, one passkey of several, the backup codes, the recent activity. */
+    case twoStepWay(StepKind), twoStepKey(String), backupCodes, twoStepActivity
 }
 
 /* What the phone's own settings are called here, now that HushOS has a Settings of its own. */
@@ -30,9 +32,11 @@ struct SettingsRow: View {
     var symbol: String?
     let title: String
     var value: String?
+    var valueColour = Alpine.inkMuted
     /* A second line, for what can't wait behind the row: a payment overdue, a lapsed plan. */
     var note: String?
     var noteColour = Alpine.inkMuted
+    var titleColour: Color?
     var end = End.none
     var danger = false
 
@@ -44,11 +48,11 @@ struct SettingsRow: View {
                     HStack(spacing: 0) {
                         heading.lineLimit(1)
                         Spacer(minLength: Alpine.Space.s3)
-                        if let value { Text(value).foregroundStyle(Alpine.inkMuted).lineLimit(1) }
+                        if let value { Text(value).foregroundStyle(valueColour).lineLimit(1) }
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         heading
-                        if let value { Text(value).foregroundStyle(Alpine.inkMuted) }
+                        if let value { Text(value).foregroundStyle(valueColour) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -64,11 +68,11 @@ struct SettingsRow: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var heading: some View { Text(title).foregroundStyle(danger ? Alpine.danger : Alpine.ink) }
+    private var heading: some View { Text(title).foregroundStyle(titleColour ?? (danger ? Alpine.danger : Alpine.ink)) }
 }
 
 /* The arrow a list draws beside a link, for the rows that are buttons: one colour in one card. */
-private struct SettingsArrow: View {
+struct SettingsArrow: View {
     let symbol: String
 
     var body: some View {
@@ -207,6 +211,63 @@ struct NotificationsView: View {
     /* A switch says what it is for in its label, and has no line beneath. */
     private func toggle(_ title: String, _ on: Binding<Bool>) -> some View {
         Toggle(isOn: on) { Text(title).foregroundStyle(Alpine.ink) }.tint(Alpine.primaryFill).alpineRow()
+    }
+}
+
+/* MARK: Appearance */
+
+extension Appearance {
+    /* Light, Dark, or as this device is. */
+    @MainActor var words: String {
+        switch self {
+        case .light: "Light"
+        case .dark: "Dark"
+        case .phone: UIDevice.current.userInterfaceIdiom == .pad ? "Same as this iPad" : "Same as this phone"
+        }
+    }
+}
+
+/*
+ * Every window of the app follows the choice: a sheet, an alert, the notices' own window and the one over the app switcher.
+ * Set on the windows and not through SwiftUI, whose preferred scheme stops at the view that asks. A window takes it as it
+ * is shown, before it is drawn.
+ */
+@MainActor
+enum AppearanceWindows {
+    private static var observer: NSObjectProtocol?
+
+    static func follow() {
+        guard observer == nil else { return }
+        observer = NotificationCenter.default.addObserver(forName: UIWindow.didBecomeVisibleNotification, object: nil, queue: nil) { note in
+            guard let window = note.object as? UIWindow else { return }
+            MainActor.assumeIsolated { window.overrideUserInterfaceStyle = Appearance.current.style }
+        }
+    }
+
+    static func choose(_ appearance: Appearance) {
+        Appearance.current = appearance
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            for window in scene.windows { window.overrideUserInterfaceStyle = appearance.style }
+        }
+    }
+}
+
+/* Light, Dark, or as this phone is. For this phone only: another device has its own. */
+struct AppearanceView: View {
+    @Binding var chosen: Appearance
+
+    var body: some View {
+        List {
+            Picker("Appearance", selection: $chosen) {
+                ForEach(Appearance.allCases, id: \.self) { Text($0.words).foregroundStyle(Alpine.ink) }
+            }
+            .pickerStyle(.inline).labelsHidden().alpineRow()
+        }
+        .listStyle(.insetGrouped)
+        .alpineGrouped()
+        .onChange(of: chosen) { AppearanceWindows.choose(chosen) }
+        .navigationTitle("Appearance")
+        .screenChrome(title: "Appearance")
     }
 }
 

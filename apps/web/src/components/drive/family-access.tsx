@@ -2,6 +2,7 @@ import type { LinkView, ShareView } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
+import { ManageAddLinks } from '@/components/drive/sharing/add-link-off';
 import { answerSince, ASK_AGAIN, dataSince } from '@/components/drive/sharing/fresh';
 import { Button } from '@/components/ui/button';
 import { clientFor, driveKeys, folderQueryOptions } from '@/lib/drive/drive';
@@ -67,7 +68,8 @@ export function useFamilyGrants(node: DriveNode, since = 0) {
  * sees, since it is the family's item. A share or link on a folder above it
  * reaches it too, so the folders on its path are asked as well; a link past
  * its end date opens nothing and is left out. Change who can open is there
- * only for someone the family's setting lets share.
+ * only for someone the family's setting lets share; without it, links that let people add files are
+ * still managed from here.
  */
 export function FamilyAccess({
     node,
@@ -102,6 +104,7 @@ export function FamilyAccess({
                     </Button>
                 </div>
             )}
+            {!onShare && node.kind === 'folder' && <ManageAddLinks node={node} />}
             {onShare && (
                 <button
                     type="button"

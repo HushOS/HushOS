@@ -824,23 +824,27 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         }
     }
 
-    @Test func theLineUnderRemoveMyOtherDevicesNeverNeedsACount() {
-        // The box is there whatever the device list said: unknown or none, the line still says what ticking does.
-        let general = "They’ll need to sign in again."
-        #expect(TotpEnrolment.othersLine(nil) == general)
-        #expect(TotpEnrolment.othersLine(0) == general)
-        #expect(TotpEnrolment.othersLine(1) == "One other device will need to sign in again.")
-        #expect(TotpEnrolment.othersLine(3) == "3 other devices will need to sign in again.")
+    @Test func theOfferToRemoveOtherDevicesCountsThemAndGoesOnlyWhenThereAreNone() {
+        // The list didn't load: the offer stays, without a number.
+        let unread = OthersOffer(listed: nil)
+        #expect(unread.shown && unread.title == "Remove my other devices" && unread.note == "They sign in once more, with the new step.")
+        #expect(!OthersOffer(listed: 0).shown)
+        #expect(OthersOffer(listed: 1).title == "Remove my other device" && OthersOffer(listed: 1).note == "It signs in once more, with the new step.")
+        #expect(OthersOffer(listed: 3).title == "Remove my 3 other devices")
+        // The one that approves stays: it is never counted, and with nothing but it there is no offer.
+        let kept = OthersOffer(listed: 3, keepsApprover: true)
+        #expect(kept.title == "Remove my 2 other devices" && kept.note == "They sign in once more, with the new step. The one that approves stays signed in.")
+        #expect(!OthersOffer(listed: 1, keepsApprover: true).shown && OthersOffer(listed: nil, keepsApprover: true).shown)
     }
 
     @Test func theCodesLeftSayWhenToMakeMore() throws {
         func status(_ left: Int) throws -> TwoStepStatus {
             try #require(TwoStepStatus(["on": true, "methods": [["id": "m", "kind": "totp", "name": NSNull(), "createdAt": "2026-11-12T09:30:00.000Z", "lastUsedAt": NSNull(), "synced": false]], "backupCodesLeft": left, "totpFrozen": false]))
         }
-        #expect(try status(10).codesLeft == "10 of 10 left")
-        #expect(try status(3).codesLeft == "3 of 10 left")
-        #expect(try status(2).codesLeft == "2 of 10 left")
-        #expect(try status(1).codesLeft == "1 of 10 left")
+        #expect(try status(10).codesLeft == "10 left")
+        #expect(try status(3).codesLeft == "3 left")
+        #expect(try status(2).codesLeft == "2 left")
+        #expect(try status(1).codesLeft == "1 left")
         #expect(try status(0).codesLeft == "None left")
         // Two or fewer are a warning; three are not.
         #expect(try !status(10).codesLow && !status(3).codesLow)

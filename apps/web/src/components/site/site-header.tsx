@@ -286,6 +286,27 @@ function FooterLink({ item }: { item: FooterItem }) {
 }
 
 /*
+ * The footer of a page somebody was sent, which isn't ours to fill: help, the rules, and the theme,
+ * in line with the page's header.
+ */
+export function ShortFooter() {
+    return (
+        <footer className="border-t border-rule px-4 text-sm sm:px-8">
+            <div className="flex flex-wrap items-center gap-x-5 py-2.5">
+                {(['Support', 'Terms', 'Privacy'] as const).map((label) => (
+                    <FooterLink
+                        key={label}
+                        item={{ label, to: `/${label.toLowerCase() as Lowercase<typeof label>}` }}
+                    />
+                ))}
+                <span className="grow" />
+                <AppearanceMenu className="min-h-8 pointer-coarse:min-h-10" />
+            </div>
+        </footer>
+    );
+}
+
+/*
  * One line on what HushOS is, then four columns: the site, how to check what it says, who makes
  * it, and help; then every comparison on one line. The last line says where the hosted service
  * runs, only on the hosted service, and holds the appearance control.

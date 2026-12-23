@@ -31,6 +31,8 @@ export {
     type UploadPartResult,
     type UploadBytes,
 } from './session';
+export type { AddLinkSeal, MakersLink, OpenedSentFile, SentFile } from './drive/session-add-links';
+export type { DropDetails } from './drive/add-files';
 export type {
     AreaRootRotationInput,
     AreaRotationInput,

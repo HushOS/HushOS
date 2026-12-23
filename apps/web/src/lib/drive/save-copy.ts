@@ -3,6 +3,7 @@ import { copySignatureForms } from '@hushos/drive/trust';
 import type { QueryClient } from '@tanstack/react-query';
 import { authClient } from '@/lib/auth/auth-client';
 import { deviceSession } from '@/lib/account/device-session';
+import { signedAs } from '@/lib/drive/checked';
 import {
     driveClient,
     fileNow,
@@ -30,7 +31,9 @@ import { transfers } from '@/lib/drive/transfers/transfers';
  * copies"): from a link, the saved statements, files and folders alike; from
  * a share or one's own drive, the ordinary ones for what verified and the
  * re-sealed ones for anything else, so a copy of an Unverified item keeps
- * its warning and a copy of a verified one carries none.
+ * its warning and a copy of a verified one carries none. That is checked anew
+ * as each is copied, and one whose check can't run now isn't copied: asking
+ * again is cheap, and re-sealed it would keep the mark for good.
  */
 
 export const SAVE_COPY_MAX_BYTES = 256 * 1024 * 1024;
@@ -90,11 +93,15 @@ export async function saveCopy(
         done += 1;
         onProgress?.(done);
     };
+    // From a link everything is signed as saved from it, whatever it checks as.
+    const formsOf = (node: DriveNode) =>
+        source === 'link' ? copySignatureForms(node, source) : signedAs(node);
     async function saveFile(listed: DriveNode, into: DriveNode, name: string) {
         const node = source === 'drive' ? await fileNow(listed) : listed;
         const size = contentSize(node) ?? 0;
         if (size > SAVE_COPY_MAX_BYTES)
             throw new Error(`“${node.name}” is too large to copy here. Download it instead.`);
+        const signAs = await formsOf(node);
         const reader = openReader(node, true);
         try {
             const { bytes } = await readAll(reader, SAVE_COPY_MAX_BYTES);
@@ -118,7 +125,7 @@ export async function saveCopy(
                 parent: into,
                 name,
                 origin: 'copy',
-                signAs: copySignatureForms(node, source),
+                signAs,
                 // Its record's attributes come along, every key this client does not know included.
                 attributes: node.metadata?.attributes,
                 photo: (await driveClient.photoOf(node)) ?? undefined,
@@ -131,7 +138,7 @@ export async function saveCopy(
     async function saveTree(node: DriveNode, into: DriveNode, name: string) {
         if (node.kind === 'file') return saveFile(node, into, name);
         const [made] = await driveClient.createFolderPath(into, [name], {
-            signAs: copySignatureForms(node, source).metadata,
+            signAs: (await formsOf(node)).metadata,
             attributes: node.metadata?.attributes,
         });
         tick();

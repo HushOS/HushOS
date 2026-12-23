@@ -1091,8 +1091,10 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
 
     override suspend fun getForegroundInfo() = TransferQueue.foreground(applicationContext, id.hashCode(), 0f)
 
-    // One run per job id at a time: a rerun waits for a stopped run still inside the upload (JobLocks).
-    override suspend fun doWork(): Result = JobLocks.run(id.toString()) { work() }.also { result ->
+    // One run per job id at a time: a rerun waits for a stopped run still inside the upload (JobLocks). Never on the default
+    // dispatcher: a job waits for WorkManager's list (its notification's count), which is read there, and as many jobs as the
+    // phone has cores would wait for good.
+    override suspend fun doWork(): Result = JobLocks.run(id.toString()) { withContext(Dispatchers.IO) { work() } }.also { result ->
         // A queued upload's span (WriteMarks) ends with the job, however it ends; a retry keeps it open. Not a slot's save.
         if (inputData.getString("slot") == null) when (result) {
             is Result.Success -> com.hushos.app.data.platform.WriteMarks.ended(com.hushos.app.data.platform.WriteMarks.UPLOAD, "completed", id.toString(), always = true)
@@ -1346,7 +1348,8 @@ class KeepWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 
     override suspend fun getForegroundInfo() = TransferQueue.foreground(applicationContext, id.hashCode(), 0f, keeping = true)
 
-    override suspend fun doWork(): Result = JobLocks.run(id.toString()) { work() }
+    // Off the default dispatcher, as an upload's job.
+    override suspend fun doWork(): Result = JobLocks.run(id.toString()) { withContext(Dispatchers.IO) { work() } }
 
     private suspend fun work(): Result {
         // A rerun of a run that kept the item after its stop: done already. The next keep queued behind it runs as usual.

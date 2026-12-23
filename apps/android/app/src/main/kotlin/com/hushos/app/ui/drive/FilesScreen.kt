@@ -61,6 +61,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -81,12 +82,14 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.hushos.app.data.platform.FamilyMarks
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.ui.AccessBanner
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.AlpineChip
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.EmptyState
+import com.hushos.app.ui.UnloadedState
 import com.hushos.app.ui.LocalFootBars
 import com.hushos.app.ui.OfflineCapsule
 import com.hushos.app.ui.OpeningScreen
@@ -332,6 +335,14 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     // The top folder's rows on screen: the drive's first rows, if Files is where it opened (OpenMarks).
     val rootShown = folderId != null && folderId == state.rootId && items.isNotEmpty()
     LaunchedEffect(rootShown) { if (rootShown) OpenMarks.firstRows("Files") }
+    // A family folder's own time to its rows; on the screen again after another, it opens again.
+    if (family && folderId != null) {
+        DisposableEffect(folderId) {
+            FamilyMarks.opened(folderId, state.folders[folderId]?.size)
+            onDispose { FamilyMarks.left(folderId) }
+        }
+        LaunchedEffect(folderId, loaded) { if (loaded) FamilyMarks.shown(folderId, here.size) }
+    }
     // Search results stay rows whatever the choice: each needs its "In …" line.
     val grid = view == "grid" && words.isEmpty()
     // What is picked, as the list shows it (sorted, filtered, search results from folders below included): what the bar counts
@@ -515,6 +526,12 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                 EmptyState("This folder couldn’t be opened", familyProblem.words, modifier = Modifier.padding(top = 96.dp)) {
                                     Button(onClick = { model.families.reopen(folderId!!) }) { Text("Try again") }
                                 }
+                            }
+                            // The drive itself, which this folder waits for, or whose top folder was never read here; and no search
+                            // of it finds nothing while it can't be read.
+                            !loaded && !state.unreachable && if (folderId == null) (state.unloaded || state.recentsRead == false) && "recents" !in state.loading
+                                else state.unloaded && folderId in state.failedFolders && (current == null || current.node.workspaceId.equals(state.ownWorkspace, ignoreCase = true)) -> item(key = "unloaded") {
+                                UnloadedState(Modifier.padding(top = 96.dp), again = model::loadAgain)
                             }
                             words.isNotEmpty() && items.isEmpty() -> item(key = "none") {
                                 EmptyState("No results for “${query.trim()}”", modifier = Modifier.padding(top = 48.dp))

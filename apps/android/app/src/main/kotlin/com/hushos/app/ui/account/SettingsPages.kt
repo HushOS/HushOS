@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,6 +18,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -27,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import com.hushos.app.data.account.Auth
 import com.hushos.app.data.transfers.Background
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.Appearance
 import com.hushos.app.ui.Subheader
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
@@ -95,7 +102,7 @@ internal fun Modifier.settingsRow(press: Modifier = Modifier): Modifier = clip(R
  */
 @Composable
 internal fun SettingsRow(
-    title: String, value: String? = null, icon: ImageVector? = null, note: String? = null, noteColour: Color = Alpine.colors.inkMuted, danger: Boolean = false,
+    title: String, value: String? = null, icon: ImageVector? = null, note: String? = null, noteColour: Color = Alpine.colors.inkMuted, valueColour: Color = Alpine.colors.inkMuted, danger: Boolean = false,
     /* Opens a page of the website, not of the app. */
     web: Boolean = false,
     /* What the press does, for a screen reader, where the row's own words don't say it. */
@@ -108,7 +115,7 @@ internal fun SettingsRow(
         Column(Modifier.weight(1f).padding(start = if (icon != null || leading != null) AlpineSpace.S4 else 0.dp)) {
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(title, style = MaterialTheme.typography.bodyLarge, color = if (danger) alpine.danger else alpine.ink, modifier = Modifier.padding(end = AlpineSpace.S3))
-                value?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted) }
+                value?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = valueColour) }
             }
             note?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = noteColour) }
         }
@@ -175,6 +182,29 @@ internal fun SecurityScreen(state: DriveState, onPassword: () -> Unit, onPhrase:
             SettingsRow("Recovery phrase", "24 words", onClick = onPhrase)
             // Where this server offers it: nothing shows on one that has two-step off, or before it has answered.
             state.twoStep?.let { SettingsRow("Two-step sign-in", if (it.on) "On" else "Off", onClick = onTwoStep) }
+        }
+    }
+}
+
+/* Light, Dark, or as this phone is. For this phone only: another device has its own. */
+@Composable
+internal fun AppearanceScreen(onBack: () -> Unit) {
+    val alpine = Alpine.colors
+    val activity = LocalActivity.current as? ComponentActivity ?: return
+    // Shown as pressed at once; from Android 12 the system makes the screen again in the new colours.
+    var chosen by remember { mutableStateOf(Appearance.of(activity)) }
+    AccountPage("Appearance", onBack) {
+        SettingsGroup {
+            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                for (one in Appearance.entries) Row(
+                    Modifier.settingsRow(Modifier.selectable(selected = one == chosen, role = Role.RadioButton) { if (one != chosen) { chosen = one; Appearance.choose(activity, one) } }),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(one.words, style = MaterialTheme.typography.bodyLarge, color = alpine.ink, modifier = Modifier.weight(1f).padding(end = AlpineSpace.S4))
+                    // The row takes the tap; the button only shows the state.
+                    RadioButton(selected = one == chosen, onClick = null)
+                }
+            }
         }
     }
 }

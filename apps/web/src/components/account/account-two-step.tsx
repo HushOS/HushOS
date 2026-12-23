@@ -523,7 +523,7 @@ export function AccountTwoStep({ user }: { user: SessionUser }) {
 }
 
 const CANT_USE_KEYS = 'This browser can’t use passkeys or security keys.';
-const NEEDS_ANOTHER = 'Needs another device';
+const NEEDS_ANOTHER = 'Sign in again on another device first';
 
 /* What can be done with a row, behind one quiet button at its end. */
 function RowMenu({

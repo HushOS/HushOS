@@ -112,6 +112,7 @@ export function rootInput(workspaceId: string, served: AreaRoot): AreaRotationIn
             granteeUserId: share.granteeUserId,
             granteePublicKey: share.grantee.encryptionPublicKey,
             granteeKemPublicKey: share.grantee.kemPublicKey,
+            granteeKeyVersion: share.grantee.keyVersion,
             record: share.record ?? null,
         })),
         links: served.links.map((link) => ({ ...link, record: link.record ?? null })),

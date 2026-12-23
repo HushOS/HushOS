@@ -52,7 +52,7 @@ public struct FamilyRecords: Sendable {
     }
 
     /* `body` while the session stands (under the copies' lock), or always when unbound; nil when it ended. */
-    private func whileOpen<T>(_ body: () throws -> T) rethrows -> T? {
+    func whileOpen<T>(_ body: () throws -> T) rethrows -> T? {
         guard let session else { return try body() }
         return try session.whileOpen(body)
     }
@@ -74,7 +74,7 @@ public struct FamilyRecords: Sendable {
         return folder.appendingPathComponent("\(userId.lowercased())_\(groupId).json")
     }
 
-    private var lockPath: String { folder.appendingPathComponent(".lock").path }
+    var lockPath: String { folder.appendingPathComponent(".lock").path }
 
     public func read(userId: String, groupId: String) -> Row? {
         guard let url = file(userId, groupId), let data = try? Data(contentsOf: url) else { return nil }
@@ -111,12 +111,14 @@ public struct FamilyRecords: Sendable {
     }
 
     /* The families this account holds a device record of on this phone, by the record files' names. */
-    public func groups(userId: String) -> [String] {
+    public func groups(userId: String) -> [String] { groups(userId: userId, suffix: ".json") }
+
+    func groups(userId: String, suffix: String) -> [String] {
         let prefix = "\(userId.lowercased())_"
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         return names.compactMap { name in
-            guard name.hasPrefix(prefix), name.hasSuffix(".json") else { return nil }
-            let groupId = String(name.dropFirst(prefix.count).dropLast(".json".count))
+            guard name.hasPrefix(prefix), name.hasSuffix(suffix) else { return nil }
+            let groupId = String(name.dropFirst(prefix.count).dropLast(suffix.count))
             return Self.valid(groupId) ? groupId : nil
         }
     }

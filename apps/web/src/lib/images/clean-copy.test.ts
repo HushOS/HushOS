@@ -50,6 +50,7 @@ vi.mock('./vips-module', () => ({ vipsModule: async () => ({}) }));
 vi.mock('./convert', () => ({ imagesWorker: () => null, convertRefusals: () => ({}) }));
 vi.mock('@/lib/tools/sources', () => ({ driveSource: (node: { id: string }) => node.id }));
 
+const NOW = vi.hoisted(() => ({ metadata: 'verified', version: 'retired-key' }));
 /* The server's view: the folder's children, and each file's versions. */
 const server = vi.hoisted(() => ({
     children: [] as unknown[],
@@ -78,6 +79,8 @@ vi.mock('@/lib/drive/drive', () => ({
             }),
         }),
     clientFor: () => ({
+        // Checked as they are saved, which is what the copy is signed by.
+        checkNow: async (nodes: { id: string }[]) => new Map(nodes.map(({ id }) => [id, NOW])),
         versions: async () => server.versions,
         versionsNow: async () => server.versions,
         removeUnsharedCopy: async (...asked: unknown[]) => {
@@ -318,7 +321,7 @@ describe('a cleaned copy', () => {
             mime: 'image/jpeg',
             into: { id: 'f1' },
         });
-        expect(saved.sources).toEqual([{ node: source, source: 'drive' }]);
+        expect(saved.sources).toEqual([{ node: { ...source, integrity: NOW }, source: 'drive' }]);
         expect(run.version).not.toHaveBeenCalled();
         expect(server.discarded).toEqual([]);
         // The copy, and the version the grant is held to: the one this save minted.
@@ -536,7 +539,7 @@ describe('replace and delete the original', () => {
             file: source,
             startedFrom: 'v-original',
             mime: 'image/jpeg',
-            sources: [{ node: source, source: 'drive' }],
+            sources: [{ node: { ...source, integrity: NOW }, source: 'drive' }],
         });
         expect(server.discarded.sort()).toEqual(['v-older', 'v-original']);
         expect(server.versions).toMatchObject([{ id: 'v-clean', current: true }]);

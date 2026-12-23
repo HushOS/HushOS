@@ -626,7 +626,8 @@ describe.each(['ended', 'under way'] as const)('with the key change %s', (how) =
         await createTestIdentity(guest.userId);
         const { client, row, photo, finish } = await behind(how);
         const encryptionPublicKey = theirs.encryptionPublicKey;
-        const keys = { encryptionPublicKey, kemPublicKey: theirs.kem.publicKey };
+        const { keyVersion, kem } = theirs;
+        const keys = { keyVersion, encryptionPublicKey, kemPublicKey: kem.publicKey };
         await client.share(row, { userId: guest.userId, ...keys }, 'viewer');
         await client.createLink(row, { password: null, expiresAt: null });
 
@@ -641,6 +642,7 @@ describe.each(['ended', 'under way'] as const)('with the key change %s', (how) =
             granterUserId: owner.userId,
             granteeUserId: guest.userId,
             shareEnvelope: Buffer.from(share!.share_envelope!).toString('base64url'),
+            granterKeyVersion: identity.keyVersion,
             granterSigningPublicKey: identity.signingPublicKey,
             granterMlDsaPublicKey: identity.mlDsa.publicKey,
             granteeKeyVersion: 1,

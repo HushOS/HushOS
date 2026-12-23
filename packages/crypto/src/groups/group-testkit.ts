@@ -640,6 +640,8 @@ export type RecordProbe = {
     pinnedVia?: string | null;
     served: ServedKeys | null;
     links: SuccessionLink[] | null;
+    /* The server has no identity for the writer: their account is gone. */
+    gone?: boolean;
     /* The workspace the record is in, when not the family's area (which alone is in the areas). */
     workspaceId?: string;
 };
@@ -655,6 +657,7 @@ export async function recordVerdict(chain: AcceptedRosters, probe: RecordProbe) 
         pinned: probe.pinned ? { ...probe.pinned, trustedVia: probe.pinnedVia ?? null } : null,
         served: probe.served,
         links: probe.links,
+        gone: probe.gone,
     });
     return groupIntegrityOf(
         () => metadataStatements(record, ENVELOPE),
@@ -1602,6 +1605,84 @@ export async function groupCases(): Promise<GroupCase[]> {
             input: fromOne(h),
             record: { ...lag, signature: byOld },
             expected: reads('retired-key', null, 3),
+        });
+        // Their account deleted since: the server has no identity, so no links will come.
+        const gone = { ...lag, served: null, links: null, gone: true };
+        const listed = fromOne(h);
+        const goneCases: [string, Partial<RecordProbe>, string, string | null][] = [
+            // The entry's own keys hold as they did.
+            ['record-gone-entry-key', { signature: byNew }, 'verified', GROUP],
+            // Nothing says the key was ever theirs, and nothing ever will: bad, never unchecked for good.
+            ['record-gone-replaced-key', { signature: byOld }, 'bad-signature', null],
+            // Without the server's word for it, the links may still come.
+            ['record-not-gone', { signature: byOld, gone: false }, 'unchecked', null],
+            // A server that says it of someone it serves an identity for says nothing.
+            [
+                'record-gone-but-served',
+                { signature: byOld, served: servedKeysOf(adult2) },
+                'unchecked',
+                null,
+            ],
+            // The reader's pin is the entry's: their own check, as before.
+            [
+                'record-gone-pinned-entry',
+                { signature: byNew, pinned: await adult2.pinned() },
+                'verified',
+                null,
+            ],
+            [
+                'record-gone-pinned-entry-replaced-key',
+                { signature: byOld, pinned: await adult2.pinned() },
+                'bad-signature',
+                null,
+            ],
+            // The pin and the entry disagree: a conflict, never the entry's word instead.
+            [
+                'record-gone-pin-disagrees',
+                { signature: byNew, pinned: await adult.pinned() },
+                'key-conflict',
+                null,
+            ],
+            [
+                'record-gone-pin-disagrees-replaced-key',
+                { signature: byOld, pinned: await adult.pinned() },
+                'key-conflict',
+                null,
+            ],
+            [
+                'record-gone-family-pin-disagrees',
+                { signature: byNew, pinned: await adult.pinned(), pinnedVia: GROUP },
+                'key-conflict',
+                null,
+            ],
+        ];
+        for (const [name, over, integrity, via] of goneCases)
+            cases.push({
+                name,
+                input: listed,
+                record: { ...gone, ...over },
+                expected: reads(integrity, via, 3),
+            });
+        // Said wrongly once, then served again: the verdict is what it was.
+        cases.push({
+            name: 'record-gone-then-served',
+            input: listed,
+            record: { ...lag, signature: byOld, gone: false },
+            expected: reads('retired-key', null, 3),
+        });
+        // And marked as left in the member list.
+        await h.roster(organizer, [owner, adult2.entry(['billing'], 1, 'left')]);
+        cases.push({
+            name: 'record-gone-left-entry-key',
+            input: fromOne(h),
+            record: { ...gone, signature: byNew },
+            expected: reads('former-member', null, 4),
+        });
+        cases.push({
+            name: 'record-gone-left-replaced-key',
+            input: fromOne(h),
+            record: { ...gone, signature: byOld },
+            expected: reads('bad-signature', null, 4),
         });
     }
     // The fifth review's probes. p4: an unsigned chain naming the child as signer, against a pin;

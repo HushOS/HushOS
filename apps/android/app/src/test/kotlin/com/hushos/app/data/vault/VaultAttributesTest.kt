@@ -9,6 +9,7 @@ import com.hushos.app.data.drive.NameCantBeSaved
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.saveFromLink
 import com.hushos.core.deviceRemember
+import com.hushos.core.photoAttribute
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -296,7 +297,7 @@ class VaultAttributesTest {
         assertEquals(2L, server.node(g).metadataVersion)
         val replaced = server.record(g)
         assertEquals(500uL, replaced.size)
-        assertEquals(attrs("g"), replaced.attributes)
+        assertEquals(attrs("g"), replaced.attributes - photoAttribute())
     }
 
     @Test
@@ -327,10 +328,10 @@ class VaultAttributesTest {
         val saved = server.child(server.root, "L")
         assertEquals(server.workspace, saved.workspaceId)
         assertEquals(attrs("L"), server.record(saved.id).attributes)
-        assertEquals(attrs("m"), server.record(server.child(saved.id, "m.txt").id).attributes)
+        assertEquals(attrs("m"), server.record(server.child(saved.id, "m.txt").id).attributes - photoAttribute())
         val savedN = server.child(saved.id, "N")
         assertEquals(attrs("N"), server.record(savedN.id).attributes)
-        assertEquals(attrs("o"), server.record(server.child(savedN.id, "o.txt").id).attributes)
+        assertEquals(attrs("o"), server.record(server.child(savedN.id, "o.txt").id).attributes - photoAttribute())
     }
 
     @Test
@@ -341,10 +342,10 @@ class VaultAttributesTest {
         val saved = server.child(server.root, "S (2)")
         assertEquals(server.workspace, saved.workspaceId)
         assertEquals(attrs("S"), server.record(saved.id).attributes)
-        assertEquals(attrs("t"), server.record(server.child(saved.id, "t.txt").id).attributes)
+        assertEquals(attrs("t"), server.record(server.child(saved.id, "t.txt").id).attributes - photoAttribute())
         val savedU = server.child(saved.id, "U")
         assertEquals(attrs("U"), server.record(savedU.id).attributes)
-        assertEquals(attrs("v"), server.record(server.child(savedU.id, "v.txt").id).attributes)
+        assertEquals(attrs("v"), server.record(server.child(savedU.id, "v.txt").id).attributes - photoAttribute())
     }
 
     @Test
@@ -356,10 +357,10 @@ class VaultAttributesTest {
         val moved = server.child(s, "A")
         assertEquals(server.graceWorkspace, moved.workspaceId)
         assertEquals(attrs("A"), server.record(moved.id).attributes)
-        assertEquals(attrs("f"), server.record(server.child(moved.id, "f.txt").id).attributes)
+        assertEquals(attrs("f"), server.record(server.child(moved.id, "f.txt").id).attributes - photoAttribute())
         val movedSub = server.child(moved.id, "Sub")
         assertEquals(attrs("Sub"), server.record(movedSub.id).attributes)
-        assertEquals(attrs("h"), server.record(server.child(movedSub.id, "h.txt").id).attributes)
+        assertEquals(attrs("h"), server.record(server.child(movedSub.id, "h.txt").id).attributes - photoAttribute())
     }
 
     @Test

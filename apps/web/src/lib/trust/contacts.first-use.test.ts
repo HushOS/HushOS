@@ -265,6 +265,7 @@ describe('adding someone and sharing with them', () => {
         expect(await pinTrust(pin)).toBe('seen');
         expect(pin.firstSeen).toBe('added');
         expect(await trustGrantee(ME, MAYA, w.maya)).toEqual({
+            keyVersion: 1,
             encryptionPublicKey: w.maya.encryptionPublicKey,
             kemPublicKey: w.maya.kemPublicKey,
         });
@@ -387,6 +388,7 @@ describe('a rotation with no room to save a migration', () => {
         await w.replace({ version: 2, contacts: { [MAYA]: legacy }, padding } as never);
         // Left out, the server would revoke her for the owner's full settings; stopped, the rotation would never finish.
         expect(await trustGrantee(ME, MAYA, w.maya, { sealUnsaved: true })).toEqual({
+            keyVersion: 1,
             encryptionPublicKey: w.maya.encryptionPublicKey,
             kemPublicKey: w.maya.kemPublicKey,
         });
@@ -423,6 +425,7 @@ describe('a change with no signed chain', () => {
         // What was shared waits to be sealed again, and only to the keys served now.
         expect(await resealPending(ME)).toEqual([MAYA]);
         expect(await trustGrantee(ME, MAYA, after)).toEqual({
+            keyVersion: 1,
             encryptionPublicKey: after.encryptionPublicKey,
             kemPublicKey: after.kemPublicKey,
         });
@@ -1044,8 +1047,9 @@ describe('a check another device saves while this one rewrites the pin', () => {
                 },
             ],
         });
+        // As below: her keys statement is over key version 1 in this fixture.
         auth.rpc.mockImplementation(async (operation, input) =>
-            operation === 'identityVerifyChain'
+            operation === 'identityVerifyChain' || operation === 'identityVerifyKeys'
                 ? { valid: true, replaced: true }
                 : w.device.call(operation, input),
         );
@@ -1336,8 +1340,9 @@ describe('a signed succession', () => {
             oldMlDsaPublicKey: w.maya.mlDsaPublicKey!,
         };
         auth.contactSuccession.mockResolvedValue({ links: [link] });
+        // Her keys statement is over key version 1 in this fixture; the chain is what is tested.
         auth.rpc.mockImplementation(async (operation, input) =>
-            operation === 'identityVerifyChain'
+            operation === 'identityVerifyChain' || operation === 'identityVerifyKeys'
                 ? { valid: true, replaced: true }
                 : w.device.call(operation, input),
         );
@@ -1354,12 +1359,6 @@ describe('a signed succession', () => {
         // still says so, so They match runs that reseal (check-contact.tsx).
         expect(await resealPending(ME)).toEqual([MAYA]);
         w.server.served.set(MAYA_EMAIL, next);
-        // Her keys statement is over key version 1 in this fixture; the chain is what is tested.
-        auth.rpc.mockImplementation(async (operation, input) =>
-            operation === 'identityVerifyChain' || operation === 'identityVerifyKeys'
-                ? { valid: true, replaced: true }
-                : w.device.call(operation, input),
-        );
         const looked = await lookupContact(query, ME, MAYA_EMAIL);
         expect(looked).toMatchObject({ changed: false });
         expect((await pinContact(query, ME, looked)).resealShares).toBe(true);

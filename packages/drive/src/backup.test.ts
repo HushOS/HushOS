@@ -1,4 +1,5 @@
 import {
+    backupSeen,
     changeBackupRecord,
     checkBackupFolder,
     readBackupRecord,
@@ -44,6 +45,8 @@ function setup() {
         /* What the next writes meet instead of being taken. */
         onPut: [] as (() => void)[],
         onRead: null as (() => Row | null) | null,
+        /* What happens while the worker has a record open. */
+        whileOpen: null as (() => Promise<void>) | null,
         /* What happens between a write that was taken and its answer. */
         afterPut: null as (() => Promise<void>) | null,
         get row() {
@@ -88,19 +91,37 @@ function setup() {
             return { document: {} as DocumentView };
         },
     };
+    /* The crypto worker without its seal: the real one is in packages/crypto (session.ts). */
     const rpc = (async (
         operation: string,
-        input: { version: number; envelope: string; document: unknown },
+        input: {
+            row: { version: number; envelope: string } | null;
+            mark: BackupMark | null;
+            me: string;
+            changes: BackupChange[];
+        },
     ) => {
-        if (operation === 'driveSealDocument')
-            return {
-                envelope: JSON.stringify({ version: input.version, document: input.document }),
-                workspaceKeyVersion: 1,
-            };
-        const { version, document } = JSON.parse(input.envelope) as Row;
+        const served = input.row && (JSON.parse(input.row.envelope) as Row);
         // As the seal does: another version's bytes don't open.
-        if (version !== input.version) throw new Error('This document could not be opened.');
-        return { document };
+        const opens = served?.version === input.row?.version;
+        const read = readBackupRecord(
+            served && {
+                version: input.row!.version,
+                document: opens ? served.document : null,
+                age: null,
+            },
+            input.mark,
+            input.me,
+        );
+        const { whileOpen } = server;
+        server.whileOpen = null;
+        await whileOpen?.();
+        if (operation === 'driveReadBackup') return backupSeen(read);
+        if (!read.record) return { ...backupSeen(read), write: null };
+        const { document, over, applied, mark } = changeBackupRecord(read, input.changes);
+        const envelope = JSON.stringify({ version: over + 1, document });
+        const sealed = document && { over, envelope, workspaceKeyVersion: 1 };
+        return { ...backupSeen(read), write: { applied, sealed, mark } };
     }) as unknown as Rpc;
     const browser = createBackupRecord({
         api: api as never,
@@ -209,11 +230,15 @@ describe('the yes', () => {
     });
 
     test('falls away when a phone took one back after the dialog was opened', async () => {
-        const { browser, phone, asks } = backingUp();
+        const { browser, server, phone, asks } = backingUp();
         const said = (await browser.said(summer))!;
+        const old = server.row!;
         phone([{ do: 'take-back', ...place, who: `person:${SAM}` }]);
         expect(await browser.agreed(said, 'person', SAM, SHARE)).toBe(false);
         expect(asks(`person:${SAM}`, [SHARE])).toBe('ask');
+        // Nothing was written, and the record it was asked of is remembered all the same.
+        server.onRead = () => old;
+        expect(await browser.said(summer)).toBeNull();
     });
 
     test('that the server never took leaves the record as readable as before', async () => {
@@ -346,6 +371,35 @@ test('a tab whose write is answered late leaves the mark of what was read since'
     };
     expect(await browser.agreed(said, 'person', SAM, SHARE)).toBe(true);
     expect(server.mark!.version).toBe(3);
+});
+
+test('what another tab read since is gone by, not the older record this one had open', async () => {
+    const { browser, server, phone } = backingUp();
+    phone([{ do: 'device', name: 'Second name', to: [place] }]);
+    phone([{ do: 'device', name: 'Third name', to: [place] }]);
+    const third = server.row!;
+    const elsewhere = (name: string) => async () => {
+        server.onRead = null;
+        phone([{ do: 'device', name, to: [place] }]);
+        await browser.said(summer);
+    };
+    expect(third.version).toBe(3);
+    server.whileOpen = elsewhere('Fourth name');
+    const said = (await browser.said(summer))!;
+    expect(said.folders[0]!.devices).toEqual(['Fourth name']);
+
+    // Served the older one every time, nothing is said.
+    server.whileOpen = async () => {
+        await elsewhere('Fifth name')();
+        server.onRead = () => third;
+    };
+    expect(await browser.said(summer)).toBeNull();
+    server.onRead = null;
+
+    // And a write made on the older one never goes out.
+    server.whileOpen = elsewhere('Sixth name');
+    expect(await browser.agreed(said, 'person', SAM, SHARE)).toBe(true);
+    expect(server.puts).toBe(1);
 });
 
 test('a record started again takes the place of the one it replaced, at a lower version', async () => {

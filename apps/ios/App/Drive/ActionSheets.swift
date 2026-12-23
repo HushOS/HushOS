@@ -123,6 +123,8 @@ struct MovePicker: View {
         at = next
     }
     private var alreadyHere: Bool { items.allSatisfy { $0.node.parentId == at } }
+    /* The folder shown couldn't be loaded: nothing is moved into it until it is. */
+    private var notLoaded: Bool { at.map { store.folders[$0] == nil && (store.waitsForDrive($0) || store.folderProblems[$0] != nil) } ?? false }
 
     /* Who will be able to open what is moved, when the place is shared. */
     private var audience: String? {
@@ -144,7 +146,9 @@ struct MovePicker: View {
             List {
                 if !trail.isEmpty { crumbs.bareRow(top: 0, bottom: Alpine.Space.s1) }
                 Section {
-                    if let at, store.folders[at] == nil, store.folderProblems[at] != nil {
+                    if let at, store.folders[at] == nil, store.waitsForDrive(at) {
+                        UnloadedView().alpineRow()
+                    } else if let at, store.folders[at] == nil, store.folderProblems[at] != nil {
                         // Gone, or not to be listed now: said, never a spinner without end (`leaveUnavailable` moves on from it).
                         Text("This folder isn’t available.").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
                             .frame(maxWidth: .infinity).padding(.vertical, Alpine.Space.s6).alpineRow()
@@ -215,8 +219,8 @@ struct MovePicker: View {
                         Text(alreadyHere ? "Already here" : "Move here").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(PrimaryCapsuleStyle())
-                    .disabled(alreadyHere || at == nil || refused || !takes)
-                    .opacity(alreadyHere || refused || !takes ? 0.45 : 1)
+                    .disabled(alreadyHere || at == nil || refused || !takes || notLoaded)
+                    .opacity(alreadyHere || refused || !takes || notLoaded ? 0.45 : 1)
                 }
                 .padding(.horizontal, Alpine.Space.s4).padding(.top, Alpine.Space.s3).padding(.bottom, Alpine.Space.s2)
                 .background(Alpine.ground)
@@ -639,7 +643,7 @@ struct InfoSheet: View {
                     if can.share {
                         Button { dismiss(); open(.share(item)) } label: { sentence("Who can open", value: whoCanOpen, chevron: true) }
                             .alpineRow()
-                    } else {
+                    } else if store.owner(of: item) != .unknown {
                         sentence("Who can open", value: whoCanOpen, chevron: false).alpineRow()
                     }
                     if familyWho == .incomplete {

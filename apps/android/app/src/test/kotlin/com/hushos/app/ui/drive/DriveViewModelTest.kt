@@ -128,12 +128,8 @@ class DriveViewModelTest {
         val redraw = begin("redraw", listOf(server.root, trips))
         assertTrue(listed.await(30, java.util.concurrent.TimeUnit.SECONDS))
         model.redrawListed = null
-        server.extraRoutes = { _, segments, _, _ ->
-            if (segments.lastOrNull() in listOf("workspace", "changes", "children")) 404 to org.json.JSONObject().put("message", "No").put("code", "not-found") else null
-        }
-        val vault = model.currentVault!!
-        assertTrue(kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { runCatching { vault.refreshWorkspace() } }.isFailure)
-        settle()
+        refuseDrive()
+        hearRefusal()
         refused.countDown()
         eventually("the listing is over") { redraw.isCompleted }
         val after = model.state.value
@@ -146,6 +142,159 @@ class DriveViewModelTest {
         server.extraRoutes = null
         model.refresh(server.root)
         eventually("open again") { model.state.value.folders[server.root]?.map { it.name } == listOf("Trips") }
+    }
+
+    /* The server has no drive for this account until `extraRoutes` goes. */
+    private fun refuseDrive() {
+        server.extraRoutes = { _, segments, _, _ ->
+            if (segments.lastOrNull() in listOf("workspace", "changes", "children")) 404 to org.json.JSONObject().put("message", "No").put("code", "not-found") else null
+        }
+    }
+
+    private fun hearRefusal() {
+        val vault = model.currentVault!!
+        assertTrue(kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { runCatching { vault.refreshWorkspace() } }.isFailure)
+        settle()
+    }
+
+    /*
+     * Files and Trips can't be opened while the server refuses the drive, and Trips is trashed on another device meanwhile. Try
+     * again, once the drive is served: Files comes back, and Trips still says it couldn't be opened, whoever asks for it (the
+     * Move picker, still open on it). Fails if what the device's tree lists of a folder in the Trash is put on screen, for a
+     * moment even.
+     */
+    @Test
+    fun aFolderTrashedWhileTheDriveWasRefusedStaysAway() {
+        refuseDrive()
+        hearRefusal()
+        listOf(server.root, trips).forEach { model.refresh(it) }
+        eventually("both say so") { model.state.value.failedFolders.containsAll(listOf(server.root, trips)) }
+        server.trash(trips)
+        server.extraRoutes = null
+        model.loadAgain()
+        eventually("Files is back") { model.state.value.let { it.folders.containsKey(server.root) && it.loading.isEmpty() && !it.unloaded } }
+        settle()
+        assertEquals(null to true, model.state.value.let { it.folders[trips]?.map { row -> row.name } to (trips in it.failedFolders) })
+        var drawn = false
+        val watch = model.viewModelScope.launch(kotlinx.coroutines.Dispatchers.Unconfined) { model.state.collect { if (trips in it.folders) drawn = true } }
+        model.refresh(trips)
+        settle()
+        watch.cancel()
+        assertEquals("asked for by itself", false to true, drawn to (trips in model.state.value.failedFolders))
+    }
+
+    /* Holds back the server's answer to `path`'s last part until `let` goes. */
+    private fun heldBack(path: String): Pair<java.util.concurrent.CountDownLatch, java.util.concurrent.CountDownLatch> {
+        val (asked, let) = List(2) { java.util.concurrent.CountDownLatch(1) }
+        server.beforeAnswer = { _, asks -> if (asks.substringBefore('?').endsWith("/$path")) { asked.countDown(); let.await(30, java.util.concurrent.TimeUnit.SECONDS) } }
+        return asked to let
+    }
+
+    /*
+     * The drive is refused and served once more while what waited for it is still being read: the Trash, read before that, is
+     * let go of and has to be read again. Fails if it stays on rows that never come, since that reading was under way.
+     */
+    @Test
+    fun whatTheDriveLetGoOfWhileItWasReadAgainIsReadOnceMore() {
+        refuseDrive()
+        hearRefusal()
+        server.extraRoutes = null
+        val (asked, let) = heldBack("storage")
+        try {
+            model.loadAgain()
+            eventually("the Trash is back, the figures on their way") { asked.count == 0L && model.state.value.trashes[TrashPlace.Mine]?.loaded == true }
+            refuseDrive()
+            hearRefusal()
+            assertEquals(null to true, model.state.value.let { it.trashes[TrashPlace.Mine] to it.unloaded })
+            server.extraRoutes = null
+            begin("sync", false, false)
+            eventually("served again") { !model.state.value.unloaded }
+        } finally {
+            let.countDown()
+        }
+        eventually("the Trash again") { model.state.value.trashes[TrashPlace.Mine]?.loaded == true }
+    }
+
+    /*
+     * One account's drive is being read again when it signs out and the next session opens. Fails if that session's own Try
+     * again waits for the one before it, or if a folder of the account before is asked for in it.
+     */
+    @Test
+    fun anAccountsReadingAgainIsItsOwn() {
+        val app = RuntimeEnvironment.getApplication()
+        refuseDrive()
+        hearRefusal()
+        model.refresh(trips)
+        eventually("it says so") { trips in model.state.value.failedFolders }
+        server.extraRoutes = null
+        // Not the feed's own request: one pull at a time for the whole process (Mirror.feedLock) would hold the next session's too.
+        val (asked, let) = heldBack("storage")
+        try {
+            model.loadAgain()
+            eventually("the first is under way") { asked.count == 0L }
+            val first = Shared.session(app)!!
+            model.signOut()
+            eventually("signed out") { signOutEnded() && model.state.value.gate == Gate.SIGNED_OUT }
+            server.beforeAnswer = null
+            // The sign-out took the account's key off the phone; a sign-in brings it back.
+            Shared.writeDevice(app, com.hushos.core.deviceRemember(server.userId, server.accountKey, 1uL, 1uL, java.util.UUID.randomUUID().toString()))
+            signedInAgain(first)
+            model.resumed()
+            eventually("the next session opens") { model.state.value.gate == Gate.SIGNED_IN }
+            settle()
+            val figures = figuresAsked()
+            model.loadAgain()
+            eventually("its own goes ahead") { figuresAsked() > figures }
+        } finally {
+            let.countDown()
+        }
+        settle()
+        assertEquals("a folder of the account before", false to false, model.state.value.let { (trips in it.folders) to (trips in it.failedFolders) })
+    }
+
+    private fun figuresAsked() = synchronized(server.requests) { server.requests.count { "/storage" in it } }
+
+    /*
+     * The first write on the workspace saved here has to read the server's first, which refuses the drive. Fails if the alert
+     * says HushOS is catching up, or anything but that the folder wasn't made.
+     */
+    @Test
+    fun aFirstWriteARefusedDriveStoppedSaysWhatWasNotDone() {
+        refuseDrive()
+        model.currentVault!!.workspaceConfirmed = false
+        model.createFolder("Letters", server.root)
+        eventually("the alert") { model.state.value.error != null }
+        assertEquals("Couldn’t create the folder. Try again.", model.state.value.error?.body)
+    }
+
+    /*
+     * The drive goes between a pull and the reads beside it: its tags and its figures hear the refusal first. Fails if Home gets
+     * an alert that something was moved or deleted, if no screen knows the drive was refused, or if the figures aren't asked for
+     * again once it is served.
+     */
+    @Test
+    fun aRefusalTheTagsOrTheFiguresHearFirstIsTheDrives() {
+        val figures = org.json.JSONObject("""{"trashBytes":"0","trashItems":0,"supersededBytes":"0","supersededVersions":0}""")
+        for ((read, ask) in listOf("documents" to { model.refreshTags() }, "storage" to { model.refreshStorage() })) {
+            fun served(refused: Boolean) {
+                server.extraRoutes = { _, segments, _, _ ->
+                    if (refused && read in segments) 404 to org.json.JSONObject().put("message", "This workspace does not exist.").put("code", "not-found")
+                    else if ("workspaces" !in segments) null
+                    else if ("documents" in segments) 200 to org.json.JSONObject().put("document", org.json.JSONObject.NULL)
+                    else if ("storage" in segments) 200 to figures else null
+                }
+            }
+            served(refused = true)
+            ask()
+            eventually("$read: heard") { model.state.value.let { it.unloaded || it.error != null } }
+            assertEquals(read, true to null, model.state.value.let { it.unloaded to it.error })
+            served(refused = false)
+            model.loadAgain()
+            eventually("$read: served again") { model.state.value.let { !it.unloaded && it.loading.isEmpty() } }
+            settle()
+            assertEquals("$read: nothing said afterwards", null, model.state.value.error)
+            assertTrue("$read: the figures are read with the rest", model.state.value.storage != null)
+        }
     }
 
     /*
@@ -493,10 +642,19 @@ class DriveViewModelTest {
 
     /*
      * Signed out, the model keeps nothing that reaches the session's vault, which holds the account's keys and its opened
-     * tree. Fails if anything the model holds (the drive's load among them) still reaches it once the session ended.
+     * tree. Fails if anything the model holds (the drive's load among them, or what it noted of the shares it listed with a
+     * file of one open) still reaches it once the session ended.
      */
     @Test
     fun aSignedOutModelHoldsNoVault() {
+        val shared = server.file(server.graceRoot, "Theirs.pdf", "theirs".toByteArray(), mime = "application/pdf")
+        server.shareWithMe(shared)
+        server.pinGrace()
+        val listed = model.refreshShares()
+        eventually("the shares are listed") { listed.isCompleted }
+        assertTrue(model.showViewer(model.currentVault!!.item(server.graceWorkspace, shared)!!, emptyList()))
+        val again = model.refreshShares()
+        eventually("listed again") { again.isCompleted }
         val ended = java.lang.ref.WeakReference(model.currentVault!!)
         model.signOut()
         eventually("signed out") { model.state.value.gate == Gate.SIGNED_OUT && signOutEnded() }
@@ -1098,5 +1256,70 @@ class DriveViewModelTest {
         eventually("the worker's save landed") { other.isCompleted }
         other.getCompleted()
         assertEquals("without its camera either", sent())
+    }
+
+    /*
+     * A stopped share still owes a folder its new keys, and the server takes no key change from this version any more. The
+     * person is told which folder and what helps, once, and it stays owed. Fails if it is only ever passed over: whoever was
+     * stopped keeps the folder's keys, and nobody knows.
+     */
+    @Test
+    fun keysOnlyAnUpdateCanChangeAreSaid() {
+        val owed = com.hushos.app.data.vault.PendingRotations.of(RuntimeEnvironment.getApplication())
+        owed.add(server.workspace, trips)
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        server.extraRoutes = { _, segments, _, _ ->
+            if (segments.getOrNull(3) == "rotation" && segments.lastOrNull() == "work") {
+                asked.incrementAndGet()
+                426 to org.json.JSONObject().put("code", "unsupported").put("message", "Update HushOS to finish this.")
+            } else null
+        }
+        fun finishOwed() {
+            val job = DriveViewModel::class.java.getDeclaredMethod("resealIfDue").apply { isAccessible = true }.invoke(model) as kotlinx.coroutines.Job
+            eventually("it was tried") { job.isCompleted }
+        }
+        finishOwed()
+        eventually("it is said") { model.state.value.notice != null }
+        assertEquals("The keys of “Trips” haven’t changed yet. Update HushOS to finish it.", model.state.value.notice!!.text)
+        assertEquals(listOf(server.workspace to trips), owed.all())
+        model.dismissNotice()
+        val before = asked.get()
+        finishOwed()
+        assertTrue("it is tried again", asked.get() > before)
+        assertEquals(null, model.state.value.notice)
+        server.extraRoutes = null
+    }
+
+    /*
+     * What stays until it is read says at its end what to do, after a name of any length. Fails if the bar cuts it at three
+     * lines, as a passing notice is.
+     */
+    @Test
+    fun aNoticeToBeReadShowsEveryLine() {
+        val text = "The keys of “a\nname\nas\nlong\nas\nthis” haven’t changed yet. Update HushOS to finish it."
+        fun cut(): Boolean {
+            val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+            activity.setContent { com.hushos.app.ui.NoticeBar(model.state.value.notice!!, model) }
+            var root: androidx.compose.ui.node.RootForTest? = null
+            fun look(view: android.view.View) {
+                if (view is androidx.compose.ui.node.RootForTest) root = view
+                if (view is android.view.ViewGroup) repeat(view.childCount) { look(view.getChildAt(it)) }
+            }
+            eventually("it is drawn") { look(activity.window.decorView); root?.semanticsOwner?.unmergedRootSemanticsNode?.children?.isNotEmpty() == true }
+            val shown = ArrayList<androidx.compose.ui.text.TextLayoutResult>()
+            fun read(node: androidx.compose.ui.semantics.SemanticsNode) {
+                node.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { null }?.action?.invoke(shown)
+                node.children.forEach(::read)
+            }
+            read(root!!.semanticsOwner.unmergedRootSemanticsNode)
+            return shown.single { it.layoutInput.text.text == text }.didOverflowHeight
+        }
+        model.notifyUntilRead(text)
+        eventually("it is said") { model.state.value.notice?.text == text }
+        assertEquals(false, cut())
+        model.dismissNotice()
+        model.notify(text)
+        eventually("it passes") { model.state.value.notice?.whole == false }
+        assertEquals(true, cut())
     }
 }

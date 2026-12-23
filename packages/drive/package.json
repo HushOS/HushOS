@@ -7,6 +7,7 @@
     "exports": {
         "./server": "./src/server.ts",
         "./add-links": "./src/add-links.ts",
+        "./add-links-client": "./src/add-links-client.ts",
         "./sent-files": "./src/sent-files.ts",
         "./take-in": "./src/take-in.ts",
         "./storage": "./src/storage.ts",
@@ -23,6 +24,7 @@
         "./journal": "./src/journal.ts",
         "./mirror": "./src/mirror.ts",
         "./openers": "./src/openers.ts",
+        "./people": "./src/people.ts",
         "./catalogue": "./src/catalogue.ts",
         "./tags": "./src/tags.ts",
         "./backup": "./src/backup.ts",

@@ -27,6 +27,9 @@ export const ACCOUNT_DATA = {
             // (lib/auth/approvals.ts): the day, and request ids, to hold its own five-a-day limit.
             // In the clear while locked: random ids of requests that ended within minutes.
             'hushos-approval-prompts',
+            // The name a person had remembered on the page of a link that takes files
+            // (lib/drive/add-page/sender-name.ts). In the clear while locked: that page needs no account.
+            'hushos.sender-name',
         ],
         prefixes: [
             // Rollback marks, sealed (lib/trust/rollback-marks.ts).
@@ -175,6 +178,7 @@ export const STORAGE_OWNERS: Record<
     },
     'apps/web/src/lib/platform/sounds.ts': { local: ['hushos-sounds'] },
     'apps/web/src/lib/auth/return-to.ts': { local: ['hushos.return'] },
+    'apps/web/src/lib/drive/add-page/sender-name.ts': { local: ['hushos.sender-name'] },
     'apps/web/src/lib/auth/approvals.ts': { local: ['hushos-approval-prompts'] },
     'apps/web/src/lib/account/web-push.ts': { local: ['hushos.web-push:', 'hushos.web-push-ask:'] },
     'apps/web/src/lib/trust/rollback-marks.ts': {

@@ -15,12 +15,13 @@ import {
     type VersionRecord,
 } from './drive';
 import {
+    cleanLinkTitle,
+    cleanSenderName,
     LINK_TEXT_MAX_CHARACTERS,
     packShortText,
     SENDER_NAME_MAX_CHARACTERS,
     showableShortText,
     showsSomething,
-    tidyShortText,
     unpackShortText,
 } from './short-text';
 
@@ -227,16 +228,6 @@ export function addFilesPass(linkKey: Uint8Array, linkId: string) {
 /* The title                                                                  */
 /* ------------------------------------------------------------------------- */
 
-/* The title as it is kept; '' is none. Refused if it can't be one. */
-export function cleanLinkTitle(typed: string) {
-    const { text, wrong } = tidyShortText(typed, LINK_TEXT_MAX_CHARACTERS);
-    if (wrong === 'characters')
-        throw new CryptoError('This title has characters that can’t be saved.');
-    if (wrong)
-        throw new CryptoError(`A title can have at most ${LINK_TEXT_MAX_CHARACTERS} characters.`);
-    return text;
-}
-
 /* The title's own key, which opens nothing else: a report of the page gives it to the operators. */
 export function linkTitleKey(linkKey: Uint8Array, linkId: string) {
     return derive(linkKey, 'title', KEY, linkId);
@@ -358,16 +349,6 @@ export type DropDetails = {
 };
 /* As opened: the file's name is null when it can't be one, so that the file can still be added. */
 export type OpenedDropDetails = Omit<DropDetails, 'name'> & { name: string | null };
-
-/* The name a sender typed as it is sent; null for none. Refused if it can't be one, for the page to say so. */
-export function cleanSenderName(typed: string) {
-    const { text, wrong } = tidyShortText(typed, SENDER_NAME_MAX_CHARACTERS);
-    if (wrong === 'characters' || (text && !showsSomething(text)))
-        throw new CryptoError('This name has characters that can’t be sent.');
-    if (wrong)
-        throw new CryptoError(`A name can have at most ${SENDER_NAME_MAX_CHARACTERS} characters.`);
-    return text || null;
-}
 
 /* What isn't a type or a time is left out, when it is sealed and when it is opened. */
 const typeOf = (value: unknown) => (typeof value === 'string' && MIME.test(value) ? value : null);

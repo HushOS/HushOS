@@ -2390,6 +2390,13 @@ export async function groupWriterTrust(input: {
     served: ServedKeys | null;
     links: MemberLink[] | null;
     /*
+     * The server answered and has no identity for the writer: their account is gone, and no later
+     * answer brings links. It only counts them as loaded: a signature no known key holds is bad, not
+     * unchecked for good, and a pin the entry's keys disagree with is a conflict, which is all that can
+     * be known. The server says it unsigned, so it never makes a key trusted.
+     */
+    gone?: boolean;
+    /*
      * A verification cache to share across calls (a session's), keyed by the SHA-256 of member,
      * proof and link and bounded (successionPath), so each record read does not verify the same
      * links again.
@@ -2408,6 +2415,7 @@ export async function groupWriterTrust(input: {
     if (pinned && (pinned.trustedVia === '' || pinned.trustedVia === undefined))
         return { trust: 'unchecked' };
     let { served, links } = input;
+    const gone = input.gone === true && !served;
     const verified = input.verified ?? new Map<string, boolean>();
     let forked = false;
     let overflow = false;
@@ -2453,7 +2461,7 @@ export async function groupWriterTrust(input: {
         links = null;
         fromFirst = toEntry = lag = fromPin = null;
     }
-    const linksLoaded = served !== null && links !== null;
+    const linksLoaded = gone || (served !== null && links !== null);
     const lagging = lag !== null;
     const retired: Uint8Array[] = [];
     const retire = (keys: Uint8Array[]) => {
@@ -2511,8 +2519,9 @@ export async function groupWriterTrust(input: {
         };
     if (served && lagging && agrees(served, (await mlDsaDigest(served.mlDsaPublicKey))!))
         return { trust: 'roster', signer, via, followed: null, linksLoaded };
-    // Without what the pin needs checking against, nothing is known to disagree.
-    if (!served || !links) return { trust: 'unchecked' };
+    // Without what the pin needs checking against, nothing is known to disagree. For an account that is
+    // gone nothing more will come: the pin and the entry disagree, never the entry's word instead.
+    if (!served || !links) return { trust: gone ? 'key-conflict' : 'unchecked' };
     // A legitimate succession, not a conflict: the keys it replaced, from the pinned one on, only
     // ever vouch as retired.
     // (Keys only: the served version is unsigned here, so it never decides a conflict.)

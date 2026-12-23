@@ -46,6 +46,16 @@ const KIND_BY_EXTENSION: Record<string, 'jpeg' | 'png' | 'webp' | 'heic'> = {
     heif: 'heic',
 };
 
+/* What `name` of this type is, of the kinds the image module writes again; null for anything else. */
+export function cleanKind(name: string, recorded: string | null | undefined) {
+    const mime = recorded?.toLowerCase().split(';')[0]?.trim();
+    const dot = name.lastIndexOf('.');
+    const extension = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+    // A typed kind decides; the name only when there is none (or the browser said "some bytes").
+    const typed = mime && mime !== 'application/octet-stream';
+    return (typed ? KIND_BY_MIME[mime] : KIND_BY_EXTENSION[extension]) ?? null;
+}
+
 /*
  * Whether the dialog offers Remove location and camera details for `node`, and how. Null for
  * anything else: folders, non-images, GIF and APNG and HEIF sequences (typed as moving: the image
@@ -56,12 +66,7 @@ const KIND_BY_EXTENSION: Record<string, 'jpeg' | 'png' | 'webp' | 'heic'> = {
 export function cleanPlan(node: DriveNode): CleanPlan | null {
     if (node.kind !== 'file' || !node.currentVersion || !node.parentId) return null;
     if (node.currentVersion.objectStatus === 'missing') return null;
-    const mime = node.metadata?.mime?.toLowerCase().split(';')[0]?.trim();
-    const dot = node.name.lastIndexOf('.');
-    const extension = dot > 0 ? node.name.slice(dot + 1).toLowerCase() : '';
-    // A typed kind decides; the name only when there is none (or the browser said "some bytes").
-    const typed = mime && mime !== 'application/octet-stream';
-    const kind = typed ? KIND_BY_MIME[mime] : KIND_BY_EXTENSION[extension];
+    const kind = cleanKind(node.name, node.metadata?.mime);
     if (!kind) return null;
     if (kind === 'heic') return { format: 'jpeg', replaceable: false };
     return { format: kind, replaceable: true };

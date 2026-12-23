@@ -7,10 +7,10 @@ import { describe, expect, test, vi } from 'vitest';
 import { GUARD_UNSAVED } from '@/lib/trust/contact-guard';
 import type { GroupContext } from './context';
 import { createFamily, letIn, resumeOutbox, stageChange, type StageOutcome } from './outbox';
-import { AnotherChangeWaitsError, continueFoldIn, resealFolded, runDue } from './removal';
+import { AnotherChangeWaitsError, continueFoldIn, runDue } from './removal';
 import { ALICE, BOB, CAROL, DAVE, familyServer } from './server-testkit';
 import { createMemoryGroupStore } from './store';
-import { fetchIdentities, syncGroup } from './sync';
+import { syncGroup } from './sync';
 import { account, bytes, pinOf } from './worker-testkit';
 
 /*
@@ -319,7 +319,6 @@ describe('a member’s account change with no signed chain', () => {
         expect((call.seals ?? []).map((seal) => seal.holderUserId)).toEqual(
             managers.length > 0 ? [ALICE] : [],
         );
-        await resealAfter(f, staged, userIds);
         expect(f.server.log.slice(before).filter((entry) => entry.route === 'key-seals')).toEqual(
             [],
         );
@@ -327,21 +326,6 @@ describe('a member’s account change with no signed chain', () => {
         for (const userId of managers)
             expect(f.server.members.get(userId)?.roles ?? []).not.toContain('members');
     }
-    const resealAfter = async (
-        f: Awaited<ReturnType<typeof withBob>>,
-        staged: StageOutcome,
-        userIds: string[],
-    ) => {
-        if (staged.status === 'sent' && staged.outcome.status === 'landed')
-            await resealFolded(
-                f.ctx,
-                f.groupId,
-                staged.outcome.sync,
-                userIds.map((userId) => ({ userId })),
-                await fetchIdentities(f.ctx, f.groupId),
-            );
-    };
-
     test('two members whose accounts changed are let back in by one Continue, a manager among them losing the role', async () => {
         await oneContinueFor([BOB, CAROL], [CAROL]);
     });
@@ -388,14 +372,6 @@ describe('a member’s account change with no signed chain', () => {
         expect(call!.succession).toBeDefined();
         expect((call!.seals ?? []).map((seal) => seal.holderUserId)).toEqual([ALICE]);
         // Nothing sealed to Bob afterwards either.
-        if (staged.status === 'sent' && staged.outcome.status === 'landed')
-            await resealFolded(
-                f.ctx,
-                f.groupId,
-                staged.outcome.sync,
-                [{ userId: BOB }],
-                await fetchIdentities(f.ctx, f.groupId),
-            );
         expect(f.server.log.filter((entry) => entry.route === 'key-seals')).toEqual([]);
         // Checked over the new keys: managing again, with the family's key sealed to them.
         await pin(f.ctx, BOB, { ...(await pinOf(fresh)), userId: BOB });

@@ -23,7 +23,7 @@ import {
     publicIdentity,
     type IdentityEnvelope,
 } from './account/identity';
-import { followIdentityLinks, verifyServedIdentity, type MemberLink } from './account/identity-v3';
+import { followIdentityLinks, verifyServedContact, type MemberLink } from './account/identity-v3';
 import {
     createGroupSession,
     isGroupMessage,
@@ -69,7 +69,21 @@ import {
     type SentHash,
 } from './drive/file-hash';
 import { openPhoto, sealPhoto, type OpenedPhoto, type PhotoDetails } from './drive/photo';
-import { openShareKey, sealShareKey, type GranteeSecrets, type ShareContext } from './drive/shares';
+import {
+    BACKUP_DOCUMENT,
+    backupSeen,
+    changeBackupRecord,
+    readBackupRecord,
+    type BackupChange,
+    type BackupMark,
+    type BackupSeen,
+} from './drive/backup-record';
+import {
+    granterKeysFor,
+    openShareWithAny,
+    sealShareTo,
+    type ServedGranter,
+} from './drive/share-form';
 import {
     copyForm,
     integrityOf,
@@ -80,7 +94,6 @@ import {
     signStatement,
     versionStatementAs,
     versionStatements,
-    type HybridPublicKey,
     type Integrity,
     type MetadataStatement,
     type NodeKind,
@@ -91,12 +104,17 @@ import {
     type VersionStatement,
 } from './primitives/signatures';
 import {
-    openReportKey,
+    openReportWithAny,
     sealToOperators,
     type AnyReportContext,
     type ServedOperator,
 } from './drive/reports';
 import { openTitleWithKey } from './drive/add-files';
+import {
+    createAddLinksSession,
+    type AddLinkRequests,
+    type AddLinkResults,
+} from './drive/session-add-links';
 import { rekeyedFor } from './groups/rekeyed-scope';
 import {
     carryNode,
@@ -131,7 +149,8 @@ import {
     type FamilySharesMark,
     type SignedShareRecord,
 } from './groups/family-shares';
-import { KEM_PUBLIC_KEY_BYTES, ML_DSA_PUBLIC_KEY_BYTES } from './primitives/pq';
+import { decodeKemPublicKey } from './primitives/identity-signatures';
+import { ML_DSA_PUBLIC_KEY_BYTES } from './primitives/pq';
 import {
     checkLinkPassword,
     generateLinkSalt,
@@ -177,6 +196,9 @@ import {
     openMetadata,
     sealMetadata,
     sealVersion,
+    PHOTO_ATTRIBUTE,
+    SENT_LINK_ATTRIBUTE,
+    SENT_NAME_ATTRIBUTE,
     THUMBNAIL_MAX_BYTES,
     thumbnailRange,
     trailerLength,
@@ -197,6 +219,7 @@ import {
     openDraft,
     sealDraft,
 } from './account/drafts';
+import { openLinkNote, sealLinkNote, type LinkNoteContext } from './drive/link-note';
 import {
     openRollbackMarks,
     RollbackMarksError,
@@ -214,6 +237,13 @@ import {
     type AccountKeyEnvelope,
 } from './protocol';
 
+/* The `backup` record as the server gave it, and what this browser knows of it. `me`: this device's id. */
+type BackupAt = {
+    workspaceId: string;
+    row: { version: number; envelope: string } | null;
+    mark: BackupMark | null;
+    me: string;
+};
 type BaseRequests = {
     securityStart: { password: string; newPassword?: string; action: SecurityAction };
     securityFinish: SecurityChallenge;
@@ -315,6 +345,8 @@ type BaseRequests = {
     /* Whether the keys statement of a served identity of version 2 or 3 holds; pure, needs no unlock. Not a reason to trust. */
     identityVerifyKeys: {
         userId: string;
+        /* As the server says it; version 1, or none, holds for nobody. */
+        identityVersion: number | null;
         identity: {
             keyVersion: number;
             encryptionPublicKey: string;
@@ -362,8 +394,19 @@ type BaseRequests = {
      */
     rollbackMarksKey: { userId: string; settingsKey: SettingsKeyEnvelope };
     /*
+     * The private notes this account wrote on its own links (drive/link-note.ts), under the settings
+     * key, which must be open for `userId`. Open answers null for a note that does not open: the
+     * link still stands, and is listed without it. Named as Drive's, so a note refused for its text
+     * locks nothing (@hushos/auth ordinary-failure.ts).
+     */
+    driveLinkNoteSeal: LinkNoteContext & { note: string };
+    driveLinkNotesOpen: {
+        userId: string;
+        links: (Omit<LinkNoteContext, 'userId'> & { envelope: string })[];
+    };
+    /*
      * Shares. Seal wraps an open node key to a contact's identity keys in share
-     * suite 4 (a fresh X25519 key and ML-KEM), with the granter's hybrid signature;
+     * suite 4 or 5, as the two people's keys ask for (share-form.ts), with the granter's hybrid signature;
      * open unwraps a share received, with the granter's keys the caller has
      * checked against its pin, and keeps the node key so the subtree opens like
      * any other.
@@ -377,6 +420,8 @@ type BaseRequests = {
         /* The grantee's X25519 and KEM keys, both checked against their pin by the caller. */
         granteePublicKey: string;
         granteeKemPublicKey: string;
+        /* The version those keys are, which a share to or from version 3 keys names. */
+        granteeKeyVersion: number;
         /*
          * In a family folder (docs/family-sharing-design.md 2): the share's role, which its
          * record names; the record is signed here, as the family's member list allows.
@@ -391,11 +436,14 @@ type BaseRequests = {
         /*
          * The granter's current Ed25519 and ML-DSA keys, as the grantee's
          * version 3 pin vouches for them (followed through a signed succession
-         * when they moved on). A share opens only if both signed it: never one
-         * the granter has since replaced.
+         * when they moved on), and the link of their own upgrade where the server
+         * serves one. A share opens only if both signed it: never one the granter
+         * has since replaced, but for the ML-DSA key that link replaced.
          */
+        granterKeyVersion: number;
         granterSigningPublicKey: string;
         granterMlDsaPublicKey: string;
+        granterUpgrade?: ServedGranter['upgrade'];
         granteeUserId: string;
         /*
          * Which of this account's identities the share was sealed to, when the
@@ -438,7 +486,7 @@ type BaseRequests = {
      */
     familyShareRecordCheck: {
         record: SignedShareRecord;
-        sharer: { userId: string; signingPublicKey: string; mlDsaPublicKey: string };
+        sharer: { userId: string } & ServedGranter;
         workspaceId: string;
         nodeId: string;
         granteeUserId: string;
@@ -608,6 +656,16 @@ type BaseRequests = {
      */
     driveSealDocument: { workspaceId: string; kind: string; version: number; document: unknown };
     driveOpenDocument: { workspaceId: string; kind: string; version: number; envelope: string };
+    /*
+     * The `backup` record (drive/backup-record.ts) is read and changed here, never by the two above: the
+     * earlier keys of the photo tags are in it. `row`: as the server gave it, null when there is none.
+     * `mark`: what this browser kept of the record. A change is made on the row given, sealed as the
+     * version after it.
+     */
+    driveReadBackup: BackupAt;
+    driveChangeBackup: BackupAt & {
+        changes: readonly Exclude<BackupChange, { do: 'old-key' }>[];
+    };
     /*
      * After the server answers a rotation batch: the nodes it applied (ok or
      * already) take the keys driveRotateNodes made as their own, the old ones
@@ -913,6 +971,21 @@ type BaseRequests = {
     driveDownloadChunk: { reader: string; url: string; index: number };
     driveDownloadClose: { reader: string };
     /*
+     * A file sent through a link that lets people add files, held here since driveSentOpen, as a new
+     * file of a folder that is open: under a key of its own, both records signed as saved, with the link
+     * it came through and the name its sender typed beside its name. Refused until its last chunk was
+     * opened (driveSentRead), which proves its sizes. `name`: its own, or with a number where that is
+     * taken.
+     */
+    driveSentTakeIn: {
+        workspaceId: string;
+        objectId: string;
+        versionId: string;
+        node: { id: string; parentId: string; parentKeyEpoch: number; keyEpoch: number };
+        name: string;
+        photo: Omit<PhotoDetails, 'fingerprint'>;
+    };
+    /*
      * The raw keys of one node, for the person who owns them: the node key and,
      * for a file version, its content key and nonce. Nothing is cached or
      * changed; the caller asked to see what protects an item, and gets exactly
@@ -959,7 +1032,7 @@ type BaseRequests = {
         rows: { id: string; envelope: string }[];
     };
 };
-export type CryptoRequests = BaseRequests & GroupRequests;
+export type CryptoRequests = BaseRequests & GroupRequests & AddLinkRequests;
 /* What an upload reads its plaintext from: a file the person chose, or bytes attached to the worker. */
 export type UploadBytes = Blob | { source: string };
 export type DriveNodeInput = {
@@ -1138,6 +1211,8 @@ type BaseResults = {
         | { refused: true }
         | { refused: false; marks: RollbackMarks; envelope: string; changed: boolean };
     rollbackMarksKey: { opened: boolean };
+    driveLinkNoteSeal: { envelope: string };
+    driveLinkNotesOpen: { notes: (string | null)[] };
     /* `record`: in a family folder, the share's record its granter signed (design 2). */
     driveSealShare: { shareEnvelope: string; record?: SignedShareRecord };
     driveOpenShare: { opened: true };
@@ -1200,6 +1275,17 @@ type BaseResults = {
     driveSealDocument: { envelope: string; workspaceKeyVersion: number };
     /* `version`: the number the envelope is sealed to and opened under. */
     driveOpenDocument: { document: unknown; workspaceKeyVersion: number; version: number };
+    driveReadBackup: BackupSeen;
+    driveChangeBackup: BackupSeen & {
+        /* Null without a record to change. */
+        write: {
+            applied: boolean[];
+            /* Null when nothing changes. `over`: the version it was made on. */
+            sealed: { over: number; envelope: string; workspaceKeyVersion: number } | null;
+            /* To keep once the server took it. */
+            mark: BackupMark | null;
+        } | null;
+    };
     driveRotateCommit: { committed: number };
     driveRotateDrop: { dropped: number };
     driveCreateNodes: {
@@ -1257,6 +1343,13 @@ type BaseResults = {
     driveUploadPhoto: { photo: string; hashed: boolean };
     driveOpenPhotos: { photos: (OpenedPhoto | null)[] };
     driveUploadReopen: { chunkCount: number; ciphertextSize: number };
+    driveSentTakeIn: {
+        keyEnvelope: string;
+        metadataEnvelope: string;
+        metadataSignature: string;
+        contentKeyEnvelope: string;
+        versionSignature: string;
+    };
     driveUploadDigest: { digest: string };
     /* `check`: of the file's own bytes in the chunk (see driveUploadPrepare); null where it is all padding. */
     driveUploadEncrypt: { digest: string; bytes: number; check: string | null };
@@ -1297,10 +1390,17 @@ type BaseResults = {
     contactGuardSeal: { rows: { id: string; envelope: string }[] };
     contactGuardOpen: { rows: ({ contactId: string; value: unknown } | null)[] };
 };
-export type CryptoResults = BaseResults & GroupResults;
+export type CryptoResults = BaseResults & GroupResults & AddLinkResults;
 export type DownloadChunkResult =
     | { ok: true; plaintext: Uint8Array; index: number }
-    | { ok: false; status: number; retryable: boolean; message: string };
+    | {
+          ok: false;
+          status: number;
+          retryable: boolean;
+          message: string;
+          /* A sent file's last chunk came and doesn't open (driveSentRead): the file is damaged. */
+          damaged?: true;
+      };
 export type DownloadChunkProgress = {
     objectId: string;
     index: number;
@@ -1504,22 +1604,19 @@ export function createCryptoSession() {
             throw new CryptoError('Your keys need upgrading first. Unlock again and retry.');
         return { signingKey: identityKey.signingKey, mlDsaSecretKey: identityKey.mlDsa.secretKey };
     }
+    /* The same, with the key version a share to or from version 3 keys names. */
+    const granterKeys = () => ({ ...hybridKeys(), keyVersion: identityKey!.keyVersion });
     /* The open identity's ML-DSA public key, which its hybrid signatures verify under. */
     function identityMlDsaPublicKey() {
         if (!identityKey?.mlDsa)
             throw new CryptoError('Your keys need upgrading first. Unlock again and retry.');
         return decode(identityKey.mlDsa.publicKey, ML_DSA_PUBLIC_KEY_BYTES);
     }
-    /* The key a reporter sealed to this operator, under their open identity. */
+    /* The key a reporter sealed to this operator, now or before their own upgrade. */
     async function openReport(keyEnvelope: string, ctx: AnyReportContext) {
         if (!identityKey || identityKey.userId !== ctx.operatorUserId)
             throw new CryptoError('Open your identity first.');
-        const secrets = {
-            publicKey: decode(identityKey.publicKey, 32),
-            privateKey: identityKey.key,
-            kemSecretKey: identityKey.kem?.secretKey ?? null,
-        };
-        return openReportKey(decode(keyEnvelope), secrets, ctx);
+        return openReportWithAny(decode(keyEnvelope), granteeIdentities(), ctx);
     }
     /* A statement signed by the open identity, base64url. */
     async function sign(statement: Uint8Array) {
@@ -1640,6 +1737,7 @@ export function createCryptoSession() {
         if (!identityKey) throw new CryptoError('Open your identity first.');
         const all = [identityKey, ...[...identityHistory].reverse()].map((identity) => ({
             keyVersion: identity.keyVersion,
+            publicKey: decode(identity.publicKey, 32),
             privateKey: identity.key,
             kemSecretKey: identity.kem?.secretKey ?? null,
         }));
@@ -1648,28 +1746,6 @@ export function createCryptoSession() {
         if (named.length === 0)
             throw new CryptoError('This share was sealed to keys this device does not hold.');
         return named;
-    }
-    /*
-     * A share opened with the first of `candidates` it was sealed to. The
-     * granter's signature, under their current key, is checked before any of
-     * them is tried.
-     */
-    async function openShareWithAny(
-        envelope: Uint8Array,
-        granter: HybridPublicKey,
-        candidates: GranteeSecrets[],
-        ctx: ShareContext,
-    ) {
-        let failure: unknown;
-        for (const grantee of candidates)
-            try {
-                return await openShareKey(envelope, granter, grantee, ctx);
-            } catch (error) {
-                // A bad signature fails for every candidate alike: say so at once.
-                if (error instanceof CryptoError && /not signed/.test(error.message)) throw error;
-                failure ??= error;
-            }
-        throw failure ?? new CryptoError('This share could not be opened.');
     }
     type Upload = {
         workspaceId: string;
@@ -1689,6 +1765,51 @@ export function createCryptoSession() {
         sent: SentHash | null;
     };
     const uploads = new Map<string, Upload>();
+    /*
+     * One object's upload as prepare makes it: a nonce of its own, and the trailer sealed now, so the
+     * envelope and the declared size are final before a byte leaves; a thumbnail over the cap is
+     * simply dropped.
+     */
+    async function newUpload(
+        contentKey: Uint8Array<ArrayBuffer>,
+        input: {
+            workspaceId: string;
+            objectId: string;
+            plaintextSize: number;
+            thumbnail?: Uint8Array | null;
+        },
+    ): Promise<Upload> {
+        const { workspaceId, objectId, plaintextSize } = input;
+        const contentNonce = generateContentNonce();
+        const webp =
+            input.thumbnail?.byteLength && input.thumbnail.byteLength <= THUMBNAIL_MAX_BYTES
+                ? new Uint8Array(input.thumbnail)
+                : null;
+        const thumbnail = webp
+            ? ((await encryptThumbnail(webp, contentKey, contentNonce, {
+                  workspaceId,
+                  objectId,
+                  suite: CONTENT_SUITE,
+                  plaintextSize,
+              })) as Uint8Array<ArrayBuffer>)
+            : null;
+        const thumbnailBytes = webp?.byteLength ?? 0;
+        webp?.fill(0);
+        const length = contentLength(CONTENT_SUITE, plaintextSize, thumbnailBytes);
+        return {
+            workspaceId,
+            contentKey,
+            contentNonce,
+            plaintextSize,
+            contentLength: length,
+            chunkCount: chunkCount(length),
+            thumbnailBytes,
+            thumbnail,
+            requests: new Map(),
+            encrypted: new Map(),
+            sent: null,
+        };
+    }
     /* New files read before begin (driveUploadHash), by object: kept over every begin of an attempt. */
     const hashes = new Map<string, FileHash>();
     /* Content keys driveUploadPhoto minted, by object, until prepare takes them up. */
@@ -1714,6 +1835,11 @@ export function createCryptoSession() {
         closed: AbortController;
         /* Its reads from the store, so many at a time (CHUNKS_OUT). */
         slot: ReturnType<typeof slots>;
+        /*
+         * Told whether its last chunk opened (driveSentRead). A reader with one only proves its file:
+         * nothing it reads leaves the worker.
+         */
+        whole?: (opened: boolean) => void;
     };
     /* By reader, never by object: two readers of one object hold a key each. */
     const downloads = new Map<string, Download>();
@@ -1934,7 +2060,7 @@ export function createCryptoSession() {
             );
             if (!read.ok) return read;
             return turn(signal, async () => {
-                const plaintext = await decryptChunk(
+                const opening = decryptChunk(
                     read.bytes,
                     download.contentKey,
                     download.contentNonce,
@@ -1948,6 +2074,23 @@ export function createCryptoSession() {
                         thumbnailBytes: download.thumbnailBytes,
                     },
                 );
+                if (download.whole) {
+                    const opened = await opening.then(
+                        (plaintext) => Boolean(plaintext.fill(0)),
+                        () => false,
+                    );
+                    if (index === download.chunkCount - 1) download.whole(opened);
+                    if (!opened)
+                        return {
+                            ok: false,
+                            status: 0,
+                            retryable: false,
+                            message: 'This file could not be opened. It may be damaged.',
+                            damaged: true,
+                        };
+                    return { ok: true, plaintext: new Uint8Array(0), index };
+                }
+                const plaintext = await opening;
                 return {
                     ok: true,
                     plaintext: fileBytesOf(plaintext, download.plaintextSize, index),
@@ -2096,6 +2239,7 @@ export function createCryptoSession() {
         for (const workspaceId of paths.keys()) dropPaths(workspaceId);
         groups.forget();
         ledger.clear();
+        addLinks.forget();
         for (const objectId of uploads.keys()) forgetUpload(objectId, Infinity);
         for (const objectId of staged.keys()) forgetStaged(objectId);
         hashes.clear();
@@ -2151,6 +2295,32 @@ export function createCryptoSession() {
         }
         throw failure;
     }
+    async function sealWorkspaceDocument(
+        workspaceId: string,
+        kind: string,
+        version: number,
+        document: unknown,
+    ) {
+        const sealing = ledger.documentSealKey(workspaceId);
+        const envelope = await sealDocument(document, sealing.key, { workspaceId, kind, version });
+        return { envelope: encode(envelope), workspaceKeyVersion: sealing.version };
+    }
+    function requirePagesDocument(kind: string) {
+        if (kind === BACKUP_DOCUMENT)
+            throw new CryptoError('The backup record doesn’t leave the crypto worker.');
+    }
+    async function readBackup({ workspaceId, row, mark, me }: BackupAt) {
+        if (!row) return readBackupRecord(null, mark, me);
+        const opened = await openDocumentUnderAny(
+            workspaceId,
+            BACKUP_DOCUMENT,
+            row.version,
+            row.envelope,
+        ).catch(() => null);
+        // No age: a browser leaves the clearing up to the phones.
+        const served = { version: row.version, document: opened?.document ?? null, age: null };
+        return readBackupRecord(served, mark, me);
+    }
     /*
      * How a personal rotation re-signs each record, from the record as served,
      * exactly as before re-keyed records (they wait for the shipped apps,
@@ -2192,7 +2362,12 @@ export function createCryptoSession() {
     /* The open identity, as a rotation signs with it: read at each signature, as sign() does. */
     function rotationSigner() {
         if (!identityKey) throw new CryptoError('Open your identity first.');
-        return { userId: identityKey.userId, signingKey: identityKey.signingKey, hybridKeys };
+        return {
+            userId: identityKey.userId,
+            signingKey: identityKey.signingKey,
+            keyVersion: identityKey.keyVersion,
+            hybridKeys,
+        };
     }
     /* What of an item failed its authentication, if that is what went wrong (`Unopened`). */
     function unopenedOf(
@@ -2276,15 +2451,14 @@ export function createCryptoSession() {
         const decided = looked.get(`${workspaceId}/${node.id}`);
         if (!decided || decided.changeSeq !== node.changeSeq) return null;
         const { name, back } = decided;
+        let named: CarriedParts['name'];
+        if (typeof name !== 'number') named = name;
+        // Looked at by a walk that ended before it could say how the name goes back (who wrote it couldn't
+        // be checked then): nothing is signed by that look, and this walk comes to its own.
+        else if (!node.putBackAs) return null;
+        else named = { metadataVersion: name, metadataEnvelope: back!, signAs: node.putBackAs };
         return {
-            name:
-                typeof name !== 'number'
-                    ? name
-                    : {
-                          metadataVersion: name,
-                          metadataEnvelope: back!,
-                          signAs: node.putBackAs ?? 'resealed',
-                      },
+            name: named,
             versions: new Set(decided.carried),
             hold: decided.partial,
         };
@@ -2462,6 +2636,15 @@ export function createCryptoSession() {
             rewrap: true,
         };
     }
+    const addLinks = createAddLinksSession({
+        settingsKey(userId) {
+            if (!accountKey || unlockedUserId !== userId)
+                throw new CryptoError('Unlock your account first.');
+            if (settingsKey?.userId !== userId)
+                throw new CryptoError('Open your settings key first.');
+            return settingsKey.key;
+        },
+    });
     const replaced = createReplacedSession({
         pageKeys(workspaceId) {
             const { workspaceKeys, family } = pageKeys(workspaceId);
@@ -2983,8 +3166,8 @@ export function createCryptoSession() {
                 }
             }
             case 'identityVerifyKeys': {
-                const { userId, identity } = message.input;
-                return { valid: await verifyServedIdentity(userId, identity) };
+                const { userId, identity, identityVersion } = message.input;
+                return { valid: await verifyServedContact(userId, identity, identityVersion) };
             }
             case 'settingsKeyCreate':
             case 'settingsKeyOpen': {
@@ -3085,6 +3268,31 @@ export function createCryptoSession() {
                     throw error;
                 }
             }
+            case 'driveLinkNoteSeal':
+            case 'driveLinkNotesOpen': {
+                const { userId } = message.input;
+                if (!accountKey || unlockedUserId !== userId)
+                    throw new CryptoError('Unlock your account first.');
+                if (!settingsKey || settingsKey.userId !== userId)
+                    throw new CryptoError('Open your settings key first.');
+                const key = settingsKey.key;
+                if (message.operation === 'driveLinkNoteSeal')
+                    return {
+                        envelope: encode(
+                            await sealLinkNote(message.input.note, key, message.input),
+                        ),
+                    };
+                return {
+                    notes: await Promise.all(
+                        message.input.links.map(({ envelope, ...link }) =>
+                            (async () =>
+                                openLinkNote(decode(envelope), key, { userId, ...link }))().catch(
+                                () => null,
+                            ),
+                        ),
+                    ),
+                };
+            }
             case 'driveSealShare': {
                 const { workspaceId, nodeId, keyEpoch, granterUserId, granteeUserId } =
                     message.input;
@@ -3097,22 +3305,25 @@ export function createCryptoSession() {
                     throw new CryptoError(
                         'This item changed since it was opened. Refresh and retry.',
                     );
-                const envelope = await sealShareKey(
-                    node.key,
-                    {
-                        encryptionPublicKey: decode(message.input.granteePublicKey, 32),
-                        kemPublicKey: message.input.granteeKemPublicKey
-                            ? decode(message.input.granteeKemPublicKey, KEM_PUBLIC_KEY_BYTES)
-                            : null,
-                    },
-                    hybridKeys(),
-                    { workspaceId, nodeId, keyEpoch, granteeUserId, granterUserId },
-                );
+                const grantee = {
+                    encryptionPublicKey: decode(message.input.granteePublicKey, 32),
+                    kemPublicKey: message.input.granteeKemPublicKey
+                        ? decodeKemPublicKey(message.input.granteeKemPublicKey)
+                        : null,
+                    keyVersion: message.input.granteeKeyVersion,
+                };
+                const envelope = await sealShareTo(node.key, grantee, granterKeys(), {
+                    workspaceId,
+                    nodeId,
+                    keyEpoch,
+                    granteeUserId,
+                    granterUserId,
+                });
                 if (!isArea(workspaceId)) return { shareEnvelope: encode(envelope) };
                 // In a family folder the share carries a record its granter signs, as the family's
                 // member list allows them (docs/family-sharing-design.md 2): a key change carries
                 // nothing else.
-                if (!message.input.granteeKemPublicKey)
+                if (!grantee.kemPublicKey)
                     throw new CryptoError(
                         'Nothing was shared. They need to sign in to HushOS once more first.',
                     );
@@ -3123,11 +3334,8 @@ export function createCryptoSession() {
                         nodeId,
                         grantee: granteeUserId,
                         granteeKeyDigest: await granteeKeysDigest({
-                            encryptionPublicKey: decode(message.input.granteePublicKey, 32),
-                            kemPublicKey: decode(
-                                message.input.granteeKemPublicKey,
-                                KEM_PUBLIC_KEY_BYTES,
-                            ),
+                            encryptionPublicKey: grantee.encryptionPublicKey,
+                            kemPublicKey: grantee.kemPublicKey,
                         }),
                         role: message.input.role ?? 'viewer',
                         granterUserId,
@@ -3147,17 +3355,16 @@ export function createCryptoSession() {
                 if (cached && cached.epoch === keyEpoch) return { opened: true as const };
                 if (!message.input.granterSigningPublicKey || !message.input.granterMlDsaPublicKey)
                     throw new CryptoError('This share needs the key of the person who shared it.');
-                const granter = {
-                    signingPublicKey: decode(message.input.granterSigningPublicKey, 32),
-                    mlDsaPublicKey: decode(
-                        message.input.granterMlDsaPublicKey,
-                        ML_DSA_PUBLIC_KEY_BYTES,
-                    ),
-                };
+                const granters = await granterKeysFor(granterUserId, {
+                    keyVersion: message.input.granterKeyVersion,
+                    signingPublicKey: message.input.granterSigningPublicKey,
+                    mlDsaPublicKey: message.input.granterMlDsaPublicKey,
+                    upgrade: message.input.granterUpgrade,
+                });
                 const candidates = granteeIdentities(message.input.granteeKeyVersion);
                 const key = await openShareWithAny(
                     decode(message.input.shareEnvelope),
-                    granter,
+                    granters,
                     candidates,
                     { workspaceId, nodeId, keyEpoch, granteeUserId, granterUserId },
                 );
@@ -3165,7 +3372,7 @@ export function createCryptoSession() {
                 if (message.input.prevShareEnvelope && message.input.prevKeyEpoch) {
                     const previous = await openShareWithAny(
                         decode(message.input.prevShareEnvelope),
-                        granter,
+                        granters,
                         candidates,
                         {
                             workspaceId,
@@ -3490,33 +3697,26 @@ export function createCryptoSession() {
                         ? [
                               {
                                   encryptionPublicKey: decode(identity.publicKey, 32),
-                                  kemPublicKey: decode(
-                                      identity.kem.publicKey,
-                                      KEM_PUBLIC_KEY_BYTES,
-                                  ),
+                                  kemPublicKey: decodeKemPublicKey(identity.kem.publicKey),
                               },
                           ]
                         : [],
                 );
-                let keys: { signingPublicKey: Uint8Array; mlDsaPublicKey: Uint8Array };
-                try {
-                    keys = {
-                        signingPublicKey: decode(sharer.signingPublicKey, 32),
-                        mlDsaPublicKey: decode(sharer.mlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES),
-                    };
-                } catch {
-                    return { verified: false };
-                }
-                return {
-                    verified: await checkRecordAsGrantee({
-                        signed: record,
-                        sharer: { userId: sharer.userId, ...keys },
-                        workspaceId,
-                        nodeId,
-                        granteeUserId,
-                        granteeKeys,
-                    }),
-                };
+                // Made before the sharer's own upgrade, it is signed with the keys that replaced.
+                const sharers = await granterKeysFor(sharer.userId, sharer).catch(() => []);
+                for (const keys of sharers)
+                    if (
+                        await checkRecordAsGrantee({
+                            signed: record,
+                            sharer: { userId: sharer.userId, ...keys },
+                            workspaceId,
+                            nodeId,
+                            granteeUserId,
+                            granteeKeys,
+                        })
+                    )
+                        return { verified: true };
+                return { verified: false };
             }
             case 'familySharesCheck': {
                 const { workspaceId } = message.input;
@@ -3659,17 +3859,35 @@ export function createCryptoSession() {
             }
             case 'driveSealDocument': {
                 const { workspaceId, kind, version, document } = message.input;
-                const sealing = ledger.documentSealKey(workspaceId);
-                const envelope = await sealDocument(document, sealing.key, {
-                    workspaceId,
-                    kind,
-                    version,
-                });
-                return { envelope: encode(envelope), workspaceKeyVersion: sealing.version };
+                requirePagesDocument(kind);
+                return sealWorkspaceDocument(workspaceId, kind, version, document);
             }
             case 'driveOpenDocument': {
                 const { workspaceId, kind, version, envelope } = message.input;
+                requirePagesDocument(kind);
                 return openDocumentUnderAny(workspaceId, kind, version, envelope);
+            }
+            case 'driveReadBackup':
+                return backupSeen(await readBackup(message.input));
+            case 'driveChangeBackup': {
+                const { workspaceId, changes } = message.input;
+                // The type says so too, but a message can hold anything: one could push the kept keys out.
+                if ((changes as readonly BackupChange[]).some((change) => change.do === 'old-key'))
+                    throw new CryptoError('A page adds no key to the backup record.');
+                const reading = await readBackup(message.input);
+                const seen = backupSeen(reading);
+                if (!seen.record) return { ...seen, write: null };
+                const { document, over, applied, mark } = changeBackupRecord(reading, changes);
+                const sealed = document && {
+                    over,
+                    ...(await sealWorkspaceDocument(
+                        workspaceId,
+                        BACKUP_DOCUMENT,
+                        over + 1,
+                        document,
+                    )),
+                };
+                return { ...seen, write: { applied, sealed, mark } };
             }
             case 'driveRotateCommit':
             case 'driveRotateDrop': {
@@ -4002,59 +4220,31 @@ export function createCryptoSession() {
                 // The key its `photo` value was sealed under, or a fresh one where it has none.
                 const contentKey = staged.get(objectId) ?? generateKey();
                 staged.delete(objectId);
-                const contentNonce = generateContentNonce();
-                // The trailer is sealed now, so the envelope and the declared size are
-                // final before a byte leaves; a thumbnail over the cap is simply dropped.
-                const webp =
-                    message.input.thumbnail?.byteLength &&
-                    message.input.thumbnail.byteLength <= THUMBNAIL_MAX_BYTES
-                        ? new Uint8Array(message.input.thumbnail)
-                        : null;
-                const thumbnail = webp
-                    ? ((await encryptThumbnail(webp, contentKey, contentNonce, {
-                          workspaceId,
-                          objectId,
-                          suite: CONTENT_SUITE,
-                          plaintextSize,
-                      })) as Uint8Array<ArrayBuffer>)
-                    : null;
-                const thumbnailBytes = webp?.byteLength ?? 0;
-                webp?.fill(0);
+                const upload = await newUpload(contentKey, message.input);
+                const { thumbnailBytes } = upload;
                 const envelope = await sealVersion(
                     { contentKey, plaintextSize, thumbnailBytes },
                     node.key,
                     { workspaceId, nodeId, versionId, objectId, suite: CONTENT_SUITE },
                 );
-                const length = contentLength(CONTENT_SUITE, plaintextSize, thumbnailBytes);
                 const hash = hashes.get(objectId);
                 if (hash && hash.size !== plaintextSize)
                     throw new CryptoError('The file changed since the upload started.');
                 const checks = await hash?.checks(contentKey);
-                uploads.set(objectId, {
-                    workspaceId,
-                    contentKey,
-                    contentNonce,
-                    plaintextSize,
-                    contentLength: length,
-                    chunkCount: chunkCount(length),
-                    thumbnailBytes,
-                    thumbnail,
-                    requests: new Map(),
-                    encrypted: new Map(),
-                    sent:
-                        message.input.hash && !checks ? await createSentHash(plaintextSize) : null,
-                });
+                if (message.input.hash && !checks)
+                    upload.sent = await createSentHash(plaintextSize);
+                uploads.set(objectId, upload);
                 return {
-                    contentNonce: encode(contentNonce),
+                    contentNonce: encode(upload.contentNonce),
                     contentKeyEnvelope: encode(envelope),
                     versionSignature: await signVersion(
                         { workspaceId, nodeId, versionId, objectId, contentSuite: CONTENT_SUITE },
                         envelope,
                         message.input.signAs ?? 'ordinary',
                     ),
-                    chunkCount: chunkCount(length),
+                    chunkCount: upload.chunkCount,
                     ciphertextSize: ciphertextSize(CONTENT_SUITE, plaintextSize, thumbnailBytes),
-                    thumbnail: thumbnail ? thumbnail.slice() : null,
+                    thumbnail: upload.thumbnail?.slice() ?? null,
                     checks: checks ?? null,
                 };
             }
@@ -4541,6 +4731,119 @@ export function createCryptoSession() {
             }
             case 'driveDownloadClose':
                 return { closed: closeDownload(message.input.reader) };
+            case 'driveAddLinkMake':
+                return addLinks.make(message.input);
+            case 'driveAddLinkTitles':
+                return addLinks.titles(message.input);
+            case 'driveAddLinkSecret':
+                return addLinks.secretOf(message.input);
+            case 'driveAddLinkChange':
+                return addLinks.change(message.input);
+            case 'driveAddPageOpen':
+                return addLinks.openPage(message.input);
+            case 'driveSealPageReport':
+                return addLinks.report(message.input);
+            case 'driveSentPrepare': {
+                const { objectId, plaintextSize, details } = message.input;
+                // Refused before anything is made.
+                addLinks.pageOf(message.input);
+                forgetUpload(objectId, arrival);
+                const contentKey = generateKey();
+                const upload = await newUpload(contentKey, message.input);
+                const { thumbnailBytes } = upload;
+                const record = { contentKey, plaintextSize, thumbnailBytes };
+                const drop = await addLinks.sealSent(message.input, record, details);
+                uploads.set(objectId, upload);
+                return {
+                    ...drop,
+                    contentNonce: encode(upload.contentNonce),
+                    chunkCount: upload.chunkCount,
+                    ciphertextSize: ciphertextSize(CONTENT_SUITE, plaintextSize, thumbnailBytes),
+                };
+            }
+            case 'driveSentOpen':
+                return addLinks.openSent(message.input);
+            case 'driveSentForget':
+                return addLinks.forgetSent(message.input);
+            case 'driveSentRead': {
+                const { reader, objectId } = message.input;
+                if (typeof reader !== 'string' || !reader)
+                    throw new CryptoError('A download needs a reader.');
+                const file = addLinks.heldFile(objectId);
+                closeDownload(reader);
+                const { plaintextSize, thumbnailBytes } = file.record;
+                const chunks = chunkCount(
+                    contentLength(CONTENT_SUITE, plaintextSize, thumbnailBytes),
+                );
+                downloads.set(reader, {
+                    workspaceId: file.workspaceId,
+                    objectId,
+                    suite: CONTENT_SUITE,
+                    contentKey: file.record.contentKey.slice(),
+                    contentNonce: file.contentNonce,
+                    plaintextSize,
+                    thumbnailBytes,
+                    chunkCount: chunks,
+                    closed: new AbortController(),
+                    slot: slots(CHUNKS_OUT),
+                    whole: (opened) => addLinks.proved(file, opened),
+                });
+                return { chunkCount: chunks };
+            }
+            case 'driveSentTakeIn': {
+                const { workspaceId, objectId, versionId, node, name, photo } = message.input;
+                requireWritable(workspaceId);
+                const file = addLinks.heldFile(objectId);
+                // It goes into the drive its link is in, and nowhere before its sizes are proven.
+                if (file.workspaceId !== workspaceId || !file.proven)
+                    throw new CryptoError('This file can’t be added yet. Try again.');
+                if (!identityKey) throw new CryptoError('Open your identity first.');
+                const { contentKey, plaintextSize } = file.record;
+                const { mime, modified, from } = file.details;
+                const at = { workspaceId, nodeId: node.id };
+                const attributes = {
+                    [SENT_LINK_ATTRIBUTE]: file.linkId,
+                    ...(from === null ? {} : { [SENT_NAME_ATTRIBUTE]: from }),
+                    [PHOTO_ATTRIBUTE]: await sealPhoto(
+                        { ...photo, fingerprint: null },
+                        contentKey,
+                        { workspaceId, objectId },
+                        photoOwner(),
+                    ),
+                };
+                const { key, keyEnvelope } = await ledger.newNodeKey(workspaceId, node);
+                try {
+                    const metadata = await sealMetadata(
+                        { name, mime, size: plaintextSize, modified, attributes },
+                        key,
+                        { ...at, metadataVersion: 1 },
+                    );
+                    const version = { ...at, versionId, objectId };
+                    const envelope = await sealVersion(file.record, key, {
+                        ...version,
+                        suite: CONTENT_SUITE,
+                    });
+                    return {
+                        keyEnvelope: encode(keyEnvelope),
+                        metadataEnvelope: encode(metadata),
+                        metadataSignature: await signMetadata(
+                            { ...at, kind: 'file', metadataVersion: 1 },
+                            metadata,
+                            'saved',
+                        ),
+                        contentKeyEnvelope: encode(envelope),
+                        versionSignature: await signVersion(
+                            { ...version, contentSuite: CONTENT_SUITE },
+                            envelope,
+                            'saved',
+                        ),
+                    };
+                } catch (error) {
+                    ledger.forgetNodeKey(workspaceId, node.id);
+                    key.fill(0);
+                    throw error;
+                }
+            }
             case 'driveExportKeys': {
                 const { workspaceId, nodeId, version } = message.input;
                 const node = nodeKey(workspaceId, nodeId);

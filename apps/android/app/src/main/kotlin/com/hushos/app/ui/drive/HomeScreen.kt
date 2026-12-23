@@ -79,6 +79,7 @@ import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.AlpineChip
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.EmptyState
+import com.hushos.app.ui.UnloadedState
 import com.hushos.app.ui.LocalFootBars
 import com.hushos.app.ui.OfflineCapsule
 import com.hushos.app.ui.RestoredFolder
@@ -278,9 +279,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                         // Nothing is called empty that wasn't read, as when the server refuses the drive.
                         if (name != null && (state.recentsRead == true || carrying.isNullOrEmpty())) EmptyState("Nothing tagged $name", modifier = Modifier.padding(top = AlpineSpace.S6))
                         else if (state.recentsRead == true) EmptyState("No recent files yet", modifier = Modifier.padding(top = AlpineSpace.S6))
-                        else if (state.recentsRead == false) EmptyState("Couldn’t load your files", modifier = Modifier.padding(top = AlpineSpace.S6)) {
-                            Button(onClick = { model.refreshRecents(); model.refreshTags() }) { Text("Try again") }
-                        }
+                        else if (state.recentsRead == false) UnloadedState(Modifier.padding(top = AlpineSpace.S6), again = model::loadAgain)
                     }
                     items(rows, key = { it.id }) { item ->
                         // Offline, a file that isn't on this phone can't open: it dims and says so.
@@ -412,7 +411,9 @@ fun SearchScreen(model: DriveViewModel, state: DriveState, onBack: () -> Unit) {
                 }
             }
             if (words.isNotEmpty() && hits.isEmpty()) item(key = "none") {
-                EmptyState(
+                // Nothing was searched, so nothing is said to be missing.
+                if (state.unloaded) UnloadedState(Modifier.padding(top = 64.dp), again = model::loadAgain)
+                else EmptyState(
                     "No results for “${query.trim()}”",
                     if (model.searchesEverything()) null else "Only folders you’ve opened on this phone were searched.",
                     modifier = Modifier.padding(top = 64.dp),

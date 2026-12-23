@@ -1259,6 +1259,7 @@ describe('the device’s copy beside a rotation', () => {
         const theirs = await createIdentity(crypto.getRandomValues(new Uint8Array(32)), uuid('7'));
         return {
             userId: uuid('7'),
+            keyVersion: theirs.keyVersion,
             encryptionPublicKey: theirs.encryptionPublicKey,
             kemPublicKey: Buffer.from(
                 kemKeypair(crypto.getRandomValues(new Uint8Array(64))).publicKey,

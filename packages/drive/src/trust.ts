@@ -66,8 +66,8 @@ export function signatureFormFor(
 /* Said when something would be written from a row whose check has not run yet: never a guess at its verdict. */
 export const STILL_CHECKING = 'HushOS is still checking who made this. Try again soon.';
 /*
- * A photo's record that would go in with its new bytes, whose writer can't be checked right now: as the
- * phones say it. A save that takes the time or the place out says it too, for any reason its record can't go in.
+ * A record that would be signed again (a rename, a move to another drive, a photo's new bytes) while who
+ * wrote it can't be checked: as the phones say it. A save that takes the time or the place out says it too, for any reason its record can't go in.
  */
 export const RECORD_UNSURE = 'HushOS couldn’t check who wrote this. Try again later.';
 
@@ -353,12 +353,22 @@ export async function pinAfterSuccession(
  * key, and the served ML-DSA key only if its digest is the pin's. Keys the pin
  * followed a succession from were replaced because they may be exposed, so a
  * share signed with one waits for the granter to seal it again ("Ask them to
- * share it again"). Null when the served ML-DSA key is not the pinned one.
+ * share it again"). The link of their own upgrade goes along for the worker to check: a share
+ * signed with the keys that one replaced still opens. Null when the served ML-DSA key is not
+ * the pinned one.
  */
-export async function granterKeysOf(pin: Pin, served: Pick<ServedIdentity, 'mlDsaPublicKey'>) {
+export async function granterKeysOf(
+    pin: Pin,
+    served: Pick<ServedIdentity, 'keyVersion' | 'mlDsaPublicKey' | 'upgrade'>,
+) {
     if (!pin.mlDsaPublicKeyHash || !served.mlDsaPublicKey) return null;
     if ((await digestOf(served.mlDsaPublicKey)) !== pin.mlDsaPublicKeyHash) return null;
-    return { signingPublicKey: pin.signingPublicKey, mlDsaPublicKey: served.mlDsaPublicKey };
+    return {
+        keyVersion: pin.keyVersion ?? served.keyVersion,
+        signingPublicKey: pin.signingPublicKey,
+        mlDsaPublicKey: served.mlDsaPublicKey,
+        ...(served.upgrade ? { upgrade: served.upgrade } : {}),
+    };
 }
 
 /*

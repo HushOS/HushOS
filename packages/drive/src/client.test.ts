@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from 'vitest';
 import { DriveApiError, type DriveApi, type NodeView, type ServedIdentity } from './api';
-import { createDriveClient, type Rpc, type SharingLedger } from './client';
+import { createDriveClient, type Rpc, type DriveNode, type SharingLedger } from './client';
 import type { TreeMirror } from './mirror';
 import { GranteeRefusedError, integrityIssues } from './trust';
 
@@ -41,7 +41,7 @@ function node(id: string, parentId: string | null): NodeView {
 }
 
 const identity = (id: string): ServedIdentity => ({
-    keyVersion: 1,
+    keyVersion: 7,
     identityVersion: 2,
     encryptionPublicKey: `x25519-${id}`,
     signingPublicKey: `ed25519-${id}`,
@@ -61,11 +61,13 @@ function ledgerOf(state: Awaited<ReturnType<SharingLedger['read']>>): SharingLed
 }
 
 function harness(
-    shareSuites: Record<string, 1 | 2 | 3 | 4> = {},
+    shareSuites: Record<string, 1 | 2 | 3 | 4 | 5> = {},
     /* What the worker calls the root's metadata; A's is always someone not checked. */
     rootVerdict = 'verified',
 ) {
     const sealedFor: string[] = [];
+    /* The key version each share was sealed to, by the worker's own call or in a key change. */
+    const sealedToVersions: unknown[] = [];
     const resealed: string[] = [];
     const rotated: { shares: string[]; links: string[] }[] = [];
     const wired: unknown[] = [];
@@ -173,6 +175,7 @@ function harness(
                 };
             case 'driveSealShare':
                 sealedFor.push(input.granteeUserId as string);
+                sealedToVersions.push(input.granteeKeyVersion);
                 return { shareEnvelope: 'se' };
             case 'driveVerify': {
                 const nodes = input.nodes as { id: string; versions: { id: string }[] }[];
@@ -199,9 +202,11 @@ function harness(
                 return { metadataEnvelope: 'renamed', metadataSignature: 'rsig' };
             case 'driveRotateNodes': {
                 const nodes = input.nodes as {
-                    shares: { id: string }[];
+                    shares: { id: string; granteeKeyVersion?: number }[];
                     links: { id: string }[];
                 }[];
+                for (const n of nodes)
+                    sealedToVersions.push(...n.shares.map((s) => s.granteeKeyVersion));
                 rotatedWith.push(input.signers);
                 groupWith.push(input.group ?? null);
                 for (const n of nodes)
@@ -234,6 +239,7 @@ function harness(
         }
     }) as unknown as Rpc;
     const trustGrantee = async (granteeUserId: string, served: ServedIdentity) => ({
+        keyVersion: served.keyVersion,
         encryptionPublicKey: `pinned-${granteeUserId}`,
         kemPublicKey: served.kemPublicKey!,
     });
@@ -242,6 +248,7 @@ function harness(
         rpc,
         trustGrantee,
         sealedFor,
+        sealedToVersions,
         resealed,
         rotated,
         rotatedWith,
@@ -312,6 +319,7 @@ describe('sealing again', () => {
         await client.open('owner');
         await client.rotate(node(A, ROOT) as never);
         expect(h.rotated).toEqual([{ shares: ['share-g1'], links: [] }]);
+        expect(h.sealedToVersions).toEqual([7]);
     });
 
     test('without a ledger nothing is sealed again, and without a pin check no share is', async () => {
@@ -326,8 +334,8 @@ describe('sealing again', () => {
 });
 
 describe('sealing again after a succession', () => {
-    test('suite 4 shares are sealed again only for grantees whose pin followed a succession', async () => {
-        const h = harness({ g1: 4, g2: 4 });
+    test('shares of suites 4 and 5 are sealed again only for grantees whose pin followed a succession', async () => {
+        const h = harness({ g1: 5, g2: 4 });
         const done: string[][] = [];
         const client = createDriveClient(h.rpc, h.api, {
             trustGrantee: h.trustGrantee,
@@ -340,6 +348,7 @@ describe('sealing again after a succession', () => {
         await client.open('owner');
         expect(await client.upgradeShares()).toEqual({ resealed: 1, refused: 0 });
         expect(h.sealedFor).toEqual(['g2']);
+        expect(h.sealedToVersions).toEqual([7]);
         // Every share to g2 went through, so the pin may stop asking.
         expect(done).toEqual([['g2']]);
     });
@@ -600,6 +609,146 @@ describe('signatures', () => {
         expect(h.verified).toEqual([]);
     });
 
+    test('a link to something of one’s own, opened in the same tab, changes nothing about how it is signed', async () => {
+        const h = harness();
+        const client = createDriveClient(h.rpc, h.api, {
+            signers: async () => ({}),
+            linkApi: {
+                open: async () => ({
+                    link: { id: 'l', workspaceId: WS, keyEpoch: 2, kdfVersion: 2 },
+                    node: node(A, ROOT),
+                }),
+            } as never,
+        });
+        await client.openLink('token', 'secret', null);
+        await client.open('owner');
+        const { folder } = await client.listFolder(ROOT);
+        expect((await client.checkNow([folder])).get(ROOT)?.metadata).toBe('verified');
+        await client.rename(folder, 'top');
+        expect(h.sealedMetadata).toEqual([{ nodeId: ROOT, signAs: 'ordinary' }]);
+    });
+
+    test('rows read through a link carry no marks, and the same rows do once the link is left', async () => {
+        const h = harness();
+        let link: string | null = null;
+        const client = createDriveClient(h.rpc, h.api, {
+            signers: async () => ({}),
+            viaLink: (workspaceId) => (workspaceId === link ? 'a-link' : null),
+            linkApi: {
+                open: async () => ({
+                    link: { id: 'l', workspaceId: WS, keyEpoch: 2, kdfVersion: 2 },
+                    node: node(A, ROOT),
+                }),
+            } as never,
+        });
+        const { node: opened } = await client.openLink('token', 'secret', null);
+        link = WS;
+        expect(opened.integrity).toBeNull();
+        await client.open('owner');
+        const marks = async () => {
+            const { folder, children } = await client.listFolder(ROOT);
+            return [folder, ...children].map((row) =>
+                row.integrity === 'pending' ? 'pending' : (row.integrity?.metadata ?? null),
+            );
+        };
+        expect(await marks()).toEqual([null, null]);
+        link = null;
+        // The harness's worker calls A's metadata someone not checked.
+        expect(await marks()).toEqual(['verified', 'unknown-signer']);
+        expect(h.verified.length).toBeGreaterThan(0);
+    });
+
+    test('whether a listing came through a link is settled as it is asked for, not as it answers', async () => {
+        const h = harness();
+        let link: string | null = WS;
+        let answer!: () => void;
+        const children = h.api.children.bind(h.api);
+        h.api.children = async (...args) => {
+            await new Promise<void>((resolve) => (answer = resolve));
+            return children(...args);
+        };
+        const client = createDriveClient(h.rpc, h.api, {
+            signers: async () => ({}),
+            viaLink: (workspaceId) => (workspaceId === link ? 'a-link' : null),
+        });
+        await client.open('owner');
+        const marks = async (
+            meanwhile: () => void,
+            listing: Promise<{ children: DriveNode[] }>,
+        ) => {
+            meanwhile();
+            answer();
+            return (await listing).children.map(({ integrity }) => integrity);
+        };
+        const pages = async () => (await client.folderPages(folder).next()).value!;
+        const folder = { id: ROOT, workspaceId: WS };
+        for (const list of [() => client.listFolder(ROOT), pages]) {
+            // Asked through the link, which is left before the answer: no writer was named to check.
+            link = WS;
+            expect(await marks(() => (link = null), list())).toEqual([null]);
+            // Asked in the Drive, and a link to it opened before the answer: checked as any listing.
+            expect(await marks(() => (link = WS), list())).toEqual([
+                { metadata: 'unknown-signer', version: null },
+            ]);
+        }
+    });
+
+    test('every page of a listing is asked for the way the first was, whatever opened or closed since', async () => {
+        const h = harness();
+        let link: string | null = null;
+        const asked: (string | null | undefined)[] = [];
+        const children = h.api.children.bind(h.api);
+        h.api.children = async (workspaceId, parentId, after, through) => {
+            asked.push(through);
+            link = link ? null : WS;
+            const page = await children(workspaceId, parentId, after);
+            return after ? page : { ...page, nextCursor: 'more' };
+        };
+        const client = createDriveClient(h.rpc, h.api, {
+            signers: async () => ({}),
+            viaLink: (workspaceId) => (workspaceId === link ? 'a-link' : null),
+        });
+        await client.open('owner');
+        const pages = async () => {
+            const listed: DriveNode[] = [];
+            for await (const page of client.folderPages({ id: ROOT, workspaceId: WS }))
+                listed.push(...page.children);
+            return listed;
+        };
+        const whole = async () => (await client.listFolder(ROOT)).children;
+        for (const list of [whole, pages])
+            for (const begun of [null, 'a-link']) {
+                link = begun && WS;
+                asked.length = 0;
+                const marks = (await list()).map(({ integrity }) =>
+                    typeof integrity === 'string' ? integrity : (integrity?.metadata ?? null),
+                );
+                expect(asked).toEqual([begun, begun]);
+                const mark = begun ? null : 'unknown-signer';
+                expect(marks).toEqual([mark, mark]);
+            }
+    });
+
+    test('nothing is signed by a check that left a record out, and a listing shows it unchecked', async () => {
+        const version = { id: 'v1' } as NonNullable<NodeView['currentVersion']>;
+        const row = { ...node(A, ROOT), kind: 'file' as const, currentVersion: version };
+        const answers = {
+            nothing: [],
+            'another row': [{ id: ROOT, metadata: 'verified' as const, via: null, versions: [] }],
+            'no version': [{ id: A, metadata: 'verified' as const, via: null, versions: [] }],
+        };
+        for (const [what, answer] of Object.entries(answers)) {
+            const h = harness();
+            const client = createDriveClient(h.rpc, h.api, { verify: async () => answer });
+            await expect(client.checkNow([row]), what).rejects.toThrow('couldn’t check who wrote');
+            const [listed] = await client.openRows([row]);
+            expect(listed!.integrity, what).toMatchObject({
+                metadata: what === 'no version' ? 'verified' : 'unchecked',
+                version: 'unchecked',
+            });
+        }
+    });
+
     test('a rename re-signs as one’s own only metadata that verified', async () => {
         const h = harness();
         const client = createDriveClient(h.rpc, h.api, { signers: async () => ({}) });
@@ -627,28 +776,13 @@ describe('signatures', () => {
         ]);
     });
 
-    test('a rename that cannot check the record re-locks it rather than vouch for it', async () => {
-        const h = harness();
-        let failing = false;
-        const client = createDriveClient(h.rpc, h.api, {
-            signers: async () => {
-                if (failing) throw new Error('settings refused as rolled back');
-                return {};
-            },
-        });
-        await client.open('owner');
-        const listing = await client.listFolder(ROOT);
-        failing = true;
-        await client.rename(listing.folder, 'top');
-        expect(h.sealedMetadata).toEqual([{ nodeId: ROOT, signAs: 'resealed' }]);
-    });
-
     test('a share sealed under keys the granter replaced asks for it to be shared again', async () => {
         const h = harness();
         const client = createDriveClient(h.rpc, h.api, {
             trustGranters: async (asked) =>
                 asked.map(() => ({
                     keys: {
+                        keyVersion: 2,
                         signingPublicKey: 'ed25519-granter-newer',
                         mlDsaPublicKey: 'ml-dsa-granter-newer',
                         replaced: { name: 'Maya' },
@@ -667,6 +801,7 @@ describe('signatures', () => {
             trustGranters: async (asked) =>
                 asked.map(() => ({
                     keys: {
+                        keyVersion: 2,
                         signingPublicKey: 'ed25519-granter-now',
                         mlDsaPublicKey: 'ml-dsa-granter-now',
                     },

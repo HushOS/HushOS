@@ -19,6 +19,7 @@ import {
     beginSentFileResponse,
     cancelledResponse,
     receivedResponse,
+    myAddLinksResponse,
     openAddLinkResponse,
     capabilitiesResponse,
     changesResponse,
@@ -1264,7 +1265,7 @@ const cases: Record<string, Case> = {
                 trashRetentionDays: 30,
                 groups: true,
             } satisfies Reply<typeof drive.capabilities>,
-            'with both switches of the larger keys on': {
+            'with everything behind a switch on': {
                 protocolVersion: 3,
                 contentSuites: [3],
                 envelopeSuites: [1],
@@ -1277,6 +1278,7 @@ const cases: Record<string, Case> = {
                 groups: true,
                 identityV3: true,
                 filesV4: true,
+                addLinks: true,
             } satisfies Reply<typeof drive.capabilities>,
             // The type's shape from before families: no `groups`, which a client reads as off.
             'before families': {
@@ -1859,6 +1861,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/drive/add-links/reports': fileReportResponse,
     'POST /api/drive/nodes/:id/add-links': addLinkResponse,
     'GET /api/drive/nodes/:id/add-links': addLinksResponse,
+    'GET /api/drive/add-links/mine': myAddLinksResponse,
     'PATCH /api/drive/add-links/:id': addLinkResponse,
     'DELETE /api/drive/add-links/:id': revokedResponse,
     'POST /api/drive/add-links/:id/undo': undoneResponse,

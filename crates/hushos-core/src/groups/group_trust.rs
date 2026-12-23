@@ -20,6 +20,7 @@
 use crate::account::device_record::PinHistory;
 use crate::account::identity::{PinnedKeys, PublicIdentity, ServedKeys, SuccessionLink};
 use crate::account::identity_v3::IdentityLink;
+use crate::groups::area_ledger::SPLIT_CHAIN;
 use crate::groups::groups::{
     group_key_digest_of, group_ml_dsa_key, parse_roster, parse_succession, roster_bytes, verify_group,
     GroupKeySuccession, GroupKind, GroupPublicKey, GroupRole, MemberStatus, Roster, RosterMember,
@@ -1990,6 +1991,31 @@ fn accept(
     Ok((chain, state.refused))
 }
 
+/*
+ * The chain a device kept, with nothing served: what the family may be read by before the server is
+ * asked (docs/family-fast-open-design.md 3.2; the web's `acceptKept`). Its cache was verified when it
+ * was written, and is held to every mark in `pins` as an acceptance holds a served chain: one that
+ * disagrees is a fork, one that doesn't reach a mark's member list or group key an older chain, and
+ * either is refused.
+ */
+pub(crate) fn accept_kept(
+    group_id: &str,
+    cache: GroupChainCache,
+    pins: Vec<GroupPin>,
+) -> CoreResult<AcceptedRosters> {
+    let bad = || input("Invalid member list cache.");
+    // One from before `area_roots` existed can't say which top folder is a family folder's.
+    if cache.cache_version != CACHE_VERSION {
+        return Err(bad());
+    }
+    let first_keys = cache.group_keys.first().cloned().ok_or_else(bad)?;
+    match accept(group_id, first_keys, None, pins, &[], &[], &HashMap::new(), None, Some(cache), None, &[]) {
+        Ok((chain, _)) => Ok(chain),
+        Err(Stop::Fork(..)) => Err(input(SPLIT_CHAIN)),
+        Err(Stop::Refused(error)) => Err(error),
+    }
+}
+
 /* Acceptance continuing from `chain`'s cache with `rosters` and `successions` after it. */
 fn extend(
     chain: &AcceptedRosters,
@@ -2638,7 +2664,7 @@ impl SuccessionCache {
 /// `trusted_via` is the group the pin was trusted through ("Trust as Acme
 /// does", the pin's `trustedVia`), none for a pin from the reader's own words
 /// check; an empty one is no origin at all, and the verdict is unchecked.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct WriterPin {
     pub key_version: Option<u64>,
@@ -2674,7 +2700,12 @@ impl WriterPin {
 /// (`WriterPin::trusted_via`) is that group's word: links from it need the
 /// successor's consent up to the entry's keys, wherever its keys sit in the
 /// member's history, and a verdict it agrees with names that group. More links than anyone has, on the lag or pin walk, read as links
-/// that did not load. `cache`, when given, is shared across calls.
+/// that did not load. `gone`: the server answered and has no identity for the
+/// writer. Their account is gone, and no later answer brings links. It only
+/// counts them as loaded: a signature no known key holds is bad, not unchecked
+/// for good, and a pin the entry's keys disagree with is a conflict, which is
+/// all that can be known. The server says it unsigned, so it never makes a key
+/// trusted. `cache`, when given, is shared across calls.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 #[allow(clippy::too_many_arguments)]
 pub fn group_writer_trust(
@@ -2686,10 +2717,12 @@ pub fn group_writer_trust(
     pinned: Option<WriterPin>,
     served: Option<ServedKeys>,
     links: Option<Vec<SuccessionLink>>,
+    gone: bool,
     cache: Option<Arc<SuccessionCache>>,
 ) -> GroupWriterTrust {
     let writer = ServedWriter {
         pinned,
+        gone: gone && served.is_none(),
         served,
         links: links.map(|links| links.into_iter().map(IdentityLink::from).collect()),
     };
@@ -2701,6 +2734,8 @@ pub(crate) struct ServedWriter {
     pub(crate) pinned: Option<WriterPin>,
     pub(crate) served: Option<ServedKeys>,
     pub(crate) links: Option<Vec<IdentityLink>>,
+    /* The server answered and has no identity for them (`served` is `None`). */
+    pub(crate) gone: bool,
 }
 
 /* [`group_writer_trust`] with every kind of link. */
@@ -2713,7 +2748,7 @@ pub(crate) fn writer_trust(
     writer: ServedWriter,
     cache: Option<&SuccessionCache>,
 ) -> GroupWriterTrust {
-    let ServedWriter { pinned, served, links } = writer;
+    let ServedWriter { pinned, served, links, gone } = writer;
     if pinned.as_ref().is_some_and(|pin| pin.trusted_via.as_deref() == Some("")) {
         return GroupWriterTrust::Unchecked;
     }
@@ -2813,7 +2848,7 @@ pub(crate) fn writer_trust(
         (served, links) = (None, None);
         (from_first, to_entry, lag, from_pin) = (None, None, None, None);
     }
-    let links_loaded = served.is_some() && links.is_some();
+    let links_loaded = gone || (served.is_some() && links.is_some());
     let lagging = lag.is_some();
     let mut retired: Vec<Vec<u8>> = vec![];
     match &pinned {
@@ -2893,9 +2928,10 @@ pub(crate) fn writer_trust(
             return GroupWriterTrust::Roster { signer, via: pinned_via, followed: None, links_loaded };
         }
     }
-    // Without what the pin needs checking against, nothing is known to disagree.
+    // Without what the pin needs checking against, nothing is known to disagree. For an account that is
+    // gone nothing more will come: the pin and the entry disagree, never the entry's word instead.
     let (Some(served), Some(_)) = (served, links) else {
-        return GroupWriterTrust::Unchecked;
+        return if gone { GroupWriterTrust::KeyConflict } else { GroupWriterTrust::Unchecked };
     };
     // A legitimate succession, not a conflict: the keys it replaced, from the pinned one on, only
     // ever vouch as retired.
@@ -5162,6 +5198,7 @@ pub(crate) mod tests {
             pinned.map(|keys| WriterPin::of(keys, None)),
             served,
             links,
+            false,
             None,
         );
         group_metadata_integrity(trust, None, statement, envelope, Some(signature))
@@ -5224,6 +5261,7 @@ pub(crate) mod tests {
                 None,
                 served,
                 links,
+                false,
                 None,
             );
             group_metadata_integrity(trust, None, statement.clone(), envelope.clone(), Some(signature))
@@ -5344,6 +5382,7 @@ pub(crate) mod tests {
             Some(f.adult.pinned()).map(|keys| WriterPin::of(keys, None)),
             lag.0.clone(),
             lag.1.clone(),
+            false,
             None,
         );
         assert!(
@@ -5669,6 +5708,7 @@ pub(crate) mod tests {
                 None,
                 Some(who.served_keys()),
                 Some(vec![]),
+                false,
                 None,
             )
         };
@@ -5795,6 +5835,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 None,
+                false,
                 None,
             )
         };
@@ -5810,6 +5851,7 @@ pub(crate) mod tests {
             None,
             None,
             None,
+            false,
             None,
         );
         assert!(matches!(other, GroupWriterTrust::Unchecked));
@@ -6517,6 +6559,7 @@ pub(crate) mod tests {
                 Some(WriterPin::of(f.adult.pinned(), trusted_via)),
                 Some(f.adult.served_keys()),
                 Some(vec![]),
+                false,
                 None,
             )
         };
@@ -6590,6 +6633,7 @@ pub(crate) mod tests {
             Some(f.adult.pinned()).map(|keys| WriterPin::of(keys, None)),
             Some(adult2.served_keys()),
             Some(links),
+            false,
             None,
         );
         // The pin agrees with the entry: the roster's word, the entry's key current, nothing
@@ -6627,6 +6671,7 @@ pub(crate) mod tests {
                 None,
                 Some(adult2.served_keys()),
                 Some(links),
+                false,
                 Some(cache.clone()),
             );
             group_metadata_integrity(
