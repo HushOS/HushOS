@@ -635,8 +635,13 @@ class DamagedItemTest {
         assertEquals(listOf(server.workspace to folder), PendingRotations.of(app).all())
         assertEquals(listOf("inside.txt"), vault.listChildren(refused).map { it.name })
 
-        // The next opening asks for the update too, and doesn't say of the whole folder that its keys are the old ones.
+        // The next opening asks for the update too, and doesn't say of the whole folder that its keys are the old ones. No sync
+        // after it tries again, however long the app runs: only an update helps.
+        var now = 0L
+        vault.owedClock = { now }
         assertEquals(listOf(null), assertThrows(KeysNeedUpdate::class.java) { vault.finishRotations() }.names)
+        now = 24 * 3_600_000L
+        assertFalse(vault.rotationsDue())
 
         server.untaken[refused] = 1
         assertEquals(1, vault.finishRotations())

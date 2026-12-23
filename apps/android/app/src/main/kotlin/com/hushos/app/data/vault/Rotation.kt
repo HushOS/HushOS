@@ -751,7 +751,8 @@ private fun Vault.endedElsewhere(ws: String, rootId: String, target: ULong): Boo
 /*
  * When an owed key change is tried again after a try that didn't finish it: with the next sync, then after the iPhone's pauses
  * (OwedRetry, RotationsOwed.swift), the last of them for as long as it stays owed. What an answer from the server won't mend
- * gets one more try after the longest pause, and what doesn't open here none: both wait for the app's next start then.
+ * gets one more try after the longest pause, and what doesn't open here, or takes a newer version of the app, none: they wait for
+ * the app's next start then.
  */
 internal class OwedRetry {
     private var failures = 0
@@ -762,7 +763,7 @@ internal class OwedRetry {
 
     fun failed(error: Throwable, now: Long) {
         next = when {
-            error is ItemUnreadable || error is RotationStuck || error is NewerFormat -> Long.MAX_VALUE
+            error is ItemUnreadable || error is RotationStuck || error is RotationOutdated || error is NewerFormat -> Long.MAX_VALUE
             passes(error) -> now + PAUSES_MS[minOf(failures++, PAUSES_MS.lastIndex)]
             answered -> Long.MAX_VALUE
             else -> { answered = true; now + PAUSES_MS.last() }
