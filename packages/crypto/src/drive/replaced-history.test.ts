@@ -348,7 +348,9 @@ test('a list by a member who has left stays with the entry that names it, and is
 test('what the kept entry says holds for one left without an envelope too, whoever signed its list', async () => {
     const of = await file();
     of.past.entries[0]!.keyEnvelope = null;
-    const verdict = await judge(of, { here: () => false });
+    // The key itself is kept as well, as one the file had.
+    const had = [of.old, of.first].map(({ key, epoch }) => ({ key, epoch }));
+    const verdict = await judge(of, { had, here: () => false });
     const { confirms } = await after(of, verdict, [], () => null);
     expect(await confirms(of.versions[0]!, of.first, [])).toBe('confirmed');
 });
