@@ -617,6 +617,16 @@ public struct SignInStep: Sendable, Equatable {
         draft.method = method
     }
 
+    /* The way on screen was picked under Use another way: Back goes to that list. False once the way the step opened on is gone. */
+    public var picked: Bool { opening.map { shown != $0 } ?? false }
+    /* The way the step opened on, while it is still offered. */
+    private var opening: StepMethod? { offered.first.flatMap { methods.contains($0) ? $0 : nil } }
+
+    /* Back to the list, as it was opened over the first way. Nothing is asked again by it. */
+    public mutating func unpick() {
+        if let opening { choose(opening) }
+    }
+
     /* The app's code as its field holds it now. True when its sixth digit just came: nothing but signing in hangs on it, so it sends itself. */
     public mutating func typed(code text: String) -> Bool {
         let code = StepDraft.code(text)

@@ -458,7 +458,7 @@ fun SignInStepScreen(model: DriveViewModel, challenge: com.hushos.core.StepChall
     }
 
     /* Use another way: the list of the others is the page. A refusal, or a way taken away, puts it away: the field it shows is the news. */
-    var choosing by remember(challenge.token, method, step.refusals) { mutableStateOf(false) }
+    var choosing by remember(challenge.token, step.methods, step.refusals) { mutableStateOf(false) }
     // With one way left there is nothing to choose: never a list with no way back out of it.
     val listing = choosing && step.others.isNotEmpty()
 
@@ -495,8 +495,17 @@ fun SignInStepScreen(model: DriveViewModel, challenge: com.hushos.core.StepChall
         }
     }
 
-    /* Back from the list is the way it was opened over; from there it is the password. */
-    fun back() { if (listing) choosing = false else model.cancelStep() }
+    /* Back from a way picked in the list is the list; from the list, the way it was opened over; from the first way, the password. */
+    fun back() = when {
+        listing -> choosing = false
+        step.picked -> {
+            // The way is left, so a request it made to another device goes too; coming back to that way asks nothing by itself.
+            model.stepAsk.stop()
+            step = step.unpicked()
+            choosing = true
+        }
+        else -> model.cancelStep()
+    }
     BackHandler(enabled = !busy, onBack = ::back)
     val free = !busy && !asking
     Column(Modifier.fillMaxSize().background(alpine.ground).safeDrawingPadding().imePadding()) {
@@ -511,7 +520,7 @@ fun SignInStepScreen(model: DriveViewModel, challenge: com.hushos.core.StepChall
                 modifier = Modifier.fillMaxWidth().background(alpine.warningSoft, RoundedCornerShape(16.dp)).padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S3)
                     .semantics { liveRegion = LiveRegionMode.Polite },
             )
-            if (listing) WayRows(step.others, free) { typed(step.draft.copy(method = it)) }
+            if (listing) WayRows(step.others, free) { choosing = false; typed(step.draft.copy(method = it)) }
             else {
                 StepFields(
                     step.methods, step.draft, { next ->

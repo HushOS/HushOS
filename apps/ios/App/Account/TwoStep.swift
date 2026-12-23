@@ -366,12 +366,12 @@ struct SignInStepView: View {
         .onAppear(perform: start)
         // A refusal, or a way taken away, puts the list away: the field it shows is the news.
         .onChange(of: step.refusals) { choosing = false }
-        .onChange(of: step.shown) { choosing = false }
+        .onChange(of: step.methods) { choosing = false }
         .navigationBarTitleDisplayMode(.inline)
-        // Back from the list is the way it was opened over; from there it is the password.
-        .navigationBarBackButtonHidden(busy || listing)
+        // Back from a way picked in the list is the list; from the list, the way it was opened over; from the first way, the password.
+        .navigationBarBackButtonHidden(busy || listing || step.picked)
         .toolbar {
-            if listing { ToolbarItem(placement: .topBarLeading) { Button("Back", systemImage: "chevron.backward") { choosing = false } } }
+            if listing || step.picked, !busy { ToolbarItem(placement: .topBarLeading) { Button("Back", systemImage: "chevron.backward") { back() } } }
         }
         // Left (answered, started again, timed out): nothing goes on asking behind a screen that is gone.
         .onDisappear { asking.stop() }
@@ -385,6 +385,17 @@ struct SignInStepView: View {
 
     private var again: some View {
         Button { model.cancelStep() } label: { Text("Start again").frame(minHeight: Theme.control).contentShape(Rectangle()) }
+    }
+
+    private func back() {
+        if listing {
+            choosing = false
+        } else {
+            // The way is left, so a request it made to another device goes too; coming back to that way asks nothing by itself.
+            asking.stop()
+            step.unpick()
+            choosing = true
+        }
     }
 
     /* The other ways, in the server's order, each with what it needs. A request made to another device goes on meanwhile. */

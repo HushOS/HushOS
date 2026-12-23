@@ -219,6 +219,14 @@ data class SignInStep(
     /* Behind Use another way, in the server's order. */
     val others: List<StepMethod> get() = methods.filter { it != shown }
 
+    /* The way the step opened on, while it is still offered. */
+    private val opening: StepMethod? get() = challenge.methods.firstOrNull()?.takeIf { it in methods }
+    /* The way on screen was picked under Use another way: Back goes to that list. False once the way the step opened on is gone. */
+    val picked: Boolean get() = opening != null && shown != opening
+
+    /* Back to the list, as it was opened over the first way. Nothing is asked again by it. */
+    fun unpicked() = opening?.let { typed(draft.copy(method = it)) } ?: this
+
     fun typed(next: StepDraft) = copy(draft = next, fieldError = "", lost = null)
 
     /* The press that asks another device: what the last answer came to is no longer said, as after any other press. */
