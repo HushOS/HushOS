@@ -95,6 +95,14 @@ export interface TreeMirror {
     savedWorkspace?(userId: string): Promise<WorkspaceView | null>;
     keepWorkspace?(userId: string, view: WorkspaceView, database?: DatabaseId): Promise<void>;
     forgetWorkspace?(userId: string): Promise<void>;
+    /*
+     * The workspace's photo index as `keepPhotoIndex` was given it, sealed; null when there is none.
+     * It goes with the rows it is a copy of: with `clear`, and with the database. `confirmedOnly`: as
+     * for `confirmed`, a family folder's.
+     */
+    photoIndex?(workspaceId: string, confirmedOnly?: boolean): Promise<Uint8Array | null>;
+    /* Kept only beside the workspace's rows, and only in the `database` they were written to. */
+    keepPhotoIndex?(workspaceId: string, sealed: Uint8Array, database: DatabaseId): Promise<void>;
 }
 /* Null for one an earlier version of the app made. */
 export type DatabaseId = string | null;
@@ -121,6 +129,8 @@ const isSavedWorkspace = (key: string) => key.startsWith(SAVED_WORKSPACE);
  * (`TreeMirror.database`).
  */
 const MADE = SAVED_WORKSPACE;
+/* A workspace's photo index, in a record like those. */
+const PHOTO_INDEX = `${SAVED_WORKSPACE}photos:`;
 const made = (): CursorRecord => ({ workspaceId: MADE, cursor: 0, made: crypto.randomUUID() });
 
 interface Schema extends DBSchema {
@@ -142,6 +152,8 @@ type CursorRecord = {
     view?: WorkspaceView;
     /* Only on `MADE`; none in a database an earlier version of the app made. */
     made?: string;
+    /* Only on a photo index's record (`PHOTO_INDEX`). */
+    photos?: Uint8Array;
 };
 
 /*
@@ -185,6 +197,7 @@ async function clearWorkspace(
         }
     }
     await cursors.delete(workspaceId);
+    await cursors.delete(PHOTO_INDEX + workspaceId);
 }
 
 /*
@@ -336,6 +349,28 @@ export function createIndexedDbMirror(
         async forgetWorkspace(userId) {
             await (await open.existing())?.delete('cursors', SAVED_WORKSPACE + userId);
         },
+        async photoIndex(workspaceId, confirmedOnly) {
+            const db = await open.existing();
+            if (!db) return null;
+            const { store } = db.transaction('cursors');
+            const [record, kept] = await Promise.all([
+                store.get(workspaceId),
+                store.get(PHOTO_INDEX + workspaceId),
+            ]);
+            if (!record || (confirmedOnly && !record.confirmed)) return null;
+            return kept?.photos ?? null;
+        },
+        async keepPhotoIndex(workspaceId, sealed, database) {
+            const tx = (await open.existing())?.transaction('cursors', 'readwrite');
+            if (!tx) return;
+            if (!(await another(database, tx.store)) && (await tx.store.getKey(workspaceId)))
+                await tx.store.put({
+                    workspaceId: PHOTO_INDEX + workspaceId,
+                    cursor: 0,
+                    photos: sealed,
+                });
+            await tx.done;
+        },
     };
 }
 
@@ -346,6 +381,7 @@ export function createMemoryMirror(): TreeMirror {
     const deleted = new Map<string, Set<string>>();
     const saved = new Map<string, WorkspaceView>();
     const confirmedAt = new Set<string>();
+    const photos = new Map<string, Uint8Array>();
     let made = crypto.randomUUID();
     return {
         async database() {
@@ -400,11 +436,13 @@ export function createMemoryMirror(): TreeMirror {
                 deleted.clear();
                 saved.clear();
                 confirmedAt.clear();
+                photos.clear();
                 made = crypto.randomUUID();
             } else {
                 cursors.delete(workspaceId);
                 confirmedAt.delete(workspaceId);
                 deleted.delete(workspaceId);
+                photos.delete(workspaceId);
             }
         },
         async workspaces() {
@@ -419,6 +457,15 @@ export function createMemoryMirror(): TreeMirror {
         },
         async forgetWorkspace(userId) {
             saved.delete(userId);
+        },
+        async photoIndex(workspaceId, confirmedOnly) {
+            if (!cursors.has(workspaceId) || (confirmedOnly && !confirmedAt.has(workspaceId)))
+                return null;
+            return photos.get(workspaceId) ?? null;
+        },
+        async keepPhotoIndex(workspaceId, sealed, database) {
+            if (database === made && cursors.has(workspaceId))
+                photos.set(workspaceId, sealed.slice());
         },
     };
 }

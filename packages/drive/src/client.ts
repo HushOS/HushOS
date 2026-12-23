@@ -16,6 +16,7 @@ import type {
 } from '@hushos/crypto';
 import { checkName, DRIVE_ENVELOPE_SUITE, PHOTO_ATTRIBUTE } from '@hushos/crypto/drive';
 import { newId } from '@hushos/crypto/ids';
+import type { OpenedPhoto } from '@hushos/crypto/photo';
 import {
     OLDER_LIST,
     REPAIRABLE_LISTS,
@@ -42,7 +43,7 @@ import {
 import { CREATED_METADATA_VERSION } from '@hushos/crypto/made';
 import { COLOUR_ATTRIBUTE, toColour } from './colour';
 import { createMakersLinks } from './add-links-client';
-import type { TreeMirror } from './mirror';
+import type { DatabaseId, TreeMirror } from './mirror';
 import type { OwedPhoto } from './transfers';
 import { foldersOver, openersOf, type Noted, type Opener } from './openers';
 import {
@@ -1806,6 +1807,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * a pull still on its way must not write the tree back. Where another tab signed out and this
      * one hasn't heard, the write is refused and the pull fails (TreeMirror.apply).
      */
+    /* The mirror's database the last pull wrote to. */
+    let pulledInto: DatabaseId | undefined;
     /* What the workspace's own feed last said of it; unset until it did. */
     let keptWaiting: boolean | undefined;
     function saidKept(workspaceId: string, page: ChangeFeed) {
@@ -1829,6 +1832,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const confirming = options.confirms?.() === true;
             // The one mirror this whole pull is for: deleted meanwhile, the pull ends there.
             const database = await mirror.database();
+            pulledInto = database;
             let mirrored = await mirror.cursor(workspaceId);
             // Another tab's pull put the device's copy past what this catalogue filed: what it
             // brought may re-key what this tab's worker holds, so writes wait until it is filed.
@@ -4102,14 +4106,38 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         return photo?.state === 'open' && photo.own ? photo.details : null;
     }
     async function openPhotoOf(node: DriveNode) {
-        const photo = node.metadata?.attributes?.[PHOTO_ATTRIBUTE];
-        const version = node.currentVersion;
-        if (!photo || !version) return null;
-        const { photos } = await rpc('driveOpenPhotos', {
-            workspaceId: node.workspaceId,
-            files: [{ nodeId: node.id, version: versionEnvelopeOf(version), photo }],
+        return (await openPhotos([node]))[0] ?? null;
+    }
+    /*
+     * What the files' `photo` values say, whoever sealed them, in the order given: null for a file
+     * without one, and for one that couldn't be asked about here. All of one workspace.
+     */
+    async function openPhotos(nodes: readonly DriveNode[]): Promise<(OpenedPhoto | null)[]> {
+        const asked = nodes.flatMap((node) => {
+            const photo = node.metadata?.attributes?.[PHOTO_ATTRIBUTE];
+            const version = node.currentVersion;
+            return photo && version
+                ? [{ nodeId: node.id, version: versionEnvelopeOf(version), photo }]
+                : [];
         });
-        return photos[0] ?? null;
+        if (!asked.length) return nodes.map(() => null);
+        const { photos } = await rpc('driveOpenPhotos', {
+            workspaceId: nodes[0]!.workspaceId,
+            files: asked,
+        });
+        const opened = new Map(asked.map(({ nodeId }, index) => [nodeId, photos[index] ?? null]));
+        return nodes.map(({ id }) => opened.get(id) ?? null);
+    }
+    /*
+     * This device's sealed copy of what Photos draws (photos.ts), beside the rows it is of: a family
+     * folder's is answered only where the folder itself may be drawn before the server is asked.
+     */
+    async function keptPhotoIndex(workspaceId: string) {
+        return (await options.mirror?.photoIndex?.(workspaceId, Boolean(options.view))) ?? null;
+    }
+    async function keepPhotoIndex(workspaceId: string, sealed: Uint8Array) {
+        if (catalogueWorkspace === workspaceId && pulledInto !== undefined)
+            await options.mirror?.keepPhotoIndex?.(workspaceId, sealed, pulledInto);
     }
     /*
      * Whether a file's record says when or where its photo was taken and `said`, of the bytes that are to
@@ -7279,6 +7307,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         heldBack.clear();
         catalogueWorkspace = null;
         catalogueCursor = 0;
+        pulledInto = undefined;
         registry = null;
         setCatalogueState({ phase: 'idle', pulled: 0, opened: 0, error: null });
     }
@@ -7371,6 +7400,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         opensNowhere,
         copyFile,
         photoOf,
+        openPhotos,
+        keptPhotoIndex,
+        keepPhotoIndex,
         takesOut,
         payPhoto,
         copyTree,
@@ -7423,6 +7455,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         subscribeCatalogue,
         get catalogueState() {
             return catalogueState;
+        },
+        /* Whether the server refused this account the workspace: nothing of it may stay on screen. */
+        get withdrawn() {
+            return withdrawn;
         },
         localListing,
         settledListing,

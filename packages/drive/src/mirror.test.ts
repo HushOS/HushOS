@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { openDB } from 'idb';
+import { deleteDB, openDB } from 'idb';
 import { describe, expect, test } from 'vitest';
 import type { NodeChange, NodeView, WorkspaceView } from './api';
 import { createIndexedDbMirror, createMemoryMirror, MirrorWiped, type TreeMirror } from './mirror';
@@ -199,4 +199,60 @@ describe('a mirror an older version of the app wrote', () => {
         expect(await mirror.cursor(WS)).toBe(0);
         expect(await held(mirror)).toEqual({});
     });
+});
+
+describe.each([
+    ['in memory', () => createMemoryMirror()],
+    ['in IndexedDB', () => createIndexedDbMirror(`mirror-${Math.random()}`)],
+])('the photo index beside the rows, %s', (_, make) => {
+    const sealed = Uint8Array.of(1, 2, 3);
+    async function withRows() {
+        const mirror = make();
+        const database = await mirror.database();
+        await mirror.apply(WS, 0, [put('root', null, 1, 'folder')], 1, database, true);
+        return { mirror, database };
+    }
+
+    test('is kept for its own workspace, and counts as none', async () => {
+        const { mirror, database } = await withRows();
+        await mirror.keepPhotoIndex!(WS, sealed, database);
+        expect(Array.from((await mirror.photoIndex!(WS))!)).toEqual([1, 2, 3]);
+        expect(await mirror.photoIndex!('another')).toBeNull();
+        expect(await mirror.workspaces()).toEqual([WS]);
+    });
+
+    test('goes with the rows it is a copy of, and isn’t kept without them', async () => {
+        const { mirror, database } = await withRows();
+        await mirror.keepPhotoIndex!(WS, sealed, database);
+        await mirror.clear(WS);
+        expect(await mirror.photoIndex!(WS)).toBeNull();
+        // Sealed before the rows went, written after: the server refused the folder meanwhile.
+        await mirror.keepPhotoIndex!(WS, sealed, database);
+        await mirror.apply(WS, 0, [put('root', null, 1, 'folder')], 1, database, true);
+        expect(await mirror.photoIndex!(WS)).toBeNull();
+    });
+
+    test('is answered as confirmed only while the rows are', async () => {
+        const { mirror, database } = await withRows();
+        await mirror.keepPhotoIndex!(WS, sealed, database);
+        expect(await mirror.photoIndex!(WS, true)).not.toBeNull();
+        await mirror.apply(WS, 1, [put('a', 'root', 2)], 2, database);
+        expect(await mirror.photoIndex!(WS, true)).toBeNull();
+        expect(await mirror.photoIndex!(WS)).not.toBeNull();
+    });
+});
+
+test('a photo index sealed before a sign-out makes no database after it, and is in no other', async () => {
+    const name = `mirror-${Math.random()}`;
+    const mirror = createIndexedDbMirror(name);
+    const database = await mirror.database();
+    await mirror.apply(WS, 0, [put('root', null, 1, 'folder')], 1, database);
+    await deleteDB(name);
+    await mirror.keepPhotoIndex!(WS, Uint8Array.of(1), database);
+    expect(await mirror.photoIndex!(WS)).toBeNull();
+    expect((await indexedDB.databases()).map((held) => held.name)).not.toContain(name);
+    // Somebody signs in again, on the same workspace: the rows are new, and so is the database.
+    await mirror.apply(WS, 0, [put('root', null, 1, 'folder')], 1, await mirror.database());
+    await mirror.keepPhotoIndex!(WS, Uint8Array.of(1), database);
+    expect(await mirror.photoIndex!(WS)).toBeNull();
 });
