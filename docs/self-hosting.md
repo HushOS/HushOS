@@ -2634,6 +2634,12 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
+#### Earlier versions in a key change (`20261223032616_past_keys`)
+
+- Adds `drive_history_keys` and `drive_replaced_history`, three columns to `file_versions`, and three triggers on `file_versions` and `drive_nodes`. No row is read or rewritten.
+- Writes of `workspaces` and `drive_nodes`, and every use of `file_versions`, wait until drizzle's single transaction commits: milliseconds.
+- Containers of the previous release can run beside the new ones. Turn on `DRIVE_PAST_KEYS_ENABLED` only once none is left, and read [Earlier versions in a key change](#earlier-versions-in-a-key-change) first: after that, go forward, not back.
+
 #### A private note on a link (`20261223032212_link_note`)
 
 - Adds the column `note_envelope` to `drive_links`, empty for every link there is, and clears it with the rest when a link ends. No row is read or rewritten. It waits at most five seconds for its lock (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
@@ -2692,12 +2698,6 @@ To roll back to the previous release:
 - The new table's foreign keys hold off writes to `workspaces`, `drive_nodes` and `users` until the migration commits: milliseconds, since the table is empty. Each waits at most five seconds (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
 - The worker is what empties such a link once its end date has passed: it looks once a minute (`drive.end-add-links`). The web server only refuses it, so while the worker is down the row keeps what it held.
 - Rolling back can leave the table: the previous release never reads it.
-
-#### Earlier versions in a key change (`20261223020813_past_keys`)
-
-- Adds `drive_history_keys` and `drive_replaced_history`, three columns to `file_versions`, and three triggers on `file_versions` and `drive_nodes`. No row is read or rewritten.
-- Writes of `workspaces` and `drive_nodes`, and every use of `file_versions`, wait until drizzle's single transaction commits: milliseconds.
-- Containers of the previous release can run beside the new ones. Turn on `DRIVE_PAST_KEYS_ENABLED` only once none is left, and read [Earlier versions in a key change](#earlier-versions-in-a-key-change) first: after that, go forward, not back.
 
 #### Stored account keys sealed (`20261222053518_account_key_seal`)
 
