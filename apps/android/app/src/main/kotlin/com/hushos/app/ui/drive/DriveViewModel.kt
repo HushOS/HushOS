@@ -2215,7 +2215,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         notifyUntilRead(if (gone.size == 1) "“${gone[0]}” is no longer shared with you, so this phone removed it." else "${gone.size} items are no longer shared with you, so this phone removed them.")
     }
 
-    /* The app came to the front: changes are picked up now rather than at the next tick. */
     /*
      * The app starts or comes to the front: a server that no longer served this version is asked again, and what waited for that
      * goes on once it does (AppUpdate, TransferQueue.goOn).
@@ -2228,6 +2227,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
+    /* The app came to the front: changes are picked up now rather than at the next tick. */
     fun onForeground() = viewModelScope.launch {
         if (state.value.gate != Gate.SIGNED_IN || vault == null) return@launch
         askAboutUpdate()
