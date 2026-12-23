@@ -58,7 +58,10 @@ vi.mock('@/lib/drive/drive', () => {
         addLinks: async () => ({ links: grants.adding, undo: grants.undo }),
         addLinkTitles: async () => [],
         // The write gate: behind until somebody waited for the feed.
-        awaitFeed: async () => void (grants.behind = false),
+        awaitFeed: async () => {
+            await new Promise<void>((resolve) => setTimeout(resolve));
+            grants.behind = false;
+        },
         stopAddLink: async (_workspace: string, linkId: string) => {
             if (grants.behind) throw new Error('Still catching up.');
             grants.adding = grants.adding.filter((link) => (link as { id: string }).id !== linkId);

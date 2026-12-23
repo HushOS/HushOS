@@ -49,7 +49,10 @@ vi.mock('@tanstack/react-router', () => ({
 }));
 vi.mock('@/lib/drive/drive', () => ({
     clientFor: () => ({
-        awaitFeed: async () => void (feed.behind = false),
+        awaitFeed: async () => {
+            await new Promise<void>((resolve) => setTimeout(resolve));
+            feed.behind = false;
+        },
         stopAddLink: async (...args: unknown[]) => {
             if (feed.behind) throw new Error('Still catching up.');
             return stopAddLink(...args);

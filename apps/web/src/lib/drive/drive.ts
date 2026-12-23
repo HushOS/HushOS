@@ -10,7 +10,6 @@ import {
     type NodeKind,
 } from '@hushos/drive/client';
 import { ROOT_LABEL } from '@hushos/drive/protocol';
-import { WriteRefused } from '@hushos/drive/write-gate';
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useSyncExternalStore } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
@@ -530,13 +529,13 @@ export async function trashNodes(
 ) {
     const parts = heldToSession(trashParts, stands);
     // First of all, before anything is read of what is to go (lib/drive/as-shown.ts).
-    const { left, changed } = await asShown(nodes, {
+    const { left, held } = await asShown(nodes, {
         clientFor,
         refuse: parts.refuse,
         above: parts.ancestorsOf,
     });
     const result = await trashBatch(left, parts, onMoved);
-    return { ...result, error: result.error ?? (changed.length ? new WriteRefused() : null) };
+    return { ...result, error: result.error ?? held[0]?.error ?? null };
 }
 export function restoreNodes(
     nodes: DriveNode[],

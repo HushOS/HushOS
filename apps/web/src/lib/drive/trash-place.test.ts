@@ -1,7 +1,7 @@
 import { DriveApiError } from '@hushos/drive/api';
 import type { DriveNode, TrashItem } from '@hushos/drive/client';
 import { MAX_TRASH_BATCH } from '@hushos/drive/protocol';
-import { ROW_UNSETTLED } from '@hushos/drive/write-gate';
+import { ROW_UNSETTLED, STILL_CATCHING_UP, WriteRefused } from '@hushos/drive/write-gate';
 import { describe, expect, test } from 'vitest';
 import { createSpaceRegistry, FAMILY_NOT_ACCEPTED, FOLDER_GONE } from './space-registry';
 import {
@@ -85,7 +85,7 @@ function setup(groupId: string | null) {
          */
         gateWait: async () => {},
         /* The wait for the feed before a run starts, and what another device changed by the end of it. */
-        feed: async () => {},
+        feed: async (_at: string) => {},
         elsewhere: new Set<string>(),
         /* How often it was asked for. */
         asked: 0,
@@ -98,9 +98,12 @@ function setup(groupId: string | null) {
         return {
             close() {},
             knows: () => false,
-            changedSince: async (_at: string, shown: { id: string }[]) => {
+            awaitFeed: async (at: string) => {
+                await state.feed(at);
+                return true;
+            },
+            changedSince: (_at: string, shown: { id: string }[]) => {
                 state.asked++;
-                await state.feed();
                 return new Set(shown.map(({ id }) => id).filter((id) => state.elsewhere.has(id)));
             },
             // As packages/drive client.ts restore: asked again after the wrap, right before the request.
@@ -227,6 +230,22 @@ describe('a run that starts while the feed is on its way', () => {
             `family list root-${FAMILY}`,
             `family restore homeless to root-${FAMILY}`,
         ]);
+    });
+
+    test('a folder whose feed doesn’t come in time stays, all of it, though it catches up while the rest goes', async () => {
+        const { sent, state, run, place } = setup(GROUP);
+        state.feed = async (at) => {
+            if (at === PHOTOS) throw new WriteRefused(STILL_CATCHING_UP);
+        };
+        const picked = () => [row('a'), row('c', { workspaceId: PHOTOS })];
+        const { gone, error } = await run.purge(picked());
+        expect(gone).toEqual([key('a')]);
+        expect((error as Error).message).toBe(STILL_CATCHING_UP);
+        const { failed } = await restoreAll(picked(), place, run);
+        expect(
+            failed.map(({ item, error: why }) => [item.node.id, (why as Error).message]),
+        ).toEqual([['c', STILL_CATCHING_UP]]);
+        expect(sent).toEqual([`family purgeMany ${FAMILY} a`, `family restoreMany ${FAMILY} a`]);
     });
 
     test('signed out, or the family refused, while it waits: nothing is sent', async () => {

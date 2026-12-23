@@ -91,8 +91,11 @@ beforeEach(() => {
             client: {
                 close() {},
                 knows: () => false,
-                changedSince: async (at: string, shown: DriveNode[]) => {
+                awaitFeed: async () => {
                     await feed();
+                    return true;
+                },
+                changedSince: (at: string, shown: DriveNode[]) => {
                     return new Set(
                         shown.flatMap(({ id }) => (elsewhere.has(`${at} ${id}`) ? [id] : [])),
                     );

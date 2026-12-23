@@ -80,7 +80,7 @@ beforeEach(() => {
         client: {
             close() {},
             knows: () => false,
-            changedSince: async () => new Set(),
+            awaitFeed: async () => false,
             purgeMany: async (_at: string, ids: string[]) => {
                 world.sent.push(...ids);
                 return { results: ids.map((id) => ({ id, status: 'purged' })) };

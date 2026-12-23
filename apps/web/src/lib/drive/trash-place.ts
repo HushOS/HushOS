@@ -1,7 +1,6 @@
 import { DriveApiError } from '@hushos/drive/api';
 import type { DriveClient, DriveNode, TrashItem } from '@hushos/drive/client';
 import { MAX_TRASH_BATCH, TRASH_RETENTION_DAYS } from '@hushos/drive/protocol';
-import { WriteRefused } from '@hushos/drive/write-gate';
 import { asShown } from '@/lib/drive/as-shown';
 import { FOLDER_GONE, type createSpaceRegistry } from '@/lib/drive/space-registry';
 import { purgeBatch, restoreBatch, SESSION_OVER } from '@/lib/drive/trash-batch';
@@ -72,6 +71,7 @@ type Client = Pick<
     | 'listFolder'
     | 'restoreMany'
     | 'purgeMany'
+    | 'awaitFeed'
     | 'changedSince'
 >;
 type Spaces = Pick<
@@ -91,9 +91,11 @@ export type TrashRun = {
     stands: () => boolean;
     /*
      * First of all in a run (`purge` asks it itself): waits a moment for the feed, and says which of these
-     * go on, and which another device changed since they were listed (lib/drive/as-shown.ts).
+     * go on, and which stay and why (lib/drive/as-shown.ts).
      */
-    asShown: (items: TrashItem[]) => Promise<{ left: TrashItem[]; changed: TrashItem[] }>;
+    asShown: (
+        items: TrashItem[],
+    ) => Promise<{ left: TrashItem[]; held: { item: TrashItem; error: unknown }[] }>;
     /* Puts one item back where it was. */
     restore: (item: TrashItem) => Promise<unknown>;
     /* The place's top folder as the server has it now, to put items in. */
@@ -179,7 +181,7 @@ export function trashRun(
     };
     const shown = async (items: TrashItem[]) => {
         const of = new Map(items.map((item) => [item.node, item]));
-        const { left, changed } = await asShown(
+        const { left, held } = await asShown(
             items.map((item) => item.node),
             {
                 clientFor: spaces.clientFor,
@@ -189,7 +191,7 @@ export function trashRun(
         );
         return {
             left: left.map((node) => of.get(node)!),
-            changed: changed.map((node) => of.get(node)!),
+            held: held.map(({ node, error }) => ({ item: of.get(node)!, error })),
         };
     };
     return {
@@ -215,7 +217,7 @@ export function trashRun(
             return { failed };
         },
         purge: async (picked, onGone) => {
-            const { left: items, changed } = await shown(picked);
+            const { left: items, held } = await shown(picked);
             const gone: string[] = [];
             let why: unknown = null;
             for (const folder of perFolder(items)) {
@@ -225,7 +227,7 @@ export function trashRun(
                 gone.push(...result.gone.map(folder.keyOf));
                 why ??= result.error;
             }
-            return { gone, error: why ?? (changed.length ? new WriteRefused() : null) };
+            return { gone, error: why ?? held[0]?.error ?? null };
         },
     };
 }
@@ -311,16 +313,13 @@ export async function restoreAll(
         done?: (settled: number) => void;
     } = {},
 ) {
-    const { left: items, changed } = await run.asShown(listed);
-    if (changed.length) on.done?.(changed.length);
+    const { left: items, held } = await run.asShown(listed);
+    if (held.length) on.done?.(held.length);
     const picked = keysOf(items);
     const byKey = new Map(items.map((item) => [trashKey(item.node), item]));
     const toTop = items.filter((item) => homeless(item, picked));
     const inPlace = items.filter((item) => !homeless(item, picked));
-    const failed: { item: TrashItem; error: unknown }[] = changed.map((item) => ({
-        item,
-        error: new WriteRefused(),
-    }));
+    const failed: { item: TrashItem; error: unknown }[] = [...held];
     const moved: TrashItem[] = [];
     if (inPlace.length) {
         const result = await run.restoreMany(inPlace, (back) => {

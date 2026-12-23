@@ -3620,6 +3620,11 @@ describe('a press while the feed is on its way', () => {
         await expect.poll(() => client.writeRefusal(WS, null)).not.toBeNull();
         return { ...made, arrive: feed.release };
     }
+    /* What a press does first: waits, and then asks at once what changed. */
+    const pressed = async (client: ReturnType<typeof tab>, shown: DriveNode[]) => {
+        await client.awaitFeed(WS, { items: shown.map(({ id }) => id) });
+        return client.changedSince(WS, shown);
+    };
     const settled = async (work: Promise<unknown>) => {
         let done = false;
         void work.then(
@@ -3630,11 +3635,11 @@ describe('a press while the feed is on its way', () => {
         return done;
     };
 
-    test('it waits for the feed, and names only what another device changed since it was listed', async () => {
+    test('it waits for the feed, and names only what changed since it was listed', async () => {
         const s = shelves();
         const shown = ['a.md', 'b.md', 'p0'].map((id) => listed(s, id));
         const { client, sent, arrive } = await opening(s, () => s.rename('b.md', 'other.md'));
-        const changed = client.changedSince(WS, shown);
+        const changed = pressed(client, shown);
         expect(await settled(changed)).toBe(false);
         arrive();
         expect([...(await changed)]).toEqual(['b.md']);
@@ -3675,7 +3680,7 @@ describe('a press while the feed is on its way', () => {
             s.rename('b.md', 'needed.md');
             s.trash('b.md');
         });
-        const changed = client.changedSince(WS, shown);
+        const changed = pressed(client, shown);
         expect(await settled(changed)).toBe(false);
         arrive();
         expect([...(await changed)]).toEqual(['b.md']);
@@ -3686,46 +3691,29 @@ describe('a press while the feed is on its way', () => {
         const shown = ['a.md', 'b.md'].map((id) => listed(s, id));
         s.rename('b.md', 'other.md');
         const { client, arrive } = await heardOf(s, () => s.rename('p0', 'elsewhere.jpg'));
-        const changed = client.changedSince(WS, shown);
+        const changed = pressed(client, shown);
         arrive();
         expect([...(await changed)]).toEqual(['b.md']);
     });
 
-    test('this session’s own changes are no other device’s, whenever their answers come', async () => {
+    test('a change of this session’s own hides none of another device’s under it', async () => {
         const s = shelves();
         const made = await builtTab(s, { graceMs: 60_000 });
         const { client, api, base } = made;
-        const shown = ['a.md', 'b.md', 'notes.md'].map((id) => listed(s, id));
-        /* A link made: it takes the item to a new number, which its row on screen doesn't have yet. */
-        const linking = (id: string) => {
-            const reply = gated<never>();
-            base.createLink = async () => {
-                s.rename(id, id);
-                const { changeSeq } = s.rows.get(id)!.node;
-                return reply.after(async () => ({ link: { id: 'made' }, changeSeq }) as never);
-            };
-            const answered = api.createLink(WS, id, {} as never);
-            return async () => {
-                reply.release();
-                await answered;
-            };
+        const shown = ['a.md', 'b.md'].map((id) => listed(s, id));
+        // Edited elsewhere, and then given a link here: the feed names the link's number alone.
+        s.rename('b.md', 'other.md');
+        base.createLink = async () => {
+            s.rename('b.md', 'other.md');
+            const { changeSeq } = s.rows.get('b.md')!.node;
+            return { link: { id: 'made' }, changeSeq } as never;
         };
-        await api.createFolders(WS, [{ id: 'made', parentId: 'root' }] as never);
-        // Taken in from the feed before its own answer came, long before the press.
-        const first = linking('a.md');
-        await expect.poll(() => s.rows.get('a.md')!.node.changeSeq).not.toBe(shown[0]!.changeSeq);
-        await client.changesSince(WS, 0);
-        await client.catchUp();
-        await first();
-        // And one still on its way when the press comes.
-        const second = linking('b.md');
-        await expect.poll(() => s.rows.get('b.md')!.node.changeSeq).not.toBe(shown[1]!.changeSeq);
-        const { arrive } = await behind(s, made, () => s.rename('notes.md', 'elsewhere.md'));
-        const changed = client.changedSince(WS, shown);
+        await api.createLink(WS, 'b.md', {} as never);
+        const { arrive } = await behind(s, made, () => s.rename('p0', 'elsewhere.jpg'));
+        const changed = pressed(client, shown);
         expect(await settled(changed)).toBe(false);
-        await second();
         arrive();
-        expect([...(await changed)]).toEqual(['notes.md']);
+        expect([...(await changed)]).toEqual(['b.md']);
     });
 
     test('a row filed and not opened yet counts as it was filed', async () => {
@@ -3762,7 +3750,7 @@ describe('a press while the feed is on its way', () => {
         const since = s.rows.get('f1599')!.node.changeSeq!;
         s.file('new.md', 'root');
         await client.changesSince(WS, since);
-        const changed = client.changedSince(WS, [shown]);
+        const changed = pressed(client, [shown]);
         expect(await settled(changed)).toBe(false);
         rest.release();
         expect([...(await changed)]).toEqual(['f1599']);
@@ -3771,19 +3759,21 @@ describe('a press while the feed is on its way', () => {
         await building;
     });
 
-    test('a feed that doesn’t come holds the press for five seconds, however much was picked, and the gate says why', async () => {
+    test('a feed that doesn’t come ends the press after five seconds, in the gate’s words', async () => {
         const s = shelves();
         const shown = ['a.md', 'b.md'].map((id) => listed(s, id));
         const { client, sent, arrive } = await opening(s);
         vi.useFakeTimers();
         try {
-            let after = 0;
-            void client.changedSince(WS, shown).then((changed) => (after = 1 + changed.size));
+            let ended = '';
+            void client.awaitFeed(WS).catch((error: Error) => (ended = error.message));
             await vi.advanceTimersByTimeAsync(4_900);
-            expect(after).toBe(0);
+            expect(ended).toBe('');
             await vi.advanceTimersByTimeAsync(200);
-            expect(after).toBe(1);
             // Nothing failed: no word of a connection that may be fine.
+            expect(ended).toBe(STILL_CATCHING_UP);
+            // Nor can anybody say what changed.
+            expect(() => client.changedSince(WS, shown)).toThrow(STILL_CATCHING_UP);
             await expect(client.trashMany(WS, ['a.md'])).rejects.toThrow(STILL_CATCHING_UP);
             arrive();
             await vi.advanceTimersByTimeAsync(10_000);
@@ -3822,7 +3812,7 @@ describe('a press while the feed is on its way', () => {
         };
         await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
         await expect(client.trashMany(WS, ['a.md'])).rejects.toThrow(NOT_CAUGHT_UP);
-        expect(await settled(client.changedSince(WS, [listed(s, 'made')]))).toBe(true);
+        expect(await settled(pressed(client, [listed(s, 'made')]))).toBe(true);
         await client.trashMany(WS, ['made']);
         expect(sent).toEqual(['createFolders made', 'trashBatch made']);
     });
@@ -3831,7 +3821,7 @@ describe('a press while the feed is on its way', () => {
         const s = shelves();
         const shown = listed(s, 'b.md');
         const { client, arrive } = await opening(s, () => s.rename('b.md', 'other.md'));
-        const changed = client.changedSince(WS, [shown]);
+        const changed = pressed(client, [shown]);
         expect(await settled(changed)).toBe(false);
         const refused = expect(changed).rejects.toThrow(DRIVE_CLOSED);
         client.close();

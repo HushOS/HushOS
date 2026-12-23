@@ -988,6 +988,9 @@ describe('the device’s copy beside a rotation', () => {
         let settled = false;
         const waiting = client.keysSettled(WS).then(() => (settled = true));
         const queued = client.admitQueued(WS);
+        // What someone presses waits it out where it is sent, and isn't turned away for it before.
+        await expect(client.awaitFeed(WS)).resolves.toBe(true);
+        expect(client.changedSince(WS, [h.row(S) as never]).size).toBe(0);
         await new Promise((resolve) => setImmediate(resolve));
         expect(refused).toBe(KEY_CHANGE_PENDING);
         expect(settled).toBe(false);

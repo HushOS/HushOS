@@ -2480,13 +2480,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * while behind, as long as there are none.
      *
      * `uploads`: the uploads it began, which it may complete while behind.
-     *
-     * `all`: every number of its own, kept past what is filed, to tell its changes from another device's
-     * (`changedSince`).
      */
     type Own = {
         seqs: Set<number>;
-        all: Set<number>;
         made: Map<string, number>;
         others: Map<number, string>;
         uploads: Set<string>;
@@ -2499,7 +2495,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (!here) {
             here = {
                 seqs: new Set(),
-                all: new Set(),
                 made: new Map(),
                 others: new Map(),
                 uploads: new Set(),
@@ -2607,7 +2602,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (mine) {
             const here = ownIn(workspaceId);
             for (const seq of seqs) {
-                here.all.add(seq);
                 if (seq > here.filed) here.seqs.add(seq);
                 // The feed named it first: this session's own after all.
                 const id = here.others.get(seq);
@@ -2735,39 +2729,43 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /*
      * For what someone pressed, before anything is read or planned for it: a page just opened is still
      * taking the feed in, so this waits for that a few seconds. Never asked inside an operation, as
-     * `admitWrite`. Still behind by then it resolves all the same: the write gate refuses the press, in its
-     * own words. It throws only when Drive locked meanwhile. Whether it waited.
+     * `admitWrite`. Still behind by then, or Drive locked meanwhile, it throws: the press is over, whatever
+     * comes in a moment later. A key change of this tab's own is no part of it: what is pressed waits
+     * that out itself. Whether it waited.
      */
     async function awaitFeed(workspaceId: string, naming: Naming = null) {
         const startedIn = session;
         if (!writeRefusal(workspaceId, naming)) return false;
         const graceMs = Math.min(options.writeGraceMs ?? PRESSED_CATCH_UP_MS, PRESSED_CATCH_UP_MS);
-        await aloud(workspaceId, options.onWait, () =>
-            admitWrite(workspaceId, graceMs, naming),
-        ).catch(() => {});
+        try {
+            await aloud(workspaceId, options.onWait, () =>
+                admitWrite(workspaceId, graceMs, naming),
+            );
+        } catch (error) {
+            if (session === startedIn && !isKeysPending(error)) throw error;
+        }
         if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
         return true;
     }
     /*
-     * `awaitFeed` for a press on items: which of `shown` another device has changed since they were drawn,
-     * to be left out and said to be. Without a wait nothing is compared: what was on screen is what the
-     * press is for, as ever.
+     * After such a wait, right before anything is sent: which of `shown` have changed since they were
+     * drawn, whoever changed them. A change of this session's own counts too: it may lie over another
+     * device's. Throws where the feed is behind again, since nobody can say then.
      */
-    async function changedSince(
+    function changedSince(
         workspaceId: string,
         shown: readonly Pick<DriveNode, 'id' | 'changeSeq'>[],
-    ): Promise<ReadonlySet<string>> {
+    ): ReadonlySet<string> {
+        const refused = writeRefusal(workspaceId, { items: shown.map(({ id }) => id) });
+        if (refused && refused !== KEY_CHANGE_PENDING) throw new WriteRefused(refused);
         const changed = new Set<string>();
-        const items = shown.map(({ id }) => id);
-        if (!(await awaitFeed(workspaceId, { items }))) return changed;
-        const mine = own.get(workspaceId)?.all;
         for (const { id, changeSeq } of shown) {
             // As it was filed, whether or not it has opened yet.
             const now = Math.max(
                 catalogue.get(id)?.changeSeq ?? 0,
                 plan?.byId.get(id)?.changeSeq ?? 0,
             );
-            if (changeSeq !== null && now > changeSeq && !mine?.has(now)) changed.add(id);
+            if (changeSeq !== null && now > changeSeq) changed.add(id);
         }
         return changed;
     }
@@ -7657,7 +7655,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         /* Rule 9's write gate for this client's workspace (write-gate.ts); `admitWrite` waits for it to open. */
         writeRefusal,
         admitWrite,
-        /* For a press, before it starts: waits for the feed, and names those of its items changed elsewhere. */
+        /* For a press, before it starts: waits for the feed; then names those of its items that changed. */
         awaitFeed,
         changedSince,
         admitQueued,

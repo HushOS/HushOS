@@ -20,7 +20,10 @@ const stageChange = vi.fn(async (..._args: unknown[]) => ({
 }));
 /* The write gate: behind until somebody waited for the feed. */
 let behind = true;
-const awaitFeed = async () => void (behind = false);
+const awaitFeed = async () => {
+    await new Promise<void>((resolve) => setTimeout(resolve));
+    behind = false;
+};
 const endFamilyGrant = vi.fn(async (..._args: unknown[]) => ({ rekey: 'rekeyed', listed: true }));
 const endAtHead = async (...args: unknown[]) => {
     if (behind) throw new Error('Still catching up.');

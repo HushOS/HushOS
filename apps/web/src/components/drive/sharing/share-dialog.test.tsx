@@ -73,14 +73,30 @@ const familyAccess = vi.fn((): { writable: boolean; waiting: boolean } | null =>
     writable: true,
     waiting: false,
 }));
-/* The write gate: behind until somebody waited for the feed, and what is stopped meanwhile is refused. */
-let behind = true;
-const atHead = <T,>(answer: T) => {
-    if (behind) throw new Error('Still catching up.');
-    behind = true;
-    return answer;
-};
-const revokeLink = vi.fn(async () => atHead({ listed: true }));
+/* The write gate: behind until the feed somebody waits for is in, and what is stopped meanwhile is refused, unheard. */
+const feed = { behind: true, in: () => {} };
+const awaitFeed = () =>
+    new Promise<void>((resolve) => {
+        feed.in = () => {
+            feed.behind = false;
+            resolve();
+        };
+    });
+const atHead =
+    <T,>(stop: (...args: unknown[]) => Promise<T>) =>
+    async (...args: unknown[]) => {
+        if (feed.behind) throw new Error('Still catching up.');
+        feed.behind = true;
+        return stop(...args);
+    };
+/* Turning a link off waits for the feed, and reaches the server once that is in. */
+async function stopsOnceIn(stop: { mock: { calls: unknown[][] } }, args: unknown[]) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(stop).not.toHaveBeenCalled();
+    feed.in();
+    await vi.waitFor(() => expect(stop).toHaveBeenCalledWith(...args));
+}
+const revokeLink = vi.fn(async (..._args: unknown[]) => ({ listed: true }));
 const rotateAfterRevoke = vi.fn();
 type Bound = { versionId?: string; signal?: AbortSignal; onSend?: () => void };
 const createLink = vi.fn(async (node: DriveNode, _input?: unknown, _bound?: Bound) => ({
@@ -115,7 +131,7 @@ const createAddLink = vi.fn(async (..._args: unknown[]) => ({
     secret: 's',
 }));
 const updateAddLink = vi.fn(async (..._args: unknown[]) => ({}));
-const stopAddLink = vi.fn(async (..._args: unknown[]) => atHead(undefined));
+const stopAddLink = vi.fn(async (..._args: unknown[]) => {});
 const undoAddLink = vi.fn(async (..._args: unknown[]) => ({ trashed: 0, deleted: 1 }));
 vi.mock('@/lib/images/clean-copy', () => ({
     cleanForSharing: (...args: unknown[]) => cleanForSharing(...(args as [never, never])),
@@ -219,8 +235,8 @@ vi.mock('@/lib/drive/drive', () => {
     const driveClient = {
         nodeShares: (at: DriveNode) => nodeShares(at),
         nodeLinks: (at: DriveNode) => links(at),
-        awaitFeed: async () => void (behind = false),
-        revokeLink: (...args: unknown[]) => revokeLink(...(args as [])),
+        awaitFeed: () => awaitFeed(),
+        revokeLink: (...args: unknown[]) => atHead(revokeLink)(...args),
         share: (...args: unknown[]) => share(...(args as [])),
         createLink: (...args: unknown[]) => createLink(...(args as [DriveNode, unknown, Bound])),
         upgradeShares: async () => ({ resealed: 0, refused: 0 }),
@@ -230,7 +246,7 @@ vi.mock('@/lib/drive/drive', () => {
         createAddLink: (...args: unknown[]) => createAddLink(...args),
         updateAddLink: (...args: unknown[]) => updateAddLink(...args),
         undoAddLink: (...args: unknown[]) => undoAddLink(...args),
-        stopAddLink: (...args: unknown[]) => stopAddLink(...args),
+        stopAddLink: (...args: unknown[]) => atHead(stopAddLink)(...args),
     };
     return {
         driveClient,
@@ -372,7 +388,7 @@ describe('the share sheet', () => {
         expect(await screen.findByText('Turn off this link?')).toBeVisible();
         expect(dialogs()).toHaveLength(1);
         await user.click(screen.getByRole('button', { name: 'Turn off link' }));
-        await vi.waitFor(() => expect(revokeLink).toHaveBeenCalledWith(item, LINK));
+        await stopsOnceIn(revokeLink, [item, LINK]);
         await vi.waitFor(() => expect(rotateAfterRevoke).toHaveBeenCalledTimes(1));
         expect(await screen.findByText('Who can open this?')).toBeVisible();
         expect(dialogs()).toHaveLength(1);
@@ -1648,7 +1664,7 @@ describe('links that let people add files', () => {
             ),
         ).toBeVisible();
         await user.click(await screen.findByRole('button', { name: 'Turn off link' }));
-        await vi.waitFor(() => expect(stopAddLink).toHaveBeenCalledWith('w1', 'add-2'));
+        await stopsOnceIn(stopAddLink, ['w1', 'add-2']);
     });
 
     test('opened where no family is shown around it, a manager is told whose a link is and may turn it off', async () => {
