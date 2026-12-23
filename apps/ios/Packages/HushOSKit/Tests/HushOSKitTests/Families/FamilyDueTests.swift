@@ -213,6 +213,7 @@ extension OnFakeDrive {
             m.server.lock.withLock {
                 m.server.manage.links = [:]
                 m.server.manage.rosterCalls = []
+                m.server.dueRotations = [m.family.workspaceId]
             }
             #expect(try await Self.due(m) == FamilySync.DueDone())
             let view = try await Self.view(m)
@@ -221,7 +222,7 @@ extension OnFakeDrive {
             m.server.lock.withLock { m.server.dueMarkLeft = [m.family.creator.userId.lowercased()] }
             let said = try await Self.due(m).said
             #expect(said == ["Grace’s account changed. Open the family on the web to let them back in."], "\(said)")
-            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls.isEmpty && m.server.manage.areaRotationCalls.isEmpty })
         }
 
         /*

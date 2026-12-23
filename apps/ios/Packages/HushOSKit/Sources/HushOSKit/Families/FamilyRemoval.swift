@@ -249,14 +249,15 @@ extension FamilySync {
      * The removals that stopped part way, each as it was asked for, once no call of the family is left unresolved. How each
      * ended is kept to be said before the removal is let go of. By user id, for the page: `landed` or `stale` when the family
      * is to be read again. Whoever has other keys than the list names goes first: removing anyone else would take those keys
-     * in (`RemovalFirst`).
+     * in (`RemovalFirst`). One kept too long goes before all, to be let go of.
      */
     func continueRemovals(_ groupId: String, names: [String: String]) async throws -> [String: CallEnd] {
         guard let summary = summaries[groupId], try records.outboxList(userId: userId, groupId: groupId).isEmpty else { return [:] }
         var out: [String: CallEnd] = [:]
         let kept = try records.removals(userId: userId, groupId: groupId)
         let changed = kept.count < 2 ? [] : Self.changedKeys(try await api.group(groupId).due)
-        for removal in kept.filter({ changed.contains($0.userId) }) + kept.filter({ !changed.contains($0.userId) }) {
+        let turn = { (removal: KeptRemoval) in Self.tooLongAgo(removal) ? 0 : changed.contains(removal.userId) ? 1 : 2 }
+        for removal in (0 ... 2).flatMap({ place in kept.filter { turn($0) == place } }) {
             let end = try await removeKept(summary, removal, pressed: false, saying: { RemovalWords.continued($0, of: removal, family: summary.name, names: names) })
             switch end {
             case .pending: return out
@@ -324,9 +325,12 @@ extension FamilySync {
      */
     private func lapsed(_ removal: KeptRemoval, _ view: FamilyView, family: String) -> String? {
         guard manages(view) else { return RemovalWords.notRemoved(removal.first, from: family, again: false) }
-        let now = Self.nowSeconds
-        guard now > (removal.at ?? now) + Self.goesOn else { return nil }
-        return RemovalWords.notRemoved(removal.first, from: family, again: true)
+        return Self.tooLongAgo(removal) ? RemovalWords.notRemoved(removal.first, from: family, again: true) : nil
+    }
+
+    private static func tooLongAgo(_ removal: KeptRemoval) -> Bool {
+        let now = nowSeconds
+        return now > (removal.at ?? now) + goesOn
     }
 
     /*

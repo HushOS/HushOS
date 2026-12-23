@@ -660,6 +660,27 @@ class FamilyRemovalTest {
     }
 
     /*
+     * The same, with only Ada's kept too long, after Grace's in the file: hers is let go of first, and Grace goes in the same
+     * open. Fails if Grace waits for one that isn't made any more.
+     */
+    @Test
+    fun ofTwoThatWaitTheOneKeptTooLongMakesWay() {
+        val phone = phone()
+        val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
+        unanswered {
+            assertTrue(remove(phone) is RemovalEnd.Pending)
+            assertTrue(phone.sync.removeMember(summary, ada.id, "Ada", view(phone).members.single { it.userId.equals(ada.id, ignoreCase = true) }) is RemovalEnd.Pending)
+        }
+        family.graceReplacesHerKeys()
+        family.replacesTheirKeys("ada@example.org")
+        val adas = intents(phone).last()
+        phone.sync.outbox.keepRemoval(family.member.id, family.groupId, adas.copy(at = adas.at!! - 3 * 24 * 60 * 60_000L - 1_000))
+        assertEquals(listOf(graceId, ada.id.lowercase()), intents(phone).map { it.userId })
+        val (_, ended) = reopened(phone)
+        assertEquals(listOf(RemovalEnd.Failed("Ada wasn’t removed from ${summary.name}. Remove them again if you still want to."), RemovalEnd.Removed), ended)
+    }
+
+    /*
      * Ada left, and Grace's keys change while Ada is being marked left before Grace is removed, with a link and without one:
      * both go on one list, also where the server names her among the changed no more. Fails if the later look takes Grace's
      * keys in, gives them the folder's new key, or stops the removal over them.
@@ -870,6 +891,33 @@ class FamilyRemovalTest {
         assertEquals(setOf(samId, mayaId, graceId), grantees(body))
         assertEquals(2, body.getJSONObject("rotation").getInt("toVersion"))
         assertTrue(view(phone).areas.single().opened)
+    }
+
+    /*
+     * The same while Grace started her account over: the folder's keys would go to the keys the member list names, which she
+     * doesn't have, so the folder waits. Fails if a phone tries all the same, and says so at every open.
+     */
+    @Test
+    fun aFolderOwedNewKeysWaitsForMembersOwn() {
+        val phone = phone()
+        family.graceStartsOver()
+        family.dueRotations = listOf(family.workspaceId)
+        repeat(2) { assertEquals(DueDone(), phone.sync.runDue(summary)) }
+        assertTrue(family.rotatingCalls.isEmpty())
+    }
+
+    /*
+     * The same while Grace, with new keys, is being removed: that goes first and gives the folder its new keys. Fails if the
+     * folder is tried before it, or once more after.
+     */
+    @Test
+    fun aRemovalGoesBeforeAFoldersOwnNewKeys() {
+        val phone = phone()
+        keptUnsigned(phone)
+        family.graceReplacesHerKeys()
+        family.dueRotations = listOf(family.workspaceId)
+        assertEquals(DueDone(removed = true), phone.sync.runDue(summary))
+        assertEquals(listOf("remove"), family.rotatingCalls.map { it.first })
     }
 
     /*

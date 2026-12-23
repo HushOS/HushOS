@@ -155,6 +155,9 @@ data class GroupDetail(val members: List<Member>, val revision: Long? = null, va
         data class Hold(val userId: String, val heldBy: String?)
         /* A member without a grant of a folder's current key: any member holding it fills it on route 22. */
         data class Owed(val workspaceId: String, val userId: String)
+
+        /* The folders to give new keys now: none until members' own new keys are on the member list, whose keys they go to. */
+        val keyChanges: List<String> get() = if (foldIn.isEmpty()) rotations else emptyList()
     }
 
     companion object {

@@ -496,7 +496,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         val due = detail.due ?: return
         // Not the keys of someone a removal kept here is about: that goes on when the family is opened.
         val newKeys = gate.run(s) { s.owner.families.newKeysDue(summary.id, due) }?.getOrNull().orEmpty()
-        if (!gate.current(s) || (due.markLeft.isEmpty() && due.rotations.isEmpty() && newKeys.isEmpty())) return
+        if (!gate.current(s) || (due.markLeft.isEmpty() && due.keyChanges.isEmpty() && newKeys.isEmpty())) return
         details[summary.id] = detail
         runDue(summary, ::memberName, s, sayAgain = false)
     }

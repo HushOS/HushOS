@@ -41,7 +41,7 @@ extension FamilySync {
      */
     public func hasDue(_ view: FamilyView, _ detail: GroupDetail?) -> Bool {
         guard manages(view) else { return false }
-        if !Self.gone(detail?.due).isEmpty || !(detail?.due?.rotations ?? []).isEmpty || !newKeysDue(view.groupId, detail?.due).isEmpty { return true }
+        if !Self.gone(detail?.due).isEmpty || !(detail?.due?.keyChanges ?? []).isEmpty || !newKeysDue(view.groupId, detail?.due).isEmpty { return true }
         return view.areas.contains { repair(groupId: view.groupId, $0) != nil }
     }
 
@@ -51,7 +51,8 @@ extension FamilySync {
      * else did it meanwhile did it: nothing is said.
      *
      * A removal confirmed on this phone comes before the keys of whoever it is about: with new ones waiting, it goes on first
-     * (how it ended is kept to be said), and as long as it waits, nothing here takes them in.
+     * (how it ended is kept to be said), and as long as it waits, nothing here takes them in. A folder's own key change waits
+     * for members' new keys: it goes to the keys the member list names.
      */
     public func runDue(_ summary: GroupSummary) async throws -> DueDone {
         try await exclusive(summary.id) {
@@ -110,7 +111,7 @@ extension FamilySync {
             }
         }
         if let stop = try await takeNewKeys(summary, &done) { return stop }
-        for workspaceId in try await api.group(groupId).due?.rotations ?? [] where FamilyRecords.valid(workspaceId.lowercased()) {
+        for workspaceId in try await api.group(groupId).due?.keyChanges ?? [] where FamilyRecords.valid(workspaceId.lowercased()) {
             switch try await replaceKeysInTurn(summary, workspaceId: workspaceId.lowercased()) {
             case .landed: done.changed = true
             case .refused(let words):

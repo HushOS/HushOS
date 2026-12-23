@@ -543,8 +543,9 @@ extension OnFakeDrive {
         /*
          * Removing Grace got no answer, nothing of it is signed, and she replaced her keys: as long as the removal waits,
          * neither her keys go on the list nor Ada, who left, is marked left on one that would take them. Once the server
-         * answers, the due work goes on with the removal first, on the list that marks Ada. Fails if her keys are taken in,
-         * which changes the entry the removal was confirmed over and ends it.
+         * answers, the due work goes on with the removal first, on the list that marks Ada. A folder owed new keys waits with
+         * them, and gets them with the removal. Fails if her keys are taken in, which changes the entry the removal was
+         * confirmed over and ends it, or if the folder's key change is tried and refused at every check.
          */
         @Test func aWaitingRemovalComesBeforeNewKeys() async throws {
             let m = try await Self.family()
@@ -554,7 +555,10 @@ extension OnFakeDrive {
             m.server.lock.withLock { m.server.manage.previewAnswer = (503, ["message": "No."]) }
             #expect(Self.isPending(try await Self.remove(m)))
             _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
-            m.server.lock.withLock { m.server.manage.rosterCalls = [] }
+            m.server.lock.withLock {
+                m.server.manage.rosterCalls = []
+                m.server.dueRotations = [m.family.workspaceId]
+            }
             #expect(try await due() == FamilySync.DueDone())
             #expect(await !m.phone.sync.hasDue(try await Self.view(m), try await m.phone.sync.members(m.family.groupId)))
             m.server.lock.withLock {
@@ -566,7 +570,7 @@ extension OnFakeDrive {
             #expect(try Self.intents(m).map(\.userId) == [Self.grace(m)])
             m.server.lock.withLock { m.server.manage.previewAnswer = nil }
             #expect(try await due().changed)
-            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty && Self.raw(m).count == 1)
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls.isEmpty && m.server.manage.areaRotationCalls.isEmpty } && Self.raw(m).count == 1)
             #expect(try await Self.stillIn(m, [Self.grace(m), ada]).isEmpty)
             #expect(try await m.phone.sync.keptEnds().compactMap(\.cleared) == ["Grace is no longer in Lindqvist family."])
         }
@@ -627,6 +631,29 @@ extension OnFakeDrive {
             #expect(try await Self.remove(m) == .removed)
             #expect(try await adas() == .removed)
             #expect(try await Self.stillIn(m, [Self.grace(m), ada]).isEmpty)
+        }
+
+        /*
+         * The same, with only Ada's kept too long, after Grace's in the file: hers is let go of first, and Grace goes in the
+         * same opening. Fails if Grace waits for one that isn't made any more.
+         */
+        @Test func ofTwoThatWaitTheOneKeptTooLongMakesWay() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let ada = try await Self.letAdaIn(m)
+            let entry = try #require(try await Self.view(m).members.first { $0.userId.lowercased() == ada })
+            m.server.lock.withLock { m.server.manage.previewAnswer = (503, ["message": "No."]) }
+            #expect(Self.isPending(try await Self.remove(m)))
+            #expect(Self.isPending(try await FamilyManageTests.quickly { try await m.phone.sync.removeMember(m.summary, entry, first: "Ada") { _ in } }))
+            m.server.lock.withLock { m.server.manage.previewAnswer = nil }
+            _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            _ = try m.server.replaceKeys(of: "ada@example.com")
+            var adas = try #require(try Self.intents(m).last)
+            adas.at = try #require(adas.at) - 3 * 24 * 60 * 60 - 60
+            try m.phone.records.keepRemoval(userId: m.me, groupId: m.family.groupId, adas)
+            #expect(try Self.intents(m).map(\.userId) == [Self.grace(m), ada])
+            let said = try await Self.relaunched(m).said
+            #expect(said == ["Ada wasn’t removed from Lindqvist family. Remove them again if you still want to.", "Grace is no longer in Lindqvist family."], "\(said)")
         }
 
         /*

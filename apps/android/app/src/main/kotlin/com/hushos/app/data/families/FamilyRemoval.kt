@@ -354,12 +354,13 @@ private fun FamilySync.unresolved(groupId: String, removal: FamilyOutbox.Removal
 /*
  * Removals a person confirmed that stopped part way, continued at an open once nothing is kept unresolved (resumeOutbox):
  * each as it was asked for (the plans confirmed then, a demotion first). `continued` hears each end; one still pending stays.
- * Whoever has other keys than the list names goes first: removing anyone else would take those keys in (RemovalFirst).
+ * Whoever has other keys than the list names goes first: removing anyone else would take those keys in (RemovalFirst). One
+ * kept too long goes before all, to be let go of.
  */
 internal fun FamilySync.continueRemovals(summary: GroupSummary, names: (String) -> String?, continued: (FamilyOutbox.Removal, RemovalEnd) -> Unit) {
     val kept = outbox.removals(userId, summary.id)
     val changed = if (kept.size < 2) emptyList() else api.group(summary.id).due?.foldIn.orEmpty()
-    for (removal in kept.sortedByDescending { it.userId.lowercase() in changed }) {
+    for (removal in kept.sortedBy { if (tooLongAgo(it)) 0 else if (it.userId.lowercase() in changed) 1 else 2 }) {
         val end = removeKept(summary, removal, names, pressed = false) {}
         continued(removal, end)
         if (end == RemovalEnd.Wiped || end is RemovalEnd.Pending) return
@@ -387,16 +388,17 @@ fun removedWords(first: String, family: String) = "$first is no longer in $famil
 /* How long a removal may go on by itself: past this, only the manager asking again removes anyone. */
 internal const val GOES_ON_MS = 3 * 24 * 60 * 60_000L
 
+private fun tooLongAgo(removal: FamilyOutbox.Removal): Boolean = System.currentTimeMillis().let { now -> now - (removal.at ?: now) > GOES_ON_MS }
+
 /*
  * Why a removal no call of which may still land mustn't go on by itself: whoever confirmed it doesn't manage the family any
  * more, or confirmed it too long ago. Null while it may.
  */
 private fun lapsedWords(removal: FamilyOutbox.Removal, view: FamilyView, me: String, family: String): String? {
-    val now = System.currentTimeMillis()
     val said = "${removal.first} wasn’t removed from $family."
     return when {
         !manages(view, me) -> said
-        now - (removal.at ?: now) > GOES_ON_MS -> "$said Remove them again if you still want to."
+        tooLongAgo(removal) -> "$said Remove them again if you still want to."
         else -> null
     }
 }
@@ -957,7 +959,8 @@ data class DueDone(val markedLeft: Boolean = false, val rotated: Int = 0, val re
  * 3 again, since the one before may have cleared it. A refusal is said; what was kept unanswered goes at the next open.
  *
  * A removal confirmed on this phone comes before the keys of whoever it is about: with new ones waiting, it goes on first
- * (`continued` hears how it ended), and as long as it waits, nothing here takes them in.
+ * (`continued` hears how it ended), and as long as it waits, nothing here takes them in. A folder's own key change waits for
+ * members' new keys: it goes to the keys the member list names.
  */
 fun FamilySync.runDue(summary: GroupSummary, names: (String) -> String? = { null },
     continued: (FamilyOutbox.Removal, RemovalEnd) -> Unit = { _, _ -> }): DueDone = exclusive(summary.id) {
@@ -1025,9 +1028,9 @@ fun FamilySync.runDue(summary: GroupSummary, names: (String) -> String? = { null
             }
             if ((taken.sent as? Rotated.Sent)?.end != CallEnd.Landed) break
         }
-        if (tookKeys) due = api.group(summary.id).due ?: due
+        if (tookKeys || due.foldIn.isNotEmpty()) due = api.group(summary.id).due ?: due
         var rotated = 0
-        for (workspaceId in due.rotations) {
+        for (workspaceId in due.keyChanges) {
             when (val sent = replaceKeys(summary, workspaceId)) {
                 is Rotated.Sent -> when (val end = sent.end) {
                     CallEnd.Landed -> rotated++

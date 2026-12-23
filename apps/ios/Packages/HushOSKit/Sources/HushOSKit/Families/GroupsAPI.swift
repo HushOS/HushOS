@@ -124,6 +124,9 @@ public struct GroupDetail: Codable, Sendable, Equatable {
         public var holds: [Hold]? = nil
         /* The members whose keys aren't the ones the member list names: told to managers. */
         public var foldIn: [String]? = nil
+
+        /* The folders to give new keys now: none until members' own new keys are on the member list, whose keys they go to. */
+        public var keyChanges: [String] { (foldIn ?? []).isEmpty ? rotations ?? [] : [] }
     }
     /* The member list's version as the server has it now. */
     public struct Head: Codable, Sendable, Equatable {
