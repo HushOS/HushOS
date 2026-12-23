@@ -705,6 +705,12 @@ extension OnFakeDrive {
                     }]
                 }
                 #expect(try await Self.remove(m, demote: true) == .failed("Only someone who manages the family can do that."))
+                // One that somebody else has to finish first is said on the sheet too, never as going on.
+                server.lock.withLock {
+                    server.dueFoldIn = [m.me.lowercased()]
+                    server.manage.rosterAnswers = [{ (409, ["code": "succession-due", "message": "No."]) }]
+                }
+                #expect(try await Self.remove(m, demote: true) == .failed("A manager needs to finish an earlier change first. Try again later."))
                 #expect(Self.raw(m).isEmpty)
             } else {
                 #expect(Self.isPending(end), "\(end)")

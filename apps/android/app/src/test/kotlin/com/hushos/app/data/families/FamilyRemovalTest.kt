@@ -719,6 +719,10 @@ class FamilyRemovalTest {
         val (next, ended) = reopened(phone)
         assertEquals(listOf<RemovalEnd>(RemovalEnd.Failed("Grace wasn’t removed from ${summary.name}.")), ended)
         assertTrue(intents(next).isEmpty())
+        // One that somebody else has to finish first is said on the sheet too, never as going on.
+        family.rotatingAnswers.add { _, _ -> 409 to JSONObject().put("code", "succession-due").put("message", "No.") }
+        assertEquals(RemovalEnd.Failed("A manager needs to finish an earlier change first. Try again later."), pressed())
+        assertTrue(intents(next).isEmpty())
         // Whatever route 3 names by then.
         family.rotatingAnswers.add { kind, body -> family.dueFoldIn = emptyList(); no(kind, body) }
         assertEquals(RemovalEnd.Failed("Only someone who manages the family can do that."), pressed())
