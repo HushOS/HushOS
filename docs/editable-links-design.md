@@ -647,7 +647,7 @@ Each fails on something a person, an operator or an attacker would notice.
         - In a family that isn't checked, or can't be changed from here, nothing is offered for what waits.
         - A folder in the Trash is left alone, and nothing is said of what waits for it but where that folder is deleted for good. The list says which folders a link's folder is in, and which of them are in the Trash, so that the count is right for a folder inside one. The count is asked for as each such question opens: deleting forever, in the Trash or from Info where a folder is set aside, emptying the Trash in any of its places, deleting a family folder and leaving a family. Until it is known, the button waits; if it can't be had, that is said.
         - What a device can't open because of the link's keys has no Delete: that says nothing of the file.
-        - "Maya, by link" is a list row's second line, and "Added by" in Info. It stays through later names and versions; whoever changed it since is named beside it.
+        - "Maya, by link" is a list row's second line, and "Added by" in Info. It stays through later names and versions; whoever changed it since is named beside it, whether or not they were checked. Taking it in is no change.
         - The question before a file that can run goes by the end of its name, and is asked of the files the download itself found, a folder's included, before any of them is fetched. It belongs to the session the download began in: after a lock, nothing is asked and nothing goes on. A visitor of a view link isn't asked.
         - Report is offered while the file's present version is the one that came through the link.
         - A photo's own date isn't read as it is taken in, so it stands under the day it came.

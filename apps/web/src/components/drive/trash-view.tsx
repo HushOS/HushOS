@@ -47,6 +47,7 @@ import {
     nodeSize,
     refreshSharing,
 } from '@/lib/drive/drive';
+import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
 import { useWaitingLoss, waitingInMyTrash, type WaitingLoss } from '@/lib/drive/waiting-loss';
 import { WaitingLossLine } from '@/components/drive/waiting-loss';
 import { useOpenNode } from '@/lib/drive/open-node';
@@ -488,6 +489,11 @@ export function TrashView({
                   text: [place.words.deleteText(asked), othersStay(kept)].filter(Boolean).join(' '),
                   action: 'Delete forever',
               };
+    // What it asks about goes with its family folder: the question too.
+    useClosesWithFolder(
+        (confirm?.kind === 'empty' ? plan.going : confirm ? asked : []).map(({ node }) => node),
+        () => setConfirm(null),
+    );
     // As it closes the dialog keeps what it asked, not what the answer made of it ("0 items").
     const [said, setSaid] = useState(asking);
     // The list changed under the question, somebody else's item in it now: it can't be answered as asked.

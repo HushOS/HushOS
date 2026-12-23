@@ -501,6 +501,21 @@ test('what waits says which folders it is in, and which of them are in the Trash
     expect((await trashed()).sort()).toEqual([inner.id, shelf.id].sort());
 });
 
+test('what waits for a folder in the Trash, or in one, is space that emptying it frees', async () => {
+    const shelf = await folder(top);
+    const inner = await folder(shelf);
+    const free = async () => (await drive.getStorageBreakdown(owner.workspaceId)).trashBytes;
+    const on = await link({ nodeId: inner.id });
+    await waiting(on, 4n * MB);
+    await waiting(await link({ nodeId: shelf.id }), 2n * MB);
+    await waiting(await link(), MB);
+    // Not whole yet: it holds space of its own, which its end gives back.
+    expect(await sent.beginSentFile(sentFileInput(on, { size: MB }))).toEqual({ status: 'ok' });
+    expect(await free()).toBe(0n);
+    await drive.trashNode(at(shelf.id));
+    expect(await free()).toBe(6n * MB);
+});
+
 describe('what a link brought', () => {
     test('counts towards its space while it is stored: taken in, an earlier version, in the Trash', async () => {
         const on = await link({ spaceLimit: 10n * MB });

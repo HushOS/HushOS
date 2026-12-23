@@ -176,6 +176,16 @@ test('refused for the moment it waits unsaid; refused for good it is said', asyn
     expect([server.files, aside()]).toEqual([[], []]);
 });
 
+test('a family folder this device let go of takes what was set aside for it along, and no other’s', async () => {
+    const { server, takingIn, round, aside } = drive();
+    server.files = [file('a', { workspaceId: 'family' }), file('b')];
+    server.frozen = [INBOX];
+    await round();
+    expect(aside()).toHaveLength(2);
+    takingIn.left('family');
+    expect(aside()).toEqual([['b', 'folder']]);
+});
+
 test('for a folder in the Trash nothing is tried, and after a lock nothing is sent', async () => {
     const { server, round, aside } = drive();
     server.files = [file('a')];

@@ -1,6 +1,6 @@
 import type { DriveNode, TrashItem } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { createSpaceRegistry, FAMILY_NOT_ACCEPTED } from '@/lib/drive/space-registry';
@@ -31,6 +31,8 @@ vi.mock('@/lib/drive/drive', () => ({
     driveKeys: { all: ['drive'], trash: ['trash'] },
     driveClient: { waitingCounts: () => waits.counts() },
     driveError: (error: Error) => error.message,
+    folderStands: (at: string) => spaces.stands(at),
+    onSpacesChanged: (heard: () => void) => spaces.subscribe(heard),
     formatBytes: String,
     formatWhen: String,
     nodeSize: () => 1,
@@ -254,4 +256,26 @@ test('files that wait for a folder are told of before it is deleted, and nothing
     expect(await within(question).findByText(/^3 files sent through/)).toBeVisible();
     await user.click(yes);
     await vi.waitFor(() => expect(sent).toEqual(['house a']));
+});
+
+test('a family folder that goes takes a question about what was in it along', async () => {
+    const user = await show([row('a', 'house', 'Lease.pdf'), row('b', 'photos', 'Beach.jpg')]);
+    await user.click(screen.getByRole('button', { name: 'Delete “Beach.jpg” forever' }));
+    await screen.findByRole('alertdialog', { name: 'Delete “Beach.jpg” forever?' });
+    act(() => spaces.forget('house'));
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+    act(() => spaces.forget('photos'));
+    await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(sent).toEqual([]);
+});
+
+test('a question about things of two folders goes with either', async () => {
+    const user = await show([row('a', 'house', 'Lease.pdf'), row('b', 'photos', 'Beach.jpg')]);
+    await user.click(screen.getByRole('checkbox', { name: /Beach\.jpg/ }));
+    await user.click(screen.getByRole('checkbox', { name: /Lease\.pdf/ }));
+    await user.keyboard('{Delete}');
+    await screen.findByRole('alertdialog', { name: 'Delete 2 items forever?' });
+    act(() => spaces.forget('photos'));
+    await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(sent).toEqual([]);
 });

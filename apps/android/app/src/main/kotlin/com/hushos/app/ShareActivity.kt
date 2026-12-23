@@ -21,6 +21,11 @@ class ShareActivity : ComponentActivity() {
         Appearance.attach(this)
     }
 
+    override fun onResume() {
+        super.onResume()
+        Appearance.follow(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)

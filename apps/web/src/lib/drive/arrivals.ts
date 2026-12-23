@@ -10,9 +10,11 @@ import {
     groupOfSpace,
     invalidateFolders,
     nextName,
+    onSpaceForgotten,
     onSpacesChanged,
     refusedIn,
 } from '@/lib/drive/drive';
+import { storageQueryOptions } from '@/lib/billing/queries';
 import {
     createTakingIn,
     deleteEach,
@@ -48,6 +50,8 @@ export const useArrivals = () =>
 authClient.store.subscribe((state, previous) => {
     if (state.unlockedUserId !== previous.unlockedUserId) takingIn.forget();
 });
+
+onSpaceForgotten((workspaceId) => takingIn.left(workspaceId));
 
 const EVERY_MS = 60_000;
 
@@ -134,12 +138,16 @@ export async function addAside(
     else takingIn.agree(files);
     await round(queryClient, true);
 }
-export const deleteAside = (files: readonly AsideFile[]) =>
+export const deleteAside = (queryClient: QueryClient, files: readonly AsideFile[]) =>
     deleteEach(files, {
         stands: sessionNow(),
         refused: refusedIn,
         remove: (one, beforeSend) => clientFor(one.workspaceId).deleteWaiting(one.file, beforeSend),
-        gone: (one) => takingIn.gone([one]),
+        gone: (one) => {
+            takingIn.gone([one]);
+            // Its space is free again, and nothing in the feed says so.
+            void queryClient.invalidateQueries({ queryKey: storageQueryOptions.queryKey });
+        },
     });
 
 /* Of a folder: those for it, and those its links brought. */
