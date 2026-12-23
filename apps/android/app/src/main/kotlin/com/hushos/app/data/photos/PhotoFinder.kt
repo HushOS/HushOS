@@ -25,6 +25,7 @@ import com.hushos.core.PhotoLoss
 import com.hushos.core.PhotoRead
 import com.hushos.core.PhotoStands
 import com.hushos.core.PhotoStep
+import com.hushos.core.ShutFile
 import com.hushos.core.base64urlEncode
 import com.hushos.core.photoAnswered
 import com.hushos.core.photoAttribute
@@ -32,8 +33,8 @@ import com.hushos.core.photoChecked
 import com.hushos.core.photoCompare
 import com.hushos.core.photoLanded
 import com.hushos.core.photoLook
-import com.hushos.core.photoMayBe
 import com.hushos.core.photoQuestions
+import com.hushos.core.photosMayBe
 import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
@@ -176,9 +177,13 @@ class PhotoFinder internal constructor(
         if (back.isNotEmpty()) list.back(place, back.keys)
         for (look in looks) {
             check()
-            val its = resolve(look, said, era)
-            found[look.photo] = if (its is PhotoFound.Goes && shut.any { mayBe(it, look.reading.size) }) PhotoFound.MayBeThere(look.photo) else its
+            found[look.photo] = resolve(look, said, era)
         }
+        // Asked of the core once for all of them: a first backup has thousands, and each file here is read only once for it.
+        val going = looks.filter { found[it.photo] is PhotoFound.Goes }
+        if (going.isEmpty() || shut.isEmpty()) return
+        photosMayBe(going.map { it.reading.size.toULong() }, shut.map(::length).distinct())
+            .forEachIndexed { at, mayBe -> if (mayBe) found[going[at].photo] = PhotoFound.MayBeThere(going[at].photo) }
     }
 
     private fun compare(look: Look, matched: Boolean) = photoCompare(look.listed?.sent, look.reading.read, matched)
@@ -328,11 +333,9 @@ class PhotoFinder internal constructor(
         return writer.equals(vault.api.session.userId, ignoreCase = true)
     }
 
-    /* Whether a file that doesn't open here can be a photo of this length. */
-    private fun mayBe(file: NodeView, bytes: Long): Boolean {
-        val version = JSONObject(file.rawJson).optJSONObject("currentVersion") ?: return false
-        return photoMayBe(bytes.toULong(), version.getInt("contentSuite").toUInt(), version.optString("ciphertextSize").toULongOrNull())
-    }
+    /* All that is known of the contents of a file that doesn't open here. */
+    private fun length(file: NodeView): ShutFile = JSONObject(file.rawJson).getJSONObject("currentVersion")
+        .let { ShutFile(it.getInt("contentSuite").toUInt(), it.optString("ciphertextSize").toULongOrNull()) }
 
     /* What the file's bytes are, by this account's own word alone: whoever can edit a file can write any fingerprint into its record. */
     private fun printOf(file: Opened): String? {

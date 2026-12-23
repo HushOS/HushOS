@@ -550,6 +550,12 @@ class PhotoFinderTest {
         server.damage(id)
         assertEquals(PhotoFound.MayBeThere(one), look())
         assertNull("nothing is known of it", row())
+        // One of another length says nothing of the first, nor the first of it.
+        val two = PhotoRef("2")
+        phone.take("2", "another length".repeat(20_000), "7")
+        val other = send(goes(PhotoStep.SEND, look(two))).id
+        server.damage(other)
+        assertEquals(listOf(PhotoFound.MayBeThere(one), PhotoFound.MayBeThere(two)), finder().find(listOf(one, two)))
         server.bury(id)
         goes(PhotoStep.SEND, look())
     }

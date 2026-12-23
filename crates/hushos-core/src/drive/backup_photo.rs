@@ -252,29 +252,47 @@ pub fn photo_landed(
     PhotoSent { owed, ..list }
 }
 
-/// Whether a file that doesn't open on this phone could be this photo, by how long it is sealed: then nobody can say
-/// that HushOS doesn't have the photo yet. `bytes`: the photo's; `sealed`: the file's stored length as the server
-/// says it, with a thumbnail or without, and none where it doesn't.
+/// How long a file is that doesn't open on this phone, as the server says it, and how it is sealed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ShutFile {
+    pub suite: u32,
+    /// Its stored length, with its thumbnail; none where the server doesn't say it.
+    pub sealed: Option<u64>,
+}
+
+/// Which of these photos could be one of the files that don't open on this phone, by its length: then nobody can say
+/// that HushOS doesn't have the photo yet. `photos`: how long each is. All at once, for there may be thousands.
 ///
 /// ```
-/// use hushos_core::{content_layout, photo_may_be};
+/// use hushos_core::{content_layout, photos_may_be, ShutFile};
 ///
 /// let photo = 3_000_000;
-/// let sealed = |bytes, thumbnail| Some(content_layout(3, bytes, thumbnail).unwrap().ciphertext_size);
-/// assert!(photo_may_be(photo, 3, sealed(photo, 0)));
-/// assert!(photo_may_be(photo, 3, sealed(photo, 65_536)));
-/// assert!(!photo_may_be(photo, 3, sealed(photo * 2, 0)));
-/// assert!(!photo_may_be(photo, 3, sealed(photo / 2, 65_536)));
+/// let file = |bytes, thumbnail| ShutFile { suite: 3, sealed: Some(content_layout(3, bytes, thumbnail).unwrap().ciphertext_size) };
+/// let photos = || vec![photo * 2, photo, photo / 2];
+/// assert_eq!(photos_may_be(photos(), vec![]), [false, false, false]);
+/// for thumbnail in [0, 65_536] {
+///     assert_eq!(photos_may_be(photos(), vec![file(photo, thumbnail)]), [false, true, false]);
+/// }
+/// // Any of the files is enough.
+/// assert_eq!(photos_may_be(photos(), vec![file(photo, 0), file(photo * 2, 0)]), [true, true, false]);
 /// // Nobody said how long it is, or it is sealed in a way only a later version knows.
-/// assert!(photo_may_be(photo, 3, None));
-/// assert!(photo_may_be(photo, 99, sealed(photo * 2, 0)));
+/// for any in [ShutFile { suite: 3, sealed: None }, ShutFile { suite: 99, sealed: Some(10) }] {
+///     assert_eq!(photos_may_be(photos(), vec![any]), [true, true, true]);
+/// }
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn photo_may_be(bytes: u64, suite: u32, sealed: Option<u64>) -> bool {
-    match (sealed, result_estimate(bytes, true)) {
-        (Some(sealed), Ok(longest)) if suite <= CONTENT_SUITE => (bytes..=longest).contains(&sealed),
-        _ => true,
-    }
+pub fn photos_may_be(photos: Vec<u64>, shut: Vec<ShutFile>) -> Vec<bool> {
+    let may_be = |bytes: u64| {
+        let longest = result_estimate(bytes, true).ok();
+        shut.iter().any(|file| match (file.sealed, longest) {
+            (Some(sealed), Some(longest)) if file.suite <= CONTENT_SUITE => {
+                (bytes..=longest).contains(&sealed)
+            }
+            _ => true,
+        })
+    };
+    photos.into_iter().map(may_be).collect()
 }
 
 /// How to ask about these files (`copies/check`), by their places in the list: the server takes 200 at once, and

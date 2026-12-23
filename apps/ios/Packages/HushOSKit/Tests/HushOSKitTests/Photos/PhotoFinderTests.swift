@@ -627,8 +627,13 @@ extension OnFakeDrive {
         here.server.nodes[id] = sent.with(version: version)
         try here.says(id, [:])
         #expect(try await here.look() == .mayBeThere(Self.one))
-        here.phone.take("2", String(repeating: "another length", count: 1000), "7")
-        _ = try here.goes(.send, try await here.look(PhotoRef(id: "2")))
+        // One of another length says nothing of the first, nor the first of it.
+        let two = PhotoRef(id: "2")
+        here.phone.take("2", String(repeating: "another length", count: 20000), "7")
+        let other = try await here.send(try here.goes(.send, try await here.look(two))).id
+        here.server.damage(other)
+        here.changed(other)
+        #expect(try await here.finder().find([Self.one, two]) == [.mayBeThere(Self.one), .mayBeThere(two)])
         here.server.nodes[id] = sent
         here.server.damage(id)
         here.changed(id)

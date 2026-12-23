@@ -183,18 +183,22 @@ public actor PhotoFinder {
         said.merge(try await answers(asks.union(owed.values.joined()).subtracting(said.keys))) { $1 }
         let back = owed.filter { $1.contains { said[$0]?.placed == true && said[$0]?.state == "there" } }
         if !back.isEmpty { try mirror.photosBack(Set(back.keys), at: place, gate: list.gate) }
+        var going: [Look] = []
         for look in looks {
-            var its = try resolve(look, said, era)
-            if case .goes = its, shut.contains(where: { Self.mayBe($0, look.reading.size) }) { its = .mayBeThere(look.photo) }
+            let its = try resolve(look, said, era)
             found[look.photo] = its
+            if case .goes = its { going.append(look) }
+        }
+        // Asked of the core once for all of them: a first backup has thousands, and each file here is read only once for it.
+        guard !going.isEmpty, !shut.isEmpty else { return }
+        for (look, mayBe) in zip(going, photosMayBe(photos: going.map(\.reading.size), shut: Array(Set(shut.map(Self.length))))) where mayBe {
+            found[look.photo] = .mayBeThere(look.photo)
         }
     }
 
-    /* Whether a file that doesn't open here can be a photo of this length. */
-    private static func mayBe(_ file: NodeView?, _ bytes: UInt64) -> Bool {
-        guard let file else { return true }
-        guard let version = file.currentVersion else { return false }
-        return photoMayBe(bytes: bytes, suite: version.contentSuite, sealed: version.ciphertextSize.flatMap { UInt64($0) })
+    /* All that is known of the contents of a file that doesn't open here: nothing, where not even its row can be read. */
+    private static func length(_ file: NodeView?) -> ShutFile {
+        ShutFile(suite: file?.currentVersion?.contentSuite ?? 0, sealed: file?.currentVersion?.ciphertextSize.flatMap { UInt64($0) })
     }
 
     /* Whose folder it is; none for the own drive. Kept with the list once the family's own check said so. */
