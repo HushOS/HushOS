@@ -176,6 +176,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - Icons: light = mark on sheet; dark = mark on transparent (iOS backs it); tinted = white mark on black (iOS's tinted and clear styles derive from it).
 - Splash: black mark on white, white mark on black.
 - A Photos picker inside a Menu never presents. Use a button and `.photosPicker`.
+- A `.sheet` never hangs inside a `ScrollViewReader`'s content: hang it on the reader. In a sheet over a tab, iOS closes and reopens it empty when the theme, the text size or the phone's turn changes, and what was typed is lost.
 
 ### Navigation bar
 
