@@ -188,19 +188,23 @@ public struct TrueUntil: Sendable, Equatable {
 public struct KeysStillToChange: WholeSentence {
     let stopped: Stopped
     let item: String
-    let name: String
+    /* Nil where this device can't open the item: said only when it is this version that is too old. */
+    let name: String?
     let reason: Error
     /* Whether the change is owed past this run of the app (`RotationsOwed.keeps`). */
     let kept: Bool
 
-    public var trueUntil: TrueUntil? { TrueUntil(stopped, item: item, name: name) }
+    public var trueUntil: TrueUntil? { TrueUntil(stopped, item: item, name: name ?? "") }
 
     public var errorDescription: String? {
+        guard let name else { return "Some keys haven’t changed yet. \(AppUpdate.toFinish)" }
         let over = stopped.over(name)
         // Nothing is promised that another try can't bring.
         switch reason {
         case RotationError.stuck: return "\(over), but some of its keys couldn’t change: not all of it opens here."
         case RotationError.blocked: return "\(over), but its keys wait for another key change to finish."
+        case let old where kept && AppUpdate.isServerTooOld(old): return "\(over), but its keys haven’t changed yet. This HushOS server needs an update first."
+        case let refused where kept && AppUpdate.needed(refused): return "\(over), but its keys haven’t changed yet. \(AppUpdate.toFinish)"
         default: break
         }
         return "\(over), but its keys haven’t changed yet. " + (kept ? "HushOS tries again shortly." : notSaved)
@@ -301,8 +305,9 @@ public enum KeyChange: Sendable {
             }
             retries[root.id, default: OwedRetry()].failed(why, now)
             // Out of reach: said when it was stopped, and another answer from the server tries it again.
-            guard !OwedRetry.passes(why), let name = root.name, await vault.owedForAStop(root), told.insert(root.id).inserted else { continue }
-            say(KeysStillToChange(stopped: .earlier, item: root.id, name: name, reason: why, kept: kept))
+            let tooOld = kept && AppUpdate.needed(why) && !AppUpdate.isServerTooOld(why)
+            guard !OwedRetry.passes(why), root.name != nil || tooOld, await vault.owedForAStop(root), told.insert(root.id).inserted else { continue }
+            say(KeysStillToChange(stopped: .earlier, item: root.id, name: root.name, reason: why, kept: kept))
         }
     }
 }

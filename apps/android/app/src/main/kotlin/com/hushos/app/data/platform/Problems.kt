@@ -25,6 +25,8 @@ object Problems {
     const val SERVER = "Something went wrong. Try again in a moment."
     /* The server no longer serves this version (426): as on iPhone (AppUpdate). The person stays signed in. */
     const val UPDATE = "Update HushOS to keep using it."
+    /* Where one thing waits for the update and the app goes on. */
+    const val UPDATE_TO_FINISH = "Update HushOS to finish it."
     const val ROOM = "Not enough storage. Free up space to upload it."
     /* The server's own words for a 409 `rotating` (packages/drive/src/server.ts), as the web says them. */
     const val KEY_CHANGE = "This folder is being updated. Try again in a moment."

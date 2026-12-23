@@ -636,7 +636,7 @@ test('there is one menu: the mark’s own while one is selected, the editor’s 
 
 test('a save the server takes no session for asks nothing: tried again under one, and gone to sign-in without', async () => {
     const asked = page.getByRole('alertdialog');
-    const mine = '**/api/drive/shares/mine';
+    const mine = '**/api/drive/shares/given';
     await edit('undo.png');
     await tool('Redact');
     await drag(page, [0.1, 0.1], [0.4, 0.4]);

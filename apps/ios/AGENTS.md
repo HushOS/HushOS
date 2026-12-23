@@ -163,6 +163,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - A save or upload loop never takes a cancellation for success. Save to HushOS stages through `StagedSave`, which puts the shared copy back and always has words.
 - Store-wide state (trust, mounts) is never left to a view's task to finish.
 - A 426 (this version is below the server's minimum) is `AppUpdate`: the same words everywhere, and a button to the App Store, or to the releases on GitHub for a sideloaded build (`AppUpdate.page`). Never the session's end.
+- A key change refused for it stays owed and is said until read (`KeysStillToChange`): `AppUpdate.toFinish`, since the app goes on otherwise, also for an item that doesn't open here. The app gives a server too old for it the same number (`AppUpdate.serverTooOld`): there the server needs the update, and the person isn't told to update the app.
     - `GroupsAPI`'s reads say it too. A family write's own 426 stays "Update HushOS to do this."
     - Every transfer waits for the update where it was, says so in the list, and keeps its files (`BackgroundTransfers.outdated`). The queue asks the server nothing more until the app comes on screen, gets background time or starts again.
     - An upload already sealed must finish within `UPLOAD_TTL_HOURS` (24): past it the server has let go of it, and its file is gone from the phone.
@@ -268,12 +269,13 @@ Anyone who can write in a shared folder can leave a row in it that no phone open
 
 ### Settings
 
-- `SettingsView` (App/Account/AccountView.swift) is the first page; Profile, Sign-in and security, Notifications, Advanced and About are in `SettingsPages.swift`. DESIGN.md, Phones, has the order.
+- `SettingsView` (App/Account/AccountView.swift) is the first page; Profile, Sign-in and security, Notifications, Appearance, Advanced and About are in `SettingsPages.swift`. DESIGN.md, Phones, has the order.
 - Every page is a value on one `NavigationPath` (`SettingsRoute`, a family's `FamilyRoute`), declared at the stack's root. A view-based destination beside value links popped the family page when a folder was pushed. What opens the app (Trash, Devices, a family) sets the whole path, so Back leads to Settings.
 - What must go on while any page is open (requests from other devices, the notifications' state) hangs on the `NavigationStack`, not on its first page.
 - A row is `SettingsRow`: the label, what it is now, an arrow. The value goes under the label where the two don't fit on a line.
 - Plan and storage are read only, with no way to buy (App Review 3.1.3(f)). Change password and delete account go through OPAQUE in the core.
 - Invite friends (`InviteView`; the rules and the words are HushOSKit's `Invite`, Android's twin `data/account/Invite.kt`) says only what the server gives, and offers space for a plan only where `/api/billing` says plans are sold (`enabled`). Nothing on it opens a page about buying (App Review 3.1.1). No row on a server that answers 404. The seats last shown are `InviteSeats`, in the account's own files.
+- Appearance (`Appearance`, HushOSKit) is kept in the app group's defaults, for this device, through a sign-out. `AppearanceWindows` sets it on every window as it is shown; never use `preferredColorScheme`, which stops at the view that asks. Save to HushOS and the Files sign-in set it on their own controller. The widgets follow the Home Screen.
 - The phone's own settings are named by `PhoneSettings` ("iPhone Settings"), never "Settings" alone.
 - What Plan and storage shows is decided by HushOSKit's `PlanDisplay`:
     - While `/api/auth/storage` names a `pool`, the card is the family's plan: "Shared with <family>" and the pool's figures. No Files row: the total is counted in whole GB.
@@ -997,7 +999,7 @@ A change doesn't wait for good for something nothing opens (`Vault+Looks.swift`;
 - `DriveAPI.range` streams through `RangeLoad`, which keeps an ending that came before `start()` waited (a caller already cancelled, a task that completed first) for `start()` to take: never drop one, or the caller waits forever.
 - `DriveAPI.range` streams the body (`RangeLoad`) and refuses a store that sends more than the range, by its length or as it arrives.
 - `ToolRuns.budget` is the process's one `ToolBudget`: tools produce into it with their run's control, which answers the budget's generation; whoever takes a result releases it with that generation when uploaded or dropped. A release from before a sign-out's `clear()` takes nothing from the next account.
-- `AccountStore.wipe` calls `ToolWork.end()` (`ToolRuns.cancelAll()`, the budget's `clear()`, `PaddingDrains.cancelAll()`): nothing runs past a sign-out, and the budget starts empty. The app's store holds `ToolWork.process`; a test's has its own, so its sign-out never ends the runs of a suite beside it. A run holds one cancellation from before it is announced until its thread ends, so a sign-out reaches it waiting, being let in or running.
+- `AccountStore.wipe` calls `ToolWork.end()` (`ToolRuns.cancelAll()`, the budget's `clear()`, `PaddingDrains.cancelAll()`): nothing runs past a sign-out, and the budget starts empty. The app's store holds `ToolWork.process`; a test's has its own, so its sign-out never ends the runs of a suite beside it. A run holds one cancellation from before it is announced until its thread ends, so a sign-out reaches it waiting, being let in or running. It marks every run ended under the list's lock before it ends any (`LiveRuns`), and a run looks at the mark when it is let in and on its thread before the work: ending them one by one lets a waiting one in meanwhile.
 - The watchdog's clock is injectable (`clock:`); tests use one that moves a second per read.
 - `Vault.toolReader` (`ToolReaders.reader`) gives the core's `VersionReader` over a version, fetching each chunk's range through `StoreSource` (blocking the run's thread, never a cooperative one) with the downloads' retries and address renewal.
 - Tests: `ToolRunsTests`.

@@ -1,4 +1,5 @@
 import { inject } from 'vitest';
+import './one-connection';
 
 /*
  * Runs in every test worker before the test file's imports, so the db client sees the test URL.

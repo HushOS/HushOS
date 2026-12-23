@@ -112,12 +112,20 @@ let consentBackfilled: { userId: string; promise: Promise<{ stored: number }> } 
  * look at one of the many items shared with her would read them and fail to save them again.
  */
 const upgradesWithoutRoom = new Map<string, number>();
+/*
+ * The upgrade links asked for on their own (`withUpgrade`), by account, contact and served key version. That there
+ * was none counts for a moment only: a link can come after the keys, and a key change asks once an item.
+ */
+type UpgradeAsked = { upgrade: ServedIdentity['upgrade']; until: number };
+const upgradesAsked = new Map<string, UpgradeAsked>();
+const NO_UPGRADE_LASTS_MS = 10_000;
 authClient.store.subscribe((state, previous) => {
     if (state.unlockedUserId !== previous.unlockedUserId) {
         opened = undefined;
         settingsKeyOpened = undefined;
         consentBackfilled = undefined;
         upgradesWithoutRoom.clear();
+        upgradesAsked.clear();
         // The worker forgot the settings it opened: they are fetched and opened again.
         forgetSettingsRead();
         settingsChanges++;
@@ -1903,6 +1911,28 @@ export async function saveFamilyCheck(
 }
 
 /*
+ * Keys as a key change's work names them, which is without the link of the person's own upgrade:
+ * with that link, for anybody they don't simply fit as they are (a pin with other keys, one from
+ * before post-quantum keys, or none where this device's guard has other ones). The server ends the
+ * share of whoever a key change leaves out, so nobody is, for a link it didn't bring. A link is
+ * asked for once a person, and only about somebody the server knows this account shares with. A
+ * server that can't be asked is no answer: that throws, and the key change stops with nothing sent.
+ */
+async function withUpgrade(userId: string, contactId: string, served: Served): Promise<Served> {
+    const asked = `${userId}/${contactId.toLowerCase()}/${served.keyVersion}`;
+    const known = upgradesAsked.get(asked);
+    let upgrade = known?.upgrade;
+    if (!known || Date.now() >= known.until) {
+        const { links } = await authClient.contactSuccession(contactId, 1);
+        // There is only ever one. Whether it leads to the served keys, the pin's own check says.
+        upgrade = links.find((link) => link.kind === 'upgrade');
+        const until = upgrade ? Infinity : Date.now() + NO_UPGRADE_LASTS_MS;
+        upgradesAsked.set(asked, { upgrade, until });
+    }
+    return upgrade ? { ...served, upgrade } : served;
+}
+
+/*
  * The keys a share to a pinned contact is sealed to: behind the share dialog
  * (`follow`, the person's act, which follows a signed succession), and when
  * the server, not the person, names the grantee, on rotation and when
@@ -1918,11 +1948,16 @@ export async function trustGrantee(
     { follow = false, sealUnsaved = false }: { follow?: boolean; sealUnsaved?: boolean } = {},
 ): Promise<TrustedGrantee> {
     return withGuardLock(userId, async () => {
-        const standing = await stand(userId, granteeUserId, served, {
-            act: true,
-            follow,
-            sealUnsaved,
-        });
+        const look = (keys: Served) =>
+            stand(userId, granteeUserId, keys, { act: true, follow, sealUnsaved });
+        let standing = await look(served);
+        if (
+            standing.kind !== 'ok' &&
+            standing.kind !== 'new' &&
+            served.identityVersion === 3 &&
+            !served.upgrade
+        )
+            standing = await look(await withUpgrade(userId, granteeUserId, served));
         if (standing.kind === 'new' || (standing.kind === 'changed' && standing.pin === null))
             throw new GranteeRefusedError('Add them to Contacts first.');
         if (standing.kind === 'not-upgraded')
@@ -1941,6 +1976,7 @@ export async function trustGrantee(
         if (!served.kemPublicKey)
             throw new GranteeRefusedError(notUpgradedWords(standing.pin.name));
         return {
+            keyVersion: standing.pin.keyVersion ?? served.keyVersion,
             encryptionPublicKey: standing.pin.encryptionPublicKey,
             kemPublicKey: served.kemPublicKey,
         };

@@ -334,9 +334,18 @@ describe('the share sheet', () => {
             fresh,
             { userId: SAM, encryptionPublicKey: 'x2', kemPublicKey: 'k2' },
             'editor',
-            { versionId: undefined, signal: expect.any(AbortSignal) },
+            {
+                versionId: undefined,
+                signal: expect.any(AbortSignal),
+                keysAgain: expect.any(Function),
+            },
         );
         expect(granteeKeys).toHaveBeenCalledTimes(2);
+        // Asked for once more, for a share the server found out of date: the same person's, checked again.
+        granteeKeys.mockResolvedValueOnce({ userId: SAM, kemPublicKey: 'k3' });
+        const { keysAgain } = share.mock.calls[0]![3] as { keysAgain: () => Promise<unknown> };
+        expect(await keysAgain()).toMatchObject({ kemPublicKey: 'k3' });
+        expect(granteeKeys.mock.calls[2]).toEqual(granteeKeys.mock.calls[1]);
         expect(await screen.findByText('Who can open this?')).toBeVisible();
     });
 
@@ -374,6 +383,7 @@ describe('the share sheet', () => {
         expect(share).toHaveBeenCalledWith(fresh, expect.anything(), 'editor', {
             versionId: undefined,
             signal: expect.any(AbortSignal),
+            keysAgain: expect.any(Function),
         });
     });
 });

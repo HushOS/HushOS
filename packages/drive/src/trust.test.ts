@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { fingerprint, keyDigest } from '@hushos/crypto/fingerprint';
 import { pinTrust, pinVerified } from '@hushos/crypto/pins';
+import type { ServedIdentity } from './api';
 import {
     comparePin,
     copySignatureForms,
@@ -211,13 +212,18 @@ describe('a pin after a succession', () => {
         });
         // A share opens only against the current keys: the pinned Ed25519 key, and the served
         // ML-DSA key only when its digest is the pin's.
-        expect(await granterKeysOf(after, { mlDsaPublicKey: OTHER_ML_DSA })).toEqual({
-            signingPublicKey: key(4),
-            mlDsaPublicKey: OTHER_ML_DSA,
-        });
-        expect(await granterKeysOf(after, { mlDsaPublicKey: ML_DSA })).toBeNull();
-        expect(await granterKeysOf(after, { mlDsaPublicKey: null })).toBeNull();
-        expect(await granterKeysOf(await versionTwoPin(), { mlDsaPublicKey: ML_DSA })).toBeNull();
+        const now = { keyVersion: 9, mlDsaPublicKey: OTHER_ML_DSA };
+        const keys = { keyVersion: 2, signingPublicKey: key(4), mlDsaPublicKey: OTHER_ML_DSA };
+        // The version is the pin's too: a share names it.
+        expect(await granterKeysOf(after, now)).toEqual(keys);
+        // The link of their own upgrade goes along, for the worker to check.
+        const upgrade = { kind: 'upgrade' } as NonNullable<ServedIdentity['upgrade']>;
+        expect(await granterKeysOf(after, { ...now, upgrade })).toEqual({ ...keys, upgrade });
+        expect(await granterKeysOf(after, { ...now, mlDsaPublicKey: ML_DSA })).toBeNull();
+        expect(await granterKeysOf(after, { ...now, mlDsaPublicKey: null })).toBeNull();
+        expect(
+            await granterKeysOf(await versionTwoPin(), { ...now, mlDsaPublicKey: ML_DSA }),
+        ).toBeNull();
     });
 });
 
@@ -359,7 +365,8 @@ describe('a second succession', () => {
             await had(1, key(2)),
             await had(2, key(4), OTHER_ML_DSA),
         ]);
-        expect(await granterKeysOf(twice, { mlDsaPublicKey: ML_DSA })).toEqual({
+        expect(await granterKeysOf(twice, { keyVersion: 3, mlDsaPublicKey: ML_DSA })).toEqual({
+            keyVersion: 3,
             signingPublicKey: key(6),
             mlDsaPublicKey: ML_DSA,
         });

@@ -26,7 +26,7 @@ import { SHARED_IN_FAMILY } from '../protocol';
 import { rekeyedFor } from './rekeyed-scope';
 import type { RecordJudge } from './session-groups';
 import type { DriveVersionEnvelope } from '../session';
-import { sealShareKey } from '../drive/shares';
+import { sealShareTo } from '../drive/share-form';
 import {
     carryShares,
     linkGrantee,
@@ -120,6 +120,8 @@ export type RotateNodeInput = {
         granteeUserId: string;
         granteePublicKey: string;
         granteeKemPublicKey: string | null;
+        /* The version those keys are, which a share to or from version 3 keys names. */
+        granteeKeyVersion?: number;
         /* In a family folder: the record its granter signed, as served beside it (family-shares.ts). */
         record?: SignedShareRecord | null;
     }[];
@@ -283,11 +285,12 @@ export type RotatedNode =
 /*
  * The open identity a rotation signs with, as the session holds it at each
  * signature: its user id, its Ed25519 secret key (libsodium's 64 bytes), and
- * its hybrid keys, which seal shares. Throws when no identity is open.
+ * its hybrid keys and their version, which seal shares. Throws when no identity is open.
  */
 export type RotationSigner = () => {
     userId: string;
     signingKey: Uint8Array;
+    keyVersion: number;
     hybridKeys(): HybridSigningKey;
 };
 
@@ -928,10 +931,13 @@ export async function rekeyNode(input: {
             kemPublicKey: share.granteeKemPublicKey
                 ? decodeKemPublicKey(share.granteeKemPublicKey)
                 : null,
+            // A seal that names it refuses 0.
+            keyVersion: share.granteeKeyVersion ?? 0,
         };
-        const sealAt = async (key: Uint8Array, keyEpoch: number) =>
-            encode(
-                await sealShareKey(key, grantee, by().hybridKeys(), {
+        const sealAt = async (key: Uint8Array, keyEpoch: number) => {
+            const granter = { ...by().hybridKeys(), keyVersion: by().keyVersion };
+            return encode(
+                await sealShareTo(key, grantee, granter, {
                     workspaceId,
                     nodeId,
                     keyEpoch,
@@ -939,6 +945,7 @@ export async function rekeyNode(input: {
                     granterUserId,
                 }),
             );
+        };
         shares.push({
             id: share.id,
             shareEnvelope: await sealAt(fresh, targetEpoch),

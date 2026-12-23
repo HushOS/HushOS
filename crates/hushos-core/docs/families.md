@@ -371,6 +371,17 @@ The model: every device verifies the roster chain from version 1, or continues f
     - The shared scenarios and the fuzz target call it.
     - Apps never see a walk's keys.
 
+### Many rows at once (`area_batch.rs`)
+
+- `AreaLedger::open_batch(workspace_id, rows, parallelism)` opens a family folder's rows across the device's cores. `AreaLedger::read_device_batch` does the same for a family open from the device, and gives no keys. No app calls them yet.
+- The answers are `open_listed_node`'s, row by row in the batch's order, and the ledger is left the same. A folder comes before what is in it.
+    - Key envelopes are opened ahead, without the ledger held, under the parent key each is likely wrapped under (`Unwrapped`).
+    - Then every row goes through `open_listed_with` under one hold of the ledger. It takes what was opened ahead only where it comes to the same parent key itself, and opens the envelope there otherwise.
+    - Names and sizes open last. A key that opened is held whether or not the name did.
+- A lock, a wipe or a refused list while the rows open: none is handed out.
+- Use it, not `open_batch` from `drive/batch.rs`, for a family folder: that one knows none of the family rules.
+- An item that needs another key looked for stays with the per-row path (`kept.rs`, `look.rs`).
+
 ### Area ledger fixtures
 
 - `fixtures/area-ledger-scenarios.json`: hand-written scenarios with stated outcomes, two-family ones included.
@@ -586,7 +597,7 @@ The core's part of [the family folder draw](../../../docs/family-fast-open-desig
     - A folder opens only at the version the list has now, never below the guard's, and only where the list names its top folder. Any other is left out.
     - A refusal leaves the family to its sync. The app shows nothing for it.
 - What opens lies in an `AreaLedger` of its own inside the session's. No key, lineage or root seen crosses, and no write finds it.
-- `AreaLedger::read_device_node` gives an item's name and details and never its key.
+- `AreaLedger::read_device_node` gives an item's name and details and never its key. `read_device_batch` gives many at once.
 - A refused list, a fork, a wipe, a lock, another account and `close_device` end it. An opening that one of them overtook holds nothing (`begin_device`, `hold_device`).
     - After a refused list, a fork or not, nothing of the family opens from the device until a list is accepted (`State::refused`): the kept one is from before the refusal and would still agree with the guard.
     - An accepted newer list ends nothing by itself. The app calls `close_device` for a folder that list re-keyed or deleted.

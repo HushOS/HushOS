@@ -221,6 +221,7 @@ The same four tabs as iOS: Home, Files, Shared and Settings.
 
 - A 426 (this version is below the server's minimum) is `Problems.OUTDATED`, from the drive, a family's read or what a write asked for first: Update and a button to Google Play, or to the releases on GitHub for a copy Play didn't install (`updatePage`; the keys differ). Never the session's end.
 - An upload that stopped for it keeps its file and its Retry.
+- A key change refused for it stays owed, and is said until read at the stop and at the next start (`StopWords`, `KeysNeedUpdate`): `UPDATE_TO_FINISH`, since the app goes on otherwise. By the refusal, never by the item's name, which may not open here. Every other change owed is still asked.
 
 ### Items that don't open
 
@@ -391,11 +392,12 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
 
 ### Settings and plan
 
-- `SettingsScreen` (`ui/account/AccountScreen.kt`) is the first page; Profile, Sign-in and security, Advanced, Transfers in the background and About are in `SettingsPages.kt`, Notifications in `NotificationsScreen.kt`. DESIGN.md, Phones, has the order, the same as iOS.
+- `SettingsScreen` (`ui/account/AccountScreen.kt`) is the first page; Profile, Sign-in and security, Appearance, Advanced, Transfers in the background and About are in `SettingsPages.kt`, Notifications in `NotificationsScreen.kt`. DESIGN.md, Phones, has the order, the same as iOS.
 - `Page` names every page and its `parent`, which Back leads to. State a row and its page both show (`rememberNotifications`), and the list's scroll position, are remembered above the pages.
 - Rows are `SettingsRow` in a `SettingsGroup`: the label, what it is now, an arrow. The value goes under the label where the two don't fit on a line.
 - Plan and storage are read only, with no way to buy.
 - Invite friends (`InviteScreen`; the rules and the words are `data/account/Invite.kt`, the iPhone's twin `Invite.swift`) says only what the server gives, and offers space for a plan only where `/api/billing` says plans are sold (`enabled`). Nothing on it opens a page about buying (Google Play's payments policy). No row on a server that answers 404. The seats last shown are with the account's recent searches, and go with them.
+- Appearance (`ui/Appearance.kt`) is kept in preferences of its own, for this phone, through a sign-out. From Android 12 the system carries it (`setApplicationNightMode`), and the app is made again as for the phone's own switch; before that every activity calls `Appearance.attach` in `attachBaseContext`, a new one too.
 - The phone's own settings are "phone settings" (`OPEN_PHONE_SETTINGS`), never "Settings" alone.
 - `PlanDisplay` in `data/account/Auth.kt` decides what Plan and storage shows:
     - While `/api/auth/storage` names a `pool`, the card is the family's plan, "Shared with <family>", with the pool's figures.
@@ -917,7 +919,7 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
 - `DriveApi.versionUrl` takes the same kind of `guard`: a tool run's address requests (the first and each renewal) go through `Cutoff.whileRunning`, and a drain's renewal through the drain's `watch`, so the run's end, the deadline and a sign-out cut those too. With a `RangeCall`, the JSON body is read in pieces, at most 64 KiB.
 - `toolReaderOf` copies the version id before building its functions: nothing a reader or a background drain keeps may hold the `OpenedVersion`, whose content carries the key (`nothingTheReaderKeepsHoldsTheVersionsKey`).
 - `ToolRuns.budget` is the process's one `ToolBudget`: tools produce into it with their run's control, which answers the budget's generation; whoever takes a result releases it with that generation when uploaded or dropped. A release from before a sign-out's `clear()` takes nothing from the next account.
-- `AccountStore.wipe` calls `ToolRuns.shared.cancelAll()` and `ToolRuns.budget.clear()`: nothing runs past a sign-out, and the budget starts empty. A run holds one cancellation from before it is announced until its thread ends, so a sign-out reaches it waiting, being let in or running.
+- `AccountStore.wipe` calls `ToolRuns.shared.cancelAll()` and `ToolRuns.budget.clear()`: nothing runs past a sign-out, and the budget starts empty. A run holds one cancellation from before it is announced until its thread ends, so a sign-out reaches it waiting, being let in or running. It marks every run ended under the list's lock before it ends any (`LiveRuns`), and a run looks at the mark when it is let in and on its thread before the work: ending them one by one lets a waiting one in meanwhile.
 - The watchdog's clock is injectable (`clock =`); tests use one that moves a second per read. The watchdogs and the connection cut-offs run on timer threads of the harness's own (`Timers.watchdogs`, `Timers.cutoffs`), never a shared dispatcher, and never one behind the other.
 - Tests that implement one of the core's foreign traits (`ObjectSource`, `ToolClock`, and any added later) go in the test package `com.hushos.app.foreign`, which runs in a JVM of its own (`:app:testDebugForeignTraits`; `testDebugUnitTest` runs it after the rest). UniFFI keeps one callback table per process, set by whichever class loader loaded the bindings last, and Robolectric loads them again in its sandbox, so in the shared JVM a callback can reach the other loader's objects: garbled answers, a watchdog that never fires. A test elsewhere that implements a foreign trait passes alone and fails in the full run.
     - One of them alone: `./gradlew :app:testDebugForeignTraits --tests 'com.hushos.app.foreign.ToolRunsTest'`. From Android Studio, the gutter's Run on a class or test there starts a JVM for it alone, which is fine.

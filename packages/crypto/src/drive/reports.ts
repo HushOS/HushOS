@@ -1,7 +1,8 @@
 import sodium from 'libsodium-wrappers';
-import { verifyIdentityKeys } from '../account/identity';
+import { verifyServedIdentity } from '../account/identity-v3';
 import { CryptoError } from '../primitives/errors';
 import { hybridKey } from '../primitives/hybrid';
+import { isMlDsa87PublicKey } from '../primitives/identity-signatures';
 import { decode, encode } from '../primitives/keys';
 import {
     KEM_CIPHERTEXT_BYTES,
@@ -12,6 +13,7 @@ import {
 } from '../primitives/pq';
 import { SIZES } from '../primitives/sizes';
 import { linkTitleKey } from './add-files';
+import { openReportKeyV3, sealReportKeyV3 } from './reports-v3';
 
 /*
  * A report hands an operator the key to what was reported, and nobody else:
@@ -19,7 +21,7 @@ import { linkTitleKey } from './add-files';
  * no account of the reporter's involved, and the report's context is bound in
  * by a digest carried inside the envelope that the opener checks. The server
  * stores the sealed bodies and, holding only public keys, can open none of
- * them. Two suites exist and are told apart by length:
+ * them. Three suites exist and are told apart by length:
  *
  * Suite 1 (112 bytes): a libsodium sealed box to the operator's X25519 key,
  * over the node key and the digest.
@@ -31,6 +33,8 @@ import { linkTitleKey } from './add-files';
  * context as associated data. The envelope is the ephemeral public key, the
  * KEM ciphertext, the nonce, then the body. Suite 1 is still opened but no
  * longer made: an operator who has no KEM key yet is refused, not sealed to.
+ *
+ * Suite 3 (1704 bytes, reports-v3.ts): to an operator on version 3 keys.
  *
  * The page of an "add files" link is reported by itself (docs/editable-links-design.md 7): what is
  * sealed is the key of its title, which opens nothing else, under a label and an info of its own, so
@@ -245,11 +249,38 @@ export async function openReportKey(
 }
 
 /*
- * An operator's identity as the server serves it. A version 2 identity's KEM key is used once its
- * keys statement holds. A version 1 identity (an operator who has not signed in since the upgrade)
- * has no statement, and its served KEM key is used as served: operator keys come from the server and
- * are pinned by nobody, so its old Ed25519 binding never protected against the server either (the
- * reports dialog says so).
+ * A report opened with the first of the operator's own identities it was sealed to, the present one
+ * first: a report filed before their upgrade is sealed to the keys from before it.
+ */
+export async function openReportWithAny(
+    envelope: Uint8Array,
+    operators: readonly (OperatorSecrets & { keyVersion: number })[],
+    ctx: AnyReportContext,
+) {
+    let failure: unknown;
+    for (const operator of operators)
+        try {
+            if (envelope.length !== SIZES.reportV3)
+                return await openReportKey(envelope, operator, ctx);
+            const { privateKey, kemSecretKey, keyVersion } = operator;
+            if (kemSecretKey)
+                return await openReportKeyV3(
+                    envelope,
+                    { privateKey, kemSecretKey, keyVersion },
+                    ctx,
+                );
+        } catch (error) {
+            failure ??= error;
+        }
+    throw failure ?? new CryptoError('This report was not sealed to your operator key.');
+}
+
+/*
+ * An operator's identity as the server serves it. The KEM key of a version 2 or 3 identity is used
+ * once its keys statement holds. A version 1 identity (an operator who has not signed in since that
+ * upgrade) has no statement, and its served KEM key is used as served: operator keys come from the
+ * server and are pinned by nobody, so its old Ed25519 binding never protected against the server
+ * either (the reports dialog says so).
  */
 export type ServedOperator = {
     userId: string;
@@ -261,6 +292,28 @@ export type ServedOperator = {
     keysSignature: string | null;
 };
 
+/*
+ * A report's key in the one form the server takes for this operator: suite 3 to version 3 keys
+ * (docs/identity-v3-design.md 3), and suite 2 to anybody else.
+ */
+async function sealToOperator(key: Uint8Array, operator: ServedOperator, ctx: AnyReportContext) {
+    const { mlDsaPublicKey, kemPublicKey, keysSignature } = operator;
+    if (mlDsaPublicKey && kemPublicKey && keysSignature) {
+        const identity = { ...operator, mlDsaPublicKey, kemPublicKey, keysSignature };
+        if (isMlDsa87PublicKey(mlDsaPublicKey)) return sealReportKeyV3(key, identity, ctx);
+        if (!(await verifyServedIdentity(operator.userId, identity)))
+            throw new CryptoError("An operator's key does not match their identity.");
+    }
+    return sealReportKey(
+        key,
+        {
+            encryptionPublicKey: decode(operator.encryptionPublicKey, 32),
+            kemPublicKey: kemPublicKey ? decode(kemPublicKey, KEM_PUBLIC_KEY_BYTES) : null,
+        },
+        ctx,
+    );
+}
+
 /* A report's key, sealed to each of these operators. */
 export async function sealToOperators(
     key: Uint8Array,
@@ -269,27 +322,8 @@ export async function sealToOperators(
 ) {
     const envelopes: { userId: string; keyEnvelope: string }[] = [];
     for (const operator of operators) {
-        const { mlDsaPublicKey, kemPublicKey, keysSignature } = operator;
-        if (
-            mlDsaPublicKey &&
-            kemPublicKey &&
-            keysSignature &&
-            !(await verifyIdentityKeys(operator.userId, {
-                ...operator,
-                mlDsaPublicKey,
-                kemPublicKey,
-                keysSignature,
-            }))
-        )
-            throw new CryptoError("An operator's key does not match their identity.");
-        const envelope = await sealReportKey(
-            key,
-            {
-                encryptionPublicKey: decode(operator.encryptionPublicKey, 32),
-                kemPublicKey: kemPublicKey ? decode(kemPublicKey, KEM_PUBLIC_KEY_BYTES) : null,
-            },
-            { ...ctx, operatorUserId: operator.userId },
-        );
+        const to = { ...ctx, operatorUserId: operator.userId };
+        const envelope = await sealToOperator(key, operator, to);
         envelopes.push({ userId: operator.userId, keyEnvelope: encode(envelope) });
     }
     return envelopes;

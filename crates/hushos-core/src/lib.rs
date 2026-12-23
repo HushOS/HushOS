@@ -53,6 +53,7 @@ pub use drive::shares_v3::*;
 pub use drive::signed_records::*;
 pub use drive::stored_file::*;
 pub use drive::walk_looks::*;
+pub use groups::area_batch::*;
 pub use groups::area_ledger::*;
 pub use groups::area_open::*;
 pub use groups::device_ledger::*;
