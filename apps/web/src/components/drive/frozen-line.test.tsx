@@ -39,15 +39,17 @@ vi.mock('@/lib/drive/drive', () => ({
     driveError: (error: Error) => error.message,
     clientFor: () => ({
         opensNowhere: () => look.nowhere,
-        tryAgain: async () => {
-            asked.push('try');
-            return look.outcome;
-        },
         deleteShut: async () => {
             asked.push('delete');
             return look.deleted;
         },
     }),
+}));
+vi.mock('@/lib/drive/kept-items', () => ({
+    tryAgain: async () => {
+        asked.push('try');
+        return look.outcome;
+    },
 }));
 window.matchMedia ??= () =>
     ({ matches: false, addEventListener() {}, removeEventListener() {} }) as never;
