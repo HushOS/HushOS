@@ -324,6 +324,14 @@ export function parseMinimums(value: string | null | undefined) {
     return minimums;
 }
 
+export const UPDATE_WORDS = 'Update HushOS to keep using it.';
+/*
+ * The phones say these in their own words for files and families, but 1.16.0 and older show the
+ * server's at sign-in, as they come. No version after 1.16.0 installs on Android 10, and a request
+ * doesn't say which Android it is from.
+ */
+const ANDROID_UPDATE_WORDS = `${UPDATE_WORDS} On Android 10, use HushOS in your browser instead.`;
+
 export type ClientCheck =
     | { ok: true; client: ClientIdentity }
     | { ok: false; status: 400 | 426; message: string };
@@ -352,8 +360,9 @@ export function checkClient(
             message:
                 client.name === 'web'
                     ? 'Reload the page to update HushOS.'
-                    : // The phones say these words themselves; ones from before they did show the server's.
-                      'Update HushOS to keep using it.',
+                    : client.name === 'android'
+                      ? ANDROID_UPDATE_WORDS
+                      : UPDATE_WORDS,
         };
     return { ok: true, client };
 }
