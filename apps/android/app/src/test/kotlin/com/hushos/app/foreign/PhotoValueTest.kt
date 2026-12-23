@@ -347,7 +347,7 @@ class PhotoValueTest {
         later(OwedPhoto.LANDS_WITHIN_MS)
         vault.payOwedPhotos()
         assertEquals(emptyList<Any>(), vault.owedPhotos.all())
-        assertEquals(item.node.metadataVersion, server.node(g).metadataVersion)
+        assertEquals(item.node.metadataVersion.toLong(), server.node(g).metadataVersion)
     }
 
     /* Its file is gone, or in a family folder that isn't open here: kept for that, but not for good. */
