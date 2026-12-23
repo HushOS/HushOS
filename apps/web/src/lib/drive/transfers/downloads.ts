@@ -107,14 +107,24 @@ function askHere() {
     const stands = sessionNow();
     return (planned: DriveNode[]) => stands() && mayRun(planned);
 }
-function mayRun(planned: DriveNode[]): boolean | Promise<boolean> {
+function mayRun(planned: DriveNode[], open?: AbortSignal): true | Promise<boolean> {
     const files = sentToRun(planned).filter((node) => !agreed.has(keyOf(node)));
     if (!files.length) return true;
-    return new Promise((answer) => tell([...questions, { files, answer }]));
+    return new Promise((answer) => {
+        const asked = { files, answer };
+        tell([...questions, asked]);
+        open?.addEventListener('abort', () => answerRunQuestion(asked, false), { once: true });
+    });
 }
-/* The same of an item saved out of an archive: it came as the archive did. */
-export const mayRunItem = (archive: DriveNode, item: { index: number; saveName: string }) =>
-    mayRun([{ ...archive, id: `${archive.id}/${item.index}`, name: item.saveName }]);
+/*
+ * The same of an item saved out of an archive: it came as the archive did. `open` ends as the archive is
+ * closed, and the question with it, as a no.
+ */
+export const mayRunItem = (
+    archive: DriveNode,
+    item: { index: number; saveName: string },
+    open: AbortSignal,
+) => mayRun([{ ...archive, id: `${archive.id}/${item.index}`, name: item.saveName }], open);
 export function answerRunQuestion(asked: RunQuestion, yes: boolean) {
     if (!questions.includes(asked)) return;
     tell(questions.filter((one) => one !== asked));

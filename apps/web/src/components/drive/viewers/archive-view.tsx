@@ -99,14 +99,15 @@ export function ArchiveView({
         waitingNow.current = askFor;
     });
     const versionId = node.currentVersion?.id ?? node.id;
-    // The session that is open, for an answer that comes after the archive was closed.
-    const sessionNow = useRef<ArchiveSession | null>(null);
+    // Ends as this archive is closed: a question about an item of it goes with it.
+    const openFor = useRef<AbortSignal | null>(null);
 
     useEffect(() => {
         let active = true;
         let current: ArchiveSession | null = null;
         // Closing the viewer while a small archive is read whole stops the read itself.
         const leaving = new AbortController();
+        openFor.current = leaving.signal;
         void (async () => {
             try {
                 const reader = await archiveReader(node, leaving.signal);
@@ -120,7 +121,6 @@ export function ArchiveView({
                     archiveFormatOf(node.name, node.metadata?.mime) ?? 'zip',
                 );
                 setSession(current);
-                sessionNow.current = current;
                 const read = await current.listing;
                 if (active) setListing(read);
             } catch (cause) {
@@ -130,7 +130,6 @@ export function ArchiveView({
         return () => {
             active = false;
             leaving.abort();
-            sessionNow.current = null;
             current?.close();
             // What it showed of its locked entries goes with it.
             if (current) forgetEntryPreviews(current.tag);
@@ -173,12 +172,11 @@ export function ArchiveView({
 
     /* Asked about first where a stranger sent the archive and the item can run. */
     function startDownload(entry: ArchiveEntry) {
-        const answer = unasked || mayRunItem(node, entry);
+        const open = openFor.current;
+        if (!open) return;
+        const answer = unasked || mayRunItem(node, entry, open);
         if (answer === true) save(entry);
-        else if (answer)
-            void answer.then((yes) => {
-                if (yes && session && sessionNow.current === session) save(entry);
-            });
+        else void answer.then((yes) => yes && !open.aborted && save(entry));
     }
 
     function save(entry: ArchiveEntry) {

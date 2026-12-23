@@ -69,9 +69,14 @@ async function page() {
         /* A download that found these files. */
         found: (...files: DriveNode[]) => begin()(...files),
         /* An item saved out of this archive. */
-        item: (archive: DriveNode, index: number, saveName: string) => {
+        item: (
+            archive: DriveNode,
+            index: number,
+            saveName: string,
+            open = new AbortController().signal,
+        ) => {
             let answer!: ReturnType<Confirm>;
-            act(() => void (answer = mayRunItem(archive, { index, saveName })));
+            act(() => void (answer = mayRunItem(archive, { index, saveName }, open)));
             return answer;
         },
         say: (yes: boolean) => act(() => answerRunQuestion(result.current!, yes)),
@@ -105,6 +110,20 @@ test('an item out of a stranger’s archive is asked about by its own name, and 
     expect(item(zip, 1, 'setup.exe')).toBe(true);
     void item(zip, 2, 'other.exe');
     expect(asked()).toEqual(['other.exe']);
+    say(false);
+});
+
+test('closing the archive takes its question away with a no, and the item is asked about again', async () => {
+    const { asked, item, say } = await page();
+    const zip = file('Closed.zip');
+    const viewer = new AbortController();
+    const first = item(zip, 1, 'setup.exe', viewer.signal);
+    expect(asked()).toEqual(['setup.exe']);
+    act(() => viewer.abort());
+    expect(asked()).toBeNull();
+    expect(await first).toBe(false);
+    void item(zip, 1, 'setup.exe');
+    expect(asked()).toEqual(['setup.exe']);
     say(false);
 });
 
