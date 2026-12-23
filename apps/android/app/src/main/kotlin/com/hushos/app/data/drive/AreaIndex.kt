@@ -34,7 +34,10 @@ internal class AreaIndex(val workspaceId: String, val groupId: String, val epoch
      * is being read, and when the latest check hadn't ended accepted as it began. Only the kept copies' rule asks it.
      */
     @Volatile var check: Long? = null
-    /* When the last pass that read it to its head began asking (System.nanoTime): what the folder held before then is in here. */
+    /*
+     * When the last pass that read it to its head after an accepted check began asking (System.nanoTime): what the folder
+     * held before then is in here. The next pass under way, or one without an answer, takes nothing of that back.
+     */
     @Volatile var asked: Long? = null
 }
 
@@ -64,7 +67,7 @@ fun Vault.indexAreas(areas: Map<String, String>): Boolean = synchronized(areaInd
         changed = try {
             val news = if (held != null && held.groupId.equals(groupId, ignoreCase = true)) pullArea(held)
             else { areaIndexes[workspaceId.lowercase()] = buildArea(workspaceId, groupId, previous = held); true }
-            areaIndexes[workspaceId.lowercase()]?.asked = asked
+            areaIndexes[workspaceId.lowercase()]?.let { if (it.check != null) it.asked = asked }
             news || changed
         } catch (error: NotAuthenticated) {
             throw error
@@ -227,7 +230,7 @@ fun Vault.indexedAreas(): Set<String> = areaIndexes.filterValues { stands(it) }.
  */
 fun Vault.areasRead(workspaces: Collection<String>, id: String, since: Long): Boolean = workspaces.all { ws ->
     areaIndexes[ws.lowercase()]?.let { index ->
-        stands(index) && index.check != null && index.asked?.let { it - since >= 0 } == true && !index.pending.containsKey(id)
+        stands(index) && index.asked?.let { it - since >= 0 } == true && !index.pending.containsKey(id)
     } == true
 }
 
