@@ -20,6 +20,8 @@ struct SharedView: View {
     @State private var mineError: String?
     @State private var pasting = false
     @State private var openingLink: String?
+    /* The folders open over the list. */
+    @State private var path = NavigationPath()
     /* Shared has finished appearing: a link may push onto its stack. */
     @State private var onScreen = false
     @State private var showingPeople = false
@@ -52,6 +54,8 @@ struct SharedView: View {
         case .shared(let mine):
             store.route = nil
             openingLink = nil
+            // The list itself, not the folder left open over it.
+            path = NavigationPath()
             byMe = mine
         case .share(let url):
             store.route = nil
@@ -68,7 +72,7 @@ struct SharedView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 // The picker over the list's first card, at the list's own first-section margin, the same gap under the
                 // title as the other tabs' first card.

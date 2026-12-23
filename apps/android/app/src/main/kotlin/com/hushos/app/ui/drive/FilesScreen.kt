@@ -228,7 +228,8 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
         BackHandler { model.unfollow() }
         if (!following.failed) OpeningScreen() else Column(Modifier.fillMaxSize()) {
             DestinationBar("Files", onBack = { model.unfollow() })
-            EmptyState("This couldn’t be opened", following.words, Modifier.padding(top = 96.dp)) { Button(onClick = { model.followAgain() }, enabled = !following.looking) { Text("Try again") } }
+            if (following.maybeShared) EmptyState("This couldn’t be found", modifier = Modifier.padding(top = 96.dp)) { Button(onClick = { model.openRequest("shared:false") }) { Text("Open Shared with me") } }
+            else EmptyState("This couldn’t be opened", following.words, Modifier.padding(top = 96.dp)) { Button(onClick = { model.followAgain() }, enabled = !following.looking) { Text("Try again") } }
         }
         return
     }
