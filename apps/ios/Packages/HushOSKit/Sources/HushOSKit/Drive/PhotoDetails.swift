@@ -91,7 +91,7 @@ public final class PhotoHold: Sendable {
     /* Its folder went, as `familyClosed` tells. */
     private let closed = OSAllocatedUnfairLock(initialState: false)
     /* The copy on this phone, open since this was made, for the one read: never held open past it, as its file may be deleted. */
-    private let kept: OSAllocatedUnfairLock<KeptCopy?>
+    private let kept: OSAllocatedUnfairLock<KeptFile?>
 
     public init(_ item: Opened, vault: Vault) async throws {
         let born = ArchiveSessions.generation
@@ -99,7 +99,7 @@ public final class PhotoHold: Sendable {
         let family = await vault.isFamilyWorkspace(workspace)
         let gate = vault.copyGate(familyWorkspace: family ? workspace : nil)
         let group = family ? await vault.familyGroup(of: workspace) : nil
-        let copy = Offline.localCopy(of: item, family: group).flatMap { try? ArchiveSessions.keptCopy($0, family: group, workspace: workspace) }
+        let copy = try? Offline.keptFile(of: item, family: group)
         kept = OSAllocatedUnfairLock(initialState: copy?.0)
         scope = ArchiveSessions.Scope(gate: gate, workspace: workspace.lowercased(), node: item.id.lowercased(), family: family, kept: copy?.1)
         guard ArchiveSessions.track(archive: identity, born: born, close: { [control, closed] in
@@ -111,7 +111,7 @@ public final class PhotoHold: Sendable {
 
     deinit { ArchiveSessions.untrack(archive: identity) }
 
-    func takeCopy() -> KeptCopy? {
+    func takeCopy() -> KeptFile? {
         kept.withLock { copy in
             defer { copy = nil }
             return copy
@@ -146,7 +146,7 @@ extension Vault {
         defer { control.finish() }
         // Offline too: a family's only from what was kept as that family's, under its mark (`hold`).
         if let copy = hold.takeCopy() {
-            return try await Self.reading(control) { try photoInfoLocal(source: copy, control: control) }
+            return try await Self.reading(control) { try copy.photoInfo(control) }
         }
         let refusals = SessionRefusals()
         let reader = try await toolReader(item, control: control, refusals: refusals)

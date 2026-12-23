@@ -90,7 +90,7 @@ extension Vault {
      * ledger, never under a parent key it doesn't hold rooted at the folder's write version; in
      * any other drive under the parent's key as this process opened it.
      */
-    private func newKey(_ id: String, under parent: Opened, keyEpoch: UInt64, family: Bool) async throws -> (key: Data, envelope: Data) {
+    func newKey(_ id: String, under parent: Opened, keyEpoch: UInt64, family: Bool) async throws -> (key: Data, envelope: Data) {
         let workspaceId = parent.node.workspaceId
         if family {
             // Never under a key a walk's batch holds pending (the core wraps under a pending key first): waits for the batch's
@@ -845,10 +845,11 @@ extension Vault {
         }
     }
 
-    /* One batch of this account's own Trash; `allowed` as purge's. */
+    /* One batch of this account's own Trash; `allowed` as purge's. The catalogue lists what went until the feed says so: the server is asked meanwhile. */
     public func emptyTrash(allowed: @escaping @Sendable () async -> Bool = { true }) async throws -> EmptyTrashResult {
         return try await writing {
             let own = try await workspaceId()
+            defer { emptyings += 1 }
             return try await SendPermit.$current.withValue(allowed) { try await api.emptyTrash(workspaceId: own) }
         }
     }

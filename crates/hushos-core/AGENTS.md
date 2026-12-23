@@ -116,6 +116,7 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
 | `drive/shares_v3.rs`             | `packages/crypto/src/drive/shares-v3.ts`                                                                                       | Share suite 5, for every pair with at least one of the two on identity version 3                                                                          |
 | `drive/links.rs`                 |                                                                                                                                | Link keys                                                                                                                                                 |
 | `drive/add_files.rs`             | `packages/crypto/src/drive/add-files.ts`                                                                                       | Links that take files: their keys, box, title, maker's record, pass and drops                                                                             |
+| `drive/add_links.rs`             | `apps/web/src/lib/drive/sent-by.ts` (`canRun`)                                                                                 | What the apps call of the same: making, changing and opening such a link, and which names can run                                                         |
 | `drive/short_text.rs`            | `packages/crypto/src/drive/short-text.ts`                                                                                      | A title or a sender's name: what is refused, and its one sealed length                                                                                    |
 | `drive/reports.rs`               | `packages/crypto/src/drive/reports.ts`                                                                                         | Report seals, `pair_key`                                                                                                                                  |
 | `drive/reports_v3.rs`            | `packages/crypto/src/drive/reports-v3.ts`                                                                                      | Report suite 3, to an operator on version 3                                                                                                               |
@@ -452,9 +453,10 @@ Design: docs/identity-pq-design.md.
 - The owner's sealed copy.
 - `link_url`/`link_parse`.
 
-### Links that take files (`add_files.rs`, `short_text.rs`)
+### Links that take files (`add_files.rs`, `add_links.rs`, `short_text.rs`)
 
-- The formats are section 17 of `docs/editable-links-design.md`. Built ahead of their use: nothing calls them, and they have no UniFFI export.
+- The formats are section 17 of `docs/editable-links-design.md`. `add_links.rs` is what the apps call over `add_files.rs`: making a link, its address and its title, sealing it again, and opening what was sent.
+- `name_can_run` decides which sent files are asked about before they leave. The web has its own list; `fixtures/can-run-cases.json` holds both to the same names.
 - `add_files_box_open` gives the public keys only if the secret in the address names them. Never seal a file to keys that came any other way.
 - Anybody with the link can send bytes that are no drop. `drop_open` answers `Sealed` for those, and leaves out a name against the rules while the file still opens.
 

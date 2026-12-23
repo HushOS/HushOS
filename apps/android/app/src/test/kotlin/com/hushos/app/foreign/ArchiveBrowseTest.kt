@@ -311,7 +311,7 @@ class ArchiveBrowseTest {
         assertFalse(browse.held)
         browse.close()
 
-        val kept = ArchiveSubject("k", "download", kept = File("download"), size = 600L shl 20, mime = "application/x-tar")
+        val kept = ArchiveSubject("k", "download", kept = com.hushos.app.data.drive.Offline.Entry("k", "download", "v", 600L shl 20, "application/x-tar", "2026-12-22T10:00:00Z"), size = 600L shl 20, mime = "application/x-tar")
         assertTrue(kept.tar)
         assertTrue(ArchiveBrowse(kept, scope, open = { error("read before the person asked") }).held)
         scope.cancel()

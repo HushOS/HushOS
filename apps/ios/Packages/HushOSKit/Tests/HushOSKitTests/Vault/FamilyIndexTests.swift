@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import SQLite3
 import Testing
 @testable import HushOSKit
 
@@ -11,11 +12,10 @@ import Testing
 extension OnFakeDrive {
     @Suite struct FamilyIndexTests {
         /* The member's phone with a mirror of its own, the family accepted, the own catalogue built and the family folder indexed. */
-        func indexed(_ family: FamilyFixture, _ server: FamilyServer) async throws -> FamilyFixture.Phone {
-            // The own drive's catalogue is filled by the crate, which takes a cursor for a change sequence, as the server's is.
+        func indexed(_ family: FamilyFixture, _ server: FamilyServer, file: URL = mirrorFile()) async throws -> FamilyFixture.Phone {
+            // The crate takes a cursor for a change sequence, as the server's is.
             server.lock.withLock { server.rotations.feedBySequence = true }
             let phone = try await family.phone(server)
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
             await phone.vault.useMirror(try #require(Mirror(url: file)), page: 50)
             guard case .accepted = await phone.sync.sync(family.summary) else {
                 phone.done()
@@ -26,6 +26,8 @@ extension OnFakeDrive {
             await phone.vault.indexFamilyAreas([family.workspaceId])
             return phone
         }
+
+        static func mirrorFile() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("mirror-\(UUID().uuidString).sqlite") }
 
         func server(_ family: FamilyFixture) throws -> FamilyServer {
             family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
@@ -188,6 +190,15 @@ extension OnFakeDrive {
             #expect(SearchHits.of(pool, query: "beach").map(\.id) == [family.photo.id])
             #expect(SearchHits.of(pool, query: "recipes").isEmpty)
             #expect(await vault.item(family.photo.ref) != nil)
+
+            // Deleted since, and its deletion dropped before this phone asked again: the next refill, past it, doesn't name it either.
+            server.lock.withLock {
+                server.tree[family.photo.id] = nil
+                server.rotations.resync = true
+            }
+            server.put(try changed(family.docs, at: "2026-11-02T10:00:00.000Z", seq: 60))
+            #expect(await vault.indexFamilyAreas([family.workspaceId]).contains(family.photo.id.lowercased()))
+            #expect(SearchHits.of(await vault.searchable(), query: "beach").isEmpty)
         }
 
         /*
@@ -211,9 +222,9 @@ extension OnFakeDrive {
         }
 
         /*
-         * A slow poll reads the photo's live row; before it is answered a kept copy's look reads its deletion. The slow answer lands
-         * last and is out of date: nothing of it is filed, and the cursor stays where the newer read left it. Fails if it
-         * is (the deleted photo back in search and Recent, and its tombstone already passed by).
+         * A slow poll reads the photo's live row; it is deleted before that is answered, and a kept copy's look asks meanwhile. The
+         * look waits its turn and hears of the deletion after the slow answer was filed. Fails if the two run through each
+         * other (the look refused as busy, or the deleted photo back in search and Recent, its tombstone passed by).
          */
         @Test func aSlowFeedReadNeverBringsADeletedFileBack() async throws {
             let family = try FamilyFixture()
@@ -233,12 +244,426 @@ extension OnFakeDrive {
                 server.tree[photo.id] = nil
                 server.rotations.tombstones = [(photo.id, 21)]
             }
-            try await vault.pullFamily(family.workspaceId)
+            let look = Task { try await vault.pullFamily(family.workspaceId) }
             server.heldRelease.signal()
             _ = await poll.value
+            try await look.value
             #expect(SearchHits.of(await vault.searchable(), query: "beach").isEmpty)
-            _ = await vault.indexFamilyAreas([family.workspaceId])
-            #expect(SearchHits.of(await vault.searchable(), query: "beach").isEmpty)
+        }
+
+        /* The cursors a family folder's changes were asked from. */
+        final class Asked: @unchecked Sendable {
+            private let lock = NSLock()
+            private var asked: [Int] = []
+            var all: [Int] { lock.withLock { asked } }
+            func note(_ request: URLRequest, of workspaceId: String) {
+                guard let url = request.url, url.path.lowercased().hasSuffix("/\(workspaceId.lowercased())/changes"),
+                      let since = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "since" })?.value.flatMap({ Int($0) }) else { return }
+                lock.withLock { asked.append(since) }
+            }
+        }
+
+        /*
+         * The app starts again after the creator added a photo: the family folder is asked only for what changed since, and
+         * the file read in the launch before is found as the new one is. The own drive's build leaves the folder's rows where
+         * they are. Fails if a launch reads the whole folder again, or keeps no rows.
+         */
+        @Test func aLaterLaunchAsksOnlyForWhatChanged() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            let file = Self.mirrorFile()
+            try await indexed(family, server, file: file).done()
+            var photo = family.photo
+            while (photo.changeSeq ?? 0) < 20 { photo = photo.with() }
+            server.put(photo)
+            let asked = Asked()
+            server.lock.withLock { server.holds = { asked.note($0, of: family.workspaceId); return false } }
+            let phone = try await indexed(family, server, file: file)
+            defer { phone.done() }
+            #expect(asked.all.count == 1 && asked.all.allSatisfy { $0 > 0 }, "\(asked.all)")
+            let pool = await phone.vault.searchable()
+            #expect(SearchHits.of(pool, query: "beach").map(\.id) == [photo.id])
+            #expect(SearchHits.of(pool, query: "recipes").map(\.name) == ["Recipes.txt"])
+        }
+
+        /*
+         * The app starts again and the family folder's feed doesn't answer: nothing of what this phone kept is opened or
+         * found. Meanwhile the creator deleted the file, and once the feed answers it isn't found either. Fails if a row of an
+         * earlier launch is shown before the server said what became of it.
+         */
+        @Test func whatWasKeptIsNotFoundBeforeTheFeedAnswered() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            let file = Self.mirrorFile()
+            try await indexed(family, server, file: file).done()
+            server.lock.withLock {
+                server.tree[family.fileId] = nil
+                server.rotations.tombstones = [(family.fileId, 21)]
+            }
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            await phone.vault.useMirror(try #require(Mirror(url: file)), page: 50)
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("the family wasn't accepted"); return }
+            server.lock.withLock { server.rotations.feedFails = true }
+            #expect(await phone.vault.indexFamilyAreas([family.workspaceId]).isEmpty)
+            #expect(await phone.vault.familyIndexed().isEmpty)
+            #expect(await phone.vault.trustedRow(NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)) == nil, "opened from the kept copy")
+            server.lock.withLock { server.rotations.feedFails = false }
+            _ = await phone.vault.indexFamilyAreas([family.workspaceId])
+            #expect(await phone.vault.familyIndexed().map(\.id) == [family.rootId])
+        }
+
+        /*
+         * The mark that lets the next launch draw a folder before it asks: set by the check that read the folder to its end, taken
+         * away by a page read while the family's latest check wasn't accepted, and set again by the next accepted one. Fails if
+         * what came under no accepted check may be drawn.
+         */
+        @Test func onlyAnAcceptedCheckMarksWhatItRead() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            let file = Self.mirrorFile()
+            let phone = try await indexed(family, server, file: file)
+            defer { phone.done() }
+            let (mirror, folder) = (try #require(Mirror(url: file)), family.workspaceId.lowercased())
+            #expect(mirror.confirmed(folder))
+            server.lock.withLock { server.rostersFail = true }
+            _ = await phone.sync.sync(family.summary)
+            var photo = family.photo
+            while (photo.changeSeq ?? 0) < 20 { photo = photo.with() }
+            server.put(photo)
+            _ = await phone.vault.indexFamilyAreas([family.workspaceId])
+            #expect(!mirror.confirmed(folder), "marked though no check was accepted")
+            server.lock.withLock { server.rostersFail = false }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("the family wasn't accepted"); return }
+            _ = await phone.vault.indexFamilyAreas([family.workspaceId])
+            #expect(mirror.confirmed(folder))
+        }
+
+        /*
+         * A family only refused (its list is split or older than this phone knows) keeps its sealed rows for the day it is accepted
+         * again; one this account is no longer in, or a folder the family no longer has, leaves none. Fails if a refusal costs the
+         * whole folder again, or a removal leaves its rows on the phone.
+         */
+        @Test func aRefusalKeepsTheRowsAndARemovalLeavesNone() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            let file = Self.mirrorFile()
+            let phone = try await indexed(family, server, file: file)
+            defer { phone.done() }
+            let (mirror, folder) = (try #require(Mirror(url: file)), family.workspaceId.lowercased())
+            #expect(mirror.confirmed(folder))
+            await phone.sync.refuse(family.groupId)
+            #expect(await phone.vault.familyIndexed().isEmpty)
+            #expect(mirror.workspaces().contains(folder) && !mirror.confirmed(folder))
+            server.lock.withLock { (server.notMember, server.listed) = (true, false) }
+            _ = await phone.sync.sync(family.summary)
+            #expect(!mirror.workspaces().contains(folder))
+        }
+
+        /*
+         * The folder is let go of by another process (the Files extension finds this account no longer in the family) while its
+         * feed is being answered here. Fails if the page on its way brings the folder's rows back after they were deleted.
+         */
+        @Test func aFolderAnotherProcessLetGoOfIsNotWrittenBack() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            let file = Self.mirrorFile()
+            let folder = family.workspaceId.lowercased()
+            let asked = Asked()
+            server.lock.withLock {
+                server.holds = {
+                    let before = asked.all.count
+                    asked.note($0, of: folder)
+                    if asked.all.count > before { _ = Mirror(url: file)?.letGo(of: [folder]) }
+                    return false
+                }
+            }
+            let phone = try await indexed(family, server, file: file)
+            defer { phone.done() }
+            #expect(!asked.all.isEmpty)
+            let kept = try #require(Mirror(url: file))
+            #expect(!kept.workspaces().contains(folder))
+            #expect(await phone.vault.familyIndexed().isEmpty)
+        }
+
+        /* A statement on the mirror's file, as another process writes to it. */
+        func sql(_ statement: String, on file: URL) throws {
+            var other: OpaquePointer?
+            try #require(sqlite3_open(file.path, &other) == SQLITE_OK)
+            defer { sqlite3_close(other) }
+            sqlite3_busy_timeout(other, 2000)
+            try #require(sqlite3_exec(other, statement, nil, nil, nil) == SQLITE_OK)
+        }
+
+        func gone(_ standing: KeptStanding) -> Bool { if case .gone = standing { true } else { false } }
+        func unknown(_ standing: KeptStanding) -> Bool { if case .unknown = standing { true } else { false } }
+
+        /*
+         * A page that says a file was deleted, but contradicts itself, so none of it is taken: the file is still there. Fails if a
+         * kept copy may go on the word of a page that was refused, now or at the next look.
+         */
+        @Test func aDeletionOnARefusedPageDeletesNothing() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            let phone = try await indexed(family, server)
+            defer { phone.done() }
+            let file = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
+            server.lock.withLock { (server.rotations.refusedDeletion, server.rotations.feedPagesLeft) = (family.fileId, 0) }
+            _ = await phone.vault.indexFamilyAreas([family.workspaceId])
+            #expect(await !gone(phone.vault.keptStanding(file)))
+            server.lock.withLock { server.rotations.feedPagesLeft = nil }
+            _ = await phone.vault.indexFamilyAreas([family.workspaceId])
+            guard case .live = await phone.vault.keptStanding(file) else { Issue.record("the file isn't there any more"); return }
+        }
+
+        /*
+         * A file was deleted, and the page after the one that says so contradicts itself: nothing is decided until the list was read to
+         * its end, and then it is gone. Fails if it is gone halfway, or if what the first page said is forgotten.
+         */
+        @Test func aDeletionCountsOnceTheListWasReadToItsEnd() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            server.put(family.photo)
+            let phone = try await indexed(family, server)
+            defer { phone.done() }
+            let file = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
+            let photo = try changed(family.photo, at: "2026-11-02T10:00:00.000Z", seq: 60)
+            server.lock.withLock {
+                server.tree[family.fileId] = nil
+                server.tree[photo.id] = photo
+                server.rotations.tombstones = [(family.fileId, 50)]
+                (server.rotations.changesPage, server.rotations.feedPagesLeft) = (1, 1)
+            }
+            _ = await phone.vault.indexFamilyAreas([family.workspaceId])
+            guard case .live = await phone.vault.keptStanding(file) else { Issue.record("gone halfway"); return }
+            server.lock.withLock { server.rotations.feedPagesLeft = nil }
+            _ = await phone.vault.indexFamilyAreas([family.workspaceId])
+            #expect(await gone(phone.vault.keptStanding(file)))
+        }
+
+        /*
+         * This account was taken out of the family, and the disk refuses to delete the folder's rows just then: what names the folder
+         * stays, so the next check deletes them. Fails if the record goes first and the rows stay on the phone for good.
+         */
+        @Test func rowsTheDiskKeptAreDeletedByTheNextCheck() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            let file = Self.mirrorFile()
+            let phone = try await indexed(family, server, file: file)
+            defer { phone.done() }
+            let (mirror, folder) = (try #require(Mirror(url: file)), family.workspaceId.lowercased())
+            try sql("CREATE TRIGGER stuck BEFORE DELETE ON feed_rows BEGIN SELECT RAISE(ABORT, 'stuck'); END", on: file)
+            server.lock.withLock { (server.notMember, server.listed) = (true, false) }
+            _ = await phone.sync.sync(family.summary)
+            #expect(await phone.vault.familyIndexed().isEmpty, "answered meanwhile")
+            #expect(mirror.workspaces().contains(folder))
+            #expect(phone.records.read(userId: family.member.userId, groupId: family.groupId) != nil, "nothing names the rows any more")
+            try sql("DROP TRIGGER stuck", on: file)
+            _ = await phone.sync.sync(family.summary)
+            #expect(!mirror.workspaces().contains(folder))
+            #expect(phone.records.read(userId: family.member.userId, groupId: family.groupId) == nil)
+        }
+
+        /*
+         * This account was taken out of the family while the mirror's file, filled by an earlier launch, couldn't be opened: what
+         * names the folder stays until the file opened and was cleared. Fails if a mirror that didn't open counts as an empty one.
+         */
+        @Test func rowsInAMirrorThatDidNotOpenAreDeletedOnceItDoes() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            let file = Self.mirrorFile()
+            let phone = try await indexed(family, server, file: file)
+            defer { phone.done() }
+            let (mirror, folder) = (try #require(Mirror(url: file)), family.workspaceId.lowercased())
+            await phone.vault.mirrorDidNotOpen { nil }
+            server.lock.withLock { (server.notMember, server.listed) = (true, false) }
+            _ = await phone.sync.sync(family.summary)
+            #expect(mirror.workspaces().contains(folder))
+            #expect(phone.records.read(userId: family.member.userId, groupId: family.groupId) != nil, "nothing names the rows any more")
+            await phone.vault.mirrorDidNotOpen { Mirror(url: file) }
+            _ = await phone.sync.sync(family.summary)
+            #expect(!mirror.workspaces().contains(folder))
+            #expect(phone.records.read(userId: family.member.userId, groupId: family.groupId) == nil)
+        }
+
+        /*
+         * The family is refused and the disk won't note it just then: the copy keeps its mark, and a page another process asked for
+         * before may still land. The next check, even one without an answer, notes it, and the sealed rows stay. Fails if a refusal
+         * that wasn't written is forgotten, or if trying again deletes the rows.
+         */
+        @Test func aRefusalTheDiskDidNotTakeIsNotedByTheNextCheck() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            let file = Self.mirrorFile()
+            let phone = try await indexed(family, server, file: file)
+            defer { phone.done() }
+            let (mirror, folder) = (try #require(Mirror(url: file)), family.workspaceId.lowercased())
+            let asked = mirror.letGoes(of: folder)
+            try sql("CREATE TRIGGER stuck BEFORE INSERT ON documents WHEN NEW.key LIKE 'let-goes:%' BEGIN SELECT RAISE(ABORT, 'stuck'); END", on: file)
+            await phone.sync.refuse(family.groupId)
+            #expect(mirror.confirmed(folder) && mirror.letGoes(of: folder) == asked, "the disk took it: not the case tested")
+            try sql("DROP TRIGGER stuck", on: file)
+            server.lock.withLock { server.rostersFail = true }
+            _ = await phone.sync.sync(family.summary)
+            #expect(!mirror.confirmed(folder) && mirror.letGoes(of: folder) != asked)
+            #expect(mirror.workspaces().contains(folder))
+        }
+
+        enum Refused: CaseIterable { case before, whileAsked, whileChecked, beforeNoAnswer, unread }
+
+        /*
+         * The Files extension hears the family refused: between two pulls of the app, while the app asks for changes and there are
+         * none, while the app's own check is on its way, or before one that gets no answer (`unread`: with no index made since).
+         * Fails if the app goes on finding the folder's files, or marks them for the next launch, before a check of its own that
+         * began later was accepted.
+         */
+        @Test(arguments: Refused.allCases) func aFamilyAnotherProcessRefusedIsClosedUntilTheNextCheck(refused: Refused) async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            let file = Self.mirrorFile()
+            let phone = try await indexed(family, server, file: file)
+            defer { phone.done() }
+            let (vault, folder) = (phone.vault, family.workspaceId.lowercased())
+            let mirror = try #require(Mirror(url: file))
+            #expect(mirror.confirmed(folder))
+            #expect(await !vault.familyIndexed().isEmpty)
+            let asked = Asked()
+            server.lock.withLock {
+                server.holds = {
+                    asked.note($0, of: folder)
+                    let now = switch refused {
+                    case .before, .beforeNoAnswer, .unread: false
+                    case .whileAsked: asked.all.count == 1
+                    case .whileChecked: $0.url?.path.contains("/rosters") == true
+                    }
+                    if now { _ = Mirror(url: file)?.letGo(of: [folder], rows: false) }
+                    return false
+                }
+            }
+            if refused == .before { mirror.letGo(of: [folder], rows: false) }
+            if refused == .whileChecked { _ = await phone.sync.sync(family.summary) }
+            if refused == .beforeNoAnswer || refused == .unread {
+                if refused == .unread { await vault.indexFamilyAreas([]) }
+                mirror.letGo(of: [folder], rows: false)
+                server.lock.withLock { server.rostersFail = true }
+                guard case .failed = await phone.sync.sync(family.summary) else { Issue.record("the check was answered: not the case tested"); return }
+                #expect(vault.areaLedger.isArea(workspaceId: folder), "the folder's keys went: not the case tested")
+            }
+            #expect(await vault.indexFamilyAreas([folder]).contains(family.fileId.lowercased()) || refused == .unread, "nobody is told")
+            for _ in 0 ..< 2 {
+                #expect(await vault.familyIndexed().isEmpty)
+                #expect(!mirror.confirmed(folder))
+                _ = await vault.indexFamilyAreas([folder])
+            }
+            server.lock.withLock { (server.holds, server.rostersFail) = (nil, false) }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("the family wasn't accepted"); return }
+            _ = await vault.indexFamilyAreas([folder])
+            #expect(SearchHits.of(await vault.searchable(), query: "recipes").map(\.id) == [family.fileId])
+            #expect(mirror.confirmed(folder))
+        }
+
+        /*
+         * Nobody refused the family; a check only got no answer. Its files stay found, and what the feed brings next is opened under
+         * the last accepted check, by the index there was or by one made since. Fails if a lost answer closes a family folder.
+         */
+        @Test(arguments: [false, true]) func aCheckWithoutAnAnswerClosesNothing(indexedAgain: Bool) async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            let phone = try await indexed(family, server, file: Self.mirrorFile())
+            defer { phone.done() }
+            let (vault, folder) = (phone.vault, family.workspaceId.lowercased())
+            server.lock.withLock { server.rostersFail = true }
+            guard case .failed = await phone.sync.sync(family.summary) else { Issue.record("the check was answered: not the case tested"); return }
+            #expect(SearchHits.of(await vault.searchable(), query: "recipes").map(\.id) == [family.fileId], "the lost answer closed it")
+            let tax = try FamilyFixture.node(id: try newId(kind: .node, scopeId: family.workspaceId).id, in: family.workspaceId, parent: family.docs.id,
+                                             parentKey: family.docsKey, key: try randomBytes(length: 32), kind: .file, name: "Tax return.pdf",
+                                             writer: family.creator, parentKeyEpoch: 2)
+            // Past the place in the feed the first pull read to.
+            for var node in [family.docs, tax] {
+                while (node.changeSeq ?? 0) < 20 { node = node.with() }
+                server.put(node)
+            }
+            if indexedAgain { await vault.indexFamilyAreas([]) }
+            _ = await vault.indexFamilyAreas([folder])
+            let pool = await vault.searchable()
+            #expect(SearchHits.of(pool, query: "recipes").map(\.id) == [family.fileId], "the next pull closed it")
+            #expect(SearchHits.of(pool, query: "tax").map(\.id) == [tax.id], "what came since wasn't opened")
+        }
+
+        enum Listed: CaseIterable { case before, after }
+
+        /*
+         * A listing had the file in the Trash. It was put back since, into a folder the feed doesn't bring, so the index never opens it,
+         * whether the listing's answer came before the first reading or after. Fails if a kept copy goes on the listing's word.
+         */
+        @Test(arguments: Listed.allCases) func aRowOnlyAListingOpenedIsNotJudgedByHowItWas(listed: Listed) async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            let plan = try FamilyFixture.node(id: try newId(kind: .node, scopeId: family.workspaceId).id, in: family.workspaceId, parent: family.docs.id,
+                                              parentKey: family.docsKey, key: try randomBytes(length: 32), kind: .file, name: "Plan.txt", writer: family.creator, parentKeyEpoch: 2)
+            server.put(family.docs, try changed(plan, at: "2026-11-02T10:00:00.000Z", seq: 60))
+            server.lock.withLock {
+                server.rotations.feedBySequence = true
+                server.rotations.unlisted = [family.docs.id]
+            }
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            let vault = phone.vault
+            await vault.useMirror(try #require(Mirror(url: Self.mirrorFile())), page: 50)
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("the family wasn't accepted"); return }
+            if listed == .after { await vault.indexFamilyAreas([family.workspaceId]) }
+            try await vault.open(family.docs)
+            try await vault.open(try trashed(plan))
+            if listed == .before { await vault.indexFamilyAreas([family.workspaceId]) }
+            #expect(await vault.trustedRow(plan.ref)?.node.trashedAt != nil, "the listing's row isn't held: not the case tested")
+            #expect(await unknown(vault.keptStanding(plan.ref)))
+            #expect(await vault.unplaced(plan.ref))
+        }
+
+        /*
+         * A listing had a file that the folder's whole feed, read for the first time after, doesn't name: only the server's word for that
+         * file says what became of it. Fails if the listing's row goes on answering for it.
+         */
+        @Test func aRowTheFirstReadingLeavesOutIsAskedAbout() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            server.lock.withLock { server.rotations.feedBySequence = true }
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            let vault = phone.vault
+            await vault.useMirror(try #require(Mirror(url: Self.mirrorFile())), page: 50)
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("the family wasn't accepted"); return }
+            try await vault.open(family.root)
+            try await vault.open(try #require(server.node(family.fileId)))
+            server.lock.withLock { server.tree[family.fileId] = nil }
+            server.put(try changed(family.photo, at: "2026-11-02T10:00:00.000Z", seq: 60))
+            await vault.indexFamilyAreas([family.workspaceId])
+            guard case .unnamed = await vault.keptStanding(NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)) else {
+                Issue.record("judged by the listing's row"); return
+            }
+        }
+
+        /*
+         * A key change made on this phone drops the rows it holds, to be read again; nothing changed in the family folder, so its feed
+         * brings nothing. Fails if the folder's files are never found again in this run.
+         */
+        @Test func rowsAKeyChangeDroppedAreOpenedAgain() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            let phone = try await indexed(family, server)
+            defer { phone.done() }
+            await phone.vault.dropAllRows(in: family.workspaceId)
+            #expect(SearchHits.of(await phone.vault.searchable(), query: "recipes").isEmpty)
+            #expect(await phone.vault.indexFamilyAreas([family.workspaceId]).contains(family.fileId.lowercased()))
+            #expect(SearchHits.of(await phone.vault.searchable(), query: "recipes").map(\.id) == [family.fileId])
+            #expect(await phone.vault.indexFamilyAreas([family.workspaceId]).isEmpty, "told again for nothing")
+        }
+
+        /* The row in the Trash. */
+        func trashed(_ node: NodeView) throws -> NodeView {
+            var json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(node)) as? [String: Any])
+            json["trashedAt"] = "2026-11-01T10:00:00.000Z"
+            return try JSONDecoder().decode(NodeView.self, from: JSONSerialization.data(withJSONObject: json))
         }
     }
 }

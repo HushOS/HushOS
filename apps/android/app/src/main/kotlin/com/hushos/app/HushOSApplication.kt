@@ -21,6 +21,8 @@ class HushOSApplication : Application() {
         Thread({
             // First: a sign-out the app was stopped in the middle of. Nothing below looks at an account that is leaving.
             runCatching { com.hushos.app.data.account.Auth.finishSignOut(this) }
+            // Kept files of the last account that the disk wouldn't let go of.
+            runCatching { com.hushos.app.data.drive.Offline.dropOwed(this) }
             runCatching { DecryptedCopies.sweep(cache) }
             // Downloads a process died in the middle of (nothing of them was kept): gone, whoever they were for; one written
             // to in the last minutes may be this process's own, under way, and stays.

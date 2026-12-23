@@ -36,6 +36,9 @@ object FamilyUploads {
     private const val OLDER_WORKSPACE_KEY = "This folder was wrapped under an older workspace key."
     private const val OLDER_FOLDER_KEY = "This item was wrapped under an older folder key."
 
+    /* Whether `message` is one of the ledger's own sentences for a key change this device hasn't followed yet. */
+    fun keyChange(message: String?): Boolean = message == KEY_CHANGE_PENDING || message == OLDER_WORKSPACE_KEY || message == OLDER_FOLDER_KEY
+
     /*
      * Whether `error` is a key change not finished yet rather than a failure (iOS's KeyChangeWait.meets): the ledger's
      * key-change refusals (said or raw), the server's 409 `rotating`, a completion refused because a key change reached the
@@ -45,8 +48,7 @@ object FamilyUploads {
     fun waits(error: Throwable, waited: Boolean): Boolean {
         val message = error.message.orEmpty()
         if (error is FamilyFailure || error is com.hushos.core.CoreException) {
-            return message == FamilyWords.keyChangeWords(KEY_CHANGE_PENDING) || message == KEY_CHANGE_PENDING ||
-                message == OLDER_WORKSPACE_KEY || message == OLDER_FOLDER_KEY
+            return message == FamilyWords.keyChangeWords(KEY_CHANGE_PENDING) || keyChange(message)
         }
         if (error is KeyChangeConflict) return true
         // Its row doesn't open as the server lists it while a key change is on its way through.

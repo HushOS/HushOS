@@ -309,14 +309,31 @@ struct PrimaryCapsuleStyle: ButtonStyle {
 
 /* The quiet capsule beside it. */
 struct SecondaryCapsuleStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.body.weight(.semibold))
-            .multilineTextAlignment(.center)
-            .foregroundStyle(Alpine.ink)
-            .padding(.horizontal, 20)
-            .frame(minHeight: Theme.control)
-            .background(Alpine.ink.opacity(configuration.isPressed ? 0.12 : 0.07), in: Capsule())
+    func makeBody(configuration: Configuration) -> some View { Label(configuration: configuration) }
+
+    /* Off, its words are muted like the blue one's, on half the fill. */
+    private struct Label: View {
+        let configuration: Configuration
+        @Environment(\.colorScheme) private var scheme
+        @Environment(\.isEnabled) private var enabled
+
+        /* Black swallows what shows on white, so the dark has twice the ink. */
+        private var fill: Double {
+            let rest = scheme == .dark ? 0.14 : 0.07
+            guard enabled else { return rest / 2 }
+            guard configuration.isPressed else { return rest }
+            return scheme == .dark ? 0.2 : 0.12
+        }
+
+        var body: some View {
+            configuration.label
+                .font(.body.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .foregroundStyle(enabled ? Alpine.ink : Alpine.inkMuted)
+                .padding(.horizontal, 20)
+                .frame(minHeight: Theme.control)
+                .background(Alpine.ink.opacity(fill), in: Capsule())
+        }
     }
 }
 

@@ -12,7 +12,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,6 +40,7 @@ import com.hushos.app.data.trust.firstNameOf
 import com.hushos.app.data.families.joinStatus
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.SecondButton
 import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
@@ -162,7 +162,7 @@ fun InvitationSheet(model: DriveViewModel, state: DriveState, token: String, don
                             accepting = false
                         }
                     }) { Text(if (accepting) "Joining" else "Join") }
-                    OutlinedButton(enabled = !accepting, onClick = done, modifier = buttons) { Text("Not now") }
+                    SecondButton(enabled = !accepting, onClick = done, modifier = buttons) { Text("Not now") }
                 }
                 is InviteStep.Joining -> {
                     title(waitTitle ?: "Join ${shown.family}")
