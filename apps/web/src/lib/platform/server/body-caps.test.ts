@@ -234,7 +234,7 @@ describe('every other write', () => {
         const of = (length: number) => 'A'.repeat(length);
         const file = {
             nodeId: ID,
-            changeSeq: Number.MAX_SAFE_INTEGER,
+            keyEnvelope: of(96),
             fromVersionId: ID,
             expectedVersionId: ID,
             versionId: ID,

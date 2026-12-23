@@ -1,5 +1,6 @@
 import sodium from 'libsodium-wrappers';
 import { beforeAll, expect, test } from 'vitest';
+import { rekeyNode } from '../groups/rotation-records';
 import { decode, encode } from '../primitives/keys';
 import { generateKey } from './drive';
 import {
@@ -190,4 +191,83 @@ test('an entry opens with a key the file had at two epochs, at either of them', 
         );
         expect((await holds(of.keyId))?.key).toEqual(of.past);
     }
+});
+
+/*
+ * A dead key was given in the change, which closed the file's own. A look finds what the file had before; a
+ * comparison puts back the key it had, and says nothing of the past where it can't tell who signed a list.
+ */
+test.each([
+    ['by a look, whatever a comparison that wasn’t through found in later ones', true],
+    ['by a comparison that couldn’t tell of its past', false],
+])('a file given its key from before the change has its entries of then: %s', async (_, look) => {
+    const of = await file();
+    const dead = generateKey();
+    const own = await idOf(of.own);
+    const later: Entry = { ...(await of.sealed(dead, 3)), keyId: own, ofEpoch: 2 };
+    const version = { id: OTHER, objectId: OWNER, contentSuite: 2, plaintextSize: null };
+    const unopened = { ...version, contentKeyEnvelope: encode(new Uint8Array(84)) };
+    const wrong = { ...unopened, signer: null, signature: null };
+    const { ring } = await rekeyNode({
+        workspaceId: at.workspaceId,
+        targetEpoch: 4,
+        granterUserId: OWNER,
+        node: {
+            id: at.nodeId,
+            kind: 'file',
+            parentId: OTHER,
+            parentKeyEpoch: 3,
+            keyEpoch: look ? 2 : 3,
+            wrappedParentKeyEpoch: 2,
+            keyEnvelope: '',
+            metadataVersion: 1,
+            metadataEnvelope: encode(new Uint8Array(40)),
+            metadataSigner: null,
+            metadataSignature: null,
+            metadataUnopened: true,
+            versions: [],
+            shares: [],
+            links: [],
+            againAt: 4,
+            ...(look ? { fromBefore: true } : {}),
+            history: {
+                entries: [await of.sealed(dead, 3), later],
+                open: [],
+                unnamed: [],
+                before: { entries: [of.entry], open: [], keyEpoch: 2 },
+            },
+        },
+        replaced: {
+            name: null,
+            versions: new Map(),
+            past: look
+                ? {
+                      keys: new Map(),
+                      entries: new Map(),
+                      sign: new Map(),
+                      names: new Map([[wrong.id, { version: wrong, key: null }]]),
+                  }
+                : null,
+        },
+        judge: async () => 'resealed',
+        closer: knows,
+        old: of.own,
+        goesBack: !look,
+        fresh: of.fresh,
+        parentKey: generateKey(),
+        ownerKind: 'personal',
+        signer: () => ({
+            userId: OWNER,
+            keyVersion: 1,
+            signingKey: signing[OWNER]!.privateKey,
+            hybridKeys: () => {
+                throw new Error('Nothing is shared.');
+            },
+        }),
+    });
+    expect(ring).toMatchObject({ fromBefore: true, named: [] });
+    expect(ring!.entries.map(({ keyId }) => keyId)).toEqual([of.keyId]);
+    const context = { ...at, keyId: decode(of.keyId), keyEpoch: 4 };
+    const entry = await openHistoryEntry(context, of.fresh, decode(ring!.entries[0]!.keyEnvelope!));
+    expect([entry.key, entry.list]).toEqual([of.past, of.digest]);
 });

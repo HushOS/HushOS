@@ -14,7 +14,7 @@ import { createMemoryFamilyGuard } from '@/lib/trust/contact-guard';
 import { familyGuardOf, type GroupContext } from './context';
 import { createRotationSource } from './rotations';
 import { createMemoryGroupStore, type GroupStore } from './store';
-import { account, bytes, pinOf } from './worker-testkit';
+import { browserLock, account, bytes, pinOf } from './worker-testkit';
 
 /*
  * A family server for the data layer's tests that run against the crypto
@@ -555,7 +555,7 @@ export async function familyServer() {
             store,
             settings: opened.settings,
             guard: familyGuardOf(() => guard, ALICE),
-            lock: (_groupId, work) => work(),
+            lock: browserLock(),
             sleep: async () => {},
             now: () => new Date('2026-10-17T12:00:00.000Z'),
             identities: async () => ({ identity: alice.identity, history: [] }),
@@ -581,7 +581,7 @@ export async function familyServer() {
             store: createMemoryGroupStore(),
             settings: opened.settings,
             guard: familyGuardOf(() => own, userId),
-            lock: (_groupId, work) => work(),
+            lock: browserLock(),
             sleep: async () => {},
             now: () => new Date('2026-10-17T12:00:00.000Z'),
             identities: async () => ({ identity: who.identity, history: [] }),
