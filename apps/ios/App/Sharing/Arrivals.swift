@@ -188,18 +188,19 @@ private struct AsideGroupSection: View {
                 Text(reason).font(Theme.Text.callout).foregroundStyle(Alpine.ink).fixedSize(horizontal: false, vertical: true)
             }
             .textCase(nil)
-        }
-        .onChange(of: Set(group.files.map(\.id))) { (deleting, placing) = (nil, nil) }
-        .alert(deleting.map { "Delete \(AddLinkWords.files($0.count)) forever?" } ?? "", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-               presenting: deleting) { files in
-            Button("Cancel", role: .cancel) {}
-            Button("Delete forever", role: .destructive) { run("Couldn’t delete the files.") { try await store.deleteAside(files) } }
-        } message: { _ in Text("This can’t be undone.") }
-        .sheet(item: $placing) { placing in
-            PlacePicker(title: "Add \(AddLinkWords.files(placing.files.count))", workspaceId: first.at.workspaceId, top: placing.top, from: first.at.folderId) { folder in
-                run("Couldn’t add the files.") { try await store.addAside(placing.files, to: FolderAt(workspaceId: first.at.workspaceId, folderId: folder)) }
+            // On one view of the section: on the section itself every row would present its own, and close the other.
+            .onChange(of: Set(group.files.map(\.id))) { (deleting, placing) = (nil, nil) }
+            .alert(deleting.map { "Delete \(AddLinkWords.files($0.count)) forever?" } ?? "", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                   presenting: deleting) { files in
+                Button("Cancel", role: .cancel) {}
+                Button("Delete forever", role: .destructive) { run("Couldn’t delete the files.") { try await store.deleteAside(files) } }
+            } message: { _ in Text("This can’t be undone.") }
+            .sheet(item: $placing) { placing in
+                PlacePicker(title: "Add \(AddLinkWords.files(placing.files.count))", workspaceId: first.at.workspaceId, top: placing.top, from: first.at.folderId) { folder in
+                    run("Couldn’t add the files.") { try await store.addAside(placing.files, to: FolderAt(workspaceId: first.at.workspaceId, folderId: folder)) }
+                }
+                .environment(store)
             }
-            .environment(store)
         }
     }
 

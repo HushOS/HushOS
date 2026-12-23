@@ -323,7 +323,7 @@ struct SharedView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(row.item?.name ?? "Item outside this drive").foregroundStyle(Alpine.ink).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                         // Never cut short at the largest text sizes: this is who can see it.
-                        AccessText.line(row.sharedWith(day: day), link: row.anyLink).font(Theme.Text.footnote).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                        AccessText.line(row.sharedWith(day: day), link: row.anyLink).font(Theme.Text.footnote).lineLimit(typeSize.isAccessibilitySize ? nil : 3)
                     }
                     Spacer(minLength: 0)
                     if ending { Underway(turningOff ? "Turning off" : "Stopping") }
