@@ -290,7 +290,8 @@ fun SaveToHushOS(model: SaveViewModel, close: () -> Unit, openApp: () -> Unit) {
     var picking by remember { mutableStateOf(false) }
     LaunchedEffect(model.phase) { if (model.phase == SaveViewModel.Phase.DONE) close() }
     if (model.phase == SaveViewModel.Phase.OPENING || model.phase == SaveViewModel.Phase.DONE) return
-    Sheet(onDismissRequest = close, full = picking) {
+    // At its full height from the start: half way up, Save stood below the edge once there were more than four files.
+    Sheet(onDismissRequest = close, full = true) {
         when {
             model.phase == SaveViewModel.Phase.SIGNED_OUT -> Column(Modifier.padding(horizontal = AlpineSpace.S6).padding(bottom = AlpineSpace.S6), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S4)) {
                 Text("Save to HushOS", style = MaterialTheme.typography.titleLarge)
@@ -309,10 +310,14 @@ fun SaveToHushOS(model: SaveViewModel, close: () -> Unit, openApp: () -> Unit) {
     }
 }
 
-/* The rows shown of what is saved: six, those that couldn't be read first and all of them, then those still being read. */
+/*
+ * The rows shown of what is saved: those that couldn't be read first and all of them, then the rest, six in all. Among more
+ * than six, those still being read come next, and one of them always shows: it is what Save waits for.
+ */
 private fun shownFirst(items: List<SaveViewModel.Item>): List<SaveViewModel.Item> =
-    if (items.size <= 6) items.toList()
-    else items.sortedBy { if (it.unreadable) 0 else if (it.reading) 1 else 2 }.take(maxOf(6, items.count { it.unreadable }))
+    if (items.size <= 6) items.sortedBy { !it.unreadable }
+    else items.sortedBy { if (it.unreadable) 0 else if (it.reading) 1 else 2 }
+        .take(maxOf(6, items.count { it.unreadable } + if (items.any { it.reading }) 1 else 0))
 
 @Composable
 private fun Items(model: SaveViewModel, change: () -> Unit) {
@@ -320,7 +325,8 @@ private fun Items(model: SaveViewModel, change: () -> Unit) {
     val saving = model.phase == SaveViewModel.Phase.SAVING
     Column(Modifier.padding(bottom = AlpineSpace.S6)) {
         Text("Save to HushOS", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S2))
-        Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+        // What room the sheet has left: Save and the folder stay in sight below, and only the rows scroll.
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
             val shown = shownFirst(model.items)
             for (item in shown) Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = AlpineSpace.S6), verticalAlignment = Alignment.CenterVertically) {
                 PageMark(item.name)

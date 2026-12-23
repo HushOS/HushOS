@@ -101,13 +101,17 @@ struct SaveView: View {
         .alpineGrouped()
     }
 
-    /* The rows shown of what is saved: six, those that couldn't be read first and all of them, then those still being read. */
+    /*
+     * The rows shown of what is saved: those that couldn't be read first and all of them, then the rest, six in all. Among more
+     * than six, those still being read come next, and one of them always shows: it is what Save waits for.
+     */
     private static func shownFirst(_ items: [SaveModel.Item]) -> [SaveModel.Item] {
-        guard items.count > 6 else { return items }
         let unread = items.filter { $0.copy == .unreadable }
-        let reading = items.filter { $0.copy == .reading }
-        let here = items.filter { $0.copy != .unreadable && $0.copy != .reading }
-        return Array((unread + reading + here).prefix(max(6, unread.count)))
+        let rest = items.filter { $0.copy != .unreadable }
+        guard items.count > 6 else { return unread + rest }
+        let reading = rest.filter { $0.copy == .reading }
+        let here = rest.filter { $0.copy != .reading }
+        return Array((unread + reading + here).prefix(max(6, unread.count + min(reading.count, 1))))
     }
 
     static func label(_ name: String) -> String? {
