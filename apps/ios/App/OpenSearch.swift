@@ -12,7 +12,11 @@ import UIKit
     }
 
     private static func close(in controller: UIViewController) {
-        if let search = controller.navigationItem.searchController, search.isActive { search.isActive = false }
+        if let search = controller.navigationItem.searchController, search.isActive {
+            // First: once the search is closed, its keyboard no longer goes, and stays over the next screen.
+            search.searchBar.searchTextField.resignFirstResponder()
+            search.isActive = false
+        }
         controller.children.forEach(close(in:))
         controller.presentedViewController.map(close(in:))
     }
