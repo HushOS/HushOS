@@ -1,0 +1,34 @@
+apps/web/src/lib/families/departure.db.test.ts
+  s_4677cab5ae2f49::t_db7ea0a7b963a0 1,50-68,151,156,169-176,179-201,203-247,249-251,254-275,281-284
+  s_4677cab5ae2f49::t_17f213f649be45 248,252-253,276-280
+  s_4677cab5ae2f49::t_49d54e8fb94133 6,177-178,202
+docs/groups-server.md
+  s_4677cab5ae2f49::t_78acba0364f659 67
+apps/web/src/lib/families/db-testkit.ts
+  s_4677cab5ae2f49::t_71e45d01db1ca0 343
+apps/web/src/components/families/members.test.tsx
+  s_4677cab5ae2f49::t_872bd8a2e8a1f0 433-453
+  s_4677cab5ae2f49::t_0f23394d6a967c 418-432
+apps/web/src/lib/groups/removal.ts
+  s_4677cab5ae2f49::t_723c04f04e986e 109-113,399-421,437-438,535,552-555,568,588-590,600-601,605-606,608-609
+apps/web/src/components/families/members.tsx
+  s_4677cab5ae2f49::t_244134691aa87c 917-922,1266-1267,1271,1283-1286,1336-1344
+packages/crypto/src/groups/session-groups.ts
+  s_4677cab5ae2f49::t_ec6325a3b950e7 440-442,462-471,476,2418-2419,2423,3773-3774,3804-3819,3853-3860,3863,3899-3900,3919
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "225703cbe373a7d5c951382b9b1444b11ef26fcd",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
