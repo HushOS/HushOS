@@ -27,9 +27,13 @@ object WaitingCopies {
     /* A folder that is done with, by its name: whatever is left of it is deleted, and never sent. */
     private const val DONE = "done-"
 
-    /* `account`: the queueing account's tag (TransferQueue.accountTag). `size`: the copy's, so one cut short is known. `folder`: null where nobody knows it. */
+    /*
+     * `account`: the queueing account's tag (TransferQueue.accountTag). `size`: the copy's, so one cut short is known. `folder`:
+     * null where nobody knows it. `instead`: the jobs of the failed upload this one was made from (TransferQueue.ofItsOwn).
+     */
     data class Note(
         val account: String?, val name: String, val size: Long, val mime: String?, val folder: String?, val replacing: String?, val family: TransferQueue.Family?,
+        val instead: Set<String> = emptySet(),
     )
 
     /*
@@ -51,7 +55,8 @@ object WaitingCopies {
         val next = File(dir, "$NOTE.next")
         java.io.FileOutputStream(next).use { out ->
             out.write(JSONObject().put("account", note.account).put("name", note.name).put("size", note.size).put("mime", note.mime).put("folder", note.folder)
-                .put("replacing", note.replacing).put("family", note.family?.groupId).put("familyWorkspace", note.family?.workspaceId).toString().toByteArray())
+                .put("replacing", note.replacing).put("family", note.family?.groupId).put("familyWorkspace", note.family?.workspaceId)
+                .put("instead", org.json.JSONArray(note.instead)).toString().toByteArray())
             if (synced) out.fd.sync()
         }
         if (!next.renameTo(File(dir, NOTE))) throw java.io.IOException("The upload’s note couldn’t be kept.")
@@ -66,7 +71,8 @@ object WaitingCopies {
         val text = { key: String -> if (said.isNull(key)) null else said.getString(key) }
         val group = text("family")
         Note(text("account"), said.getString("name"), said.getLong("size"), text("mime"), text("folder"), text("replacing"),
-            if (group == null) null else TransferQueue.Family(group, said.getString("familyWorkspace")))
+            if (group == null) null else TransferQueue.Family(group, said.getString("familyWorkspace")),
+            said.optJSONArray("instead")?.let { ids -> (0 until ids.length()).mapTo(HashSet()) { ids.getString(it) } }.orEmpty())
     } catch (_: NoSuchFileException) {
         null
     } catch (_: org.json.JSONException) {
