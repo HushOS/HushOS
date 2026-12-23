@@ -88,13 +88,15 @@ export type Answer =
     | { to: 'full' }
     | { to: 'open-again' }
     | { to: 'gone' }
-    /* `status`: the server's, where it was one. */
-    | { to: 'start-over'; status?: number }
+    /* `incomplete`: the server put it together, and it wasn't whole. */
+    | { to: 'start-over'; incomplete?: true }
     | { to: 'unsure' }
     | { to: 'fail'; error: unknown };
-export function answerOf(error: unknown, during: 'begin' | 'later'): Answer {
+type During = 'begin' | 'later' | 'end';
+export function answerOf(error: unknown, during: During): Answer {
+    // The end may be asked for as often as it takes, so one whose answer can't be read is.
     if (!(error instanceof DriveApiError))
-        return isLineError(error) ? { to: 'try-again' } : { to: 'fail', error };
+        return during === 'end' || isLineError(error) ? { to: 'try-again' } : { to: 'fail', error };
     if (error.status === 429) {
         const seconds = (error.data as { retryInSeconds?: unknown } | undefined)?.retryInSeconds;
         return typeof seconds === 'number' && seconds > 0
@@ -106,29 +108,35 @@ export function answerOf(error: unknown, during: 'begin' | 'later'): Answer {
     if (error.status === 403) return { to: 'open-again' };
     // Later, 404 is the link's or the upload's own end: beginning a new one tells which.
     if (error.status === 404) return { to: during === 'begin' ? 'gone' : 'start-over' };
-    if (error.status === 409 && error.code !== 'unsupported')
-        return { to: 'start-over', status: 409 };
+    if (error.status === 409 && error.code === 'invalid')
+        return { to: 'start-over', incomplete: true };
+    if (error.status === 409 && error.code !== 'unsupported') return { to: 'start-over' };
     return { to: 'fail', error };
 }
 
 /*
  * Whether the answer to a file's end, asked again, says the first try didn't land. The server takes
- * one in once and says so however often it is asked, so a refusal over the file is one. That it
- * knows no such upload, or no longer lets this page ask, isn't.
+ * one in once and says so however often it is asked, so its own refusal over the file is one. That it
+ * knows no such upload, or no longer lets this page ask, isn't; nor is what a proxy says.
  */
 const saysNo = (error: unknown) =>
     error instanceof Stop &&
     (error.answer.to === 'full' ||
-        (error.answer.to === 'start-over' && error.answer.status === 409));
+        (error.answer.to === 'start-over' && error.answer.incomplete === true));
 
 /* No answer at all, or none in time. */
 export const isLineError = (error: unknown) =>
     error instanceof Error && (error.name === 'TimeoutError' || isNetworkFailure(error.message));
 
-/* Whether the server may have done what was asked, and only its answer was lost. */
+/*
+ * Whether the server may have done what was asked, and only its answer was lost: all but a refusal in
+ * its own words. `unavailable` stands for an answer that had none.
+ */
 const mayHaveLanded = (error: unknown) =>
-    isLineError(error) ||
-    (error instanceof DriveApiError && (error.status >= 500 || error.status === 408));
+    !(error instanceof DriveApiError) ||
+    error.status >= 500 ||
+    error.status === 408 ||
+    (error.code === 'unavailable' && error.status !== 429);
 
 /* The worker let go of the link's keys, as when somebody signed in here locks HushOS. */
 const isShut = (error: unknown) =>
@@ -347,7 +355,7 @@ export function createSender(options: SenderOptions) {
     /* `ask`, again while the server only has to be asked again. No network, and too many at once, cost no try. */
     async function insist<T>(
         ask: () => Promise<T>,
-        during: 'begin' | 'later',
+        during: During,
         signal: AbortSignal,
     ): Promise<T> {
         let spent = 0;
@@ -358,7 +366,7 @@ export function createSender(options: SenderOptions) {
             } catch (error) {
                 signal.throwIfAborted();
                 // Asked before, 404 may be of what that began and has ended since, not of the link.
-                const answer = answerOf(error, tries > 1 ? 'later' : during);
+                const answer = answerOf(error, tries > 1 && during === 'begin' ? 'later' : during);
                 if (answer.to !== 'try-again') throw new Stop(answer);
                 const busy = error instanceof DriveApiError && error.status === 429;
                 if (!offline() && !busy && ++spent >= MAX_TRIES) throw error;
@@ -403,12 +411,20 @@ export function createSender(options: SenderOptions) {
             const parts = await sendPieces(entry, ready, at, prepared, begun, signal);
             set(entry, { status: 'finishing', progress: 1 });
             await insist(
-                () =>
-                    at.complete(prepared, parts).catch((error: unknown) => {
+                async () => {
+                    try {
+                        const answer: { received?: boolean } | null = await at.complete(
+                            prepared,
+                            parts,
+                        );
+                        // Not the server's: a page of the network's own, say.
+                        if (answer?.received !== true) throw new Error(DID_NOT_SEND);
+                    } catch (error) {
                         unsure ||= mayHaveLanded(error);
                         throw error;
-                    }),
-                'later',
+                    }
+                },
+                'end',
                 signal,
             );
         } catch (caught) {
@@ -625,8 +641,12 @@ export function createSender(options: SenderOptions) {
 
 /* Whether anything chosen would be lost with the page. */
 export const wouldLose = ({ items, pause }: SendState) =>
-    pause?.why !== 'gone' &&
-    items.some(({ status }) => !['sent', 'failed', 'full', 'unsure'].includes(status));
+    items.some(({ status }) =>
+        pause?.why === 'gone'
+            ? // Its answer still comes.
+              status === 'finishing'
+            : !['sent', 'failed', 'full', 'unsure'].includes(status),
+    );
 /* Whether files are on their way now, for the screen to stay on. */
 export const isSending = ({ items }: SendState) =>
     items.some(({ status }) => ['preparing', 'sending', 'finishing'].includes(status));

@@ -98,7 +98,7 @@ function Later({ until }: { until: number }) {
 
 function Row({ item, ended, sender }: { item: SendItem; ended: boolean; sender: Sender }) {
     const { id, name, status } = item;
-    const moving = !ended && (status === 'sending' || status === 'finishing');
+    const moving = status === 'finishing' || (!ended && status === 'sending');
     const stopped = ['failed', 'unsure', 'full', 'held'].includes(status);
     const line = statusLine(item, ended);
     const dot = name.lastIndexOf('.');

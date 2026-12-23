@@ -10,6 +10,7 @@ import {
     type ReadyFile,
     type Sender,
 } from './sender';
+import { headline, statusLine } from './words';
 
 /*
  * What the page does with each answer of the server, against a server that keeps to its own rules:
@@ -37,8 +38,12 @@ function setUp() {
         /* The server's clock against this device's. */
         clock?: number;
         complete?: () => Error | undefined;
+        /* How long it takes to put a file together. */
+        finishes?: number;
         /* It took it, and its answer was lost; after that the maker's device took it in. */
         lost?: 'taken' | 'waits';
+        /* What came back for a file it took. */
+        answers?: () => Promise<unknown>;
         title?: string;
         piece?: () => object | undefined;
     } = {};
@@ -89,19 +94,21 @@ function setUp() {
                 return pieces();
             },
             complete: async ({ id }: { id: string }, parts: unknown[]) => {
+                if (say.finishes) await new Promise((resolve) => setTimeout(resolve, say.finishes));
                 const error = say.complete?.();
                 if (error) {
                     if (error instanceof DriveApiError) open.delete(id);
                     throw error;
                 }
                 const { name, from, size } = sealed.get(id)!;
-                if (waits.has(id)) return { received: true };
+                if (waits.has(id)) return say.answers?.() ?? { received: true };
                 if (!open.has(id)) throw refused(404, 'not-found');
                 expect(parts).toHaveLength(Math.max(1, Math.ceil(size / 10)));
                 open.delete(id);
                 log.received.push({ name, from });
                 if (say.lost) {
                     if (say.lost === 'waits') waits.add(id);
+                    if (say.answers) return say.answers();
                     throw new TypeError('Failed to fetch');
                 }
                 return { received: true };
@@ -425,6 +432,52 @@ test.each([
     expect(log.begun).toHaveLength(1);
 });
 
+/* It took it, and what came back isn't its answer. */
+test.each([
+    ['cut short', () => Promise.reject(new SyntaxError('Unexpected end of JSON input'))],
+    ['a page of the network’s own', () => Promise.resolve('<html>Sign in</html>')],
+])('an end whose answer is %s is asked again, and never sent twice', async (_, unread) => {
+    const { sender, add, log, say } = setUp();
+    say.lost = 'waits';
+    say.answers = unread;
+    add([file('a.txt')]);
+    await seconds(300);
+    // Every answer the same: it may be there, and only the person sends it again.
+    expect(statuses(sender)).toEqual(['unsure']);
+    expect(log.begun).toHaveLength(1);
+    say.answers = undefined;
+    add([file('b.txt')]);
+    await seconds(10);
+    expect(statuses(sender)).toEqual(['unsure', 'sent']);
+});
+test('one read at last says it was sent', async () => {
+    const { sender, add, log, say } = setUp();
+    let asked = 0;
+    say.lost = 'waits';
+    say.answers = () =>
+        ++asked < 3
+            ? Promise.reject(new SyntaxError('Unexpected end of JSON input'))
+            : Promise.resolve({ received: true });
+    add([file('a.txt')]);
+    await seconds(60);
+    expect(statuses(sender)).toEqual(['sent']);
+    expect(log.received).toHaveLength(1);
+});
+
+/* A 409 in no words of the server's: what stands before it said that, and the end may have come through. */
+test.each([
+    ['at once', []],
+    ['after a lost answer', [new TypeError('Failed to fetch')]],
+])('nor one a proxy refuses, %s', async (_, before) => {
+    const { sender, add, log, say } = setUp();
+    const answers = [...before, refused(409, 'unavailable')];
+    say.complete = () => answers.shift();
+    add([file('a.txt')]);
+    await seconds(60);
+    expect(statuses(sender)).toEqual(['unsure']);
+    expect(log.begun).toHaveLength(1);
+});
+
 /* The server refused the file itself, so the lost answer wasn't a yes. */
 test('but one the server says didn’t arrive whole goes again by itself', async () => {
     const { sender, add, log, say } = setUp();
@@ -449,6 +502,33 @@ test('a link that ended stops what is on its way as well', async () => {
     await seconds(60);
     expect(log.put).toBe(put);
     expect(log.cancelled).toHaveLength(1);
+});
+
+/* The server has all of it and is putting it together: whether it took it is still to come. */
+test.each([
+    ['sent', undefined],
+    ['unsure', new SyntaxError('Unexpected end of JSON input')],
+])('a link that ended while one was finishing: it says so until it is %s', async (end, error) => {
+    const { sender, add, say } = setUp();
+    say.finishes = 5_000;
+    add([file('a.txt')]);
+    await seconds(1);
+    say.begin = () => refused(404, 'not-found');
+    add([file('b.txt')]);
+    await seconds(1);
+    const state = sender.getState();
+    expect(state.pause).toEqual({ why: 'gone' });
+    expect(state.items.map((item) => statusLine(item, true))).toEqual([
+        'Finishing',
+        'Not sent · 10 B',
+    ]);
+    expect(headline(state, false)).toBe('Sending, 0 of 2 sent');
+    expect(wouldLose(state)).toBe(true);
+    say.finishes = undefined;
+    say.complete = () => error;
+    await seconds(300);
+    expect(statuses(sender)).toEqual([end, 'waiting']);
+    expect(wouldLose(sender.getState())).toBe(false);
 });
 
 test('room is counted by what is stored, not by the file that was chosen', async () => {

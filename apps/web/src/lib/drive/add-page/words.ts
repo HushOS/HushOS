@@ -6,21 +6,23 @@ import type { SendItem, SendState } from './sender';
 export function headline({ items, pause }: SendState, offline: boolean) {
     const sent = items.filter(({ status }) => status === 'sent').length;
     if (sent === items.length) return 'Sent';
-    const going =
-        !pause &&
-        items.some(({ status }) =>
-            ['waiting', 'preparing', 'sending', 'finishing'].includes(status),
-        );
+    const going = items.some(
+        ({ status }) =>
+            // Whatever stopped the rest, the server still has this one's end to answer.
+            status === 'finishing' ||
+            (!pause && ['waiting', 'preparing', 'sending'].includes(status)),
+    );
     if (going && offline) return 'Waiting for a connection';
     if (going) return items.length === 1 ? 'Sending' : `Sending, ${sent} of ${items.length} sent`;
     if (sent) return `${sent} of ${items.length} sent`;
     return items.some(({ status }) => status === 'unsure') ? 'May have arrived' : 'Not sent yet';
 }
 
-/* `ended`: the link no longer works, so what isn't sent won't be. */
+/* `ended`: the link no longer works, so what isn't sent won't be. One that is finishing may be, and one may have been. */
 export function statusLine(item: SendItem, ended: boolean) {
     const size = formatBytes(item.size);
-    if (ended && item.status !== 'sent' && item.status !== 'unsure') return `Not sent · ${size}`;
+    if (ended && !['sent', 'unsure', 'finishing'].includes(item.status))
+        return `Not sent · ${size}`;
     switch (item.status) {
         case 'waiting':
             return `Waiting · ${size}`;

@@ -43,6 +43,7 @@ import { toast } from '@/components/ui/toast';
 import type { ReportPageDialog } from '@/components/drive/dialogs/report-dialog';
 import { authClient } from '@/lib/auth/auth-client';
 import { createChoices, type Choices } from '@/lib/drive/add-page/choices';
+import { addDropped } from '@/lib/drive/add-page/dropped';
 import { createLinkOpener, openingError, type LinkOpener } from '@/lib/drive/add-page/open-link';
 import {
     createSender,
@@ -53,7 +54,6 @@ import {
 } from '@/lib/drive/add-page/sender';
 import { headline } from '@/lib/drive/add-page/words';
 import { addPageApi, driveApi } from '@/lib/drive/drive-api';
-import { collectDroppedFiles } from '@/lib/drive/transfers/dropped-files';
 import { useOffline } from '@/lib/platform/use-offline';
 import { holdPageWhile } from '@/lib/platform/leave-guard';
 
@@ -269,10 +269,8 @@ function Adding({ sender, choices, opener }: Opened) {
         event.preventDefault();
         setOver(false);
         if (badName) return nameField.current?.focus();
-        // A folder's files too: they arrive side by side, since a link takes files alone.
         try {
-            const { files } = await collectDroppedFiles([...event.dataTransfer.items]);
-            add(files.map(({ file }) => file));
+            await addDropped([...event.dataTransfer.items], { sender, choices });
         } catch {
             toast.add({
                 type: 'error',

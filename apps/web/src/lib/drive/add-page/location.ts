@@ -1,7 +1,7 @@
 import { cleanKind } from '@/lib/images/clean-plan';
 import { CONVERT_MAX_BYTES } from '@/lib/images/limits';
 import { hasLocation } from '@/lib/images/location';
-import { readPhotoInfo } from '@/lib/images/photo-info';
+import { readsNoPlace } from '@/lib/images/photo-info';
 import { kindOf } from '@/lib/images/photo-value';
 import { extensionOf } from '@/lib/viewers/previews';
 
@@ -35,16 +35,12 @@ export async function locationWork(
 /*
  * Whether a picture is known to name no place. Info's reader answers that for JPEG, PNG, WebP and
  * HEIF: "perhaps" for all it doesn't know, whatever that is. `hasLocation` alone finds what is in the
- * usual places and says nothing of the rest; asked as well, for a GPS directory without a point.
+ * usual places and says nothing of the rest.
  */
 export async function namesNoPlace(bytes: Uint8Array) {
     if (hasLocation(bytes)) return false;
     if (isGif(bytes)) return gifNamesNoPlace(bytes);
-    const read = (offset: number, length: number) =>
-        Promise.resolve(bytes.subarray(offset, offset + length));
-    // Its bytes are here already, so all of them may be read.
-    const info = await readPhotoInfo({ size: bytes.length, read }, Infinity);
-    return info.place === null;
+    return readsNoPlace(bytes);
 }
 
 const text = (bytes: Uint8Array, at: number, length: number) =>

@@ -41,19 +41,56 @@ test.each([
     expect(await work('a.jpg', 'image/jpeg', walk(name))).toBe('clean');
 });
 
-/* A GPS directory with how high it was, and no point: a place all the same. */
-test('a photo that says only how high it was taken is written again', async () => {
-    // Its one entry, a pointer to the GPS directory after it; there the altitude's side of the sea.
-    const [first, gps] = [
-        '0100 2588 0400 01000000 1a000000 00000000',
-        '0100 0500 0100 01000000 00000000 00000000',
-    ];
-    const tiff = `49492a0008000000${first}${gps}`.replaceAll(' ', '');
-    const exif = Buffer.concat([Buffer.from('Exif\0\0'), Buffer.from(tiff, 'hex')]);
-    const segment = Buffer.from([0xff, 0xe1, 0, exif.length + 2]);
+/* EXIF put together by hand, and a photo with it at its start. */
+const u16 = (value: number) => Buffer.from([value >> 8, value & 0xff]);
+const tiff = (hex: string, ...rest: Uint8Array[]) =>
+    Buffer.concat([Buffer.from(`49492a0008000000${hex}`.replaceAll(' ', ''), 'hex'), ...rest]);
+const segment = (marker: number, name: string, body: Uint8Array) =>
+    Buffer.concat([
+        Buffer.from([0xff, marker]),
+        u16(2 + name.length + body.length),
+        Buffer.from(name),
+        body,
+    ]);
+const exif = (block: Uint8Array) => segment(0xe1, 'Exif\0\0', block);
+const photo = (...segments: Uint8Array[]) => {
     const plain = bytes('edit/location/xmp-plain.jpg');
-    const photo = Buffer.concat([plain.subarray(0, 2), segment, exif, plain.subarray(2)]);
-    expect(await work('a.jpg', 'image/jpeg', new Uint8Array(photo))).toBe('clean');
+    return new Uint8Array(Buffer.concat([plain.subarray(0, 2), ...segments, plain.subarray(2)]));
+};
+const UPRIGHT = '0100 1201 0300 01000000 01000000';
+const upright = tiff(`${UPRIGHT} 00000000`);
+// Its one entry, a pointer to the GPS directory after it; there the altitude's side of the sea.
+const high = tiff(
+    '0100 2588 0400 01000000 1a000000 00000000 0100 0500 0100 01000000 00000000 00000000',
+);
+/* An upright photo's block with a thumbnail after it. */
+const withThumbnail = (jpeg: Uint8Array) => {
+    const size = Buffer.alloc(4);
+    size.writeUInt32LE(jpeg.length);
+    const at = '0102 0400 01000000 38000000';
+    const second = `0200 ${at} 0202 0400 01000000 ${size.toString('hex')} 00000000`;
+    return tiff(`${UPRIGHT} 1a000000 ${second}`, jpeg);
+};
+/* The thumbnail Photoshop keeps: its kind (a JPEG), 16 bytes of its size, its length, and 4 more. */
+const photoshop = (jpeg: Uint8Array) => {
+    const head = Buffer.alloc(12 + 28);
+    head.write('8BIM\x04\x0c\0\0', 'latin1');
+    head.writeUInt32BE(28 + jpeg.length, 8);
+    head.writeUInt32BE(1, 12);
+    head.writeUInt32BE(jpeg.length, 12 + 20);
+    const padding = Buffer.alloc(jpeg.length & 1);
+    return segment(0xed, 'Photoshop 3.0\0', Buffer.concat([head, jpeg, padding]));
+};
+
+/* A GPS directory with how high it was, and no point: a place all the same, whichever EXIF it is in. */
+test.each([
+    ['its own EXIF', (block: Uint8Array) => photo(exif(block))],
+    ['a second EXIF block', (block: Uint8Array) => photo(exif(upright), exif(block))],
+    ['its thumbnail', (block: Uint8Array) => photo(exif(withThumbnail(photo(exif(block)))))],
+    ['Photoshop’s thumbnail', (block: Uint8Array) => photo(photoshop(photo(exif(block))))],
+])('a photo that says only how high it was taken, in %s, is written again', async (_, made) => {
+    expect(await work('a.jpg', 'image/jpeg', made(upright))).toBe('as-it-is');
+    expect(await work('a.jpg', 'image/jpeg', made(high))).toBe('clean');
 });
 
 /* What this page itself writes is read again with the same reader. */

@@ -1,5 +1,6 @@
 import { createServerFn } from '@tanstack/react-start';
 import { useSyncExternalStore } from 'react';
+import { routePath } from '@/lib/site/analytics-paths';
 
 /*
  * Which release rendered this page, and whether the server has moved on. The
@@ -68,10 +69,10 @@ export function mayReloadPublicPage(page: {
     moved: boolean;
     visitedApp: boolean;
 }) {
-    if (page.visitedApp || page.pathname.startsWith('/app')) return false;
-    const form = ['/login', '/register', '/recover', '/add/'].some((p) =>
-        page.pathname.startsWith(p),
-    );
+    // As the router matches it: `/Add/x` is a link's page too.
+    const path = routePath(page.pathname) ?? page.pathname;
+    if (page.visitedApp || path.startsWith('/app')) return false;
+    const form = ['/login', '/register', '/recover', '/add/'].some((p) => path.startsWith(p));
     return !form || page.moved;
 }
 
