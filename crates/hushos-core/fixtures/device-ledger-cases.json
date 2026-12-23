@@ -357,6 +357,47 @@
             ]
         },
         {
+            "name": "the server’s list was refused in this session, and the kept one is from before that",
+            "record": "list 3",
+            "guard": "list 3",
+            "areas": ["files 2"],
+            "opens": {
+                "refused": "Check the family’s member list first."
+            },
+            "reads": [["files", null]],
+            "serves": [
+                {
+                    "list": 1,
+                    "accepted": false
+                }
+            ]
+        },
+        {
+            "name": "the server’s list was refused, and then one was accepted",
+            "serves": [
+                {
+                    "list": 1,
+                    "accepted": false
+                },
+                {
+                    "list": 3,
+                    "accepted": true
+                }
+            ],
+            "record": "list 3",
+            "guard": "list 3",
+            "areas": ["files 2"],
+            "opens": ["80558a81-8dfc-8914-8447-0417b55e2ec5"],
+            "reads": [
+                ["letter", null],
+                ["files", "Family files"],
+                ["letter", "letter.txt"],
+                ["a planted top folder", null],
+                ["a letter under a key the folder never had", null],
+                ["files before the key change", null]
+            ]
+        },
+        {
             "name": "the guard has reached the larger family key, the list hasn’t",
             "record": "list 3",
             "guard": "list 4",

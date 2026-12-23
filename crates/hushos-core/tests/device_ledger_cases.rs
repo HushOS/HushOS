@@ -25,7 +25,12 @@ fn both_languages_open_the_same_families_and_read_the_same_items() {
             .iter()
             .map(|at| kept_of(&shared["kept"][at.as_str().unwrap()]))
             .collect();
-        let guard = FamilyGuard::Held { pin: guard_of(&shared["guards"][s(case, "guard")]) };
+        let guard = guard_of(&shared["guards"][s(case, "guard")]);
+        for served in case["serves"].as_array().into_iter().flatten() {
+            let list = served["list"].as_u64().unwrap() as usize;
+            assert_eq!(serve(&ledger, &shared, list, &guard).is_ok(), served["accepted"], "{name}: {list}");
+        }
+        let guard = FamilyGuard::Held { pin: guard };
         let record = s(&shared["records"], &s(case, "record"));
         let opened = ledger.open_device(s(&shared, "groupId"), record, guard, areas);
         match case["opens"].as_array() {

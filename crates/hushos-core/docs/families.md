@@ -588,6 +588,8 @@ The core's part of [the family folder draw](../../../docs/family-fast-open-desig
 - What opens lies in an `AreaLedger` of its own inside the session's. No key, lineage or root seen crosses, and no write finds it.
 - `AreaLedger::read_device_node` gives an item's name and details and never its key.
 - A refused list, a fork, a wipe, a lock, another account and `close_device` end it. An opening that one of them overtook holds nothing (`begin_device`, `hold_device`).
+    - After a refused list, a fork or not, nothing of the family opens from the device until a list is accepted (`State::refused`): the kept one is from before the refusal and would still agree with the guard.
+    - An accepted newer list ends nothing by itself. The app calls `close_device` for a folder that list re-keyed or deleted.
 - Fixtures: `fixtures/device-ledger-cases.json`, with members on identity versions 2 and 3 side by side and a family key of either set. Both twins read it. `core-device-ledger.json` is what the core kept, for the web to open.
 
 ## Joining (`join.rs`)

@@ -395,6 +395,11 @@ struct State {
     opened: HashMap<String, BTreeMap<String, OpenedArea>>,
     /* Families whose last acceptance was the fork (uncommit with fork): verdicts by personal keys alone; their folders' keys are held back (held_back). */
     forked: std::collections::HashSet<String>,
+    /*
+     * Families whose list was refused, a fork or not, and none accepted since: nothing of them is opened
+     * from what this device kept, whose list is the one from before the refusal (begin_device).
+     */
+    refused: std::collections::HashSet<String>,
     /* The unlocked account: its user id and current signing public key (open_account). */
     account: Option<(String, Vec<u8>)>,
     /* The device store key, derived from the account root at open_account; wiped when dropped. */
@@ -757,6 +762,7 @@ impl State {
             }
         }
         self.forked.remove(&group_id);
+        self.refused.remove(&group_id);
         // The floor moves to a later roster, or to a later group key at the same roster (a
         // succession the roster that dropped a holder ties to itself, served after it).
         let higher = self.floors.get(&group_id).is_none_or(|floor| {
@@ -785,6 +791,7 @@ impl State {
         self.close_device(group_id);
         self.area_write.retain(|(group, _), _| group != group_id);
         self.chains.remove(group_id);
+        self.refused.insert(group_id.to_string());
         if fork {
             self.forked.insert(group_id.to_string());
         } else {
@@ -3117,14 +3124,14 @@ impl AreaLedger {
 
     /*
      * An opening from the device begins: what was open of the family from before goes, whatever this
-     * one comes to. Refused for a family whose last list was a fork.
+     * one comes to. Refused for a family whose last list was.
      */
     pub(crate) fn begin_device(&self, group_id: &str) -> CoreResult<DeviceBegun> {
         let account = self.served_account().ok_or_else(|| refused(NO_ACCOUNT))?;
         let mut state = self.lock();
         let epoch = state.forgets.get(group_id).copied().unwrap_or(0);
         state.still_began(group_id, account.generation, epoch)?;
-        if state.forked.contains(group_id) {
+        if state.refused.contains(group_id) {
             return Err(refused(NO_CHAIN));
         }
         state.close_device(group_id);

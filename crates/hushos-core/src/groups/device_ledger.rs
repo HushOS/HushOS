@@ -154,6 +154,7 @@ impl AreaLedger {
     /// record's own pin and reaches both, and has this account as a member now.
     /// A folder opens only with the key everyone has now, never one below the
     /// guard's, and only where the list says which top folder goes with it.
+    /// Refused too once the server's list was, until a list is accepted again.
     ///
     /// Whatever was open of the family from before is let go of first, also
     /// when this is refused. Settings and the identity aren't needed.
@@ -350,9 +351,19 @@ mod tests {
     }
 
     #[test]
-    fn a_family_whose_last_list_was_a_fork_is_not_opened_from_the_device() {
-        let ledger = unlocked("00000001");
-        ledger.uncommit(GROUP.into(), true);
-        assert!(ledger.begin_device(GROUP).is_err());
+    fn a_family_whose_last_list_was_refused_is_not_opened_from_the_device() {
+        for fork in [true, false] {
+            let ledger = unlocked("00000001");
+            ledger.uncommit(GROUP.into(), fork);
+            assert!(ledger.begin_device(GROUP).is_err(), "fork: {fork}");
+            assert!(ledger.begin_device(OTHER_GROUP).is_ok(), "another family's, fork: {fork}");
+            // A wipe accepts no list, so it ends nothing; a lock ends the session that saw the refusal.
+            let at = "2026-12-23T00:00:00.000Z".to_string();
+            ledger.forget_group(GROUP.into(), FamilyGuard::Absent, at).unwrap();
+            assert!(ledger.begin_device(GROUP).is_err(), "wiped, fork: {fork}");
+            ledger.clear();
+            unlock(&ledger, "00000001");
+            assert!(ledger.begin_device(GROUP).is_ok(), "fork: {fork}");
+        }
     }
 }

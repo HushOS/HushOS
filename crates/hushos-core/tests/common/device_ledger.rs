@@ -64,11 +64,9 @@ pub fn read(ledger: &AreaLedger, cases: &Value, row: &str) -> CoreResult<String>
         .map(|metadata| metadata.name)
 }
 
-/// The family's first `list` lists as the server serves them, accepted in a session of the account's
-/// that opened its folders from the server: the record it keeps, and its session.
-pub fn accepted(cases: &Value, list: usize) -> (Arc<AreaLedger>, String) {
+/// The family's first `list` lists as the server serves them, held to `guard`: the record it keeps.
+pub fn serve(ledger: &AreaLedger, cases: &Value, list: usize, guard: &GroupPin) -> CoreResult<String> {
     let (served, group) = (&cases["served"], s(cases, "groupId"));
-    let ledger = launched(cases);
     let user = s(&cases["account"], "userId");
     ledger.use_settings_envelope(user.clone(), None, None).unwrap();
     let identities = served["me"]
@@ -94,12 +92,20 @@ pub fn accepted(cases: &Value, list: usize) -> (Arc<AreaLedger>, String) {
         successions: if list > 3 { signed("successions") } else { vec![] },
         signer_keys: serde_json::from_value::<HashMap<String, String>>(served["mlDsaKeys"].clone()).unwrap(),
     };
-    let guard = FamilyGuard::Held { pin: guard_of(&cases["guards"]["list 1"]) };
+    let guard = FamilyGuard::Held { pin: guard.clone() };
     let me = OwnIdentities { user_id: user, identities };
-    let record = match ledger.accept_served(me, group.clone(), None, chain, guard, CHECKED.into()).unwrap() {
-        ServedAcceptance::Accepted { record, .. } => record,
-        other => panic!("the lists hold here: {other:?}"),
-    };
+    match ledger.accept_served(me, group, None, chain, guard, CHECKED.into())? {
+        ServedAcceptance::Accepted { record, .. } => Ok(record),
+        other => panic!("accepted or refused: {other:?}"),
+    }
+}
+
+/// The same accepted in a session of the account's that opened its folders from the server: the
+/// session, and the record it keeps.
+pub fn accepted(cases: &Value, list: usize) -> (Arc<AreaLedger>, String) {
+    let (served, group) = (&cases["served"], s(cases, "groupId"));
+    let ledger = launched(cases);
+    let record = serve(&ledger, cases, list, &guard_of(&cases["guards"]["list 1"])).unwrap();
     for area in served["areas"].as_array().unwrap() {
         let keys = area["keys"].as_array().unwrap();
         let version = keys.len() as u64;

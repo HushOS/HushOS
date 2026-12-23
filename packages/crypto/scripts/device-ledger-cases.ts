@@ -278,6 +278,11 @@ const BAD_LIST = 'Invalid member list cache.';
 
 type Case = {
     name: string;
+    /*
+     * Lists the server serves first, one after another, each up to this one and held to the same guard;
+     * and whether it is accepted.
+     */
+    serves?: { list: 1 | 2 | 3; accepted: boolean }[];
     record: keyof typeof records;
     guard: keyof typeof guards;
     areas: (keyof typeof kept)[];
@@ -372,6 +377,27 @@ const cases: Case[] = [
             ['photos', null],
             ['files', 'Family files'],
         ],
+    },
+    {
+        ...refuse(
+            'the server’s list was refused in this session, and the kept one is from before that',
+            'list 3',
+            'list 3',
+            NOT_CHECKED,
+        ),
+        serves: [{ list: 1, accepted: false }],
+    },
+    {
+        name: 'the server’s list was refused, and then one was accepted',
+        serves: [
+            { list: 1, accepted: false },
+            { list: 3, accepted: true },
+        ],
+        record: 'list 3',
+        guard: 'list 3',
+        areas: ['files 2'],
+        opens: [AREA],
+        reads: FILES,
     },
     refuse(
         'the guard has reached the larger family key, the list hasn’t',

@@ -2008,6 +2008,11 @@ export function createGroupSession(host: GroupHost) {
     const forgets = new Map<string, number>();
     /* Groups whose last acceptance was a fork: roster verdicts are personal until it is sorted, and their folders' keys are held back (area-ledger.ts heldBack). */
     const forked = new Set<string>();
+    /*
+     * Groups whose list was refused, a fork or not, and none accepted since: nothing of them is opened
+     * from what this device kept, whose list is the one from before the refusal (groupOpenDevice).
+     */
+    const refused = new Set<string>();
     /* Group seeds by `${groupId}:${groupKeyVersion}`. */
     const seeds = new Map<string, Uint8Array>();
     /* Staged chains and their secrets, by outbox id. */
@@ -2095,6 +2100,7 @@ export function createGroupSession(host: GroupHost) {
         ledger.commit(chain);
         chains.set(chain.groupId, chain);
         forked.delete(chain.groupId);
+        refused.delete(chain.groupId);
         // Seeds of keys the group has replaced sign nothing any more.
         for (const [at, seed] of seeds) {
             const [groupId, version] = at.split(':');
@@ -2117,6 +2123,7 @@ export function createGroupSession(host: GroupHost) {
         ledger.uncommit(groupId);
         devices.close(groupId);
         chains.delete(groupId);
+        refused.add(groupId);
         if (fork) forked.add(groupId);
         else forked.delete(groupId);
     }
@@ -2162,6 +2169,7 @@ export function createGroupSession(host: GroupHost) {
         chains.clear();
         generation++;
         forked.clear();
+        refused.clear();
         opened.clear();
         verified.clear();
         settingsPins = null;
@@ -4614,7 +4622,7 @@ export function createGroupSession(host: GroupHost) {
         // Whatever this one comes to, what was open of the family from before goes.
         devices.close(groupId);
         const guard = checkGroupPin(groupId, input.guard);
-        if (forked.has(groupId)) throw new CryptoError(NO_CHAIN);
+        if (refused.has(groupId)) throw new CryptoError(NO_CHAIN);
         const { userId, root } = host.unlocked();
         const device = createAreaLedger();
         let opened = false;
@@ -4675,7 +4683,7 @@ export function createGroupSession(host: GroupHost) {
             // Locked, let go of or refused meanwhile: nothing of it opens here now.
             stillTheSession(began.generation, userId);
             stillTheFamily(groupId, began.epoch);
-            if (forked.has(groupId)) throw new CryptoError(NO_CHAIN);
+            if (refused.has(groupId)) throw new CryptoError(NO_CHAIN);
             devices.hold(groupId, device);
             opened = true;
             return { areas };

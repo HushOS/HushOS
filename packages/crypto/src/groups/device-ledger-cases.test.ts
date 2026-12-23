@@ -2,9 +2,24 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 import core from '../__fixtures__/core-device-ledger.json';
 import { createDeviceKey, rememberAccountKey } from '../account/device';
+import { openMetadata } from '../drive/drive';
 import { decode } from '../primitives/keys';
-import { createCryptoSession, type CryptoRequests, type CryptoResults } from '../session';
+import {
+    createCryptoSession,
+    type CryptoRequests,
+    type CryptoResults,
+    type DriveNodeEnvelopes,
+} from '../session';
 import type { GroupPin } from '../trust/pins';
+import { createAreaLedger, type AreaLedger } from './area-ledger';
+import type { GroupPublicKey } from './groups';
+import {
+    createGroupSession,
+    type GroupHost,
+    type GroupRequests,
+    type GroupResults,
+    type ServedChain,
+} from './session-groups';
 
 /*
  * What a device kept of a family, opened before the server is asked: the cases both languages are held
@@ -17,6 +32,12 @@ type KeptArea = CryptoRequests['groupOpenDevice']['areas'][number];
 type Row = CryptoRequests['groupReadDevice']['nodes'][number] & { workspaceId: string };
 type Cases = {
     account: { userId: string; root: string };
+    served: {
+        firstKeys: GroupPublicKey;
+        rosters: ServedChain['rosters'];
+        me: object[];
+        mlDsaKeys: Record<string, string>;
+    };
     groupId: string;
     family: string;
     records: Record<string, string>;
@@ -25,6 +46,7 @@ type Cases = {
     rows: Record<string, Row>;
     cases: {
         name: string;
+        serves?: { list: number; accepted: boolean }[];
         record: string;
         guard: string;
         areas: string[];
@@ -59,6 +81,14 @@ async function launched() {
             typeof session.handle
         >[0]) as Promise<CryptoResults[O]>;
     await call('restore', { deviceKey, bundle });
+    return deviceOf(call);
+}
+function deviceOf(
+    call: <O extends 'groupOpenDevice' | 'groupReadDevice'>(
+        operation: O,
+        input: GroupRequests[O],
+    ) => Promise<GroupResults[O]>,
+) {
     return {
         open: (record: string, guard: GroupPin, areas: KeptArea[]) =>
             call('groupOpenDevice', { userId: account.userId, groupId, record, guard, areas }),
@@ -78,11 +108,70 @@ async function launched() {
     };
 }
 
+/* The same account in a session the server serves too: `serve` says whether a list was accepted. */
+function served() {
+    const ledger = createAreaLedger();
+    const [now] = shared.served.me;
+    const session = createGroupSession({
+        unlocked: () => ({ userId: account.userId, root: decode(account.root), keyVersion: 1 }),
+        identity: () => ({ userId: account.userId, served: now, history: [] }),
+        ledger,
+        openNodes: (from: AreaLedger, workspaceId: string, nodes: DriveNodeEnvelopes[]) =>
+            Promise.all(
+                nodes.map(async (node) => {
+                    const key = await from.openListedNode(workspaceId, node).catch(() => null);
+                    if (!key) return { id: node.id, error: 'closed' };
+                    const metadata = await openMetadata(decode(node.metadataEnvelope), key, {
+                        workspaceId,
+                        nodeId: node.id,
+                        metadataVersion: node.metadataVersion,
+                    });
+                    return { id: node.id, metadata, content: null };
+                }),
+            ),
+    } as unknown as GroupHost);
+    session.useSettings(account.userId, {});
+    const call = <O extends keyof GroupRequests>(operation: O, input: GroupRequests[O]) =>
+        session.handle({ operation, input } as Parameters<typeof session.handle>[0]) as Promise<
+            GroupResults[O]
+        >;
+    return {
+        async serve(list: number, guard: GroupPin) {
+            const { firstKeys, rosters, mlDsaKeys } = shared.served;
+            const accepted = await call('groupAccept', {
+                userId: account.userId,
+                groupId,
+                served: {
+                    firstKeys,
+                    rosters: rosters.slice(0, list),
+                    successions: [],
+                    signerKeys: mlDsaKeys,
+                },
+                record: null,
+                checkedAt: guard.checkedAt,
+                guard,
+            }).catch((error: Error) => {
+                expect(error.message).toMatch(/older member list/);
+                return null;
+            });
+            return accepted?.status === 'accepted';
+        },
+        ...deviceOf(call),
+    };
+}
+
 describe('a family read from what this device kept, as the core reads it', () => {
     test.each(shared.cases.map((at) => [at.name, at] as const))('%s', async (_, at) => {
-        const device = await launched();
+        const guard = shared.guards[at.guard]!;
+        let device: ReturnType<typeof deviceOf>;
+        if (at.serves) {
+            const session = served();
+            for (const { list, accepted } of at.serves)
+                expect(await session.serve(list, guard), `list ${list}`).toBe(accepted);
+            device = session;
+        } else device = await launched();
         const areas = at.areas.map((name) => shared.kept[name]!);
-        const opening = device.open(shared.records[at.record]!, shared.guards[at.guard]!, areas);
+        const opening = device.open(shared.records[at.record]!, guard, areas);
         if (Array.isArray(at.opens))
             await expect(opening).resolves.toEqual({
                 areas: at.areas
