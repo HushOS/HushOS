@@ -339,7 +339,10 @@ export function ImageEditor({
     const [opened, setOpened] = useState<Opened | null>(null);
     const opening = useRef(0);
     const target = useRef<EditTarget>(openedTarget(node));
-    const { toMine, beside, copyFolder, copied } = useSavePlace(useDrive().rootId, ended);
+    const { toMine, beside, copyFolder, copied, askShares } = useSavePlace(
+        useDrive().rootId,
+        ended,
+    );
 
     /* The recorded operations with Undo and Redo, and the edit as last saved. */
     const [history, setHistory] = useState(startHistory);
@@ -909,6 +912,7 @@ export function ImageEditor({
                 if (error instanceof SaveRefused && error.reason === 'no-room' && error.room)
                     openStorageFull();
                 setFailure(saveFailure(error));
+                askShares();
             } finally {
                 rendered?.image.release();
                 endSaving(landed && purgeComplete);
@@ -926,6 +930,7 @@ export function ImageEditor({
             beside,
             copyFolder,
             copied,
+            askShares,
             start,
             onTarget,
             onRead,

@@ -191,7 +191,7 @@ export function Preview({
     /*
      * Given once the files are no longer this person's to open (their share ended, or the folder was
      * moved out of it): an editor closes unless it holds something unsaved, and this is called once none
-     * is open. One that does stays until the person closes it.
+     * is open. One that does stays until the person closes it, on its copy in their own files too.
      */
     onEnded?: () => void;
     /* Whether the viewer is open, each time that changes. */
@@ -348,8 +348,10 @@ export function Preview({
         onChange(null);
     };
     const over = editing === null;
+    // Saved to the person's own files meanwhile: what the editor is on now didn't end.
+    const mine = editing !== null && editing.target.workspaceId !== editing.start.workspaceId;
     useEffect(() => {
-        if (!onEnded) return;
+        if (!onEnded || mine) return;
         if (over) return onEnded();
         const session = liveSession.current;
         const leave = () => {
@@ -362,7 +364,7 @@ export function Preview({
         const finishing = guard.current.finishing?.();
         if (finishing) void finishing.then((landed) => landed && leave());
         else leave();
-    }, [onEnded, over]);
+    }, [onEnded, over, mine]);
     const canEditText =
         current !== null &&
         editableFile(current, sniffed !== null && current.currentVersion?.id === sniffed) &&

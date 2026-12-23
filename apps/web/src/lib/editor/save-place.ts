@@ -1,7 +1,7 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useCallback, useState } from 'react';
-import { folderQueryOptions, groupOfSpace } from '@/lib/drive/drive';
+import { driveKeys, folderQueryOptions, groupOfSpace } from '@/lib/drive/drive';
 import { isRefusal } from '@/lib/drive/share-ended';
 import { editTargetOf } from '@/lib/editor/text-save';
 
@@ -59,5 +59,10 @@ export function useSavePlace(rootId: string, ended: boolean) {
         [queryClient, rootId, toMine],
     );
     const copied = useCallback(() => setMoved(toMine), [toMine]);
-    return { toMine, beside, copyFolder, copied };
+    /* A save that failed may mean the file is only shown to them now, which nothing here tells of: the list of shares says. */
+    const askShares = useCallback(
+        () => void queryClient.invalidateQueries({ queryKey: driveKeys.shared }),
+        [queryClient],
+    );
+    return { toMine, beside, copyFolder, copied, askShares };
 }

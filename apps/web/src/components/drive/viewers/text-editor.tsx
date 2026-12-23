@@ -580,7 +580,10 @@ export function TextEditor({
     onRead: (versionId: string | null, row?: DriveNode, contentUnknown?: boolean) => void;
 }) {
     const queryClient = useQueryClient();
-    const { toMine, beside, copyFolder, copied } = useSavePlace(useDrive().rootId, shareEnded);
+    const { toMine, beside, copyFolder, copied, askShares } = useSavePlace(
+        useDrive().rootId,
+        shareEnded,
+    );
     const leaving = useRef(onLeave);
     const mounted = useRef(true);
     useEffect(() => {
@@ -1454,6 +1457,7 @@ export function TextEditor({
                 if (error instanceof SaveRefused && error.reason === 'no-room' && error.room)
                     openStorageFull();
                 setFailure(saveFailure(error));
+                askShares();
             } finally {
                 endSaving(landed);
             }
@@ -1464,6 +1468,7 @@ export function TextEditor({
             ended,
             reloading,
             beside,
+            askShares,
             start,
             settled,
             token,
