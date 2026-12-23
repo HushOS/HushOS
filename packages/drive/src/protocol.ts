@@ -165,6 +165,8 @@ export type Capabilities = {
     /* Accounts may take the larger keys, and files the signed form (docs/identity-v3-design.md 8). Absent while off. */
     identityV3?: true;
     filesV4?: true;
+    /* Links that let people add files (docs/editable-links-design.md 3) are offered. Absent while off. */
+    addLinks?: true;
 };
 
 /* An error a client can act on; the message is shown to the person as is. */
