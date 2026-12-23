@@ -60,6 +60,8 @@ public struct VersionView: Codable, Sendable, Equatable, Hashable {
     public var objectStatus: String? = nil
     /* A key change took its envelope along as it was, since nothing opened it (absent otherwise). */
     public var unopened: Bool? = nil
+    /* What it holds came through a link that lets people add files, and is still that (absent otherwise). */
+    public var byLink: Bool? = nil
 }
 
 /*

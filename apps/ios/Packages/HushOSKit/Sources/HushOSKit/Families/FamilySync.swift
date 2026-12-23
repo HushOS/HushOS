@@ -333,6 +333,11 @@ public actor FamilySync: FamilyJudge {
         current.keep(spaces, landings: at)
         return spaces
     }
+    /* Every folder of a family's, as the server lists them now: one may not be open on this phone. */
+    public func folderWorkspaces(of groupId: String) async throws -> Set<String> {
+        Set(try await api.spaces().filter { $0.space.kind == "group" && $0.space.groupId?.lowercased() == groupId.lowercased() }
+            .flatMap(\.areas).map { $0.workspaceId.lowercased() })
+    }
     /* Chain calls this sync saw land: each makes a pass's folder listing from before it stale. */
     var landings: UInt64 = 0
     /* By run: the folder's change number when only a newer version of the app could finish it (`leftForUpdate`). */

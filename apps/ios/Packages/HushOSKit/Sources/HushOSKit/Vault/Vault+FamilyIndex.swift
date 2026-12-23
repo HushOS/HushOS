@@ -372,7 +372,7 @@ extension Vault {
     }
 
     /* The mirror the family folders are kept in; with none on this phone (its disk refused it), one in memory for the run. */
-    private func areaMirror() -> Mirror? {
+    func areaMirror() -> Mirror? {
         if let mirror { return mirror }
         if areaMemory == nil { areaMemory = Mirror(path: ":memory:") }
         return areaMemory

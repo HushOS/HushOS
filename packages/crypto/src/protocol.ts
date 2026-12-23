@@ -78,6 +78,9 @@ export const GROUP_OPERATIONS = [
  */
 export const KEY_CHANGE_PENDING =
     'This folder’s keys changed: the key change has not reached it yet.';
+/* The same change met while opening: a folder or an item served under a key this device doesn't hold yet. */
+export const OLDER_WORKSPACE_KEY = 'This folder was wrapped under an older workspace key.';
+export const OLDER_FOLDER_KEY = 'This item was wrapped under an older folder key.';
 /*
  * What the crypto worker answers a write that names a key epoch other than the one it holds for the
  * item: a listing opened another since. Nothing is sealed; an upload looks the item up again.

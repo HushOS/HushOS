@@ -4,7 +4,6 @@ import android.content.Context
 import android.text.format.DateFormat
 import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilyWords
-import com.hushos.app.data.transfers.FileLocalSource
 import com.hushos.app.data.transfers.toolReader
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
@@ -17,7 +16,6 @@ import com.hushos.core.PhotoInfo
 import com.hushos.core.PhotoPlace
 import com.hushos.core.RunControl
 import com.hushos.core.photoInfo
-import com.hushos.core.photoInfoLocal
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -112,7 +110,7 @@ private fun Vault.readPhotoInfo(item: Opened, control: RunControl): PhotoInfo {
         keptCopy(item)?.let { kept ->
             // As an archive's kept copy (openArchive): held to every revocation this session holds.
             if (!keptAdmits(workspace = item.node.workspaceId, node = item.id, viaFamily = true)) throw FamilyFailure(FamilyWords.OPEN_AGAIN)
-            return photoInfoLocal(FileLocalSource(kept), control)
+            return kept.photoInfo(control)
         }
         val refused = AtomicReference<NotAuthenticated?>(null)
         return try {

@@ -250,6 +250,9 @@ class FamilySync(
     internal fun chainLanded() { landings++ }
 
     /* Route 25, as the pass this sync runs in has it (asked at most once in it, and again after a call lands), else asked now. */
+    /* Every folder of a family's, as the server lists them now: one may not be open on this phone. */
+    fun folderWorkspaces(groupId: String): Set<String> = api.spaces()[groupId.lowercase()].orEmpty().mapTo(HashSet()) { it.workspaceId.lowercase() }
+
     private fun spaces(): Map<String, List<SpaceArea>> {
         val current = passSpaces.get() ?: return api.spaces()
         val at = landings

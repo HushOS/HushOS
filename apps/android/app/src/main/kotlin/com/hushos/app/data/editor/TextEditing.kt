@@ -160,6 +160,8 @@ object TextEditing {
 
         companion object {
             fun of(file: Opened): Destination? = file.node.parentId?.let { Destination(file.node.workspaceId, it) }
+            /* Into `folder`: the top of the person's own files, once the file's folder is no longer theirs to open. */
+            fun into(folder: Opened): Destination = Destination(folder.node.workspaceId, folder.id)
         }
     }
 

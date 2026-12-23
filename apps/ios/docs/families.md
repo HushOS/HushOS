@@ -121,10 +121,10 @@ Plan: `docs/groups-mobile-plan.md` (groups 1d). The web's counterparts are named
 
 Files: `Drive/OfflineFamilies.swift` (the records), `Families/FamilyKeeps.swift` (the feed, the queue's decisions).
 
-- A kept file and folder record the family (`Entry.groupId`, `KeptFolder.groupId`; none on older records). The bytes are in the family's own folder, `offline/family/<family>/<workspace>/<node>/<version>/<name>`. A share's or own lookup never finds them, nor a family's lookup a share's (`Offline.localCopy(of:family:)`).
+- A kept file and folder record the family (`Entry.groupId`, `KeptFolder.groupId`; none on older records). The bytes are sealed in the family's own folder, `kept/family/<family>/<workspace>/<node>/<version>/` (`KeptPlace`), or still readable under `offline/family/` with the same ids until they are sealed. A share's or own lookup never finds them, nor a family's lookup a share's (`Offline.localCopy(of:family:)`).
 - They come down only through the family:
     - the background queue's record carries `family` and `keepMark`; `FamilyKeeps.plan` and `finish` call `FamilySync.ensureOpen` and take the row from the folder's own feed;
-    - the copy is decrypted in the file's own folder under the family's (`Offline.stage`, made only while its mark stands), so a removal takes it wherever it was stopped, then moved into place and recorded in one step (`rememberFamily`), only while it is still in the kept folder it was to come with and that folder is kept;
+    - the copy is written sealed into the family's own folder, only while its mark stands, so a removal takes it wherever it was stopped, then moved into place and recorded in one step (`rememberFamily`), only while it is still in the kept folder it was to come with and that folder is kept;
     - no answer, a refusal or a key change is `.wait`: the family's whole turn stops, and it is looked at again after 30 s doubling to ten minutes, or once the family is accepted on screen (`BackgroundTransfers.familyAccepted`). Never another path, never a deletion.
 - Only two things delete a kept copy for the person:
     - the wipe after the server's not-member for the family (`FamilySync.wipe`). A missing device record or a route 2 summary is none: the server is asked (`reconcile` asks about `Offline.keptFamilies()` too);

@@ -37,6 +37,18 @@ class ProblemsTest {
         assertEquals(false, Problems.offline(java.io.IOException("No space left on device")))
     }
 
+    /*
+     * What a later HushOS sealed doesn't open until this one is updated, whatever the network does: its job ends and says so. One
+     * the disk didn't take is tried again. Fails if the row goes round for ever, or blames the connection.
+     */
+    @Test
+    fun aKeepThatWaitsForAnUpdateSaysSo() {
+        val newer = com.hushos.app.data.drive.KeptUnsure(com.hushos.app.data.drive.KeptDoubt.NEWER)
+        assertFalse(com.hushos.app.data.transfers.Resumable.retryable(newer))
+        assertEquals("Update HushOS to keep files here.", Problems.say(newer, "The transfer failed."))
+        assertTrue(com.hushos.app.data.transfers.Resumable.retryable(com.hushos.app.data.drive.KeptUnsure(com.hushos.app.data.drive.KeptDoubt.UNREADABLE)))
+    }
+
     /* Fails if a write refused before it was sent, the server in trouble, says to sign out and back in rather than that nothing changed. */
     @Test
     fun aWriteRefusedWhileCatchingUpSaysNothingChanged() {

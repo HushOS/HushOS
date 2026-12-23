@@ -1,5 +1,6 @@
 package com.hushos.app.ui.viewers
 
+import com.hushos.app.ui.drive.Leaving
 import android.graphics.ImageDecoder
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -31,7 +32,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.hushos.app.data.vault.sentBy
 import com.hushos.app.data.transfers.ArchiveWords
 import com.hushos.app.data.transfers.ImagesPdf
 import com.hushos.app.data.vault.Opened
@@ -92,6 +93,7 @@ import com.hushos.app.ui.sharing.FamilyWho
 import com.hushos.app.ui.sharing.WHO_INCOMPLETE
 import com.hushos.app.ui.sharing.familyWho
 import com.hushos.app.ui.sharing.whoCanOpen
+import com.hushos.app.ui.SecondButton
 import com.hushos.app.ui.openElsewhere
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.Dispatchers
@@ -127,12 +129,12 @@ data class Viewing(
 }
 
 /*
- * A kept copy a page shows: the name and type it was kept under (what Open in another app and Send a copy hand on; a type nobody
- * recorded goes by the name), and its file, looked for on disk only when its own page needs it.
+ * A kept copy a page shows, by its record: the name and type it was kept under are what Open in another app and Send a copy hand
+ * on; a type nobody recorded goes by the name. Its file is looked for on disk only when its own page needs it.
  */
-class KeptCopy(val name: String, recorded: String?, find: () -> java.io.File) {
-    val mime: String? by lazy { com.hushos.app.ui.drive.mimeFor(name, recorded) }
-    val file: java.io.File by lazy(find)
+class KeptCopy(val entry: com.hushos.app.data.drive.Offline.Entry, goes: () -> Leaving) {
+    /* What it goes to another app as. */
+    val leaving: Leaving by lazy(goes)
 }
 
 /* An image or PDF bigger than a third of the app's heap: refused before a byte is read, as One PDF refuses one. */
@@ -267,16 +269,23 @@ object ViewerRead {
      * kept zip: a page opened from On this phone only from its own copy, still on the phone and still allowed to leave
      * (`mayLeave`: Vault.keptMayLeave); a drive row's own kept copy only while it may leave (a download otherwise).
      */
-    fun mayHandOn(local: java.io.File?, mayLeave: Boolean, keptOnly: Boolean): Boolean =
-        if (keptOnly) local != null && local.exists() && mayLeave else local == null || !local.exists() || mayLeave
+    fun mayHandOn(here: Boolean, mayLeave: Boolean, keptOnly: Boolean): Boolean = if (keptOnly) here && mayLeave else !here || mayLeave
 
-    suspend fun bytes(asked: Opened, heap: Long, local: java.io.File?, admitted: Boolean, keptOnly: Boolean,
+    suspend fun bytes(asked: Opened, heap: Long, local: com.hushos.app.data.drive.KeptFile?, admitted: Boolean, keptOnly: Boolean,
                       current: suspend (Opened) -> Opened, read: suspend (Opened) -> ByteArray): ByteArray {
         if (local != null || keptOnly) {
-            if (local == null || !admitted || !local.isFile) throw ViewerRefused(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
-            val size = local.length()
-            if (!ViewerPages.fits(size, heap)) throw ViewerTooLarge(size)
-            return withContext(Dispatchers.IO) { local.readBytes() }
+            if (local == null || !admitted || (local as? com.hushos.app.data.drive.KeptFile.Readable)?.file?.isFile == false) throw ViewerRefused(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
+            val control = com.hushos.core.RunControl(com.hushos.core.toolWatchdogMillis(), null)
+            try {
+                return withContext(Dispatchers.IO) {
+                    val size = local.size
+                    if (!ViewerPages.fits(size, heap)) throw ViewerTooLarge(size)
+                    local.bytes(control)
+                }
+            } catch (_: com.hushos.core.CoreException) {
+                // A sealed copy that doesn't open: a drive's file is read from there instead.
+                if (keptOnly) throw ViewerRefused(com.hushos.core.toolFailedMessage())
+            } finally { control.finish() }
         }
         val item = current(asked)
         item.size?.let { if (!ViewerPages.fits(it, heap)) throw ViewerTooLarge(it) }
@@ -405,22 +414,22 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
     fun fromKept(item: Opened) = ViewerPages.key(item) in viewing.fromKept
     // Judged again at the tap, never from what was true when the viewer opened: another vault may have let the folder go.
     fun handsOn(item: Opened): Boolean {
-        val ok = ViewerRead.mayHandOn(if (fromKept(item)) keptCopy(item)?.file else model.keptCopyOf(item), model.keptMayLeave(item), fromKept(item))
+        val ok = ViewerRead.mayHandOn(if (fromKept(item)) keptCopy(item)?.let(model::isHere) == true else model.isKeptHere(item), model.keptMayLeave(item), fromKept(item))
         if (!ok) model.notify(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
         return ok
     }
     suspend fun handOver(item: Opened) {
         if (!handsOn(item)) return
-        val (uri, name, mime) = if (fromKept(item)) {
+        val (uri, file) = if (fromKept(item)) {
             val copy = keptCopy(item) ?: return
-            Triple(androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", copy.file), copy.name, copy.mime)
+            (model.handOn(copy.entry) ?: return) to copy.leaving
         } else {
-            val (uri, opened) = model.downloadOpened(item) ?: return
-            Triple(uri, opened.name, mimeOf(opened))
+            val copy = model.downloadOpened(item) ?: return
+            copy.uri to copy.file
         }
         // Out of the viewer first: with no app for the type, the notice offering Send a copy is drawn beneath it.
         close()
-        openElsewhere(context, uri, mime, model, name)
+        openElsewhere(context, uri, file, model)
     }
     fun openInAnotherApp(item: Opened) = scope.launch { handOver(item) }
     // The file tapped goes to another app by itself when it turns out not to be text this phone reads, as it did before it
@@ -429,7 +438,7 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
     var handed by retain(viewing.token) { mutableStateOf(false) }
     fun send(item: Opened) {
         if (!handsOn(item)) return
-        if (fromKept(item)) keptCopy(item)?.let { model.sendKeptCopy(it, item.node.workspaceId.takeIf(String::isNotEmpty), item.id) }
+        if (fromKept(item)) keptCopy(item)?.let { model.sendKept(it.entry) }
         else sending = item
     }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
@@ -539,10 +548,12 @@ private fun ViewerMarks(model: DriveViewModel, state: DriveState, row: Opened) {
     val unjudged = model.families.familyOf(row) != null && model.families.verdict(row) == null
     LaunchedEffect(row.node, unjudged) { if (unjudged) model.families.judge(listOf(row)) }
     val saved = remember(row.node, state.trust) { com.hushos.app.data.trust.savedLineOf(row.node, state.trust) }
-    if (!model.marked(row, state) && saved == null) return
+    // Who sent it through a link, as they typed it, says that already.
+    val line = row.sentBy?.words ?: saved
+    if (!model.marked(row, state) && line == null) return
     Column(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4).padding(bottom = AlpineSpace.S2)) {
         com.hushos.app.ui.sharing.UnverifiedMark(model, state, row)
-        saved?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted) }
+        line?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted) }
     }
 }
 
@@ -604,7 +615,7 @@ private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, th
         is PageShown.Read -> ReaderShown(now.shown)
         is PageShown.TooLarge -> Notice(ArchiveWords.tooLarge(now.size)) { Button(onClick = openWith) { Text(OPEN_ELSEWHERE) } }
         PageShown.Undecodable -> Notice(ArchiveWords.CANT_SHOW) { Button(onClick = openWith) { Text(OPEN_ELSEWHERE) } }
-        is PageShown.Failed -> Notice(ArchiveWords.CANT_SHOW, now.message) { OutlinedButton(onClick = { attempt++ }) { Text(ArchiveWords.TRY_AGAIN) } }
+        is PageShown.Failed -> Notice(ArchiveWords.CANT_SHOW, now.message) { SecondButton(onClick = { attempt++ }) { Text(ArchiveWords.TRY_AGAIN) } }
     }
 }
 

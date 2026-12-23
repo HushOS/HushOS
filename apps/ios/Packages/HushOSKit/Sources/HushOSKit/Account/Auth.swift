@@ -415,18 +415,19 @@ public enum Auth {
      * A sign-in claims the phone and stores its session (`store`) in one step under `SessionLock`: before a wipe's last look,
      * or after the wipe. Another account's data goes before this one's session exists, and that account's session first, so
      * nothing still at work for it (a rollback mark, in this process or an extension) writes after the wipe. `waits`: an
-     * extension (the Files sheet) that can't have the lock, or the last account's data gone, stores nothing (`SessionBusy`). The app goes on without it: its
-     * sign-ins wait for its own wipes (`AppModel.wiping`), and the extension's part of one (`AccountWipe.finishOwed`) is over
-     * long before the wait is. `by`: asked first, under the lock; a no stores nothing. `deleteAccount`: whether the last
-     * account's session and keys are gone. While the keychain keeps one, nobody signs in over it (`SessionBusy`), as the claim
-     * would take away the mark that says its wipe is owed, and that session would open again.
+     * extension (the Files sheet) that can't have the lock, or the last account's data gone, stores nothing (`SessionBusy`).
+     * The app goes on without it: its sign-ins wait for its own wipes (`AppModel.wiping`), and the extension's part of one
+     * (`AccountWipe.finishOwed`) is over long before the wait is. Neither signs in while what the last account kept is there
+     * and couldn't be marked as owed (`AccountStore.claim`). `by`: asked first, under the lock; a no stores nothing.
+     * `deleteAccount`: whether the last account's session and keys are gone. While the keychain keeps one, nobody signs in over
+     * it (`SessionBusy`), as the claim would take away the mark that says its wipe is owed, and that session would open again.
      */
     static func land(_ owner: AccountOwner, in phone: AccountStore = .shared, by: SignInBy, waits: Bool = Bundle.main.bundleURL.pathExtension == "appex",
                      patience: Duration = .seconds(15), deleteAccount: () -> Bool = { SharedKeychain.deleteAccount() },
                      store: () throws -> Void) async throws {
         func step() throws {
             try by.require()
-            if phone.wouldWipe(owner), !deleteAccount() { throw SessionBusy() }
+            if try phone.wouldWipe(owner), !deleteAccount() { throw SessionBusy() }
             try phone.claim(owner, whole: waits)
             // The session this one replaces (a re-sign-in after Change password or Rotate account key included) is closed first.
             SessionChange.closeLastSession()

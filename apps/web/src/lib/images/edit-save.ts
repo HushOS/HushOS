@@ -1,6 +1,6 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { hidesMore, type TextInk } from './edit-marks';
-import type { EditOp, Size } from './edit-ops';
+import { editedName, type EditOp, type Size } from './edit-ops';
 import type { WhoCanOpen } from './who-can-open';
 
 /*
@@ -90,7 +90,7 @@ export function savePlan({
     behind,
     whoCanOpen,
 }: {
-    /* This save makes a new file beside the photo, whatever it does (`savedApart`). */
+    /* This save makes a new file, whatever it does (`savedApart`, or into the person's own files). */
     apart: boolean;
     /* The photo's upright size, which every list here starts from. */
     source: Size;
@@ -231,9 +231,13 @@ function isStale(error: unknown) {
     );
 }
 
-/* A save that met someone else's newer version: a plain version, or Replace and delete the original. */
+/*
+ * A save that met someone else's newer version, or its folder gone: a plain version, Replace and delete
+ * the original, or a new file, held with what decided its name.
+ */
 export type StaleAttempt =
     | { mode: 'version' }
+    | { mode: 'file'; mark: SavePlan['mark']; asCopy?: boolean }
     | { mode: 'replace'; mark: 'redacted' | 'no-location' };
 
 /*
@@ -255,9 +259,32 @@ export function nextStep(
     return plan.ask ? { do: 'ask', reason: plan.ask } : { do: 'save' };
 }
 
-/* Save as a copy after a stale save: a redacted or location-free edit's copy keeps its mark in its name. */
+/* What a refused save was, for its choices. */
+export function attemptOf(how: {
+    mode: StaleAttempt['mode'];
+    mark?: SavePlan['mark'];
+    asCopy?: boolean;
+}): StaleAttempt {
+    if (how.mode === 'file') return { mode: 'file', mark: how.mark ?? 'none', asCopy: how.asCopy };
+    return how.mode === 'replace' && how.mark && how.mark !== 'none'
+        ? { mode: 'replace', mark: how.mark }
+        : { mode: 'version' };
+}
+
+/*
+ * Save as a copy, or to My files, after a stale save: a redacted or location-free edit's copy keeps its
+ * mark in its name, and a refused new file is the same new file again.
+ */
 export function copyAfterStale(attempt: StaleAttempt) {
+    if (attempt.mode === 'file') return attempt;
     return attempt.mode === 'replace'
         ? { mode: 'file' as const, mark: attempt.mark }
         : { mode: 'file' as const, mark: 'none' as const, asCopy: true };
 }
+
+/* A new file's name: the photo's own, marked, a HEIC's as the JPEG it became; `asCopy`, the name of the file being written. */
+export const newFileName = (
+    photo: { name: string; heic: boolean },
+    target: string,
+    how: { mark: SavePlan['mark']; asCopy?: boolean },
+) => (how.asCopy ? target : (editedName(photo.name, photo.heic, how.mark) ?? target));
