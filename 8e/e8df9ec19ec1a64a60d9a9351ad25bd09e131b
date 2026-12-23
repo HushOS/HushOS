@@ -1,0 +1,25 @@
+apps/web/src/lib/drive/rotation.test.ts
+  s_4677cab5ae2f49::t_293bfa47a054ff 447,484-509,885-888
+apps/web/src/lib/drive/rotation.ts
+  s_4677cab5ae2f49::t_30902c056e12d4 166-167
+packages/drive/src/client.rotation-unopened.test.ts
+  s_4677cab5ae2f49::t_99aa58aaa27d27 1938-1952
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_93201769cd19b8 955-959,6705,6713
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8ee8df9ec19ec1a64a60d9a9351ad25bd09e131b",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
