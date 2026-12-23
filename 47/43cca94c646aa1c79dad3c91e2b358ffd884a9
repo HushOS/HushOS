@@ -1,0 +1,114 @@
+apps/web/src/lib/families/your-family.ts
+  s_4677cab5ae2f49::t_085f29b93274b8 1-23
+apps/web/src/routes/_authenticated/app/_drive/photos.tsx
+  s_4677cab5ae2f49::t_7cc9fc485d0ada 1-14
+apps/web/src/lib/photos/layout.test.ts
+  s_4677cab5ae2f49::t_288ddeff213fc4 1-147
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_37079be3e6e511 769
+e2e/photos.spec.ts
+  s_4677cab5ae2f49::t_0729b7ca81bf5c 1-179
+apps/web/src/lib/account/device-data.ts
+  s_4677cab5ae2f49::t_181d5db9bd3307 109-112,225
+apps/web/src/routeTree.gen.ts
+  s_4677cab5ae2f49::t_705e6a300f1b31 67,387-392,656,742,833,926,1012,1102,1569-1575,1960,1981
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_428914413e7b18 127
+.github/workflows/ci.yml
+  s_4677cab5ae2f49::t_c3e304187652a8 680,778
+packages/env/src/storage.ts
+  s_4677cab5ae2f49::t_b49c9137bd6ccc 81-82
+apps/web/src/lib/photos/pictures.test.ts
+  s_4677cab5ae2f49::t_1dc8eb4a89ff14 1-187
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_8cc564fb81f920 170-171
+apps/web/src/lib/photos/timeline.test.ts
+  s_4677cab5ae2f49::t_c46620bedf765f 1-210
+apps/web/src/lib/photos/photos.ts
+  s_4677cab5ae2f49::t_7c08995f2a3d1e 1-72
+packages/drive/src/server.capabilities.test.ts
+  s_c56e31c87cddde::t_1fe477470ffc7f 15,19-20,32-37
+apps/web/src/lib/photos/layout.ts
+  s_4677cab5ae2f49::t_1b4e799088bb99 1-147
+apps/web/src/components/photos/photos-view.tsx
+  s_4677cab5ae2f49::t_96b62df6023692 1-234
+e2e/areas.ts
+  s_4677cab5ae2f49::t_e084af70bb62ad 110-123
+.github/workflows/webkit.yml
+  s_4677cab5ae2f49::t_c6a51ba146c94a 123
+turbo.json
+  s_4677cab5ae2f49::t_4cb40e6814dabf 60,143
+apps/web/src/components/photos/date-handle.tsx
+  s_4677cab5ae2f49::t_0dc84371cd09bc 1-183
+apps/web/src/components/app/app-sidebar.tsx
+  s_4677cab5ae2f49::t_a90d96594d897d 37,55-56,65,95,121-136,495,528,531
+apps/web/src/components/drive/virtual-list.tsx
+  s_4677cab5ae2f49::t_8499067adca6f5 41,44,56,61
+packages/crypto/src/session.drive.test.ts
+  s_4677cab5ae2f49::t_2e0f5e79473ef7 863-885
+apps/web/src/components/drive/viewers/preview.tsx
+  s_4677cab5ae2f49::t_db9a9a5e8994f4 172,184-185,461
+packages/drive/src/client.catalogue.test.ts
+  s_4677cab5ae2f49::t_941e032dd50fca 1146-1170
+apps/web/src/components/photos/photo-grid.tsx
+  s_4677cab5ae2f49::t_f6cf90247214c0 1-418
+apps/web/src/lib/viewers/thumbnails.ts
+  s_4677cab5ae2f49::t_4a1352d082e5b4 347-352,358
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_d2f052206eb4dc 932-935,1385,2132-2135,2153-2156
+apps/web/src/lib/photos/timeline.ts
+  s_4677cab5ae2f49::t_b1a9ff191f0d38 1-184
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_6aae3baf5cf7b4 7501
+  s_4677cab5ae2f49::t_4e22d4b72a5e99 1958-1959,1962,2030-2041
+scripts/verify-server.ts
+  s_4677cab5ae2f49::t_3eb5979a7160f5 212-213
+apps/web/src/lib/photos/thumbnail-store.test.ts
+  s_4677cab5ae2f49::t_df6456e08ef576 1-103
+apps/web/src/lib/photos/offered.ts
+  s_4677cab5ae2f49::t_ddc5c02e99ae7d 1-8
+apps/web/src/components/app/app-sidebar.test.tsx
+  s_4677cab5ae2f49::t_69ff10720140bd 55,62-97
+apps/web/src/lib/groups/forget-folders.ts
+  s_4677cab5ae2f49::t_b4311f76128b04 4,10,18
+e2e/photo-files.ts
+  s_4677cab5ae2f49::t_ae88ed0b149566 1-26
+apps/web/src/lib/photos/pictures.ts
+  s_8bd255e5e8f938::t_671bf8c2ba82ed 1-214
+apps/web/src/lib/photos/thumbnail-store.ts
+  s_4677cab5ae2f49::t_b4f6d38675968a 1-131
+apps/web/src/components/drive/command-palette.tsx
+  s_4677cab5ae2f49::t_5dd164f19a3d75 38,178,228-229
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4743cca94c646aa1c79dad3c91e2b358ffd884a9",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_8bd255e5e8f938": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a20c-0d27-7c83-aca0-53f731a57e93",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c56e31c87cddde": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3254715f-8393-40fe-bbc6-4e1b86d2829d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
