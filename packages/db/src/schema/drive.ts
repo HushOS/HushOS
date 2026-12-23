@@ -1134,6 +1134,10 @@ export const driveReplacedSteps = pgTable(
  * triage needs after the tree moves on: who reported what, how they saw it,
  * whose it was, and where the report stands. Nothing here cascades from the
  * workspace or the node, because a report outlives what it is about.
+ *
+ * The page of an "add files" link is reported by itself (docs/editable-links-design.md 7). Such a
+ * report names the link and no item, has no snapshot and nothing to copy or hold, and its evidence is
+ * `page_title`: the link's sealed title as the server had it then. The uploader is the link's maker.
  */
 export const REPORT_CATEGORIES = [
     'csam',
@@ -1153,9 +1157,13 @@ export const driveReports = pgTable(
     {
         id: uuid().primaryKey(), // client-generated: it is sealed into every key envelope's context
         workspaceId: uuid('workspace_id').notNull(),
-        nodeId: uuid('node_id').notNull(),
-        nodeKind: text('node_kind').notNull().$type<'folder' | 'file'>(),
-        keyEpoch: integer('key_epoch').notNull(),
+        // All three null for a page.
+        nodeId: uuid('node_id'),
+        nodeKind: text('node_kind').$type<'folder' | 'file'>(),
+        keyEpoch: integer('key_epoch'),
+        pageTitle: bytea('page_title'),
+        // The link it was seen through: a `drive_links` id with an item, a `drive_add_links` id with
+        // none, for its page.
         linkId: uuid('link_id'),
         shareId: uuid('share_id'),
         category: text().notNull().$type<ReportCategory>(),
@@ -1188,6 +1196,11 @@ export const driveReports = pgTable(
     (table) => [
         index('drive_reports_queue_idx').on(table.status, table.createdAt),
         index('drive_reports_node_idx').on(table.nodeId),
+        // An item, or a page, whose title goes with the report's release.
+        check(
+            'drive_reports_about_valid',
+            sql`(num_nulls(${table.nodeId}, ${table.nodeKind}, ${table.keyEpoch}) = 0 and ${table.pageTitle} is null) or (num_nonnulls(${table.nodeId}, ${table.nodeKind}, ${table.keyEpoch}, ${table.shareId}) = 0 and ${table.linkId} is not null and ${table.itemCount} = 0 and ${table.evidenceStatus} = 'skipped' and ((${table.releasedAt} is null and ${table.pageTitle} is not null and octet_length(${table.pageTitle}) = ${bytes(SIZES.addFiles.title)}) or (${table.releasedAt} is not null and ${table.pageTitle} is null)))`,
+        ),
         check(
             'drive_reports_category_valid',
             sql`${table.category} in ('csam', 'terrorism', 'ncii', 'malware', 'copyright', 'harassment', 'other')`,
@@ -1215,7 +1228,7 @@ export const driveReports = pgTable(
     ],
 );
 
-/* The node key sealed to one operator, opened only under that operator's identity: a sealed box (112 bytes) or, since the hybrid suite, 1224 bytes with an ML-KEM-768 ciphertext beside it, 1704 with an ML-KEM-1024 one for an operator on version 3 keys. */
+/* The node key, or a page's title key, sealed to one operator, opened only under that operator's identity: a sealed box (112 bytes) or, since the hybrid suite, 1224 bytes with an ML-KEM-768 ciphertext beside it, 1704 with an ML-KEM-1024 one for an operator on version 3 keys. */
 export const driveReportKeys = pgTable(
     'drive_report_keys',
     {

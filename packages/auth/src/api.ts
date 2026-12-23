@@ -7,6 +7,7 @@ import type {
 import type { SettingsEnvelope } from '@hushos/crypto/contacts';
 export type { ContactPin, Settings, SettingsEnvelope } from '@hushos/crypto/contacts';
 import type { IdentityEnvelope } from '@hushos/crypto/identity';
+import type { MemberLink, UpgradeLink } from '@hushos/crypto/identity-v3';
 import type { RecoveryEnvelope } from '@hushos/crypto/recovery';
 import type {
     AccountDevice,
@@ -90,6 +91,8 @@ export type PublicIdentity = {
     mlDsaPublicKey: string | null;
     kemPublicKey: string | null;
     keysSignature: string | null;
+    /* The link that brought them to these keys, while an upgrade did (docs/identity-v3-design.md 2). */
+    upgrade?: { kind: 'upgrade' } & UpgradeLink;
 };
 
 /*
@@ -270,7 +273,7 @@ export interface AuthApi {
         consent?: string;
     }): Promise<{ keyVersion: number }>;
     /* A contact's successions from key version `from` to the current one, in order. */
-    contactSuccession(userId: string, from: number): Promise<{ links: SuccessionLink[] }>;
+    contactSuccession(userId: string, from: number): Promise<{ links: MemberLink[] }>;
     /*
      * The successor's consent for one of this account's own earlier
      * successions that landed without it (docs/groups-server.md 5). Stored

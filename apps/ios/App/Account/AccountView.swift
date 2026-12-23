@@ -92,6 +92,8 @@ struct SettingsView: View {
                     NavigationLink(value: SettingsRoute.advanced) { SettingsRow(symbol: "slider.horizontal.3", title: "Advanced") }.alpineRow()
                 }
                 Section {
+                    // Not on a server from before the page.
+                    if store.accountInvite != InviteAnswer.none { NavigationLink(value: SettingsRoute.invite) { SettingsRow(symbol: "gift", title: "Invite friends") }.alpineRow() }
                     // The signed-in server's own help page, as its policies are.
                     Button { PolicyLinks.open(Auth.supportURL(origin: model.origin)) } label: { SettingsRow(symbol: "questionmark.circle", title: "Help", end: .web) }.alpineRow()
                     NavigationLink(value: SettingsRoute.about) { SettingsRow(symbol: "info.circle", title: "About HushOS", value: AboutView.version) }.alpineRow()
@@ -165,6 +167,7 @@ struct SettingsView: View {
         case .appearance: AppearanceView(chosen: $appearance)
         case .advanced: AdvancedView()
         case .server: SelfHostingView(readOnly: true)
+        case .invite: InviteView()
         case .about: AboutView()
         }
     }

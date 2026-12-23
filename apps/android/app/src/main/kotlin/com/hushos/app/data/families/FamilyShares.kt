@@ -1061,14 +1061,14 @@ enum class Rekey { REKEYED, TOP, BUSY, WAITS, ASIDE }
  * item (403 `forbidden`: it is the folder's top; 409, or a run from another node: busy), then walked through the item and
  * everything under it as a family walk is, carrying the folder's other listed shares and links (walkFamilyFolder with
  * the family carry). A family write like any other, one walk of the folder at a time. `thawing`: the item was set aside, and opens
- * after all.
+ * after all. `repair`: it puts back what a key change replaced.
  */
-fun Vault.rekeyFamilyItem(workspaceId: String, nodeId: String, thawing: Boolean = false, checkStop: () -> Unit = {}): Rekey {
+fun Vault.rekeyFamilyItem(workspaceId: String, nodeId: String, thawing: Boolean = false, repair: Boolean = false, checkStop: () -> Unit = {}): Rekey {
     val ws = workspaceId.lowercase()
     val (runFrom, target) = try {
         writing {
             if (!familyTarget(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
-            api.startRotationRun(ws, nodeId, thawing)
+            api.startRotationRun(ws, nodeId, thawing, repair)
         }
     } catch (refused: ApiError) {
         if (refused.status == 403 && refused.code == "forbidden") return Rekey.TOP

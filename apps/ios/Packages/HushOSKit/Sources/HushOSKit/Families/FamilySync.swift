@@ -1499,13 +1499,15 @@ public actor FamilySync: FamilyJudge {
     }
 
     public func prior(of record: ServedRecord, in workspaceId: String) async throws -> Integrity {
-        guard let groupId = groupsOf[workspaceId.lowercased()], let served = identities[groupId] else {
-            throw FamilyFailure(message: Provenance.couldNotCheck)
-        }
+        guard let (groupId, writers) = try await judgingWriters(in: workspaceId) else { throw FamilyFailure(message: Provenance.couldNotCheck) }
+        return try ledger.copyForm(groupId: groupId, reader: try await reader(), writers: writers, record: record, cache: nil)
+    }
+
+    /* The family of a folder, and who may have written what it holds; nil while its members aren't known. */
+    func judgingWriters(in workspaceId: String) async throws -> (groupId: String, writers: [GroupWriter])? {
+        guard let groupId = groupsOf[workspaceId.lowercased()], let served = identities[groupId] else { return nil }
         let signers = try await vault.signers()
-        let reader = try await reader()
-        let pins = try await judgingPins()
-        return try ledger.copyForm(groupId: groupId, reader: reader, writers: groupWriters(served, signers: signers, pins: pins, groupId: groupId), record: record, cache: nil)
+        return (groupId, groupWriters(served, signers: signers, pins: try await judgingPins(), groupId: groupId))
     }
 
     /* The family of a folder checked again, for an upload waiting out a key change there. */
@@ -1548,7 +1550,7 @@ public actor FamilySync: FamilyJudge {
         )
     }
 
-    private func reader() async throws -> RecordReader {
+    func reader() async throws -> RecordReader {
         let all = try await vault.allIdentities()
         guard let current = all.first else { throw FamilyFailure(message: Provenance.couldNotCheck) }
         return RecordReader(userId: userId, keys: TrustedKeys(

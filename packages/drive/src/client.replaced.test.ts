@@ -9,6 +9,7 @@ import {
     test,
     vi,
 } from 'vitest';
+import { GUARD_LATE, GUARD_NOT_KEPT } from '@hushos/crypto/protocol';
 import { generateKey } from '../../crypto/src/drive/drive';
 import { closeDatabase, resetDatabase, setTestMember } from '../../db/test/helpers';
 import {
@@ -19,6 +20,7 @@ import {
     repairPassed,
     rowOf,
 } from '../../db/test/kept-device';
+import type { CryptoResults } from '../../crypto/src/session';
 import { family, type Family } from '../test/family';
 import { DriveApiError, type NodeView } from './api';
 import { looksOfAtMost } from './client';
@@ -467,7 +469,7 @@ describe('a repair', () => {
         expect(await partsOf(file.id)).toHaveLength(2);
     });
 
-    test('is made however many outages came before it', async () => {
+    test('is made however many outages and late guards came before it', async () => {
         const file = await f.file(plans, 'Will');
         await start(file);
         await f.theirs.rotates(file.id);
@@ -476,6 +478,8 @@ describe('a repair', () => {
         const outages = [
             new TypeError('The network is gone.'),
             new DriveApiError('The server is away.', 'unavailable', 503),
+            new Error(GUARD_NOT_KEPT),
+            new Error(GUARD_LATE),
         ];
         for (const outage of [...outages, ...outages]) {
             browser.hooks.beforeBatch = () => {
@@ -569,6 +573,26 @@ describe('a repair', () => {
         expect(await opensFile(file)).toBe(true);
     });
 });
+
+/* What is to go back of `id` is gone from the server by the time a batch is there, with the item as it was. */
+function refusesBack({ hooks }: Browser, { id }: Item) {
+    const refused = { times: 0 };
+    hooks.answered = (operation, answer) => {
+        if (operation !== 'driveRotateNodes') return answer;
+        const { nodes, ...rest } = answer as CryptoResults['driveRotateNodes'];
+        return {
+            ...rest,
+            nodes: nodes.map((node) => {
+                if (node.error !== undefined || node.id !== id) return node;
+                const back = node.versions.some((version) => version.fromReplaced);
+                if (!node.metadataFromReplaced && !back) return node;
+                refused.times++;
+                return { ...node, metadataFromReplaced: 1000 };
+            }),
+        };
+    };
+    return refused;
+}
 
 describe('a manager’s device that walks the change itself', () => {
     test('puts back what a member’s batch replaced, and nothing is set aside or given up on', async () => {
@@ -684,6 +708,143 @@ describe('a manager’s device that walks the change itself', () => {
         await passOf(browser);
         expect(await f.reads(plans, made, file)).toEqual(['Plans', 'Made by her', 'Will']);
     });
+
+    test('and can’t be compared here holds no change up, and is still kept', async () => {
+        const file = await f.file(plans, 'Will');
+        await start(plans);
+        // What is in the folder is still to have new keys, so the walk meets its dead one.
+        await f.theirs.rotates(plans.id);
+        const browser = await f.browser(await f.device());
+        let compared = 0;
+        browser.hooks.answered = (operation, answer) => {
+            if (operation !== 'driveJudgeReplaced') return answer;
+            compared++;
+            throw new Error('Not this page.');
+        };
+        await browser.client.walkRotation((await f.running())!);
+        expect(compared).toBe(1);
+        expect(await f.running()).toBeNull();
+        // Another of their devices puts it back.
+        await passOf(await opened());
+        expect(await f.reads(plans)).toEqual(['Plans']);
+        expect(await opensFile(file)).toBe(true);
+    });
+
+    test('and the server doesn’t take goes on as if nothing were kept, and is kept for a later pass', async () => {
+        const deep = await f.folder(plans, 'Deep');
+        const file = await f.file(deep, 'Will');
+        await start(plans);
+        await f.theirs.rotates(plans.id, {
+            key: generateKey(),
+            under: await topKey(),
+            name: 'Plans',
+        });
+        for (const { id } of [deep, file]) await f.theirs.rotates(id);
+        await endsWithoutManager();
+        await start(plans);
+        const browser = await f.browser(await f.device());
+        const refused = refusesBack(browser, deep);
+        await browser.client.walkRotation((await f.running())!);
+        expect(await f.running()).toBeNull();
+        expect(refused.times).toBe(1);
+        expect(await partsOf(deep.id)).not.toHaveLength(0);
+        // Another of their devices puts it back, with what is in it.
+        const later = await opened();
+        await passOf(later);
+        await passOf(later);
+        expect(await f.reads(plans, deep, file)).toEqual(['Plans', 'Deep', 'Will']);
+        expect(await opensFile(file)).toBe(true);
+    });
+
+    test('nor takes for a file whose key opens: that one goes along as it is', async () => {
+        const file = await f.file(plans, 'Will');
+        await start(plans);
+        const key = generateKey();
+        await f.theirs.rotates(plans.id, { key, under: await topKey(), name: 'Plans' });
+        await f.theirs.rotates(file.id, {
+            key: generateKey(),
+            under: key,
+            name: 'Will',
+            versions: 'noise',
+        });
+        await endsWithoutManager();
+        await start(plans);
+        const browser = await f.browser(await f.device());
+        const refused = refusesBack(browser, file);
+        await browser.client.walkRotation((await f.running())!);
+        expect(await f.running()).toBeNull();
+        expect(refused.times).toBe(1);
+        expect(asked(browser, 'freeze')).toEqual([]);
+        await passOf(await opened());
+        expect(await opensFile(file)).toBe(true);
+    });
+
+    test('nor in a change that was only to put it back: that one ends too, and a later one does', async () => {
+        const file = await f.file(plans, 'Will');
+        await start(file);
+        await f.theirs.rotates(file.id);
+        await endsWithoutManager();
+        const browser = await opened();
+        const refused = refusesBack(browser, file);
+        await passOf(browser);
+        expect(refused.times).toBeGreaterThan(0);
+        expect(await f.running()).toBeNull();
+        expect(await partsOf(file.id)).not.toHaveLength(0);
+        await passOf(await opened());
+        expect(await f.reads(file)).toEqual(['Will']);
+        expect(await opensFile(file)).toBe(true);
+    });
+
+    /* A change that meets a folder a member's batch left with a dead key, and a server that answers so when asked for what it replaced. */
+    async function answeredWith(answer: DriveApiError) {
+        const file = await f.file(plans, 'Will');
+        await start(plans);
+        await f.theirs.rotates(plans.id);
+        const browser = await f.browser(await f.device());
+        browser.hooks.beforeReplaced = async () => {
+            throw answer;
+        };
+        return {
+            file,
+            browser,
+            walk: async () => browser.client.walkRotation((await f.running())!),
+        };
+    }
+    test.each([
+        ['forbidden', 403],
+        ['not-found', 404],
+        ['unsupported', 501],
+    ] as const)(
+        'goes on without where the server says %s (%i): not theirs, or not there',
+        async (code, status) => {
+            const { walk } = await answeredWith(new DriveApiError('No.', code, status));
+            await walk();
+            expect(await f.running()).toBeNull();
+        },
+    );
+    test.each([
+        ['invalid', 400],
+        ['held', 403],
+        // The session is over (drive-api.ts).
+        ['forbidden', 401],
+        // A proxy's page.
+        ['unavailable', 403],
+        ['unavailable', 404],
+        ['unavailable', 501],
+        ['unavailable', 500],
+    ] as const)(
+        'stops at any other answer (%s, %i), and the next walk puts it back',
+        async (code, status) => {
+            const answer = new DriveApiError('No.', code, status);
+            const { file, browser, walk } = await answeredWith(answer);
+            await expect(walk()).rejects.toBe(answer);
+            expect(asked(browser, 'freeze')).toEqual([]);
+            browser.hooks.beforeReplaced = async () => {};
+            await walk();
+            expect(await f.running()).toBeNull();
+            expect(await f.reads(plans, file)).toEqual(['Plans', 'Will']);
+        },
+    );
 
     test('and one of which nothing that is kept opens either holds no change up', async () => {
         const noise = await f.theirs.makes(plans.id);

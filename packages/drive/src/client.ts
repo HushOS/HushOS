@@ -87,7 +87,7 @@ import {
 } from './api';
 import { MAX_FOLDER_BATCH, MAX_KEPT_CONFIRM, ROOT_NAME } from './protocol';
 import { createKeptPass } from './kept';
-import { createReplacedPass } from './replaced';
+import { createReplacedPass, guardHolds } from './replaced';
 import { rotationParts } from './rotation-parts';
 import { checkedAsShown, fromRowNow } from './row-now';
 import { holdFolder, takeFolders } from './walk-holds';
@@ -422,6 +422,13 @@ export type VerifiedRecords = {
     }[];
 }[];
 export type RekeyChecked = { rekeyer: RecordIntegrity; via: string | null; bound: boolean | null };
+/* The page of an "add files" link as an operator opened it: its title ('' for none), and what it came from. */
+export type ReportedPage = {
+    linkId: string;
+    title: string;
+    sealed: Omit<CryptoRequests['driveOpenPageReport'], 'sealTo'>;
+};
+
 export type DriveClientOptions = {
     /*
      * A workspace whose key the caller has already opened in the worker, and
@@ -935,6 +942,20 @@ function accessRefused(error: unknown) {
     if (!(error instanceof DriveApiError)) return false;
     return error.status === 401 || (error.status === 404 && error.code === 'not-found');
 }
+/*
+ * Whether a key change goes on without what it asked the server to see: a look, or what batches, moves or
+ * renames replaced. It does where it is told that this isn't the account's to see (what anyone who doesn't
+ * manage the family is told, and their device finishes a change too), that there is nothing of that name, or
+ * that it has no such route. Each only in the server's own words. After anything else, a proxy's page with
+ * the same status included, the walk stops and is tried again. A server that says one of these falsely gains
+ * delay and nothing more: what was replaced stays until a manager's device has compared it.
+ */
+const NOT_SERVED: Partial<Record<DriveApiError['code'], number>> = {
+    forbidden: 403,
+    'not-found': 404,
+    unsupported: 501,
+};
+const notServed = ({ code, status }: DriveApiError) => NOT_SERVED[code] === status;
 
 /* What `open` answers: the workspace drawn, its top folder, and the change it stands at. */
 export type OpenedDrive = { workspaceId: string; root: NodeView; changeSeq: number };
@@ -3851,9 +3872,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         node: NodeView,
     ): Promise<'rekeyed' | 'busy' | 'unopened' | 'refused'> {
         const ws = node.workspaceId;
-        /* What a walk that stopped says of it: that it can't finish, unless the server or the network failed. */
+        /* What a walk that stopped says of it: that it can't finish, unless something passing stopped it. */
         const stopped = (error: unknown) => {
-            if (error instanceof DriveApiError || error instanceof TypeError || isUnsent(error))
+            if (
+                error instanceof DriveApiError ||
+                error instanceof TypeError ||
+                isUnsent(error) ||
+                guardHolds(error)
+            )
                 throw error;
             return 'unopened' as const;
         };
@@ -4004,7 +4030,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         try {
             let after: string | undefined;
             for (let pages = 0; pages < KEPT_PAGES_FOR_WALK; pages++) {
-                const page = await api.kept(ws, after ? { after } : {});
+                const page = await api
+                    .kept(ws, after ? { after } : {})
+                    .catch(async (error: unknown) => {
+                        // Too many questions in a minute: a rest, and the same page again.
+                        if (!(error instanceof DriveApiError) || error.status !== 429) throw error;
+                        await new Promise((done) => setTimeout(done, LOOK_REST_MS));
+                        return null;
+                    });
+                if (!page) continue;
                 // One that can't be judged opens nothing more: the walk ends as it would have.
                 const judged =
                     page.items.length > 0 &&
@@ -4017,7 +4051,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // A member who doesn't manage the family, or a server from before this, is told of none.
             // Nor is it a reason to call the change failed where the feed says nothing is kept. Where
             // something is, what didn't open may be fine, and must not be said to be beyond help.
-            const told = error instanceof DriveApiError && error.status < 500;
+            const told = error instanceof DriveApiError && notServed(error);
             if (!told && keptWaiting !== false) throw error;
         }
         return any;
@@ -5277,38 +5311,58 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function openReport(reportId: string) {
         if (!options.reportApi) throw new Error('Reports cannot be opened on this client.');
         if (!currentUserId) throw new Error('Open Drive first.');
-        const opened = await options.reportApi.open(reportId);
-        remember([opened.node]);
-        guestWorkspaceId = opened.report.workspaceId;
-        if (!opened.keyEnvelope)
+        const {
+            report,
+            node: reported,
+            page,
+            keyEnvelope,
+        } = await options.reportApi.open(reportId);
+        const { workspaceId } = report;
+        if (reported) {
+            remember([reported]);
+            guestWorkspaceId = workspaceId;
+        }
+        if (!keyEnvelope)
             throw new Error(
                 'This report was filed before you became an operator, so it was not sealed to you. Another operator can open it.',
             );
+        const sealed = { workspaceId, reportId, operatorUserId: currentUserId, keyEnvelope };
+        if (page) {
+            const sealedPage = { ...sealed, linkId: page.linkId, title: page.title };
+            const { title } = await rpc('driveOpenPageReport', { ...sealedPage, sealTo: [] });
+            return { report, page: { linkId: page.linkId, title, sealed: sealedPage } };
+        }
+        if (!reported) throw new Error('This report has nothing to open.');
         await rpc('driveOpenReport', {
-            workspaceId: opened.report.workspaceId,
-            nodeId: opened.node.id,
-            keyEpoch: opened.node.keyEpoch,
-            reportId,
-            operatorUserId: currentUserId,
-            keyEnvelope: opened.keyEnvelope,
+            ...sealed,
+            nodeId: reported.id,
+            keyEpoch: reported.keyEpoch,
         });
-        const [node] = await decorate([opened.node]);
-        return { report: opened.report, node: node! };
+        const [node] = await decorate([reported]);
+        return { report, node: node! };
     }
 
     /* Seals an opened report's key to the operators who cannot open it yet. */
-    async function resealReport(reportId: string, node: DriveNode) {
+    async function resealReport(
+        reportId: string,
+        opened: { node: DriveNode } | { page: ReportedPage },
+    ) {
         if (!options.reportApi) throw new Error('Reports cannot be opened on this client.');
-        const { operators } = await options.reportApi.keyHolders(reportId);
-        const missing = operators.filter((operator) => !operator.sealed);
+        const holders = await options.reportApi.keyHolders(reportId);
+        const missing = holders.operators
+            .filter((operator) => !operator.sealed)
+            .map(({ sealed: _sealed, ...operator }) => operator);
         if (!missing.length) return { added: 0 };
-        const { envelopes } = await rpc('driveSealReport', {
-            workspaceId: node.workspaceId,
-            nodeId: node.id,
-            keyEpoch: node.keyEpoch,
-            reportId,
-            operators: missing.map(({ sealed: _sealed, ...operator }) => operator),
-        });
+        const { envelopes } =
+            'page' in opened
+                ? await rpc('driveOpenPageReport', { ...opened.page.sealed, sealTo: missing })
+                : await rpc('driveSealReport', {
+                      workspaceId: opened.node.workspaceId,
+                      nodeId: opened.node.id,
+                      keyEpoch: opened.node.keyEpoch,
+                      reportId,
+                      operators: missing,
+                  });
         return options.reportApi.reseal(
             reportId,
             envelopes.map((e) => ({ operatorUserId: e.userId, keyEnvelope: e.keyEnvelope })),
@@ -5461,6 +5515,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         let canCompare = true;
         /* Items put back from it, at the change number of each: not tried again as they are. */
         const triedBack = new Set<string>();
+        /* Those of them the server didn't take so: they go on as if nothing were kept, which a later look finds. */
+        const refusedBack = new Set<string>();
         /* Those of them that go in the batches after this look: what is in them goes back with them. */
         const goingBack = new Set<string>();
         /* Whether the server has served this walk a look: it does only for the drive's holder. */
@@ -5550,7 +5606,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     page = await api.lookAt(ws, { items: batch, had: single ? [] : had });
                 } catch (error) {
                     // Not this account's to look at (a member of a family), or a server from before.
-                    if (error instanceof DriveApiError && [403, 404].includes(error.status)) {
+                    if (error instanceof DriveApiError && notServed(error)) {
                         canLook = false;
                         return moved;
                     }
@@ -5698,8 +5754,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         await new Promise((done) => setTimeout(done, LOOK_REST_MS));
                         continue;
                     }
-                    // Not this account's to see, or a server from before it.
-                    if (![403, 404].includes(error.status)) throw error;
+                    if (!notServed(error)) throw error;
                     canCompare = false;
                     break;
                 }
@@ -5714,7 +5769,21 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 const more = [...shut].filter((id) => !asked.has(id));
                 for (const id of more) asked.add(id);
                 from = [...from, ...more].sort();
-                for (const each of await judgeReplaced(ws, page, true)) {
+                let looks: Awaited<ReturnType<typeof judgeReplaced>>;
+                try {
+                    looks = await judgeReplaced(ws, page, true);
+                } catch (error) {
+                    if (
+                        error instanceof DriveApiError ||
+                        error instanceof TypeError ||
+                        isUnsent(error)
+                    )
+                        throw error;
+                    // Nothing on it can be compared here, and a key change doesn't wait for that.
+                    canCompare = false;
+                    break;
+                }
+                for (const each of looks) {
                     if (!('verdict' in each)) continue;
                     const { id, changeSeq, verdict } = each;
                     if (verdict.do === 'confirm') fine.push({ id, changeSeq });
@@ -6051,6 +6120,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         changeSeq: n.changeSeq ?? 0,
                         ...(n.metadataUnopened ? { metadataUnopened: true } : {}),
                         ...(putBackAs.has(n.id) ? { putBackAs: putBackAs.get(n.id)! } : {}),
+                        ...(refusedBack.has(`${n.id}:${n.changeSeq ?? 0}`)
+                            ? { nothingBack: true }
+                            : {}),
                         metadataVersion: n.metadataVersion,
                         metadataEnvelope: n.metadataEnvelope,
                         metadataSigner: n.metadataSigner?.id ?? null,
@@ -6126,6 +6198,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // whatever stops this batch, every other key it made is dropped, so a retry in this
             // tab walks those nodes again instead of finding them pending.
             const kept = new Set<string>();
+            const refused = new Set<string>();
+            // Those of this batch that something goes back of.
+            const putting = new Set<string>();
             // From the first fresh key to the last one committed or dropped, no write in this tab
             // derives a key under these nodes (walk-holds.ts): the worker hands their pending keys
             // to whatever it wraps under them at the target, and the server may refuse them yet.
@@ -6195,6 +6270,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         wants(source, true);
                         continue;
                     }
+                    if (
+                        result.metadataFromReplaced ||
+                        result.versions.some((version) => version.fromReplaced)
+                    )
+                        putting.add(source.id);
                     const signed = result.metadataSignature || result.metadataRekey;
                     if (!result.rewrap && !signed && !result.metadataCarried)
                         throw new Error('The rotation could not sign what it sealed. Try again.');
@@ -6268,6 +6348,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     const { results } = await rotating;
                     for (const r of results)
                         if (r.status === 'ok' || r.status === 'already') kept.add(r.id);
+                        else refused.add(r.id);
                     applied = kept.size;
                 }
             } catch (error) {
@@ -6337,6 +6418,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 listPutBack = (await keepListAfter(ws, listAfter, listPutBack)) || listPutBack;
             done += applied;
             onProgress?.(done);
+            // One that was to go back and wasn't taken has its look now, as any other: tried so again,
+            // it would be refused again, and the change would never end.
+            for (const n of sending) {
+                if (!refused.has(n.id) || !putting.has(n.id)) continue;
+                const at = `${n.id}:${n.changeSeq ?? 0}`;
+                if (refusedBack.has(at)) continue;
+                triedBack.add(at);
+                refusedBack.add(at);
+                if (againAt.has(n.id)) continue;
+                lookedAt.delete(at);
+                wants(n);
+            }
             letGo(giving);
             if ((await lookedAgain()) || giving.length) continue;
             pages.walked(work, kept);

@@ -17,9 +17,13 @@ public struct RestoredItem: Sendable, Equatable {
     public let by: String?
 }
 
-/* What the last answer of a drive's feed said: whether anything is kept, and the drive's change number then. */
+/*
+ * What the last answer of a drive's feed said: whether anything is kept, whether a key change replaced something in it that is
+ * still to be compared (Vault+Replaced), and the drive's change number then.
+ */
 struct KeptSaid: Equatable, Sendable {
-    let kept: Bool
+    var kept: Bool
+    var replaced = false
     let head: Int
 }
 
@@ -58,16 +62,31 @@ struct KeptPage: Sendable {
     let text: String
     let rows: KeptRows
     let judged: KeptKeys
+    private let places: KeptPlaces
+
+    init(text: String, rows: KeptRows, judged: KeptKeys) {
+        (self.text, self.rows, self.judged, places) = (text, rows, judged, KeptPlaces(rows))
+    }
+
+    func stamp(of id: String) -> UInt64 { places.stamp(of: id) }
+
+    /* Whether a key change went by it, since nothing opened its key. */
+    func isFrozen(_ id: String) -> Bool { places.path(of: id).first?.frozen == true }
+    /* A folder above it is. */
+    func inFrozen(_ id: String) -> Bool { places.path(of: id).dropFirst().contains { $0.frozen == true } }
+}
+
+/* Where a page's items are. */
+struct KeptPlaces: Sendable {
     /* The page's rows, by lowercased id. */
     private let byId: [String: NodeView]
 
-    init(text: String, rows: KeptRows, judged: KeptKeys) {
-        (self.text, self.rows, self.judged) = (text, rows, judged)
+    init(_ rows: KeptRows) {
         byId = Dictionary((rows.above + rows.items).map { ($0.node.id.lowercased(), $0.node) }, uniquingKeysWith: { first, _ in first })
     }
 
     /* An item and the folders above it on the page, itself first. */
-    private func path(of id: String) -> [NodeView] {
+    func path(of id: String) -> [NodeView] {
         var path: [NodeView] = []
         var at: String? = id.lowercased()
         var seen: Set<String> = []
@@ -80,11 +99,6 @@ struct KeptPage: Sendable {
 
     /* The newest change number among an item and the folders above it. */
     func stamp(of id: String) -> UInt64 { path(of: id).map { UInt64($0.changeSeq ?? 0) }.max() ?? 0 }
-
-    /* Whether a key change went by it, since nothing opened its key. */
-    func isFrozen(_ id: String) -> Bool { path(of: id).first?.frozen == true }
-    /* A folder above it is. */
-    func inFrozen(_ id: String) -> Bool { path(of: id).dropFirst().contains { $0.frozen == true } }
 }
 
 /* A refusal while judging that passes by itself (a family's keys changing, a folder not open yet): asked for again after a rest. */
@@ -105,6 +119,25 @@ struct KeptSpent: Error {}
 /* An answer the core refuses to judge, or that doesn't read at all: nothing of it is acted on. */
 struct KeptUnjudged: Error {
     let reason: any Error
+}
+
+/*
+ * One of the pages of what is kept or replaced, refused by the server itself: that this isn't the account's to see (what anyone who
+ * doesn't manage a family is told), that there is nothing of that name, or that it has no such route. Each in its own words, with
+ * its code; the same status from anything in front of it is no answer.
+ */
+struct NotServed: Error, LocalizedError {
+    let refusal: DriveAPIError
+    var errorDescription: String? { refusal.errorDescription }
+
+    static func asking(isolation: isolated (any Actor)? = #isolation, _ page: () async throws -> Data) async throws -> Data {
+        do { return try await page() } catch let refusal as DriveAPIError {
+            switch refusal {
+            case .forbidden, .notFound, .server(501, _): throw NotServed(refusal: refusal)
+            default: throw refusal
+            }
+        }
+    }
 }
 
 struct KeptConfirmed: Decodable, Sendable {
@@ -145,9 +178,10 @@ struct KeptLooks {
         /* Something failed for a reason that passes with nothing in the drive changed: another look is due after the rest. */
         var retry: Bool?
         var left: [String: Left] = [:]
+        /* What this device could open then, for what key changes replaced (Vault+Replaced): with another, `left` says nothing. */
+        var reach: String?
     }
 
-    static let file = "kept-looks.json"
     /* After a look that changed something, and after one that didn't. */
     static let rest: TimeInterval = 30
     static let longRest: TimeInterval = 15 * 60
@@ -159,9 +193,10 @@ struct KeptLooks {
     let session: CopySession
     var folder: URL? = nil
     var now: @Sendable () -> Date = { Date() }
+    var file = "kept-looks.json"
 
     private func read() -> [String: Drive] {
-        let url = (folder ?? Unbacked.state).appendingPathComponent(Self.file)
+        let url = (folder ?? Unbacked.state).appendingPathComponent(file)
         return (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([String: Drive].self, from: $0) } ?? [:]
     }
 
@@ -169,15 +204,21 @@ struct KeptLooks {
         session.whileOpen {
             var all = read()
             edit(&all[workspaceId.lowercased(), default: Drive()])
-            _ = Unbacked.write(all, Self.file, in: folder)
+            _ = Unbacked.write(all, file, in: folder)
         }
     }
 
     /* Whether a drive whose change number is `head` is to be looked at. A clock set back never makes a rest longer than it is. */
-    func due(_ workspaceId: String, at head: Int) -> Bool {
+    func due(_ workspaceId: String, at head: Int, reach: String? = nil) -> Bool {
         guard let drive = read()[workspaceId.lowercased()] else { return true }
         if let until = drive.until, now() < until, until.timeIntervalSince(now()) <= Self.longRest { return false }
-        return drive.head != head || drive.left.values.contains { $0.until <= now() }
+        return drive.head != head || drive.left.values.contains { $0.until <= now() } || reach.map { $0 != drive.reach } ?? false
+    }
+
+    /* What this device can open now: with another than before, everything left is looked at again. */
+    func reaches(_ workspaceId: String, _ reach: String) {
+        guard read()[workspaceId.lowercased()]?.reach != reach else { return }
+        change(workspaceId) { ($0.reach, $0.left, $0.head) = (reach, [:], nil) }
     }
 
     /* A look went through all there is. */
@@ -198,10 +239,14 @@ struct KeptLooks {
     }
 
     /* `stamp`: the newest change number among the item and the folders above it, so a folder put right frees it at once. */
-    func leave(_ id: String, at stamp: UInt64, in workspaceId: String, for time: TimeInterval) {
+    func leave(_ id: String, at stamp: UInt64, in workspaceId: String, for time: TimeInterval) { leave([id: stamp], in: workspaceId, for: time) }
+
+    /* `time`: without one, for as long as they are as they are. */
+    func leave(_ items: [String: UInt64], in workspaceId: String, for time: TimeInterval? = nil) {
+        guard !items.isEmpty else { return }
         change(workspaceId) {
-            $0.left[id.lowercased()] = Left(changeSeq: stamp, until: now().addingTimeInterval(time))
-            if $0.left.count > Self.most, let first = $0.left.min(by: { $0.value.until < $1.value.until })?.key { $0.left[first] = nil }
+            for (id, stamp) in items { $0.left[id.lowercased()] = Left(changeSeq: stamp, until: time.map(now().addingTimeInterval) ?? .distantFuture) }
+            while $0.left.count > Self.most, let first = $0.left.min(by: { $0.value.until < $1.value.until })?.key { $0.left[first] = nil }
         }
     }
 
@@ -219,20 +264,25 @@ extension Vault {
     /* An item that changes as it is looked at is looked at again this often, then left for the next pass. */
     private static let keptTries = 3
 
-    func heard(kept: Bool?, head: Int?, of workspaceId: String) {
-        keptSaid[workspaceId.lowercased()] = head.map { KeptSaid(kept: kept ?? false, head: $0) }
+    func heard(kept: Bool?, replaced: Bool? = nil, head: Int?, of workspaceId: String) {
+        keptSaid[workspaceId.lowercased()] = head.map { KeptSaid(kept: kept ?? false, replaced: replaced ?? false, head: $0) }
+    }
+
+    private func keptDue(_ ws: String, _ said: KeptSaid) -> Bool {
+        said.kept && (ws == workspace?.workspaceId.lowercased() || isFamilyWorkspace(ws)) && (keptWalks[ws] != nil || keptLooks.due(ws, at: said.head))
     }
 
     /* The drives whose feed said something is kept, and that this device hasn't looked through as they are now: its own first. */
     public func keptToCheck() -> [String] {
         guard sessionEnded() == nil else { return [] }
         let own = workspace?.workspaceId.lowercased()
-        return keptSaid.filter { id, said in said.kept && (id == own || isFamilyWorkspace(id)) && (keptWalks[id] != nil || keptLooks.due(id, at: said.head)) }
+        return keptSaid.filter { keptDue($0, $1) || replacedDue($0, $1) }
             .keys.sorted { ($0 == own ? 0 : 1, $0) < ($1 == own ? 0 : 1, $1) }
     }
 
     /*
-     * One pass over what is kept in a drive. `walk` makes an item's key change, as a stopped share's (`changeKeys`), with the
+     * One pass over what is kept in a drive, and then over what key changes replaced in a family folder (Vault+Replaced): an item
+     * has its own key back first. `walk` makes an item's key change, as a stopped share's (`changeKeys`), with the
      * lists that follow it. `restored` hears of each item put right, as soon as its key or its name is back.
      *
      * Nothing is held while a page is read and judged: the turn that writes and syncs share is taken for one item's move and
@@ -241,8 +291,13 @@ extension Vault {
      */
     public func checkKept(in workspaceId: String, walk: @Sendable (RekeyRoot) async -> KeyChange, restored: @Sendable (RestoredItem) async -> Void) async {
         let ws = workspaceId.lowercased()
-        guard let said = keptSaid[ws], said.kept, keptRunning.insert(ws).inserted else { return }
+        guard let said = keptSaid[ws], keptRunning.insert(ws).inserted else { return }
         defer { keptRunning.remove(ws) }
+        if keptDue(ws, said) { await settleKept(in: ws, said, walk: walk, restored: restored) }
+        await checkReplaced(in: ws, restored: restored)
+    }
+
+    private func settleKept(in ws: String, _ said: KeptSaid, walk: @Sendable (RekeyRoot) async -> KeyChange, restored: @Sendable (RestoredItem) async -> Void) async {
         var pass = keptWalks[ws] ?? KeptWalk(head: said.head)
         var budget = KeptBudget()
         do {
@@ -262,8 +317,8 @@ extension Vault {
             // No answer, too many questions (429), the session over: the next sync goes on from the page this one was at. No
             // longer this device's to look at, or a server without it: nothing until its feed says so again.
             switch error {
-            case DriveAPIError.notFound, DriveAPIError.forbidden, DriveAPIError.server(404, _), DriveAPIError.server(403, _), DriveAPIError.server(501, _):
-                (keptWalks[ws], keptSaid[ws]) = (nil, nil)
+            case is NotServed:
+                (keptWalks[ws], keptSaid[ws]) = (nil, KeptSaid(kept: false, replaced: said.replaced, head: said.head))
             // Refused by the judge: it would be again. Nothing is decided, and it isn't asked for until the drive changes.
             case is KeptUnjudged:
                 keptWalks[ws] = nil
@@ -420,12 +475,12 @@ extension Vault {
     private func refusesItem(_ error: Error) -> Bool {
         switch error {
         case DriveAPIError.rotating, DriveAPIError.newerEnvelope, is KeptPassing: false
-        case is KeptUnjudged, is DriveAPIError: true
+        case is KeptUnjudged, is NotServed, is DriveAPIError: true
         default: false
         }
     }
 
-    private func endsPass(_ error: Error) -> Bool {
+    func endsPass(_ error: Error) -> Bool {
         switch error {
         case DriveAPIError.notAuthenticated, DriveAPIError.server(429, _), is CatchingUp, is CancellationError: true
         default: FamilySync.unanswered(error)
@@ -449,7 +504,7 @@ extension Vault {
             guard own.workspaceId.lowercased() == ws, workspace != nil, let held = workspaceKeyData() else { throw CatchingUp() }
             key = KeptWorkspaceKey(version: own.grant?.workspaceKeyVersion ?? own.root?.parentKeyEpoch ?? 1, key: held)
         }
-        let body = if let own { Data(own.utf8) } else { try await api.kept(workspaceId: ws, after: after, item: item) }
+        let body = if let own { Data(own.utf8) } else { try await NotServed.asking { try await api.kept(workspaceId: ws, after: after, item: item) } }
         // Signed out, or another account's by now: nothing of the answer is opened.
         if let ended = sessionEnded() { throw ended }
         return try await Task.detached(priority: .utility) { [areaLedger] in
@@ -777,13 +832,7 @@ struct KeptSpares {
     }
 
     /* Nothing more to try: not this account's to read (a family's member), a server without it, or an answer the judge refuses. */
-    private static func nothingThere(_ error: Error) -> Bool {
-        switch error {
-        case DriveAPIError.notFound, DriveAPIError.forbidden, DriveAPIError.server(404, _), DriveAPIError.server(403, _), DriveAPIError.server(501, _),
-             is KeptUnjudged: true
-        default: false
-        }
-    }
+    private static func nothingThere(_ error: Error) -> Bool { error is NotServed || error is KeptUnjudged }
 }
 
 extension Array where Element == KeptKeys {

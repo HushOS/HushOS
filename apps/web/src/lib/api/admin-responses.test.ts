@@ -145,6 +145,18 @@ const ownerlessReport: Report = {
     resolvedAt: iso(10),
 };
 
+/* The page of a link that lets people add files: no item of the drive. */
+const pageReport: Report = {
+    ...openReport,
+    nodeId: null,
+    nodeKind: 'page',
+    keyEpoch: null,
+    via: 'link',
+    category: 'malware',
+    evidenceStatus: 'skipped',
+    itemCount: 0,
+};
+
 type ReportEvent = Reply<typeof drive.getReport>['events'][number];
 const reported: ReportEvent = {
     id: eventId,
@@ -162,7 +174,7 @@ const noted: ReportEvent = {
 };
 
 /* The reported nodes as reportItemView serves them from the snapshot: changeSeq null, no rotation. */
-type Node = Reply<typeof drive.openReport>['node'];
+type Node = NonNullable<Reply<typeof drive.openReport>['node']>;
 const folder: Node = {
     id: nodeId,
     workspaceId,
@@ -458,7 +470,7 @@ const cases: Record<string, Case> = {
         schema: reportsResponse,
         samples: {
             'every kind': {
-                reports: [openReport, filedReport, releasedReport, ownerlessReport],
+                reports: [openReport, filedReport, releasedReport, ownerlessReport, pageReport],
                 counts: { open: 1, held: 2, total: 4 },
             } satisfies Reply<typeof drive.listReports>,
             none: { reports: [], counts: { open: 0, held: 0, total: 0 } } satisfies Reply<
@@ -497,16 +509,28 @@ const cases: Record<string, Case> = {
             'a folder, sealed to this operator': {
                 report: openReport,
                 node: folder,
+                page: null,
                 keyEnvelope: b64(1224, 8),
             } satisfies Reply<typeof drive.openReport>,
             // Filed before this operator was one: nothing sealed to them yet.
             'a file, nothing sealed to this operator': {
                 report: filedReport,
                 node: file,
+                page: null,
                 keyEnvelope: null,
             } satisfies Reply<typeof drive.openReport>,
+            'a page': {
+                report: pageReport,
+                node: null,
+                page: { linkId: objectId, title: b64(442, 9) },
+                keyEnvelope: b64(1224, 8),
+            } satisfies Reply<typeof drive.openReport>,
         },
-        stray: (v) => [...reportParts(v.report), ...nodeParts(v.node)],
+        stray: (v) => [
+            ...reportParts(v.report),
+            ...(v.node ? nodeParts(v.node) : []),
+            ...(v.page ? [v.page] : []),
+        ],
         required: ['a folder, sealed to this operator', (v) => delete v.keyEnvelope],
     },
     'GET /admin/reports/:id/nodes/:nodeId/children': {

@@ -11,6 +11,8 @@ public struct ShareMount: Sendable, Identifiable {
     /* A share from a family folder: the family, who made it, and whether their record checked out here. */
     public var family: FamilyShareFrom? = nil
     public var id: String { share.id }
+    /* What was shared, whether or not it opens here. */
+    public var place: NodeRef { NodeRef(workspaceId: share.workspaceId, nodeId: share.node.id) }
 }
 
 extension Sequence<ShareMount> {

@@ -104,7 +104,8 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
 | `ui/sharing/ContactsUi.kt`                                 | `ContactStepSheet`                                                                                    |
 | `ui/Adaptive.kt`                                           | Window-size frame decisions                                                                           |
 | `ui/viewers/MarkdownViewer.kt`                             | The in-app Markdown viewer                                                                            |
-| `ui/viewers/ImageViewer.kt`                                | The in-app image and PDF viewer, paged with a swipe                                                   |
+| `ui/viewers/ImageViewer.kt`                                | The in-app viewer (images, PDFs, text, tables), paged with a swipe                                    |
+| `ui/viewers/ReaderPage.kt`                                 | Text and tables to read: which files, and how their bytes show                                        |
 | `ui/families/Families.kt`, `ui/families/FamiliesModel.kt`  | Family screens and their model                                                                        |
 | `ui/account/SignupScreen.kt`                               | Creating an account in the app                                                                        |
 
@@ -394,6 +395,7 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
 - `Page` names every page and its `parent`, which Back leads to. State a row and its page both show (`rememberNotifications`), and the list's scroll position, are remembered above the pages.
 - Rows are `SettingsRow` in a `SettingsGroup`: the label, what it is now, an arrow. The value goes under the label where the two don't fit on a line.
 - Plan and storage are read only, with no way to buy.
+- Invite friends (`InviteScreen`; the rules and the words are `data/account/Invite.kt`, the iPhone's twin `Invite.swift`) says only what the server gives, and offers space for a plan only where `/api/billing` says plans are sold (`enabled`). Nothing on it opens a page about buying (Google Play's payments policy). No row on a server that answers 404. The seats last shown are with the account's recent searches, and go with them.
 - Appearance (`ui/Appearance.kt`) is kept in preferences of its own, for this phone, through a sign-out. From Android 12 the system carries it (`setApplicationNightMode`), and the app is made again as for the phone's own switch; before that every activity calls `Appearance.attach` in `attachBaseContext`, a new one too.
 - The phone's own settings are "phone settings" (`OPEN_PHONE_SETTINGS`), never "Settings" alone.
 - `PlanDisplay` in `data/account/Auth.kt` decides what Plan and storage shows:
@@ -412,22 +414,27 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
 - Your twelve words is one `OwnWordsSheet`, drawn by `Main` while `DriveViewModel.showingOwnWords`.
     - It checks the served identity first (`Vault.currentOwnFingerprint`).
 
-### Image and PDF viewer
+### Image, PDF, text and table viewer
 
-- Images (`ImagesPdf.takes`: what ImageDecoder reads) and PDFs open in `ImageViewer` (`ui/viewers/ImageViewer.kt`), drawn by the app's root while `DriveState.viewing` is set (`DriveViewModel.showViewer`, asked at each place a file opens after `showArchive`). Anything else opens as before.
+- Images (`ImagesPdf.takes`: what ImageDecoder reads) and PDFs open in `ImageViewer` (`ui/viewers/ImageViewer.kt`), drawn by the app's root while `DriveState.viewing` is set (`DriveViewModel.showViewer`, asked at each place a file opens after `showArchive`). Anything else opens in another app.
+- Text, code and tables (`Reader.takes`: what the editor opens, the web's text kinds, up to 8 MiB, less Markdown and SVG) are pages too: a CSV or TSV as `TableGrid` with editing off, where a tap on a cell shows its whole value.
+    - A tapped file whose bytes aren't text, or a table past what the grid draws, goes to another app by itself, with no error first; one only swiped to says it can't be shown and offers Open in another app.
+    - An earlier version, or a file behind a link, comes as a copy: `openWith` gives it to `MarkdownViewer`, which draws the same `ReaderShown`.
 - A `HorizontalPager` over the files of the list it was opened from that it can show, in that list's order (the folder's sort and filter, a search's hits, Recent), starting at the one tapped (`ViewerPages.of`, by workspace and id). It stops at the ends. A page turns at a quarter of the width or the pager's 400 dp a second flick, the web's and iOS's rule.
-- Each page's bytes are read into memory while it shows (`DriveViewModel.viewerBytes`, `ViewerRead`): the kept copy when there is one, otherwise the current version through the tool reader under the session's vault, a family file as it is now (`currentOpened`). Nothing decrypted is written. Past a third of the app's heap, judged on the row as it is now and again on the reader's size, a page is refused before a byte is read and offers Open with (`ViewerPages.fits`, as One PDF reads its images). A page swiped past cuts its read off. A 401 goes to the session check with the vault's own session (`api.session`).
+- Each page's bytes are read into memory while it shows (`DriveViewModel.viewerBytes`, `ViewerRead`): the kept copy when there is one, otherwise the current version through the tool reader under the session's vault, a family file as it is now (`currentOpened`). Nothing decrypted is written. Past a third of the app's heap, judged on the row as it is now and again on the reader's size, a page is refused before a byte is read and offers Open in another app (`ViewerPages.fits`, as One PDF reads its images). A page swiped past cuts its read off. A 401 goes to the session check with the vault's own session (`api.session`).
 - Every read is held to its folder's family lifecycle (`Vault.viewerMark`, `viewerStands`, taken before the read): a read a forget or a route 25 proof overtook is refused in the family's words, and whenever any vault of the session records a proof or a forget (the app's, the Files app's, a job's: `FamilySessionState.revocations`, which the viewer listens to) `recheckViewer` closes the viewer if a page it read was (content a share opened never outlives the proof). Marks belong to one viewer (`Viewing.token`). A local copy is read only while `keptAdmits` admits it, and a page opened from On this phone only from its own admitted copy (`ViewerRead`). A navigation (a link, a notification, a shortcut) ends the viewer. A family's clear closes it by workspace (`ViewerPages.inWorkspaces`). Tests: `ViewerMarksTest`.
-- On this phone opens kept images and PDFs in the viewer too (`showKeptViewer`), paging the loose kept files from their copies, with or without a row of the tree. Open with and Send a copy hand on the kept copy under the name and type it was kept with (`KeptCopy`), offline too; More only for a tree row of that same version.
+- On this phone opens kept images, PDFs, text and tables in the viewer too (`showKeptViewer`), paging the loose kept files from their copies, with or without a row of the tree. Open in another app and Send a copy hand on the kept copy under the name and type it was kept with (`KeptCopy`), offline too; More only for a tree row of that same version.
 - Images decode to at most 4096 pixels on their longest side, pinch and double-tap to zoom (up to five times) and pan while zoomed, never past the fitted picture's edge (`ViewerPages.panLimit`); the pager doesn't move while the picture on screen is zoomed in. An animated GIF or WebP plays (`AnimatedImageDrawable`, no zoom). PDFs are `ArchiveScreen`'s `PdfView` over a memfd (no zoom).
-- The bar: Send a copy, Open with (the decrypted copy as before; the viewer closes first) and More, the file's item sheet (`ItemActions`, Info as a sheet), its targets retained. Notices show over the viewer. A file trashed or moved (a loaded listing that showed it no longer does) leaves the pages; a listing older than the row it was opened from removes nothing, a listing's row replaces a page only when it isn't older (`freshest`) and, for a page from On this phone, only while it is the version kept; a page whose file the server said is gone (`isGone`) leaves without any listing; and the pager stays on its file by workspace and node, across a rotation or an unfold too (`ViewerPages.reconcile`, the anchor retained). Tests: `ViewerPagesTest`.
+- The bar: Edit where the person may change the file, Send a copy, and More, the file's item sheet (`ItemActions`, Info as a sheet), its targets retained. The sheet has Open in another app (the decrypted copy; the viewer closes first), as a list's has for a file that opens here (`opensHere`); a kept copy with no row, which has no sheet, has it in the bar.
+- The foot says who can open the file, a family's as Info does (`familyWho`).
+- Notices show over the viewer. A file trashed or moved (a loaded listing that showed it no longer does) leaves the pages; a listing older than the row it was opened from removes nothing, a listing's row replaces a page only when it isn't older (`freshest`) and, for a page from On this phone, only while it is the version kept; a page whose file the server said is gone (`isGone`) leaves without any listing; and the pager stays on its file by workspace and node, across a rotation or an unfold too (`ViewerPages.reconcile`, the anchor retained). Tests: `ViewerPagesTest`.
 
 ### Markdown viewer
 
 - Markdown files (`text/markdown`, or `.md`, `.markdown`, `.mdx`) up to 2 MB open in HushOS's own `MarkdownViewer` (`ui/viewers/MarkdownViewer.kt`), not another app.
     - The app's root draws it while `DriveState.reading`.
 - `openWith` in `ui/Screens.kt` routes them. Everything else goes through `openElsewhere`.
-    - So does the viewer's Open with, which closes the viewer first so a no-app notice isn't hidden under it.
+    - So does the viewer's Open in another app, which closes the viewer first so a no-app notice isn't hidden under it.
 - `data/editor/MarkdownDocument.kt` parses with commonmark-java under the web's rules, tested in `MarkdownDocumentTest`:
     - raw HTML dropped;
     - links to http, https or mailto only, and only on a tap;
@@ -695,6 +702,14 @@ What someone else's move or rename replaced, which the server keeps for the owne
 - A 409 `owner-first` is said in the server's words (`Problems`). Every other 409 has the app's own.
 - Tests: `KeptTest`, `KeptFamilyTest`, `RestoredMarksTest`, against `KeptShelf`, which keeps by the server's rules.
 
+### What a key change's batch replaced
+
+The iPhone's rules (apps/ios/AGENTS.md, "What a key change's batch replaced"), in `data/vault/Replaced.kt`, with the core comparing.
+
+- The files that decide are read on a network that isn't metered only (`filesCost`).
+- What it could do nothing about is in `replaced-looks.json`, deleted at sign-out.
+- Tests: `ReplacedFamilyTest`, against `ReplacedShelf`, which keeps by the server's rules.
+
 ### What doesn't open in a key change
 
 The iPhone's rules (apps/ios/AGENTS.md, "What doesn't open in a key change"), in `data/vault/Looks.kt`, with the core's `WalkLooks` deciding.
@@ -774,6 +789,8 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
     - `stand` says where this phone stands with one person.
     - `commitTrust` writes the pending act, saves, then commits the guard. It writes the act again before each compare-and-set attempt (`updateSettings(beforeSend =)`).
     - `guardFor` finishes a pending act whose save landed.
+- A contact's own upgrade to larger keys comes as a link beside their keys (`ServedIdentity.upgrade`) and is followed on sight (`along`), with no notice. The pin notes it as `keysUpgradedAt`, never `keysReplacedAt`.
+    - With contacts full it is used unsaved. The save isn't tried again until the settings change (`TrustMemory.upgradesWithoutRoom`).
 - Anything that leaves shares on older keys (`resealShares`: Continue, They match over new keys, a followed succession) is queued in `ShareSeals.queue`.
     - Queued before the save that owes it, and again when a later read finishes the act.
     - The re-seal pass seals queued people regardless of the seal record.
@@ -802,7 +819,7 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
     - never on the sheet's own reloads;
     - a failure is said.
 - Stop sharing never waits on Review.
-- Tests: `ContactGuardTest`, `ContactTrustTest` (FakeDrive serves lookups, successions, `startOverGrace`, settings edits and a lost save answer), `SettingsTest`.
+- Tests: `ContactGuardTest`, `ContactTrustTest` (FakeDrive serves lookups, successions, `startOverGrace`, settings edits and a lost save answer), `UpgradedContactTest`, `SettingsTest`.
 
 ## Transfers
 
@@ -1239,4 +1256,5 @@ Rules that hold wherever you are:
 - Every folder handed to another app through `FileProvider` must be listed in `res/xml/shared_paths.xml`.
     - Today: `opened/` and `links/` under cache, `offline/` under files.
     - A missing entry crashes with "Failed to find configured root".
+- What was opened from a share goes with the share (`DriveViewModel.dropOpened`), and its viewer closes. Only on the server's list of shares, never on no answer; only copies that were here before it was asked; `KeepRules.within` says which are in a share still listed. Copies the Files app made (`files/`) stay until the day's sweep.
 - Compose, emulator and provider gotchas sit with their topics: [Design rules](#design-rules), [Emulators](#emulators), [Provider rules](#provider-rules).

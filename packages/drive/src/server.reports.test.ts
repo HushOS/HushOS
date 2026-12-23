@@ -1,6 +1,6 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
-import { db } from '@hushos/db';
+import { db, reportsRepository } from '@hushos/db';
 import { driveReportKeys } from '@hushos/db/schema';
 import {
     closeDatabase,
@@ -8,6 +8,7 @@ import {
     createTestIdentity,
     onVersion3,
     resetDatabase,
+    sentFileInput,
     setTestAdmin,
 } from '../../db/test/helpers';
 import { driveWithInbox } from '../../db/test/taking';
@@ -152,7 +153,7 @@ describe('what came through a link', () => {
         const from = { userId: reporter.userId, address: '198.51.100.7', network: '198.51.100.7' };
         await server.fileReport(from, body);
         const { unseen, ...told } = await server.reportRemoval(body.id, [d.inbox.id]);
-        expect([told.peoples, unseen]).toEqual([2, 0]);
+        expect([told.peoples, unseen]).toEqual([1, 0]);
         await d.folder(d.inbox);
         const removing = (nodeIds: string[]) =>
             server.resolveReport(operator.userId, body.id, {
@@ -169,4 +170,39 @@ describe('what came through a link', () => {
             { nodeId: sent.id, fromLink: true, changedSince: true, removed: true },
         ]);
     });
+});
+
+/* The page of a link that lets people add files: its title, and no file or folder. */
+test('the report of a page opens as its title, has no copy to fetch, and only its link can end', async () => {
+    const d = await driveWithInbox();
+    const on = await d.link();
+    const id = randomUUID();
+    const { status } = await reportsRepository.createPageReport(sentFileInput(on).visit, {
+        id,
+        title: on.title,
+        category: 'malware',
+        reason: 'It asks for passports.',
+        reporterUserId: null,
+        reporterEmail: null,
+        reporterAddressHash: randomBytes(32),
+        keys: [{ operatorUserId: operator.userId, keyEnvelope: randomBytes(1224) }],
+    });
+    expect(status).toBe('ok');
+    const opened = await server.openReport(operator.userId, id);
+    expect(opened).toMatchObject({
+        report: { nodeKind: 'page', nodeId: null, uploader: { userId: d.owner.userId } },
+        node: null,
+        page: { linkId: on.id, title: b64(on.title) },
+    });
+    const refused = { status: 409, code: 'conflict' };
+    expect(await refusal(server.requestEvidence(operator.userId, id))).toEqual(refused);
+    const whole = { nodeIds: [d.inbox.id], peoples: 9, latest: 1e9 };
+    const removing = { status: 'removed', hold: true, ...whole } as const;
+    expect(await refusal(server.resolveReport(operator.userId, id, removing))).toMatchObject({
+        status: 400,
+    });
+    const ending = { status: 'link-ended', hold: false } as const;
+    expect((await server.resolveReport(operator.userId, id, ending)).report.status).toBe('removed');
+    // Released: the title went with it.
+    expect(await refusal(server.openReport(operator.userId, id))).toMatchObject({ status: 410 });
 });

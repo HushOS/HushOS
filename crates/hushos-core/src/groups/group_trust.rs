@@ -20,6 +20,7 @@
 use crate::account::device_record::PinHistory;
 use crate::account::identity::{PinnedKeys, PublicIdentity, ServedKeys, SuccessionLink};
 use crate::account::identity_v3::IdentityLink;
+use crate::groups::area_ledger::SPLIT_CHAIN;
 use crate::groups::groups::{
     group_key_digest_of, group_ml_dsa_key, parse_roster, parse_succession, roster_bytes, verify_group,
     GroupKeySuccession, GroupKind, GroupPublicKey, GroupRole, MemberStatus, Roster, RosterMember,
@@ -1988,6 +1989,31 @@ fn accept(
         },
     };
     Ok((chain, state.refused))
+}
+
+/*
+ * The chain a device kept, with nothing served: what the family may be read by before the server is
+ * asked (docs/family-fast-open-design.md 3.2; the web's `acceptKept`). Its cache was verified when it
+ * was written, and is held to every mark in `pins` as an acceptance holds a served chain: one that
+ * disagrees is a fork, one that doesn't reach a mark's member list or group key an older chain, and
+ * either is refused.
+ */
+pub(crate) fn accept_kept(
+    group_id: &str,
+    cache: GroupChainCache,
+    pins: Vec<GroupPin>,
+) -> CoreResult<AcceptedRosters> {
+    let bad = || input("Invalid member list cache.");
+    // One from before `area_roots` existed can't say which top folder is a family folder's.
+    if cache.cache_version != CACHE_VERSION {
+        return Err(bad());
+    }
+    let first_keys = cache.group_keys.first().cloned().ok_or_else(bad)?;
+    match accept(group_id, first_keys, None, pins, &[], &[], &HashMap::new(), None, Some(cache), None, &[]) {
+        Ok((chain, _)) => Ok(chain),
+        Err(Stop::Fork(..)) => Err(input(SPLIT_CHAIN)),
+        Err(Stop::Refused(error)) => Err(error),
+    }
 }
 
 /* Acceptance continuing from `chain`'s cache with `rosters` and `successions` after it. */

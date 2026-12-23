@@ -65,6 +65,11 @@ export const STATUS_LABELS: Record<ReportStatus, string> = {
     removed: 'Content removed',
     filed: 'Filed with an authority',
 };
+/* The same for one report: of a page, nothing is removed but its link. */
+export const statusLabel = (report: Pick<ReportView, 'status' | 'nodeKind'>) =>
+    report.nodeKind === 'page' && report.status === 'removed'
+        ? 'Link turned off'
+        : STATUS_LABELS[report.status];
 
 export const reportKeys = {
     all: ['reports'] as const,

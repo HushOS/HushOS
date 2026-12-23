@@ -2,6 +2,7 @@
 
 pub(crate) mod area_ledger;
 pub(crate) mod area_open;
+pub(crate) mod device_ledger;
 pub(crate) mod family_shares;
 #[cfg(test)]
 mod family_v3_cases_tests;
@@ -17,6 +18,7 @@ pub(crate) mod join;
 pub(crate) mod ledger_settings;
 pub(crate) mod outbox_upgrade;
 pub(crate) mod policies;
+pub(crate) mod replaced_look;
 pub(crate) mod roster_calls;
 pub(crate) mod rotation_records;
 pub(crate) mod succession_path;

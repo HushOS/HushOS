@@ -29,6 +29,7 @@ import {
     type SuccessionLink,
 } from './identity';
 import { openHalf, wrapHalf, type WrappedHalf } from './identity-halves';
+import { linkEnds } from './identity-links';
 
 /*
  * Version 3 of a person's identity (docs/identity-v3-design.md 1 and 2):
@@ -738,24 +739,7 @@ export function encodeLink(link: StoredLink): ServedLink[] {
           [{ ...succession, consent: link.consent ? encode(link.consent) : null }];
 }
 
-/* Each kind of link read as the same thing: the keys before it, and the keys after. */
-export function linkEnds(link: MemberLink) {
-    const upgrade = link.kind === 'upgrade';
-    return {
-        old: {
-            encryptionPublicKey: link.oldEncryptionPublicKey,
-            signingPublicKey: upgrade ? link.signingPublicKey : link.oldSigningPublicKey,
-            mlDsaPublicKey: link.oldMlDsaPublicKey,
-        },
-        next: {
-            keyVersion: link.newKeyVersion,
-            encryptionPublicKey: link.newEncryptionPublicKey,
-            signingPublicKey: upgrade ? link.signingPublicKey : link.newSigningPublicKey,
-            mlDsaPublicKey: link.newMlDsaPublicKey,
-            kemPublicKey: link.newKemPublicKey,
-        },
-    };
-}
+export { linkEnds };
 
 /* What a pin keeps of an ML-DSA key; null for what isn't one, so a malformed link is passed over like any other. */
 async function digestOf(publicKey: string) {
@@ -792,15 +776,13 @@ export function verifyLink(
  * never falls.
  *
  * A pin from before ML-DSA has no key to match here, and is null like any that
- * doesn't. Taking it along the link to a first-seen pin, which is what the
- * design promises (section 2, "What must change with it"), is for the PR in
- * which the apps upgrade, beside firstSeenOfLegacy (trust/first-seen.ts).
+ * doesn't: firstSeenOfLegacy (trust/first-seen.ts) takes it along an upgrade.
  */
 export async function followIdentityLinks(
     userId: string,
     pinned: PinnedKeys,
     served: ServedKeys,
-    links: IdentityLink[],
+    links: MemberLink[],
 ): Promise<{ replaced: boolean } | null> {
     try {
         let start = 0;
@@ -833,7 +815,8 @@ export async function followIdentityLinks(
                 return null;
             at = next;
         }
-        const version3 = chain.at(-1)!.kind !== 'succession';
+        const last = chain.at(-1)!.kind;
+        const version3 = last === 'upgrade' || last === 'replacement';
         if (
             (version3
                 ? served.keyVersion !== at.keyVersion

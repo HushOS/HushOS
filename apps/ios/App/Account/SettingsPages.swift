@@ -9,7 +9,7 @@ import UIKit
  * can open one and Back always leads to Settings.
  */
 enum SettingsRoute: Hashable {
-    case profile, plan, trash, security, twoStep, devices, notifications, appearance, advanced, server, about
+    case profile, plan, trash, security, twoStep, devices, notifications, appearance, advanced, server, invite, about
 }
 
 /* What the phone's own settings are called here, now that HushOS has a Settings of its own. */

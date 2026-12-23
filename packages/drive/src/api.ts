@@ -1,4 +1,5 @@
 import type { WorkspaceKeyEnvelope } from '@hushos/crypto';
+import type { UpgradeLink } from '@hushos/crypto/identity-v3';
 import type { Made } from '@hushos/crypto/made';
 import type { Capabilities, DriveErrorCode } from './protocol';
 
@@ -867,6 +868,8 @@ export type ServedIdentity = {
     mlDsaPublicKey: string | null;
     kemPublicKey: string | null;
     keysSignature: string | null;
+    /* The link that brought them to these keys, while an upgrade did (docs/identity-v3-design.md 2). */
+    upgrade?: { kind: 'upgrade' } & UpgradeLink;
 };
 /* A share received: the node as a root of its own, and the granter's key to check against a pin. */
 export type SharedWithMeView = {
@@ -1509,9 +1512,10 @@ export type ReportInput = {
 export type ReportView = {
     id: string;
     workspaceId: string;
-    nodeId: string;
-    nodeKind: 'folder' | 'file';
-    keyEpoch: number;
+    /* Null, with the epoch, for the page of a link that lets people add files: it has no item. */
+    nodeId: string | null;
+    nodeKind: 'folder' | 'file' | 'page';
+    keyEpoch: number | null;
     /* How the reporter could see it: in their own Drive, if neither. Null when a release cleared that. */
     via: 'link' | 'share' | 'drive' | null;
     category: ReportCategory;
@@ -1560,6 +1564,8 @@ export type ReportResolution =
      * told of (`removal`); refused when something came or changed since.
      */
     | { status: 'removed'; hold: boolean; nodeIds: string[]; peoples: number; latest: number }
+    /* For a page, and only there: its link is turned off, and nothing else. */
+    | { status: 'link-ended'; hold: boolean }
     | { status: 'filed'; filedWith: string; filedReference: string | null };
 
 /*
@@ -1583,9 +1589,13 @@ export interface ReportApi {
         reportId: string,
         nodeIds: string[],
     ): Promise<{ peoples: number; unseen: number; latest: number }>;
-    open(
-        reportId: string,
-    ): Promise<{ report: ReportView; node: NodeView; keyEnvelope: string | null }>;
+    /* An item, or a page: then its link and its sealed title. */
+    open(reportId: string): Promise<{
+        report: ReportView;
+        node: NodeView | null;
+        page: { linkId: string; title: string } | null;
+        keyEnvelope: string | null;
+    }>;
     children(reportId: string, parentId: string): Promise<Listing>;
     downloadUrl(
         reportId: string,

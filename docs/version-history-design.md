@@ -233,7 +233,7 @@ Better besides: an old version keeps its writer's signature. Today a key change 
 - **A file given a key again** (`againAt`, after a member's batch gave it a dead one) gets its ring sealed under the fresh key, from `prev_key_envelope` where the dead one took its place.
 - **A frozen file** keeps its key, so its history stays as it is. Restoring in it is refused `frozen`, as #679 has it.
 - **A child put right by relabelling** counts when its name and its present version open.
-- **Not closed:** a hostile member who walks a family's change can send ring rows that open for nobody. The server can't tell, any other device can, and once the change is finished `prev_key_envelope` goes and that file's past is lost. They can do the same to its present version today, so this widens a known hole; it doesn't open one. The cure is the one moves have: keep what was replaced until a manager's device has looked. It is a step of its own (section 11).
+- **Not closed:** a hostile member who walks a family's change can send ring rows that open for nobody. The server can't tell, any other device can, and once the change is finished `prev_key_envelope` goes and that file's past is lost. What a member's batch replaces of a file's name and versions is kept until a manager's device has compared it, and goes back if it isn't the same (`docs/drive-design.md`, "What a member's batch replaced"). The ring has to be kept the same way, with the past keys themselves.
 
 ## 5. What everything else does
 

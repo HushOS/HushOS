@@ -24,7 +24,7 @@ PR 1 covers moves, restores and renames. The rest:
 
 - **New versions** stay as they are. An editor may replace a file's contents anyway.
 - **Documents** get a separate, smaller fix: the server keeps the last one a manager's device has opened. In a personal drive only the owner writes them.
-- **Batches:** if a family member sends a garbage key for an item, its previous key still opens it until the change finishes, but nothing can be wrapped under the new one, so an honest device is stuck. If that member finishes the change, the contents are lost. This is so today and PR 1 doesn't fix it; a member can delete forever anyway. In a personal drive only the owner sends batches.
+- **Batches:** if a family member sends a garbage key for an item, its previous key still opens it until the change finishes, but nothing can be wrapped under the new one, so an honest device is stuck. What the batch replaced is kept on the server until a manager's device has compared it, also once the change is finished, and that device puts back what isn't the same (`docs/drive-design.md`, "What a member's batch replaced"). Before 22 December 2026 the contents were lost then. In a personal drive only the owner sends batches.
 
 ### The fix
 

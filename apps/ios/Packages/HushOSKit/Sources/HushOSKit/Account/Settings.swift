@@ -127,6 +127,10 @@ struct Settings {
         raw["keyVersion"] = pin.keyVersion.map { NSNumber(value: $0) } ?? NSNull()
         raw["previousSigningKeys"] = pin.previousSigningKeys
         raw["keysReplacedAt"] = pin.keysReplacedAt
+        raw["keysUpgradedAt"] = pin.keysUpgradedAt
+        raw["replacedKeys"] = pin.replacedKeys?.map {
+            ["keyVersion": NSNumber(value: $0.keyVersion), "signingPublicKey": $0.signingPublicKey, "mlDsaPublicKeyHash": $0.mlDsaPublicKeyHash] as [String: Any]
+        }
         if pin.resealShares == true { raw["resealShares"] = true }
         // Known here: a words check (no origin) clears a group's; a followed pin carries it on.
         if let via = pin.trustedVia { raw["trustedVia"] = via } else { raw.removeValue(forKey: "trustedVia") }

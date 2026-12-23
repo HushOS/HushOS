@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 import { readOutboxEntry } from '@hushos/crypto';
 import { guardAgrees } from '@hushos/crypto/first-seen';
-import { keyCommitment, pinKeysOfServed, pinTrust, pinVerified } from '@hushos/crypto/pins';
+import { keyCommitment, keysAt, pinKeysOfServed, pinTrust, pinVerified } from '@hushos/crypto/pins';
 import { comparePin } from './trust';
 
 /*
@@ -40,6 +40,10 @@ describe('the shared pin cases', () => {
 
     test.each(named(cases.guards))('guard: %s', async (_, c: Json) => {
         expect(await guardAgrees(c.pin?.userId ?? 'user', c.guard, c.pin)).toBe(c.expected);
+    });
+
+    test.each(named(cases.versions))('keys at a version: %s', (_, c: Json) => {
+        expect(keysAt(c.pin, c.keyVersion)).toEqual(c.expected);
     });
 
     test.each(named(cases.admissions))('kept admission: %s', (_, c: Json) => {
