@@ -1618,8 +1618,11 @@ final class DriveStore {
                 return
             }
             // The drive refused: the pull that answers next lists the folder, where it still lives (`owedListings`). One in
-            // someone else's drive is not what was refused.
-            if refusedDrive(error) {
+            // someone else's drive is not what was refused. An ordinary not-found while the drive is refused already says no
+            // more of the folder than that: the same pull says where it lives.
+            var waiting = false
+            if case DriveAPIError.notFound = error { waiting = waitsForDrive(id) }
+            if refusedDrive(error) || waiting {
                 if waitsForDrive(id) { owedListings.interrupted(id, shown: folders[id] != nil) } else if folders[id] == nil { folderProblems[id] = .failed }
                 return
             }

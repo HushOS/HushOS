@@ -159,8 +159,9 @@ class DriveViewModelTest {
 
     /*
      * Files and Trips can't be opened while the server refuses the drive, and Trips is trashed on another device meanwhile. Try
-     * again, once the drive is served: Files comes back, and Trips still says it couldn't be opened. Fails if what the device's
-     * tree lists of a folder in the Trash is put on screen.
+     * again, once the drive is served: Files comes back, and Trips still says it couldn't be opened, whoever asks for it (the
+     * Move picker, still open on it). Fails if what the device's tree lists of a folder in the Trash is put on screen, for a
+     * moment even.
      */
     @Test
     fun aFolderTrashedWhileTheDriveWasRefusedStaysAway() {
@@ -174,7 +175,81 @@ class DriveViewModelTest {
         eventually("Files is back") { model.state.value.let { it.folders.containsKey(server.root) && it.loading.isEmpty() && !it.unloaded } }
         settle()
         assertEquals(null to true, model.state.value.let { it.folders[trips]?.map { row -> row.name } to (trips in it.failedFolders) })
+        var drawn = false
+        val watch = model.viewModelScope.launch(kotlinx.coroutines.Dispatchers.Unconfined) { model.state.collect { if (trips in it.folders) drawn = true } }
+        model.refresh(trips)
+        settle()
+        watch.cancel()
+        assertEquals("asked for by itself", false to true, drawn to (trips in model.state.value.failedFolders))
     }
+
+    /* Holds back the server's answer to `path`'s last part until `let` goes. */
+    private fun heldBack(path: String): Pair<java.util.concurrent.CountDownLatch, java.util.concurrent.CountDownLatch> {
+        val (asked, let) = List(2) { java.util.concurrent.CountDownLatch(1) }
+        server.beforeAnswer = { _, asks -> if (asks.substringBefore('?').endsWith("/$path")) { asked.countDown(); let.await(30, java.util.concurrent.TimeUnit.SECONDS) } }
+        return asked to let
+    }
+
+    /*
+     * The drive is refused and served once more while what waited for it is still being read: the Trash, read before that, is
+     * let go of and has to be read again. Fails if it stays on rows that never come, since that reading was under way.
+     */
+    @Test
+    fun whatTheDriveLetGoOfWhileItWasReadAgainIsReadOnceMore() {
+        refuseDrive()
+        hearRefusal()
+        server.extraRoutes = null
+        val (asked, let) = heldBack("storage")
+        try {
+            model.loadAgain()
+            eventually("the Trash is back, the figures on their way") { asked.count == 0L && model.state.value.trashes[TrashPlace.Mine]?.loaded == true }
+            refuseDrive()
+            hearRefusal()
+            assertEquals(null to true, model.state.value.let { it.trashes[TrashPlace.Mine] to it.unloaded })
+            server.extraRoutes = null
+            begin("sync", false, false)
+            eventually("served again") { !model.state.value.unloaded }
+        } finally {
+            let.countDown()
+        }
+        eventually("the Trash again") { model.state.value.trashes[TrashPlace.Mine]?.loaded == true }
+    }
+
+    /*
+     * One account's drive is being read again when it signs out and the next session opens. Fails if that session's own Try
+     * again waits for the one before it, or if a folder of the account before is asked for in it.
+     */
+    @Test
+    fun anAccountsReadingAgainIsItsOwn() {
+        val app = RuntimeEnvironment.getApplication()
+        refuseDrive()
+        hearRefusal()
+        model.refresh(trips)
+        eventually("it says so") { trips in model.state.value.failedFolders }
+        server.extraRoutes = null
+        val (asked, let) = heldBack("changes")
+        try {
+            model.loadAgain()
+            eventually("the first is under way") { asked.count == 0L }
+            val first = Shared.session(app)!!
+            model.signOut()
+            eventually("signed out") { signOutEnded() && model.state.value.gate == Gate.SIGNED_OUT }
+            server.beforeAnswer = null
+            signedInAgain(first)
+            model.resumed()
+            eventually("the next session opens") { model.state.value.gate == Gate.SIGNED_IN }
+            settle()
+            val figures = figuresAsked()
+            model.loadAgain()
+            eventually("its own goes ahead") { figuresAsked() > figures }
+        } finally {
+            let.countDown()
+        }
+        settle()
+        assertEquals("a folder of the account before", false to false, model.state.value.let { (trips in it.folders) to (trips in it.failedFolders) })
+    }
+
+    private fun figuresAsked() = synchronized(server.requests) { server.requests.count { "/storage" in it } }
 
     /*
      * The first write on the workspace saved here has to read the server's first, which refuses the drive. Fails if the alert
@@ -191,7 +266,8 @@ class DriveViewModelTest {
 
     /*
      * The drive goes between a pull and the reads beside it: its tags and its figures hear the refusal first. Fails if Home gets
-     * an alert that something was moved or deleted, or if no screen knows the drive was refused.
+     * an alert that something was moved or deleted, if no screen knows the drive was refused, or if the figures aren't asked for
+     * again once it is served.
      */
     @Test
     fun aRefusalTheTagsOrTheFiguresHearFirstIsTheDrives() {
@@ -214,6 +290,7 @@ class DriveViewModelTest {
             eventually("$read: served again") { model.state.value.let { !it.unloaded && it.loading.isEmpty() } }
             settle()
             assertEquals("$read: nothing said afterwards", null, model.state.value.error)
+            assertTrue("$read: the figures are read with the rest", model.state.value.storage != null)
         }
     }
 

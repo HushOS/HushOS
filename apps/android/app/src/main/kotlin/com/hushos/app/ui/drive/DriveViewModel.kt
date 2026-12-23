@@ -122,7 +122,6 @@ import com.hushos.app.ui.viewers.ArchiveSubject
 import com.hushos.app.ui.viewers.Reading
 import com.hushos.app.ui.viewers.TextEdit
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
@@ -2227,17 +2226,22 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // keeps its spinner until then.
         deviceFolders?.await()
         val heldSince = DriveState.stamp()
-        val held = quietly { it.listFromDevice(folderId) }
+        val held = if (goneHere(folderId)) null else quietly { it.listFromDevice(folderId) }
         if (held != null && vault === from) _state.update { s -> s.with(folderId, held, heldSince).let { if (pulled) it else it.copy(loading = it.loading - folderId) } }
         sync()
         // A pull also looks at kept folders now, shared ones included, rather than at the next tick.
         if (pulled) refreshKeptFolders(withShares = true)
+        // Signed out meanwhile: a folder of that account's is never asked for as the next one.
+        if (vault !== from) return@launch
         // A failure is the folder's own state (Try again), not an alert; offline has its own line.
         var failed: String? = null
         // This listing's own failure: `lastFailure` may be an earlier request's (no network leaves it as it was).
         var error: Throwable? = null
         val since = DriveState.stamp()
-        val listed = io({ failed = it }) { v -> try { v.list(folderId) } catch (thrown: Exception) { error = thrown; throw thrown } }
+        val listed = io({ failed = it }) { v ->
+            // In the Trash or deleted, by the rows the feed left here: gone, though the device's tree still lists what it holds.
+            try { if (goneHere(folderId)) throw com.hushos.app.data.drive.NotFound("This folder is gone.") else v.list(folderId) } catch (thrown: Exception) { error = thrown; throw thrown }
+        }
         // Signed out meanwhile: nothing of that account's folder is drawn any more.
         if (vault !== from) return@launch
         if (error is DriveRefused && from != null) unloaded(from)
@@ -2257,6 +2261,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 error = if (failed != null && !it.unreachable && shown && !gone) error?.let(com.hushos.app.data.platform.Problems::of) else it.error,
             )
         }
+    }
+
+    /* Whether a folder of this account's own drive is in the Trash or deleted, as its rows stand here. */
+    private fun goneHere(folderId: String): Boolean {
+        val own = state.value.ownWorkspace ?: return false
+        return removed(own, folderId) || (holds(folderId, own) && liveItem(folderId, own) == null)
     }
 
     /*
@@ -2769,19 +2779,34 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         else if (vault === from && state.value.recents.isEmpty()) _state.update { it.copy(recentsRead = false) }
     }
 
-    private var loadingAgain: Job? = null
+    /* The vault everything that waited is being read again for, and whether to do so once more: served again since it began. */
+    private var loadingAgain: Vault? = null
+    private var onceMore = false
 
-    /* Try again, after the drive didn't load: Home's Recent and tags, the Trash, and the folders that couldn't be opened. */
+    /*
+     * Everything that waited for the drive, read again, by Try again or by itself once the drive is served (servedAgain): the
+     * drive's changes and Recent first, then the tags, the storage figures, the Trash and the folders that couldn't be opened,
+     * each folder where it stands by then (`refresh`). For one vault: with another account signed in it stops, and that one's
+     * own goes ahead.
+     */
     fun loadAgain() {
-        if (loadingAgain?.isActive == true) return
-        loadingAgain = viewModelScope.launch {
-            val folders = state.value.failedFolders.filterNot(families::isFamilyFolder)
-            val trash = if (state.value.trashes[TrashPlace.Mine]?.loaded == true) null else refreshTrash()
-            listOfNotNull(refreshRecents(), refreshTags(), trash).joinAll()
-            // The drive's changes are in by now: a folder put in the Trash or deleted meanwhile keeps saying it couldn't be
-            // opened, though the device's tree still lists what it holds.
-            val own = state.value.ownWorkspace
-            folders.filterNot { own != null && (removed(own, it) || (holds(it, own) && liveItem(it, own) == null)) }.map { refresh(it) }.joinAll()
+        val from = vault ?: return
+        if (loadingAgain === from) { onceMore = true; return }
+        loadingAgain = from
+        viewModelScope.launch {
+            try {
+                do {
+                    refreshRecents().join()
+                    // Still refused: what waits is read once it is served.
+                    if (vault !== from || state.value.unloaded) return@launch
+                    onceMore = false
+                    val trash = if (state.value.trashes[TrashPlace.Mine]?.loaded == true) null else refreshTrash()
+                    val folders = state.value.failedFolders.filterNot(families::isFamilyFolder).map { refresh(it) }
+                    (listOfNotNull(refreshTags(), refreshStorage(), trash) + folders).joinAll()
+                } while (vault === from && onceMore)
+            } finally {
+                if (loadingAgain === from) loadingAgain = null
+            }
         }
     }
 

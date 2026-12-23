@@ -13,6 +13,7 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.foundation.selection.selectable
 import com.hushos.app.ui.AccessText
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.EmptyState
 import com.hushos.app.ui.FieldHeight
 import com.hushos.app.ui.LocalInfo
 import com.hushos.app.ui.Meter
@@ -485,8 +486,10 @@ private fun MovePickerSheet(model: DriveViewModel, state: DriveState, items: Lis
     LaunchedEffect(Unit) { if (state.shares == null) model.refreshShares() }
     // The shares loaded after the sheet opened: a share's items start in their share, not in Files they can't move to.
     LaunchedEffect(shareTop?.id) { if (shareTop != null && trail == listOf(files)) trail = listOf(Place(shareTop.id, shareTop.name, shareTop.node.workspaceId)) }
-    // Again when the drive is refused with the picker open, and when it is served again.
-    LaunchedEffect(folderId, state.unloaded) { folderId?.let { if (!state.folders.containsKey(it)) model.refresh(it) } }
+    // As Files' screen: asked for whenever it has no rows and nobody is reading them. One that couldn't be opened isn't, so once
+    // the drive is served again it comes back one way only (DriveViewModel.loadAgain).
+    val missing = needsLoad(folderId, state.folders, state.loading, state.failedFolders)
+    LaunchedEffect(folderId, missing) { if (missing && folderId != null) model.refresh(folderId) }
     // A place takes the items when its capabilities let them in: files where it takes uploads, folders where it takes new
     // folders (a family folder waiting on a key change takes no new folder).
     fun takes(place: FolderPlace) = FolderCapabilities.of(place).let { if (items.any { it.isFolder }) it.newFolder else it.add }
@@ -559,6 +562,10 @@ private fun MovePickerSheet(model: DriveViewModel, state: DriveState, items: Lis
                     }
                 } else if (waits && !state.folders.containsKey(here.id)) {
                     UnloadedState(Modifier.padding(vertical = AlpineSpace.S6), again = model::loadAgain)
+                } else if (notLoaded && folderId != null) {
+                    EmptyState("This folder couldn’t be opened", modifier = Modifier.padding(vertical = AlpineSpace.S6)) {
+                        Button(onClick = { model.refresh(folderId) }) { Text("Try again") }
+                    }
                 } else if (folderId != null && !state.folders.containsKey(folderId)) {
                     Box(Modifier.fillMaxWidth().padding(AlpineSpace.S8), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 } else if (folders.isEmpty()) {

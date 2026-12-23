@@ -163,6 +163,27 @@ extension OnFakeDrive {
     }
 
     /*
+     * Something in front of the server answers for the tags with a 404 of its own. Fails if that is taken for the server
+     * refusing the drive, which empties the Trash and takes every list off the screens.
+     */
+    @Test func aProxysPageIsNoRefusalOfTheDrive() async throws {
+        let suite = CatalogueFeedTests()
+        let drive = try await suite.openable()
+        let server = drive.feed.drive
+        suite.answers(drive, refusedBy: nil)
+        let vault = try await suite.launched(drive)
+        #expect(await vault.buildCatalogue())
+        let served = server.intercept
+        var asked = false
+        server.intercept = { method, parts, body in
+            if parts.contains("documents") { asked = true; return (404, ["message": "Not Found"]) }
+            return try served?(method, parts, body)
+        }
+        do { _ = try await vault.tags() } catch { #expect(!DriveAPIError.refusesDrive(error)) }
+        #expect(asked)
+    }
+
+    /*
      * A folder inside a share, whose row no screen has, is owed its first listing. The screens can't say its drive; the vault,
      * which opened it through the share, can: listed there, and shown. Out of reach it stays owed. Fails if it is looked for
      * in one's own drive, where it never is, and listed at every pull for good.
