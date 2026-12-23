@@ -250,7 +250,10 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     var target by mutableStateOf(item); private set
     /* The row whose verdict the header shows: the one read, moved on only by a row listing the version a save published. */
     var marked by mutableStateOf(item); private set
-    private val destination = TextEditing.Destination.of(item)
+    private var destination = TextEditing.Destination.of(item)
+    /* Save makes a new file at the top of the person's own files, as the text editor's does then (TextEdit.toMine). */
+    var toMine by mutableStateOf(false); private set
+    fun shareEnded() { toMine = true }
     private var startedFrom: String? = item.node.currentVersion?.id
     private var saveSession = SaveSession()
     /* The row the bytes were read from: a new file is signed as it is. */
@@ -561,7 +564,9 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     }
 
     fun save() {
-        if (edited && marking?.list?.held == null) decide()
+        val marking = marking?.takeIf { edited && it.list.held == null } ?: return
+        if (toMine && phase == Phase.Editing && !busy) perform(ImageEditing.Plan.NewFile(EditedMark.NONE), edit = marking.hold())
+        else decide()
     }
 
     /*
@@ -697,6 +702,8 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         status = EditorWords.SAVING
         saveJob?.cancel()
         saveJob = scope.launch {
+            var refused = false
+            var into: Opened? = null
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val refusal = AtomicReference<ImageRender.Refused?>(null)
@@ -719,7 +726,12 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                         }
                         val stillOn = { session.live(token) }
                         val writer = writer(vault)
-                        val (folder, listed) = writer.editTarget(file, destination)
+                        // A new file goes to the person's own files once this folder isn't theirs to open.
+                        val mine = toMine && plan is ImageEditing.Plan.NewFile
+                        val found = if (mine) writer.myFiles().also { into = it } to null
+                            else if (plan is ImageEditing.Plan.NewFile) writer.editTarget(file, destination)
+                            else writer.editTargetIfThere(file, destination).also { refused = it == null }
+                        val (folder, listed) = found ?: return@runCatching Result(ImageSaved(TextSaved.Stale(null)), null, null)
                         val start = TextSave.runs(writer, SaveRunJournal.of(context))
                         val mime = ImageEditing.mime(kind)
                         when (plan) {
@@ -750,7 +762,12 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                 return@launch
             }
             if (!session.live(token)) return@launch
+            if (refused) toMine = true
             result.onSuccess { done ->
+                into?.let {
+                    destination = TextEditing.Destination.into(it)
+                    toMine = false
+                }
                 when (val saved = done.saved.saved) {
                     is TextSaved.Stale -> {
                         status = null
@@ -898,7 +915,7 @@ fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, marks: @Composable (Op
                             if (edit.busy) CircularProgressIndicator(Modifier.padding(horizontal = AlpineSpace.S4).size(22.dp), color = alpine.primary, strokeWidth = 2.5.dp)
                             // Return is a line break: Done is how a text is finished, Save again once it is.
                             else if (edit.marking?.typing != null) TextButton(onClick = { edit.marking?.finishTyping() }) { Text(ImageEditorWords.DONE) }
-                            else TextButton(enabled = edit.edited && !edit.cropping, onClick = edit::save) { Text(EditorWords.SAVE) }
+                            else TextButton(enabled = edit.edited && !edit.cropping, onClick = edit::save) { Text(if (edit.toMine) EditorWords.TO_MINE else EditorWords.SAVE) }
                         }
                     }
                     marks(edit.marked)
@@ -954,7 +971,7 @@ fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, marks: @Composable (Op
                 if (stale.plan == ImageEditing.Plan.Version) stale.currentVersionId?.let { current ->
                     SheetRow(EditorWords.ON_TOP, Icons.Outlined.Save, action = true) { edit.saveOnTop(current) }
                 }
-                SheetRow(EditorWords.COPY, Icons.Outlined.ContentCopy) { edit.saveAsCopy() }
+                SheetRow(if (edit.toMine) EditorWords.TO_MINE else EditorWords.COPY, Icons.Outlined.ContentCopy) { edit.saveAsCopy() }
                 if (stale.currentVersionId != null) SheetRow(EditorWords.THEIRS, Icons.Outlined.History, danger = true) { confirmTheirs = true }
                 Spacer(Modifier.height(AlpineSpace.S4))
             }

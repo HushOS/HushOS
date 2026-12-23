@@ -1781,6 +1781,27 @@ class VaultSaveWriter(private val vault: Vault, private val epoch: SaveRunJourna
         return folder!! to found
     }
 
+    /*
+     * The same for a save, null when the server itself says that folder isn't there for this person: their share ended, or it is
+     * gone. A failure that isn't its own answer throws. A family's folder never answers null: what was written there isn't carried
+     * out of it.
+     */
+    fun editTargetIfThere(file: Opened, destination: TextEditing.Destination?): Pair<Opened, Opened?>? = try {
+        editTarget(file, destination)
+    } catch (gone: NotFound) {
+        if (!gone.said || vault.isFamilyWorkspace(file.node.workspaceId)) throw gone
+        null
+    }
+
+    /* The top of the person's own files, as the server lists it now: where an edited file goes once its share ended. */
+    fun myFiles(): Opened {
+        val own = vault.ownWorkspaceId ?: throw Unreachable()
+        val root = vault.rootId
+        val folder = vault.api.children(root, own, null).folder
+        if (folder.id != root || !folder.workspaceId.equals(own, ignoreCase = true)) throw TextEditing.WrongFolder()
+        return openServed(folder)
+    }
+
     /* What a copy of `file` is signed with: its records' verdicts as a copy takes them, so an Unverified file's copy stays so. */
     /*
      * What a copy of `file` (the row the text was read from) is signed with, its records checked now against the trust and

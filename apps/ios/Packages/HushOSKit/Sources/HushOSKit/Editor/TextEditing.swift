@@ -205,6 +205,9 @@ public struct EditDestination: Equatable, Sendable {
         parentId = parent
     }
 
+    /* Into `folder`: the top of the person's own files, once the file's folder is no longer theirs to open. */
+    public init(in folder: Opened) { (workspaceId, parentId) = (folder.node.workspaceId.lowercased(), folder.id) }
+
     /* Whether `row` is a file in this folder of this workspace: only then may it set the version a save goes on from. */
     public func holds(_ row: Opened) -> Bool {
         !row.isFolder && row.node.workspaceId.lowercased() == workspaceId && row.node.parentId == parentId
@@ -445,6 +448,27 @@ extension Vault {
         // Checked again as opened: opening may hand back a newer row this vault holds (one moved since), never the listing's.
         return try TextEditing.held(folder: try open(folder, replacing: true), file: try row.map { try open($0, replacing: true) },
                                     for: file, at: at)
+    }
+
+    /*
+     * The same for a save, nil when the server itself says that folder isn't there for this person: their share ended, or it
+     * is gone. A failure that isn't its own answer throws. A family's folder never answers nil: what was written there isn't
+     * carried out of it.
+     */
+    public func editTargetIfThere(_ file: Opened, at destination: EditDestination? = nil) async throws -> (folder: Opened, file: Opened?)? {
+        do { return try await editTarget(file, at: destination) } catch DriveAPIError.notFound(let words) {
+            guard !isFamilyWorkspace(file.node.workspaceId), let at = destination ?? EditDestination(of: file),
+                  try await answersGone(NodeRef(workspaceId: at.workspaceId, nodeId: at.parentId), isFolder: true) else { throw DriveAPIError.notFound(words) }
+            return nil
+        }
+    }
+
+    /* The top of the person's own files, as the server lists it now: where an edited file goes once its share ended. */
+    public func myFiles() async throws -> Opened {
+        let (own, root) = (try await workspaceId(), try await rootId())
+        let folder = try await listChildren(of: root, in: own).folder
+        guard folder.id == root, folder.isFolder, folder.workspaceId.lowercased() == own.lowercased() else { throw TextEditing.WrongFolder() }
+        return try open(folder, replacing: true)
     }
 
     /*

@@ -55,6 +55,8 @@ struct TextEditorScreen: View {
     @State private var source: Opened?
     /* The workspace and folder the file was opened in (EditDestination): every save and copy lists and writes there. */
     @State private var destination: EditDestination?
+    /* The server said that folder isn't there for this person (Vault.editTargetIfThere). */
+    @State private var refused = false
     /*
      * The row the header names and marks: the one the text was read from, moved on only by a save or a copy whose row
      * lists the very version it published (TextEditing.speaksFor). Its name and its mark always come from this one row.
@@ -275,7 +277,7 @@ struct TextEditorScreen: View {
                 Button(EditorWords.copy) { stale = nil; begin { await saveCopy() } }
                 Button(EditorWords.theirs, role: .destructive) { choosing = false; confirmTheirs = true }
             } else {
-                Button(EditorWords.copy) { stale = nil; begin { await saveCopy() } }
+                Button(toMine ? EditorWords.toMine : EditorWords.copy) { stale = nil; begin { await saveCopy() } }
             }
             Button(EditorWords.cancel, role: .cancel) { stale = nil }
         } message: { choice in
@@ -329,11 +331,11 @@ struct TextEditorScreen: View {
         }
         if phase == .editing {
             ToolbarItem(placement: .confirmationAction) {
-                Button { begin { await save() } } label: {
-                    if saving { ProgressView() } else { HeaderWord(text: EditorWords.save) }
+                Button { begin { if toMine { await saveCopy() } else { await save() } } } label: {
+                    if saving { ProgressView() } else { HeaderWord(text: toMine ? EditorWords.toMine : EditorWords.save) }
                 }
                 .disabled(!edited || saving || !savable)
-                .accessibilityLabel(saving ? EditorWords.saving : EditorWords.save)
+                .accessibilityLabel(saving ? EditorWords.saving : toMine ? EditorWords.toMine : EditorWords.save)
             }
         }
     }
@@ -588,7 +590,12 @@ struct TextEditorScreen: View {
      * unsaved stays, to be copied out or let go by the person. Read from the store's observed shares and families.
      */
     private var access: EditAccess { heldWork().map { store.editAccess($0) } ?? .allowed }
-    private var savable: Bool { access == .allowed }
+    private var savable: Bool { access == .allowed || toMine }
+    /*
+     * Save makes a new file at the top of the person's own files: the share ended, or the server said the folder is gone
+     * when a save asked for it. The editor goes on in that file.
+     */
+    private var toMine: Bool { refused || access == .ended }
 
     /* Saves are off while access is unconfirmed: said once, with Try again (the shares' listing or the family's check). */
     private var accessNote: some View {
@@ -861,7 +868,7 @@ struct TextEditorScreen: View {
 
     /* Save, and Save on top (`onTopOf`: the version current now). */
     private func save(onTopOf: String? = nil) async {
-        guard phase == .editing, !saving, savable, let file = target else { return }
+        guard phase == .editing, !saving, access == .allowed, let file = target else { return }
         // Back to the text as opened or saved: nothing to send, and no version that pushes out an older one.
         if onTopOf == nil, !changed() { return }
         // The session it starts in: the vault the editor opened with and its journal, never a replacement's.
@@ -878,9 +885,10 @@ struct TextEditorScreen: View {
         let bytes = await Self.encoded(text, in: state, table: table?.dialect)
         guard stillOn(token) else { return }
         do {
-            let (folder, listed) = try await vault.editTarget(file, at: destination)
+            let found = try await vault.editTargetIfThere(file, at: destination)
             guard stillOn(token) else { return }
-            guard let listed else {
+            refused = found == nil
+            guard let (folder, now) = found, let listed = now else {
                 stale = StaleVersion(currentVersionId: nil)
                 choosing = true
                 return
@@ -931,6 +939,7 @@ struct TextEditorScreen: View {
         let vault = token.owner
         let text = editor.text
         guard let state = saveState else { return }
+        let mine = toMine
         saving = true
         failure = nil
         defer { saving = false }
@@ -938,7 +947,7 @@ struct TextEditorScreen: View {
         let bytes = await Self.encoded(text, in: state, table: table?.dialect)
         guard stillOn(token) else { return }
         do {
-            let (folder, _) = try await vault.editTarget(file, at: destination)
+            let folder = mine ? try await vault.myFiles() : try await vault.editTarget(file, at: destination).folder
             let sources = try await vault.copySources(of: from, named: file, contentKnown: textSource.known)
             guard stillOn(token) else { return }
             let made = try await TextSave.copy(bytes, of: file, in: folder, sources: sources, start: TextSave.runs(vault),
@@ -950,6 +959,7 @@ struct TextEditorScreen: View {
             // the next save finds it gone from here.
             // The text went into the copy: the file it came from keeps no draft of it, unless typed into since.
             if TextEditing.same(editor.text, text) { removeDraft(of: file) }
+            if mine { (destination, refused) = (EditDestination(in: folder), false) }
             target = made.file
             startedFrom = destination?.holds(made.file) == true ? made.versionId : nil
             // The copy's file starts a session of its own: its first save after this is a new version of it.
@@ -1214,6 +1224,7 @@ enum EditorWords {
     static let goneText = "Your changes aren’t saved. Save them as a new file."
     static let onTop = "Save on top"
     static let copy = "Save as a copy"
+    static let toMine = "Save to My files"
     static let theirs = "Open theirs"
     static let cancel = "Cancel"
     static let discardTitle = "Discard your changes?"

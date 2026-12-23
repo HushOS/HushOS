@@ -237,7 +237,7 @@ final class DriveStore {
     @ObservationIgnored let imageWork = EditorParking<Vault, ImageEditorWork>()
 
     /*
-     * Whether the editor's held work may stay, and be saved (EditAccess), asked of the work's own file, never of a
+     * Whether the editor's held work may stay, and be saved (EditAccess), asked of the file being written, never of a
      * viewer's page. A family folder's file: its family removed is a loss; otherwise the folder's write verdict now,
      * the one that offers Edit (not writable here right now: the text stays, saves stop). A file in another's
      * workspace: the share that let this person edit it, as the last listing that answered has it; once that ended,
@@ -245,12 +245,12 @@ final class DriveStore {
      */
     func editAccess(_ work: EditorWork) -> EditAccess {
         // A draft still offered is unsaved text too.
-        editAccess(file: work.file, grant: work.grant, unsaved: work.state.map { $0.edited || $0.draft != nil } ?? false)
+        editAccess(file: work.state?.target ?? work.file, grant: work.grant, unsaved: work.state.map { $0.edited || $0.draft != nil } ?? false)
     }
 
     /* The same for the image editor's held work. */
     func imageAccess(_ work: ImageEditorWork) -> EditAccess {
-        editAccess(file: work.file, grant: work.grant, unsaved: work.state?.unsaved ?? false)
+        editAccess(file: work.state?.target ?? work.file, grant: work.grant, unsaved: work.state?.unsaved ?? false)
     }
 
     private func editAccess(file: Opened, grant: String?, unsaved: Bool) -> EditAccess {
