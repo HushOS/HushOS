@@ -1,6 +1,7 @@
 import type { DriveClient } from '@hushos/drive/client';
 import { render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import type { PhotoSelection } from '@/lib/photos/selecting';
 import type { Photos } from '@/lib/photos/timeline';
 
 /* What the grid says of each photo, and what it asks for: a family's is always marked, and nothing outlives it. */
@@ -13,6 +14,7 @@ const pictures = vi.hoisted(() => ({
 vi.mock('@/lib/photos/photos', () => ({ pictures }));
 
 const { PhotoGrid } = await import('./photo-grid');
+const UNPICKED = { selecting: false } as PhotoSelection;
 const LEE = { id: 'lee', name: 'The Lees' };
 /* One's own, then one this person's phone put in the family's folder. `named`: as that folder has it. */
 function photos(named: string | null): Photos {
@@ -55,7 +57,15 @@ afterEach(() => {
 });
 const grid = (those: Photos, family: typeof LEE | null, marks = true) => (
     <div style={{ overflowY: 'auto' }}>
-        <PhotoGrid photos={those} marks={marks} family={family} onOpen={() => {}} />
+        <PhotoGrid
+            photos={those}
+            marks={marks}
+            family={family}
+            selection={{ ...UNPICKED, chosen: new Set() }}
+            menu={() => null}
+            onMenu={() => {}}
+            onOpen={() => {}}
+        />
     </div>
 );
 const names = () =>

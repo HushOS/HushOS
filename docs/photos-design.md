@@ -405,6 +405,8 @@ The web's page the same day, on the built app: 50,000 photos in the real databas
 | Ten years on, by the handle: rows, then every picture         | 0.02 s, 0.9 s                     |
 | Frames while scrolling: half of them within, 95%, the longest | 17, 21 and 47 ms                  |
 | Photos in the page at once                                    | 115                               |
+| Selecting one, then all 50,000                                | 0.03 s, 0.07 s                    |
+| Frames while dragging over photos: half of them within, 95%   | 17, 22 ms                         |
 | **First rows on a device that holds nothing yet**             | **14 to 33 s**                    |
 
 The last one misses the budget of 2 seconds. A new device reads the whole list of files, 118 MB in 100 requests one after the other, before it opens the first. My files' search and Home's Recent wait for the same.
@@ -450,6 +452,12 @@ Select shows as in Files: the iPhone's bar at the bottom, Android's at the top. 
 - **On the web:** drag from a photo's corner or the space between, Shift and a click for a range, Shift and the arrows.
 - **Without dragging:** each photo is a switch that says "Selected". Every month's heading has **Select all** while selecting. A photo's menu has **Select up to here**, from the last one pressed. Both are actions a screen reader lists. Together they reach every selection a drag can.
 - The count is said when a drag ends, not at every photo.
+- **What goes along with a photo** that is moved, copied, downloaded or deleted: a Live Photo's video, a JPEG's RAW, and only what is certainly its own. A video left behind is a small thing; another photo's video in the Trash isn't. The rule, the same on every client:
+    - A pair counts within one folder. One picture and one other half in it belong together, whatever they are called.
+    - **A copy has the first one's pair number.** With more of either in the folder, two belong together by their name before its ending (case aside), and only where no other picture or half of the pair has that name. So copies made together get one name between them: "IMG_1 (copy 2)" for both, also where only one of them needed it.
+    - The names decide as well while the index is still being read. Nothing goes along while a file of the pair isn't known on this device.
+    - Both halves still have the version and details that the index read, and both are the server's word. One replaced elsewhere may be of no pair any more.
+    - Not done: a pair number of its own for each copy, which would need no names. The copy's details are sealed anew anyway, but the number is inside the `photo` value. The worker would have to open that value, and seal it again under the account's code; for a value somebody else sealed, that turns their word into this account's. Both copies need the same new number, in the web's worker and in the phones' core. That is a change to the cryptography with a review of its own.
 
 ## 5. Places
 

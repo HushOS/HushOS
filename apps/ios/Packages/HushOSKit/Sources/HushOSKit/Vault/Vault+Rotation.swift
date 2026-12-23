@@ -161,6 +161,27 @@ struct WorkCursor {
     }
 }
 
+/* An item still in a change's work, as `updateFinishes` asks of it. */
+struct LeftItem: Decodable {
+    let id: String
+    let parentId: String?
+    let changeSeq: Int
+}
+
+/*
+ * Whether only a newer version of the app can finish a change that stopped: every item still in its work (`left`, parents first) is
+ * one the server last answered `unsupported`, at the change number it has now, or is inside such an item. The web and Android ask
+ * the same (update-finishes-cases.json).
+ */
+func updateFinishes(_ left: [LeftItem], unsupported: [String: Int]) -> Bool {
+    var waits: Set<String> = []
+    for item in left {
+        guard unsupported[item.id] == item.changeSeq || item.parentId.map(waits.contains) ?? false else { return false }
+        waits.insert(item.id)
+    }
+    return !left.isEmpty
+}
+
 /*
  * A node of a walk's work as it opens under the keys it has now: its key, its name, and each version sealed again under its new one.
  * Nothing of it is nil that doesn't open, unless it may go along as it is: a part an earlier change marked, or one a look found
@@ -276,11 +297,14 @@ public enum RotationError: Error, LocalizedError {
     case untrusted
     /* Another item's key change runs, and couldn't be finished here: the server runs one at a time in a drive. */
     case blocked
+    /* Everything else has its new keys: what is left the server takes only from a newer version of the app. */
+    case outdated
     public var errorDescription: String? {
         switch self {
         case .stuck: "The rotation could not finish. Try again."
         case .untrusted: "HushOS couldn’t check who wrote it, so nothing was changed. It tries again later."
         case .blocked: "Another key change in your drive has to finish first."
+        case .outdated: WalkStopped.outdated.message
         }
     }
 }
@@ -726,7 +750,7 @@ extension Vault {
             if work.nodes.isEmpty {
                 if !cursor.next(applied: 0, of: work) {
                     // Nothing more can take new keys: the change's own item set aside where a folder above it is why, else the walk can't finish.
-                    guard try await setOwnItemAside(&look) else { throw RotationError.stuck }
+                    guard try await setOwnItemAside(&look) else { throw try await updateFinishes(look) ? RotationError.outdated : .stuck }
                     cursor = WorkCursor()
                 }
                 continue
@@ -963,6 +987,7 @@ extension Vault {
                 for part in try rotationParts(workspaceId: ws, nodes: batch, limit: rotationPartBytes) {
                     let ids = part.compactMap { $0["id"] as? String }
                     let results = try await api.rotateNodes(workspaceId: ws, nodeId: rootId, nodes: part)
+                    look.answered(results, of: ready)
                     let kept = Set(results.filter { $0.status == "ok" || $0.status == "already" }.map(\.id))
                     applied += kept.count
                     outcome.rotated += kept.count
@@ -1007,7 +1032,7 @@ extension Vault {
             // for a page still to be read: the others have their keys, and the walk goes on from here once it is.
             if look.walk.wanted() || spares.wanted { return false }
             if !cursor.next(applied: applied, of: work) {
-                guard try await setOwnItemAside(&look) else { throw RotationError.stuck }
+                guard try await setOwnItemAside(&look) else { throw try await updateFinishes(look) ? RotationError.outdated : .stuck }
                 cursor = WorkCursor()
             }
             // What landed is committed, and the key before each is kept (`rotatedKeys`): others go, then the walk starts where it is.

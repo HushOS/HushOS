@@ -93,6 +93,26 @@ class LooksTest {
         assertFalse(vault.opensNowhere(row(f)))
     }
 
+    /*
+     * A folder the server takes only from a newer version of the app: what is inside it isn't sent, though it comes right after the
+     * refusal, and the folder isn't set aside. Fails if what is inside it, on a page of its own, has the folder said not to open here.
+     */
+    @Test
+    fun aFolderOnlyANewerAppCanSendIsNotSetAside() {
+        for (batch in listOf(1, 100)) {
+            server.rotationBatch = batch
+            server.rotationBatches.clear()
+            server.untaken[a] = Int.MAX_VALUE
+            assertThrows(RotationOutdated::class.java) { changeKeys() }
+            assertEquals(setOf(listOf(a)), server.rotationBatches.toSet())
+            assertEquals(emptyList<List<String>>(), server.freezes)
+        }
+        server.untaken[a] = 1
+        changeKeys()
+        for (id in listOf(f, g)) assertEquals(server.node(a).keyEpoch, server.node(id).keyEpoch)
+        assertTrue(nothingOwed())
+    }
+
     /* A file someone's move broke, its right key kept: it gets new keys in the same change. Fails if what a kept key opens is set aside. */
     @Test
     fun aFileAKeptKeyOpensGetsNewKeysInTheSameChange() {
@@ -425,6 +445,14 @@ class LooksTest {
         if (keyKept) server.movedBy(carol, f, a, Wrapped.Garbage) else server.node(f).keyEnvelope = noise(72)
         server.node(f).frozen = true
         server.touch(f)
+    }
+
+    /* It opens by now, and only a newer version of the app gives it new keys. Fails if it is said still not to open. */
+    @Test
+    fun oneThatOpensAndTakesAnUpdateIsSaidSo() {
+        setAside(keyKept = true)
+        server.untaken[f] = Int.MAX_VALUE
+        assertEquals(TriedAgain.OUTDATED, vault.tryAgain(row(f)))
     }
 
     /* A key opens it by now: it gets new keys, by a change begun for a set-aside item. Fails if an ordinary one is begun, which ends with nothing done. */

@@ -77,6 +77,9 @@ const ImagesPdfDialog = lazy(() =>
 /* A tool's run: the folder its results land in (the items' own), as its page names it. */
 type Beside<T> = { folder: DriveNode; name: string } & T;
 
+/* What a dialog acts on, and what of it the person picked: the rest goes along, and isn't counted. */
+type Taken = { nodes: DriveNode[]; picked: DriveNode[] };
+
 export type ListActionsOptions = {
     /* Opening a row: where it lives, or the viewer over the list. */
     onOpen: (node: DriveNode) => void;
@@ -86,6 +89,8 @@ export type ListActionsOptions = {
     siblings?: (node: DriveNode) => DriveNode[];
     /* Whether the Who can open an item shows comes from a folder above it. */
     inherited?: (node: DriveNode) => boolean;
+    /* What goes along with items that are moved, copied, downloaded or deleted: a Live Photo's video. */
+    along?: (nodes: DriveNode[]) => DriveNode[];
     /* The list's selection, cleared as a tool starts on it. */
     clear?: () => void;
     /*
@@ -113,6 +118,7 @@ export function useListActions({
     onInfo,
     siblings,
     inherited = () => false,
+    along = (nodes) => nodes,
     clear = () => {},
     optimistic,
     received,
@@ -120,14 +126,18 @@ export function useListActions({
     const { rootId, workspaceId } = useDrive();
     const queryClient = useQueryClient();
     const [renaming, setRenaming] = useState<DriveNode | null>(null);
-    const [moving, setMoving] = useState<DriveNode[] | null>(null);
-    const [copying, setCopying] = useState<DriveNode[] | null>(null);
+    const [moving, setMoving] = useState<Taken | null>(null);
+    const [copying, setCopying] = useState<Taken | null>(null);
     /*
      * What takes a folder with all it holds (Move, Copy, Download, Save a copy, Compress) is given the
      * outermost items; the rest (Info, Tags, Colour, the count) the whole selection.
      */
-    const move = (nodes: DriveNode[]) => setMoving(outermost(nodes));
-    const copy = (nodes: DriveNode[]) => setCopying(outermost(nodes));
+    const taken = (nodes: DriveNode[]): Taken => {
+        const picked = outermost(nodes);
+        return { picked, nodes: along(picked) };
+    };
+    const move = (nodes: DriveNode[]) => setMoving(taken(nodes));
+    const copy = (nodes: DriveNode[]) => setCopying(taken(nodes));
     const [versionsOf, setVersionsOf] = useState<DriveNode | null>(null);
     const [infoOf, setInfoOf] = useState<DriveNode | null>(null);
     const [sharing, setSharing] = useState<DriveNode | null>(null);
@@ -147,7 +157,7 @@ export function useListActions({
     const [extractFor, setExtractFor] = useState<{ folder: DriveNode; archive: DriveNode } | null>(
         null,
     );
-    const [compressFor, setCompressFor] = useState<Beside<{ nodes: DriveNode[] }> | null>(null);
+    const [compressFor, setCompressFor] = useState<Beside<Taken> | null>(null);
     const [trashing, setTrashing] = useState(false);
 
     /* Where an item is: its family folder's, this account's own, or someone's share. */
@@ -199,7 +209,7 @@ export function useListActions({
         else setInfoOf(node);
     }
     function download(nodes: DriveNode[]) {
-        if (nodes.length) downloadNodes(outermost(nodes));
+        if (nodes.length) downloadNodes(taken(nodes).nodes);
     }
     /* A re-encrypted copy of something shared with this person, into the top of their own files. */
     async function saveToMine(picked: DriveNode[]) {
@@ -232,6 +242,7 @@ export function useListActions({
         try {
             await trashSelection(queryClient, nodes, {
                 folders: nodes.map((node) => node.parentId),
+                along,
                 ...optimistic,
             });
         } finally {
@@ -290,13 +301,13 @@ export function useListActions({
         });
         if (at) setPagesFor({ ...at, files: nodes });
     }
-    async function compress(picked: DriveNode[]) {
-        const nodes = outermost(picked);
-        const at = await folderOf(nodes, async () => {
+    async function compress(selected: DriveNode[]) {
+        const what = taken(selected);
+        const at = await folderOf(what.nodes, async () => {
             const { compressWords } = await import('@/lib/compress/words');
             return compressWords.mixedFolders;
         });
-        if (at) setCompressFor({ ...at, nodes });
+        if (at) setCompressFor({ ...at, ...what });
     }
     /* Extract: into the folder the archive is in, its own, in its own workspace, or nothing. */
     async function extract(node: DriveNode) {
@@ -374,8 +385,8 @@ export function useListActions({
         sharing,
         reporting,
         extractFor?.archive,
-        ...(moving ?? []),
-        ...(copying ?? []),
+        ...(moving?.nodes ?? []),
+        ...(copying?.nodes ?? []),
         ...(tagging?.nodes ?? []),
         ...(colouring ?? []),
         ...(pdfFor?.images ?? []),
@@ -425,6 +436,7 @@ export function useListActions({
                             compressFor.folder.parentId === null ? null : compressFor.folder.name
                         }
                         nodes={compressFor.nodes}
+                        picked={compressFor.picked}
                         onOpenChange={(next) => !next && setCompressFor(null)}
                         onCompress={({ walked, name }) => {
                             const { folder, name: folderName } = compressFor;
@@ -529,14 +541,16 @@ export function useListActions({
                 onOpenChange={(next) => !next && setRenaming(null)}
             />
             <MoveDialog
-                nodes={moving ?? []}
-                rootId={startOf(moving ?? [])}
+                nodes={moving?.nodes ?? []}
+                picked={moving?.picked}
+                rootId={startOf(moving?.nodes ?? [])}
                 open={moving !== null}
                 onOpenChange={(next) => !next && setMoving(null)}
             />
             <MoveDialog
-                nodes={copying ?? []}
-                rootId={startOf(copying ?? [])}
+                nodes={copying?.nodes ?? []}
+                picked={copying?.picked}
+                rootId={startOf(copying?.nodes ?? [])}
                 mode="copy"
                 open={copying !== null}
                 onOpenChange={(next) => !next && setCopying(null)}

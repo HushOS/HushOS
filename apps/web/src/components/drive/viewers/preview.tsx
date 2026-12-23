@@ -1,4 +1,4 @@
-import type { DriveNode } from '@hushos/drive/client';
+import { lastChanged, type DriveNode } from '@hushos/drive/client';
 import { OFFICE_LIMIT, officeKind } from '@/lib/viewers/office';
 import type { FileReader } from '@hushos/drive/downloads';
 import { useHotkey } from '@tanstack/react-hotkeys';
@@ -174,6 +174,7 @@ export function Preview({
     place,
     onChange,
     onEnded,
+    onOpen,
     onDownload,
     onShare,
     onInfo,
@@ -192,6 +193,8 @@ export function Preview({
      * is open. One that does stays until the person closes it.
      */
     onEnded?: () => void;
+    /* Whether the viewer is open, each time that changes. */
+    onOpen?: (open: boolean) => void;
     onDownload: (node: DriveNode) => void;
     /* Where the person may share the file, Share in the header. */
     onShare?: (node: DriveNode) => void;
@@ -235,6 +238,7 @@ export function Preview({
             ? files[index + 1]
             : undefined;
     const open = shown !== null;
+    useEffect(() => onOpen?.(open), [onOpen, open]);
     useStepKey('ArrowLeft', previous, open, onChange);
     useStepKey('ArrowRight', next, open, onChange);
     // On a touch screen, a swipe across the body does what the arrows do.
@@ -457,9 +461,7 @@ export function Preview({
                                         ? version.meta
                                         : [
                                               formatBytes(nodeSize(shown)),
-                                              formatWhen(
-                                                  shown.metadata?.modified ?? shown.updatedAt,
-                                              ),
+                                              formatWhen(lastChanged(shown)),
                                               files.length > 1 && !editing
                                                   ? `${(place?.at ?? index) + 1} of ${place?.of ?? files.length}`
                                                   : null,

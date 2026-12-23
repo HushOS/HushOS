@@ -1114,7 +1114,7 @@ fun FamilySync.rekeyDue(summary: GroupSummary, view: FamilyView, checkStop: () -
             if (area.root?.id?.equals(run.nodeId, ignoreCase = true) != false) continue
             val mine = "${run.nodeId.lowercase()}@${run.targetEpoch}" in store.read(userId, area.workspaceId).runs
             if (!manages && !mine) continue
-            walk(summary.id, WalkTarget(area.workspaceId, run.id, run.nodeId, run.targetEpoch), checkStop = checkStop, byItself = true)
+            walk(summary.id, WalkTarget(area.workspaceId, run.id, run.nodeId, run.targetEpoch, area.changeSeq), checkStop = checkStop, byItself = true)
             store.walked(userId, area.workspaceId, "${run.nodeId.lowercase()}@${run.targetEpoch}")
             out.add(run.nodeId to Rekey.REKEYED)
         }
@@ -1134,6 +1134,8 @@ fun FamilySync.rekeyDue(summary: GroupSummary, view: FamilyView, checkStop: () -
             area.rotation?.let { out.add(it.nodeId to Rekey.WAITS) }
             continue
         }
+        // Nothing more is to be had of this folder before an update.
+        if (stuck is WalkOutdated) continue
         // An item in this folder can't take the new keys, or doesn't open here: the other folders' are due all the same.
         if (stuck !is WalkStopped && stuck !is NewerFormat && stuck !is com.hushos.core.CoreException) throw stuck
         stopped = stopped ?: stuck
