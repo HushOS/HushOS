@@ -1011,6 +1011,27 @@ class DriveViewModelTest {
     }
 
     /*
+     * A file is tapped twice before the first tap has brought it down: it comes down once, and both open all of it. Fails if
+     * the second begins the same copy again under the first.
+     */
+    @Test
+    fun aFileTappedTwiceComesDownOnce() {
+        servesFiles()
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 1 }
+        val tapped = model.state.value.folders.getValue(trips).single()
+        val fetched = java.util.concurrent.atomic.AtomicInteger()
+        server.beforeAnswer = { method, path -> if (method == "GET" && "store/objects" in path) { fetched.incrementAndGet(); Thread.sleep(500) } }
+        try {
+            val both = List(2) { model.viewModelScope.async { model.downloadOpened(tapped, quiet = true) } }
+            eventually("both are open") { both.all { it.isCompleted } }
+            assertEquals(2, both.mapNotNull { it.getCompleted() }.size)
+            assertEquals(1, fetched.get())
+        } finally { server.beforeAnswer = null }
+        assertEquals("photo", java.io.File(model.currentVault!!.openedCopyFolder(tapped)!!, "${tapped.id}/${tapped.node.currentVersion!!.id}/${tapped.name}").readText())
+    }
+
+    /*
      * A file was opened, then saved here as a new version, and is handed on from a row no listing has drawn again yet: what
      * goes out is the new version, though the old one's copy is still on disk. Fails if a photo whose location was just
      * removed is sent with it.

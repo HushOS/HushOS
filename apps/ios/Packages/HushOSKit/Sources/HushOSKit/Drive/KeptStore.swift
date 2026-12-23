@@ -187,13 +187,13 @@ struct KeptStore {
     /*
      * The kept key, made where there is none: `served` is the settings key's envelope as the server has just given it, never the
      * one this process holds. The app and its extensions can both find none, so it looks again under the lock. One that doesn't
-     * open is replaced only once the last card is gone.
+     * open is replaced only once the last card is gone. `first`: what has to be done before there is one at all.
      */
-    func makeKey(accountKey: Data, served: SettingsKeyEnvelope) throws -> KeptFileKey {
+    func makeKey(accountKey: Data, served: SettingsKeyEnvelope, first: () throws -> Void = {}) throws -> KeptFileKey {
         try locked {
             switch openKey(accountKey: accountKey) {
             case .there(let key): return key
-            case .none: break
+            case .none: try first()
             case .cannotTell(.damaged) where !hasCards(): break
             case .cannotTell(let doubt): throw doubt
             }

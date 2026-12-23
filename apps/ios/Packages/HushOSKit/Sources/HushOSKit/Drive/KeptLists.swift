@@ -177,7 +177,7 @@ extension Vault {
         let key: KeptFileKey
         switch keptStore.openKey(accountKey: accountKey) {
         case .there(let opened): key = opened
-        case .none: key = try keptStore.makeKey(accountKey: accountKey, served: try await servedSettingsKey())
+        case .none: key = try keptStore.makeKey(accountKey: accountKey, served: try await servedSettingsKey(), first: Offline.dropStrays)
         case .cannotTell(.needsSettingsKey): key = try keptStore.renewKey(accountKey: accountKey, served: try await servedSettingsKey())
         case .cannotTell(let doubt): throw doubt
         }

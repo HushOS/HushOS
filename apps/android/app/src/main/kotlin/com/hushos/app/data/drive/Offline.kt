@@ -222,8 +222,8 @@ object Offline {
     }
 
     /*
-     * The lists in clear for the sealed one to begin with. One that can't be read is left where it is (`dropClearLists`) and never
-     * taken for empty: without the files' own, they are found by where they are.
+     * The lists in clear for the sealed one to begin with. One that can't be read is left where it is (`dropClearLists`). Without
+     * the files' own, they are found by where they are: only what this account kept is here by then (`dropStrays`).
      */
     internal fun clearLists(context: Context): KeptList {
         val (entries, folders, failures) = clearTexts(context)
@@ -258,9 +258,24 @@ object Offline {
      */
     internal fun dropUnnamed(context: Context) = synchronized(LOCK) {
         val kept = KeptLists.sealed(context) ?: return@synchronized
+        drop(context, kept.entries)
+    }
+
+    /*
+     * Before this account first keeps anything sealed: a readable file that its list in clear doesn't name is what couldn't be
+     * deleted as the last account left. It goes, or nothing is begun: found later, it would be on this account's list.
+     */
+    internal fun dropStrays(context: Context) = synchronized(LOCK) {
+        if (!drop(context, whole(prefs(context).getString(KEY, null), ::entry).orEmpty())) throw KeptUnsure(KeptDoubt.UNREADABLE)
+    }
+
+    /* Every readable file that no entry of `named` names; whether they all went. */
+    private fun drop(context: Context, named: List<Entry>): Boolean {
         fun name(id: String, family: Family?) = id.lowercase() to family?.groupId?.lowercase()
-        val named = kept.entries.mapTo(HashSet()) { name(it.id, it.family) }
-        for ((folder, _, family) in drives(context)) for (id in names(folder)) if (name(id, family) !in named) delete(File(folder, id))
+        val names = named.mapTo(HashSet()) { name(it.id, it.family) }
+        var gone = true
+        for ((folder, _, family) in drives(context)) for (id in names(folder)) if (name(id, family) !in names && !delete(File(folder, id))) gone = false
+        return gone
     }
 
     /* Whether a removal left a file that the list names no more (`delete`). */
@@ -455,7 +470,8 @@ object Offline {
 
     /*
      * Whatever is sealed of `entries` off the phone, in every version that is here: also of one that is still readable, since the
-     * next start would take a version that a stop left unnamed for the kept one, and the file would be back.
+     * next start would take a version that a stop left unnamed for the kept one, and the file would be back. Throws while
+     * one is still here.
      */
     private fun removeSealed(context: Context, entries: List<Entry>) {
         val kept = KeptLists.sealed(context)?.store
@@ -482,7 +498,7 @@ object Offline {
      * Never a folder that a readable entry is still in.
      */
     internal fun dropReadable(context: Context, entries: List<Entry>, superseded: Boolean = false): Boolean = synchronized(LOCK) {
-        if (root(context).list().isNullOrEmpty()) return true
+        if (entries.none { it.sealed } || root(context).list().isNullOrEmpty()) return true
         val kept = KeptLists.sealed(context) ?: return false
         var gone = true
         val taken = kept.entries.filter { !it.sealed }.mapNotNull { folderOf(context, it.key) }.toSet()

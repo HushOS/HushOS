@@ -263,6 +263,33 @@ extension OnFakeDrive {
         }
 
         /*
+         * What the account before couldn't have deleted is still on the phone as this one first keeps anything sealed: it goes, or
+         * nothing is begun until it can. This account's own readable file stays. Fails if the other's is on this one's list.
+         */
+        @Test func whatTheAccountBeforeLeftNeverComesOnTheList() async throws {
+            let kit = try kit()
+            try await on(kit) { phone in
+                let row = try #require(await phone.vault.item(kit.letter.ref))
+                let file = try #require(Offline.file(for: row, family: kit.family.groupId))
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("mine".utf8).write(to: file)
+                try #require(Offline.remember(row, family: kit.family.groupId))
+                let left = kit.home.appendingPathComponent("offline/\(UUID().uuidString.lowercased())/\(UUID().uuidString.lowercased())", isDirectory: true)
+                try FileManager.default.createDirectory(at: left, withIntermediateDirectories: true)
+                try Data("left".utf8).write(to: left.appendingPathComponent("theirs.txt"))
+                try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: left.path)
+                await #expect(throws: KeptDoubt.unreadable) { try await phone.vault.startKept() }
+                #expect(Offline.entries().map(\.id) == [kit.letter.id])
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: left.path)
+
+                // Without a list in clear, what is here is found by where it is: only this account's by then.
+                try await phone.vault.startKept()
+                #expect(Offline.entries().map(\.id) == [kit.letter.id])
+                #expect(kit.files == ["Letter.txt"])
+            }
+        }
+
+        /*
          * A version from before files were sealed, that a stop left readable beside the sealed one that replaced it: gone at the
          * next start, and with the file or the folder it was of. One of the very version the list names waits to be compared.
          */

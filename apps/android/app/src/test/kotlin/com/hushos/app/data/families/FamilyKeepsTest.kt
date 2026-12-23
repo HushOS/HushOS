@@ -253,6 +253,37 @@ class FamilyKeepsTest {
     }
 
     /*
+     * What the account before couldn't have deleted is still on the phone as this one first keeps anything sealed: it goes, or
+     * nothing is begun until it can. This account's own readable file stays. Fails if the other's is on this one's list.
+     */
+    @Test
+    fun whatTheAccountBeforeLeftNeverComesOnTheList() {
+        val mine = server.file(server.root, "mine.txt", "mine".toByteArray())
+        val phone = vault().also { it.buildCatalogue() }
+        fun left() = File(app.filesDir, "offline/${UUID.randomUUID()}/${UUID.randomUUID()}/theirs.txt").apply { parentFile!!.mkdirs(); writeText("left") }.parentFile!!
+        val first = left()
+        assertTrue(first.setWritable(false))
+        assertThrows(KeptUnsure::class.java) { phone.startKept() }
+        assertEquals(emptyList<Offline.Entry>(), Offline.entries(app))
+        assertTrue(first.setWritable(true))
+        keepReadable(app, phone.resolve(mine), "mine".toByteArray())
+        phone.startKept()
+        assertEquals(listOf(mine) to listOf("mine"), Offline.entries(app).map { it.id } to bytes())
+    }
+
+    /* Before anything is kept sealed: a folder that went with its files is said to be gone. */
+    @Test
+    fun aFolderOfReadableFilesIsGoneOnceTheyAre() {
+        val trip = server.folder(server.root, "Trip")
+        val rome = server.file(trip, "Rome.txt", "rome".toByteArray())
+        val phone = vault().also { it.buildCatalogue() }
+        keepReadable(app, phone.resolve(rome), "rome".toByteArray(), via = trip)
+        Offline.rememberFolder(app, phone.resolve(trip))
+        assertTrue(Offline.forgetFolder(app, Offline.folders(app).single().key))
+        assertEquals(emptyList<String>(), bytes())
+    }
+
+    /*
      * Kept early, without a word of its drive, and now in a newer version: one entry, and the older one is gone. The same where
      * a start finds the newer one. Fails if the two are taken for two files.
      */
@@ -412,6 +443,7 @@ class FamilyKeepsTest {
         val folder = Offline.sealedFolder(app, entry(stuck)!!)
         assertTrue(folder.setWritable(false))
         assertEquals(emptyList<String>(), ended())
+        assertFalse(Offline.forget(app, entry(stuck)!!.key))
         assertNotNull(entry(stuck))
         assertTrue(folder.setWritable(true))
         assertEquals(listOf("Stuck.txt"), ended())
@@ -557,6 +589,42 @@ class FamilyKeepsTest {
         assertFalse(mine in disk.getString("entries", null)!!)
     }
 
+    private fun copy(vault: Vault, entry: Offline.Entry) = runBlocking { vault.openedCopy(entry) }
+
+    /*
+     * A sealed file is handed on twice at once: the second waits for the first one's copy, and both get all of it. Two copies to
+     * one place write nothing into each other either. Fails if a piece of one is in the other, or if what is read is replaced.
+     */
+    @Test
+    fun aSealedFileHandedOnTwiceAtOnceIsWholeBothTimes() {
+        val long = ByteArray(20 * 1024 * 1024) { (it / 1000).toByte() }
+        val id = server.file(server.root, "Long.bin", long)
+        val phone = vault().also { it.buildCatalogue() }
+        phone.keepDownloaded(phone.resolve(id))
+        val entry = entry(id)!!
+        for (turns in listOf(true, false)) repeat(4) {
+            val out = File(app.cacheDir, "opened/$id/${entry.versionId}/Long.bin")
+            out.parentFile!!.deleteRecursively()
+            val made = java.util.concurrent.ConcurrentLinkedQueue<Any?>()
+            val start = CountDownLatch(1)
+            val both = List(2) {
+                Thread {
+                    start.await()
+                    if (it == 1) Thread.sleep(5)
+                    val whole = runCatching { if (turns) copy(phone, entry) != null else phone.copySealed(phone.keptCopy(phone.resolve(id)), out, entry.workspaceId) }.getOrElse { it }
+                    made += whole to java.nio.file.Files.readAttributes(out.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java).fileKey()
+                }.apply { start() }
+            }
+            start.countDown()
+            both.forEach { it.join() }
+            val answers = made.map { it as Pair<*, *> }
+            assertEquals("turns: $turns", listOf<Any?>(true, true), answers.map { it.first })
+            if (turns) assertEquals("made once", 1, answers.map { it.second }.toSet().size)
+            assertTrue(long.contentEquals(out.readBytes()))
+            assertEquals(listOf("Long.bin"), out.parentFile!!.list()!!.toList())
+        }
+    }
+
     /*
      * Another app takes only a file: a sealed keep is copied where the copies opened of its drive lie, so a share's go with the
      * share and a family's with the family. Damaged or removed, there is none.
@@ -566,7 +634,7 @@ class FamilyKeepsTest {
         val others = keepOthers()
         keep(family.fileId)
         val phone = appVault()
-        val copies = Offline.entries(app).filter { it.id in others || it.id == family.fileId }.associate { it.name to phone.openedCopy(it)!!.relativeTo(app.cacheDir).path }
+        val copies = Offline.entries(app).filter { it.id in others || it.id == family.fileId }.associate { it.name to copy(phone, it)!!.relativeTo(app.cacheDir).path }
         assertEquals(4, copies.size)
         for ((name, path) in copies) assertTrue("$name is in $path", path.startsWith(when (name) {
             "Plan.txt" -> "opened/share/"
@@ -578,9 +646,15 @@ class FamilyKeepsTest {
         val notes = Offline.entries(app).first { it.name == "Notes.txt" }
         File(app.cacheDir, copies["Notes.txt"]!!).delete()
         File(Offline.sealedFolder(app, notes), "object").run { writeBytes(readBytes().also { it[it.size - 1] = (it[it.size - 1].toInt() xor 1).toByte() }) }
-        assertNull(phone.openedCopy(notes))
+        assertNull(copy(phone, notes))
         assertTrue(Offline.forget(app, notes.key))
-        assertNull(phone.openedCopy(notes))
+        assertNull(copy(phone, notes))
+
+        // An own file's never lies with a share's, though nothing here has asked for the own drive yet; one cut short is made again.
+        val bill = Offline.entries(app).first { it.name == "Bill.txt" }
+        val again = File(app.cacheDir, copies["Bill.txt"]!!).apply { writeText("al") }
+        assertEquals(again, copy(vault(), bill))
+        assertEquals("also mine", again.readText())
     }
 
     /*

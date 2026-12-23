@@ -5624,11 +5624,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         _state.update { it.copy(opening = it.opening + (item.id to 0f)) }
         var reason: String? = null
         val ok = try {
-            if (file.exists()) true else io({ reason = it }) { vault ->
+            com.hushos.app.data.drive.OneCopy.at(file) { if (file.exists() && (kept == null || file.length() == kept.size)) true else io({ reason = it }) { vault ->
                 if (vault.copySealed(kept, file, item.node.workspaceId)) return@io true
                 vault.download(item.id, file, version, expectedVersionId = versionId.takeIf { it != "current" }, workspaceId = item.node.workspaceId) { fraction -> _state.update { it.copy(opening = it.opening + (item.id to fraction)) } }
                 true
-            } ?: false
+            } ?: false }
         } finally {
             // Cancelled too (the screen that asked went away): the ring goes with it.
             _state.update { it.copy(opening = it.opening - item.id) }

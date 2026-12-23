@@ -69,16 +69,16 @@ extension Offline {
     /*
      * What a kept file is shown and handed on from where only a file will do: its readable copy, or a whole one of the sealed file
      * where the copies made to open a file lie, so it goes when they do. Nil when neither is here or opens. `own`: this account's
-     * drive; what is kept from any other is a share's.
+     * drive; what is kept from any other is a share's, and nothing is copied out before it is known.
      */
     public static func openedCopy(_ entry: Entry, own: String?, gate: FamilyCopyGate, in temporary: URL = AppGroup.temporary) async throws -> URL? {
         guard isHere(entry) else { return nil }
         guard entry.sealed == true else { return file(for: entry) }
-        guard let workspace = entry.workspaceId, let folder = TemporaryCopies.openedFolder(
+        guard let workspace = entry.workspaceId, entry.groupId != nil || own != nil, let folder = TemporaryCopies.openedFolder(
             itemId: entry.id, version: entry.versionId, familyWorkspace: entry.groupId == nil ? nil : workspace,
             shareWorkspace: entry.groupId == nil && workspace.lowercased() != own?.lowercased() ? workspace : nil, in: temporary) else { return nil }
         let copy = folder.appendingPathComponent(leaf(entry.name))
-        if FileManager.default.fileExists(atPath: copy.path) {
+        if let made = try? FileManager.default.attributesOfItem(atPath: copy.path)[.size] as? UInt64, case .sealed(_, let content)? = try? keptFile(entry)?.0, made == content.plaintextSize {
             try gate.check()
             return copy
         }
@@ -97,7 +97,9 @@ extension Offline {
                 do { kept = try keptFile(place, readable: nil, family: place.groupId, workspace: place.workspaceId)?.0 } catch is KeepEnded { return false } catch is KeepLater { return false }
                 guard case .sealed(let file, let content)? = kept else { return false }
                 let reader = try VersionReader.overFile(source: file, content: content, control: control)
-                let partial = destination.appendingPathExtension("part"), files = FileManager.default
+                let files = FileManager.default
+                // A name of this run's own: another to the same place writes nothing into it, and deletes nothing of it.
+                let partial = destination.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString).part")
                 do {
                     try gate.perform {
                         try files.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)

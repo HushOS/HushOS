@@ -136,7 +136,7 @@ public struct AccountStore: Sendable {
      * go too, as the web's do (owner, 2026-10-28): kept, their names said which account and family
      * used the phone. The cost, recorded and accepted: a server that falsely answers "removed" resets
      * a join's escalation on this phone (docs/groups-mobile-plan.md). Whether everything went: when the
-     * mirror didn't, the owner stays on record, so what is left is still known for theirs and is wiped again.
+     * mirror or what was kept didn't, the owner stays on record, so what is left is still known for theirs and is wiped again.
      */
     @discardableResult
     public func wipe() -> Bool {
@@ -168,7 +168,9 @@ public struct AccountStore: Sendable {
         }
         for name in Self.accountFiles { try? files.removeItem(at: root.appendingPathComponent(name)) }
         forgetStores()
-        guard emptyMirror() else { return false }
+        // The kept files, sealed or readable, and the lists that name them: left, they would be the next account's.
+        let left = ["offline", "kept", "state/\(Offline.entriesFile)", "state/\(Offline.foldersFile)"].contains { files.fileExists(atPath: root.appendingPathComponent($0).path) }
+        guard emptyMirror(), !left else { return false }
         try? files.removeItem(at: ownerFile)
         return true
     }

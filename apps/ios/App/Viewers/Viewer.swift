@@ -696,7 +696,8 @@ private struct KeptCopyViewer: View {
                 ToolbarItem(placement: .primaryAction) {
                     Button(action: send) { HeaderIcon(symbol: "square.and.arrow.up") }
                         .accessibilityLabel("Send a copy")
-                        .disabled(copying)
+                        // Not beside the copy the page itself waits for: it is the same one.
+                        .disabled(copying || !isArchive && shown == nil)
                 }
             }
             .sheet(isPresented: Binding(get: { sending != nil }, set: { if !$0 { sending = nil } })) {
@@ -724,7 +725,9 @@ private struct KeptCopyViewer: View {
     }
 
     private func copy() async -> URL? {
-        try? await Offline.openedCopy(entry, own: store.myWorkspace, gate: store.vault.copyGate(familyWorkspace: entry.groupId == nil ? nil : entry.workspaceId))
+        var own = store.myWorkspace
+        if own == nil { own = try? await store.vault.displayWorkspaceId() }
+        return try? await Offline.openedCopy(entry, own: own, gate: store.vault.copyGate(familyWorkspace: entry.groupId == nil ? nil : entry.workspaceId))
     }
 
     /* Only while it may still leave: its folder not proven a family's, let go of or purged since, asked again once its copy is made. */

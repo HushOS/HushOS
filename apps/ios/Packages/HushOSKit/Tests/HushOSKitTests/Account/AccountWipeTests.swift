@@ -103,6 +103,23 @@ import Testing
     }
 
     /*
+     * The disk doesn't let a kept file go: the account isn't said to be gone, so it is wiped again, and in the Files sheet nobody
+     * signs in over what is left of it. Fails if the next account finds the file.
+     */
+    @Test(arguments: ["offline", "kept"]) func anAccountWhoseKeptFilesCouldntGoIsWipedAgain(at name: String) throws {
+        let folder = phone.folder.appendingPathComponent("group/\(name)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("old".utf8).write(to: folder.appendingPathComponent("theirs.txt"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        #expect(!phone.wipe())
+        #expect(throws: SessionBusy.self) { try phone.store.claim(AccountOwner(someoneElse), whole: true) }
+        #expect(phone.store.wouldWipe(AccountOwner(someoneElse)))
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        #expect(phone.wipe())
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    /*
      * A rotation of the account that was here is about to write what this phone remembers of it when the Files sheet signs
      * someone else in, or the account is wiped. Fails if it writes without the lock, or without looking again under it: the
      * next account's remembered device would be the last one's, or the wiped one's back on the phone.

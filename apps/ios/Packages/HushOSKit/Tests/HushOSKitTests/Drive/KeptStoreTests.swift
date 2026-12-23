@@ -745,6 +745,32 @@ import Testing
         }
     }
 
+    /*
+     * The page and Send a copy both want the file, or it is opened twice: the second is done while the first is still writing,
+     * and both are whole. Fails if one goes on writing into the other's.
+     */
+    @Test func twoCopiesOfOneFileAtOnceAreBothWhole() async throws {
+        try await onPhone { phone in
+            let place = try phone.place(), out = phone.home.appendingPathComponent("opened/long.bin"), gate = gate, begun = Last(), go = Last()
+            try phone.keep(place, Self.long, name: "long.bin")
+            KeptLists.opened(try phone.key(), userId: phone.userId)
+            let first = Task {
+                try await Offline.copySealed(place, to: out, gate: gate) { at in
+                    begun.value = at
+                    while go.value == 0 { usleep(1000) }
+                }
+            }
+            while begun.value == 0 { try await Task.sleep(for: .milliseconds(1)) }
+            let second = try? await Offline.copySealed(place, to: out, gate: gate)
+            let early = try? Data(contentsOf: out)
+            go.value = 1
+            #expect(try await first.value)
+            #expect(second == true && early == Self.long)
+            #expect(try Data(contentsOf: out) == Self.long)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: out.deletingLastPathComponent().path) == ["long.bin"])
+        }
+    }
+
     /* Damage behind its first piece, which only the reading finds: no half of it is handed on, and it may be fetched again. */
     @Test func aDamagedFileIsNeverCopiedOutInPart() async throws {
         try await onPhone { phone in
@@ -874,8 +900,28 @@ import Testing
             Offline.dropMissed()
             #expect(phone.has(file))
             try good.write(to: list)
+            // Nor while the Files extension has the lists: it is still to be done.
+            let other = open(Offline.lockPath, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+            try #require(flock(other, LOCK_EX | LOCK_NB) == 0)
+            Offline.dropMissed()
+            #expect(phone.has(file))
+            close(other)
             Offline.dropMissed()
             #expect(!phone.has(file))
+        }
+    }
+
+    /* Before anything is kept sealed: a folder that went with its files is said to be gone. */
+    @Test func aFolderOfReadableFilesIsGoneOnceTheyAre() throws {
+        try onPhone { phone in
+            let drive = phone.drive.lowercased(), folder = UUID().uuidString.lowercased(), entry = phone.entry(try phone.place(), "plan.txt", folder: folder)
+            let file = Offline.file(for: entry)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("plan".utf8).write(to: file)
+            try #require(Offline.write([entry]))
+            try #require(Offline.writeFolders([Offline.KeptFolder(id: folder, name: "Trip", workspaceId: drive, keptAt: "2026-12-22T10:00:00Z")]))
+            #expect(Offline.forgetFolder(Offline.KeptID(id: folder, workspaceId: drive)))
+            #expect(!phone.has(file) && Offline.allFolders().isEmpty)
         }
     }
 
@@ -940,15 +986,23 @@ import Testing
             let temporary = phone.home.appendingPathComponent("tmp", isDirectory: true), own = try phone.place(), family = try phone.place(family: UUID().uuidString)
             for (place, name) in [(own, "own"), (family, "family")] { try phone.keep(place, name) }
             KeptLists.opened(try phone.key(), userId: phone.userId)
-            func copy(_ place: KeptPlace, own drive: String) async throws -> String? {
+            func copy(_ place: KeptPlace, own drive: String?) async throws -> String? {
                 let entry = try #require(Offline.allEntries().first { $0.id == place.nodeId })
                 let file = try await Offline.openedCopy(entry, own: drive, gate: gate, in: temporary)
                 return file.map { String($0.standardizedFileURL.path.dropFirst(temporary.standardizedFileURL.path.count + 1)) }
             }
             let drive = phone.drive.lowercased()
             #expect(try await copy(own, own: phone.drive)?.hasPrefix("opened/own/\(own.nodeId)/") == true)
+            // Nor said to be a share's while this account's drive isn't known.
+            #expect(try await copy(own, own: nil) == nil)
             #expect(try await copy(own, own: UUID().uuidString)?.hasPrefix("opened/share/\(drive)/\(own.nodeId)/") == true)
             #expect(try await copy(family, own: phone.drive)?.hasPrefix("opened/family/\(drive)/\(family.nodeId)/") == true)
+
+            // One that isn't all of it isn't handed on again.
+            let cut = temporary.appendingPathComponent(try #require(try await copy(own, own: phone.drive)))
+            try Data("ow".utf8).write(to: cut)
+            #expect(try await copy(own, own: phone.drive) != nil)
+            #expect(try String(contentsOf: cut, encoding: .utf8) == "own")
 
             try FileManager.default.removeItem(at: temporary)
             try phone.change(phone.file(own, "object"), 0) { $0 ^= 1 }

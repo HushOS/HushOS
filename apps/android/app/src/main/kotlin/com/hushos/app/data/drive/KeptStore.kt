@@ -212,12 +212,12 @@ internal class KeptStore(private val root: File, private val userId: String, pri
     /*
      * The kept key, made where there is none: `served` is the settings key's envelope as the server has just given it, never the
      * one this process holds. Two threads can both find none, so it looks again under the lock. One that doesn't open is
-     * replaced only once the last card is gone.
+     * replaced only once the last card is gone. `first`: what has to be done before there is one at all.
      */
-    fun makeKey(accountKey: ByteArray, served: SettingsKeyEnvelope): KeptFileKey = locked {
+    fun makeKey(accountKey: ByteArray, served: SettingsKeyEnvelope, first: () -> Unit = {}): KeptFileKey = locked {
         when (val answer = openKey(accountKey)) {
             is KeptPresence.There -> return@locked answer.value
-            KeptPresence.None -> {}
+            KeptPresence.None -> first()
             is KeptPresence.CannotTell -> if (answer.doubt != KeptDoubt.DAMAGED || hasCards()) throw KeptUnsure(answer.doubt)
         }
         store(keptFileKeyCreate(userId, accountKey, served).file, accountKey)

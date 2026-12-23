@@ -117,7 +117,7 @@ internal object KeptLists {
         val store = store(context, userId, generation)
         val key = when (val answer = store.openKey(accountKey)) {
             is KeptPresence.There -> answer.value
-            KeptPresence.None -> store.makeKey(accountKey, served())
+            KeptPresence.None -> store.makeKey(accountKey, served(), first = { Offline.dropStrays(context) })
             is KeptPresence.CannotTell -> if (answer.doubt == KeptDoubt.NEEDS_SETTINGS_KEY) store.renewKey(accountKey, served()) else throw KeptUnsure(answer.doubt)
         }
         val old = { Offline.clearLists(context) }

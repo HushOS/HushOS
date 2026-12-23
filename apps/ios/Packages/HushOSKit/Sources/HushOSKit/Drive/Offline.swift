@@ -240,7 +240,7 @@ public enum Offline {
 
     // MARK: The lists in clear, of earlier versions
 
-    /* For the sealed list to begin with. One that can't be read is left where it is (`dropClearLists`) and never taken for empty: without the files' own, they are found by where they are. */
+    /* For the sealed list to begin with. One that can't be read is left where it is (`dropClearLists`). Without the files' own, they are found by where they are: only what this account kept is here by then (`dropStrays`). */
     static func clearLists() -> KeptList {
         KeptList(entries: load([Entry].self, entriesFile) ?? found(), folders: load([KeptFolder].self, foldersFile) ?? [],
                  failures: load([String: KeepFailure].self, failuresFile) ?? [:])
@@ -292,13 +292,34 @@ public enum Offline {
     static func dropUnnamed() {
         _ = changing { () -> Void in
             guard let kept = KeptLists.sealed else { return }
-            let named = Set(kept.entries.map { KeptID(id: $0.id, workspaceId: nil, family: $0.groupId) })
-            for drive in drives() {
-                for id in ids(drive.folder) where !named.contains(KeptID(id: id, workspaceId: nil, family: drive.family)) {
-                    delete(drive.folder.appendingPathComponent(id, isDirectory: true))
-                }
+            drop(allBut: kept.entries)
+        }
+    }
+
+    /*
+     * Before this account first keeps anything sealed: a readable file that its list in clear doesn't name is what couldn't be
+     * deleted as the last account left. It goes, or nothing is begun: found later, it would be on this account's list.
+     */
+    static func dropStrays() throws {
+        let list = (lists ?? Unbacked.state).appendingPathComponent(entriesFile), listed = load([Entry].self, entriesFile)
+        // A disk that doesn't answer, or a list still in the defaults, is not a list that names nothing.
+        if listed == nil, FileManager.default.fileExists(atPath: list.path) && (try? Data(contentsOf: list)) == nil || home == nil && defaults.data(forKey: key) != nil {
+            throw KeptDoubt.unreadable
+        }
+        guard changing({ drop(allBut: listed ?? []) }) == true else { throw KeptDoubt.unreadable }
+    }
+
+    /* Every readable file that no entry of `named` names; whether they all went. */
+    @discardableResult
+    private static func drop(allBut named: [Entry]) -> Bool {
+        let named = Set(named.map { KeptID(id: $0.id, workspaceId: nil, family: $0.groupId) })
+        var gone = true
+        for drive in drives() {
+            for id in ids(drive.folder) where !named.contains(KeptID(id: id, workspaceId: nil, family: drive.family)) {
+                if !delete(drive.folder.appendingPathComponent(id, isDirectory: true)) { gone = false }
             }
         }
+        return gone
     }
 
     /* Where a removal left a file that the list names no more (`delete`), by the folder everything readable is in. */
@@ -315,9 +336,13 @@ public enum Offline {
 
     /* What a removal couldn't delete, tried again without waiting for the next start. */
     static func dropMissed() {
-        guard missed.withLock({ $0.contains(root().path) }), KeptLists.sealed != nil else { return }
-        missed.withLock { _ = $0.remove(root().path) }
-        dropUnnamed()
+        guard missed.withLock({ $0.contains(root().path) }) else { return }
+        // Still to be done while another part of HushOS has the lists, or none can be told.
+        _ = changing { () -> Void in
+            guard KeptLists.sealed != nil else { return }
+            missed.withLock { _ = $0.remove(root().path) }
+            dropUnnamed()
+        }
     }
 
     static func dropClearLists() {
@@ -452,7 +477,7 @@ public enum Offline {
     @discardableResult
     static func dropReadable(of entries: [Entry], superseded: Bool = false) -> Bool {
         let files = FileManager.default
-        guard (try? files.contentsOfDirectory(atPath: root().path))?.isEmpty == false else { return true }
+        guard entries.contains(where: { $0.sealed == true }), (try? files.contentsOfDirectory(atPath: root().path))?.isEmpty == false else { return true }
         guard let kept = KeptLists.sealed else { return false }
         var gone = true
         let taken = Set(kept.entries.filter { $0.sealed != true }.map { folder(for: $0).path })
