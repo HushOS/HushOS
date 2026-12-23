@@ -391,6 +391,8 @@ object StepWords {
     const val LOST_SIGN_IN = "We couldn’t tell whether you were signed in. Try again."
     /* The step's reply was not the server's answer: the same answer can be sent again, or the sign-in started over. */
     const val LOST_STEP = "We couldn’t tell whether you were signed in. Try again, with a new code if you used one."
+    /* A new code is only for an answer that was one: another device, a key and the phrase have none to speak of. */
+    fun lostAnswer(proof: StepProof) = if (proof is StepProof.Totp || proof is StepProof.Backup) LOST_STEP else LOST_SIGN_IN
     /* A change's reply was not the server's answer: it may have gone through. The web's sentence, naming what is unknown. */
     fun lost(whether: String) = "The answer didn’t arrive. Check whether $whether before you try again."
     val LOST_CHANGE = lost("that went through")

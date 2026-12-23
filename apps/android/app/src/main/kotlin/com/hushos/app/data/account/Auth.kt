@@ -761,7 +761,7 @@ object Auth {
     /* The request itself: the reply when it is the session's, a throw for anything else. */
     internal fun answerStepAt(origin: String, token: String, proof: com.hushos.core.StepProof): RawReply {
         val reply = send(origin, "/api/auth/login/two-step", StepAnswer(token, proof).json())
-        signInReply(reply, StepWords.LOST_STEP, answering = true)
+        signInReply(reply, StepWords.lostAnswer(proof), answering = true)
         return reply
     }
 

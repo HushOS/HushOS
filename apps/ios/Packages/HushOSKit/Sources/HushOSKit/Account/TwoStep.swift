@@ -153,6 +153,13 @@ public enum StepWords {
     public static let lostSignIn = "We couldn’t tell whether you were signed in. Try again."
     /* The step's reply was not the server's answer: the same answer can be sent again, or the sign-in started over. */
     public static let lostStep = "We couldn’t tell whether you were signed in. Try again, with a new code if you used one."
+    /* A new code is only for an answer that was one: another device, a key and the phrase have none to speak of. */
+    static func lostAnswer(_ proof: StepProof) -> String {
+        switch proof {
+        case .totp, .backup: lostStep
+        case .phrase, .webauthn, .device: lostSignIn
+        }
+    }
     /* A change's reply was not the server's answer: it may have gone through. The web's sentence, naming what is unknown. */
     public static func lost(whether what: String) -> String { "The answer didn’t arrive. Check whether \(what) before you try again." }
     public static let lostChange = lost(whether: "that went through")
