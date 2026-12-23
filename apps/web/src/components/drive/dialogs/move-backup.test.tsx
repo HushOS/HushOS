@@ -44,6 +44,7 @@ vi.mock('@/lib/drive/drive', () => ({
     moveRefusal: () => null,
     invalidateFolders: async () => {},
     clientFor: () => ({ move, ancestorsOf: () => [] }),
+    clientHere: () => ({ ancestorsOf: () => [] }),
     sortNodes: (nodes: DriveNode[]) => nodes,
     folderQueryOptions: (id: string) =>
         queryOptions({

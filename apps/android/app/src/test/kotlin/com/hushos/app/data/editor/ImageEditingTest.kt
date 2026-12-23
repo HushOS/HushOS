@@ -771,6 +771,26 @@ class ImageEditingTest {
         val adopted = bench.file(read.id)
         assertEquals("renamed.png" to adopted, ImageEditing.copyName(read, adopted, ImageEditing.Kind.PNG, EditedMark.NONE))
         assertEquals("photo (redacted).png" to read, ImageEditing.copyName(read, adopted, ImageEditing.Kind.PNG, EditedMark.REDACTED))
+        // Signed as the copy in My files by now: the name is still made from the opened photo's, never "(redacted) (redacted)".
+        val made = bench.add("photo (redacted).png", "copy")
+        assertEquals("photo (redacted).png" to made, ImageEditing.copyName(made, made, ImageEditing.Kind.PNG, EditedMark.REDACTED, "photo.png"))
+    }
+
+    /*
+     * A HEIC's copies are JPEGs, whichever of them this is, and an unmarked copy of the redacted one says so still. Fails if a
+     * later one were named ".heic", or lost its "(redacted)", whether the first stayed beside the photo or went to My files.
+     */
+    @Test fun everyCopyOfAHeicIsNamedAsTheJpegItIs() {
+        val bench = Bench()
+        val photo = bench.add("IMG_1.heic", "original")
+        val made = bench.add("IMG_1 (redacted).jpg", "copy")
+        fun name(source: Opened, target: Opened, mark: EditedMark) =
+            ImageEditing.copyName(source, target, ImageEditing.Kind.HEIC, mark, photo.name).first
+        assertEquals("IMG_1.jpg", name(photo, photo, EditedMark.NONE))
+        for (source in listOf(photo, made)) {
+            assertEquals("IMG_1 (redacted).jpg", name(source, made, EditedMark.REDACTED))
+            assertEquals("IMG_1 (redacted).jpg", name(source, made, EditedMark.NONE))
+        }
     }
 
     /*
