@@ -112,12 +112,14 @@ test.each([
     reads.byEpoch.set(1, async () => new TextEncoder().encode('Lofoten'));
     const file = row('notes.txt', 'text/plain', 1);
     const onEnded = vi.fn();
+    const onOpen = vi.fn();
     const viewer = (ended: boolean) => (
         <Preview
             files={ended ? [] : [file]}
             current={ended ? null : file}
             onChange={() => {}}
             onEnded={ended ? onEnded : undefined}
+            onOpen={onOpen}
             onDownload={() => {}}
             editable={() => true}
         />
@@ -134,10 +136,13 @@ test.each([
     rerender(viewer(true));
     if (typed) {
         expect(onEnded).not.toHaveBeenCalled();
+        // Its page takes no keys meanwhile.
+        expect(onOpen.mock.calls).toEqual([[true]]);
         expect(text).toHaveValue('Reine');
         await userEvent.click(screen.getByRole('button', { name: 'Close preview' }));
         await userEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
     }
     await vi.waitFor(() => expect(onEnded).toHaveBeenCalled());
     expect(screen.queryByRole('textbox')).toBeNull();
+    expect(onOpen.mock.calls).toEqual([[true], [false]]);
 });

@@ -788,7 +788,7 @@ fun TransferSheet(model: DriveViewModel, transfers: List<TransferItem>, offline:
                             // Cut in the middle, so the start and the extension both show.
                             Text(item.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.MiddleEllipsis)
                             if (!item.done && !item.waiting) Meter(item.fraction)
-                            Text(statusLine(item, offline), style = MaterialTheme.typography.bodyMedium, maxLines = 2,
+                            Text(statusLine(item, offline), style = MaterialTheme.typography.bodyMedium, maxLines = if (item.failed) Int.MAX_VALUE else 2,
                                 color = when { item.failed -> alpine.danger; item.done -> alpine.success; else -> alpine.inkMuted })
                         }
                         when {

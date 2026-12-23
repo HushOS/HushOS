@@ -180,9 +180,10 @@ public struct FamilyUploads: Sendable {
         } catch {
             // A wait for a connection keeps the key change's half hour where it was: a blip doesn't restart it.
             upload.keyChangeSince = began.value
-            if Resumable.retryable(error) { return .retry(error) }
-            if Self.notInFamily(error) { remove(directory) }
-            return .failed(error)
+            let stopped = await intoFolder(error, upload)
+            if Resumable.retryable(stopped) { return .retry(stopped) }
+            if Self.notInFamily(stopped) { remove(directory) }
+            return .failed(stopped)
         }
     }
 
@@ -223,9 +224,25 @@ public struct FamilyUploads: Sendable {
             case .wait: return .retry(error)
             case .landed: return .retry(UploadLanded())
             case .unsure: return .failed(UploadSetback.unsureWords)
-            case .fail: return .failed(error)
+            case .fail: return .failed(await intoFolder(error, upload))
             }
         }
+    }
+
+    /*
+     * As `intoFolder`, for an upload whose parts are on their way: nothing of its family may be open in this process yet. What
+     * its check says comes first: the family is gone (`notInFamily`), or this version is no longer served.
+     */
+    public func stopped(_ error: Error, _ upload: FamilyUpload) async -> Error {
+        guard upload.replacingId == nil, Vault.asksFolder(error) else { return error }
+        do { try await families.ensureOpen(upload.family.groupId) } catch where Self.notInFamily(error) || AppUpdate.needed(error) { return error } catch {}
+        return await intoFolder(error, upload)
+    }
+
+    /* What stopped a new file: `error`, or that its folder is gone (Vault.intoFolder). */
+    private func intoFolder(_ error: Error, _ upload: FamilyUpload) async -> Error {
+        guard upload.replacingId == nil, let root = await families.topFolder(of: upload.family.workspaceId) else { return error }
+        return await vault.intoFolder(error, upload.folderId, in: upload.family.workspaceId, root: root)
     }
 
     /* Stops the upload: the server's half is aborted (only the session's own account may name it) and its folder goes. */
@@ -256,7 +273,7 @@ public struct FamilyUploads: Sendable {
     }
 
     /* Route 2 or 3 says this person isn't in the family any more. */
-    static func notInFamily(_ error: Error) -> Bool { (error as? FamilyFailure) == .notInFamily }
+    public static func notInFamily(_ error: Error) -> Bool { (error as? FamilyFailure) == .notInFamily }
 
     /* A completion a key change refused while the parts were in flight. */
     static func refusedInFlight(_ error: Error) -> Bool {

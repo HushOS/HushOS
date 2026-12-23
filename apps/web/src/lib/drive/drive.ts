@@ -29,6 +29,7 @@ import {
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { driveApi, linkApi, reportApi, viaLink, writeGate } from '@/lib/drive/drive-api';
 import { keyChangeWords } from '@/lib/families/key-change-words';
+import { asShown } from '@/lib/drive/as-shown';
 import { asSaved } from '@/lib/drive/saved-here';
 import {
     heldToSession,
@@ -41,7 +42,7 @@ import { trashRun, type TrashPlace } from '@/lib/drive/trash-place';
 import { sharedRefusal } from '@/lib/drive/shared-folder';
 import { folderKey, forgetConfirmed, listingAsked, withConfirmed } from '@/lib/drive/listing-cache';
 export { putListed } from '@/lib/drive/listing-cache';
-import { copyName } from '@/lib/drive/free-name';
+import { copyNames } from '@/lib/drive/free-name';
 import { createSpaceRegistry } from '@/lib/drive/space-registry';
 import {
     buildingAcross,
@@ -521,12 +522,20 @@ export const beginTrash = (groupId: string | null) =>
     );
 // Each held to the session it began in (`stands`, sessionNow), an Undo to its trash's: a busy
 // request is sent again a second later, by then perhaps after a sign-out or a lock.
-export function trashNodes(
+export async function trashNodes(
     nodes: DriveNode[],
     stands: () => boolean,
     onMoved?: (ids: string[]) => void,
 ) {
-    return trashBatch(nodes, heldToSession(trashParts, stands), onMoved);
+    const parts = heldToSession(trashParts, stands);
+    // First of all, before anything is read of what is to go (lib/drive/as-shown.ts).
+    const { left, held } = await asShown(nodes, {
+        clientFor,
+        refuse: parts.refuse,
+        above: parts.ancestorsOf,
+    });
+    const result = await trashBatch(left, parts, onMoved);
+    return { ...result, error: result.error ?? held[0]?.error ?? null };
 }
 export function restoreNodes(
     nodes: DriveNode[],
@@ -570,17 +579,18 @@ export async function copyInto(
     const listing = await queryClient.fetchQuery(
         folderQueryOptions(destination.id, destination.workspaceId),
     );
-    const taken = new Set(listing.children.map((child) => child.name));
+    const names = copyNames(
+        nodes.map((node) => node.name),
+        new Set(listing.children.map((child) => child.name)),
+    );
     let done = 0;
     try {
-        for (const node of nodes) {
-            const name = copyName(node.name, taken);
-            taken.add(name);
+        for (const [at, node] of nodes.entries()) {
             const before = done;
             await clientFor(destination.workspaceId).copyTree(
                 await fileNow(node),
                 destination,
-                name,
+                names[at]!,
                 (made) => {
                     done = before + made;
                     onProgress?.(done);
@@ -607,7 +617,7 @@ export function sortNodes(nodes: DriveNode[]) {
 }
 
 // Lives in lib/platform/format, which public pages load without the drive client; re-exported here.
-export { copyName, nextName } from '@/lib/drive/free-name';
+export { nextName } from '@/lib/drive/free-name';
 export { formatBytes } from '@/lib/platform/format';
 export { isNetworkFailure, OFFLINE_WORDS };
 

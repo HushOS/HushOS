@@ -87,6 +87,20 @@ export function placeOf(layout: GridLayout, photo: number) {
     };
 }
 
+/*
+ * The photo nearest a point, for a drag: in a gap the one before it, over a month's heading that month's
+ * first, past the end of a row its last. `count` must not be 0.
+ */
+export function photoNear(layout: GridLayout, x: number, y: number) {
+    const step = layout.tile + layout.gap;
+    const month = layout.months[monthAt(layout, y)]!;
+    const row = Math.floor((y - month.top - layout.heading) / step);
+    const column = Math.min(layout.columns - 1, Math.max(0, Math.floor(x / step)));
+    if (row < 0) return month.first;
+    const inMonth = Math.min(row, month.rows - 1) * layout.columns + column;
+    return month.first + Math.min(month.count - 1, inMonth);
+}
+
 /* What of each month is between two heights: the photos of its rows there, from `from` up to `to`. */
 export type Shown = { month: number; from: number; to: number };
 export function shownBetween(layout: GridLayout, top: number, bottom: number): Shown[] {

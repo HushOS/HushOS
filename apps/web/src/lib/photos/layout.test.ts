@@ -8,6 +8,7 @@ import {
     monthName,
     monthOf,
     photoName,
+    photoNear,
     placeOf,
     shapeOf,
     shownBetween,
@@ -153,5 +154,31 @@ describe('its words', () => {
         [3_723_000, '1:02:03'],
     ])('%s ms is %s', (ms, said) => {
         expect(lengthName(ms)).toBe(said);
+    });
+});
+
+describe('the photo under a drag', () => {
+    test('every point of a tile, and of the gap after it, is that photo', () => {
+        for (let photo = 0; photo < layout.count; photo++) {
+            const { top, left } = placeOf(layout, photo);
+            for (const [x, y] of [
+                [0, 0],
+                [99, 99],
+                [105, 105],
+            ])
+                // Past the end of a month there is its last.
+                expect(photoNear(layout, left + x!, top + y!)).toBe(photo);
+        }
+    });
+
+    test('over a heading it is that month’s first, past a short row its last, and beside the list the nearest', () => {
+        const [, may, april] = layout.months;
+        expect(photoNear(layout, 250, may!.top + 10)).toBe(may!.first);
+        // June: five in rows of three.
+        expect(photoNear(layout, 310, 50 + 110 + 10)).toBe(4);
+        expect(photoNear(layout, -40, 60)).toBe(0);
+        expect(photoNear(layout, 4_000, 60)).toBe(2);
+        expect(photoNear(layout, 10, -500)).toBe(0);
+        expect(photoNear(layout, 4_000, 90_000)).toBe(april!.first + april!.count - 1);
     });
 });

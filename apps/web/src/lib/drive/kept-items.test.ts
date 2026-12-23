@@ -19,6 +19,12 @@ const world = vi.hoisted(() => ({
     user: 'maya',
     passes: [] as KeptOptions[],
     walk: (async () => 'rekeyed') as () => Promise<string>,
+    /* Whether each was said to have waited, so what another tab gave new keys isn't given them again. */
+    waited: [] as unknown[],
+    /* What was said to have been walked here (lib/drive/rotation.ts), which a test waits on. */
+    counted: 0,
+    /* What this tab walks of its own drive: the queue of lib/drive/rotation.ts. */
+    turn: Promise.resolve() as Promise<unknown>,
     answer: (async () => ({})) as (options: KeptOptions) => Promise<Partial<KeptPass>>,
     comparisons: [] as ReplacedOptions[],
     reach: '1.1',
@@ -37,8 +43,10 @@ vi.mock('@/lib/drive/restored', () => ({
     forgetRestoredIn: (ws: string) => void world.marksOf.push(ws),
 }));
 vi.mock('@/lib/drive/rotation', () => ({
-    changeKeysInTurn: (work: () => unknown) => work(),
-    countFinishedRotation: () => {},
+    changeKeysInTurn: (work: () => Promise<unknown>) => (world.turn = world.turn.then(work, work)),
+    countFinishedRotation: () => {
+        world.counted++;
+    },
 }));
 vi.mock('@/lib/drive/drive', () => ({
     driveKeys: { all: ['drive'] },
@@ -52,7 +60,11 @@ vi.mock('@/lib/drive/drive', () => ({
     },
     groupOfSpace: () => world.family,
     clientFor: () => ({
-        changeKeptKeys: () => world.walk(),
+        changeKeptKeys: (_node: unknown, waited: unknown) => {
+            world.waited.push(waited);
+            return world.walk();
+        },
+        tryAgain: () => world.walk(),
         get catalogueState() {
             return { phase: world.phase };
         },
@@ -102,7 +114,13 @@ beforeEach(async () => {
     held = new Set();
     queues = new Map();
     Object.assign(world, { open: true, phase: 'ready', passes: [], marksOf: [], family: null });
-    Object.assign(world, { comparisons: [], reach: '1.1' });
+    Object.assign(world, {
+        comparisons: [],
+        reach: '1.1',
+        waited: [],
+        turn: Promise.resolve(),
+        counted: 0,
+    });
     world.answer = async () => ({});
     world.compares = async () => ({});
     invalidated.mockClear();
@@ -281,6 +299,112 @@ test('in a family folder, waits for the walk this browser has running there', as
     await walking;
     await settle();
     expect(order).toEqual(['folder', 'item']);
+});
+
+test.each([
+    ['one’s own drive', null],
+    ['a family folder', 'holm'],
+])(
+    'in %s, an item gets its new keys after another tab’s walk, and none once locked',
+    async (_where, family) => {
+        world.family = family;
+        const walk = vi.fn(async () => 'rekeyed');
+        world.walk = walk;
+        const said: string[] = [];
+        world.answer = async ({ changeKeys }) => {
+            const answer = changeKeys({ id: 'a', workspaceId: ws } as never);
+            said.push(await answer.catch((error: Error) => error.message));
+            return {};
+        };
+        const { folderWalkLock } = await import('./folder-walk-lock');
+        for (const locked of [false, true]) {
+            let walked!: () => void;
+            const ahead = folderWalkLock(ws, () => new Promise<void>((done) => (walked = done)));
+            say(locked ? 2 : 1);
+            await settle(5 * 60_000);
+            expect(walk).toHaveBeenCalledTimes(locked ? 1 : 0);
+            world.open = !locked;
+            walked();
+            await ahead;
+            // The rest between two looks.
+            await settle(5 * 60_000);
+        }
+        expect(said).toEqual(['rekeyed', 'Unlock your account first.']);
+        expect(walk).toHaveBeenCalledTimes(1);
+        expect(world.waited).toEqual([true]);
+    },
+);
+
+test('an item that has its new keys from elsewhere is over, and is no walk of this page', async () => {
+    for (const [head, outcome] of [
+        [1, 'already'],
+        [2, 'rekeyed'],
+    ] as const) {
+        world.walk = async () => outcome;
+        world.answer = async ({ changeKeys }) => {
+            expect(await changeKeys({ id: 'a', workspaceId: ws } as never)).toBe(outcome);
+            return {};
+        };
+        say(head);
+        await settle(5 * 60_000);
+        expect(world.counted).toBe(head - 1);
+    }
+});
+
+/* None of it is kept once the change that replaced it is over: asked for, all of it would look done. */
+test('what a key change replaced is put back without asking whether anything is kept of it', async () => {
+    world.family = 'holm';
+    world.compares = async ({ changeKeys }) => {
+        await changeKeys({ id: 'a', workspaceId: ws } as never);
+        return {};
+    };
+    say(1, true, true);
+    await settle(5_000);
+    expect(world.waited).toEqual([false]);
+});
+
+/* Two walks at once each stop at what the other has begun. */
+test.each([
+    ['one’s own drive', null],
+    ['a family folder', 'holm'],
+])(
+    'in %s, Try again by hand waits for another tab’s walk too, and asks nothing once locked',
+    async (_where, family) => {
+        world.family = family;
+        const walk = vi.fn(async () => 'opened');
+        world.walk = walk;
+        const { folderWalkLock } = await import('./folder-walk-lock');
+        const { tryAgain } = await import('./kept-items');
+        const outcomes: string[] = [];
+        for (const locked of [false, true]) {
+            let walked!: () => void;
+            const ahead = folderWalkLock(ws, () => new Promise<void>((done) => (walked = done)));
+            const tried = tryAgain({ id: 'a', workspaceId: ws } as never).then(
+                (outcome) => outcomes.push(outcome),
+                (error: Error) => outcomes.push(error.message),
+            );
+            await settle(60_000);
+            expect(walk).toHaveBeenCalledTimes(locked ? 1 : 0);
+            world.open = !locked;
+            walked();
+            await ahead;
+            await tried;
+        }
+        expect(outcomes).toEqual(['opened', 'Unlock your account first.']);
+        expect(walk).toHaveBeenCalledTimes(1);
+    },
+);
+test('Try again by hand waits for what this tab itself walks in one’s own drive', async () => {
+    let through!: () => void;
+    world.turn = new Promise<void>((done) => (through = done));
+    const walk = vi.fn(async () => 'opened');
+    world.walk = walk;
+    const { tryAgain } = await import('./kept-items');
+    const tried = tryAgain({ id: 'a', workspaceId: ws } as never);
+    await settle(60_000);
+    expect(walk).not.toHaveBeenCalled();
+    through();
+    expect(await tried).toBe('opened');
 });
 
 test('a pass that moved something is followed by another, whatever it left', async () => {

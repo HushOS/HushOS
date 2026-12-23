@@ -35,6 +35,7 @@ export function CompressDialog({
     folder,
     folderTitle,
     nodes,
+    picked,
     onOpenChange,
     onCompress,
 }: {
@@ -43,6 +44,8 @@ export function CompressDialog({
     folderTitle: string | null;
     /* Null while closed. */
     nodes: DriveNode[] | null;
+    /* Those of them the person picked, where others go along (a Live Photo's video). */
+    picked?: DriveNode[];
     onOpenChange: (open: boolean) => void;
     onCompress: (job: { walked: Walked; name: string }) => void;
 }) {
@@ -55,6 +58,7 @@ export function CompressDialog({
                         folder={folder}
                         folderTitle={folderTitle}
                         nodes={nodes}
+                        picked={picked}
                         onClose={() => onOpenChange(false)}
                         onCompress={onCompress}
                     />
@@ -68,12 +72,14 @@ function CompressForm({
     folder,
     folderTitle,
     nodes,
+    picked = nodes,
     onClose,
     onCompress,
 }: {
     folder: DriveNode;
     folderTitle: string | null;
     nodes: DriveNode[];
+    picked?: DriveNode[];
     onClose: () => void;
     onCompress: (job: { walked: Walked; name: string }) => void;
 }) {
@@ -98,7 +104,7 @@ function CompressForm({
         return () => stop.abort();
     }, [nodes]);
     const zipName = compressZipName(
-        nodes.map((node) => node.name),
+        picked.map((node) => node.name),
         folderTitle,
     );
     const suggested = useQuery({
@@ -126,7 +132,7 @@ function CompressForm({
             }}
         >
             <DialogHeader>
-                <DialogTitle>{compressWords.title(nodes.length, nodes[0]!.name)}</DialogTitle>
+                <DialogTitle>{compressWords.title(picked.length, picked[0]!.name)}</DialogTitle>
             </DialogHeader>
             <div className="flex flex-col gap-3 text-sm" aria-busy={!look}>
                 {!look && <p className="text-muted-foreground">{compressWords.counting}</p>}
