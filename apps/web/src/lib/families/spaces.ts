@@ -72,6 +72,7 @@ import {
     familyWalks,
     stillRunning,
     waitsForList,
+    waitsForUpdate,
     walkToEnd,
     type WalkTarget,
 } from '@/lib/groups/walks';
@@ -484,9 +485,10 @@ export type FamilyWalk = {
     waiting?: boolean;
     /*
      * When it is tried again, once it stopped: a time (ms since the epoch), once this device is
-     * back online, or null when this tab has no try of its own lined up (the next sync walks it).
+     * back online, by a newer version of the app, or null when this tab has no try of its own lined
+     * up (the next sync walks it).
      */
-    retry: number | 'online' | null;
+    retry: number | 'online' | 'update' | null;
 };
 const walkState = new Map<string, FamilyWalk>();
 let walkSnapshot: FamilyWalk[] = [];
@@ -592,7 +594,8 @@ function walkFolder(
                 done: walkState.get(workspaceId)?.done ?? 0,
                 error: errorCopy(error),
                 unopened,
-                retry: null,
+                // Before `scheduled` says when, and for a walk started by hand, of which it never does.
+                retry: waitsForUpdate(error) ? 'update' : null,
                 ...(waitsForList(error) ? { waiting: true } : {}),
             });
             throw error;
@@ -633,6 +636,7 @@ const walks = familyWalks({
 export function walkArea(userId: string, groupId: string, rotation: WalkTarget): Promise<void> {
     return walks.walk(userId, groupId, rotation);
 }
+export const walkLeftForUpdate = walks.leftForUpdate;
 export function walkPending(
     userId: string,
     groupId: string,

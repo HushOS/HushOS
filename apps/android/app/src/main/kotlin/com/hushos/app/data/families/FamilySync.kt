@@ -115,7 +115,7 @@ data class FamilyArea(
     /* The key change route 25 says is running in it (a removal's, a departure's), if any. */
     val rotation: SpaceRotation? = null, val write: AreaWrite = AreaWrite.READ_ONLY,
     /* The folder's place in its change feed at this check: the server moves it for every item given new keys. */
-    val changeSeq: Long = 0,
+    val changeSeq: Long? = null,
 ) {
     val openable: Boolean get() = opened && root != null && name != null
     val rotating: Boolean get() = rotation != null
@@ -220,6 +220,8 @@ class FamilySync(
     private val turns = ConcurrentHashMap<String, ReentrantLock>()
     /* Key changes waiting for a folder's list of shares, each left alone for two minutes (FamilyWalks.kt). */
     internal val listWaits = ListWaits()
+    /* By run: the folder's change number when only a newer version of the app could finish it (leftForUpdate). */
+    internal val outdatedWalks = java.util.concurrent.ConcurrentHashMap<String, Long>()
     /* Families accepted in this process (and not refused, forked or wiped since): whose proven folders' copies may stay. */
     private val accepted: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val details = ConcurrentHashMap<String, GroupDetail>()

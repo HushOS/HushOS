@@ -2,6 +2,7 @@ package com.hushos.app.ui.drive
 
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.vault.RotationOutdated
 import com.hushos.app.data.vault.RotationStuck
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -25,5 +26,15 @@ class StopWordsTest {
     fun aVersionTooOldForItIsToldToUpdate() {
         val said = StopWords.keysWait("Sam", "Lisbon", ApiError(426, "Update HushOS to finish this.", "unsupported"), kept = true)
         assertTrue(said, said.endsWith("its keys haven’t changed yet. Update HushOS to finish it."))
+    }
+
+    /* What only a newer version can finish is said as that. Fails if the items are said not to open here. */
+    @Test
+    fun whatIsLeftForAnUpdateSaysSo() {
+        val said = StopWords.keysWait("Sam", "Lisbon", RotationOutdated(), kept = true)
+        assertTrue(said, said.endsWith("but some keys haven’t changed yet. Update HushOS to finish it."))
+        // Not on this phone for after the update: that stays said.
+        val lost = StopWords.keysWait("Sam", "Lisbon", RotationOutdated(), kept = false)
+        assertTrue(lost, lost.endsWith("this phone has no room to remember it."))
     }
 }

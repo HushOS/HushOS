@@ -33,6 +33,7 @@ import com.hushos.app.data.families.walk
 import com.hushos.app.data.families.resumeOutbox
 import com.hushos.app.data.families.pending
 import com.hushos.app.data.families.invitations
+import com.hushos.app.data.families.leftForUpdate
 import com.hushos.app.data.families.letIn
 import com.hushos.app.data.families.invitedRoles
 import com.hushos.app.data.families.turnDown
@@ -2036,6 +2037,10 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             val ws = target.workspaceId.lowercase()
             val key = "$ws:" + (target.rotationId ?: "${target.nodeId}@${target.targetEpoch}")
             if (ws in walking || now() < (walkEnded[key]?.second ?: 0L)) continue
+            if (s.owner.families.leftForUpdate(target)) {
+                walks[ws] = WalkShown(summary.id, walks[ws]?.done ?: 0, com.hushos.app.data.families.WALK_OUTDATED)
+                continue
+            }
             // Handed to the background work as well, in case the app goes. Not while one waits: each check would scan its folder again.
             model.walkSoon()
             walking.add(ws)
@@ -2068,7 +2073,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                         return@launch
                     }
                     walks[ws] = WalkShown(summary.id, done, walkWords(error))
-                    model.walkSoon()
+                    if (error !is com.hushos.app.data.families.WalkOutdated) model.walkSoon()
                 }
             }
         }
