@@ -8,7 +8,7 @@ import {
     type PhotoDetails,
     type Value,
 } from './details';
-import { heifBoxesKnown, heifMetadata, heifSize } from './heif';
+import { heifBoxesKnown, heifMetadata, heifSize, type Span } from './heif';
 import { findsLocation, IPTC_PLACES } from './location';
 
 /*
@@ -867,7 +867,7 @@ export const XMP_KNOWN = new Map(
         ] as const
     ).map(([space, names]) => [space as string, new Set(names.split(/\s+/))]),
 );
-const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
+export const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
@@ -900,6 +900,9 @@ export class XmpReader {
     /* Where each name `names` gives is, with its value or all that is in its element: from its first letter to past its last. */
     readonly parts: { space: string; name: string; start: number; end: number }[] = [];
 
+    /* Each attribute's value, and each text between two tags (of no name), in the packet's order. */
+    readonly values: { space: string; name: string; start: number; end: number }[] = [];
+
     constructor(private readonly text: string) {}
 
     /*
@@ -915,7 +918,14 @@ export class XmpReader {
         const open = [''];
         // The elements that are open, each as its part.
         const within: (typeof this.parts)[number][] = [];
-        for (this.at = text.indexOf('<'); this.at >= 0; this.at = text.indexOf('<', this.at)) {
+        let after = 0;
+        for (
+            this.at = text.indexOf('<');
+            this.at >= 0;
+            this.at = text.indexOf('<', (after = this.at))
+        ) {
+            if (after < this.at)
+                this.values.push({ space: '', name: '', start: after, end: this.at });
             this.at += 1;
             const next = text[this.at];
             if (next === '?' || next === '/') {
@@ -935,7 +945,7 @@ export class XmpReader {
             const element = this.name();
             if (element === null) return null;
             let around = open.at(-1)!;
-            const named: { name: string; start: number; end: number }[] = [];
+            const named: { name: string; start: number; end: number; value: Span }[] = [];
             while (' \t\r\n'.includes(text[this.at] ?? '>')) this.at++;
             while (text[this.at] !== '/' && text[this.at] !== '>') {
                 const from = this.at;
@@ -950,7 +960,10 @@ export class XmpReader {
                     const prefix = name.slice('xmlns:'.length);
                     if ((spaces.get(prefix) ?? value) !== value) return null;
                     spaces.set(prefix, value);
-                } else named.push({ name, start: from, end: this.at });
+                } else {
+                    const at = given.index + given[0].search(/["']/) + 1;
+                    named.push({ name, start: from, end: this.at, value: [at, at + value.length] });
+                }
             }
             const closed = text[this.at] === '/';
             if (closed) this.at++;
@@ -966,10 +979,11 @@ export class XmpReader {
                 const space = colon < 0 ? undefined : spaces.get(name.slice(0, colon));
                 return space === undefined ? null : { space, name: name.slice(colon + 1) };
             };
-            for (const { name, ...span } of named) {
+            for (const { name, value, ...span } of named) {
                 const found = inSpace(name);
                 if (!found) return null;
                 this.parts.push({ ...found, ...span });
+                this.values.push({ ...found, start: value[0], end: value[1] });
             }
             const found = element.includes(':') ? inSpace(element) : whole;
             if (!found) return null;

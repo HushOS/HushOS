@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { crc32 } from '@/lib/archives/zip-format';
 import { blankLocation } from './blank-location';
+import { tiffParts } from './details';
 import { hasLocation, readPhotoInfo } from './photo-info';
 
 /*
@@ -35,6 +36,15 @@ const xmp = (inside: string) =>
         0xe1,
         `http://ns.adobe.com/xap/1.0/\0<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">${inside}</rdf:RDF>`,
     );
+
+/* What a Samsung phone adds, with one block. */
+function trailer(kind: number, name: string, value: string) {
+    const word = (of: number) => Uint8Array.of(of & 255, (of >> 8) & 255, of >> 16, 0);
+    const code = Uint8Array.of(0, 0, kind & 255, kind >> 8);
+    const block = joined(code, word(name.length), name, value);
+    const list = joined('SEFH', word(107), word(1), code, word(block.length), word(block.length));
+    return joined(block, list, word(list.length), 'SEFT');
+}
 
 /* Where two files of a length differ, first and last. */
 function changed(a: Uint8Array, b: Uint8Array | null) {
@@ -216,16 +226,61 @@ describe('EXIF', () => {
         expect(await blankLocation(jpeg(segment(0xe1, joined('Exif\0\0', block))))).toBeNull();
     });
 
-    test('an area’s name that is told again stays', async () => {
-        const area = 'ASCII\0\0\0Lisbon';
-        const block = joined(
-            'MM\0*\0\0\0\x08\0\x01\x88\x25\0\x04\0\0\0\x01\0\0\0\x1a\0\0\0\0',
-            `\0\x01\0\x1c\0\x07\0\0\0${String.fromCharCode(area.length)}\0\0\0\x28${area}`,
-        );
-        const photo = (comment: string) =>
-            jpeg(segment(0xe1, joined('Exif\0\0', block)), segment(0xfe, comment));
-        expect(textOf((await blankLocation(photo('Boats')))!)).not.toContain('Lisbon');
-        expect(await blankLocation(photo('Boats at Lisbon'))).toBeNull();
+    test('an area’s name that is told again stays, and one written as nobody knows', async () => {
+        const photo = (written: string, name: string, comment: string) => {
+            const area = joined(written, name);
+            const block = joined(
+                'MM\0*\0\0\0\x08\0\x01\x88\x25\0\x04\0\0\0\x01\0\0\0\x1a\0\0\0\0',
+                `\0\x01\0\x1c\0\x07\0\0\0${String.fromCharCode(area.length)}\0\0\0\x28`,
+                area,
+            );
+            return jpeg(segment(0xe1, joined('Exif\0\0', block)), segment(0xfe, comment));
+        };
+        const [ascii, unicode] = ['ASCII\0\0\0', 'UNICODE\0'];
+        const [higher, lower] = ['\0O\0s\0l\0o', 'O\0s\0l\0o\0'];
+        for (const [written, name] of [
+            [ascii, 'Oslo'],
+            [ascii, 'Oslo\0\0'],
+            [unicode, higher],
+            [unicode, lower],
+        ] as const) {
+            const blanked = await blankLocation(photo(written, name, 'Boats'));
+            expect(textOf(blanked!)).not.toContain(name);
+            // Whichever way the camera wrote it, and somebody else does.
+            for (const again of ['Boats at Oslo', higher, lower])
+                expect(await blankLocation(photo(written, name, again))).toBeNull();
+        }
+        for (const written of ['JIS\0\0\0\0\0', '\0'.repeat(8), 'Oslo, No'])
+            expect(await blankLocation(photo(written, 'Oslo', 'Boats'))).toBeNull();
+    });
+
+    test('one whose thumbnail’s directory can’t be read stays', () => {
+        const block = tiff({ thumbnail: jpeg() });
+        expect(tiffParts(block)).not.toBeNull();
+        new DataView(block.buffer).setUint32(8 + 2 + 4 * 12, block.length);
+        expect(tiffParts(block)).toBeNull();
+    });
+
+    test('a point of more than degrees, minutes and seconds stays', async () => {
+        const block = tiff();
+        new DataView(block.buffer).setUint32(120 + 2 + 12 + 4, 4);
+        expect(await blankLocation(jpeg(segment(0xe1, joined('Exif\0\0', block))))).toBeNull();
+    });
+
+    test('entries that point at the same bytes are planned for once, in a block of a size there is', () => {
+        const most = 1024 * 1024;
+        const block = new Uint8Array(most);
+        const view = new DataView(block.buffer);
+        const first = '\0\x01\x88\x25\0\x04\0\0\0\x01\0\0\0\x1a\0\0\0\0';
+        block.set(latin(`MM\0*\0\0\0\x08${first}`));
+        view.setUint16(26, 512);
+        for (let entry = 28; entry < 28 + 512 * 12; entry += 12) {
+            block.set(latin('\0\x1b\0\x07'), entry);
+            view.setUint32(entry + 4, most - 28 - 512 * 12);
+            view.setUint32(entry + 8, 28 + 512 * 12);
+        }
+        expect(tiffParts(block)?.places).toEqual([[26, most]]);
+        expect(tiffParts(joined(block, '\0'))).toBeNull();
     });
 
     test('coordinates that are somewhere else in the file too stay', async () => {
@@ -318,6 +373,70 @@ describe('beside EXIF', () => {
             expect(await blankLocation(jpeg(xmp(place), segment(0xfe, comment)))).toBeNull();
     });
 
+    test.each(['東京', '서울', 'Рим', 'أبها', 'Ürüm', 'Oslo'])('%s is looked for', async (name) => {
+        const place = (city: string) =>
+            xmp(
+                `<rdf:Description xmlns:p="http://ns.adobe.com/photoshop/1.0/"><p:City>${textOf(Buffer.from(city))}</p:City></rdf:Description>`,
+            );
+        const wide = Buffer.from(name, 'utf16le');
+        expect(await blankLocation(jpeg(place(name), segment(0xfe, 'Boats')))).not.toBeNull();
+        for (const again of [Buffer.from(name), wide, Buffer.from(wide).swap16()])
+            expect(await blankLocation(jpeg(place(name), segment(0xfe, again)))).toBeNull();
+    });
+
+    test('so is one that is an attribute of RDF’s, and not what RDF says of itself', async () => {
+        const place = (attribute: string) =>
+            xmp(
+                `<rdf:Description xmlns:p="http://ns.adobe.com/photoshop/1.0/"><p:City xml:lang="x-default" ${attribute}/></rdf:Description>`,
+            );
+        const comment = segment(0xfe, 'x-default Lisbon');
+        for (const attribute of ['rdf:value="Lisbon"', 'rdf:resource="Lisbon"'])
+            expect(await blankLocation(jpeg(place(attribute), comment))).toBeNull();
+        for (const attribute of ['rdf:ID="Lisbon"', 'rdf:value="Porto"'])
+            expect(await blankLocation(jpeg(place(attribute), comment))).not.toBeNull();
+    });
+
+    test('only a place is looked for, not what is said before it', async () => {
+        const place =
+            '<rdf:Description xmlns:p="http://ns.adobe.com/photoshop/1.0/" p:Headline="Boats"><p:City>Lisbon</p:City></rdf:Description>';
+        expect(await blankLocation(jpeg(xmp(place), segment(0xfe, 'Boats')))).not.toBeNull();
+    });
+
+    test('a property that only begins as a place’s do stays', async () => {
+        const packet = (name: string) =>
+            jpeg(
+                xmp(
+                    `<rdf:Description xmlns:e="http://ns.adobe.com/exif/1.0/" e:${name}="Lisbon"/>`,
+                ),
+            );
+        for (const name of ['GPSLatitude', 'GPSAltitude', 'GPSDateStamp', 'GPSHPositioningError'])
+            expect(await blankLocation(packet(name)), name).not.toBeNull();
+        for (const name of ['GPSNearestCity', 'GPS'])
+            expect(await blankLocation(packet(name)), name).toBeNull();
+    });
+
+    test('a very long value takes no longer than its length', { timeout: 60_000 }, async () => {
+        // In a WebP, whose parts may be of any size: a word, and signs that begin and never end a tag.
+        const webp = (value: string) => {
+            const body = latin(
+                `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:d="http://purl.org/dc/elements/1.1/" d:coverage="${value}"/></rdf:RDF>`,
+            );
+            const word = (of: number) => new Uint8Array(Uint32Array.of(of).buffer);
+            const pad = '\0'.repeat(body.length & 1);
+            const chunks = joined('WEBP', 'VP8 ', word(0), 'XMP ', word(body.length), body, pad);
+            return joined('RIFF', word(chunks.length), chunks);
+        };
+        for (const letter of ['a', '>', '&', '=']) {
+            const photo = webp(letter.repeat(900_000));
+            const start = performance.now();
+            await blankLocation(photo);
+            // A search again from each letter takes minutes.
+            expect(performance.now() - start).toBeLessThan(5_000);
+        }
+        expect(await blankLocation(webp('a'.repeat(1_000_000)))).not.toBeNull();
+        expect(await blankLocation(webp('a'.repeat(1_100_000)))).toBeNull();
+    });
+
     test('a name with a sign of two halves is told whole', async () => {
         const place =
             '<rdf:Description xmlns:p="http://ns.adobe.com/photoshop/1.0/"><p:City>\xf0\x9f\x8c\x8aNice</p:City></rdf:Description>';
@@ -385,21 +504,8 @@ describe('beside EXIF', () => {
         expect(blanked).toContain('Image_UTC_Data1796048405123');
     });
 
-    /* A trailer of one block. */
-    const samsung = (kind: number, name: string, value: string) => {
-        const word = (of: number) => Uint8Array.of(of & 255, (of >> 8) & 255, of >> 16, 0);
-        const code = Uint8Array.of(0, 0, kind & 255, kind >> 8);
-        const block = joined(code, word(name.length), name, value);
-        const list = joined(
-            'SEFH',
-            word(107),
-            word(1),
-            code,
-            word(block.length),
-            word(block.length),
-        );
-        return joined(jpeg(), block, list, word(list.length), 'SEFT');
-    };
+    const samsung = (kind: number, name: string, value: string) =>
+        joined(jpeg(), trailer(kind, name, value));
     test('but nothing else that isn’t known, however short: a video, an app’s own', async () => {
         expect(await blankLocation(samsung(0x0aa1, 'MCC_Data', '234'))).not.toBeNull();
         for (const [kind, name, value] of [
@@ -457,6 +563,14 @@ test('a HEIF’s item that shares bytes with another, or isn’t where items are
     const picture = joined(Uint8Array.of(1, 0, 0, 8), 'mdat', new Uint8Array(large));
     const whole = withPlace(0, { start: photo.length + 8, length: large });
     expect(await blankLocation(joined(whole, picture))).not.toBeNull();
+    // A Samsung phone's network, in a box of its own that a picture may say is its.
+    const network = trailer(0x0aa1, 'MCC_Data', '234');
+    const sefd = joined(Uint8Array.of(0, 0, 0, network.length + 8), 'sefd', network);
+    const digits = photo.length + textOf(sefd).indexOf('234');
+    const own = joined(withPlace(), sefd);
+    expect(textOf((await blankLocation(own))!)).not.toContain('234');
+    const theirs = joined(withPlace(0, { start: digits + 2, length: 4 }), sefd);
+    expect(await blankLocation(theirs)).toBeNull();
     // The picture, or the camera's: its last byte is the packet's first.
     for (const item of [0, 1])
         expect(
@@ -615,7 +729,16 @@ test('a PNG’s parts add up again', async () => {
  * video, coordinates of zeros and ones. What each byte is, is known here as it is put down, so the result is
  * held to that and to no reader: every place gone from the file, every other byte of it as it was.
  */
-type Laid = { bytes: Uint8Array; places: Uint8Array[]; kept: [number, number][]; odd: boolean };
+/* Short names, in the scripts people have. None is under four bytes: those aren't looked for. */
+const CITIES = ['東京', '서울', '大阪市', 'Рим', 'أبها', 'Ürüm', 'Oslo', 'Đà Lạt', 'Αθήνα', 'กทม'];
+type Laid = {
+    bytes: Uint8Array;
+    places: Uint8Array[];
+    kept: [number, number][];
+    odd: boolean;
+    /* It can't be taken out of this one. */
+    stays?: boolean;
+};
 function layouts(seed: number) {
     // Mulberry32: the same files for a seed, always.
     const random = () => {
@@ -768,6 +891,38 @@ function layouts(seed: number) {
             odd: odd || travels,
         };
     }
+    /* What a Samsung phone adds: a video, or its network's country, the one part that goes. */
+    function samsungs(video: boolean) {
+        const [kind, name, value] = video
+            ? ([0x0a30, 'MotionPhoto_Data', letters(30)] as const)
+            : ([0x0aa1, 'MCC_Data', '234'] as const);
+        const bytes = trailer(kind, name, value);
+        const at = 8 + name.length;
+        const country = video ? 0 : value.length;
+        return {
+            bytes,
+            country: at,
+            kept: [
+                [0, at],
+                [at + country, bytes.length],
+            ] as [number, number][],
+        };
+    }
+    /* A packet with a city, which may be told again in a comment. */
+    function city() {
+        const name = CITIES[upTo(CITIES.length)]!;
+        const forms = [Buffer.from(name), Buffer.from(name, 'utf16le')];
+        forms.push(Buffer.from(forms[1]!).swap16());
+        const again = chance(0.3);
+        const packet = xmp(
+            `<rdf:Description xmlns:p="http://ns.adobe.com/photoshop/1.0/"><p:City>${textOf(forms[0]!)}</p:City></rdf:Description>`,
+        );
+        return {
+            places: forms.map((form) => new Uint8Array(form)),
+            odd: again,
+            segments: [packet, ...(again ? [segment(0xfe, joined('At ', forms[upTo(3)]!))] : [])],
+        };
+    }
     const within = (laid: Laid, at: number, bytes: Uint8Array): Laid => ({
         ...laid,
         bytes,
@@ -785,7 +940,10 @@ function layouts(seed: number) {
     function file(): Laid {
         const small = chance(0.5) ? photo(null) : null;
         if (chance(0.35)) return heif(small);
-        const laid = photo(small?.bytes ?? null);
+        const told = chance(0.3) ? city() : null;
+        const laid = photo(small?.bytes ?? null, ...(told?.segments ?? []));
+        laid.places.push(...(told?.places ?? []));
+        laid.odd ||= told?.odd ?? false;
         laid.places.push(...(small?.places ?? []));
         laid.odd ||= small?.odd ?? false;
         // The same coordinates once more, where nothing says they are.
@@ -797,21 +955,10 @@ function layouts(seed: number) {
         }
         if (chance(0.4)) {
             const video = chance(0.5);
-            const [name, value] = video ? ['MotionPhoto_Data', letters(30)] : ['MCC_Data', '234'];
-            const word = (of: number) => Uint8Array.of(of & 255, of >> 8, 0, 0);
-            const kind = video ? '\0\0\x30\x0a' : '\0\0\xa1\x0a';
-            const said = joined(kind, word(name!.length), name!, value!);
-            const list = joined(
-                'SEFH',
-                word(107),
-                word(1),
-                kind,
-                word(said.length),
-                word(said.length),
-            );
+            const added = samsungs(video);
             const start = laid.bytes.length;
-            laid.bytes = joined(laid.bytes, said, list, word(list.length), 'SEFT');
-            laid.kept.push([start, start + said.length - (video ? 0 : 3)]);
+            laid.bytes = joined(laid.bytes, added.bytes);
+            laid.kept.push(...added.kept.map(([a, b]): [number, number] => [start + a, start + b]));
             laid.odd ||= video;
         }
         return laid;
@@ -831,6 +978,13 @@ function layouts(seed: number) {
         const media = before ? joined(picture, exif) : joined(exif, picture);
         const at = before ? picture.length : 0;
         const item = (id: string, type: string) => box('infe', `\x02\0\0\0\0${id}\0\0${type}\0`);
+        // Either may be in up to three pieces, one after another; the picture may have one in Samsung's box.
+        const cuts = [upTo(3), chance(0.2) ? 1 + upTo(2) : 0].map((count) =>
+            Array.from({ length: count }, () => random()).sort((a, b) => a - b),
+        );
+        const added = chance(0.4) ? samsungs(chance(0.2)) : null;
+        const reaches = added && chance(0.3) ? upTo(6) : null;
+        const sefd = added ? box('sefd', added.bytes) : new Uint8Array();
         const made = (start: number) => {
             const spans = [
                 before
@@ -838,8 +992,21 @@ function layouts(seed: number) {
                     : [start + exif.length - shared, 50 + shared],
                 [start + at, exif.length],
             ];
-            const iloc = spans.map(([from, length], index) =>
-                joined(`\0${String.fromCharCode(index + 1)}\0\0\0\x01`, four(from!), four(length!)),
+            const pieces = spans.map(([from, length], index) => {
+                const ends = [
+                    0,
+                    ...cuts[index]!.map((each) => Math.floor(each * length!)),
+                    length!,
+                ];
+                return ends.slice(1).map((to, piece) => [from! + ends[piece]!, to - ends[piece]!]);
+            });
+            if (added && reaches !== null)
+                pieces[0]!.push([start + media.length + 8 + added.country - 3 + reaches, 4]);
+            const iloc = pieces.map((all, index) =>
+                joined(
+                    `\0${String.fromCharCode(index + 1)}\0\0\0${String.fromCharCode(all.length)}`,
+                    ...all.flatMap(([from, length]) => [four(from!), four(length!)]),
+                ),
             );
             return joined(
                 box('ftyp', 'heic\0\0\0\0mif1heic'),
@@ -858,13 +1025,27 @@ function layouts(seed: number) {
             );
         };
         const start = made(0).length;
-        const out = within(laid, start + at + 4, joined(made(start), media));
+        const out = within(laid, start + at + 4, joined(made(start), media, sefd));
         const [from, length] = before
             ? [start, picture.length + shared]
             : [start + exif.length - shared, picture.length + shared];
         out.kept.push([from, from + length]);
         out.places.push(...(small?.places ?? []));
-        out.odd ||= (small?.odd ?? false) || shared > 0;
+        const samsungAt = start + media.length + 8;
+        if (added) {
+            out.kept.push(
+                ...added.kept.map(([a, b]): [number, number] => [samsungAt + a, samsungAt + b]),
+            );
+            // Theirs, if it is the picture's: all of it stays, or the photo does.
+            if (reaches !== null)
+                out.kept.push([
+                    samsungAt + added.country - 3 + reaches,
+                    samsungAt + added.country + 1 + reaches,
+                ]);
+        }
+        out.stays = cuts[1]!.length > 0;
+        out.odd ||= (small?.odd ?? false) || shared > 0 || out.stays;
+        out.odd ||= !!added && (reaches !== null || added.kept[0]![1] === added.kept[1]![0]);
         return out;
     }
     return file;
@@ -872,17 +1053,18 @@ function layouts(seed: number) {
 /* More of them, for a while: LAYOUTS=200000 bunx vitest run src/lib/images/blank-location.test.ts */
 const LAYOUTS = Number(process.env.LAYOUTS ?? 1500);
 /* Found by more: each failed without a rule nothing else needed. */
-const FOUND = [3372, 18443];
+const FOUND = [67689];
 test(`${LAYOUTS} files laid out in odd ways lose their places and nothing else`, async () => {
     let [blankedOdd, plain] = [0, 0];
     for (const index of [...FOUND, ...Array(LAYOUTS).keys()]) {
-        const { bytes, places, kept, odd } = layouts(Math.imul(index, 0x9e3779b1))();
+        const { bytes, places, kept, odd, stays } = layouts(Math.imul(index, 0x9e3779b1))();
         expect(await hasLocation(bytes), `${index}`).toBe(true);
         const blanked = await blankLocation(bytes);
         if (!odd) {
             plain++;
             expect(blanked, `${index}: an ordinary one`).not.toBeNull();
         }
+        if (stays) expect(blanked, `${index}: one in pieces`).toBeNull();
         if (!blanked) continue;
         if (odd) blankedOdd++;
         const [was, now] = [Buffer.from(bytes), Buffer.from(blanked)];

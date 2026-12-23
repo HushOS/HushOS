@@ -26,7 +26,7 @@ export type HeifExtras = {
     exif: Uint8Array | null;
 };
 
-type Box = { type: string; start: number; end: number };
+export type Box = { type: string; start: number; end: number };
 
 const NONE: HeifExtras = { icc: null, wide: false, exif: null };
 

@@ -1,8 +1,8 @@
 import { crc32 } from '@/lib/archives/zip-format';
 import { tiffParts } from './details';
-import { boxes, heifMetadata, type Span } from './heif';
+import { type Box, boxes, heifMetadata, type Span } from './heif';
 import { IPTC_PLACES, XMP_PLACES } from './location';
-import { hasLocation, samsungBlocks, XmpReader } from './photo-info';
+import { hasLocation, RDF, samsungBlocks, XmpReader } from './photo-info';
 
 /*
  * A photo's location taken out where it stands: the bytes that tell one are overwritten in a copy of the
@@ -34,8 +34,8 @@ class Stays extends Error {}
 /* What is to be written, and where: the photo itself is only read, and every part given here is a part of it. */
 class Plan {
     /* The places that were found, as they were written. */
-    readonly told: Uint8Array[] = [];
-    private readonly writes: { at: number; bytes: Uint8Array }[] = [];
+    private readonly found = new Map<string, Uint8Array>();
+    private readonly writes: { start: number; end: number; with: number | Uint8Array }[] = [];
     /* A PNG's chunks, each with its checksum to be made again. */
     private readonly chunks: Span[] = [];
     constructor(private readonly photo: Uint8Array) {}
@@ -48,42 +48,52 @@ class Plan {
         return part.byteOffset - this.photo.byteOffset;
     }
 
-    write(part: Uint8Array, bytes: Uint8Array) {
-        this.writes.push({ at: this.at(part), bytes });
+    get told() {
+        return [...this.found.values()];
     }
 
-    fill(part: Uint8Array, byte: number) {
-        this.write(part, new Uint8Array(part.length).fill(byte));
+    /* A byte all through `part`, or as many bytes as it has. */
+    write(part: Uint8Array, bytes: number | Uint8Array) {
+        const start = this.at(part);
+        this.writes.push({ start, end: start + part.length, with: bytes });
     }
 
     chunk(part: Uint8Array) {
         this.chunks.push([this.at(part), this.at(part) + part.length]);
     }
 
+    /* A place, as its bytes: not one of nothing but zeros, which are all over a file. */
+    tellBytes(bytes: Uint8Array) {
+        const told = bytes.slice(0, TOLD_MAX);
+        if (told.length >= TOLD_MIN && told.some((byte) => byte !== 0))
+            this.found.set(String.fromCharCode(...told), told);
+    }
+
     /* A name, in each of the ways a file may have it. */
     tell(value: string) {
-        const name = value.trim();
-        if (name.length < TOLD_MIN) return;
+        const name = Array.from(value.trim()).slice(0, TOLD_MAX).join('');
         const units = Array.from({ length: name.length }, (_, at) => name.charCodeAt(at));
-        this.told.push(new TextEncoder().encode(name));
-        this.told.push(Uint8Array.from(units.flatMap((unit) => [unit & 255, unit >> 8])));
-        this.told.push(Uint8Array.from(units.flatMap((unit) => [unit >> 8, unit & 255])));
+        this.tellBytes(new TextEncoder().encode(name));
+        this.tellBytes(Uint8Array.from(units.flatMap((unit) => [unit & 255, unit >> 8])));
+        this.tellBytes(Uint8Array.from(units.flatMap((unit) => [unit >> 8, unit & 255])));
         // A letter for a byte, as in older files.
-        if (units.some((unit) => unit > 127) && units.every((unit) => unit < 256))
-            this.told.push(Uint8Array.from(units));
+        if (units.every((unit) => unit < 256)) this.tellBytes(Uint8Array.from(units));
     }
 
     done() {
         const copy = this.photo.slice();
-        for (const { at, bytes } of this.writes) copy.set(bytes, at);
+        for (const { start, end, with: bytes } of this.writes)
+            if (typeof bytes === 'number') copy.fill(bytes, start, end);
+            else copy.set(bytes, start);
         for (const [start, end] of this.chunks)
             viewOf(copy).setUint32(end - 4, crc32(copy.subarray(start + 4, end - 4)));
         return copy;
     }
 }
 
-/* Shorter ones are in every photo by chance. */
+/* How many bytes of one are looked for: fewer are in every photo by chance, and more tell nothing more. */
 const TOLD_MIN = 4;
+const TOLD_MAX = 64;
 
 const ascii = (bytes: Uint8Array, at: number, length: number) =>
     String.fromCharCode(...bytes.subarray(at, at + length));
@@ -91,25 +101,36 @@ const viewOf = (bytes: Uint8Array) =>
     new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 const utf8 = new TextDecoder();
 const SPACE = 0x20;
+/* Text as UTF-8, or a letter for a byte where it isn't. */
+const words = (bytes: Uint8Array) => {
+    const read = utf8.decode(bytes);
+    return read.includes('\ufffd')
+        ? Array.from(bytes, (byte) => String.fromCharCode(byte)).join('')
+        : read;
+};
 
 const overlap = (some: readonly Span[], others: readonly Span[]) =>
     some.some(([start, end]) => others.some(([from, to]) => start < to && from < end));
 
-/* Whether any of `values` is anywhere in `bytes`: in one pass, by each one's first two bytes. */
-export function holdsAny(bytes: Uint8Array, values: readonly Uint8Array[]) {
+/* Whether any of `values`, each of TOLD_MIN bytes or more, is anywhere in `bytes`: in one pass, by its first four. */
+function holdsAny(bytes: Uint8Array, values: readonly Uint8Array[]) {
     const byStart = new Map<number, Uint8Array[]>();
+    // Most places are passed by the first two.
     const starts = new Uint8Array(0x10000);
+    const four = (from: Uint8Array, at: number) =>
+        (from[at]! << 24) | (from[at + 1]! << 16) | (from[at + 2]! << 8) | from[at + 3]!;
     for (const value of values) {
-        const start = (value[0]! << 8) | value[1]!;
-        starts[start] = 1;
-        byStart.set(start, [...(byStart.get(start) ?? []), value]);
+        starts[(value[0]! << 8) | value[1]!] = 1;
+        const same = byStart.get(four(value, 0));
+        if (same) same.push(value);
+        else byStart.set(four(value, 0), [value]);
     }
     if (byStart.size === 0) return false;
     for (let at = 0, last = bytes[0]!; at + 1 < bytes.length; at++) {
         const start = (last << 8) | (last = bytes[at + 1]!);
         if (starts[start] === 0) continue;
-        for (const value of byStart.get(start)!) {
-            let index = 2;
+        for (const value of byStart.get(four(bytes, at)) ?? []) {
+            let index = 0;
             while (index < value.length && bytes[at + index] === value[index]) index++;
             if (index === value.length) return true;
         }
@@ -135,19 +156,31 @@ function blankPicture(plan: Plan, bytes: Uint8Array, inner: boolean) {
 function blankTiff(plan: Plan, tiff: Uint8Array, inner: boolean) {
     const parts = tiffParts(tiff);
     if (!parts) throw new Stays();
-    const { places, told, others, thumbnail } = parts;
+    const { places, points, areas, others, thumbnail } = parts;
     const pictures = thumbnail ? [thumbnail] : [];
     if (overlap(places, [...others, ...pictures])) throw new Stays();
-    for (const span of places) plan.fill(tiff.subarray(...span), 0);
-    for (const span of told) {
-        const value = tiff.slice(...span);
-        // Nothing but zeros is all over a file.
-        if (value.length >= TOLD_MIN && value.some((byte) => byte !== 0)) plan.told.push(value);
-    }
+    for (const span of places) plan.write(tiff.subarray(...span), 0);
+    for (const span of points) plan.tellBytes(tiff.subarray(...span));
+    for (const span of areas) tellArea(plan, tiff.subarray(...span));
     if (!thumbnail || inner) return;
     const before = plan.count;
     blankPicture(plan, tiff.subarray(...thumbnail), true);
     if (plan.count > before && overlap(pictures, others)) throw new Stays();
+}
+
+/* An area's name, after eight bytes that say how it is written: in a way that isn't known, it can't be looked for. */
+function tellArea(plan: Plan, area: Uint8Array) {
+    const written = ascii(area, 0, 8);
+    const name = area.subarray(8);
+    // Of the two orders its letters may be in, the wrong one is a name nobody has.
+    const read =
+        written === 'ASCII\0\0\0'
+            ? [words(name)]
+            : written === 'UNICODE\0'
+              ? ['utf-16le', 'utf-16be'].map((order) => new TextDecoder(order).decode(name))
+              : null;
+    if (!read) throw new Stays();
+    for (const value of read) value.split('\0').forEach((part) => plan.tell(part));
 }
 
 /* The properties that are a place, and the words people file a photo under, which often are one ("Places|Nice"). */
@@ -157,26 +190,44 @@ const PLACES = new Map<string, readonly string[]>([
     ['http://ns.adobe.com/lightroom/1.0/', ['hierarchicalSubject', 'weightedFlatSubject']],
 ]);
 /* How high, when and how a place was found is as well, but says none by itself: not looked for elsewhere. */
-const GPS = /^GPS/;
 const EXIF_SPACE = 'http://ns.adobe.com/exif/1.0/';
+const GPS = new Set(
+    `VersionID LatitudeRef LongitudeRef AltitudeRef Altitude TimeStamp Satellites Status MeasureMode DOP
+    SpeedRef Speed TrackRef Track ImgDirectionRef ImgDirection MapDatum DestLatitudeRef DestLongitudeRef
+    DestBearingRef DestBearing DestDistanceRef DestDistance ProcessingMethod DateStamp Differential
+    HPositioningError`
+        .split(/\s+/)
+        .map((name) => `GPS${name}`),
+);
+/* What RDF says of its own writing, which is no value of a property. */
+const RDF_SHAPE = ['about', 'ID', 'nodeID', 'parseType', 'datatype'];
+const isShape = ({ space, name }: { space: string; name: string }) =>
+    (space === RDF && RDF_SHAPE.includes(name)) ||
+    (space === 'http://www.w3.org/XML/1998/namespace' && name === 'lang');
+/* More than any camera or program writes, and what is planned for is held in memory. */
+const PACKET_MAX = 1024 * 1024;
 
 /* XMP: each property that is a place becomes spaces, an element with all that is in it. */
 function blankXmp(plan: Plan, packet: Uint8Array) {
+    if (packet.length > PACKET_MAX) throw new Stays();
     // A letter for a byte, so that where it is in the text is where it is in the packet.
     const reader = new XmpReader(new TextDecoder('latin1').decode(packet));
     if (!reader.names()) throw new Stays();
     let past = 0;
+    // The values are in the packet's order as well: each is come to once.
+    let next = 0;
     for (const { space, name, start, end } of reader.parts.sort((a, b) => a.start - b.start)) {
         const names = PLACES.get(space)?.includes(name) ?? false;
-        if (start < past || !(names || (space === EXIF_SPACE && GPS.test(name)))) continue;
+        if (start < past || !(names || (space === EXIF_SPACE && GPS.has(name)))) continue;
         past = end;
-        const part = packet.subarray(start, end);
-        plan.fill(part, SPACE);
-        if (names)
-            for (const value of valuesIn(utf8.decode(part))) {
-                plan.tell(value);
-                plan.tell(unescaped(value));
-            }
+        plan.write(packet.subarray(start, end), SPACE);
+        for (; next < reader.values.length && reader.values[next]!.start < end; next++) {
+            const value = reader.values[next]!;
+            if (!names || value.start < start || isShape(value)) continue;
+            const said = utf8.decode(packet.subarray(value.start, value.end));
+            plan.tell(said);
+            plan.tell(unescaped(said));
+        }
     }
 }
 
@@ -194,14 +245,6 @@ const unescaped = (text: string) =>
         const code = hex ? parseInt(hex, 16) : Number(decimal);
         return code <= 0x10ffff ? String.fromCodePoint(code) : all;
     });
-
-/* What a property says, in an attribute or between tags, without what is about its writing. */
-const valuesIn = (xml: string) => [
-    ...[...xml.matchAll(/([\w.:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)]
-        .filter(([, name]) => !/^(?:xmlns|xml|rdf)(?::|$)/.test(name!))
-        .map(([, , double, single]) => double ?? single!),
-    ...[...xml.matchAll(/>([^<]+)</g)].map(([, text]) => text!),
-];
 
 /* Photoshop's resources: IPTC, and a thumbnail. */
 function blankPhotoshop(plan: Plan, resources: Uint8Array, inner: boolean) {
@@ -239,9 +282,7 @@ function blankIptc(plan: Plan, records: Uint8Array) {
         const record = records.subarray(at, at + 5 + size);
         if (record[1] === 2 && IPTC_PLACES.has(record[2]!)) {
             found = true;
-            // UTF-8, or a letter for a byte.
-            const [name, words] = [record.subarray(5), utf8.decode(record.subarray(5))];
-            plan.tell(words.includes('\ufffd') ? String.fromCharCode(...name) : words);
+            plan.tell(words(record.subarray(5)));
         } else kept.push(record);
         at += record.length;
     }
@@ -260,7 +301,7 @@ function blankIptc(plan: Plan, records: Uint8Array) {
 function blankSamsung(plan: Plan, tail: Uint8Array) {
     for (const { kind, name, value } of samsungBlocks(tail) ?? [])
         if (kind === 0x0aa1_0000 && name === 'MCC_Data' && /^\d{3}$/.test(ascii(value, 0, 4)))
-            plan.fill(value, 0);
+            plan.write(value, 0);
 }
 
 /* The files */
@@ -359,33 +400,36 @@ function blankWebp(plan: Plan, bytes: Uint8Array) {
 /*
  * The EXIF and XMP a HEIF lists, wherever in the file they are, and what a Samsung phone adds. One that is
  * written must be in the box that holds what is listed, and no byte of it in another item: a picture's, a
- * thumbnail's, a gain map's.
+ * thumbnail's, a gain map's. One in several pieces stays.
  */
 function blankHeif(plan: Plan, bytes: Uint8Array) {
     const listed = heifMetadata(bytes, 0, bytes.length);
     const outer = boxes(bytes, viewOf(bytes), 0, bytes.length);
     if (!listed?.whole || !listed.extents || !outer) throw new Stays();
     const media = outer.filter((box) => box.type === 'mdat');
+    /* What `blank` writes in `own`, a part of the file in one of `among`. */
+    const apart = (own: Span, among: readonly Box[], blank: () => void) => {
+        const before = plan.count;
+        blank();
+        if (plan.count === before) return;
+        const inside = among.some(({ start, end }) => start <= own[0] && own[1] <= end);
+        const others = listed.extents!.filter((extent) => extent !== own);
+        if (!inside || overlap([own], others)) throw new Stays();
+    };
     for (const { type, isXmp, spans } of listed.items) {
         if (type !== 'Exif' && !isXmp) continue;
-        // What is in more pieces is read of the first alone, and then again with the rest.
-        const [span] = spans ?? [];
-        if (!span) throw new Stays();
+        const [span, ...more] = spans ?? [];
+        if (!span || more.length) throw new Stays();
         const body = bytes.subarray(...span);
-        const before = plan.count;
-        if (isXmp) blankXmp(plan, body);
         // Where the block starts, past what is before it.
-        else
-            blankTiff(
-                plan,
-                body.subarray(4 + (body.length < 4 ? 0 : viewOf(body).getUint32(0))),
-                false,
-            );
-        if (plan.count === before) continue;
-        const inside = media.some(({ start, end }) => start <= span[0] && span[1] <= end);
-        const others = listed.extents.filter((extent) => extent !== span);
-        if (!inside || overlap([span], others)) throw new Stays();
+        const block = 4 + (body.length < 4 ? 0 : viewOf(body).getUint32(0));
+        apart(span, media, () =>
+            isXmp ? blankXmp(plan, body) : blankTiff(plan, body.subarray(block), false),
+        );
     }
     for (const box of outer)
-        if (box.type === 'sefd') blankSamsung(plan, bytes.subarray(box.start, box.end));
+        if (box.type === 'sefd')
+            apart([box.start, box.end], [box], () =>
+                blankSamsung(plan, bytes.subarray(box.start, box.end)),
+            );
 }

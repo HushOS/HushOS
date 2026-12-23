@@ -326,16 +326,19 @@ class Block {
     /* `tiffParts`, of a block's own directories. */
     parts(first: Directory, exif: Directory, gps: Directory) {
         const places: Span[] = gps.entries.length ? [[gps.start, gps.end]] : [];
-        const told: Span[] = [];
+        const points: Span[] = [];
+        const areas: Span[] = [];
         for (const entry of gps.entries) {
             const span = this.span(entry);
             if (span[1] > this.bytes.length) throw new Unreadable();
             places.push(span);
-            // The area's name comes after eight bytes that say how it is written.
-            if (entry.tag === AREA_NAME) told.push([span[0] + 8, Math.max(span[0] + 8, span[1])]);
-            else if (POINT.includes(entry.tag)) told.push(span);
+            if (entry.tag === AREA_NAME) areas.push(span);
+            // Degrees, minutes and seconds.
+            else if (POINT.includes(entry.tag) && span[1] - span[0] > 24) throw new Unreadable();
+            else if (POINT.includes(entry.tag)) points.push(span);
         }
         const second = this.second(first);
+        if (!second && this.next(first) !== 0) throw new Unreadable();
         const others: Span[] = [[0, 8]];
         for (const directory of [first, exif, second, this.pointed(exif, INTEROP_POINTER)]) {
             if (!directory?.entries.length) continue;
@@ -348,7 +351,13 @@ class Block {
                 others.push(this.span(entry));
             }
         }
-        return { places, told, others, thumbnail: this.thumbnailSpan(first) };
+        return {
+            places: once(places),
+            points,
+            areas,
+            others,
+            thumbnail: this.thumbnailSpan(first),
+        };
     }
 
     /* Where an entry's value is, in the entry or where that points: it may be past the end of the block. */
@@ -544,13 +553,27 @@ export function readDetails(source: Uint8Array | null): PhotoDetails | null {
     }
 }
 
+/* The same bytes as so few spans, in order. */
+function once(spans: readonly Span[]) {
+    const out: Span[] = [];
+    for (const [start, end] of [...spans].sort((a, b) => a[0] - b[0])) {
+        if (start === end) continue;
+        const last = out.at(-1);
+        if (last && start <= last[1]) out[out.length - 1] = [last[0], Math.max(last[1], end)];
+        else out.push([start, end]);
+    }
+    return out;
+}
+
 /*
- * What each part of a block is: `places`, its GPS directory and all that points at; `told`, among them the
- * latitudes, the longitudes and the area's name; `others`, its header, every other directory and what those
- * point at; `thumbnail`, which may have a place of its own. Null for a block `readDetails` can't read, or one
- * where that can't be said of every part: a value of no type there is, or one that says where to look on.
+ * What each part of a block is: `places`, its GPS directory and all that points at, no byte twice; among them
+ * `points`, the latitudes and longitudes, and `areas`, an area's name with how it is written; `others`, its
+ * header, every other directory and what those point at; `thumbnail`, which may have a place of its own. Null
+ * for a block `readDetails` can't read, or one where that can't be said of every part: a value of no type
+ * there is, or one that says where to look on.
  */
 export function tiffParts(source: Uint8Array) {
+    if (source.length > SOURCE_MAX) return null;
     try {
         const block = new Block(source);
         const first = block.directory(block.u32(4));
