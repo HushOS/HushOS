@@ -1,0 +1,84 @@
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/CatalogueFeedTests.swift
+  s_4677cab5ae2f49::t_51552a38c739c5 1184-1202
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyTagsTest.kt
+  s_4677cab5ae2f49::t_54c98d046fa418 111
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_721a6d8375de8a 1441,1579-1590,1592-1595
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyTagsTests.swift
+  s_4677cab5ae2f49::t_03bc7dcc43bb31 54-56
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/DeviceApprovalUi.kt
+  s_4677cab5ae2f49::t_7220251cbfafdc 73,654-655,658-659,670-671,684-696
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Tags.swift
+  s_4677cab5ae2f49::t_01e19138e18ac4 182-188,194,201,205,210-212,214-215,265,271,275,302,310,313,317,326,328-330,342,371,377-379,386,396,400,404-406,415
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/TagsScreen.kt
+  s_4677cab5ae2f49::t_284cb592db39c3 133-134
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_ceca526d238767 433,602
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_511cbf7a0d9fa9 344-345,1623-1624
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/DeviceApproval.swift
+  s_4677cab5ae2f49::t_e511e19bf067e9 857-858,860-861,869-870,894-904,907
+apps/ios/App/Drive/ActionSheets.swift
+  s_4677cab5ae2f49::t_1ab280ca2371b6 947
+  s_4677cab5ae2f49::t_58d3dec93c2224 848,855,912,940
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_0bf6ae3e1d8f77 183-224
+  s_4677cab5ae2f49::t_b3f62ec5aa7411 699
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Catalogue.kt
+  s_4677cab5ae2f49::t_5797cc9c9dcbcd 73-74,86-91,383,385,470,518,523-532,588-589
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Catalogue.swift
+  s_4677cab5ae2f49::t_e3cbf8f96458a4 381,490,910-912
+apps/ios/App/Drive/TagsView.swift
+  s_4677cab5ae2f49::t_79b5e4698001cf 61-62
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Tags.kt
+  s_4677cab5ae2f49::t_37fac9561be939 161-163,171,176,183,185,187,199,202,208
+apps/ios/App/Account/DevicesView.swift
+  s_4677cab5ae2f49::t_eb958ad07751a1 79-81
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/TrashPlaceTests.swift
+  s_4677cab5ae2f49::t_62266a7a9226da 135-146
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_e45c9b42a7beb2 362,569-570
+apps/ios/App/Account/TwoStepPages.swift
+  s_4677cab5ae2f49::t_daff9d06b7eba2 62-67,152
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_86bef5efb03a50 371,373
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/TagsTests.swift
+  s_4677cab5ae2f49::t_7d30ad2744c35c 48-49,51,54,60,71
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_822e5e4b2714c7 839,843
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_4677cab5ae2f49::t_619af06fa6ce6a 857-858,866
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_4677cab5ae2f49::t_7a83cd9e33203b 995-996,1010,1012,1027,1034,1039-1040,1045,1049,1062
+  s_4677cab5ae2f49::t_af2448ffc70c28 1064
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_549413431d3391 158-159
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/TrashPlace.swift
+  s_4677cab5ae2f49::t_28d3f2d9aeed31 105-106
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_239672ed367703 418-424,894,3051-3056,3062,3734-3738
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_367159ab5c6622 1785,1843,1848-1850,3408-3412
+  s_4677cab5ae2f49::t_48e17806d8cc1c 1822
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_ddfb38299becbc 3290
+  s_4677cab5ae2f49::t_f47495ad0cf464 1448,1623,1625,1627-1628,3238,3241-3245,5569-5570,5572
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/DeviceFirstTest.kt
+  s_4677cab5ae2f49::t_c5e3e6009b14fc 143-196
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b4e28b3251d19d2433f1ac15339dae3620dbe4ad",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
