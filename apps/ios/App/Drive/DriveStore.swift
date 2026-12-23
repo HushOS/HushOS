@@ -2361,7 +2361,9 @@ final class DriveStore {
         let cut = clip.cut
         // What is already here stays as it is; only the rest comes over.
         let items = clip.items.filter { $0.node.parentId != folder }
-        for item in items {
+        // Named together, by what is there before the first lands: a photo and its video keep one name.
+        let naming = cut ? nil : Task { try await vault.copyNames(items.map(\.name), in: folder) }
+        for (index, item) in items.enumerated() {
             let across = (try? await vault.movesAcross(item.id, to: folder)) ?? false
             // A cut into or out of someone's share is refused before anything is read: Copy is the route there.
             if cut, across, !((try? await vault.mayMove(item.id, to: folder)) ?? true) {
@@ -2379,7 +2381,7 @@ final class DriveStore {
                 let ticket = begin(.copy, item.name)
                 var why: String?
                 if !across {
-                    let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.copy(item.id, to: folder) }
+                    let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.copy(item.id, to: folder, name: naming?.value[index]) }
                     finish(ticket, failed: !ok, message: why)
                 } else if cut {
                     // Between one's own files and a family folder: uploaded under the destination's keys, the server deleting the
@@ -2399,7 +2401,7 @@ final class DriveStore {
                 } else {
                     // Signed by what the original verified as: someone's share is vouched for only from a checked contact, a family
                     // folder's file only as its member list judges it.
-                    let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.copyAcross(item.id, to: folder) { fraction in Task { @MainActor in self.progress(ticket, fraction) } } }
+                    let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.copyAcross(item.id, to: folder, name: naming?.value[index]) { fraction in Task { @MainActor in self.progress(ticket, fraction) } } }
                     finish(ticket, failed: !ok, message: why)
                 }
             }

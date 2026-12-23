@@ -1887,7 +1887,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         familyTarget(held.node.workspaceId)
         val source = servedNow(held)
         // Under a name free where it lands (the web's nextName): two "Trips" side by side can't be told apart.
-        val taken = listedNow(parent.id, parent.node.workspaceId).rows.map { it.name.lowercase() }.toSet()
+        val taken = listedNow(parent.id, parent.node.workspaceId).rows.map { it.name }.toSet()
         moveTree(source, parent.id, UploadNames.freeName(source.name, taken), HashSet(), progress)
     }
 
@@ -3529,6 +3529,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val node = api.move(id, item.node.workspaceId, parent.id, wrapped)
         // Both listings change: the folder it left and the one it entered.
         return adoptWritten(node.keepingVersionOf(item), key, item.metadata, item.node.workspaceId, id).also { foldersChanged(listOf(item.node.parentId, parent.id)) }
+    }
+
+    /* What copies of these are called in a folder, in that order: "name (copy)" where a name is taken there (`copy_names`). */
+    fun copyNames(names: List<String>, folderId: String): List<String> {
+        val folder = resolve(folderId)
+        return com.hushos.core.copyNames(names, listedNow(folder.id, folder.node.workspaceId).rows.map { it.name })
     }
 
     /*

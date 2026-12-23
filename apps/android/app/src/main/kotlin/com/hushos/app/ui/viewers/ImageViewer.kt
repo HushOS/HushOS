@@ -1,5 +1,6 @@
 package com.hushos.app.ui.viewers
 
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.drive.Leaving
 import android.graphics.ImageDecoder
 import androidx.activity.compose.BackHandler
@@ -27,7 +28,6 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton

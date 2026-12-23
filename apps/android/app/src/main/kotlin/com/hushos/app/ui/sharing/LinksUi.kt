@@ -1,5 +1,6 @@
 package com.hushos.app.ui.sharing
 
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.drive.leaving
 import androidx.compose.runtime.retain.retain
 import android.content.Context
@@ -57,7 +58,6 @@ import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu

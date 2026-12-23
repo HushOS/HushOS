@@ -57,10 +57,12 @@ import com.google.android.gms.common.GoogleApiAvailability
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+import com.hushos.app.data.transfers.UploadNames
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.LocalFootBars
 import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.sharing.names
+import com.hushos.core.FreeNames
 import com.hushos.tokens.AlpineSpace
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -81,7 +83,7 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var newFolder by rememberSaveable { mutableStateOf<String?>(null) }
-    val taken = (folderId?.let { state.folders[it] } ?: emptyList()).map { it.name.lowercase() }.toSet()
+    val taken = (folderId?.let { state.folders[it] } ?: emptyList()).map { UploadNames.key(it.name) }.toSet()
     // Same-name uploads, picked files and picked folders alike: asked one file at a time, each by
     // its own uri (two picks can share a name); Keep both then names them all in one dialog.
     // Cancel adds none of those; the files with free names have gone already.
@@ -107,7 +109,7 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
         if (uris.isEmpty()) return
         model.intoFolder(folderId) { into ->
             val children = model.state.value.folders[into].orEmpty()
-            val names = children.map { it.name.lowercase() }.toMutableSet()
+            val names = children.map { UploadNames.key(it.name) }.toMutableSet()
             val pick = DriveViewModel.Pick(model.currentVault)
             val (free, found) = model.sortPicked(uris.map { it to (model.displayName(it) ?: "file") }, into, folderName, children, names, pick)
             ask(found, mapOf(into to names))
@@ -197,17 +199,18 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
             cancel = { model.uploadAnswered(skipped(clashes)); clashes = emptyList(); answers = emptyMap() },
         ) { choice, forAll ->
             // Keep both takes the next free name in that folder, so two copies never get the same one.
-            var names = claimed
+            val free = HashMap<String, FreeNames>()
+            val names = HashMap<String, MutableSet<String>>()
             var given = answers
             for (clash in listOf(asked) + if (forAll) left else emptyList()) {
                 var name = clash.name
                 if (choice == DriveViewModel.Conflict.KEEP_BOTH) {
-                    name = model.freeName(clash.name, names[clash.folderId].orEmpty())
-                    names = names + (clash.folderId to names[clash.folderId].orEmpty() + name.lowercase())
+                    name = free.getOrPut(clash.folderId) { FreeNames(claimed[clash.folderId].orEmpty().toList()) }.next(clash.name)
+                    names.getOrPut(clash.folderId, ::HashSet).add(UploadNames.key(name))
                 }
                 given = given + (clash.uri to (choice to name))
             }
-            claimed = names
+            claimed = claimed + names.mapValues { (folder, more) -> claimed[folder].orEmpty() + more }
             answers = given
             if (clashes.all { it.uri in given }) {
                 val keep = clashes.filter { given.getValue(it.uri).first == DriveViewModel.Conflict.KEEP_BOTH }
@@ -240,12 +243,12 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
             title = { Text("New folder") },
             text = {
                 Column {
-                    val clash = draft.trim().lowercase() in taken
+                    val clash = UploadNames.key(draft.trim()) in taken
                     OutlinedTextField(value = draft, onValueChange = { newFolder = it }, singleLine = true, label = { Text("Name") }, isError = clash,
                         supportingText = if (clash) ({ Text("“${draft.trim()}” is already in this folder. Try another name.") }) else null)
                 }
             },
-            confirmButton = { TextButton(enabled = draft.isNotBlank() && draft.trim().lowercase() !in taken, onClick = { model.intoFolder(folderId) { model.createFolder(draft.trim(), it) }; newFolder = null }) { Text("Create") } },
+            confirmButton = { TextButton(enabled = draft.isNotBlank() && UploadNames.key(draft.trim()) !in taken, onClick = { model.intoFolder(folderId) { model.createFolder(draft.trim(), it) }; newFolder = null }) { Text("Create") } },
             dismissButton = { TextButton(onClick = { newFolder = null }) { Text("Cancel") } },
         )
     }
@@ -311,8 +314,8 @@ private fun KeepBothDialog(entries: List<KeepEntry>, names: Map<Uri, String>, ta
     fun problem(entry: KeepEntry): String? {
         val name = names[entry.uri].orEmpty().trim()
         if (name.isEmpty()) return "Enter a name."
-        if (name.lowercase() in taken[entry.folderId].orEmpty()) return "“$name” is already here too. Try another name."
-        val twice = entries.any { it.uri != entry.uri && it.folderId == entry.folderId && names[it.uri].orEmpty().trim().equals(name, ignoreCase = true) }
+        if (UploadNames.key(name) in taken[entry.folderId].orEmpty()) return "“$name” is already here too. Try another name."
+        val twice = entries.any { it.uri != entry.uri && it.folderId == entry.folderId && UploadNames.key(names[it.uri].orEmpty().trim()) == UploadNames.key(name) }
         return if (twice) "Another file going here has this name." else null
     }
     val folders = entries.map { it.folderId }.distinct().size

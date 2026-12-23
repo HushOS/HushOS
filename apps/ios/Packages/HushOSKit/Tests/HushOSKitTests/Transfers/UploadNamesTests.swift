@@ -35,9 +35,39 @@ struct UploadNamesTests {
         #expect(placed == [.free("Day 1")])
     }
 
+    /* A Mac writes "é" as two letters; what is there may have it as one. Compared by their bytes: Swift calls the two equal. */
+    @Test func aNameInAnotherSpellingIsTheSameName() {
+        let (composed, apart) = ("caf\u{e9}.txt", "cafe\u{301}.txt")
+        var taken: [String] = []
+        #expect(UploadNames.place([apart], existingFiles: [composed], taken: &taken) == [.clash])
+        #expect(UploadNames.place([composed, apart], existingFiles: [], taken: &taken) == [.free(composed), .free("cafe\u{301} (2).txt")])
+        guard case let .free(given) = UploadNames.place([apart], existingFiles: [], taken: &taken)[0] else { Issue.record("asked"); return }
+        #expect(Array(given.utf8) == Array(apart.utf8))
+    }
+
+    /* The core's key, not Swift's lower case, which ends the first word in another letter than the second. */
+    @Test func aNameIsComparedAsTheCoreComparesIt() {
+        var taken: [String] = []
+        #expect(UploadNames.place(["ΟΔΟΣ"], existingFiles: ["οδος"], taken: &taken) == [.clash])
+        #expect(UploadNames.place(["οδος", "ΟΔΟΣ"], existingFiles: [], taken: &taken) == [.free("οδος"), .free("ΟΔΟΣ (2)")])
+    }
+
+    /* Thousands of picks, half of one name, and ones that take a number themselves. */
+    @Test func manyPicksOfOneNameEachGetTheirOwn() {
+        var taken: [String] = []
+        let placed = UploadNames.place((0 ..< 5_000).map { $0.isMultiple(of: 2) ? "Photo.jpg" : "Photo (\($0)).jpg" }, existingFiles: [], taken: &taken)
+        #expect(placed.count == 5_000 && Set(taken.map { $0.lowercased() }).count == 5_000)
+    }
+
     @Test func freeNamesCountUpAndKeepTheExtension() {
         #expect(UploadNames.freeName("report.pdf", among: []) == "report.pdf")
         #expect(UploadNames.freeName("report.pdf", among: ["Report.PDF", "report (2).pdf"]) == "report (3).pdf")
         #expect(UploadNames.freeName("README", among: ["README"]) == "README (2)")
+    }
+
+    /* A name of 255 letters is cut for its number, or no try of it would be a name the core takes. */
+    @Test func aNextFreeNameStaysWithinTheLimit() {
+        let name = String(repeating: "😀", count: 251) + ".txt"
+        #expect(UploadNames.freeName(name, among: [name]) == String(repeating: "😀", count: 247) + " (2).txt")
     }
 }

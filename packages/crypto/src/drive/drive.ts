@@ -198,6 +198,13 @@ export function wellFormed(text: string) {
     return text.replace(/[\uD800-\uDFFF]/gu, '\uFFFD');
 }
 
+/*
+ * What two names in a folder are compared by, everywhere: no matter their case, nor whether "é" is written
+ * as one letter or, as Macs write it, as two. Of the whole name: a letter may be written another way at the
+ * end of a word (Σ). Names themselves stay as they were written.
+ */
+export const nameKey = (name: string) => name.normalize('NFC').toLowerCase().normalize('NFC');
+
 export function checkName(name: string) {
     if (typeof name !== 'string') throw new CryptoError('Enter a name.');
     const points = Array.from(name).length;

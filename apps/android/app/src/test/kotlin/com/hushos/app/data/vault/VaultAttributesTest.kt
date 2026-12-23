@@ -277,6 +277,14 @@ class VaultAttributesTest {
         assertEquals(attrs("g"), server.record(made.id).attributes)
     }
 
+    /* What Paste asks before the first copy lands: two files of one name side by side can't be told apart. */
+    @Test
+    fun copiesAreNamedByWhatTheFolderHoldsNow() {
+        assertEquals(listOf("g.txt", "f (copy).txt"), vault.copyNames(listOf("g.txt", "f.txt"), a))
+        vault.copy(g, a)
+        assertEquals(listOf("G (copy).txt", "G (copy).mov"), vault.copyNames(listOf("G.txt", "G.mov"), a))
+    }
+
     @Test
     fun aCopiedFolderTreeKeepsEachRecordsOwnAttributes() {
         val made = vault.copy(a, b, "A copy")
