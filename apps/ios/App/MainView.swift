@@ -61,9 +61,25 @@ struct MainView: View {
         }
     }
 
+    /* This version is no longer served (AppUpdate), and `UpdateView` stands in the tabs' place. */
+    @State private var updating = false
+    private var updateOwed: Bool { model.vault.map { UpdateOwed.shared.of($0.api.session.origin) } ?? false }
+
+    /*
+     * Whether the tabs may go now: with them goes whatever they show over themselves (an editor's unsaved text, a sheet), and new
+     * recovery words that nothing can show again. Until then those stay, and the screen comes once they are closed.
+     */
+    private var nothingOpen: Bool {
+        guard store?.editorOpen != true, !model.ownChange.mutesSessionEnd else { return false }
+        return !UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController?.presentedViewController }
+            .contains { !($0 is UISearchController) }
+    }
+
     var body: some View {
         Group {
-            if let store {
+            if let store, updating {
+                UpdateView().environment(store).environment(model).modifier(ProblemAlerts(store: store, updateOwed: updateOwed))
+            } else if let store {
                 withTransfersAccessory(store, TabView(selection: $tab) {
                     Tab("Home", systemImage: "house", value: MainTab.home) {
                         HomeView(appeared: appeared).environment(store)
@@ -235,7 +251,7 @@ struct MainView: View {
                 .alert("That page is only on the web.", isPresented: $webOnly) {
                     Button("OK", role: .cancel) {}
                 }
-                .modifier(ProblemAlerts(store: store))
+                .modifier(ProblemAlerts(store: store, updateOwed: updateOwed))
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Alpine.ground)
             }
@@ -248,12 +264,26 @@ struct MainView: View {
         // Notifications, asked once per account once this screen settles (after a sign-in, a sign-up's words, or the
         // first start of a build that asks), never over a sheet or dialog. Again for each session the screen shows.
         .task(id: model.vault.map(ObjectIdentifier.init)) { await PhonePush.shared.askOnce() }
+        .task(id: updateOwed) {
+            while updateOwed, !updating, !Task.isCancelled {
+                if store != nil, nothingOpen { updating = true } else { try? await Task.sleep(for: .milliseconds(400)) }
+            }
+            if !updateOwed { updating = false }
+            // Said by the screen, and not once more by an alert when the tabs are back.
+            if store?.error == AppUpdate.words { store?.error = nil }
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active, let origin = model.vault?.api.session.origin else { return }
+            await UpdateOwed.shared.look(origin)
+        }
         // Signed out or removed under the question: it never comes back for an account that's gone.
         .onDisappear { PhonePush.shared.offer = nil }
         // A new vault (a sign-in again after Change password or Rotate account key ended the old session)
         // replaces the store's in place: the old one's session is dead and its keys may be too.
         .task(id: model.vault.map(ObjectIdentifier.init)) {
             guard let vault = model.vault else { return }
+            // Known from an earlier start: no tab shows first.
+            if store == nil { updating = updateOwed }
             if let store { await store.adopt(vault) } else { store = DriveStore(vault: vault) }
             // Another session: what the last one was asked to approve is not this one's.
             Task { await ApprovalInbox.shared.load() }
@@ -309,19 +339,15 @@ extension View {
     }
 }
 
-/* What an action's error says, and the way to the update when this version is no longer served. */
+/* What an action's error says. That this version is no longer served has a screen of its own (UpdateView). */
 private struct ProblemAlerts: ViewModifier {
     let store: DriveStore
+    let updateOwed: Bool
+    private var said: Bool { store.error == DriveStore.sessionEnded || (updateOwed && store.error == AppUpdate.words) }
 
     func body(content: Self.Content) -> some View {
         content
-            .alert("Update HushOS", isPresented: Binding(get: { store.error == AppUpdate.words }, set: { if !$0 { store.error = nil } })) {
-                Button("Not now", role: .cancel) { store.error = nil }
-                Button("Update") { store.error = nil; UIApplication.shared.open(AppUpdate.page) }
-            } message: {
-                Text(AppUpdate.words)
-            }
-            .alert("That didn’t work", isPresented: Binding(get: { store.error != nil && store.error != DriveStore.sessionEnded && store.error != AppUpdate.words }, set: { if !$0 { store.error = nil } })) {
+            .alert("That didn’t work", isPresented: Binding(get: { store.error != nil && !said }, set: { if !$0 { store.error = nil } })) {
                 Button("OK") { store.error = nil }
             } message: {
                 Text(store.error ?? "")

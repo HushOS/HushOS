@@ -2216,8 +2216,21 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* The app came to the front: changes are picked up now rather than at the next tick. */
+    /*
+     * The app starts or comes to the front: a server that no longer served this version is asked again, and what waited for that
+     * goes on once it does (AppUpdate, TransferQueue.goOn).
+     */
+    suspend fun askAboutUpdate() {
+        val origin = vault?.api?.session?.origin ?: return
+        withContext(Dispatchers.IO) {
+            com.hushos.app.data.platform.AppUpdate.ask(origin)
+            runCatching { com.hushos.app.data.TransferQueue.goOn(context) }
+        }
+    }
+
     fun onForeground() = viewModelScope.launch {
         if (state.value.gate != Gate.SIGNED_IN || vault == null) return@launch
+        askAboutUpdate()
         sync(quiet = true)
         refreshKeptFolders(withShares = true)
         // Someone checked on another device counts here too once the app is back.

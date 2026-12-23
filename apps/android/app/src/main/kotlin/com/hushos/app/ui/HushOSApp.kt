@@ -184,16 +184,30 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
         Gate.CHECKING -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingIndicator() }
         Gate.SIGNED_OUT -> Noticed(model, state) { FormColumn { if (state.accountDeleted) AccountDeletedScreen(onDone = model::clearSignedOut) else SignInScreen(model, state) } }
         Gate.SIGNED_IN -> {
+            // This version is no longer served (AppUpdate): asked again whenever the app comes to the front, and nothing else is.
+            val changes by com.hushos.app.data.platform.AppUpdate.changes.collectAsStateWithLifecycle()
+            val origin = model.currentVault?.api?.session?.origin
+            val owed = remember(changes, origin) { origin != null && com.hushos.app.data.platform.AppUpdate.owed(origin) }
             // While the app is on screen the lists follow the server, as the web's feed does; in the background nothing polls.
             val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-            LaunchedEffect(lifecycle) {
+            LaunchedEffect(lifecycle, owed) {
                 lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                    if (owed) { model.askAboutUpdate(); return@repeatOnLifecycle }
                     // Back in front: kept folders (shared ones too) are looked at now, not at the next tick.
                     model.onForeground()
                     while (true) { kotlinx.coroutines.delay(10_000); model.liveSync() }
                 }
             }
-            Main(model, state)
+            // Its screen takes the tabs' place once nothing is open over them: an editor, or a sheet, dialog or menu (each a
+            // window of its own, which has the focus). Known from an earlier start, it comes first.
+            var updating by rememberSaveable(origin) { mutableStateOf(owed) }
+            val alone = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused && state.editing == null && state.editingImage == null
+            LaunchedEffect(owed, alone) {
+                if (!owed) updating = false else if (alone) updating = true
+            }
+            // Said by the screen, and not by an alert too.
+            LaunchedEffect(owed, state.error) { if (owed && state.error == com.hushos.app.data.platform.Problems.OUTDATED) model.clearError() }
+            if (updating) Noticed(model, state) { UpdateScreen(model, state) } else Main(model, state)
         }
     }
     // A session that ended on its own gets its own words, not "Something went wrong".
@@ -240,12 +254,8 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
         AlertDialog(
             onDismissRequest = model::clearError,
             confirmButton = {
-                when (problem.way) {
-                    null -> TextButton(onClick = model::clearError) { Text("OK") }
-                    com.hushos.app.data.platform.Problem.Way.UPDATE -> TextButton(onClick = { model.clearError(); model.openStore() }) { Text("Update") }
-                }
+                TextButton(onClick = model::clearError) { Text("OK") }
             },
-            dismissButton = if (problem.way == null) null else ({ TextButton(onClick = model::clearError) { Text("Not now") } }),
             title = { Text(problem.title) },
             text = { Text(problem.body) },
         )

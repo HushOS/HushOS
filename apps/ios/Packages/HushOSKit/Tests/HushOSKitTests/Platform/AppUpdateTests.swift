@@ -1,0 +1,91 @@
+import Foundation
+import Testing
+@testable import HushOSKit
+
+/* What raises "Update HushOS" over the whole app, and what takes it back. */
+@Suite struct AppUpdateTests {
+    private static let refusal = (426, #"{"message":"Update HushOS to keep using it.","code":"unsupported"}"#)
+    private static let served = (401, #"{"message":"Sign in to open Drive."}"#)
+
+    private func origin() -> String { "http://\(UUID().uuidString.lowercased()).test" }
+    private func api(_ origin: String) -> DriveAPI {
+        DriveAPI(session: .init(origin: origin, token: "t", userId: "u"), configuration: AnswerProtocol.configuration)
+    }
+    private func ask(_ origin: String, _ answer: (Int, String)?) async {
+        AnswerProtocol.answers.set(origin, answer)
+        await AppUpdate.ask(origin, transport: AnswerProtocol.configuration)
+    }
+
+    /*
+     * Fails if the drive's refusal, or a family read's, leaves the person at screens that can't load, or if one server's says
+     * anything about another. A family's write, or something in front of the server, never takes the app away.
+     */
+    @Test func onlyTheServersOwnRefusalOfTheVersionRaisesIt() async {
+        let drive = origin(), family = origin(), write = origin(), proxy = origin()
+        for each in [drive, family, write] { AnswerProtocol.answers.set(each, Self.refusal) }
+        AnswerProtocol.answers.set(proxy, (426, "<html>Upgrade required</html>"))
+        _ = try? await api(drive).workspace()
+        _ = try? await GroupsAPI(drive: api(family)).listGroups()
+        _ = try? await GroupsAPI(drive: api(write)).acceptInvitation(String(repeating: "A", count: 43))
+        _ = try? await api(proxy).workspace()
+        #expect([drive, family, write, proxy].map(AppUpdate.owed) == [true, true, false, false])
+    }
+
+    /*
+     * Asked again: only an answer the server gives to a version it serves ends it. Fails if no network, a server in trouble or a
+     * hotel's sign-in page brings back screens that can't load, or if the app stays shut once the server answers. The session never
+     * goes along, so no answer can end it.
+     */
+    @Test func itStaysUntilTheServerAnswersThisVersion() async {
+        let here = origin()
+        AnswerProtocol.answers.set(here, Self.refusal)
+        _ = try? await api(here).workspace()
+        for (answer, stays) in [(nil, true), (Self.refusal, true), ((503, #"{"message":"Unavailable"}"#), true), ((401, "<html>Sign in to the Wi-Fi</html>"), true),
+                                ((200, "<html></html>"), true), (Self.served, false)] as [((Int, String)?, Bool)] {
+            await ask(here, answer)
+            #expect(AppUpdate.owed(here) == stays, "\(String(describing: answer))")
+            #expect(AnswerProtocol.answers.cookie(here) == nil)
+        }
+    }
+
+    /* Fails if the updated app opens on the screen that asks for the update. */
+    @Test func theUpdatedAppOwesNothing() async {
+        let here = origin()
+        AnswerProtocol.answers.set(here, Self.refusal)
+        _ = try? await api(here).workspace()
+        #expect(AppUpdate.owed(here))
+        AppGroup.defaults.set("ios/0.0.1", forKey: "update-owed:\(here)")
+        #expect(!AppUpdate.owed(here))
+    }
+}
+
+/* Answers each server with what a test set for it; none set is no network. */
+private final class AnswerProtocol: URLProtocol {
+    final class Answers: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [String: (Int, String)] = [:]
+        private var cookies: [String: String] = [:]
+        func set(_ origin: String, _ answer: (Int, String)?) { lock.withLock { all[origin] = answer; cookies[origin] = nil } }
+        func of(_ request: URLRequest) -> (Int, String)? {
+            let origin = "http://\(request.url?.host() ?? "")"
+            return lock.withLock { cookies[origin] = request.value(forHTTPHeaderField: "Cookie"); return all[origin] }
+        }
+        func cookie(_ origin: String) -> String? { lock.withLock { cookies[origin] } }
+    }
+    static let answers = Answers()
+    static var configuration: URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AnswerProtocol.self]
+        return configuration
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let (status, body) = Self.answers.of(request) else { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)); return }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}

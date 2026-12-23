@@ -263,7 +263,10 @@ public final class DriveAPI: Sendable {
                status == 501 || (status == 404 && body?["code"] as? String != "not-found") {
                 throw HeldDeleteUnsupported()
             }
-            if status == 426 { throw DriveAPIError.server(426, AppUpdate.words) }
+            if status == 426 {
+                AppUpdate.heard(data, session.origin)
+                throw DriveAPIError.server(426, AppUpdate.words)
+            }
             if status == 404 { throw DriveAPIError.notFound(message ?? "This item no longer exists.") }
             if status == 409, body?["code"] as? String == "trashed" { throw DriveAPIError.trashed(message ?? "This item is in the trash.") }
             if status == 409, body?["code"] as? String == "key-changed" {

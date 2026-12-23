@@ -378,7 +378,7 @@ object TransferQueue {
         val records = FailedTransfers.of(context)
         val landed = LandedJobs.of(context)
         for (info in infos) {
-            if (info.state != WorkInfo.State.FAILED || info.id in hidden || !sessionCurrent(context, info.tags)) continue
+            if (info.state != WorkInfo.State.FAILED || info.id in hidden || !sessionCurrent(context, info.tags) || sentAgain(info, infos, records)) continue
             // The panel's watch must go on when a row can't be written (a full disk, a list that can't be read): looked at again.
             runCatching {
                 Reservations.whileAccount(generation) {
@@ -387,6 +387,12 @@ object TransferQueue {
                 }
             }.onFailure { android.util.Log.w("HushOS", "a failed transfer wasn't listed: ${it.javaClass.name}") }
         }
+    }
+
+    /* Whether a later job took over what this failed one was to send (its Retry carries its ledger key, or its slot): that job's row says how it went. */
+    private fun sentAgain(info: WorkInfo, infos: List<WorkInfo>, records: FailedTransfers): Boolean {
+        val same = info.tags.filter { it.startsWith("ledger:") || it.startsWith(WriteBacks.SLOT) }
+        return infos.any { it.id != info.id && it.state != WorkInfo.State.CANCELLED && it.tags.any(same::contains) && (it.state != WorkInfo.State.FAILED || records.has(it.id.toString())) }
     }
 
     /*
@@ -638,6 +644,21 @@ object TransferQueue {
         if (failed.sourceGone() || failed.folder == null) return false
         enqueue(job, failed.ledgerKey)
         return true
+    }
+
+    /*
+     * What waited because the server no longer served this version (its reason says so): sent again, as its Retry would, once the
+     * app is updated or the server serves it again. One at a time (a start and the app's coming to the front can both ask): the
+     * second finds the first one's rows gone, so nothing is sent twice.
+     */
+    @Synchronized
+    fun goOn(context: Context) {
+        val session = Shared.session(context) ?: return
+        if (com.hushos.app.data.platform.AppUpdate.owed(session.origin)) return
+        val waited = FailedTransfers.of(context).all().filter { it.reason == Problems.UPDATE }
+        for (transfer in waited) runCatching { retryOutcome(context, transfer) }
+            .onFailure { android.util.Log.w("HushOS", "a transfer that waited for an update stayed: ${it.javaClass.name}") }
+        if (waited.isNotEmpty()) FailedTransfers.changed()
     }
 
     /* Removed from the list: the record, and the copy an upload kept for its retry. */
@@ -1287,7 +1308,9 @@ private fun CoroutineWorker.recordFailure(kind: String, message: String, file: S
         family = inputData.getString("family"), familyWorkspace = inputData.getString("familyWorkspace"), ledger = inputData.getString("ledger"),
         slot = inputData.getString("slot"),
     ))
-    TransferNotices.ended(applicationContext, TransferNotices.Outcome(id.toString(), jobName(), kind == TransferQueue.UPLOAD, TransferQueue.reasonWords(message), inputData.getString("folder")))
+    // Waiting for an update of the app isn't an end (TransferQueue.goOn): the app's screen says so, and no notification does.
+    if (message == Problems.UPDATE) TransferNotices.settled(applicationContext, id.toString())
+    else TransferNotices.ended(applicationContext, TransferNotices.Outcome(id.toString(), jobName(), kind == TransferQueue.UPLOAD, TransferQueue.reasonWords(message), inputData.getString("folder")))
 }
 
 /* What an upload job says of the node it made: its progress once begun, its output once landed. */
@@ -1303,7 +1326,9 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
     // One run per job id at a time: a rerun waits for a stopped run still inside the upload (JobLocks). Never on the default
     // dispatcher: a job waits for WorkManager's list (its notification's count), which is read there, and as many jobs as the
     // phone has cores would wait for good.
-    override suspend fun doWork(): Result = JobLocks.run(id.toString()) { withContext(Dispatchers.IO) { work() } }.also { result ->
+    override suspend fun doWork(): Result = Reservations.generation.let { generation ->
+        withContext(Dispatchers.IO) { untilUpdated(JobLocks.run(id.toString()) { work() }, generation) }
+    }.also { result ->
         // A queued upload's span (WriteMarks) ends with the job, however it ends; a retry keeps it open. Not a slot's save.
         if (inputData.getString("slot") == null) when (result) {
             is Result.Success -> com.hushos.app.data.platform.WriteMarks.ended(com.hushos.app.data.platform.WriteMarks.UPLOAD, "completed", id.toString(), always = true)
@@ -1451,6 +1476,19 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             }
             if (decided != null) return decided
         }
+    }
+
+    /*
+     * To be tried again later, while the server no longer serves this version: kept as a transfer that waits for the update
+     * instead, which goes on at once (TransferQueue.goOn). WorkManager's next try can be hours away by then.
+     */
+    private fun untilUpdated(result: Result, generation: Long): Result {
+        val origin = Shared.session(applicationContext)?.origin
+        if (result !is Result.Retry || isStopped || origin == null || !com.hushos.app.data.platform.AppUpdate.owed(origin) || !TransferQueue.sessionCurrent(applicationContext, tags)) return result
+        val slot = inputData.getString("slot") ?: return failed(Problems.UPDATE, inputData, generation)
+        val kept = WriteBacks.pending(applicationContext, slot) ?: return result
+        return failed(Problems.UPDATE, androidx.work.Data.Builder().putAll(inputData)
+            .putString("file", java.io.File(WriteBacks.dir(applicationContext, slot), kept.id + ".bin").path).build(), generation)
     }
 
     private suspend fun work(): Result {

@@ -1,0 +1,68 @@
+import HushOSKit
+import SwiftUI
+
+/* Whether an update is owed (AppUpdate), for the screens to follow. */
+@MainActor @Observable
+final class UpdateOwed {
+    static let shared = UpdateOwed()
+    private var changes = 0
+
+    private init() {
+        NotificationCenter.default.addObserver(forName: AppUpdate.changed, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.changes += 1 }
+        }
+    }
+
+    func of(_ origin: String) -> Bool {
+        _ = changes
+        return AppUpdate.owed(origin)
+    }
+
+    /* The app starts or comes to the front: Files or Save to HushOS may have heard it meanwhile, and the server is asked again. */
+    func look(_ origin: String) async {
+        changes += 1
+        await AppUpdate.ask(origin)
+    }
+}
+
+/*
+ * The whole app while the server no longer serves this version of it: the way to the update, and to what is kept on this phone.
+ * Nobody is signed out, and nothing kept or waiting to upload is touched. It goes once the app is updated or the server answers.
+ */
+struct UpdateView: View {
+    @Environment(DriveStore.self) private var store
+
+    private var waiting: Int { BackgroundTransfers.shared.records.count { $0.kind == .upload && $0.state != .done && $0.state != .failed } }
+    private var kept: Bool {
+        _ = store.offlineVersion
+        return !Offline.entries().isEmpty || !Offline.keptFolders().isEmpty
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: Alpine.Space.s3) {
+                Spacer()
+                Text("Update HushOS").font(Theme.Text.titleLarge).foregroundStyle(Alpine.ink).accessibilityAddTraits(.isHeader)
+                Text("This version no longer works.").font(.body).foregroundStyle(Alpine.inkMuted)
+                if waiting > 0 {
+                    Text(waiting == 1 ? "1 upload waits for the update." : "\(waiting) uploads wait for the update.")
+                        .font(.body).foregroundStyle(Alpine.inkMuted)
+                }
+                Spacer()
+                Button { UIApplication.shared.open(AppUpdate.page) } label: { Text("Update").frame(maxWidth: .infinity) }
+                    .buttonStyle(PrimaryCapsuleStyle())
+                if kept {
+                    NavigationLink { OnThisPhoneView() } label: {
+                        Text("On this phone").font(.body.weight(.semibold)).foregroundStyle(Alpine.primary)
+                            .frame(maxWidth: .infinity, minHeight: Theme.control).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, Alpine.Space.s8).padding(.bottom, Alpine.Space.s8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .background(Alpine.ground.ignoresSafeArea())
+            .toolbarVisibility(.hidden, for: .navigationBar)
+        }
+    }
+}

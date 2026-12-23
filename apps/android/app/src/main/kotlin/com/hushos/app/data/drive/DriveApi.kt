@@ -368,6 +368,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             if (status == 404 && code == "ended") throw AlreadyEnded(message.orEmpty())
             if (status == 404) throw NotFound(if (message.isNullOrEmpty()) "This item no longer exists." else message, said = code == "not-found" && body?.opt("message") is String)
             if (code == "bad-signature") onBadSignature()
+            if (status == 426) com.hushos.app.data.platform.AppUpdate.heard(origin, text)
             throw ApiError(status, if (message.isNullOrEmpty()) "Request failed" else message, code, body?.optJSONObject("data"))
         }
         return text
