@@ -608,10 +608,16 @@ class DamagedItemTest {
     /*
      * A folder the server takes only from a newer version of the app, among more than fill a page: everything else gets its new
      * keys, nothing in it goes out before it, and it is sent twice in the walk and no more. It stays owed, and once it is taken
-     * the change ends. Fails if it is sent round after round, or if it is said not to open here.
+     * the change ends. Fails if it is sent round after round, or if it is said not to open here, also where the work brings what is
+     * inside it on a page of its own.
      */
     @Test
-    fun aFolderOnlyANewerAppCanSendIsTriedOnceMore() {
+    fun aFolderOnlyANewerAppCanSendIsTriedOnceMore() = triedOnceMore(batch = 2)
+
+    @Test
+    fun aFolderOnlyANewerAppCanSendIsTriedOnceMoreOneByOne() = triedOnceMore(batch = 1)
+
+    private fun triedOnceMore(batch: Int) {
         val folder = server.folder(server.root, "Plans")
         val refused = server.folder(folder, "Refused")
         val inside = server.file(refused, "inside.txt", text("inside"))
@@ -619,7 +625,7 @@ class DamagedItemTest {
         vault.listChildren(server.root)
         val old = listOf(refused, inside).associateWith { server.node(it).keyEpoch }
         server.untaken[refused] = Int.MAX_VALUE
-        server.rotationBatch = 2
+        server.rotationBatch = batch
 
         assertThrows(RotationOutdated::class.java) { vault.rotate(vault.resolve(folder)) }
         val target = server.node(folder).keyEpoch

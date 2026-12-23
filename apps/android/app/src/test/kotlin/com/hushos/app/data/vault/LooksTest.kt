@@ -93,6 +93,28 @@ class LooksTest {
         assertFalse(vault.opensNowhere(row(f)))
     }
 
+    /*
+     * A folder the server takes only from a newer version of the app: what is inside it isn't sent, though it comes right after the
+     * refusal, the folder is sent twice in the walk and no more, and it isn't looked at as one that doesn't open. Fails if what is
+     * inside it, on a page of its own, has the folder said not to open here.
+     */
+    @Test
+    fun aFolderOnlyANewerAppCanSendIsNotLookedAt() {
+        for (batch in listOf(1, 100)) {
+            server.rotationBatch = batch
+            server.rotationBatches.clear()
+            server.untaken[a] = Int.MAX_VALUE
+            assertThrows(RotationOutdated::class.java) { changeKeys() }
+            assertEquals(listOf(listOf(a), listOf(a)), server.rotationBatches)
+            assertEquals(emptyList<List<String>>(), server.looks)
+            assertEquals(emptyList<List<String>>(), server.freezes)
+        }
+        server.untaken[a] = 1
+        changeKeys()
+        for (id in listOf(f, g)) assertEquals(server.node(a).keyEpoch, server.node(id).keyEpoch)
+        assertTrue(nothingOwed())
+    }
+
     /* A file someone's move broke, its right key kept: it gets new keys in the same change. Fails if what a kept key opens is set aside. */
     @Test
     fun aFileAKeptKeyOpensGetsNewKeysInTheSameChange() {

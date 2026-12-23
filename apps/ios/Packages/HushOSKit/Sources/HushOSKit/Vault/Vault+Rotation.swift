@@ -184,6 +184,8 @@ struct UntakenItems {
         for result in results where result.status == "unsupported" {
             guard let node = sent.first(where: { $0.node.id.lowercased() == result.id.lowercased() })?.node else { continue }
             at[node.id.lowercased()] = node.changeSeq ?? 0
+            // The next page may begin with what is in it.
+            inside.insert(node.id.lowercased())
         }
     }
 

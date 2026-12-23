@@ -56,6 +56,38 @@ extension OnFakeDrive {
             #expect(try await !row(b, server.f).opensNowhere)
         }
 
+        /*
+         * A folder the server takes only from a newer version of the app: what is inside it isn't sent, the folder is sent twice in the
+         * walk and no more, and it isn't looked at as one that doesn't open. Taken at the second, the change ends. Fails if what is
+         * inside it, on a page of its own, has the folder said not to open here.
+         */
+        @Test(arguments: [nil, 1]) func aFolderOnlyANewerAppCanSendIsNotLookedAt(batch: Int?) async throws {
+            let b = try await kept.bench()
+            let server = b.server
+            server.batchSize = batch
+            server.untaken[server.a] = .max
+            await #expect(throws: RotationError.outdated) { try await changeKeys(b, of: server.root) }
+            #expect([server.b, server.g].allSatisfy { server.nodes[$0]?.keyEpoch == 2 } && [server.a, server.f].allSatisfy { server.nodes[$0]?.keyEpoch == 1 })
+            #expect(!server.rotationBatches.joined().contains(server.f))
+            #expect(server.rotationBatches.filter { $0.contains(server.a) }.count == 2)
+            #expect(server.looks.isEmpty && server.freezes.isEmpty)
+
+            server.untaken[server.a] = 1
+            try await changeKeys(b, of: server.root)
+            #expect([server.a, server.f].allSatisfy { server.nodes[$0]?.keyEpoch == 2 })
+        }
+
+        /* The same for the folder the change is of, so that what is inside it comes right after the refusal. Fails as the one above. */
+        @Test func theChangesOwnFolderOnlyANewerAppCanSendIsNotLookedAt() async throws {
+            let b = try await kept.bench()
+            let server = b.server
+            server.batchSize = 1
+            server.untaken[server.a] = .max
+            await #expect(throws: RotationError.outdated) { try await changeKeys(b) }
+            #expect(server.rotationBatches == [[server.a], [server.a]])
+            #expect(server.looks.isEmpty && server.freezes.isEmpty)
+        }
+
         /* A file someone's move broke, its right key kept: it gets new keys in the same change. Fails if what a kept key opens is set aside. */
         @Test func aFileAKeptKeyOpensGetsNewKeysInTheSameChange() async throws {
             let b = try await kept.bench()

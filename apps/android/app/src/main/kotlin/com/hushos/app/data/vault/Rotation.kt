@@ -217,7 +217,11 @@ internal class UntakenItems {
     private var triedOnceMore = false
 
     fun note(outcomes: List<Pair<String, String>>, sent: List<RotationWorkNode>) {
-        for ((id, status) in outcomes) if (status == "unsupported") sent.firstOrNull { it.node.id == id }?.let { at[id] = it.node.changeSeq ?: 0 }
+        for ((id, status) in outcomes) if (status == "unsupported") sent.firstOrNull { it.node.id == id }?.let {
+            at[id] = it.node.changeSeq ?: 0
+            // The next page may begin with what is in it.
+            inside.add(id)
+        }
     }
 
     /* Those of `nodes` (parents first, as the work lists them) to go without. */
