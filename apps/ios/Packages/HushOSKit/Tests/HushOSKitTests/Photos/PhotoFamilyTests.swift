@@ -27,6 +27,8 @@ extension OnFakeDrive {
         var clock = Date(timeIntervalSince1970: 1_800_000_000)
         /* The server refuses the question about copies. */
         var refuses = false
+        /* What it says of each. */
+        var state = "there"
         /* What this phone's photo is. */
         var text = "a photo"
         private let file = AppGroup.temporary.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
@@ -42,7 +44,7 @@ extension OnFakeDrive {
             server.keptRoute = { [unowned self] _, rest, sent, _ in
                 guard rest.suffix(2) == ["copies", "check"] else { return nil }
                 if refuses { return (404, ["code": "not-found", "message": "No."]) }
-                return (200, ["results": (sent["items"] as? [[String: String]] ?? []).map { ["id": $0["id"]!, "state": "there", "placed": true] as [String: Any] }])
+                return (200, ["results": (sent["items"] as? [[String: String]] ?? []).map { ["id": $0["id"]!, "state": state, "placed": true] as [String: Any] }])
             }
         }
 
@@ -50,6 +52,9 @@ extension OnFakeDrive {
             try await PhotoFinder(phone.vault, Phone(text: text), PhotoTarget(space: family.workspaceId, folder: family.rootId, open: true), key: key, families: phone.sync) { [self] in clock }
         }
         func look(_ photo: PhotoRef = PhotoFamilyTests.one) async throws -> PhotoFound { try #require(try await finder().find([photo]).first) }
+        /* The Files extension hears the family refused: its rows stay, and nothing of it is answered before the next check. */
+        func refusedElsewhere() throws { try #require(Mirror(url: file)).letGo(of: [family.workspaceId.lowercased()], rows: false) }
+        func change(_ id: String, _ edit: (inout [String: Any]) -> Void = { _ in }) { server.lock.withLock { server.change(id, edit) } }
         func month() async throws -> Int { clock += 31 * 24 * 60 * 60; return try await finder().recheck() }
         /* The app as its next launch finds this phone: what is on disk, the family let go of. */
         func launchWithoutTheFamily() async throws {
@@ -91,7 +96,7 @@ extension OnFakeDrive {
         here.server.rotations.feedBySequence = true
         let id = try await here.sendFromOther()
         let name = try #require(here.server.node(id)).metadataEnvelope
-        func change(_ edit: (inout [String: Any]) -> Void) { here.server.lock.withLock { here.server.change(id, edit) } }
+        func change(_ edit: (inout [String: Any]) -> Void) { here.change(id, edit) }
         change { $0["metadataEnvelope"] = base64urlEncode(bytes: Data(repeating: 1, count: 312)) }
         #expect(try await here.look() == .mayBeThere(Self.one))
         here.text = String(repeating: "another length", count: 1000)
@@ -109,6 +114,47 @@ extension OnFakeDrive {
             (row["currentVersion"], row["metadataEnvelope"]) = (version, name)
         }
         #expect(try await here.look() == .settled(Self.one))
+        // It was open here, and what it is now isn't.
+        change { $0["metadataEnvelope"] = base64urlEncode(bytes: Data(repeating: 1, count: 312)) }
+        let two = PhotoRef(id: "2")
+        #expect(try await here.look(two) == .mayBeThere(two))
+    }
+
+    /*
+     * The Files extension heard the family refused, and this process checked it before that. Fails if the folder, let go of here,
+     * is taken for an empty one.
+     */
+    @Test func aFolderThatWasLetGoOfIsNotEmpty() async throws {
+        let here = try await Here()
+        defer { here.phone.done() }
+        here.server.rotations.feedBySequence = true
+        try await here.sendFromOther()
+        _ = try await here.phone.vault.pullArea(here.family.workspaceId.lowercased())
+        try here.refusedElsewhere()
+        #expect(try await here.look() == .waits(Self.one))
+        guard case .accepted = await here.phone.sync.sync(here.family.summary) else { Issue.record("the family wasn't accepted"); return }
+        #expect(try await here.look() == .settled(Self.one))
+    }
+
+    /*
+     * Its stored file is lost, and the folder it is in changed since and doesn't open here: it may have been moved out. Fails if
+     * where the folder was before decides that the photo goes up again.
+     */
+    @Test func aLostFileInAFolderThatDoesNotOpenIsNotJudged() async throws {
+        let here = try await Here()
+        defer { here.phone.done() }
+        here.server.rotations.feedBySequence = true
+        let folder = try await here.other.vault.createFolder(in: here.family.rootId, name: "2026").id
+        try await here.sendFromOther(in: folder)
+        #expect(try await here.look() == .settled(Self.one))
+        let name = try #require(here.server.node(folder)).metadataEnvelope
+        here.change(folder) { $0["metadataEnvelope"] = base64urlEncode(bytes: Data(repeating: 1, count: 312)) }
+        here.state = "missing"
+        #expect(try await here.month() == 0)
+        #expect(try await here.finder().lost() == [:])
+        here.change(folder) { $0["metadataEnvelope"] = name }
+        #expect(try await here.month() == 1)
+        #expect(try await here.finder().lost() == [.missing: 1])
     }
 
     /*
@@ -124,7 +170,7 @@ extension OnFakeDrive {
         try await here.sendFromOther(in: folder)
         #expect(try await here.look() == .mayBeThere(Self.one))
         here.server.rotations.unlisted = []
-        here.server.lock.withLock { here.server.change(folder) { _ in } }
+        here.change(folder)
         #expect(try await here.look() == .settled(Self.one))
     }
 

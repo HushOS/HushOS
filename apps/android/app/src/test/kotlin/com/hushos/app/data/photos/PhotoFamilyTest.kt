@@ -128,6 +128,9 @@ class PhotoFamilyTest {
         server.node(hers).metadataEnvelope = name
         server.moveAs(hers, family.rootId)
         assertEquals(PhotoFound.Settled(one), look())
+        // It was open here, and what it is now isn't.
+        server.damage(hers)
+        assertEquals(PhotoFound.MayBeThere(PhotoRef("9")), look(PhotoRef("9")))
         val folder = server.folder(family.rootId, "2026")
         server.missedByFeed += folder
         Phone.text = "b photo"
@@ -160,6 +163,27 @@ class PhotoFamilyTest {
         server.changePagesLeft = null
         assertTrue("it isn't there any more", look(two) is PhotoFound.Goes)
     }
+
+    /*
+     * Its stored file is lost, and the folder it is in changed since and doesn't open here: it may have been moved out. Fails if
+     * where the folder was before decides that the photo goes up again.
+     */
+    @Test
+    fun aLostFileInAFolderThatDoesNotOpenIsNotJudged() {
+        val folder = server.folder(family.rootId, "2026")
+        server.fileAs(server.me, folder, "IMG_1.jpg", "a photo".toByteArray())
+        assertEquals(PhotoFound.Settled(one), look())
+        val name = server.node(folder).metadataEnvelope
+        server.damage(folder)
+        state = "missing"
+        assertEquals(0, month())
+        assertEquals(emptyMap<PhotoLoss, Int>(), finder().lost())
+        server.node(folder).metadataEnvelope = name
+        server.touch(folder)
+        assertEquals(1, month())
+        assertEquals(mapOf(PhotoLoss.MISSING to 1), finder().lost())
+    }
+
     /*
      * The folder was deleted in the family, or the person isn't in it any more: her photos there are lost, and that is said. Fails
      * if this phone goes by the folders it knew at its start, or takes a family that a list left out for one that is closed.
