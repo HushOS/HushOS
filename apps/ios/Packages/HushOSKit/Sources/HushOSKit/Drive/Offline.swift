@@ -819,15 +819,17 @@ extension Vault {
      * answered as another than this vault opened says nothing: what is in the one opened is no share's. Any question without an
      * answer decides nothing either, and the copy stays.
      */
-    private func goneByItself(_ ref: NodeRef, isFolder: Bool) async -> Bool {
-        guard (try? await answersGone(ref, isFolder: isFolder)) == true else { return false }
-        guard let drive = try? await api.workspace(), drive.grant != nil,
-              drive.workspaceId.lowercased() == shownWorkspace?.workspaceId.lowercased() else { return false }
+    private func goneByItself(_ ref: NodeRef, isFolder: Bool) async -> Bool { (try? await saidGone(ref, isFolder: isFolder)) == true }
+
+    /* The same, throwing what left a question without an answer. */
+    private func saidGone(_ ref: NodeRef, isFolder: Bool) async throws -> Bool {
+        guard try await answersGone(ref, isFolder: isFolder) else { return false }
+        let drive = try await api.workspace()
+        guard drive.grant != nil, drive.workspaceId.lowercased() == shownWorkspace?.workspaceId.lowercased() else { return false }
         if ref.workspaceId.lowercased() != drive.workspaceId.lowercased() {
-            guard let shares = try? await api.sharedWithMe() else { return false }
-            guard shares.contains(where: { $0.workspaceId.lowercased() == ref.workspaceId.lowercased() }) else { return true }
+            guard try await api.sharedWithMe().contains(where: { $0.workspaceId.lowercased() == ref.workspaceId.lowercased() }) else { return true }
         }
-        return (try? await answersGone(ref, isFolder: isFolder)) == true
+        return try await answersGone(ref, isFolder: isFolder)
     }
 
     /*
@@ -836,6 +838,32 @@ extension Vault {
      */
     public func keptFolderGone(_ folder: Offline.KeptFolder) async -> Bool {
         await goneByItself(NodeRef(workspaceId: folder.workspaceId, nodeId: folder.id), isFolder: true)
+    }
+
+    /*
+     * What stopped a new file on its way into `folder`: `error`, or that the folder is gone or in the Trash, by the server's own
+     * answers now, never by a row held here. A family's is asked about beside `root`, its drive's top folder as its check found
+     * it: a drive refused as a whole answers 404 for everything in it. No certain answer: `error`, which may be tried again.
+     * Told meanwhile that this version is no longer served (426): that, and nothing more is asked.
+     */
+    public func intoFolder(_ error: Error, _ folder: String, in workspaceId: String? = nil, root: String? = nil) async -> Error {
+        guard Self.asksFolder(error), let drive = workspaceId ?? opened[folder]?.node.workspaceId ?? shownWorkspace?.workspaceId else { return error }
+        let ref = NodeRef(workspaceId: drive, nodeId: folder)
+        do {
+            guard workspaceId != nil else { return try await saidGone(ref, isFolder: true) ? FolderGone() : error }
+            guard let root, root.lowercased() != folder.lowercased(), try await answersGone(ref, isFolder: true),
+                  try await !answersGone(NodeRef(workspaceId: drive, nodeId: root), isFolder: true),
+                  try await answersGone(ref, isFolder: true) else { return error }
+            return FolderGone()
+        } catch let refused { return AppUpdate.needed(refused) ? refused : error }
+    }
+
+    /* Whether `error` may be what a folder that is gone answers a new file with: nothing is asked for any other. */
+    static func asksFolder(_ error: Error) -> Bool {
+        switch error {
+        case DriveAPIError.notFound, DriveAPIError.trashed, DriveAPIError.server(409, _), DriveAPIError.server(500, _): true
+        default: false
+        }
     }
 
     /*

@@ -31,11 +31,12 @@ import Foundation
     var trailing: Task<Void, Never>?
 
     public init(interval: TimeInterval = 10,
-                clock: @escaping Now = { ProcessInfo.processInfo.systemUptime },
+                clock: Now? = nil,
                 wait: @escaping Wait = { seconds in try? await Task.sleep(for: .seconds(seconds)) },
                 load: @escaping Load) {
         self.interval = interval
-        self.clock = clock
+        let started = ContinuousClock.now
+        self.clock = clock ?? { (ContinuousClock.now - started) / .seconds(1) }
         self.wait = wait
         self.load = load
     }

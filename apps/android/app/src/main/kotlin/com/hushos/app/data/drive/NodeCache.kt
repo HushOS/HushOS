@@ -193,6 +193,9 @@ const val ENVELOPE_SUITE = 1
  */
 class ItemUnreadable : Refused("Couldn’t open", "This item can’t be read here.")
 
+/* The folder an upload was to go into is gone, by the server's own word (Vault.intoFolder): its Retry saves it in Files. */
+class FolderGone : Refused("Its folder is gone", com.hushos.app.data.TransferQueue.FOLDER_GONE)
+
 class NewerFormat : Refused("Update HushOS", "Made by a newer HushOS. Update to open it.")
 
 fun checkSuite(suite: Int) {

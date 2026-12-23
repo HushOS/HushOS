@@ -904,9 +904,12 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
 - A job keeps its reservations under a ledger key: its own id, unless a Retry carried the first job's.
     - Carried as `uploadRequest`'s `ledger`, in its input and a `ledger:` tag.
     - `FailedTransfer.ledger` keeps it; the worker's failure, `endFamily` and the panel keep it too.
-- A Retry's new job holds the failed one's records and landed row as they are; nothing is moved.
+- A Retry's new job, unless it goes into Files, holds the failed one's records and landed row as they are; nothing is moved.
     - So a process dying anywhere in a Retry leaves only the row to retry again.
     - Two jobs of one key never reserve over each other.
+- A Retry that goes into Files (`savesInFiles`) is an upload of its own instead (`ofItsOwn`): a new job, folder and ledger key.
+    - The failed one's rows go, and its jobs are marked in `LandedJobs`, so WorkManager's list makes no new row of them.
+    - So leaving the family can't delete the copy, and a completion of the failed one that landed after all can't pass for it. The file may be in two places then.
 - A row rebuilt from a failed WorkManager job (`FailedTransfer.fromWork`) keeps its family, folder workspace and ledger key.
 
 ### Testing uploads
