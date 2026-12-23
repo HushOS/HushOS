@@ -30,6 +30,8 @@ apps/web/src/components/drive/from-others.tsx
   s_919dfcf416da97::t_0e877f45ad7739 5,27,77,79,91,96-97,102,134-137,227,229-242,257-258
 apps/web/src/components/drive/list-actions.tsx
   s_4677cab5ae2f49::t_5a02d125334b15 352-368,370-389,593-594
+apps/web/src/routes/_authenticated/app/_drive/admin.reports.$reportId.tsx
+  s_4677cab5ae2f49::t_e42c4beb503bc0 599
 ---
 {
   "schema_version": "authorship/3.0.0",
