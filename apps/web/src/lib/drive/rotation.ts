@@ -1,4 +1,5 @@
 import {
+    RotationOutdatedError,
     RotationRefusedError,
     RotationUnopenedError,
     sameAsShown,
@@ -118,18 +119,22 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
         }
         const item = driveClient.catalogued(change.nodeId);
         const name = item && !item.openError ? item.name : null;
-        const last = attempt >= RETRY_DELAYS_MS.length;
+        // Only a newer version of the page can finish it: not tried again from this one.
+        const outdated = error instanceof RotationOutdatedError;
+        const last = outdated || attempt >= RETRY_DELAYS_MS.length;
         if (attempt === 0 || last) {
             toast.add({
                 type: 'error',
                 title: change.stopping
                     ? `Stopping access${name ? ` to “${name}”` : ''} didn’t finish`
                     : `Securing ${name ? `“${name}”` : 'a folder'} didn’t finish`,
-                description: `${driveError(error)} ${
-                    last
-                        ? 'HushOS tries again the next time you open your files.'
-                        : 'HushOS tries again shortly.'
-                }`,
+                description: outdated
+                    ? driveError(error)
+                    : `${driveError(error)} ${
+                          last
+                              ? 'HushOS tries again the next time you open your files.'
+                              : 'HushOS tries again shortly.'
+                      }`,
             });
         }
         if (!last)

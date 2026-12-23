@@ -129,6 +129,8 @@ extension DriveStore {
         dropFamilyIndexed(Set(familyIndexed.values.map { $0.node.workspaceId.lowercased() }))
         familySyncing = []
         familySyncTurn.over()
+        familyListAsked = nil
+        familyListTurn.over()
         dueRunning = []
         dueSaid = []
         familyBook.reset()
@@ -332,6 +334,8 @@ extension DriveStore {
     /* Route 2, and what became of a family it stopped listing: the families it listed, nil without an answer. None is checked. */
     func listFamilies(_ session: Session) async -> [GroupSummary]? {
         let asked = ContinuousClock.now
+        familyListAsked = asked
+        defer { if familyListAsked == asked { familyListAsked = nil; familyListTurn.over() } }
         // A family this phone holds that the list no longer names is asked about, and wiped only on the server's
         // not-member, so an open family page or folder leaves at once rather than at the next launch. What the list and
         // the removal check found lands as the session's own work, whoever asked (Account, a family page, the tick) and
@@ -630,10 +634,11 @@ extension DriveStore {
      * The family folders in search and Recent (Vault+FamilyIndex): every accepted family's folders that opened are
      * indexed from their feeds, after the own catalogue, so Home's first rows never wait on families; then Recent is read
      * again over both and the family rows it shows are judged. A poll that changed nothing leaves what is shown as it is.
-     * One at a time: a call while one runs asks for another pass.
+     * One at a time: a call while one runs asks for another pass. `driveAnswered`: a link that heard this drive's answer
+     * reads them although the drive has no row that opens here; Recent then waits for the next pass.
      */
-    func indexFamilies(_ session: Session? = nil) async {
-        guard catalogueReady, let session = session ?? beginSession(), current(session) else { return }
+    func indexFamilies(_ session: Session? = nil, driveAnswered: Bool = false) async {
+        guard catalogueReady || driveAnswered, let session = session ?? beginSession(), current(session) else { return }
         if familyIndexing { familyIndexAgain = true; return }
         familyIndexing = true
         defer { familyIndexing = false; familyIndexTurn.over() }
@@ -652,9 +657,11 @@ extension DriveStore {
                 // Only families still shown: one cleared while the pull was out stays off.
                 let shown = Set(familyShown.values.flatMap(\.areas).map { $0.workspaceId.lowercased() })
                 familyIndexed = Dictionary(all.filter { shown.contains($0.node.workspaceId.lowercased()) }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-                try? await loadRecents(session)
-                guard current(session) else { return }
-                recents.removeAll { isFamily($0) && !shown.contains($0.node.workspaceId.lowercased()) }
+                if catalogueReady {
+                    try? await loadRecents(session)
+                    guard current(session) else { return }
+                    recents.removeAll { isFamily($0) && !shown.contains($0.node.workspaceId.lowercased()) }
+                } else { familyIndexedAreas = nil }
                 catalogueVersion += 1
             }
             familyIndexTurn.over()
@@ -931,19 +938,18 @@ extension DriveStore {
             shown.waiting = shown.waiting.filter { rotating.contains($0.key) }
             familyWalks[groupId] = rotating.isEmpty && shown.carried.isEmpty ? nil : shown
         }
-        let due = view.areas.compactMap(\.walkTarget)
-        if !due.isEmpty { FamilyWalkTasks.soon(session: vault.api.session) }
-        for target in due {
+        for target in view.areas.compactMap(\.walkTarget) {
             let workspace = target.workspaceId.lowercased()
             if walking.contains(workspace) { continue }
             if let ended = walkEnded[target.key], Date() < ended.until { continue }
             walking.insert(workspace)
+            FamilyWalkTasks.soon(session: vault.api.session)
             // The walk's own work, never under the pass that started it: its last sync reads the folders as they are then.
             FamilySync.taskOutsidePass { [self] in
                 defer { walking.remove(workspace) }
                 do {
                     let walked = try await inFamily(session) { families in
-                        try await families.walk(groupId, target, progress: { done in
+                        try await families.walk(groupId, target, byItself: true, progress: { done in
                             Task { @MainActor [weak self] in self?.familyWalks[groupId, default: FamilyWalkShown()].done = done }
                         })
                     }
@@ -970,6 +976,8 @@ extension DriveStore {
                     let attempts = (walkEnded[target.key]?.attempts ?? 0) + 1
                     walkEnded[target.key] = (attempts, Date().addingTimeInterval(min(600, 30 * pow(2, Double(attempts - 1)))))
                     familyWalks[groupId, default: FamilyWalkShown()].stopped[workspace] = Self.walkWords(error)
+                    // One only an update finishes is left alone, until something in its folder changed.
+                    if error as? WalkStopped == .outdated { return }
                     FamilyWalkTasks.soon(session: vault.api.session)
                 }
             }
@@ -1457,7 +1465,7 @@ struct FamilyPage: View {
             }
         }
         ForEach((walks?.stopped ?? [:]).sorted { $0.key < $1.key }, id: \.key) { workspace, words in
-            notice(title: "Replacing keys in \(nameOf(workspace)) stopped", message: "\(words) HushOS tries again the next time it checks \(name).",
+            notice(title: "Replacing keys in \(nameOf(workspace)) stopped", message: words == WalkStopped.outdated.message ? words : "\(words) HushOS tries again the next time it checks \(name).",
                    danger: false) { EmptyView() }
         }
     }

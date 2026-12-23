@@ -385,7 +385,8 @@ private fun KeyChanges(model: DriveViewModel, groupId: String, family: String, v
     }
     for ((workspaceId, walk) in walks) {
         val error = walk.error ?: continue
-        Notice("Replacing keys in ${nameOf(workspaceId)} stopped", "$error HushOS tries again the next time it checks $family.")
+        // Nothing is promised where only an update helps.
+        Notice("Replacing keys in ${nameOf(workspaceId)} stopped", if (error == com.hushos.app.data.families.WALK_OUTDATED) error else "$error HushOS tries again the next time it checks $family.")
     }
 }
 

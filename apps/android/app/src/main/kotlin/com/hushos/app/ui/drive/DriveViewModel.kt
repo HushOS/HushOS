@@ -2905,7 +2905,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * and it still isn't there. `looking`: told once that takes asking.
      */
     private suspend fun seek(id: String, since: Long, looking: () -> Unit): Sought {
-        item(id)?.let { held(id) }?.let { return it }
+        held(id, asking = false)?.let { return it }
         looking()
         loadRoot().join()
         held(id)?.let { return it }
@@ -2919,16 +2919,21 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return if (item(id) != null || vault?.holdsClosed(id) != false) Sought.Unknown(null) else Sought.Nowhere
     }
 
-    /* An item from what this phone holds, with the folders above it: null when it, or a folder it must be in, isn't here. */
-    private suspend fun held(id: String): Sought? {
+    /*
+     * An item from what this phone holds, with the folders above it: null when it, or a folder it must be in, isn't here.
+     * `asking`: a row it doesn't hold may be looked for in its folder's listing, which asks the server.
+     */
+    private suspend fun held(id: String, asking: Boolean = true): Sought? {
         val root = state.value.rootId
         return quietly { vault ->
             fun row(id: String, workspaceId: String? = null): Opened? {
                 fun here() = if (workspaceId == null) vault.item(id) else vault.item(workspaceId, id)
-                return here() ?: runCatching { vault.resolve(id) }.getOrNull()?.let { here() }
+                return here() ?: if (asking) runCatching { vault.resolve(id) }.getOrNull()?.let { here() } else null
             }
             val item = row(id) ?: return@quietly null
             val ws = item.node.workspaceId
+            // In the Trash or taken away, itself or with a folder above it, whether or not that folder opens here.
+            if (vault.liveItem(id, ws) == null) return@quietly if (vault.holds(id, ws)) Sought.Trashed else null
             val above = ArrayList<Opened>()
             var lowest = item
             while (lowest.node.trashedAt == null) {
@@ -4043,6 +4048,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 TriedAgain.OPENED -> "It opens again"
                 TriedAgain.BUSY -> "HushOS is busy with this drive. Try again in a moment."
                 TriedAgain.SHUT, TriedAgain.UNSURE -> "It still doesn’t open"
+                TriedAgain.OUTDATED -> com.hushos.app.data.families.WALK_OUTDATED
             })
             if (outcome == TriedAgain.OPENED) afterRotation() else settle(setOfNotNull(node.parentId))
         } finally { tryingAgain.remove(node.id) }

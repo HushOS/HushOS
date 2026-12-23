@@ -449,6 +449,9 @@ final class DriveStore {
     @ObservationIgnored let familySyncTurn = Turn()
     /* When the server was asked for the families it last listed, and whether one this phone knows is left that it neither listed nor said is over. */
     @ObservationIgnored var familyListing: (asked: ContinuousClock.Instant, unsettled: Bool)?
+    /* When the list being asked for now was, and who waits for its answer. */
+    @ObservationIgnored var familyListAsked: ContinuousClock.Instant?
+    @ObservationIgnored let familyListTurn = Turn()
     /* When each family's last answered check began. */
     @ObservationIgnored var familyAsked: [String: ContinuousClock.Instant] = [:]
     /* Join screens open per family (a count: two screens for one family never turn the gate off for each other). While any is open the screen owns the family, so a background check neither clears nor forgets it. */
@@ -2678,8 +2681,8 @@ final class DriveStore {
             }
             await afterRotation(stale)
         case .nothing, .stopped(_, sent: false, _): break
-        case .stopped(RotationError.stuck, _, _):
-            // Everything that opens here has its new keys; what doesn't keeps the change open, and hides no folder.
+        case .stopped(RotationError.stuck, _, _), .stopped(RotationError.outdated, _, _):
+            // Everything else has its new keys, and what is left still opens as it did: it keeps the change open, and hides no folder.
             await afterRotation(stale)
         case .stopped:
             // Half-rotated: what is on screen may not open any more, so those folders say so with Try again. Behind someone
@@ -2794,6 +2797,7 @@ final class DriveStore {
             case .opened: notify("It opens again")
             case .busy: notify("HushOS is busy with this drive. Try again in a moment.")
             case .shut, .unsure: notify("It still doesn’t open")
+            case .outdated: notify(WalkStopped.outdated.message)
             }
         } catch {
             guard asked === vault else { return }
