@@ -589,8 +589,8 @@ struct ImageEditorScreen: View {
     private func save() {
         guard phase == .editing, !saving, let target, let token = session.take(store.vault) else { return }
         failure = nil
-        if toMine { return begin { await saveNewFile(mark: .none, mine: true) } }
-        decisions.save(over: startedFrom, ask: ask(target, token), go: { step in if stillOn(token) { go(step) } })
+        let mine = toMine
+        decisions.save(over: startedFrom, mine: mine, ask: ask(target, token), go: { step in if stillOn(token) { go(step, mine: mine) } })
     }
 
     /* Save on top of `theirs`, after `attempt` met it: asked about again, with the edit the stale choices held. */
@@ -599,10 +599,10 @@ struct ImageEditorScreen: View {
         decisions.saveOnTop(of: theirs, after: attempt, ask: ask(target, token), go: { step in if stillOn(token) { go(step) } })
     }
 
-    private func go(_ step: ImageDecisions.Step) {
+    private func go(_ step: ImageDecisions.Step, mine: Bool = false) {
         switch step {
         case .version(let theirs): begin { await saveVersion(onTopOf: theirs) }
-        case .newFile(let mark): begin { await saveNewFile(mark: mark, mine: false) }
+        case .newFile(let mark): begin { await saveNewFile(mark: mark, mine: mine) }
         case .ask(let question):
             asking = question
             choosingSave = true
@@ -612,21 +612,25 @@ struct ImageEditorScreen: View {
 
     /* Save as a copy after a stale answer: the plan's marked name for a redaction or a location, the file's own otherwise. */
     private func copyMark(_ attempt: ImageDecisions.Attempt) -> EditedMark {
-        if case .replace(let reason) = attempt { return ImageEditing.mark(reason) }
-        return .none
+        switch attempt {
+        case .version: .none
+        case .newFile(let mark): mark
+        case .replace(let reason): ImageEditing.mark(reason)
+        }
     }
 
     /* The answers to a save that found a newer version, or the file gone. `mine` is settled as the buttons show. */
     @ViewBuilder private func staleButtons(_ choice: Stale, mine: Bool) -> some View {
-        if let current = choice.currentVersionId {
+        // On top of theirs only where this person can still change the file.
+        if let current = choice.currentVersionId, !mine {
             Button(EditorWords.onTop) {
                 stale = nil
                 saveOnTop(of: current, after: choice.attempt)
             }
-            Button(EditorWords.copy) { copyInstead(choice, mine: false) }
+        }
+        Button(mine ? EditorWords.toMine : EditorWords.copy) { copyInstead(choice, mine: mine) }
+        if choice.currentVersionId != nil {
             Button(EditorWords.theirs, role: .destructive) { choosingStale = false; confirmTheirs = true }
-        } else {
-            Button(mine ? EditorWords.toMine : EditorWords.copy) { copyInstead(choice, mine: mine) }
         }
         Button(EditorWords.cancel, role: .cancel) { stale = nil; marking.answered() }
     }
@@ -730,7 +734,7 @@ struct ImageEditorScreen: View {
             guard stillOn(token) else { return }
             guard let folder = found else {
                 refused = true
-                return showStale(nil, .version)
+                return showStale(nil, .newFile(mark))
             }
             let sources = try await vault.copySources(of: from, named: file)
             guard stillOn(token) else { return }

@@ -272,13 +272,14 @@ struct TextEditorScreen: View {
         }
         .confirmationDialog(stale?.currentVersionId == nil ? EditorWords.goneTitle : EditorWords.staleTitle,
                             isPresented: $choosing, titleVisibility: .visible, presenting: stale) { choice in
-            if let current = choice.currentVersionId {
+            // On top of theirs only where this person can still change the file.
+            let mine = toMine
+            if let current = choice.currentVersionId, !mine {
                 Button(EditorWords.onTop) { stale = nil; begin { await save(onTopOf: current) } }
-                Button(EditorWords.copy) { stale = nil; saveAsCopy(mine: false) }
+            }
+            Button(mine ? EditorWords.toMine : EditorWords.copy) { stale = nil; saveAsCopy(mine: mine) }
+            if choice.currentVersionId != nil {
                 Button(EditorWords.theirs, role: .destructive) { choosing = false; confirmTheirs = true }
-            } else {
-                let mine = toMine
-                Button(mine ? EditorWords.toMine : EditorWords.copy) { stale = nil; saveAsCopy(mine: mine) }
             }
             Button(EditorWords.cancel, role: .cancel) { stale = nil }
         } message: { choice in

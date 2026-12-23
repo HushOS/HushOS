@@ -567,27 +567,27 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     }
 
     fun save() {
-        val marking = marking?.takeIf { edited && it.list.held == null } ?: return
-        if (toMine && phase == Phase.Editing && !busy) perform(ImageEditing.Plan.NewFile(EditedMark.NONE), edit = marking.hold(), mine = true)
-        else decide()
+        if (!edited || marking?.list?.held != null) return
+        decide(mine = toMine)
     }
 
     /*
      * How the edit (`again`: the one a stale save was of) is saved (ImageEditing.mode): the only way from an edit to a save or its question. Where the edit takes
      * something away, the server is asked first, every time: who can open the file this save writes (the one opened, or a
      * copy made since; `sharing`) and which versions it has now. The edit is held meanwhile, and what can't be told is taken
-     * for a shared file, and for a version that shows everything. `onTopOf`: Save on top's version.
+     * for a shared file, and for a version that shows everything. `onTopOf`: Save on top's version. `mine`: into the person's own
+     * files, a new file always, so nothing is asked and its name says what a question would be about.
      */
-    private fun decide(again: PictureEdit? = null, onTopOf: String? = null) {
+    private fun decide(again: PictureEdit? = null, onTopOf: String? = null, mine: Boolean = false) {
         if (phase != Phase.Editing || busy) return
-        val apart = apart
+        val apart = apart || mine
         val marking = marking ?: return
         val token = session.take() ?: return
         // What was typed or dragged is in it, and from here nothing changes it: the question and the save are about this very edit.
         val edit = again ?: marking.hold()
         val most = ImageEditing.mode(apart, edit, record, listOf(ImageEditing.Shown.UNREAD), shared = true)
         if (most == ImageEditing.SaveMode.Version || most == ImageEditing.SaveMode.NewFile(EditedMark.NONE)) {
-            ImageEditing.plan(most, null, false)?.let { perform(it, onTopOf, edit) }
+            ImageEditing.plan(most, null, false)?.let { perform(it, onTopOf, edit, mine) }
             return
         }
         deciding = true
@@ -623,7 +623,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                 is ImageEditing.SaveMode.Ask -> question = Question(mode, who.copy(purges = who.purges && mayReplace), edit, onTopOf)
                 else -> {
                     marking.release()
-                    ImageEditing.plan(mode, null, false)?.let { perform(it, onTopOf, edit) }
+                    ImageEditing.plan(mode, null, false)?.let { perform(it, onTopOf, edit, mine) }
                 }
             }
         }
@@ -970,7 +970,7 @@ fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, marks: @Composable (Op
                         color = alpine.inkMuted, modifier = Modifier.padding(top = AlpineSpace.S2, bottom = AlpineSpace.S2))
                 }
                 // On top of theirs only for a plain version: a replacement's deletion was confirmed against the file as it was.
-                if (stale.plan == ImageEditing.Plan.Version) stale.currentVersionId?.let { current ->
+                if (stale.plan == ImageEditing.Plan.Version && !edit.toMine) stale.currentVersionId?.let { current ->
                     SheetRow(EditorWords.ON_TOP, Icons.Outlined.Save, action = true) { edit.saveOnTop(current) }
                 }
                 SheetRow(if (edit.toMine) EditorWords.TO_MINE else EditorWords.COPY, Icons.Outlined.ContentCopy) { edit.saveAsCopy() }

@@ -1986,7 +1986,7 @@ export function TextEditor({
                             </Button>
                         )}
                         <Button
-                            variant={gone ? 'default' : 'outline'}
+                            variant={gone || toMine ? 'default' : 'outline'}
                             onClick={() => {
                                 setStale(null);
                                 void copy();
@@ -1994,7 +1994,7 @@ export function TextEditor({
                         >
                             {toMine ? SAVE_TO_MINE : editorWords.copy}
                         </Button>
-                        {!gone && (
+                        {!gone && !toMine && (
                             <Button
                                 onClick={() => {
                                     const onTop = stale?.currentVersionId ?? undefined;

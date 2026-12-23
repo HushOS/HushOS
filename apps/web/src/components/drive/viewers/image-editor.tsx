@@ -113,7 +113,6 @@ import {
 } from '@/lib/images/edit-marks';
 import {
     EDIT_MAX_OPERATIONS,
-    editedName,
     editSize,
     heldText,
     type EditOp,
@@ -122,7 +121,9 @@ import {
 import { IMAGE_EDIT_WORDS, openImage, renderImage, type Running } from '@/lib/images/edit-run';
 import {
     behind,
+    attemptOf,
     copyAfterStale,
+    newFileName,
     knownOpened,
     knownSaved,
     nextStep,
@@ -769,9 +770,7 @@ export function ImageEditor({
             const { file, startedFrom, session, source } = target.current;
             const newName =
                 how.mode === 'file'
-                    ? how.asCopy
-                        ? file.name
-                        : (editedName(current.file.name, heic, how.mark) ?? file.name)
+                    ? newFileName({ name: current.file.name, heic }, file.name, how)
                     : file.name;
             let landed = false;
             let purgeComplete = true;
@@ -947,19 +946,33 @@ export function ImageEditor({
      * something away, the server is asked first, every time: which versions the file has now, and who
      * can open it (after Save as a new file it is the copy, whose versions and sharing are its own).
      * The edit can't change meanwhile, and what can't be told is taken for a version that shows
-     * everything and for a shared file. `retry`: Save on top, after `attempt` was refused stale.
+     * everything and for a shared file. `mine`: into the person's own files, a new file always, so nothing
+     * is asked and its name says what a question would be about. `retry`: Save on top, after `attempt` was
+     * refused stale.
      */
     const decide = useCallback(
-        async (edit: Edit, retry?: { attempt: StaleAttempt; onTopOf: string | undefined }) => {
+        async (
+            edit: Edit,
+            mine: boolean,
+            retry?: { attempt: StaleAttempt; onTopOf: string | undefined },
+        ) => {
             if (!opened || !source || savingNow.current) return;
             const { file, startedFrom } = target.current;
             // Until there is a new file to write to: never a version of the HEIC or the motion photo.
-            const apart = savedApart(opened.summary) && file.id === opened.file.id;
+            const first = savedApart(opened.summary) && file.id === opened.file.id;
+            const apart = first || mine;
             const onTopOf = retry?.onTopOf;
             const go = (decided: SavePlan) =>
                 save(
                     apart
-                        ? { mode: 'file', mark: decided.mark, edit, begun: true }
+                        ? {
+                              mode: 'file',
+                              mark: decided.mark,
+                              asCopy: !first && decided.mark === 'none',
+                              mine,
+                              edit,
+                              begun: true,
+                          }
                         : { mode: 'version', edit, onTopOf, begun: true },
                 );
             const plan = (left: readonly Shown[], whoCanOpen: WhoCanOpen | null) =>
@@ -1009,11 +1022,8 @@ export function ImageEditor({
         // What was typed or dragged is in it; the question and the save are about this very edit.
         const edit = { ops: settle(), removeDetails };
         if (sameEdit(edit, saved)) return;
-        if (!toMine) return void decide(edit);
-        // A HEIC or a motion photo becomes a JPEG: named as its first save anywhere is.
-        const apart = savedApart(opened.summary) && target.current.file.id === opened.file.id;
-        void save({ mode: 'file', mark: 'none', asCopy: !apart, mine: true, edit });
-    }, [opened, closed, tool, settle, removeDetails, saved, decide, toMine, save]);
+        void decide(edit, toMine);
+    }, [opened, closed, tool, settle, removeDetails, saved, decide, toMine]);
 
     /*
      * A dialog owns the keyboard while it is open: no editor shortcut changes the operations under
@@ -1747,7 +1757,7 @@ export function ImageEditor({
                             </Button>
                         )}
                         <Button
-                            variant={gone ? 'default' : 'outline'}
+                            variant={gone || toMine ? 'default' : 'outline'}
                             onClick={() => {
                                 if (!stale) return;
                                 setStale(null);
@@ -1760,12 +1770,12 @@ export function ImageEditor({
                         >
                             {toMine ? SAVE_TO_MINE : imageEditorWords.copy}
                         </Button>
-                        {!gone && (
+                        {!gone && !toMine && (
                             <Button
                                 onClick={() => {
                                     if (!stale) return;
                                     setStale(null);
-                                    void decide(stale.edit, {
+                                    void decide(stale.edit, false, {
                                         attempt: stale.attempt,
                                         onTopOf: stale.currentVersionId ?? undefined,
                                     });
@@ -1819,10 +1829,3 @@ type Asked = {
     who: WhoCanOpen | null;
     mayReplace: boolean;
 };
-
-/* What a refused save was, for its stale choices. */
-function attemptOf(how: { mode: string; mark?: string }): StaleAttempt {
-    return how.mode === 'replace' && (how.mark === 'redacted' || how.mark === 'no-location')
-        ? { mode: 'replace', mark: how.mark }
-        : { mode: 'version' };
-}
