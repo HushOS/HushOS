@@ -1,0 +1,23 @@
+.github/workflows/cases.yml
+  s_4677cab5ae2f49::t_bc447eed3157a8 32-35
+apps/web/src/components/families/members.test.tsx
+  s_4677cab5ae2f49::t_7bbf7c2f61485e 433-453
+apps/web/src/lib/families/departure.db.test.ts
+  s_4677cab5ae2f49::t_7b09348c93e6bf 245,249-250,273-277
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4d320990cd4c2bc9b5e9e16bf37502d985deb64d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
