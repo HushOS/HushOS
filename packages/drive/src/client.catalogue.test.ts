@@ -556,6 +556,150 @@ describe('pulls that overlap', () => {
     });
 });
 
+describe('the next page, asked for while one is written', () => {
+    /* Three pages: 1,101 rows, at most 500 to a page. `asked` is where each was asked from. */
+    function threePages() {
+        const s = server();
+        s.folder('root', null);
+        for (let index = 0; index < 1100; index++) s.file(`f${index}`, 'root');
+        const asked: number[] = [];
+        const changes = s.api.changes.bind(s.api);
+        s.api.changes = async (ws, since, limit) => {
+            asked.push(since);
+            return changes(ws, since, limit);
+        };
+        return { s, asked };
+    }
+    /* A device's copy whose write of the page from `from` first waits for `before`. */
+    const writing = (mirror: TreeMirror, from: number, before: () => Promise<unknown>) => {
+        let once = true;
+        return {
+            ...mirror,
+            apply: async (...args: Parameters<TreeMirror['apply']>) => {
+                if (once && args[1] === from) {
+                    once = false;
+                    await before();
+                }
+                return mirror.apply(...args);
+            },
+        } satisfies TreeMirror;
+    };
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+    test('is one, never two, and moves nothing on until the one before it is written', async () => {
+        const { s, asked } = threePages();
+        const mirror = createMemoryMirror();
+        const gate = gated<void>();
+        const client = tab(
+            s.api,
+            writing(mirror, 0, () => gate.held),
+        );
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => asked).toEqual([0, 500]);
+        await settled();
+        expect(asked).toEqual([0, 500]);
+        expect(await mirror.cursor(WS)).toBe(0);
+        expect(client.catalogueState.pulled).toBe(0);
+
+        gate.release();
+        await building;
+        expect(asked).toEqual([0, 500, 1000]);
+        expect(client.recent(2000)).toHaveLength(1100);
+    });
+
+    test('a tab closed with it here leaves the next load to go on from the last page written', async () => {
+        const { s, asked } = threePages();
+        const mirror = createMemoryMirror();
+        void tab(
+            s.api,
+            writing(mirror, 500, () => new Promise(() => {})),
+        ).buildCatalogue(WS);
+        await expect.poll(() => asked).toEqual([0, 500, 1000]);
+        expect(await mirror.cursor(WS)).toBe(500);
+
+        asked.length = 0;
+        const next = tab(s.api, mirror);
+        await next.buildCatalogue(WS);
+        expect(asked).toEqual([500, 1000]);
+        expect(await mirror.rows(WS)).toHaveLength(1101);
+        expect(next.recent(2000)).toHaveLength(1100);
+    });
+
+    test.each([
+        ['here', false],
+        ['refused', true],
+    ])(
+        'a write that fails with it %s takes in neither, and both come again',
+        async (_, refused) => {
+            const { s, asked } = threePages();
+            const mirror = createMemoryMirror();
+            const changes = s.api.changes.bind(s.api);
+            let refusing = refused;
+            s.api.changes = async (ws, since, limit) => {
+                const page = await changes(ws, since, limit);
+                if (refusing && since === 500)
+                    throw new DriveApiError('Try again.', 'unavailable', 503);
+                return page;
+            };
+            const client = tab(
+                s.api,
+                writing(mirror, 0, async () => {
+                    await settled();
+                    throw new Error('The disk is full.');
+                }),
+            );
+            await client.buildCatalogue(WS);
+            expect(asked).toEqual([0, 500]);
+            expect(client.catalogueState).toMatchObject({
+                phase: 'failed',
+                error: 'The disk is full.',
+            });
+            expect(await mirror.cursor(WS)).toBe(0);
+            expect(await mirror.rows(WS)).toEqual([]);
+
+            refusing = false;
+            asked.length = 0;
+            await client.buildCatalogue(WS);
+            expect(asked).toEqual([0, 500, 1000]);
+            expect(client.recent(2000)).toHaveLength(1100);
+        },
+    );
+
+    test('is let be when another tab cleared the device’s copy: nothing in between is missed', async () => {
+        const { s, asked } = threePages();
+        const theirs = createMemoryMirror();
+        const { mirror, cleared } = counted(theirs);
+        const client = tab(
+            s.api,
+            writing(mirror, 500, () => theirs.clear(WS)),
+        );
+        await client.buildCatalogue(WS);
+        expect(asked).toEqual([0, 500, 1000, 0, 500, 1000]);
+        // Filed as if nothing lay between, the tree would have had to be started over.
+        expect(cleared.count).toBe(0);
+        expect(await mirror.rows(WS)).toHaveLength(1101);
+        expect(client.recent(2000)).toHaveLength(1100);
+    });
+
+    test('goes nowhere once Drive locks, and none is asked for after it', async () => {
+        const { s, asked } = threePages();
+        const mirror = createMemoryMirror();
+        const gate = gated<void>();
+        const client = tab(
+            s.api,
+            writing(mirror, 0, () => gate.held),
+        );
+        void client.buildCatalogue(WS);
+        await expect.poll(() => asked).toEqual([0, 500]);
+        client.close();
+        gate.release();
+        await settled();
+        expect(asked).toEqual([0, 500]);
+        expect(await mirror.cursor(WS)).toBeLessThanOrEqual(500);
+        expect(client.recent(2000)).toEqual([]);
+    });
+});
+
 describe('a tab that slept while another kept the mirror current', () => {
     test('refiles from the mirror without starting it over, and its answers stay whole meanwhile', async () => {
         const s = drive();

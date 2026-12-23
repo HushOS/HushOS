@@ -1880,8 +1880,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             let firstHead: number | null = null;
             // From nothing, a pull names no deletion: a catalogue that stood anywhere refiles.
             if (cursor === 0 && from) refile = true;
+            // The page after the one being written, asked for meanwhile: one, never more. It counts for
+            // nothing until the pull stands where it was asked from, which only the write brings
+            // about; a pull that goes on from elsewhere, or ends, never looks at it.
+            let ahead: { from: number; page: Promise<ChangeFeed> } | null = null;
             for (;;) {
-                const page = await api.changes(workspaceId, cursor, FEED_PAGE);
+                const page: ChangeFeed = await (ahead?.from === cursor
+                    ? ahead.page
+                    : api.changes(workspaceId, cursor, FEED_PAGE));
+                ahead = null;
                 if (generation !== startedIn) break;
                 saidKept(workspaceId, page);
                 // Where the server stands, as each page says it: writes wait from the first page,
@@ -1908,6 +1915,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 }
                 for (const change of page.changes)
                     if (change.kind === 'node') remember([change.node]);
+                if (page.hasMore) {
+                    const next = api.changes(workspaceId, page.nextCursor, FEED_PAGE);
+                    // Heard only if it comes to be read: the write may fail first.
+                    next.catch(() => {});
+                    ahead = { from: page.nextCursor, page: next };
+                }
                 if (
                     !(await mirror.apply(
                         workspaceId,

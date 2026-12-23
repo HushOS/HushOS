@@ -251,6 +251,8 @@ export function createIndexedDbMirror(
             const db = await openFor(database);
             if (!db) throw new MirrorWiped();
             const tx = db.transaction(['nodes', 'cursors'], 'readwrite');
+            // Whichever of its steps hears first that it ended, the others' word of it is let be.
+            tx.done.catch(() => {});
             const nodes = tx.objectStore('nodes');
             const cursors = tx.objectStore('cursors');
             const wiped = await another(database, cursors);
@@ -264,7 +266,9 @@ export function createIndexedDbMirror(
             const purged = new Set(record?.purged);
             for (const change of changes) {
                 if (change.changeSeq <= current) continue;
-                if (change.kind === 'node') await nodes.put(change.node);
+                // Not waited for one by one, which took most of a large drive's first pull. One that
+                // fails takes the whole page with it, cursor and all, and `tx.done` says so.
+                if (change.kind === 'node') nodes.put(change.node).catch(() => {});
                 else if (change.kind === 'tombstone') {
                     // One never held may be a folder too: a pull from nothing gets what is inside
                     // a purged folder, and the folder only as its tombstone.
