@@ -481,6 +481,23 @@ describe('a key change, to a contact who upgraded', () => {
         expect(await trustGrantee(ME, MAYA, without(contact))).toEqual(keysOf(contact));
     });
 
+    test('finds a link that came a moment after the keys', async () => {
+        const { serve, her } = await known();
+        const { contact, link } = await her.upgrade();
+        const began = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(began);
+        serve(contact, []);
+        for (let item = 0; item < 3; item++)
+            await expect(trustGrantee(ME, MAYA, without(contact))).rejects.toBeInstanceOf(
+                GranteeRefusedError,
+            );
+        expect(auth.contactSuccession).toHaveBeenCalledTimes(1);
+        serve(contact, [link]);
+        clock.mockReturnValue(began + 10_000);
+        expect(await trustGrantee(ME, MAYA, without(contact))).toEqual(keysOf(contact));
+        clock.mockRestore();
+    });
+
     test('leaves out somebody who replaced their keys, as before, or whose link is another’s', async () => {
         const { serve, her } = await known();
         const upgraded = await her.upgrade();
