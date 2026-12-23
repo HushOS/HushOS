@@ -34,6 +34,7 @@ import {
     FlagIcon,
     FolderIcon,
     HouseIcon,
+    ImageIcon,
     PercentIcon,
     Share2Icon,
     ShieldCheckIcon,
@@ -46,13 +47,13 @@ import { useEffect } from 'react';
 import {
     activeFamily,
     canManage,
-    capabilitiesQueryOptions,
     useWaitingOn,
     familiesQueryOptions,
     familyItemActive,
     useGroupsEnabled,
 } from '@/lib/families/families-shell';
-import { useDeviceFamily } from '@/lib/families/device-family-state';
+import { useYourFamily } from '@/lib/families/your-family';
+import { usePhotosOffered } from '@/lib/photos/offered';
 import { SearchButton } from '@/components/app/search-button';
 import { UserMenu } from '@/components/app/user-menu';
 import { Badge } from '@/components/ui/badge';
@@ -61,6 +62,7 @@ export type NavItem = {
     to:
         | '/app'
         | '/app/drive'
+        | '/app/photos'
         | '/app/trash'
         | '/app/shared'
         | '/app/contacts'
@@ -90,7 +92,7 @@ export const contacts: NavItem = {
  * The places, in the sidebar's order: one list, one size. The family (or Family, for someone in
  * none) goes in after My files (FAMILY_SLOT), where the sidebar draws it.
  */
-export const workspace: NavItem[] = [
+const workspace: NavItem[] = [
     // Home is where the app opens; My files is the top folder and every folder page.
     {
         to: '/app',
@@ -116,6 +118,22 @@ export const workspace: NavItem[] = [
     { to: '/app/trash', label: 'Trash', icon: Trash2Icon, active: under('/app/trash') },
 ];
 const FAMILY_SLOT = 2;
+/* After My files, where the server offers it. */
+const photos: NavItem = {
+    to: '/app/photos',
+    label: 'Photos',
+    icon: ImageIcon,
+    active: under('/app/photos'),
+};
+export function useWorkspacePlaces() {
+    const offered = usePhotosOffered() === true;
+    return {
+        before: offered
+            ? [...workspace.slice(0, FAMILY_SLOT), photos]
+            : workspace.slice(0, FAMILY_SLOT),
+        after: workspace.slice(FAMILY_SLOT),
+    };
+}
 export const operator: NavItem[] = [
     {
         to: '/app/admin',
@@ -372,21 +390,6 @@ function NavItems({ items, pathname }: { items: NavItem[]; pathname: string }) {
     ));
 }
 
-/*
- * The account's family (one at most, docs/families-shared-pool.md 7.1). Someone in no family,
- * or only waiting to join, has none.
- */
-function useYourFamily(userId: string) {
-    const enabled = useGroupsEnabled();
-    const served = useQuery(capabilitiesQueryOptions).data?.groups;
-    const { data } = useQuery({ ...familiesQueryOptions(userId), enabled });
-    const device = useDeviceFamily(userId);
-    if (served === false) return undefined;
-    if (data) return activeFamily(data);
-    // Until the server lists it: as this device kept it, and nothing that takes a role.
-    return device ? { id: device.groupId, name: device.family, roles: [] } : undefined;
-}
-
 /* Collapsed, the avatar stays and the name goes; a count stays too, at the square's corner. */
 const familyCollapsed =
     'rail:size-10! rail:justify-center rail:p-0! rail:[&>[data-family-name]]:sr-only';
@@ -489,6 +492,7 @@ export function AppSidebar({
     const rail = state === 'collapsed' && !isMobile;
     const router = useRouter();
     const billing = useBillingEnabled();
+    const places = useWorkspacePlaces();
     useEffect(
         () => router.subscribe('onBeforeNavigate', () => setOpenMobile(false)),
         [router, setOpenMobile],
@@ -521,10 +525,10 @@ export function AppSidebar({
                 <SidebarGroup className={group}>
                     <SidebarGroupContent>
                         <SidebarMenu className="gap-0.5">
-                            <NavItems items={workspace.slice(0, FAMILY_SLOT)} pathname={pathname} />
+                            <NavItems items={places.before} pathname={pathname} />
                             <FamilyItem userId={user.id} pathname={pathname} />
                             <FamilyPlace userId={user.id} pathname={pathname} />
-                            <NavItems items={workspace.slice(FAMILY_SLOT)} pathname={pathname} />
+                            <NavItems items={places.after} pathname={pathname} />
                         </SidebarMenu>
                     </SidebarGroupContent>
                 </SidebarGroup>

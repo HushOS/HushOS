@@ -305,7 +305,7 @@ data class SpaceRotation(val id: String?, val nodeId: String, val targetEpoch: U
 /* Route 25: one family's areas (the personal space is never read from here). */
 class SpaceArea(
     val workspaceId: String, val idSeed: String?, val workspaceKeyVersion: ULong, val root: NodeView?, val rotation: SpaceRotation?,
-    val grant: AreaGrantRow?, val selfGrant: WorkspaceGrant?, val changeSeq: Long = 0,
+    val grant: AreaGrantRow?, val selfGrant: WorkspaceGrant?, val changeSeq: Long? = null,
 ) {
     val rotating: Boolean get() = rotation != null
 
@@ -321,7 +321,7 @@ class SpaceArea(
                 it.getString("granterUserId"), it.getLong("rosterVersion").toULong(), it.getString("rosterDigest"), it.getString("envelope")) },
             // One that doesn't decode is none: the ledger ignores a bad self-grant anyway, and it must not stop the list loading.
             json.optJSONObject("selfGrant")?.let { runCatching { GrantView(it).grant }.getOrNull() },
-            json.optLong("changeSeq"),
+            json.optLong("changeSeq").takeIf { json.has("changeSeq") && !json.isNull("changeSeq") },
         )
     }
 }

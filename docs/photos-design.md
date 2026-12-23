@@ -369,8 +369,10 @@ A **Photos** tab on both phones and a Photos item in the web's sidebar. Months, 
 
 Today the whole tree is on the device, sealed, and is opened in the background. 10,000 files took an iPhone 16 Pro 0.7 seconds, the web about 2 and an Android emulator 2.4. Five times that, on an old phone, is too long to wait for a first screen.
 
-- **A photo index** on the device: for each photo its id, version, date, place, kind and length. About 50 bytes each, 2.5 MB for 50,000 (estimate). It is encrypted, written after each change, and read in one go. The grid draws from it before the tree is open.
+- **A photo index** on the device: for each photo its id, version, date, place, kind and length. 80 bytes each, 4 MB for 50,000. It is encrypted, written a few seconds after a change at most, and read in one go. The grid draws from it before the tree is open. The bytes, the seal and the rules every app keeps are in `crates/hushos-core/fixtures/photo-index-cases.md`.
 - It is a copy of what the tree holds. If it is missing, damaged or from another version, it is thrown away and built again. Fast open's plan said "not now" to a sealed snapshot of the whole tree; this is a small part of one, for one page, and settles nothing about the rest.
+- **It never brings anything back.** Until the tree is open a photo from it is only drawn. What the tree doesn't have goes from it then: deleted, in the Trash, or in a family's folder this person can't open any more.
+- **The first time** the photos are read a few at a time, the newest first, and shown as they come.
 - The grid keeps only the rows on screen. Months are counted in the index, so jumping to 2014 reads nothing in between.
 
 **Thumbnails**
@@ -381,7 +383,31 @@ Today the whole tree is on the device, sealed, and is opened in the background. 
 - The phones start making thumbnails for videos.
 - **HEIC and RAW:** the thumbnail is made by the phone that has the photo, so the grid works everywhere. Opening a HEIC in Chrome or Firefox shows the thumbnail and Download, as today. RAW does the same everywhere the system can't show it.
 
-**Budgets** (to be measured on the oldest phone each app supports, E4): first rows from the index within 1 second at 50,000; no dropped rows while scrolling by hand; a jump of ten years shows its months at once and its pictures within a second on Wi-Fi.
+**Budgets** (to be measured on the oldest phone each app supports, E4): first rows from the index within 1 second at 50,000; no dropped rows while scrolling by hand; a jump of ten years shows its months at once and its pictures within a second on Wi-Fi. For the web's index: the first photos within 2 seconds where there is no index yet, all 50,000 within 30, and no work of its own that holds the page for more than 100 ms with the processor slowed to a quarter.
+
+Measured on the web's index, 23 December 2026: 50,000 photos and 5,000 other files in 500 folders, Chromium on a busy MacBook Pro, real keys and seals, the signature checks left out. "Slowed" is the page at a quarter of its speed, its workers at full speed.
+
+|                                       | Full speed | Slowed |
+| ------------------------------------- | ---------- | ------ |
+| Timeline ready, from the kept index   | 0.04 s     | 0.09 s |
+| First photos, no index yet            | 1.5 s      | 1.7 s  |
+| Tree open, without the index          | 6.5 s      | 7.7 s  |
+| All 50,000 read, no index yet         | 13 s       | 16 s   |
+| Longest the index held the page       | 25 ms      | 110 ms |
+| Opening the tree itself held the page | 120 ms     | 430 ms |
+
+The web's page the same day, on the built app: 50,000 photos in the real database and mirror, a small picture 40 ms away.
+
+|                                                               |                                   |
+| ------------------------------------------------------------- | --------------------------------- |
+| First rows, from the kept index                               | 0.4 s after the page is asked for |
+| Every picture on the screen                                   | 1.4 s                             |
+| Ten years on, by the handle: rows, then every picture         | 0.02 s, 0.9 s                     |
+| Frames while scrolling: half of them within, 95%, the longest | 17, 21 and 47 ms                  |
+| Photos in the page at once                                    | 115                               |
+| **First rows on a device that holds nothing yet**             | **14 to 33 s**                    |
+
+The last one misses the budget of 2 seconds. A new device reads the whole list of files, 118 MB in 100 requests one after the other, before it opens the first. My files' search and Home's Recent wait for the same.
 
 ### 4.3 Albums are folders
 

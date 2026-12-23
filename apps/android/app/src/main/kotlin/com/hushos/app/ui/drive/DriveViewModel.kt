@@ -136,6 +136,17 @@ import java.io.File
 
 enum class Gate { CHECKING, SIGNED_OUT, SIGNED_IN }
 
+/*
+ * What a link or a notice names ("files:<folder>:<file>" or "node:<id>"), looked for. `since`: when it was tapped
+ * (System.nanoTime), since only what the server was asked after that says it is gone. `looking`: it isn't among what this
+ * phone holds, and may be somewhere this start hasn't read yet. `failed`: some of that couldn't be read, for the reason in
+ * `words`; the live sync looks again, as Try again does, each time under a new `asked`.
+ */
+data class Following(val request: String, val since: Long, val asked: Int = 0, val looking: Boolean = false, val failed: Boolean = false, val words: String? = null)
+
+/* Where it is: the folders down to it, the file itself last where it is one. */
+data class LinkedPlace(val folders: List<Opened>, val file: Opened?)
+
 /* Tests: runs right after a start's session check read the stored session, before the drive opens from it (another model acting there). */
 internal object StartHooks {
     @Volatile var afterSessionRead: (() -> Unit)? = null
@@ -319,6 +330,8 @@ data class DriveState(
     val accessLoads: Int = 0,
     /* A place a notice's action asked to open ("phone": On this phone); the shell goes there and clears it. */
     val request: String? = null,
+    /* The item a link or a notice names, looked for: Files waits for it in its place, and says why it can't open yet. */
+    val following: Following? = null,
     /* The list of what others shared could not be loaded (and nothing was loaded before). */
     val sharesFailed: Boolean = false,
     /* A link that came in while signed out: it opens once this phone is signed in. */
@@ -338,6 +351,13 @@ data class DriveState(
     /* Shares being sealed again (after a key replacement, or for a grantee's new keys): nodes done of how many. */
     val resealing: Pair<Int, Int>? = null,
 ) {
+    /*
+     * What a sign-in of `user` goes on from. Its own account, signed in again, keeps what is drawn, and nobody before it
+     * keeps what waited for a sign-in. Another account's drive, figures and invite are none of this one's: it starts from
+     * nothing but the server's address, as after a sign-out, so a field added here never outlives its account.
+     */
+    fun before(user: SessionUser): DriveState = if (this.user == null || this.user.id.equals(user.id, ignoreCase = true)) this else DriveState(origin = origin)
+
     /* Every item this session has opened, for search across folders. */
     val everything: List<Opened> get() = (folders.values.flatten() + latest).distinctBy { it.id }
 
@@ -689,6 +709,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // An extraction (or its look) begun under the vault this sign-in replaces ends, and nothing of it is shown after.
         endExtract()
         endCompress()
+        // Of another account's (its own is signed in again under them), nothing goes on either: a sign-out's list of ends.
+        if (state.value.before(user) !== state.value) { endImagesPdf(); endConvertImages(); endPdfPages(); endArchive() }
         // So are new words still held, and this phone's own change: a sign-in by any road ends both. But not words of an
         // account that left the phone (a file picker's session opening behind them): nothing else has those.
         if (heldWords?.left != true) heldWords = null
@@ -730,18 +752,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         ownChange = cleared
         userConfirmed = true
         filesAppChanged()
-        refreshOffline()
-        // Account's figures were another account's when this is someone else: none of them carries over. A start from the
-        // stored session (`session`) is pending from the same update: nothing waiting for the gate sees it confirmed.
+        // Nothing of another account carries over (DriveState.before). A start from the stored session (`session`) is
+        // pending from the same update: nothing waiting for the gate sees it confirmed.
         _state.update {
-            val same = it.user?.id == user.id
-            it.copy(
+            it.before(user).copy(
                 gate = Gate.SIGNED_IN, sessionPending = session != null, user = user, linkWaiting = false, step = null, stepNotice = null,
-                allowance = if (same) it.allowance else null, billing = if (same) it.billing else null,
-                twoStep = if (same) it.twoStep else null,
                 restored = com.hushos.app.data.drive.RestoredMarks.read(com.hushos.app.data.drive.RestoredMarks.file(context)),
             )
         }
+        refreshOffline()
         // Words checked on this phone while no session was left to say so, when they were this account's on this
         // server: that phrase's version, never whatever the account holds now. Best effort: unrecorded, they are asked about again.
         if (checkedVersion != null && theirs != null) viewModelScope.launch(Dispatchers.IO) { runCatching { Auth.confirmRecovery(theirs, checkedVersion) } }
@@ -825,7 +844,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                         // A family upload a removal ended says so (its copy went with it), never "pick it again".
                         message = if (gone && failed.reason != com.hushos.app.data.families.FamilyWords.NOT_IN_FAMILY) "The file isn’t there any more. Pick it again." else failed.reason,
                         dismiss = { viewModelScope.launch(Dispatchers.IO) { com.hushos.app.data.TransferQueue.dismiss(context, failed); failedChanged.value++ } },
-                        retry = if (gone) null else ({ retryRecorded(failed) }),
+                        retry = if (gone || failed.cancelled) null else ({ retryRecorded(failed) }),
                         node = failed.node, folder = failed.isFolder,
                     )
                 }
@@ -919,9 +938,21 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private val failedChanged = MutableStateFlow(0)
 
     /* Sends a recorded failure again; its row makes way for the new job. */
-    private fun retryRecorded(failed: com.hushos.app.data.transfers.FailedTransfer) = viewModelScope.launch {
+    private fun retryRecorded(row: com.hushos.app.data.transfers.FailedTransfer) = viewModelScope.launch {
+        // A copy whose folder isn't known (TransferQueue.NO_FOLDER) goes into your own files, under a name free there.
+        val job = java.util.UUID.randomUUID()
+        val failed = if (row.reason != com.hushos.app.data.TransferQueue.NO_FOLDER) row else {
+            val root = state.value.rootId ?: return@launch notify("This didn’t finish. Try again.")
+            val pressed = Pick(vault)
+            val listed = if (root in state.value.folders || state.value.unreachable) emptyList() else catchUp(listOf(root))[root].orEmpty()
+            // The session may have ended while its folder was read: its row waits for the account.
+            if (!current(pressed)) return@launch
+            // Nothing suspends between the name and its claim: two retried at once never settle on one.
+            row.copy(folder = root, name = nameNow(row.name, root, emptyList(), listed).also { pendingUploads.claim(job, root, it) })
+        }
         // A ledger that couldn't hand the failed job's reservations over: nothing queued, the row stays.
-        val ok = withContext(Dispatchers.IO) { runCatching { com.hushos.app.data.TransferQueue.retryOutcome(context, failed) } }
+        val ok = withContext(Dispatchers.IO) { runCatching { com.hushos.app.data.TransferQueue.retryOutcome(context, failed, job) } }
+        if (ok.getOrNull() != com.hushos.app.data.TransferQueue.Retry.SENT) pendingUploads.release(job)
         failedChanged.value++
         ok.onFailure { notify("This didn’t finish. Try again.") }
         when (ok.getOrNull()) {
@@ -930,6 +961,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             com.hushos.app.data.TransferQueue.Retry.NOT_KEPT -> notify(failed.reason)
             else -> Unit
         }
+    }
+
+    /*
+     * The session is over, or the model goes, and with it the rows shown: a photo or a scan one of them held waits in the queue
+     * for a row of `from`'s account; null: the account leaves, and its files with it.
+     */
+    private fun letGoCopies(from: Vault?) {
+        val names = state.value.transfers.associate { it.id to it.name }
+        val left = stagedCopies.toMap()
+        stagedCopies.clear()
+        left.values.forEach(com.hushos.app.data.transfers.WaitingCopies::release)
+        if (from != null) left.filterValues { it.parentFile?.parentFile != stagedRoot }.forEach { (row, file) -> leaveTaken(file, from, names[row]) }
     }
 
     /* Takes in-app rows off the panel, and the copies failed ones kept. */
@@ -1066,6 +1109,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (own == null || stored == null || Auth.stillSignedIn(stored, own)) Shared.clearSession(context)
         }
         endFamilyCleanups()
+        letGoCopies(vault)
         vault?.close()
         vault?.areaLedger?.clear()
         vault = null
@@ -1331,7 +1375,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         viewModelScope.launch {
             val result = twoStep(request)
             if (session != twoStepSession) return@launch
-            twoStepFlow = twoStepFlow.copy(reread = twoStepFlow.reread + 1)
+            twoStepFlow = twoStepFlow.copy(edits = twoStepFlow.edits + 1)
             // A session that ended is said by sign-in, which is on screen by now.
             if (result.exceptionOrNull() !is NotAuthenticated) done(result.exceptionOrNull()?.let { com.hushos.app.data.platform.Problems.say(it, com.hushos.app.data.platform.Problems.SERVER) })
         }
@@ -1413,6 +1457,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Closed off the main thread (closing waits for the family copies' lock, which a save may hold for a moment), but
         // still before Auth.signOut wipes the account's copies; nothing here uses it after this.
         val ending = vault
+        letGoCopies(null)
         vault = null
         families.reset()
         trustJoins.clear()
@@ -1509,6 +1554,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         contactStep = null
         endSignup()
         endFamilyCleanups()
+        letGoCopies(vault)
         vault?.close()
         vault?.areaLedger?.clear()
         vault = null
@@ -1566,6 +1612,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     override fun onCleared() {
         archiveBrowse?.close()
+        letGoCopies(vault)
         // The model going (not a rotation, which keeps it): the editor's session closes, its text and its work with it.
         endTextEdit()
         runCatching { connectivity.unregisterNetworkCallback(network) }
@@ -1797,15 +1844,20 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private var saidTooOld = false
     private fun resealIfDue() = viewModelScope.launch {
         // A rotation that stopped (no trust set, no network) is finished first: its shares are sealed as part of it.
-        var waits: KeysNeedUpdate? = null
-        val finished = quietly { try { it.finishRotations() } catch (old: KeysNeedUpdate) { waits = old; old.finished } }
-        if (finished != null && finished > 0) afterRotation()
-        // Only an update helps, and nothing else on this phone says so: once each time the app runs.
-        waits?.takeIf { finished != null && !saidTooOld }?.let { saidTooOld = true; notifyUntilRead(StopWords.tooOld(it.names)) }
+        finishRotations()
         if (state.value.resealing != null || quietly { it.resealDue() } != true) return@launch
         val result = quietly { vault -> vault.resealLedgerShares { done, total -> _state.update { it.copy(resealing = done to total) } } }
         _state.update { it.copy(resealing = null) }
         if (result != null && result.skipped.isNotEmpty()) notify("Some shares weren’t sealed again. " + result.skipped.joinToString(" "))
+    }
+
+    /* Key changes still owed (Vault.finishRotations). `again`: after a sync, those due for another try; mostly there are none. */
+    private suspend fun finishRotations(again: Boolean = false) {
+        var waits: KeysNeedUpdate? = null
+        val finished = quietly { if (again && !it.rotationsDue()) 0 else try { it.finishRotations(again) } catch (old: KeysNeedUpdate) { waits = old; old.finished } }
+        if (finished != null && finished > 0) afterRotation()
+        // Only an update helps, and nothing else on this phone says so: once each time the app runs.
+        waits?.takeIf { finished != null && !saidTooOld }?.let { saidTooOld = true; notifyUntilRead(StopWords.tooOld(it.names)) }
     }
 
     /* Rounds of `liveSync` in this run; main thread only. */
@@ -1824,14 +1876,16 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         families.tick()
         // A landed upload's folder whose listing failed, or was never made, is listed again: its row waits on nothing else.
         relistLanded(pendingUploads.waitingOn(state.value))
+        if (!state.value.unreachable) _state.update { st -> st.copy(following = st.following?.let { if (it.failed && !it.looking) it.copy(asked = it.asked + 1, looking = true) else it }) }
     }
 
     /*
      * `restored`: the sync follows a restore. What this account shares follows any change in its
      * drive (the server leaves trashed items out of it, and a change can't say it was a restore),
-     * and always a restore (SharingRefresh holds changes to one load per 10 s).
+     * and always a restore (SharingRefresh holds changes to one load per 10 s). Whether the server answered with the
+     * drive's changes.
      */
-    private suspend fun sync(quiet: Boolean = false, restored: Boolean = false) {
+    private suspend fun sync(quiet: Boolean = false, restored: Boolean = false): Boolean {
         // What a write's preflight filed that the screens haven't redrawn: named by this sync, and acknowledged only once it is
         // redrawn below. A cancel before then (the screen left) leaves it for the next sync.
         val from = vault
@@ -1861,7 +1915,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 owed.filterKeys { it !in unredrawn }
             })
         }
-        if (state.value.gate != Gate.SIGNED_IN) return
+        if (state.value.gate != Gate.SIGNED_IN) return false
         // A family refused since, whose folders weren't drawn, changes no folder here.
         settleLanded()
         viewModelScope.launch { sharingLoads.afterSync(touched, restored) }
@@ -1869,10 +1923,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         indexFamilies()
         // Behind everything, and only once a sync reached the server.
         if (touched != null) {
+            viewModelScope.launch { finishRotations(again = true) }
             // A tool's new version that landed without its record gets it now. On its own: nothing of the sync waits for it.
             viewModelScope.launch { quietly { it.payOwedPhotos() } }
             settleKept()
         }
+        return touched != null
     }
 
     private var settlingKept = false
@@ -2399,22 +2455,28 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return id.takeIf { item.isFolder && item.node.trashedAt == null && ownDrive(id) }
     }
     // A navigation ends the viewer: what it leads to is never drawn under it.
-    fun openRequest(request: String) = _state.update { it.copy(request = request, viewing = null) }
+    fun openRequest(request: String) {
+        requestedAt = System.nanoTime()
+        _state.update { it.copy(request = request, viewing = null, following = null) }
+    }
+    /* When the request on its way was tapped (Following.since). */
+    private var requestedAt = 0L
 
-    private var pendingLink: String? = null
+    /* A link that waits, and when it was tapped. */
+    private var pendingLink: Pair<String, Long>? = null
 
     /*
      * A link the system handed the app (an https link to this server, or hushos://).
      * Signed out, it waits and opens after sign-in; otherwise it becomes a request
      * the screens act on: a tab, a folder, a file, or the link browser.
      */
-    fun openLink(link: String) {
+    fun openLink(link: String, tapped: Long = System.nanoTime()) {
         // Asked for on a website: finished in the browser, whichever server this phone uses (a plan chosen there waits).
         if (com.hushos.app.data.platform.AppLinks.isWebRegister(link)) { openInBrowser(link); return }
         // A link that started the app arrives before the saved server and session are restored: read once they are,
         // against the server this phone uses, not the default.
         if (state.value.gate == Gate.CHECKING) {
-            viewModelScope.launch { state.first { it.gate != Gate.CHECKING }; openLink(link) }
+            viewModelScope.launch { state.first { it.gate != Gate.CHECKING }; openLink(link, tapped) }
             return
         }
         // The emailed recovery link picks up recovery, signed in or not; it never waits for a sign-in.
@@ -2427,20 +2489,21 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Signed in from the stored session while the server hasn't answered for it yet: nothing opens under a session that
         // may have ended (an invitation, a share). It waits for the verdict (sessionVerdict), and for a sign-in after an end.
         if (state.value.gate != Gate.SIGNED_IN || state.value.sessionPending) {
-            pendingLink = link
+            pendingLink = link to tapped
             if (state.value.gate != Gate.SIGNED_IN) _state.update { it.copy(linkWaiting = true) }
             return
         }
-        route(link)
+        route(link, tapped)
     }
 
-    private fun routePendingLink() { pendingLink?.let { link -> pendingLink = null; route(link) } }
+    private fun routePendingLink() { pendingLink?.let { (link, tapped) -> pendingLink = null; route(link, tapped) } }
 
-    private fun route(link: String) {
+    private fun route(link: String, tapped: Long) {
+        requestedAt = tapped
         val origin = state.value.origin
         when (val result = com.hushos.app.data.platform.AppLinks.parse(link, origin)) {
             is com.hushos.app.data.platform.AppLinkResult.Open -> _state.update {
-                it.copy(viewing = null, request = when (val target = result.link) {
+                it.copy(viewing = null, following = null, request = when (val target = result.link) {
                     com.hushos.app.data.platform.AppLink.Home -> "home"
                     is com.hushos.app.data.platform.AppLink.Files -> "files:${target.folder.orEmpty()}:${target.preview.orEmpty()}"
                     is com.hushos.app.data.platform.AppLink.Shared -> "shared:${target.byMe}"
@@ -2772,6 +2835,109 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return quietly { vault -> vault.item(id) ?: runCatching { vault.resolve(id) }.getOrNull() }?.takeIf { it.node.trashedAt == null }
     }
 
+    fun follow(request: String) = _state.update { it.copy(following = Following(request, since = requestedAt)) }
+    fun unfollow() = _state.update { it.copy(following = null) }
+    /* Try again: the words go until it is known again. */
+    fun followAgain() = _state.update { st -> st.copy(following = st.following?.let { Following(it.request, it.since, it.asked + 1) }) }
+
+    /*
+     * Where `following` leads. Null: it was replaced or ended meanwhile (another link, a sign-out), is gone, which is said, or
+     * can't be told yet, which its place in Files says.
+     */
+    suspend fun linkedPlace(following: Following): LinkedPlace? {
+        val from = vault ?: return null
+        fun stands() = vault === from && state.value.following?.let { it.request == following.request && it.asked == following.asked } == true
+        fun gone(): LinkedPlace? { unfollow(); notify("This isn’t available any more."); return null }
+        /* Null: not known, which its place says, or this was left. */
+        suspend fun sought(id: String): Sought? {
+            val found = seek(id, following.since) { if (stands()) _state.update { st -> st.copy(following = st.following?.copy(looking = true)) } }
+            if (!stands()) return null
+            if (found is Sought.Unknown) _state.update { st -> st.copy(following = st.following?.copy(looking = false, failed = true, words = found.words)) }
+            return found.takeIf { it !is Sought.Unknown }
+        }
+        val names = following.request.split(":")
+        val folders = ArrayList<Opened>()
+        var file: Opened? = null
+        if (names[1].isNotEmpty()) {
+            val found = sought(names[1]) ?: return null
+            if (found !is Sought.Here || (names[0] == "files" && !found.item.isFolder)) return gone()
+            folders.addAll(found.above)
+            if (!found.item.isFolder) file = found.item
+            // This drive's own top is Files itself; a family folder's is a folder to open.
+            else if (found.item.id != state.value.rootId) folders.add(found.item)
+        }
+        // "files:<folder>:<file>": a file gone from its folder still opens the folder.
+        val preview = names.getOrNull(2).orEmpty()
+        if (preview.isNotEmpty()) {
+            val found = sought(preview) ?: return null
+            file = (found as? Sought.Here)?.item?.takeIf { !it.isFolder }
+            if (file == null) notify("This isn’t available any more.")
+        }
+        unfollow()
+        return LinkedPlace(folders, file)
+    }
+
+    /* Where an item is, by its id alone. */
+    private sealed interface Sought {
+        /* Live, and so is each folder down to it (`above`, the top one first): a family's or a share's own top folder is among them. */
+        data class Here(val item: Opened, val above: List<Opened>) : Sought
+        /* In the Trash, or in a folder that is. */
+        data object Trashed : Sought
+        /* In nothing this account can open, which the server's answers since the tap say for certain. */
+        data object Nowhere : Sought
+        /* Not found, or not whole, and that is all that can be said: why, where there are words for it. */
+        data class Unknown(val words: String?) : Sought
+    }
+
+    /*
+     * The one answer to where an item is. What this phone holds says that it is here or in the Trash, never that it is
+     * nowhere: a family's folders are read only after the drive's, and with no connection nothing new is. It is nowhere once
+     * the server gave the drive's changes, the families, each one's folders and what is in them, all asked for after `since`,
+     * and it still isn't there. `looking`: told once that takes asking.
+     */
+    private suspend fun seek(id: String, since: Long, looking: () -> Unit): Sought {
+        held(id, asking = false)?.let { return it }
+        looking()
+        loadRoot().join()
+        held(id)?.let { return it }
+        val answered = sync(quiet = true)
+        held(id)?.let { return it }
+        if (!answered) return Sought.Unknown(com.hushos.app.data.platform.Problems.OFFLINE.takeIf { state.value.unreachable })
+        val unread = families.unread(id, since)
+        held(id)?.let { return it }
+        if (unread != null) return Sought.Unknown(unread)
+        // Here, under a folder that isn't, or not opening: there, and no more can be said.
+        return if (item(id) != null || vault?.holdsClosed(id) != false) Sought.Unknown(null) else Sought.Nowhere
+    }
+
+    /*
+     * An item from what this phone holds, with the folders above it: null when it, or a folder it must be in, isn't here.
+     * `asking`: a row it doesn't hold may be looked for in its folder's listing, which asks the server.
+     */
+    private suspend fun held(id: String, asking: Boolean = true): Sought? {
+        val root = state.value.rootId
+        return quietly { vault ->
+            fun row(id: String, workspaceId: String? = null): Opened? {
+                fun here() = if (workspaceId == null) vault.item(id) else vault.item(workspaceId, id)
+                return here() ?: if (asking) runCatching { vault.resolve(id) }.getOrNull()?.let { here() } else null
+            }
+            val item = row(id) ?: return@quietly null
+            val ws = item.node.workspaceId
+            // In the Trash or taken away, itself or with a folder above it, whether or not that folder opens here.
+            if (vault.liveItem(id, ws) == null) return@quietly if (vault.holds(id, ws)) Sought.Trashed else null
+            val above = ArrayList<Opened>()
+            var lowest = item
+            while (lowest.node.trashedAt == null) {
+                val folder = lowest.node.parentId?.takeIf { it != root && above.size < 256 } ?: return@quietly Sought.Here(item, above)
+                // Above what somebody shared there is nothing for this account to find.
+                val held = row(folder, ws) ?: return@quietly if (vault.ownWorkspaceId?.equals(ws, ignoreCase = true) == false && !vault.isFamilyWorkspace(ws)) Sought.Here(item, above) else null
+                above.add(0, held)
+                lowest = held
+            }
+            Sought.Trashed
+        }
+    }
+
     /* Opens a HushOS link in the Shared tab's link browser, from wherever it was pasted or retyped. */
     fun openLinkRequest(url: String) = _state.update { it.copy(request = "link:$url", viewing = null) }
 
@@ -3071,14 +3237,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val asked = vault ?: return@launch
         val session = asked.api.session
         val ask = ++accountAsks
-        launch {
-            val allowance = withContext(Dispatchers.IO) { runCatching { Auth.storage(context, session) }.getOrNull() }
-            if (allowance != null && answered("allowance", ask, asked)) _state.update { it.copy(allowance = allowance) }
-        }
-        launch {
-            val billing = withContext(Dispatchers.IO) { runCatching { Auth.billing(context, session) }.getOrNull() }
-            if (billing != null && answered("billing", ask, asked)) _state.update { it.copy(billing = billing) }
-        }
+        launch { askAllowance(asked, ask) }
+        launch { askBilling(asked, ask) }
         launch {
             val contacts = withContext(Dispatchers.IO) { runCatching { asked.contacts().size }.getOrNull() }
             if (contacts != null && answered("contacts", ask, asked)) _state.update { it.copy(contactCount = contacts) }
@@ -3090,16 +3250,43 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         launch { askInvite(asked, ask) }
     }
 
-    private suspend fun askInvite(asked: Vault, ask: Int) {
-        val session = asked.api.session
-        val invite = withContext(Dispatchers.IO) { runCatching { Auth.invite(session) }.getOrNull() }
-        if (invite != null && answered("invite", ask, asked)) _state.update { it.copy(invite = invite) }
+    /* One figure each: whether the server answered. */
+    private suspend fun askAllowance(asked: Vault, ask: Int): Boolean {
+        val allowance = withContext(Dispatchers.IO) { runCatching { Auth.storage(context, asked.api.session) }.getOrNull() } ?: return false
+        if (answered("allowance", ask, asked)) _state.update { it.copy(allowance = allowance) }
+        return true
     }
 
-    /* The invite alone, as its own page reads it. False when there is none to show, now or from before. */
+    private suspend fun askBilling(asked: Vault, ask: Int): Boolean {
+        val billing = withContext(Dispatchers.IO) { runCatching { Auth.billing(context, asked.api.session) }.getOrNull() } ?: return false
+        if (answered("billing", ask, asked)) _state.update { it.copy(billing = billing) }
+        return true
+    }
+
+    private suspend fun askInvite(asked: Vault, ask: Int): Boolean {
+        val session = asked.api.session
+        val result = change { Auth.invite(session) }
+        // As `refreshTwoStep` does: a 401 ends this session only while it is still the one signed in.
+        if (result.exceptionOrNull() is NotAuthenticated) sessionEnded(session)
+        result.onSuccess { invite -> if (answered("invite", ask, asked)) _state.update { it.copy(invite = invite) } }
+        return result.isSuccess
+    }
+
+    /*
+     * What the invite's own page shows: the invite, and the plan and the storage its rows go by where neither is known yet.
+     * False when one of them couldn't be read, or there is no invite: what is on screen may be old, or not all of it.
+     */
     suspend fun readInvite(): Boolean {
-        vault?.let { askInvite(it, ++accountAsks) }
-        return state.value.invite is com.hushos.app.data.account.InviteAnswer.Served
+        val asked = vault ?: return false
+        val ask = ++accountAsks
+        val whole = kotlinx.coroutines.coroutineScope {
+            listOfNotNull(
+                async { askInvite(asked, ask) },
+                if (state.value.billing == null) async { askBilling(asked, ask) } else null,
+                if (state.value.allowance == null) async { askAllowance(asked, ask) } else null,
+            ).map { it.await() }.all { it }
+        }
+        return whole && state.value.invite is com.hushos.app.data.account.InviteAnswer.Served
     }
 
     /*
@@ -3670,6 +3857,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return ok
     }
 
+    /*
+     * Not enough room: empties the Trash or removes every earlier version. Over as soon as that is, and what didn't fit goes
+     * again then, as on the iPhone: the server says what fits, so no upload waits for Settings' figures or the invite,
+     * which are only read again.
+     */
+    suspend fun makeRoom(versions: Boolean) {
+        if (versions) discardEarlierVersions() else { emptyTrash().join(); refreshAccount() }
+    }
+
     fun refreshStorage() = viewModelScope.launch {
         load { ofDrive { it.api.storage(it.workspaceId) } }?.let { storage -> _state.update { it.copy(storage = storage) } }
     }
@@ -3842,6 +4038,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 TriedAgain.OPENED -> "It opens again"
                 TriedAgain.BUSY -> "HushOS is busy with this drive. Try again in a moment."
                 TriedAgain.SHUT, TriedAgain.UNSURE -> "It still doesn’t open"
+                TriedAgain.OUTDATED -> com.hushos.app.data.families.WALK_OUTDATED
             })
             if (outcome == TriedAgain.OPENED) afterRotation() else settle(setOfNotNull(node.parentId))
         } finally { tryingAgain.remove(node.id) }
@@ -5241,6 +5438,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         private var held = 0
         internal val renamed = ArrayList<Pair<String, String>>()
         internal val unreplaced = ArrayList<String>()
+        /* Not added; said once the disk refused one of them its row too (`unsaid`), and then of all, so the number is right. */
+        internal val refused = ArrayList<String>()
+        internal var unsaid = false
 
         internal fun hold() { held++ }
 
@@ -5248,6 +5448,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         internal fun letGo(): Boolean = --held <= 0
 
         internal fun notice(): String? = listOfNotNull(
+            if (unsaid) com.hushos.app.data.TransferQueue.notAddedWords(refused) else null,
             when (unreplaced.size) {
                 0 -> null
                 1 -> "“${unreplaced[0]}” changed, so it wasn’t replaced. Add it again to choose."
@@ -5265,12 +5466,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (pick.letGo() && current(pick)) pick.notice()?.let { notify(it) }
     }
 
-    /*
-     * Whether the session `pick` was made under is still this model's and the phone's (a file picker may have ended or
-     * replaced it). A photo or a scan has no pick, and is held to none.
-     */
-    private fun current(pick: Pick?): Boolean {
-        val from = (pick ?: return true).from ?: return false
+    /* Whether the session `pick` was made under is still this model's and the phone's (a file picker may have ended or replaced it). */
+    private fun current(pick: Pick): Boolean {
+        val from = pick.from ?: return false
         return vault === from && Shared.session(context)?.let { Auth.stillSignedIn(it, from.api.session) } == true
     }
 
@@ -5278,41 +5476,69 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * Picked files, copied into the cache and uploaded in turn with their thumbnails. Every one
      * comes with its own name and answer (two picked files can share a name), given on the rows on
      * screen; its name is settled against the folder as it is once the file is copied (`nameNow`).
-     * `pick`: null for a photo or a scan, which goes under the name it has.
      */
-    fun upload(items: List<Outgoing>, folder: String, pick: Pick? = Pick(vault)) = uploadEach(listOf(folder to items), pick)
+    fun upload(items: List<Outgoing>, folder: String, pick: Pick = Pick(vault)) = uploadEach(listOf(folder to items), pick)
 
     /* One pick's files for several folders (a picked folder's, answers across them), after one look at what changed since. */
-    private fun uploadEach(groups: List<Pair<String, List<Outgoing>>>, pick: Pick?): kotlinx.coroutines.Job {
-        pick?.hold()
+    private fun uploadEach(groups: List<Pair<String, List<Outgoing>>>, pick: Pick): kotlinx.coroutines.Job {
+        pick.hold()
         return viewModelScope.launch {
             var ticket: String? = null
+            // The places kept for the pick (TransferQueue.expect) that no copy has filled and no row speaks for.
+            val open: MutableSet<java.util.UUID> = java.util.concurrent.ConcurrentHashMap.newKeySet()
             try {
-                val named = groups.filter { (folder, items) -> ownDrive(folder) && items.any { it.replacing == null } }
-                // Known to be offline, there is nothing to wait for.
-                val listed = if (pick == null || !current(pick) || named.isEmpty() || state.value.unreachable) emptyMap() else {
-                    // Nothing is queued yet, so the panel says the files are on their way until they are.
-                    val files = named.flatMap { it.second }
-                    ticket = begin("upload", if (files.size == 1) files[0].name else "${files.size} files", waiting = true)
-                    catchUp(named.map { it.first })
+                kotlinx.coroutines.coroutineScope {
+                    val from = pick.from?.takeIf { current(pick) } ?: return@coroutineScope
+                    val named = groups.filter { (folder, items) -> ownDrive(folder) && items.any { it.replacing == null } }
+                    // Known to be offline, there is nothing to wait for.
+                    val waits = named.isNotEmpty() && !state.value.unreachable
+                    if (waits) {
+                        // Nothing is queued yet, so the panel says the files are on their way until they are.
+                        val files = named.flatMap { it.second }
+                        ticket = begin("upload", if (files.size == 1) files[0].name else "${files.size} files", waiting = true)
+                    }
+                    // Before anything is copied, and beside the wait: what the app is stopped in the middle of is said by a sweep.
+                    val places = groups.map { (_, items) -> items.map { java.util.UUID.randomUUID() } }
+                    val keeping = groups.mapIndexed { at, (folder, items) ->
+                        val family = familyFolderOf(folder)
+                        if (!ownDrive(folder) && family == null) null
+                        else async(Dispatchers.IO) {
+                            items.zip(places[at]) { item, id ->
+                                if (com.hushos.app.data.TransferQueue.expect(context, id, item.name, folder, item.replacing?.id, family, from.api.session, from.ledgerGeneration)) open.add(id)
+                            }
+                        }
+                    }
+                    val listed = if (waits) catchUp(named.map { it.first }) else emptyMap()
+                    keeping.filterNotNull().joinAll()
+                    withContext(Dispatchers.IO) { com.hushos.app.data.TransferQueue.placed(context, open.toList()) }
+                    groups.forEachIndexed { at, (folder, items) -> launch { send(items, folder, pick, from, listed[folder].orEmpty(), places[at], open) } }
                 }
-                kotlinx.coroutines.coroutineScope { for ((folder, items) in groups) launch { send(items, folder, pick, listed[folder].orEmpty()) } }
             } finally {
+                com.hushos.app.data.TransferQueue.leave(context, open)
                 ticket?.let(::drop)
-                pick?.let(::letGo)
+                letGo(pick)
             }
         }
     }
 
-    /* `listed`: what `folder` held at the catch-up, for one that isn't drawn. */
-    private suspend fun send(items: List<Outgoing>, folder: String, pick: Pick?, listed: List<Opened>) {
-        if (!current(pick)) return
-        // The folder last added to: Save to HushOS and the shortcuts start there next time (a family folder's with its
-        // family, which Save to HushOS checks again; the shortcuts keep to your own drive).
+    /*
+     * The folder last added to: Save to HushOS and the shortcuts start there next time (a family folder's with its family,
+     * which Save to HushOS checks again; the shortcuts keep to your own drive).
+     */
+    private fun addedTo(folder: String) {
         if (ownDrive(folder)) com.hushos.app.data.drive.Places.used(context, folder, if (folder == state.value.rootId) "Files" else vault?.item(folder)?.name ?: "Files")
         else familyFolderOf(folder)?.let { family ->
             vault?.item(family.workspaceId, folder)?.let { com.hushos.app.data.drive.Places.used(context, com.hushos.app.data.drive.Places.Folder(folder, it.name, family.groupId, family.workspaceId)) }
         }
+    }
+
+    /*
+     * `listed`: what `folder` held at the catch-up, for one that isn't drawn. `places`: each item's (TransferQueue.expect), in
+     * `open` until the queue has its file, a row says it wasn't added, or it isn't to be.
+     */
+    private suspend fun send(items: List<Outgoing>, folder: String, pick: Pick, from: Vault, listed: List<Opened>, places: List<java.util.UUID>, open: MutableSet<java.util.UUID>) {
+        if (!current(pick)) return
+        addedTo(folder)
         // A Replace was chosen from the rows on screen, which may be the device's own from before the feed was read, and a
         // replacement goes by id: it would follow the file wherever it went since. So it goes ahead only for a file still
         // there as chosen once the feed is read to its head; one moved, renamed or gone isn't replaced, and is said so, to
@@ -5320,25 +5546,34 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val chosen = items.mapNotNull { it.replacing }
         val changed = if (chosen.isEmpty() || !ownDrive(folder)) emptySet()
             else io { v -> v.notReplaceableIn(folder, chosen) } ?: chosen.mapTo(HashSet()) { it.id }
-        pick?.unreplaced?.addAll(items.filter { it.replacing?.id in changed }.map { it.name })
-        for (item in items) {
-            if (item.replacing?.id in changed) continue
+        pick.unreplaced.addAll(items.filter { it.replacing?.id in changed }.map { it.name })
+        for ((item, place) in items.zip(places)) {
+            if (item.replacing?.id in changed) {
+                com.hushos.app.data.TransferQueue.forget(context, place)
+                open.remove(place)
+                continue
+            }
             if (!current(pick)) return
-            val staged = withContext(Dispatchers.IO) { stage(item.uri) } ?: continue
-            // The session may have ended while the file was copied. Nothing suspends from here until it is queued and its name
-            // claimed, so two picks at once never settle on one name.
+            // The other app no longer gives it, or the disk is full: said on its row, and the rest goes on.
+            suspend fun notAdded() {
+                val said = withContext(Dispatchers.IO) { com.hushos.app.data.TransferQueue.notAdded(context, place, item.name, from.ledgerGeneration).also { open.remove(place) } }
+                pick.refused.add(item.name)
+                if (!said) pick.unsaid = true
+            }
+            val staged = withContext(Dispatchers.IO) {
+                try { stage(item.uri) } catch (error: java.io.IOException) { null } catch (error: SecurityException) { null }
+            }
+            if (staged == null) { notAdded(); continue }
+            // The session may have ended while the file was copied.
             if (!current(pick)) return dropStaged(staged.first)
-            val name = if (pick == null || item.replacing != null) item.name else nameNow(item.name, folder, items, listed)
+            val name = if (item.replacing != null) item.name else nameNow(item.name, folder, items, listed)
             // A family folder's: queued too, its job opening the family itself (FamilyUploads), so it finishes after the app closes.
             val family = familyFolderOf(folder)
             if (ownDrive(folder) || family != null) {
-                // Queued: it waits for a network and finishes even if the app is closed; the panel shows it.
-                val job = com.hushos.app.data.TransferQueue.upload(context, staged.first, name, staged.third, folder, item.replacing?.id, family,
-                    pick?.from?.api?.session ?: Shared.session(context), item.replacing?.node?.currentVersion?.id)
-                if (item.replacing == null) pendingUploads.claim(job, folder, name)
-                if (name != item.name) pick?.renamed?.add(item.name to name)
-                // The queue moved the copy into its own folder; the one it was staged in is empty now.
+                val queued = queue(staged.first, name, staged.third, folder, item.replacing, family, from, place) { open.remove(place) }
+                // The queue moved the copy into its own folder, or refused it: the file is the other app's still.
                 dropStaged(staged.first)
+                if (!queued) notAdded() else if (name != item.name) pick.renamed.add(item.name to name)
                 continue
             }
             // A shared folder lives in someone else's drive: uploaded here and now, as before.
@@ -5346,8 +5581,29 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (item.replacing == null) pendingUploads.claim(sending, folder, name)
             val sent = try { uploadNow(staged.first, name, staged.third, folder, item.replacing) } finally { pendingUploads.release(sending) }
             if (!sent) break
-            if (name != item.name) pick?.renamed?.add(item.name to name)
+            if (name != item.name) pick.renamed.add(item.name to name)
         }
+    }
+
+    /*
+     * Hands `file` to the queue, where it waits for a network and finishes even if the app is closed; the panel shows it.
+     * False when the queue refused it (NotQueued): the file is where it was. Called right after its name was settled, which is
+     * claimed before anything suspends, so two at once never settle on one, and let go of again when it isn't queued.
+     */
+    private suspend fun queue(file: File, name: String, mime: String?, folder: String, replacing: Opened?, family: com.hushos.app.data.TransferQueue.Family?, from: Vault,
+                              id: java.util.UUID = java.util.UUID.randomUUID(), filled: () -> Unit = {}): Boolean {
+        if (replacing == null) pendingUploads.claim(id, folder, name)
+        val queued = withContext(Dispatchers.IO) {
+            try {
+                com.hushos.app.data.TransferQueue.upload(context, file, name, mime, folder, replacing?.id, family, from.api.session, replacing?.node?.currentVersion?.id, id, from.ledgerGeneration)
+                filled()
+                true
+            } catch (_: com.hushos.app.data.TransferQueue.NotQueued) {
+                false
+            }
+        }
+        if (!queued) pendingUploads.release(id)
+        return queued
     }
 
     /*
@@ -5491,31 +5747,94 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
-    /* A photo the camera app wrote into the cache: uploaded like a picked file, then its cache copy goes. */
-    fun uploadTaken(file: File, folder: String) = viewModelScope.launch {
-        val taken = state.value.folders[folder].orEmpty().map { it.name.lowercase() }.toSet()
-        upload(listOf(Outgoing(FileProvider.getUriForFile(context, "${context.packageName}.shared", file), freeName(file.name, taken))), folder, pick = null).join()
-        file.delete()
+    /*
+     * A photo the camera app wrote for this app, or a scan (TransferQueue.taken): the only copy there is. It goes up as it is,
+     * without another copy on the way, and is gone from here only once the queue has it, or the person removes its row.
+     */
+    fun uploadTaken(file: File, folder: String, pick: Pick = Pick(vault)): kotlinx.coroutines.Job {
+        com.hushos.app.data.transfers.WaitingCopies.claim(file)
+        return viewModelScope.launch {
+            try {
+                val from = pick.from?.takeIf { current(pick) } ?: return@launch leaveTaken(file, pick.from)
+                addedTo(folder)
+                val own = com.hushos.app.data.TransferQueue.capturedName(file)
+                val name = nameNow(own, folder, emptyList(), emptyList())
+                val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase())
+                val family = familyFolderOf(folder)
+                if (!ownDrive(folder) && family == null) uploadNow(file, name, mime, folder, null)
+                else if (!queue(file, name, mime, folder, null, family, from, com.hushos.app.data.TransferQueue.captureJob(file))) {
+                    if (current(pick)) notKept(file, name) { uploadTaken(file, folder) } else leaveTaken(file, from)
+                }
+            } finally {
+                if (file !in stagedCopies.values) com.hushos.app.data.transfers.WaitingCopies.release(file)
+            }
+        }
+    }
+
+    /* A photo or a scan the disk had no room to queue: its row keeps `file` for the Retry (`again`) until it is removed. */
+    private fun notKept(file: File, name: String, again: () -> Unit) {
+        val ticket = begin("upload", name)
+        stagedCopies[ticket] = file
+        finish(ticket, failed = true, message = com.hushos.app.data.TransferQueue.NOT_KEPT, retry = {
+            stagedCopies.remove(ticket)
+            drop(ticket)
+            again()
+        })
     }
 
     /*
-     * A finished scan: Google's scanner leaves its PDF in this app's cache, which goes up as
-     * "Scan <date> <time>.pdf", as on iOS. The scanner's own copy is removed either way.
+     * A photo taken while the drive never opened (`intoFolder`), or whose screen or session went meanwhile: a row offers it, for
+     * `from`'s account.
      */
-    fun uploadScan(pdf: Uri, folder: String) = viewModelScope.launch {
-        val stamp = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss"))
-        val file = File(context.cacheDir, "camera/Scan $stamp.pdf")
-        val copied = withContext(Dispatchers.IO) {
-            val read = runCatching {
-                file.parentFile?.mkdirs()
-                context.contentResolver.openInputStream(pdf)!!.use { input -> file.outputStream().use { input.copyTo(it) } }
-            }.isSuccess
-            pdf.path?.let { File(it) }?.takeIf { pdf.scheme == "file" && it.canonicalPath.startsWith(context.cacheDir.canonicalPath + File.separator) }?.delete()
-            read && file.length() > 0
-        }
-        if (copied) uploadTaken(file, folder) else {
-            file.delete()
-            notify("Couldn’t read the scan. Try scanning again.")
+    fun leaveTaken(file: File, from: Vault?, name: String? = null) {
+        val (session, generation) = (from ?: return).let { it.api.session to it.ledgerGeneration }
+        Thread { com.hushos.app.data.TransferQueue.leaveTaken(context, file, generation, session, name ?: com.hushos.app.data.TransferQueue.capturedName(file)) }.start()
+    }
+
+    /*
+     * A finished scan: Google's scanner leaves its PDF in this app's cache, which goes up as "Scan <date> <time>.pdf", as on
+     * iOS. Moved, so it needs no room of its own; the scanner's own file goes only once it is whole here.
+     */
+    fun uploadScan(pdf: Uri, folder: String,
+                   name: String = "Scan ${java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss"))}.pdf"): kotlinx.coroutines.Job {
+        val pick = Pick(vault)
+        // Its own place, whatever its name: two retried at once never meet.
+        val file = com.hushos.app.data.TransferQueue.capture(context, name)
+        return viewModelScope.launch {
+            com.hushos.app.data.transfers.WaitingCopies.claim(file)
+            val own = pdf.path?.let(::File)?.takeIf { pdf.scheme == "file" && it.canonicalPath.startsWith(context.cacheDir.canonicalPath + File.separator) }
+            val moved = try { withContext(Dispatchers.IO) {
+                runCatching {
+                    file.parentFile?.mkdirs()
+                    if (own?.renameTo(file) != true) {
+                        // Under its own name only once it is whole: a sweep takes whatever has one for the scan.
+                        val part = File(file.path + com.hushos.app.data.TransferQueue.PART)
+                        try {
+                            context.contentResolver.openInputStream(pdf)!!.use { com.hushos.app.data.transfers.WaitingCopies.copyOut(it, part) }
+                            if (!part.renameTo(file)) throw java.io.IOException("The scan couldn’t be kept.")
+                        } finally {
+                            part.delete()
+                        }
+                        own?.delete()
+                    }
+                    if (file.length() == 0L) throw java.io.IOException("The scan is empty.")
+                }
+            } } catch (gone: kotlinx.coroutines.CancellationException) {
+                // This screen went: a sweep looks after it.
+                com.hushos.app.data.transfers.WaitingCopies.release(file)
+                throw gone
+            }
+            // `uploadTaken` holds it from here, also once the session is over: it waits for the account then (`leaveTaken`).
+            if (moved.isSuccess) return@launch uploadTaken(file, folder, pick).let {}
+            com.hushos.app.data.transfers.WaitingCopies.release(file)
+            when {
+                !current(pick) -> own?.let { leaveTaken(it, pick.from, name) }
+                own?.isFile == true -> notKept(own, name) { uploadScan(pdf, folder, name) }
+                else -> {
+                    file.delete()
+                    notify("Couldn’t read the scan. Try scanning again.")
+                }
+            }
         }
     }
 
@@ -5545,6 +5864,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* A copy that is done with goes with the folder it was staged in, so no empty folder is left in the cache. */
     private fun dropStaged(file: File) {
+        com.hushos.app.data.transfers.WaitingCopies.release(file)
         val dir = file.parentFile
         if (dir != null && dir.parentFile == stagedRoot) dir.deleteRecursively() else file.delete()
     }
@@ -5571,7 +5891,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         name = com.hushos.app.data.drive.wellFormed(name)
         // Never the other app's name as a path: it could be one out of this folder.
         val target = File(context.cacheDir, "staged/${System.nanoTime()}/content").also { it.parentFile?.mkdirs() }
-        resolver.openInputStream(uri)?.use { input -> target.outputStream().use { input.copyTo(it) } } ?: return null
+        var whole = false
+        try {
+            resolver.openInputStream(uri)?.use { input -> com.hushos.app.data.transfers.WaitingCopies.copyOut(input, target) } ?: return null
+            whole = true
+        } finally {
+            // Half a copy would fill the phone for the rest of the pick.
+            if (!whole) dropStaged(target)
+        }
         return Triple(target, name, resolver.getType(uri))
     }
 

@@ -30,6 +30,7 @@ import {
     groupOfSpace,
     myAddLinksQueryOptions,
     onSpacesChanged,
+    refusedIn,
 } from '@/lib/drive/drive';
 import {
     canManage,
@@ -278,7 +279,8 @@ export function NewLinkForm({
     onMade: (linkId: string, address: string) => Promise<unknown>;
 }) {
     const id = useId();
-    const family = node.workspaceId !== useDrive().workspaceId;
+    const { workspaceId } = useDrive();
+    const family = node.workspaceId !== workspaceId;
     const { data: storage } = useQuery({ ...storageQueryOptions, enabled: !family });
     const [kind, setKind] = useState<'view' | 'add'>('view');
     const [title, setTitle] = useState('');
@@ -310,13 +312,18 @@ export function NewLinkForm({
         if (spaceLimit === undefined) return setError(NO_AMOUNT);
         setMaking(true);
         try {
-            const client = clientFor(node.workspaceId);
-            const { link, token, secret } = await client.createAddLink(node, {
-                title,
-                password: choices.password,
-                spaceLimit,
-                expiresAt: choices.expiresAt!,
-            });
+            const check = () => requireChangeable(node.workspaceId, workspaceId);
+            check();
+            const { link, token, secret } = await clientFor(node.workspaceId).createAddLink(
+                node,
+                {
+                    title,
+                    password: choices.password,
+                    spaceLimit,
+                    expiresAt: choices.expiresAt!,
+                },
+                check,
+            );
             await onMade(link.id, addPageUrl(window.location.origin, token, secret));
             cue('success');
             if (stillOpen.current) onCancel();
@@ -547,6 +554,15 @@ export function AddLinkOptionsForm({
             </DialogFooter>
         </form>
     );
+}
+
+/*
+ * Nothing is shared from a folder outside this person's own drive, and no link made in it, while its
+ * family refuses changes here or hasn't been checked yet: it throws the reason.
+ */
+export function requireChangeable(workspaceId: string, own: string) {
+    const refused = refusedIn(workspaceId, own);
+    if (refused) throw new Error(refused);
 }
 
 /*

@@ -25,7 +25,7 @@ const { said, moved, seersOf, move, moveAcross } = vi.hoisted(() => ({
     move: vi.fn(),
     moveAcross: vi.fn(),
 }));
-vi.mock('@/lib/auth/auth-client', () => ({ authClient: {} }));
+vi.mock('@/lib/auth/auth-client', () => ({ authClient: { store: { subscribe() {} } } }));
 vi.mock('@/lib/drive/drive-api', () => ({ driveApi: {} }));
 vi.mock('@/lib/account/device-session', () => ({ sessionNow: () => () => true }));
 vi.mock('@/lib/trust/contacts', () => ({}));

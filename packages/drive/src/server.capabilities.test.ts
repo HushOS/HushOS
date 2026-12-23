@@ -11,16 +11,13 @@ import { afterEach, expect, test, vi } from 'vitest';
 
 vi.mock('./storage', () => ({ objectKey: () => '', primaryStore: () => ({}) }));
 
-const original = process.env.GROUPS_ENABLED;
 afterEach(() => {
-    if (original === undefined) delete process.env.GROUPS_ENABLED;
-    else process.env.GROUPS_ENABLED = original;
+    vi.unstubAllEnvs();
     vi.resetModules();
 });
 
-async function capabilitiesWith(value: string | undefined) {
-    if (value === undefined) delete process.env.GROUPS_ENABLED;
-    else process.env.GROUPS_ENABLED = value;
+async function capabilitiesWith(value: string | undefined, name = 'GROUPS_ENABLED') {
+    vi.stubEnv(name, value);
     vi.resetModules();
     return (await import('./server')).capabilities();
 }
@@ -31,4 +28,10 @@ test('capabilities report groups unless GROUPS_ENABLED is false, and on by defau
     expect((await capabilitiesWith(undefined)).groups).toBe(true);
     // Compose and .env files pass an unset value as empty: that is the default too.
     expect((await capabilitiesWith('')).groups).toBe(true);
+});
+
+test('capabilities say nothing of Photos until PHOTOS_ENABLED is true: clients show it only then', async () => {
+    expect((await capabilitiesWith('true', 'PHOTOS_ENABLED')).photos).toBe(true);
+    for (const off of ['false', '', undefined])
+        expect(await capabilitiesWith(off, 'PHOTOS_ENABLED')).not.toHaveProperty('photos');
 });

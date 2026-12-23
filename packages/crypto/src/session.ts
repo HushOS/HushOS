@@ -69,6 +69,7 @@ import {
     type SentHash,
 } from './drive/file-hash';
 import { openPhoto, sealPhoto, type OpenedPhoto, type PhotoDetails } from './drive/photo';
+import { openPhotoIndex, sealPhotoIndex, type PhotoIndexPlace } from './drive/photo-index-seal';
 import {
     BACKUP_DOCUMENT,
     backupSeen,
@@ -928,7 +929,10 @@ type BaseRequests = {
         nodeId: string;
         version: DriveVersionEnvelope;
         contentNonce: string;
-        url: string;
+        /* Where it is, or the bytes as they came from there before. */
+        url: string | Uint8Array;
+        /* The bytes as they came are handed back too, still sealed, for this device to keep. */
+        keep?: true;
     };
     /* The sizes sealed in versions of one open node, for a versions list. */
     driveOpenVersions: { workspaceId: string; nodeId: string; versions: DriveVersionEnvelope[] };
@@ -1015,6 +1019,12 @@ type BaseRequests = {
     driveDraftOpen: DraftPlace & { record: string };
     /* What a workspace's drafts are filed under, so a family's removal finds them unopened. */
     driveDraftWorkspaceTag: Omit<DraftPlace, 'nodeId'>;
+    /*
+     * A space's photo index (photo-index.ts) as this device keeps it, sealed and opened here under a
+     * key derived from the account root. Open answers null for one that doesn't open: it is built again.
+     */
+    drivePhotoIndexSeal: PhotoIndexPlace & { body: Uint8Array };
+    drivePhotoIndexOpen: PhotoIndexPlace & { sealed: Uint8Array };
     /*
      * The contact guard (contact-guard.ts), sealed and opened here under a key
      * derived from the settings key, so a locked browser holds only
@@ -1343,6 +1353,8 @@ type BaseResults = {
     /* `hashed`: the value names the file's hash. */
     driveUploadPhoto: { photo: string; hashed: boolean };
     driveOpenPhotos: { photos: (OpenedPhoto | null)[] };
+    drivePhotoIndexSeal: { sealed: Uint8Array<ArrayBuffer> };
+    drivePhotoIndexOpen: { body: Uint8Array<ArrayBuffer> | null };
     driveUploadReopen: { chunkCount: number; ciphertextSize: number };
     driveSentTakeIn: {
         keyEnvelope: string;
@@ -1370,7 +1382,7 @@ type BaseResults = {
         contentKeyEnvelope: string;
         versionSignature: string;
     };
-    driveThumbnailFetch: { plaintext: Uint8Array };
+    driveThumbnailFetch: { plaintext: Uint8Array; sealed?: Uint8Array };
     driveOpenVersions: { versions: DriveOpenedVersion[] };
     driveDownloadOpen: { chunkCount: number } & DriveContentInfo;
     driveDownloadChunk: DownloadChunkResult;
@@ -2117,7 +2129,10 @@ export function createCryptoSession() {
         if (thumbnailBytes < 1) throw new CryptoError('This file has no thumbnail.');
         const range = thumbnailRange(suite, plaintextSize, thumbnailBytes);
         const answer = async () => {
-            const read = await readRange(url, range, signal);
+            const read =
+                typeof url === 'string'
+                    ? await readRange(url, range, signal)
+                    : { ok: true as const, bytes: url };
             if (!read.ok)
                 throw new CryptoError(`The thumbnail could not be fetched. ${read.message}`);
             return turn(signal, async () => {
@@ -2135,7 +2150,10 @@ export function createCryptoSession() {
                             thumbnailBytes,
                         },
                     );
-                    return { plaintext: plaintext as Uint8Array };
+                    return {
+                        plaintext: plaintext as Uint8Array,
+                        ...(input.keep && { sealed: read.bytes }),
+                    };
                 } finally {
                     opened.contentKey.fill(0);
                 }
@@ -4834,7 +4852,7 @@ export function createCryptoSession() {
                     slot: slots(CHUNKS_OUT),
                     whole: (opened) => addLinks.proved(file, opened),
                 });
-                return { chunkCount: chunks };
+                return { chunkCount: chunks, proven: file.proven };
             }
             case 'driveSentTakeIn': {
                 const { workspaceId, objectId, versionId, node, name, photo } = message.input;
@@ -4981,6 +4999,16 @@ export function createCryptoSession() {
                 } catch {
                     return { draft: null };
                 }
+            }
+            case 'drivePhotoIndexSeal':
+            case 'drivePhotoIndexOpen': {
+                const { userId, workspaceId } = message.input;
+                if (!accountKey || unlockedUserId !== userId)
+                    throw new CryptoError('Unlock your account first.');
+                const where = { userId, workspaceId };
+                return message.operation === 'drivePhotoIndexSeal'
+                    ? { sealed: await sealPhotoIndex(accountKey, where, message.input.body) }
+                    : { body: await openPhotoIndex(accountKey, where, message.input.sealed) };
             }
             case 'contactGuardIds':
             case 'contactGuardSeal':

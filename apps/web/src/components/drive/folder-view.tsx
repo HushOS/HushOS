@@ -22,6 +22,7 @@ import { DetailsPanel } from '@/components/drive/details-panel';
 import { FolderColourDialog } from '@/components/drive/dialogs/folder-colour-dialog';
 import { useDrive } from '@/components/drive/drive-shell';
 import { AreaNotice } from '@/components/drive/area-notice';
+import { ArrivalsLine } from '@/components/drive/arrivals';
 import { useFamilyArea, waitsForKeyChange, type FamilyArea } from '@/components/drive/family-area';
 import {
     CornerCheck,
@@ -117,12 +118,14 @@ import {
     type SortKey,
     type SortOrder,
 } from '@/lib/drive/drive';
+import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
 import { saveCopy } from '@/lib/drive/save-copy';
+import { mayReport } from '@/lib/drive/sent-by';
 import { forgetUnshared, sayEnded, useSharedFolder } from '@/lib/drive/share-ended';
 import { SHARE_ENDED, sharedRoles } from '@/lib/drive/shared-folder';
 import { cue } from '@/lib/platform/sounds';
 import { placeTagsQueryOptions } from '@/lib/drive/tags';
-import { folderColour, tagsOf, type TagRegistry } from '@hushos/drive/client';
+import { lastChanged, folderColour, tagsOf, type TagRegistry } from '@hushos/drive/client';
 import { trashSelection } from '@/lib/drive/trash-selection';
 import { restoredSeen } from '@/lib/drive/restored';
 import { combine } from '@atlaskit/pragmatic-drag-and-drop/combine';
@@ -370,10 +373,10 @@ const ListRow = memo(function ListRow({
     tagsIn: string | null;
     /* The item's tags can be changed from here (folderCapabilities). */
     canTag: boolean;
-    access: Access | undefined;
+    access: Access | undefined | null;
     inherited: boolean;
     /* Who opens an item nothing is shared from (AccessCell `alone`): the family, in its folder. */
-    accessAlone?: string | null;
+    accessAlone?: string;
     /* The Shared with column's class (useListColumns), or null without one (shared folders). */
     accessColumn: string | null;
     changedColumn: string;
@@ -451,7 +454,7 @@ const ListRow = memo(function ListRow({
                 </td>
             )}
             <td className={cn(changedColumn, 'text-[13px] text-muted-foreground tabular-nums')}>
-                {formatWhen(node.metadata?.modified ?? node.updatedAt)}
+                {formatWhen(lastChanged(node))}
             </td>
             <td
                 className={cn(
@@ -759,8 +762,7 @@ export function FolderView({ folderId }: { folderId: string }) {
 
     // What was opened from this folder names what is in it: it closes with the rows.
     const [closed, setClosed] = useState(false);
-    if (lost !== closed) {
-        setClosed(lost);
+    function closeAll() {
         for (const close of [
             setRenaming,
             setMoving,
@@ -780,6 +782,11 @@ export function FolderView({ folderId }: { folderId: string }) {
             close(null);
         setCreating(false);
     }
+    if (lost !== closed) {
+        setClosed(lost);
+        closeAll();
+    }
+    useClosesWithFolder(area ? [area] : [], closeAll);
     /* The share this folder came through has ended: the page goes too, once nothing typed is open over it. */
     const left = useRef(false);
     const leaveEnded = useCallback(() => {
@@ -969,10 +976,10 @@ export function FolderView({ folderId }: { folderId: string }) {
     // shared means everything here is open to the same people. A family folder is open to
     // the family, which its space page says.
     const ownIndex = useAccessIndex(ownAccess);
-    const familyAccess = useFamilyAccessIndex(
+    const familyIndex = useFamilyAccessIndex(
         area && !area.device && showAccess ? area.workspaceId : null,
     );
-    const access = area ? familyAccess.index : ownIndex;
+    const access = area ? familyIndex : ownIndex;
     const inheritedFrom = [...crumbs].reverse().find((crumb) => access.has(crumb.id)) ?? null;
     const sharedBy = shared
         ? (mounts?.find((mount) => mount.node.id === crumbs[0]?.id) ?? null)
@@ -1545,7 +1552,7 @@ export function FolderView({ folderId }: { folderId: string }) {
             onTags: may.tags ? actions.onTags : null,
             onShare: may.share ? actions.onShare : null,
             onSaveCopy: may.saveCopy ? actions.onSaveCopy : null,
-            onReport: may.report ? actions.onReport : null,
+            onReport: may.report || mayReport(targets) ? actions.onReport : null,
             onCopy: may.copy ? actions.onCopy : null,
             onRename: may.change ? actions.onRename : null,
             onMove: may.change ? actions.onMove : null,
@@ -1659,6 +1666,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                 </div>
             )}
             {area && <AreaNotice area={area} waiting={waiting} />}
+            {!shared && <ArrivalsLine folderId={folderId} />}
             {sharedBy && (
                 <AccessBanner
                     text={`Shared by ${sharedBy.granter.name}. You can ${
@@ -1845,11 +1853,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                                                 canTag={capsOf([node]).tags}
                                                 access={access.get(node.id)}
                                                 inherited={inheritedFrom !== null}
-                                                accessAlone={
-                                                    area && !familyAccess.known
-                                                        ? null
-                                                        : area?.family
-                                                }
+                                                accessAlone={area?.family}
                                                 accessColumn={showAccess ? columns.access : null}
                                                 changedColumn={changedColumn}
                                                 sizeColumn={sizeColumn}

@@ -519,6 +519,12 @@ test.describe.serial('sharing from a family folder', () => {
         await sam.page.goto('/app/drive');
         await expect.poll(() => familyMirrors(sam.page), { timeout: 60_000 }).not.toEqual([]);
         await sam.page.goto('about:blank');
+        // Another of his is open on what a file of the family's says of itself.
+        const looking = (await freshDevice(sam)).page;
+        await looking.goto('/app/search#q=plan.txt');
+        await looking.getByRole('button', { name: 'More for plan.txt' }).click({ timeout: 90_000 });
+        await looking.getByRole('menuitem', { name: /^Info/ }).click();
+        await expect(dialog(looking)).toContainText('plan.txt');
         await maya.page.goto('/app/family');
         const rotated = await rotationsDone(maya.page);
         await maya.page.getByRole('button', { name: 'More for Sam Holm' }).click();
@@ -529,6 +535,10 @@ test.describe.serial('sharing from a family folder', () => {
             .click();
         const sheet = maya.page.getByRole('dialog', { name: 'Remove Sam' });
         await expect(sheet.locator('[data-outcome="removed"]')).toBeVisible({ timeout: 180_000 });
+        // It closes with the family's folder, and nothing of the file stays behind it.
+        await expect(dialog(looking)).toHaveCount(0, { timeout: 120_000 });
+        await expect(looking.getByText('plan.txt')).toHaveCount(0);
+        await looking.context().close();
         await sheet.getByRole('button', { name: 'Done' }).click();
         await waitForRotation(maya.page, rotated, 180_000);
         // Sealed again under the new key, by Maya; still Sam's share.

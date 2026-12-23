@@ -167,6 +167,8 @@ export type Capabilities = {
     filesV4?: true;
     /* Links that let people add files (docs/editable-links-design.md 3) are offered. Absent while off. */
     addLinks?: true;
+    /* The Photos page is offered (docs/photos-design.md). Absent while off. */
+    photos?: true;
 };
 
 /* An error a client can act on; the message is shown to the person as is. */

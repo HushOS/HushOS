@@ -161,6 +161,27 @@ struct WorkCursor {
     }
 }
 
+/* An item still in a change's work, as `updateFinishes` asks of it. */
+struct LeftItem: Decodable {
+    let id: String
+    let parentId: String?
+    let changeSeq: Int
+}
+
+/*
+ * Whether only a newer version of the app can finish a change that stopped: every item still in its work (`left`, parents first) is
+ * one the server last answered `unsupported`, at the change number it has now, or is inside such an item. The web and Android ask
+ * the same (update-finishes-cases.json).
+ */
+func updateFinishes(_ left: [LeftItem], unsupported: [String: Int]) -> Bool {
+    var waits: Set<String> = []
+    for item in left {
+        guard unsupported[item.id] == item.changeSeq || item.parentId.map(waits.contains) ?? false else { return false }
+        waits.insert(item.id)
+    }
+    return !left.isEmpty
+}
+
 /*
  * A node of a walk's work as it opens under the keys it has now: its key, its name, and each version sealed again under its new one.
  * Nothing of it is nil that doesn't open, unless it may go along as it is: a part an earlier change marked, or one a look found
@@ -276,11 +297,14 @@ public enum RotationError: Error, LocalizedError {
     case untrusted
     /* Another item's key change runs, and couldn't be finished here: the server runs one at a time in a drive. */
     case blocked
+    /* Everything else has its new keys: what is left the server takes only from a newer version of the app. */
+    case outdated
     public var errorDescription: String? {
         switch self {
         case .stuck: "The rotation could not finish. Try again."
         case .untrusted: "HushOS couldn’t check who wrote it, so nothing was changed. It tries again later."
         case .blocked: "Another key change in your drive has to finish first."
+        case .outdated: WalkStopped.outdated.message
         }
     }
 }
@@ -380,12 +404,13 @@ extension DriveAPI {
     /*
      * `frozen`: for an item set aside, which opens after all. Without it the server ends the change at once, with nothing done, and
      * that would be taken for new keys. `repair`: to put back what a key change replaced (Vault+Replaced), a family manager's alone.
+     * Its 404 lets go of a change that is owed (`rotateInTurn`), so one that isn't the server's own is no answer.
      */
     func startRotation(workspaceId: String, nodeId: String, frozen: Bool = false, repair: Bool = false) async throws -> RotationView {
         var body: [String: Any] = ["workspaceId": workspaceId]
         if frozen { body["frozen"] = true }
         if repair { body["repair"] = true }
-        return try await performPublic(try mutationPublic("/nodes/\(nodeId)/rotation", body: body), as: RotationStarted.self).rotation
+        return try await performPublic(try mutationPublic("/nodes/\(nodeId)/rotation", body: body), as: RotationStarted.self, certain: true).rotation
     }
 
     func rotationWork(workspaceId: String, nodeId: String, after: String?) async throws -> RotationWork {
@@ -510,6 +535,27 @@ extension Vault {
     }
 
     /*
+     * What the server answers to `ask`, or nil when it says that what was asked about doesn't exist. While it refuses the whole
+     * drive it says that of everything in it, so after the first time the drive's feed is asked for, then the same once more.
+     * What it says of the thing itself then is thrown as it is. A no to the question about the drive is none about the thing:
+     * that one, like no answer to either, is thrown as an answer that didn't come, and nothing is let go of or counts as refused.
+     */
+    func unlessGone<T: Sendable>(in workspaceId: String, _ ask: @Sendable () async throws -> T) async throws -> T? {
+        do { return try await ask() } catch DriveAPIError.notFound {}
+        let unclear = DriveAPIError.transport(DriveAPIError.noReply)
+        do { _ = try await ownChanges(workspaceId, since: 0, limit: 1) } catch { throw unclear }
+        do { return try await ask() } catch DriveAPIError.notFound { return nil } catch { throw Self.saysOfIt(error) ? error : unclear }
+    }
+
+    /* Whether `error` is the server's word on what was asked of it, rather than one about the request or the way there. */
+    private static func saysOfIt(_ error: Error) -> Bool {
+        switch error {
+        case DriveAPIError.held, DriveAPIError.forbidden, DriveAPIError.rotating, DriveAPIError.trashed, DriveAPIError.stale, DriveAPIError.conflicted, DriveAPIError.server(409, _): true
+        default: false
+        }
+    }
+
+    /*
      * One turn's share of the walk: to its end, or up to a batch after which someone else waits for the turn (`done` false).
      *
      * The server runs one key change at a time in a drive. Another item's that a device began and left (the app ended, a tab
@@ -530,8 +576,10 @@ extension Vault {
         let started: RotationView?
         // Set aside, and it opens after all: its change is begun as one.
         let frozen = owed(root).contains { $0.thaws == true } || opened[NodeRef(workspaceId: root.workspaceId, nodeId: root.id)]?.node.frozen == true
-        do { started = try await api.startRotation(workspaceId: root.workspaceId, nodeId: root.id, frozen: frozen) } catch DriveAPIError.notFound {
-            throw RotationItemGone()
+        do {
+            let asked = try await unlessGone(in: root.workspaceId) { [api] in try await api.startRotation(workspaceId: root.workspaceId, nodeId: root.id, frozen: frozen) }
+            guard let asked else { throw RotationItemGone() }
+            started = asked
         } catch DriveAPIError.rotating { started = nil }
         if let started, let before, !Self.runs(root, started.targetEpoch, before) { startedAfresh[Self.change(root, started.targetEpoch)] = standing }
         guard let started else {
@@ -702,7 +750,7 @@ extension Vault {
             if work.nodes.isEmpty {
                 if !cursor.next(applied: 0, of: work) {
                     // Nothing more can take new keys: the change's own item set aside where a folder above it is why, else the walk can't finish.
-                    guard try await setOwnItemAside(&look) else { throw RotationError.stuck }
+                    guard try await setOwnItemAside(&look) else { throw try await updateFinishes(look) ? RotationError.outdated : .stuck }
                     cursor = WorkCursor()
                 }
                 continue
@@ -939,6 +987,7 @@ extension Vault {
                 for part in try rotationParts(workspaceId: ws, nodes: batch, limit: rotationPartBytes) {
                     let ids = part.compactMap { $0["id"] as? String }
                     let results = try await api.rotateNodes(workspaceId: ws, nodeId: rootId, nodes: part)
+                    look.answered(results, of: ready)
                     let kept = Set(results.filter { $0.status == "ok" || $0.status == "already" }.map(\.id))
                     applied += kept.count
                     outcome.rotated += kept.count
@@ -983,7 +1032,7 @@ extension Vault {
             // for a page still to be read: the others have their keys, and the walk goes on from here once it is.
             if look.walk.wanted() || spares.wanted { return false }
             if !cursor.next(applied: applied, of: work) {
-                guard try await setOwnItemAside(&look) else { throw RotationError.stuck }
+                guard try await setOwnItemAside(&look) else { throw try await updateFinishes(look) ? RotationError.outdated : .stuck }
                 cursor = WorkCursor()
             }
             // What landed is committed, and the key before each is kept (`rotatedKeys`): others go, then the walk starts where it is.

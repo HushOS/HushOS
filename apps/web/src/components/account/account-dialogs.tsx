@@ -232,8 +232,15 @@ export function ReplaceSharingKeysDialog({
             }}
             pending={pending}
             title="Replace sharing keys?"
-            // The one thing to know before pressing: the words people checked you by change.
-            description="Your twelve words change."
+            // What to know before pressing: the words people checked you by change, and what the
+            // old keys signed no longer verifies, one's own files too (docs/integrity-design.md,
+            // "Retired keys").
+            description={
+                <>
+                    <span className="block">Your twelve words change.</span>{' '}
+                    <span className="block">Your files show Unverified afterwards.</span>
+                </>
+            }
             onSubmit={() => void submit()}
             footer={
                 <>

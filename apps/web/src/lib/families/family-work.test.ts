@@ -16,13 +16,15 @@ vi.mock('@/lib/groups/removal', () => ({
     continueRemovals: (...args: unknown[]) => continueRemovals(...args),
 }));
 vi.mock('@/lib/families/families', () => ({ familyContext: () => ({}) }));
+const item = vi.hoisted(() => ({ runs: false, left: false, walk: vi.fn() }));
 vi.mock('@/lib/families/spaces', () => ({
     openArea: vi.fn(),
-    walkArea: vi.fn(),
+    walkArea: item.walk,
+    walkLeftForUpdate: () => item.left,
     walkPending: vi.fn(),
     seeFamilyShares: (...args: unknown[]) => seeFamilyShares(...(args as [])),
 }));
-vi.mock('@/lib/groups/walks', () => ({ itemRunToWalk: () => false }));
+vi.mock('@/lib/groups/walks', () => ({ itemRunToWalk: () => item.runs }));
 vi.mock('@/lib/families/family-sharing', () => ({ readPending: () => [] }));
 const work = vi.hoisted(() => ({ set: vi.fn() }));
 vi.mock('@/lib/families/family-work-state', () => ({
@@ -31,7 +33,9 @@ vi.mock('@/lib/families/family-work-state', () => ({
 }));
 const { startFamilyWork } = await import('./family-work');
 
-const areas = [{ workspaceId: 'w1', write: 'read-only', view: {} }];
+const areas: { workspaceId: string; write: string; view: object }[] = [
+    { workspaceId: 'w1', write: 'read-only', view: {} },
+];
 const view = { members: [] };
 async function check(manager: boolean, onChanged = () => {}) {
     startFamilyWork('maya', 'g1', { status: 'accepted', areas, view } as never, {
@@ -56,9 +60,26 @@ test('every check sees every folder’s list, a manager’s and a member’s', a
     }
 });
 
-test('a removal that stopped part way goes on after what was due, and the page reads the family again; a former manager’s device is asked too, to let go of its own', async () => {
+test('a manager’s check finishes an item’s key change, but for one left for an update', async () => {
+    const running = { workspaceId: 'w1', write: 'writable', view: { rotation: { id: 'run' } } };
+    const start = async (left: boolean) => {
+        Object.assign(item, { runs: true, left });
+        areas.splice(0, 1, running);
+        await check(true);
+        return item.walk.mock.calls.length;
+    };
+    try {
+        expect(await start(true)).toBe(0);
+        expect(await start(false)).toBe(1);
+    } finally {
+        areas.splice(0, 1, { workspaceId: 'w1', write: 'read-only', view: {} });
+        Object.assign(item, { runs: false, left: false });
+    }
+});
+
+test('a removal that stopped part way goes on before what is due, and the page reads the family again; a former manager’s device is asked too, to let go of its own', async () => {
     continueRemovals.mockImplementationOnce(async () => {
-        expect(runDue).toHaveBeenCalledTimes(1);
+        expect(runDue).not.toHaveBeenCalled();
         return true;
     });
     const onChanged = vi.fn();

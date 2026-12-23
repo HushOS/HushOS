@@ -220,6 +220,8 @@ data class TwoStepFlow(
     val onlyMethod: Boolean = false,
     /* Counts each time the settings must be read again (a lost reply: nothing says what the account now is). */
     val reread: Int = 0,
+    /* The same for a name, or which kind is asked first: the ways there are stand meanwhile. */
+    val edits: Int = 0,
 ) {
     fun started() = copy(pending = true, error = null, refused = null)
 
@@ -228,10 +230,10 @@ data class TwoStepFlow(
      * still out, whose answer has to land, and codes nobody has seen yet: the server made them
      * already, and they are shown nowhere else.
      */
-    fun cleared(): TwoStepFlow = if (pending || codes != null) this else TwoStepFlow(reread = reread)
+    fun cleared(): TwoStepFlow = if (pending || codes != null) this else TwoStepFlow(reread = reread, edits = edits)
 
     /* The codes were shown, and the person is done with them. */
-    fun seen(): TwoStepFlow = TwoStepFlow(reread = reread + 1)
+    fun seen(): TwoStepFlow = TwoStepFlow(reread = reread + 1, edits = edits)
 
     /* The pending app: its key is on screen from here. */
     fun enrolled(app: TotpEnrolment) = copy(pending = false, enrolment = app)
@@ -391,6 +393,8 @@ object StepWords {
     const val LOST_SIGN_IN = "We couldn’t tell whether you were signed in. Try again."
     /* The step's reply was not the server's answer: the same answer can be sent again, or the sign-in started over. */
     const val LOST_STEP = "We couldn’t tell whether you were signed in. Try again, with a new code if you used one."
+    /* A new code is only for an answer that was one: another device, a key and the phrase have none to speak of. */
+    fun lostAnswer(proof: StepProof) = if (proof is StepProof.Totp || proof is StepProof.Backup) LOST_STEP else LOST_SIGN_IN
     /* A change's reply was not the server's answer: it may have gone through. The web's sentence, naming what is unknown. */
     fun lost(whether: String) = "The answer didn’t arrive. Check whether $whether before you try again."
     val LOST_CHANGE = lost("that went through")
@@ -881,8 +885,8 @@ data class TwoStepStatus(
 
     /* Whether Approve on another device has a row here: where the server knows the method. */
     val showsDevice: Boolean get() = device != null || otherDevice != null
-    /* Why Approve on another device can't be turned on: this account has no other device signed in that could approve it. */
-    val deviceNote: String? get() = "Sign in again on another device first".takeIf { device == null && otherDevice == false }
+    /* Why Approve on another device can't be turned on: no other device could, or this one has no key to ask with. The server doesn’t say which, so nobody is sent to sign in somewhere for nothing. */
+    val deviceNote: String? get() = "No other device can approve yet".takeIf { device == null && otherDevice == false }
     /*
      * Turn on is offered only while another device could approve it, on a phone with a device key of its own to ask
      * with, and only with a device to choose: the server refuses a request to turn it on that names none.

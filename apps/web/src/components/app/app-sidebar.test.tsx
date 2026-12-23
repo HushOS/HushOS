@@ -52,37 +52,46 @@ const { SidebarProvider } = await import('@/components/ui/sidebar');
 const { folderQueryOptions } = await import('@/lib/drive/drive');
 
 test.each([
+    ['/app/photos', 'Photos', true],
     ['/app', 'Home'],
     ['/app/drive', 'My files'],
     ['/app/drive/f/mine', 'My files'],
     ['/app/drive/f/theirs', 'Shared'],
     ['/app/shared', 'Shared'],
     ['/app/trash', 'Trash'],
-])('%s marks %s, and only it, to the eye and to a screen reader', async (path, place) => {
-    const client = new QueryClient();
-    // The folder's page has listed it; the sidebar only reads that.
-    for (const id of ['mine', 'theirs']) await client.fetchQuery(folderQueryOptions(id));
-    const root = createRootRoute({
-        component: () => (
-            <SidebarProvider>
-                <AppSidebar user={{ id: 'me', name: 'Sam', email: 's@example.com' }} />
-                <Outlet />
-            </SidebarProvider>
-        ),
-    });
-    const router = createRouter({
-        routeTree: root.addChildren([createRoute({ getParentRoute: () => root, path: '$' })]),
-        history: createMemoryHistory({ initialEntries: [path] }),
-    });
-    render(
-        <QueryClientProvider client={client}>
-            <RouterProvider router={router as never} />
-        </QueryClientProvider>,
-    );
-    await waitFor(() => expect(screen.getByRole('link', { name: 'Trash' })).toBeInTheDocument());
-    const links = screen.getAllByRole('link');
-    const names = (marked: (link: HTMLElement) => boolean) =>
-        links.filter(marked).map((link) => link.textContent);
-    expect(names((link) => link.hasAttribute('data-active'))).toEqual([place]);
-    expect(names((link) => link.getAttribute('aria-current') === 'page')).toEqual([place]);
-});
+])(
+    '%s marks %s, and only it, to the eye and to a screen reader',
+    async (path, place, offered = false) => {
+        const client = new QueryClient();
+        client.setQueryData(['capabilities'], { photos: offered || undefined });
+        // The folder's page has listed it; the sidebar only reads that.
+        for (const id of ['mine', 'theirs']) await client.fetchQuery(folderQueryOptions(id));
+        const root = createRootRoute({
+            component: () => (
+                <SidebarProvider>
+                    <AppSidebar user={{ id: 'me', name: 'Sam', email: 's@example.com' }} />
+                    <Outlet />
+                </SidebarProvider>
+            ),
+        });
+        const router = createRouter({
+            routeTree: root.addChildren([createRoute({ getParentRoute: () => root, path: '$' })]),
+            history: createMemoryHistory({ initialEntries: [path] }),
+        });
+        render(
+            <QueryClientProvider client={client}>
+                <RouterProvider router={router as never} />
+            </QueryClientProvider>,
+        );
+        await waitFor(() =>
+            expect(screen.getByRole('link', { name: 'Trash' })).toBeInTheDocument(),
+        );
+        const links = screen.getAllByRole('link');
+        const names = (marked: (link: HTMLElement) => boolean) =>
+            links.filter(marked).map((link) => link.textContent);
+        // Only where the server offers it.
+        expect(names((link) => link.textContent === 'Photos')).toHaveLength(offered ? 1 : 0);
+        expect(names((link) => link.hasAttribute('data-active'))).toEqual([place]);
+        expect(names((link) => link.getAttribute('aria-current') === 'page')).toEqual([place]);
+    },
+);

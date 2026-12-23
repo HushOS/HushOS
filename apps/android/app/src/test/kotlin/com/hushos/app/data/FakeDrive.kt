@@ -788,6 +788,8 @@ class FakeDrive : AutoCloseable {
 
     /* Answered `stale` in every batch, with nothing about it changed. */
     @Volatile var refuses: Set<String> = emptySet()
+    /* Taken only from a newer version of the app (`unsupported`), and for how many more sends. */
+    val untaken = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     /* Whether the run from `nodeId` is still running (route 25 names it). */
     fun running(nodeId: String): Boolean = synchronized(lock) { rotations[nodeId]?.finished == false }
@@ -1131,6 +1133,8 @@ class FakeDrive : AutoCloseable {
                 // Nothing under a trashed folder is listed (packages/db listChildren): 409 `trashed`.
                 if (above(folder).any { it.trashedAt != null } || folder.trashedAt != null)
                     return 409 to JSONObject().put("code", "trashed").put("message", "This item is in the trash. Restore it first.")
+                // A file has no listing: as one that isn't there.
+                if (folder.kind != "folder") return 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
                 ok(listing(folder, query["after"]))
             }
             // As packages/db listVersions: 404 for a file that isn't there.
@@ -1370,6 +1374,8 @@ class FakeDrive : AutoCloseable {
                     }
                     fun answer(status: String) = results.put(JSONObject().put("id", node.id).put("status", status))
                     if (inFrozen(node, segments[2].takeIf { rotation.frozen })) { answer("stale"); continue }
+                    val more = untaken[node.id] ?: 0
+                    if (more > 0) { untaken[node.id] = more - 1; answer("unsupported"); continue }
                     val rotated = wire.optJSONObject("rotated")
                     val sentVersions = rotated?.getJSONArray("versions")?.let { all -> (0 until all.length()).map(all::getJSONObject) }.orEmpty()
                     val putsBack = rotated != null && (!rotated.isNull("metadataFromReplaced") || sentVersions.any { it.optBoolean("fromReplaced") })

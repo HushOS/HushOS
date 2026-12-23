@@ -262,7 +262,9 @@ export class StepFailure extends Error {
 const STEP_HELD_MS = 6 * 60_000;
 /* How long one password exchange may take before the next is let through. */
 export const PASSWORD_EXCHANGE_MS = 60_000;
-const LOST_REPLY =
+const LOST_SIGN_IN = 'We couldn’t tell whether you were signed in. Try again.';
+/* A new code is only for an answer that was one: the password, another device, a key and the phrase have none to speak of. */
+const LOST_CODE =
     'We couldn’t tell whether you were signed in. Try again, with a new code if you used one.';
 const STEP_OVER = 'This sign-in timed out. Enter your password again.';
 /* The codes a step's refusal carries (docs/two-step-design.md 4), and what each leaves possible. */
@@ -880,7 +882,7 @@ export function createAuthClient(
                 return finishWith(false);
             }),
         );
-        if (reply.kind === 'lost') throw new StepFailure('lost', LOST_REPLY);
+        if (reply.kind === 'lost') throw new StepFailure('lost', LOST_SIGN_IN);
         if (reply.kind === 'step') {
             if (step === 'refuse') throw new Error('This account asks for a second step.');
             if (epoch !== loginEpoch) throw new Error('Your account was locked. Sign in again.');
@@ -900,7 +902,7 @@ export function createAuthClient(
                         ),
                     ),
                 );
-                if (answered.kind !== 'session') throw new StepFailure('lost', LOST_REPLY);
+                if (answered.kind !== 'session') throw new StepFailure('lost', LOST_SIGN_IN);
                 return openSession(answered.session, loginEpoch, options.owner);
             }
             // The page that asked left while the reply was on its way: nobody can answer.
@@ -1045,7 +1047,10 @@ export function createAuthClient(
             if (epoch !== pending.epoch) throw new StepFailure('over', STEP_OVER);
             sent?.();
             const reply = readLoginReply(await api.loginTwoStep(proof));
-            if (reply.kind !== 'session') throw new StepFailure('lost', LOST_REPLY);
+            if (reply.kind !== 'session') {
+                const code = answer.kind === 'totp' || answer.kind === 'backup';
+                throw new StepFailure('lost', code ? LOST_CODE : LOST_SIGN_IN);
+            }
             if (epoch !== pending.epoch) throw new StepFailure('over', STEP_OVER);
             // The step is passed: from here this is an ordinary sign-in's second half.
             pendingStep = undefined;

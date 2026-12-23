@@ -260,6 +260,8 @@ Metadata is a JSON object:
 #### Size and modified time
 
 - `size` is the plaintext size and `modified` the source file's mtime, both informational.
+    - A client shows `modified` as when the file changed, unless `size` isn't the current version's: then both are another version's (an earlier one was restored, or somebody who may not seal the record saved one), and the server's `updatedAt` counts. The web and the phones have the same rule.
+    - A new version from somebody who may seal the record brings both with it. A rename that finds them to be another version's seals the current one's.
 - The version envelope is what a reader trusts for the size of the bytes it decrypts.
 
 #### Names
@@ -1639,6 +1641,7 @@ On the web (`packages/drive/src/walk-pages.ts`):
 
 - **Passed for the rest of the walk:** an item whose key, name or a version fails its authentication, or whose name opens to nonsense (an editor holds the key to seal it with), and everything inside it. Nothing more is asked for what is inside.
 - **Tried again:** anything else, such as a parent not re-keyed yet, an item changed meanwhile, a folder in the Trash, attributes this client refuses or a newer format. Only those pages are read again, four rounds in a row with nothing re-keyed at most.
+- **Waits for an update:** what the server doesn't take from this version of the app (`unsupported`, below) is tried again like the rest. If the walk ends with something left, the client reads the remaining work once more. If each item in it was last answered `unsupported` at the change number it has now, or is inside such an item, the app says that some keys haven't changed yet and that an update finishes it (`updateFinishes`, the same rule on the iPhone and Android). This version then doesn't walk the change again by itself, in a family's folder until something in the folder changed.
 - **A failed request** ends the walk and says nothing of any item.
 
 **What the server doesn't take.** `nodes/:id/rotation/nodes` answers for each item of a batch. One whose record is signed in a form the server doesn't take, by an older app, is `unsupported`: it keeps the key it has, the others get theirs, and the walk goes on. The key change stays open until that item has a new key too. The whole request is refused only, looked at in this order,
