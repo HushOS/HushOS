@@ -108,7 +108,7 @@ struct RotationWorkNode: Decodable, Sendable {
 
 /*
  * Someone's public identity as the server serves it (a rotation's grantee, a share's grantee,
- * a report's operator): all four public keys and a version 2 identity's keys statement. A
+ * a report's operator): all four public keys and a version 2 or 3 identity's keys statement. A
  * version 1 identity has no ML-DSA key and no statement, and is trusted with nothing; only a
  * version 3 pin vouches for any of these.
  */
@@ -121,6 +121,8 @@ public struct ServedIdentity: Codable, Sendable {
     public var mlDsaPublicKey: String? = nil
     public var kemPublicKey: String? = nil
     public var keysSignature: String? = nil
+    /* The link from the keys they had before their own upgrade to larger ones. */
+    public var upgrade: ServedUpgrade? = nil
 }
 
 struct RotationWork: Decodable, Sendable {

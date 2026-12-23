@@ -781,6 +781,8 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
     - `stand` says where this phone stands with one person.
     - `commitTrust` writes the pending act, saves, then commits the guard. It writes the act again before each compare-and-set attempt (`updateSettings(beforeSend =)`).
     - `guardFor` finishes a pending act whose save landed.
+- A contact's own upgrade to larger keys comes as a link beside their keys (`ServedIdentity.upgrade`) and is followed on sight (`along`), with no notice. The pin notes it as `keysUpgradedAt`, never `keysReplacedAt`.
+    - With contacts full it is used unsaved. The save isn't tried again until the settings change (`TrustMemory.upgradesWithoutRoom`).
 - Anything that leaves shares on older keys (`resealShares`: Continue, They match over new keys, a followed succession) is queued in `ShareSeals.queue`.
     - Queued before the save that owes it, and again when a later read finishes the act.
     - The re-seal pass seals queued people regardless of the seal record.
@@ -809,7 +811,7 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
     - never on the sheet's own reloads;
     - a failure is said.
 - Stop sharing never waits on Review.
-- Tests: `ContactGuardTest`, `ContactTrustTest` (FakeDrive serves lookups, successions, `startOverGrace`, settings edits and a lost save answer), `SettingsTest`.
+- Tests: `ContactGuardTest`, `ContactTrustTest` (FakeDrive serves lookups, successions, `startOverGrace`, settings edits and a lost save answer), `UpgradedContactTest`, `SettingsTest`.
 
 ## Transfers
 

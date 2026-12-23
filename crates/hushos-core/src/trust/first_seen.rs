@@ -6,12 +6,11 @@
 //! entries mean. The twins are packages/crypto's `pins.ts` and
 //! `first-seen.ts` and packages/drive's `trust.ts`.
 
-use crate::account::identity::{
-    identity_verify_keys, succession_chain_verify, PinnedKeys, PublicIdentity, ServedKeys, SuccessionLink,
-};
+use crate::account::identity::{PinnedKeys, PublicIdentity, ServedKeys};
+use crate::account::identity_v3::{follow_identity_links, IdentityLink, UpgradeLink};
 use crate::primitives::bytes::decode;
 use crate::primitives::error::{input, CoreResult};
-use crate::primitives::identity_signatures::is_lattice_pair;
+use crate::primitives::identity_signatures::{is_lattice_pair, verify_served_identity};
 use crate::trust::contacts::{key_commitment, key_digest, pin_trust, PinKeys, PinTrust};
 
 /// The keys the server serves for a contact now, as a pin is compared with
@@ -142,30 +141,45 @@ pub fn pin_of_served(served: ServedKeys, verified: bool) -> CoreResult<PinKeys> 
 /// served ones and the served keys statement holds, so the lattice keys are
 /// signed by the very Ed25519 key the person pinned before. Never verified.
 /// None when the rule does not apply; the pin is then left as it is.
+///
+/// Somebody upgraded since has another X25519 key (docs/identity-v3-design.md
+/// 2). Then the old keys their `upgrade` link names are held against the pin,
+/// and the link has to lead to every key served. The ML-DSA key it starts from
+/// is the link's own word, as the statement's is above, so this too is only
+/// first-seen.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn pin_first_seen_of_legacy(user_id: String, pin: PinKeys, served: PublicIdentity) -> Option<PinKeys> {
+pub fn pin_first_seen_of_legacy(
+    user_id: String,
+    pin: PinKeys,
+    served: PublicIdentity,
+    upgrade: Option<UpgradeLink>,
+) -> Option<PinKeys> {
     if !matches!(pin_trust(pin.clone()), PinTrust::Legacy | PinTrust::Invalid) {
         return None;
     }
+    let keys = ServedKeys {
+        key_version: served.key_version,
+        encryption_public_key: served.encryption_public_key.clone(),
+        signing_public_key: served.signing_public_key.clone(),
+        ml_dsa_public_key: served.ml_dsa_public_key.clone(),
+        kem_public_key: served.kem_public_key.clone(),
+    };
     if pin.encryption_public_key != served.encryption_public_key
         || pin.signing_public_key != served.signing_public_key
     {
+        let link = upgrade?;
+        let pinned = PinnedKeys {
+            key_version: pin.key_version,
+            encryption_public_key: pin.encryption_public_key,
+            signing_public_key: pin.signing_public_key,
+            ml_dsa_public_key_hash: digest_of(&link.old_ml_dsa_public_key)?,
+        };
+        follow_identity_links(user_id.clone(), pinned, keys.clone(), vec![IdentityLink::Upgrade(link)])?;
+    }
+    if !verify_served_identity(&user_id, &served) {
         return None;
     }
-    if !identity_verify_keys(user_id, served.clone()) {
-        return None;
-    }
-    pin_of_served(
-        ServedKeys {
-            key_version: served.key_version,
-            encryption_public_key: served.encryption_public_key,
-            signing_public_key: served.signing_public_key,
-            ml_dsa_public_key: served.ml_dsa_public_key,
-            kem_public_key: served.kem_public_key,
-        },
-        false,
-    )
-    .ok()
+    pin_of_served(keys, false).ok()
 }
 
 /// What one device keeps per contact, apart from the settings (2.8): the
@@ -222,7 +236,7 @@ pub enum GuardVerdict {
     FirstUse,
     /// The pin's keys are the guard's, by key commitment.
     Agrees,
-    /// The pin's keys are the served ones, and a succession chain this device
+    /// The pin's keys are the served ones, and a chain of links this device
     /// verifies itself leads to them from the guard's keys: taken silently,
     /// and the guard moves on.
     Follows,
@@ -235,7 +249,7 @@ pub enum GuardVerdict {
 
 /// See [`GuardVerdict`]. The chain is checked from the guard's own keys,
 /// never from the pin's nor from anything a link supplies; `served` and
-/// `links` are the person's identity and succession links as served, none
+/// `links` are the person's identity and its links as served, none
 /// when they were not fetched. A `previous_signing_keys` list in the settings
 /// never stands in for the chain: it is only what some device saw.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -244,7 +258,7 @@ pub fn guard_agrees(
     guard: GuardState,
     pin: Option<PinKeys>,
     served: Option<ServedKeys>,
-    links: Vec<SuccessionLink>,
+    links: Vec<IdentityLink>,
 ) -> GuardVerdict {
     let entry = match guard {
         GuardState::Absent => return GuardVerdict::FirstUse,
@@ -276,7 +290,7 @@ pub fn guard_agrees(
         signing_public_key: entry.signing_public_key,
         ml_dsa_public_key_hash: entry.ml_dsa_public_key_hash,
     };
-    if succession_chain_verify(user_id, pinned, served, links) {
+    if follow_identity_links(user_id, pinned, served, links).is_some() {
         GuardVerdict::Follows
     } else {
         GuardVerdict::Changed

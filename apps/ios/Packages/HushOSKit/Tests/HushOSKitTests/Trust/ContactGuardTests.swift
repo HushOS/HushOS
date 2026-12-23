@@ -1625,6 +1625,8 @@ final class ContactServer: @unchecked Sendable {
     /* By email: the account id, name and identity served. */
     var people: [String: (userId: String, name: String, identity: IdentityEnvelope)] = [:]
     var links: [String: [[String: Any]]] = [:]
+    /* By email: the link of their own upgrade, served beside their keys. */
+    var upgrades: [String: [String: Any]] = [:]
     var settingsKey: [String: Any]?
     var settings: [String: Any]?
     var settingsVersion: UInt64 = 0
@@ -1719,6 +1721,7 @@ final class ContactServer: @unchecked Sendable {
                 "userId": person.userId, "name": person.name, "email": email, "keyVersion": served.keyVersion, "identityVersion": Int(served.version),
                 "encryptionPublicKey": served.encryptionPublicKey, "signingPublicKey": served.signingPublicKey,
                 "mlDsaPublicKey": served.mlDsa?.publicKey as Any, "kemPublicKey": served.kem?.publicKey as Any, "keysSignature": served.keysSignature as Any,
+                "upgrade": upgrades[email] as Any,
             ]])
         default:
             if request.httpMethod == "PUT", path.hasPrefix("/api/drive/shares/"), path.hasSuffix("/envelope") {
