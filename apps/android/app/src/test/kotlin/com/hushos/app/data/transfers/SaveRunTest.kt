@@ -100,6 +100,8 @@ class SaveRunTest {
         val finished = HashSet<String>()
         val aborted = ArrayList<String>()
         val uploads = ArrayList<Triple<String, Opened?, Prior?>>()
+        /* What each upload's record was given beside its name, in order. */
+        val said = ArrayList<Map<String, String>>()
         val startedFrom = ArrayList<String?>()
         /* The editing session each upload of a result named, in order. */
         val sessions = ArrayList<EditSessionSave?>()
@@ -160,10 +162,11 @@ class SaveRunTest {
             return Opened(NodeView("made-$name", "ws", folder.id, "folder", 1uL, 1uL, "", 1uL, "", null, null, null, null), NodeMetadata(name, null, null, null, emptyMap()))
         }
         override fun uploadResult(bytes: ByteArray, name: String, mime: String?, folder: Opened, replacing: Opened?, startedFrom: String?, copy: Prior?,
-                                  thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit,
+                                  attributes: Map<String, String>, thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit,
                                   editSession: EditSessionSave?): Opened {
             val n = ++count
             uploads.add(Triple(name, replacing, copy))
+            said += attributes
             folderEpochs += folder.node.keyEpoch
             this.startedFrom.add(startedFrom)
             sessions.add(editSession)
@@ -204,10 +207,11 @@ class SaveRunTest {
         /* What each streamed upload read, in full, once it landed. */
         val streamed = ArrayList<ByteArray>()
         /* As the vault streams one: begun, read a chunk at a time, aborted if the stream fails, completed only once it all came. */
-        override fun uploadStreamed(stream: EntryStream, name: String, mime: String?, folder: Opened, copy: Prior?,
+        override fun uploadStreamed(stream: EntryStream, name: String, mime: String?, folder: Opened, copy: Prior?, attributes: Map<String, String>,
                                     onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit): Opened {
             val n = ++count
             uploads.add(Triple(name, null, copy))
+            said += attributes
             val nodeId = "node-$n"
             open += "up-$n"
             val bytes = java.io.ByteArrayOutputStream()
@@ -410,6 +414,42 @@ class SaveRunTest {
         assertEquals(Prior(Integrity.SAVED_FROM_LINK, Integrity.SAVED_FROM_LINK), copies[2])
         assertEquals(null, copies[3])
         assertThrows(Exception::class.java) { run.file(byteArrayOf(1), "e", null, SaveSources.From(emptyList())) }
+    }
+
+    /* The web's cases (packages/drive/src/save-runs.test.ts). */
+    @Test
+    fun whatIsMadeFromAFileThatCameThroughALinkSaysSoToo() {
+        val writer = FakeWriter()
+        val doc = opened("doc", parent = "f", version = "v1")
+        val run = SaveRun.start(writer, listOf(opened("f"), doc), emptyList(), journal())
+        fun of(vararg attributes: Pair<String, String>) = SaveSource.of(Prior(Integrity.VERIFIED, Integrity.VERIFIED), mapOf("x-other" to "1", *attributes))
+        fun inside(vararg within: SaveSource) = SaveSource.OfFolder(Integrity.VERIFIED, within.toList())
+        val mine = of()
+        val erik = of("sent-link" to "l1", "sent-name" to "Erik")
+        val mia = of("sent-link" to "l1", "sent-name" to "Mia")
+        val again = of("sent-link" to "l2", "sent-name" to "Erik")
+        val zip = "application/zip"
+        val pdf = "application/pdf"
+        val whole = mapOf("sent-link" to "l1", "sent-name" to "Erik")
+        val nameless = mapOf("sent-link" to "l1")
+        val cases = listOf(
+            // Out of a marked archive, whatever it is.
+            Triple(listOf(erik), null, whole),
+            Triple(listOf(mine), null, emptyMap()),
+            // A zip can hold a program: one marked file in it is enough, however deep.
+            Triple(listOf(mine, erik), zip, nameless),
+            Triple(listOf(inside(mine, erik)), zip, nameless),
+            Triple(listOf(inside(erik), erik), zip, whole),
+            Triple(listOf(inside()), zip, emptyMap()),
+            // A PDF of somebody's own photos and one that was sent is theirs.
+            Triple(listOf(erik, mine), pdf, emptyMap()),
+            Triple(listOf(erik, mia), pdf, nameless),
+            Triple(listOf(erik, again), pdf, nameless),
+        )
+        for ((sources, mime) in cases) run.file(byteArrayOf(1), "a", mime, SaveSources.From(sources))
+        // A new version keeps its file's own.
+        run.version(byteArrayOf(1), doc, opened("f"), "v1", SaveSources.From(listOf(erik)))
+        assertEquals(cases.map { it.third } + emptyMap<String, String>(), writer.said)
     }
 
     /* A stale version gives back its thumbnail's room: Save on top or Save as a copy may carry the same thumbnail. */
@@ -2339,7 +2379,7 @@ class SaveResultTest {
         val shared = Opened(real.node.copy(workspaceId = "0b6c0f4e-0000-4000-8000-00000000beef"), real.metadata)
         assertThrows(FamilyFailure::class.java) { writer.makeFolder(shared, "Out", null) {} }
         assertThrows(FamilyFailure::class.java) {
-            writer.uploadResult(byteArrayOf(1), "a", null, shared, null, null, null, null, onBegun = {}, onCompleting = {})
+            writer.uploadResult(byteArrayOf(1), "a", null, shared, null, null, null, emptyMap(), null, onBegun = {}, onCompleting = {})
         }
         assertEquals(sent, server.requests.size)
     }
@@ -2606,6 +2646,27 @@ class SaveResultTest {
         val both = SaveRuns.signing(writer.copySources(doc, named = renamed))!!
         assertTrue("the renamed row's name was signed as verified", both.metadata != Integrity.VERIFIED)
         assertEquals(alone.version, both.version)
+    }
+
+    /* Whole: from the record a link's file was taken in with to the records the server is given. */
+    @Test
+    fun aFileOutOfASentArchiveIsMarkedOnTheServerAndAZipWithOneIsToo() = kotlinx.coroutines.runBlocking {
+        val sent = mapOf("sent-link" to "l1", "sent-name" to "Erik")
+        val inbox = server.folder(server.root, "Inbox")
+        server.file(inbox, "Tools.zip", "zip".toByteArray(), attributes = sent + ("x-other" to "1"))
+        server.file(inbox, "Notes.txt", "mine".toByteArray())
+        val folder = vault.listChildren(server.root).single { it.id == inbox }
+        val writer = VaultSaveWriter(vault) { StorageAllowance(1L shl 40, 0L, 1L shl 40) }
+        val run = SaveRun.start(writer, listOf(folder), emptyList(),
+            SaveRunJournal(Files.createTempDirectory("save-runs").resolve(SaveRunJournal.FILE).toFile(), SaveRunJournal.Epoch()), pause = {})
+        fun stream() = EntryStream(3).apply { write("exe".toByteArray()); finish() }
+        val archive = vault.listChildren(inbox).single { it.name == "Tools.zip" }
+        run.file("exe".toByteArray(), "Setup.exe", null, writer.copySources(archive))
+        run.file(stream(), "Large.exe", null, writer.copySources(archive))
+        run.file(stream(), "Inbox.zip", "application/zip", SaveSources.From(Compress.walk(vault, listOf(folder)).sources))
+        // Beside the photo value every new file has.
+        val marks = vault.listChildren(inbox).associate { it.name to it.metadata.attributes - com.hushos.core.photoAttribute() }
+        assertEquals(listOf(sent, sent, mapOf("sent-link" to "l1"), emptyMap()), listOf("Setup.exe", "Large.exe", "Inbox.zip", "Notes.txt").map { marks[it] })
     }
 
     /*

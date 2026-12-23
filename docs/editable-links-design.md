@@ -162,6 +162,7 @@ A new verdict, `by-link`:
 - **Always with its mark:** "Erik, by link". The mark isn't cut off when the name is long, and there is no picture, no contact's card and no link to a person. If it happens to be a contact's or a family member's name, it reads the same: "Maya, by link". Without one: "Someone with the link".
 - **Limited:** 60 characters, after the ends are trimmed. Control characters, line breaks and characters that change the direction of text are refused by the page, and again by the device that takes the file in, since a changed page can send anything. A name that breaks the rules is left out, and the file is added.
 - **Seen by whoever can open the file,** now or later. The page says so (section 10).
+- **Kept by what is made from the file.** A new file made in HushOS from one that came through a link, taken out of an archive or converted, say, carries the same two attributes, whatever its kind. Made from several files, it carries them when all of them came through a link, with the name only when link and name are the same on all. Of a mix only a zip is marked, since it can hold a program, and without a name. A folder that unpacking makes isn't marked. To the server these are the maker's own files: undo, reports and the count go by its rows, never by the attributes. The mark is lost when a file leaves HushOS and comes back, or is unpacked in Files or Finder.
 - **Gone when the page is closed,** unless they tick "Remember my name", which is off. It is then kept in that browser, for these pages only, and never sent to us in the clear.
 - Two people on one link can type the same name, and an editor of the folder can write one into a file's attributes. It is evidence of nothing, and no wording may suggest it is.
 
@@ -436,7 +437,7 @@ Then the note, "Who is it for?", with "Only you can see this" under it; the end 
 
 A link's row: the note if there is one, its kind, its end date, when it was last used, how much was added. Its menu: Copy link, Change, Turn off. Changing view to edit asks: "Everyone with this link will be able to change these files." The button is **Allow editing**. Turning off a link that writes offers **Turn off** and **Turn off and undo** (section 8).
 
-Downloading a file that came through a link and can run asks: "Someone with the link added this. Open it only if you expected it." It comes with the first release of "Can add files", since that is when strangers' files first arrive.
+Downloading a file that came through a link and can run asks: "This came through a link. Open it only if you expected it." It comes with the first release of "Can add files", since that is when strangers' files first arrive.
 
 All of these follow the rules for text in the apps: one idea, and nothing about keys.
 

@@ -42,6 +42,10 @@ public struct SentBy: Equatable, Hashable, Sendable {
         guard attributes[Self.link]?.isEmpty == false else { return nil }
         self.init(typed: attributes[Self.name])
     }
+    /* What a file made from this one says of the link too, as it is written; empty where it came through none. */
+    static func carried(_ attributes: [String: String]) -> [String: String] {
+        attributes[link]?.isEmpty == false ? attributes.filter { $0.key == link || $0.key == name } : [:]
+    }
     public init(typed: String?) { name = typed.flatMap { shownName(name: $0) } }
 
     /* What says that nobody checked the name: never cut off (the app's SentLine). */

@@ -3870,11 +3870,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * session's own version this save amends (docs/editing-design.md section 3).
      */
     fun uploadResult(bytes: ByteArray, name: String, mime: String?, parentId: String, replacing: Opened?, startedFrom: String?,
-                     copy: Prior?, thumbnail: ByteArray? = null, modified: Long = System.currentTimeMillis(),
+                     copy: Prior?, attributes: Map<String, String> = emptyMap(), thumbnail: ByteArray? = null, modified: Long = System.currentTimeMillis(),
                      onBegun: (BegunIds) -> Unit = {}, onCompleting: (String) -> Unit = {}, progress: (Float) -> Unit = {},
                      held: Opened? = null, editSession: EditSessionSave? = null): Opened =
-        uploadProduced(Plain.InMemory(bytes, modified), name, mime, parentId, replacing, startedFrom, copy, thumbnail, onBegun, onCompleting, progress, held,
-            editSession)
+        uploadProduced(Plain.InMemory(bytes, modified), name, mime, parentId, replacing, startedFrom, copy, attributes, thumbnail, onBegun, onCompleting, progress,
+            held, editSession)
 
     /*
      * A new file a tool streams as it makes it (an extracted file too large to hold, EntryStream), uploaded as a result is:
@@ -3883,21 +3883,21 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * never completed. It can't be sealed afresh once read: a key change that would need that fails it (EntryStreamFailure.Again).
      */
     fun uploadStreamed(stream: com.hushos.app.data.transfers.EntryStream, name: String, mime: String?, parentId: String, copy: Prior?,
-                       modified: Long = System.currentTimeMillis(), onBegun: (BegunIds) -> Unit = {}, onCompleting: (String) -> Unit = {},
+                       attributes: Map<String, String> = emptyMap(), modified: Long = System.currentTimeMillis(), onBegun: (BegunIds) -> Unit = {}, onCompleting: (String) -> Unit = {},
                        progress: (Float) -> Unit = {}, held: Opened? = null): Opened {
         if (stream.started) throw com.hushos.app.data.transfers.EntryStreamFailure.Again()
-        return uploadProduced(Plain.Streamed(stream, modified), name, mime, parentId, null, null, copy, null, onBegun, onCompleting, progress, held)
+        return uploadProduced(Plain.Streamed(stream, modified), name, mime, parentId, null, null, copy, attributes, null, onBegun, onCompleting, progress, held)
     }
 
     private fun uploadProduced(plain: Plain, name: String, mime: String?, parentId: String, replacing: Opened?, startedFrom: String?,
-                               copy: Prior?, thumbnail: ByteArray?, onBegun: (BegunIds) -> Unit, onCompleting: (String) -> Unit,
-                               progress: (Float) -> Unit, held: Opened?, editSession: EditSessionSave? = null): Opened {
+                               copy: Prior?, attributes: Map<String, String>, thumbnail: ByteArray?, onBegun: (BegunIds) -> Unit,
+                               onCompleting: (String) -> Unit, progress: (Float) -> Unit, held: Opened?, editSession: EditSessionSave? = null): Opened {
         // Whether `startedFrom` is still current is the server's to say, at begin and at completion: never this phone's row,
         // which may be behind a save it just made.
         try {
             return writing {
                 saying(plain, name, mime, null, "") { photo ->
-                    uploadInside(plain, photo, name, mime, parentId, replacing, thumbnail, copy, emptyMap(), "", null, progress,
+                    uploadInside(plain, photo, name, mime, parentId, replacing, thumbnail, copy, attributes, "", null, progress,
                         expected = replacing?.let { Expected(startedFrom) }, onBegun = onBegun, onCompleting = onCompleting, result = true, held = held,
                         editSession = if (replacing != null) editSession else null)
                 }

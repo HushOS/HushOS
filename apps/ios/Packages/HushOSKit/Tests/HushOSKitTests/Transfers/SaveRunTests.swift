@@ -32,6 +32,8 @@ actor FakeWriter: SaveRunWriter {
     var finished = Set<String>()
     var aborted: [String] = []
     var uploads: [(name: String, folder: String, replacing: String?, keyEpoch: UInt64?, startedFrom: String?, signing: (metadata: Signing, version: Signing))] = []
+    /* What each upload's record was given beside its name, in order. */
+    var said: [[String: String]] = []
     /* The editing session each upload of a result named, in order. */
     var sessions: [EditSessionSave?] = []
     /* The destination's key epoch each upload and folder was sealed under, and each folder refresh. */
@@ -132,12 +134,13 @@ actor FakeWriter: SaveRunWriter {
     func set(landsIn: String?) { self.landsIn = landsIn }
     func set(landedAs: String?) { self.landedAs = landedAs }
     func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
-                      signing: (metadata: Signing, version: Signing), editSession: EditSessionSave?,
+                      signing: (metadata: Signing, version: Signing), attributes: [String: String], editSession: EditSessionSave?,
                       onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
                       onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
         count += 1
         let n = count
         uploads.append((name, folder.id, replacing?.id, replacing?.node.keyEpoch, startedFrom, signing))
+        said.append(attributes)
         sessions.append(editSession)
         folderEpochs.append(folder.node.keyEpoch)
         let nodeId = replacing?.id ?? "node-\(n)"
@@ -181,11 +184,12 @@ actor FakeWriter: SaveRunWriter {
     var streamed: [Data] = []
     /* As the vault streams one: begun, read a chunk at a time, aborted if the stream fails, completed only once it all came. */
     func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
-                        onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                        attributes: [String: String], onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
                         onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
         count += 1
         let n = count
         uploads.append((name, folder.id, nil, nil, nil, signing))
+        said.append(attributes)
         let nodeId = "node-\(n)"
         open.insert("up-\(n)")
         var bytes = Data()
@@ -457,6 +461,39 @@ let own = SaveSources.ownWriting
         #expect(signed[2].metadata == .copy(.savedFromLink) && signed[2].version == .copy(.savedFromLink))
         #expect(signed[3].metadata == .own && signed[3].version == .own)
         await #expect(throws: (any Error).self) { _ = try await run.file(Data([1]), name: "e", mime: nil, sources: .from([])) }
+    }
+
+    /* The web's cases (packages/drive/src/save-runs.test.ts). */
+    @Test func whatIsMadeFromAFileThatCameThroughALinkSaysSoToo() async throws {
+        let writer = FakeWriter()
+        let doc = opened("doc", parent: "f", version: "v1")
+        let run = try await SaveRun.start(writer: writer, targets: [opened("f"), doc], results: [], journal: journal())
+        func of(_ attributes: [String: String]) -> SaveSource {
+            .file(metadata: .verified, version: .verified, fromLink: false, sent: SentBy.carried(attributes.merging(["x-other": "1"]) { one, _ in one }))
+        }
+        func inside(_ within: SaveSource...) -> SaveSource { .folder(metadata: .verified, fromLink: false, within: within) }
+        let mine = of([:]), again = of(["sent-link": "l2", "sent-name": "Erik"])
+        let erik = of(["sent-link": "l1", "sent-name": "Erik"]), mia = of(["sent-link": "l1", "sent-name": "Mia"])
+        let (zip, pdf) = ("application/zip", "application/pdf")
+        let whole = ["sent-link": "l1", "sent-name": "Erik"], nameless = ["sent-link": "l1"]
+        let cases: [(sources: [SaveSource], mime: String?, said: [String: String])] = [
+            // Out of a marked archive, whatever it is.
+            ([erik], nil, whole),
+            ([mine], nil, [:]),
+            // A zip can hold a program: one marked file in it is enough, however deep.
+            ([mine, erik], zip, nameless),
+            ([inside(mine, erik)], zip, nameless),
+            ([inside(erik), erik], zip, whole),
+            ([inside()], zip, [:]),
+            // A PDF of somebody's own photos and one that was sent is theirs.
+            ([erik, mine], pdf, [:]),
+            ([erik, mia], pdf, nameless),
+            ([erik, again], pdf, nameless),
+        ]
+        for each in cases { _ = try await run.file(Data([1]), name: "a", mime: each.mime, sources: .from(each.sources)) }
+        // A new version keeps its file's own.
+        _ = try await run.version(Data([1]), of: doc, in: opened("f"), startedFrom: "v1", sources: .from([erik]))
+        #expect(await writer.said == cases.map(\.said) + [[:]])
     }
 
     /* A stale version gives back its thumbnail's room: Save on top or Save as a copy may carry the same thumbnail. */
@@ -2302,6 +2339,32 @@ extension OnFakeDrive {
             #expect(both.version == alone.version)
         }
 
+        /* Whole: from the record a link's file was taken in with to the records the server is given. */
+        @Test func aFileOutOfASentArchiveIsMarkedOnTheServerAndAZipWithOneIsToo() async throws {
+            let server = try FakeDrive(attributed: true)
+            let vault = try await vault(server)
+            let sent = ["sent-link": "l1", "sent-name": "Erik"]
+            let folder = try #require(try await vault.children(of: server.root).first { $0.id == server.b })
+            _ = try await vault.children(of: server.b)
+            let archive = try await vault.uploadResult(Data("zip".utf8), name: "Tools.zip", mime: "application/zip", in: server.b, replacing: nil,
+                                                       startedFrom: nil, signing: (.own, .own), attributes: sent.merging(["x-other": "1"]) { one, _ in one })
+            let run = try await SaveRun.start(writer: vault, targets: [folder], results: [], journal: journal())
+            func stream() throws -> EntryStream {
+                let stream = EntryStream(size: 3)
+                try stream.write(chunk: Data("exe".utf8))
+                stream.finish()
+                return stream
+            }
+            _ = try await run.file(Data("exe".utf8), name: "Setup.exe", mime: nil, sources: try await vault.copySources(of: archive))
+            _ = try await run.file(streaming: try stream(), name: "Large.exe", mime: nil, sources: try await vault.copySources(of: archive))
+            _ = try await run.file(streaming: try stream(), name: "Inbox.zip", mime: "application/zip",
+                                   sources: .from(try await Compress.walk(vault: vault, items: [folder]).sources))
+            let listed = try await vault.children(of: server.b)
+            // Beside the photo value every new file has.
+            let marks = ["Setup.exe", "Large.exe", "Inbox.zip"].map { name in listed.first { $0.name == name }?.metadata.attributes.filter { $0.key != photoAttribute() } }
+            #expect(marks == [sent, sent, ["sent-link": "l1"]])
+        }
+
         func moveG(_ server: FakeDrive, to parent: String) {
             let old = server.nodes[server.g]!
             var updated = NodeView(id: old.id, workspaceId: old.workspaceId, parentId: parent, kind: old.kind, keyEpoch: old.keyEpoch,
@@ -2614,7 +2677,7 @@ extension OnFakeDrive {
             }
             await #expect(throws: IdCollision.self) {
                 _ = try await vault.uploadResult(Data([1]), name: "a", mime: nil, in: shared, replacing: nil, startedFrom: nil, thumbnail: nil,
-                                                 signing: (.own, .own), onBegun: { _ in }, onCompleting: { _ in })
+                                                 signing: (.own, .own), attributes: [:], onBegun: { _ in }, onCompleting: { _ in })
             }
             #expect(writes.value == 0)
             server.intercept = nil

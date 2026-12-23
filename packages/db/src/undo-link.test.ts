@@ -136,6 +136,33 @@ test('trashes what it brought, deletes what waits and gives its space back; then
     expect(await trashed(one, two)).toEqual([false, true]);
 });
 
+test('what its maker unpacked from a file it brought is the maker’s own', async () => {
+    const on = await d.link();
+    const zip = await d.takenIn(await d.waiting(on));
+    const { object, multipartId, expiresAt } = sentFileInput(on, { size: MB });
+    const id = randomUUID();
+    const begun = await signed.beginUpload({
+        workspaceId,
+        userId,
+        node: {
+            existing: false,
+            id,
+            parentId: d.inbox.id,
+            envelopes: envelopes(await d.epoch(), d.inbox.keyEpoch),
+        },
+        version: { id: randomUUID(), contentKeyEnvelope: randomBytes(84) },
+        object,
+        multipartId,
+        expiresAt,
+    });
+    if (begun.status !== 'ok') throw new Error(begun.status);
+    await drive.startCompleting(workspaceId, begun.uploadId);
+    await drive.finishCompleting(workspaceId, begun.uploadId, MB);
+    expect(await offered()).toMatchObject([{ linkId: on.id, files: 1, changed: 0, waiting: 0 }]);
+    expect(await undo(on)).toEqual({ status: 'ok', trashed: 1, deleted: 0, more: false });
+    expect(await trashed(zip, { id })).toEqual([true, false]);
+});
+
 test('deletes nothing that came after what the person was told of', async () => {
     const on = await d.link();
     const received = (id: string, minute: number) =>

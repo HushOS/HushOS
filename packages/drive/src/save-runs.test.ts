@@ -855,6 +855,52 @@ describe('a save run', () => {
         await run.cancel();
     });
 
+    test('what is made from a file that came through a link says so too', async () => {
+        const w = world();
+        const run = await startRun(w.deps, { targets: [folder('f')], results: [] });
+        const of = (attributes: Record<string, string>) => ({
+            node: {
+                kind: 'file' as const,
+                integrity: { metadata: 'verified' as const, version: 'verified' as const },
+                metadata: { attributes },
+            },
+            source: 'drive' as const,
+        });
+        const erik = of({ 'sent-link': 'l1', 'sent-name': 'Erik', 'x-other': '1' });
+        const mia = of({ 'sent-link': 'l1', 'sent-name': 'Mia' });
+        const again = of({ 'sent-link': 'l2', 'sent-name': 'Erik' });
+        const own = of({ 'x-other': '1' });
+        const inside = (...within: ReturnType<typeof of>[]) => ({
+            node: { ...own.node, kind: 'folder' as const },
+            source: 'drive' as const,
+            within,
+        });
+        const [zip, pdf] = ['application/zip', 'application/pdf'];
+        const cases = [
+            // Out of a marked archive, whatever it is.
+            [[erik], null, { 'sent-link': 'l1', 'sent-name': 'Erik' }],
+            [[own], null, undefined],
+            // A zip can hold a program: one marked file in it is enough, however deep.
+            [[own, erik], zip, { 'sent-link': 'l1' }],
+            [[inside(own, erik)], zip, { 'sent-link': 'l1' }],
+            [[inside(erik), erik], zip, { 'sent-link': 'l1', 'sent-name': 'Erik' }],
+            [[inside()], zip, undefined],
+            // A PDF of somebody's own photos and one that was sent is theirs.
+            [[erik, own], pdf, undefined],
+            [[erik, mia], pdf, { 'sent-link': 'l1' }],
+            [[erik, again], pdf, { 'sent-link': 'l1' }],
+        ] as const;
+        for (const [at, [sources, mime]] of cases.entries())
+            void run
+                .file({ name: String(at), bytes: bytes(), mime, sources: [...sources] })
+                .catch(() => {});
+        await tick();
+        expect([...w.queued.values()].map(({ input }) => input.attributes)).toEqual(
+            cases.map(([, , attributes]) => attributes),
+        );
+        await run.cancel();
+    });
+
     test('two results cut from one buffer each upload their own bytes: neither takes the other’s buffer', async () => {
         const w = world();
         const run = await startRun(w.deps, { targets: [folder('f')], results: [] });

@@ -81,6 +81,10 @@ data class SentBy(val name: String?) {
         /* Whoever may change the file could have written anything there. */
         fun of(attributes: Map<String, String>): SentBy? = if (attributes[LINK].isNullOrEmpty()) null else typed(attributes[NAME])
         fun typed(name: String?) = SentBy(name?.let(::shownName))
+
+        /* What a file made from this one says of the link too, as it is written; empty where it came through none. */
+        fun carried(attributes: Map<String, String>): Map<String, String> =
+            if (attributes[LINK].isNullOrEmpty()) emptyMap() else attributes.filterKeys { it == LINK || it == NAME }
     }
 }
 

@@ -267,7 +267,7 @@ private func word(_ ending: LineEnding) -> String {
 actor TextBench: SaveRunWriter {
     /* Never asked: nothing here streams. */
     func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
-                        onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                        attributes: [String: String], onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
                         onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
         throw DriveAPIError.transport("Not streamed here.")
     }
@@ -321,7 +321,7 @@ actor TextBench: SaveRunWriter {
         throw DriveAPIError.server(400, "not asked")
     }
     func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
-                      signing: (metadata: Signing, version: Signing), editSession: EditSessionSave?,
+                      signing: (metadata: Signing, version: Signing), attributes: [String: String], editSession: EditSessionSave?,
                       onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
                       onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
         count += 1

@@ -23,6 +23,7 @@ import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.ResultLanded
 import com.hushos.app.data.vault.SaveRekeyed
 import com.hushos.app.data.vault.SaveStale
+import com.hushos.app.data.vault.SentBy
 import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.familyOf
@@ -340,14 +341,17 @@ class SaveUnrecorded(cause: Throwable) : Exception(SaveRuns.UNRECORDED, cause)
 /*
  * What a result was made from. A folder counts with what was read from inside it (`within`), since a result made from a
  * folder carries its contents' marks as well as the folder's name record. `fromLink`: saved from a link, signed as saved.
+ * `sent`: what a file's record says of the link somebody sent it through (SentBy.carried).
  */
 sealed class SaveSource {
-    data class OfFile(val metadata: Integrity, val version: Integrity, val fromLink: Boolean = false) : SaveSource()
+    data class OfFile(val metadata: Integrity, val version: Integrity, val fromLink: Boolean = false,
+                      val sent: Map<String, String> = emptyMap()) : SaveSource()
     data class OfFolder(val metadata: Integrity, val within: List<SaveSource>, val fromLink: Boolean = false) : SaveSource()
 
     companion object {
         /* A file's verdicts as Prior holds them (a save from a link as saved). */
-        fun of(prior: Prior) = OfFile(prior.metadata, prior.version, prior.fromLink)
+        fun of(prior: Prior, attributes: Map<String, String> = emptyMap()) =
+            OfFile(prior.metadata, prior.version, prior.fromLink, SentBy.carried(attributes))
     }
 }
 
@@ -392,11 +396,11 @@ interface SaveRunWriter {
     /* `minted` hears the folder's id before its creation is sent (the run records it first); a throw sends nothing. */
     fun makeFolder(folder: Opened, name: String, copy: Prior?, minted: (String) -> Unit): Opened
     fun uploadResult(bytes: ByteArray, name: String, mime: String?, folder: Opened, replacing: Opened?, startedFrom: String?, copy: Prior?,
-                     thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit,
+                     attributes: Map<String, String>, thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit,
                      editSession: EditSessionSave? = null): Opened
     /* A new file streamed as it is made (Vault.uploadStreamed): read once, in order, never held whole. Only the vault streams. */
-    fun uploadStreamed(stream: EntryStream, name: String, mime: String?, folder: Opened, copy: Prior?, onBegun: (Vault.BegunIds) -> Unit,
-                       onCompleting: (String) -> Unit): Opened = throw UnsupportedOperationException("This writer doesn’t stream.")
+    fun uploadStreamed(stream: EntryStream, name: String, mime: String?, folder: Opened, copy: Prior?, attributes: Map<String, String>,
+                       onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit): Opened = throw UnsupportedOperationException("This writer doesn’t stream.")
     /* `file` as the server lists its folder now (its keys after a key change), or null when it is no longer there. */
     fun fresh(file: Opened, folder: Opened): Opened?
     /*
@@ -602,6 +606,25 @@ object SaveRuns {
         }
         visit(sources.sources)
         return Prior(weakestCopyPrior(metadata), weakestCopyPrior(version))
+    }
+
+    /*
+     * What a new file made from these carries of a link its sources came through (docs/editable-links-design.md 4): the mark
+     * where every file it was made from has it, with the sender's name where that is one and the same. Of a mix only a zip has
+     * it, which can hold a program, and without a name.
+     */
+    internal fun sentThrough(sources: SaveSources, mime: String?): Map<String, String> {
+        if (sources !is SaveSources.From) return emptyMap()
+        fun files(each: List<SaveSource>): List<Map<String, String>> = each.flatMap {
+            when (it) {
+                is SaveSource.OfFile -> listOf(it.sent)
+                is SaveSource.OfFolder -> files(it.within)
+            }
+        }
+        val files = files(sources.sources)
+        val first = files.firstOrNull { it.isNotEmpty() } ?: return emptyMap()
+        if (mime != "application/zip" && files.any { it.isEmpty() }) return emptyMap()
+        return if (files.all { it == first }) first else first - SentBy.NAME
     }
 
     /*
@@ -1375,7 +1398,7 @@ class SaveRun private constructor(
         val given = try { claim(name, into) } catch (error: Exception) { throw failed(error) }
         open()
         val tracked = synchronized(lock) { into.id !in madeFolders }
-        upload(Body.Bytes(bytes), given, mime, into, null, null, copy, thumb, tracked, minted)
+        upload(Body.Bytes(bytes), given, mime, into, null, null, copy, thumb, tracked, minted, attributes = SaveRuns.sentThrough(sources, mime))
     }
 
     /*
@@ -1390,7 +1413,7 @@ class SaveRun private constructor(
         val given = try { claim(name, into) } catch (error: Exception) { throw failed(error) }
         open()
         val tracked = synchronized(lock) { into.id !in madeFolders }
-        upload(Body.Stream(stream), given, mime, into, null, null, copy, null, tracked)
+        upload(Body.Stream(stream), given, mime, into, null, null, copy, null, tracked, attributes = SaveRuns.sentThrough(sources, mime))
     }
 
     /*
@@ -1423,7 +1446,7 @@ class SaveRun private constructor(
 
     private fun upload(body: Body, name: String, mime: String?, folder: Opened, given: Opened?, startedFrom: String?, copy: Prior?,
                        thumbnail: ByteArray?, tracked: Boolean, minted: java.util.concurrent.atomic.AtomicReference<String?>? = null,
-                       editSession: EditSessionSave? = null): Opened {
+                       editSession: EditSessionSave? = null, attributes: Map<String, String> = emptyMap()): Opened {
         // On its way as its file() or version() call (onItsWay).
         var replacing = given
         var session = editSession
@@ -1442,12 +1465,12 @@ class SaveRun private constructor(
                 }
                 val onCompleting: (String) -> Unit = { uploadId -> completingNow(uploadId) }
                 val landed = when (body) {
-                    is Body.Bytes -> writer.uploadResult(body.bytes, name, mime, folderNow, replacing, startedFrom, copy, thumbnail,
+                    is Body.Bytes -> writer.uploadResult(body.bytes, name, mime, folderNow, replacing, startedFrom, copy, attributes, thumbnail,
                         onBegun = onBegun, onCompleting = onCompleting, editSession = session)
                     is Body.Stream -> {
                         // Read once: sealed afresh after its first bytes went (a key change), it can't be sent again.
                         if (body.stream.started) throw stop(SaveRunStopped.Reason.FAILED, EntryStreamFailure.Again().message)
-                        writer.uploadStreamed(body.stream, name, mime, folderNow, copy, onBegun = onBegun, onCompleting = onCompleting)
+                        writer.uploadStreamed(body.stream, name, mime, folderNow, copy, attributes, onBegun = onBegun, onCompleting = onCompleting)
                     }
                 }
                 val recorded = runCatching { settled(started, landed.id, tracked, kept = version) }.isSuccess
@@ -1706,20 +1729,20 @@ class VaultSaveWriter(private val vault: Vault, private val epoch: SaveRunJourna
     }
 
     override fun uploadResult(bytes: ByteArray, name: String, mime: String?, folder: Opened, replacing: Opened?, startedFrom: String?, copy: Prior?,
-                              thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit,
+                              attributes: Map<String, String>, thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit,
                               editSession: EditSessionSave?): Opened {
         heldExactly(folder)
         replacing?.let { heldExactly(it) }
         // The folder checked, passed through to the key wrap and the begin: never resolved again by its id.
-        return vault.uploadResult(bytes, name, mime, folder.id, replacing, startedFrom, copy, thumbnail = thumbnail, onBegun = onBegun, onCompleting = onCompleting,
-            held = folder, editSession = editSession)
+        return vault.uploadResult(bytes, name, mime, folder.id, replacing, startedFrom, copy, attributes, thumbnail = thumbnail, onBegun = onBegun,
+            onCompleting = onCompleting, held = folder, editSession = editSession)
     }
 
-    override fun uploadStreamed(stream: EntryStream, name: String, mime: String?, folder: Opened, copy: Prior?,
+    override fun uploadStreamed(stream: EntryStream, name: String, mime: String?, folder: Opened, copy: Prior?, attributes: Map<String, String>,
                                 onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit): Opened {
         heldExactly(folder)
         // The folder checked, passed through to the key wrap and the begin: never resolved again by its id.
-        return vault.uploadStreamed(stream, name, mime, folder.id, copy, onBegun = onBegun, onCompleting = onCompleting, held = folder)
+        return vault.uploadStreamed(stream, name, mime, folder.id, copy, attributes, onBegun = onBegun, onCompleting = onCompleting, held = folder)
     }
 
     /* A row as the server serves it now, opened afresh (through the family's ledger in a family folder). */
@@ -1820,7 +1843,7 @@ class VaultSaveWriter(private val vault: Vault, private val epoch: SaveRunJourna
      */
     fun copySources(file: Opened, named: Opened? = null, contentKnown: Boolean = true): SaveSources =
         SaveSources.From(listOfNotNull(file, named?.takeIf { it.node != file.node }).mapIndexed { at, row ->
-            SaveSource.of(vault.copyPrior(row)).let { if (at == 0 && !contentKnown) it.contentUnknown() else it }
+            SaveSource.of(vault.copyPrior(row), row.metadata.attributes).let { if (at == 0 && !contentKnown) it.contentUnknown() else it }
         })
 
     override fun refreshFolder(folder: Opened): Opened {

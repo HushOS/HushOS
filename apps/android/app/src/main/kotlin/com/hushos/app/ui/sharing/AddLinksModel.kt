@@ -66,10 +66,10 @@ class RunAsk internal constructor(val files: List<Leaving>, val way: Way) {
         }
     } ?: "Send copies of ${files.size} files that can run?"
     val words: String get() = when {
-        files.size > 1 -> "Someone with the link added them. Open them only if you expected them."
+        files.size > 1 -> "These came through a link. Open them only if you expected them."
         // Kept before that was written down.
         files.single().byLink == null -> "Someone with a link may have added this. Open it only if you expected it."
-        else -> "Someone with the link added this. Open it only if you expected it."
+        else -> "This came through a link. Open it only if you expected it."
     }
     val action: String get() = when (way) { Way.OPEN -> "Open"; Way.SEND -> "Send a copy"; Way.DOWNLOAD -> "Download" }
 }

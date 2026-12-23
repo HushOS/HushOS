@@ -41,8 +41,8 @@ function Question() {
                     </AlertDialogTitle>
                     <AlertDialogDescription>
                         {one
-                            ? 'Someone with the link added this. Open it only if you expected it.'
-                            : 'Someone with the link added them. Open them only if you expected them.'}
+                            ? 'This came through a link. Open it only if you expected it.'
+                            : 'These came through a link. Open them only if you expected them.'}
                     </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>

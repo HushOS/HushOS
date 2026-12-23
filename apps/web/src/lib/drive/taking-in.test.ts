@@ -43,6 +43,7 @@ function drive() {
         damaged: [] as string[],
         frozen: [] as string[],
         shut: [] as string[],
+        lost: [] as string[],
         writable: true,
         /* What happens while the files are read. */
         meanwhile: () => {},
@@ -64,16 +65,19 @@ function drive() {
             after: null,
         }),
         writable: () => server.writable,
-        folder: async ({ workspaceId, folderId }) => ({
-            folder: {
-                id: folderId,
-                workspaceId,
-                keyEpoch: 1,
-                frozen: server.frozen.includes(folderId),
-            } as never,
-            opens: !server.shut.includes(folderId),
-            names: new Set(['a.pdf']),
-        }),
+        folder: async ({ workspaceId, folderId }) => {
+            if (server.lost.includes(folderId)) throw new Error('No answer.');
+            return {
+                folder: {
+                    id: folderId,
+                    workspaceId,
+                    keyEpoch: 1,
+                    frozen: server.frozen.includes(folderId),
+                } as never,
+                opens: !server.shut.includes(folderId),
+                names: new Set(['a.pdf']),
+            };
+        },
         openers: async () => server.openers,
         groupOf: () => null,
         prove: async ({ file: { id } }) => {
@@ -158,6 +162,22 @@ test('a folder that can’t take them: said, tried again, and another one takes 
     await round();
     expect(server.sent.map(({ into }) => into)).toEqual([OTHER]);
     expect(now()).toEqual({ adding: new Map(), aside: [] });
+});
+
+test('“Add here” means the folder that is shown, not one chosen before it', async () => {
+    const { server, takingIn, round, now } = drive();
+    server.files = [file('a')];
+    server.openers = [opener('eve', { noted: false })];
+    await round();
+    server.lost = [OTHER];
+    takingIn.choose(now().aside, { workspaceId: WS, folderId: OTHER });
+    await round();
+    expect(server.sent).toEqual([]);
+    expect(now().aside.map(({ folderId }) => folderId)).toEqual([INBOX]);
+    takingIn.agree(now().aside);
+    server.lost = [];
+    await round();
+    expect(server.sent.map(({ into }) => into)).toEqual([INBOX]);
 });
 
 test('refused for the moment it waits unsaid; refused for good it is said', async () => {
