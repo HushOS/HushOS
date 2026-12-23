@@ -1,0 +1,48 @@
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('@/lib/drive/drive', () => ({ driveKeys: { all: ['drive'] } }));
+
+const { describeUndo, firstSpace, spaceBytes, spaceChoice } =
+    await import('@/components/drive/sharing/add-link');
+
+const GB = 1024n ** 3n;
+const custom = (typed: string) => spaceBytes({ value: 'custom', custom: typed });
+
+describe('the space a link may use', () => {
+    it('sends what was chosen, and null only for No limit', () => {
+        expect(spaceBytes({ value: '20', custom: '3' })).toBe(20n * GB);
+        expect(spaceBytes({ value: 'none', custom: '3' })).toBeNull();
+    });
+    it('reads an amount with either decimal sign', () => {
+        expect(custom('2.5')).toBe((5n * GB) / 2n);
+        expect(custom(' 2,5 ')).toBe((5n * GB) / 2n);
+    });
+    it('takes nothing for no amount, so that it never stands for No limit', () => {
+        for (const typed of ['', '0', '-1', '1e9', '1.234,5', '5 GB', '0.05'])
+            expect(custom(typed), typed).toBeUndefined();
+    });
+    it('takes the least the server does', () => {
+        expect(custom('0.1')).toBeGreaterThanOrEqual(100n * 1024n * 1024n);
+    });
+    it('opens for a change on the amount it is, and sends the same back', () => {
+        for (const bytes of [GB, 100n * GB, custom('2.5')!, custom('0.1')!])
+            expect(spaceBytes(spaceChoice(bytes.toString()))).toBe(bytes);
+        expect(spaceBytes(spaceChoice(null))).toBeNull();
+    });
+    it('starts at 5 GB, and at 1 GB where 5 would be more than a tenth of the storage', () => {
+        expect(firstSpace((50n * GB).toString()).value).toBe('5');
+        expect(firstSpace((50n * GB - 1n).toString()).value).toBe('1');
+    });
+});
+
+describe('what undoing a link does, in words', () => {
+    const undo = { linkId: 'l', madeById: 'm', endedAt: null };
+    it('names what goes to the Trash, what is deleted and what stays', () => {
+        expect(describeUndo({ ...undo, files: 3, changed: 2, waiting: 1 })).toBe(
+            'Undo moves 3 files it brought to the Trash and deletes 1 file not added yet. 2 files stay, because they were renamed, moved, shared or saved since.',
+        );
+        expect(describeUndo({ ...undo, files: 0, changed: 0, waiting: 2 })).toBe(
+            'Undo deletes 2 files not added yet.',
+        );
+    });
+});

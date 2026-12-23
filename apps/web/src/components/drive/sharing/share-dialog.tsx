@@ -25,6 +25,19 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { ContactFlow, type FlowStart } from '@/components/drive/sharing/contact-flow';
 import { useDrive } from '@/components/drive/drive-shell';
 import { useFamilyArea } from '@/components/drive/family-area';
+import {
+    AddLinkOptionsForm,
+    addLinksQueryOptions,
+    type AddLinkUndo,
+    describeAddLink,
+    EndedAddLinkRow,
+    NewLinkForm,
+    type TitledAddLink,
+    TurnOffAddLink,
+    useAddLinksOffered,
+    useMakerName,
+    type ViewLinkChoices,
+} from '@/components/drive/sharing/add-link';
 import { describeLink, LinkOptionsForm } from '@/components/drive/sharing/link-row';
 import { PersonAvatar } from '@/components/shared/person-avatar';
 import { QrCode, shareQrImage } from '@/components/marks/qr-code';
@@ -183,7 +196,9 @@ type Interrupted =
  */
 type CleanChoice = 'off' | 'copy' | 'replace';
 /* What waits for "Replace and delete the original?": a share, someone new, or a new link. */
-type ReplaceAct = Exclude<Interrupted, { kind: 'role' }> | { kind: 'link'; choice: CleanChoice };
+type ReplaceAct =
+    | Exclude<Interrupted, { kind: 'role' }>
+    | { kind: 'link'; choice: CleanChoice; asked?: ViewLinkChoices };
 /* Addresses of links made here, known without asking the server to rebuild them. */
 type Made = Record<string, string>;
 /*
@@ -203,6 +218,16 @@ type Over =
     | { kind: 'stop'; share: ShareView }
     | { kind: 'link-options'; link: LinkView }
     | { kind: 'link-off'; link: LinkView; from: 'sheet' | 'options' }
+    /* Links that let people add files (add-link.tsx); `ended` for one that is off already. */
+    | { kind: 'new-link' }
+    | { kind: 'add-link-options'; entry: TitledAddLink }
+    | {
+          kind: 'add-link-off';
+          linkId: string;
+          undo: AddLinkUndo | undefined;
+          entry?: TitledAddLink;
+          from: 'sheet' | 'options';
+      }
     | { kind: 'replace'; act: ReplaceAct }
     /* A phone backs up here, and this lets somebody see what arrives: asked where no name was picked. */
     | { kind: 'backup'; act: Extract<ReplaceAct, { kind: 'new' | 'link' }> };
@@ -238,6 +263,7 @@ function ShareForm({
         staleTime: 0,
     });
     useAccountChanges();
+    const addLinksOffered = useAddLinksOffered(node);
     const [chosen, setChosen] = useState<Pin | null>(null);
     const [role, setRole] = useState<ShareRole>('viewer');
     /* 'share' while sealing, else the id of the share whose role is changing. */
@@ -433,7 +459,7 @@ function ShareForm({
         }
         if (act.kind === 'share') void share(act.pin, act.role, act.choice);
         else if (act.kind === 'new') void shareWithNew(act.email, act.role, act.choice);
-        else void createLink(act.choice);
+        else void createLink(act.choice, act.asked);
     }
 
     /*
@@ -744,8 +770,11 @@ function ShareForm({
         await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
         await queryClient.invalidateQueries({ queryKey: [...driveKeys.all, 'grants'] });
     };
-    /* A link with no password and no end date, to the item or, as asked, its cleaned copy. */
-    async function createLink(choice: CleanChoice) {
+    /* A link, with no password and no end date unless asked for, to the item or, as asked, its cleaned copy. */
+    async function createLink(
+        choice: CleanChoice,
+        asked: ViewLinkChoices = { password: null, expiresAt: null },
+    ) {
         const operation = begin(choice);
         setCreating(true);
         setError('');
@@ -758,11 +787,10 @@ function ShareForm({
                 operation.check();
                 let made: Awaited<ReturnType<DriveClient['createLink']>>;
                 try {
-                    made = await clientFor(current.workspaceId).createLink(
-                        current,
-                        { password: null, expiresAt: null },
-                        { ...bound, signal: operation.signal },
-                    );
+                    made = await clientFor(current.workspaceId).createLink(current, asked, {
+                        ...bound,
+                        signal: operation.signal,
+                    });
                 } catch (cause) {
                     if (!(cause instanceof GrantUnrecordedError)) throw cause;
                     note = cause;
@@ -829,6 +857,92 @@ function ShareForm({
         }
     }
 
+    /* One that lets people add files. Nothing it did opens anything, so no key changes with it. */
+    async function turnOffAddLink(linkId: string, undoToo: boolean, ended: boolean) {
+        setPending(linkId);
+        try {
+            const client = clientFor(node.workspaceId);
+            const undone = undoToo ? await client.undoAddLink(node.workspaceId, linkId) : null;
+            if (!undone) await client.stopAddLink(node.workspaceId, linkId);
+            cue('close');
+            toast.add({
+                type: 'success',
+                title: ended ? 'Changes undone' : 'Link turned off',
+                description: undone?.trashed
+                    ? `${undone.trashed === 1 ? '1 file' : `${undone.trashed} files`} moved to the Trash.`
+                    : undefined,
+            });
+            // The files that went are out of the folder, the storage and the Trash's list.
+            if (undone) void queryClient.invalidateQueries({ queryKey: driveKeys.all });
+        } catch (cause) {
+            cue('error');
+            toast.add({
+                type: 'error',
+                title: ended ? 'Couldn’t undo it' : 'Couldn’t turn the link off',
+                description: driveError(cause),
+            });
+        } finally {
+            // Off or not, as it stands now: an undo that was cut off has turned it off first.
+            await linksChanged();
+            setPending(null);
+        }
+    }
+
+    if (over?.kind === 'new-link')
+        return (
+            <NewLinkForm
+                node={node}
+                onCancel={() => setOver(null)}
+                onView={(asked) => {
+                    setOver(null);
+                    submit({ kind: 'link', choice: choiceNow(), asked });
+                }}
+                onMade={async (linkId, address) => {
+                    setMade((all) => ({ ...all, [linkId]: address }));
+                    await linksChanged();
+                }}
+            />
+        );
+    if (over?.kind === 'add-link-options') {
+        const { entry } = over;
+        return (
+            <AddLinkOptionsForm
+                node={node}
+                entry={entry}
+                onDone={() => setOver(null)}
+                onChanged={linksChanged}
+                onTurnOff={() =>
+                    setOver({
+                        kind: 'add-link-off',
+                        linkId: entry.link.id,
+                        undo: queryClient
+                            .getQueryData(addLinksQueryOptions(node).queryKey)
+                            ?.undo.find(({ linkId }) => linkId === entry.link.id),
+                        entry,
+                        from: 'options',
+                    })
+                }
+            />
+        );
+    }
+    if (over?.kind === 'add-link-off') {
+        const { linkId, undo, entry, from } = over;
+        return (
+            <TurnOffAddLink
+                ended={!entry}
+                undo={undo}
+                onCancel={() =>
+                    setOver(
+                        from === 'options' && entry ? { kind: 'add-link-options', entry } : null,
+                    )
+                }
+                onOff={(undoToo) => {
+                    setOver(null);
+                    void turnOffAddLink(linkId, undoToo, !entry);
+                }}
+            />
+        );
+    }
     if (over?.kind === 'link-options') {
         const link = over.link;
         return (
@@ -1161,7 +1275,13 @@ function ShareForm({
                 creating={creating}
                 busy={pending !== null || cleaning}
                 held={reading}
-                onCreate={() => submit({ kind: 'link', choice: choiceNow() })}
+                onCreate={() =>
+                    addLinksOffered
+                        ? setOver({ kind: 'new-link' })
+                        : submit({ kind: 'link', choice: choiceNow() })
+                }
+                addLinks={addLinksOffered}
+                setOver={setOver}
                 turningOff={pending}
                 onOptions={(link) => setOver({ kind: 'link-options', link })}
                 onTurnOff={(link) => setOver({ kind: 'link-off', link, from: 'sheet' })}
@@ -1677,6 +1797,8 @@ function LinksSection({
     turningOff,
     onOptions,
     onTurnOff,
+    addLinks,
+    setOver,
 }: {
     node: DriveNode;
     /* Addresses of links made here, known without asking the server to rebuild them. */
@@ -1695,6 +1817,9 @@ function LinksSection({
     /* Password and end date, and "Turn off this link?": each in the sheet's own place. */
     onOptions: (link: LinkView) => void;
     onTurnOff: (link: LinkView) => void;
+    /* Links that let people add files are offered here (add-link.tsx), each with steps of its own. */
+    addLinks: boolean;
+    setOver: (over: Over) => void;
 }) {
     const linksKey = [...driveKeys.all, 'links', node.id];
     const links = useQuery({
@@ -1704,6 +1829,11 @@ function LinksSection({
     });
     // In the order they were made, so a new link lands at the foot and nothing above it moves.
     const list = links.data ?? [];
+    const adding = useQuery({ ...addLinksQueryOptions(node), enabled: addLinks });
+    const undoOf = (id: string) => adding.data?.undo.find(({ linkId }) => linkId === id);
+    const ended = adding.data?.undo.filter((undo) => undo.endedAt) ?? [];
+    const rows = list.length + (adding.data?.links.length ?? 0) + ended.length;
+    const failed = links.error ?? adding.error;
 
     return (
         <section aria-label="Links" className="flex flex-col gap-2">
@@ -1712,26 +1842,27 @@ function LinksSection({
                 <Button
                     variant="outline"
                     size="sm"
-                    disabled={creating || busy || held || links.isPending}
+                    disabled={creating || busy || held || links.isPending || adding.isLoading}
                     onClick={onCreate}
                 >
                     <Link2Icon />
                     {creating ? 'Making…' : 'New link'}
                 </Button>
             </div>
-            {links.isError && (
+            {failed && (
                 <p role="alert" className="text-[13px] text-destructive">
-                    {driveError(links.error)}
+                    {driveError(failed)}
                 </p>
             )}
-            {links.data && list.length === 0 && (
+            {links.data && (!addLinks || adding.data) && rows === 0 && (
                 <div className="rounded-xl bg-muted p-4">
                     <p className="text-sm text-muted-foreground">
-                        No links yet. Anyone with a link can view “{node.name}”.
+                        No links yet.
+                        {addLinks ? '' : ` Anyone with a link can view “${node.name}”.`}
                     </p>
                 </div>
             )}
-            {list.length > 0 && (
+            {rows > 0 && (
                 <ul className="flex flex-col divide-y divide-rule rounded-xl border border-rule">
                     {list.map((link) => (
                         <LinkCard
@@ -1739,10 +1870,54 @@ function LinksSection({
                             node={node}
                             link={link}
                             url={made[link.id] ?? null}
-                            several={list.length > 1}
+                            address={() =>
+                                clientFor(node.workspaceId).linkUrl(
+                                    node,
+                                    link,
+                                    window.location.origin,
+                                )
+                            }
+                            heading="Anyone with the link can view"
+                            detail={`${list.length > 1 ? `Made ${formatWhen(link.createdAt, { lower: true })} · ` : ''}${describeLink(link)}`}
+                            does="view"
+                            optionsLabel="Password and end date"
                             turningOff={turningOff === link.id}
                             onOptions={() => onOptions(link)}
                             onTurnOff={() => onTurnOff(link)}
+                        />
+                    ))}
+                    {adding.data?.links.map((entry) => (
+                        <AddLinkCard
+                            key={entry.link.id}
+                            node={node}
+                            entry={entry}
+                            url={made[entry.link.id] ?? null}
+                            turningOff={turningOff === entry.link.id}
+                            onOptions={() => setOver({ kind: 'add-link-options', entry })}
+                            onTurnOff={() =>
+                                setOver({
+                                    kind: 'add-link-off',
+                                    linkId: entry.link.id,
+                                    undo: undoOf(entry.link.id),
+                                    entry,
+                                    from: 'sheet',
+                                })
+                            }
+                        />
+                    ))}
+                    {ended.map((undo) => (
+                        <EndedAddLinkRow
+                            key={undo.linkId}
+                            undo={undo}
+                            working={turningOff === undo.linkId}
+                            onUndo={() =>
+                                setOver({
+                                    kind: 'add-link-off',
+                                    linkId: undo.linkId,
+                                    undo,
+                                    from: 'sheet',
+                                })
+                            }
                         />
                     ))}
                 </ul>
@@ -1751,25 +1926,80 @@ function LinksSection({
     );
 }
 
-/* One link as a row: what it does, how it's been used, Copy link, and the rest in a menu. */
-function LinkCard({
+/* One that lets people add files. In a family folder another member's is only named, and a manager may turn it off. */
+function AddLinkCard({
     node,
-    link,
+    entry: { link, title },
     url,
-    several,
     turningOff,
     onOptions,
     onTurnOff,
 }: {
     node: DriveNode;
-    link: LinkView;
-    /* Its address, when it was made here and so is already known. */
+    entry: TitledAddLink;
     url: string | null;
-    /* More than one link: each says when it was made, so they can be told apart. */
-    several: boolean;
     turningOff: boolean;
     onOptions: () => void;
     onTurnOff: () => void;
+}) {
+    const manager = useFamilyArea()?.manager === true;
+    const maker = useMakerName(link);
+    return (
+        <LinkCard
+            node={node}
+            link={link}
+            url={url}
+            address={() =>
+                clientFor(node.workspaceId).addLinkUrl(
+                    node.workspaceId,
+                    link,
+                    window.location.origin,
+                )
+            }
+            heading={title || 'Anyone with the link can add files'}
+            detail={describeAddLink(link, Boolean(title), maker)}
+            does="add files to"
+            optionsLabel="Change link"
+            turningOff={turningOff}
+            onOptions={onOptions}
+            onTurnOff={link.maker || manager ? onTurnOff : null}
+            own={link.maker !== null}
+        />
+    );
+}
+
+/* One link as a row: what it does, how it's been used, Copy link, and the rest in a menu. */
+function LinkCard({
+    node,
+    link,
+    url,
+    address: rebuild,
+    heading,
+    detail,
+    does,
+    optionsLabel,
+    turningOff,
+    onOptions,
+    onTurnOff,
+    own = true,
+}: {
+    node: DriveNode;
+    link: { id: string; expiresAt: string | null; hasPassword: boolean };
+    /* Its address, when it was made here and so is already known. */
+    url: string | null;
+    /* Rebuilds it on this device; null for a link too old to show. */
+    address: () => Promise<string | null>;
+    heading: string;
+    detail: string;
+    /* What whoever has it can do, before the item's name. */
+    does: 'view' | 'add files to';
+    optionsLabel: string;
+    turningOff: boolean;
+    onOptions: () => void;
+    /* Null where this person may not. */
+    onTurnOff: (() => void) | null;
+    /* Its address can be shown and it can be changed: by its maker alone, where the kind says so. */
+    own?: boolean;
 }) {
     const [working, setWorking] = useState(false);
     const busy = working || turningOff;
@@ -1780,7 +2010,7 @@ function LinkCard({
 
     async function address() {
         if (url) return url;
-        const value = await clientFor(node.workspaceId).linkUrl(node, link, window.location.origin);
+        const value = await rebuild();
         if (!value)
             throw new Error(
                 'This link is too old to show. Turn it off and make a new one to copy it.',
@@ -1798,8 +2028,8 @@ function LinkCard({
                 type: 'success',
                 title: 'Link copied',
                 description: link.expiresAt
-                    ? `Anyone with it can view “${node.name}” until ${formatDay(link.expiresAt)}.`
-                    : `Anyone with it can view “${node.name}”.`,
+                    ? `Anyone with it can ${does} “${node.name}” until ${formatDay(link.expiresAt)}.`
+                    : `Anyone with it can ${does} “${node.name}”.`,
             });
         } catch (cause) {
             cue('error');
@@ -1866,59 +2096,74 @@ function LinkCard({
                     aria-hidden="true"
                 />
                 <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="text-sm font-semibold">Anyone with the link can view</span>
-                    <span className="truncate text-[13px] text-muted-foreground">
-                        {several ? `Made ${formatWhen(link.createdAt, { lower: true })} · ` : ''}
-                        {describeLink(link)}
+                    <span className="truncate text-sm font-semibold">{heading}</span>
+                    <span
+                        className={cn(
+                            'text-[13px] text-muted-foreground',
+                            does === 'view' ? 'truncate' : 'line-clamp-2',
+                        )}
+                    >
+                        {detail}
                     </span>
                 </span>
-                <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={busy}
-                    data-url={url ?? undefined}
-                    onClick={() => void copy()}
-                >
-                    {copied ? <CheckIcon /> : <CopyIcon />}
-                    {copied ? 'Copied' : 'Copy link'}
-                </Button>
-                <DropdownMenu>
-                    <DropdownMenuTrigger
-                        render={
-                            <Button
-                                variant="ghost"
-                                size="icon-sm"
-                                aria-label="More for this link"
-                                title="More for this link"
-                                disabled={busy}
-                            />
-                        }
+                {own && (
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={busy}
+                        data-url={url ?? undefined}
+                        onClick={() => void copy()}
                     >
-                        <EllipsisIcon />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-auto min-w-52">
-                        <DropdownMenuItem onClick={onOptions}>
-                            <KeyRoundIcon aria-hidden="true" />
-                            Password and end date
-                        </DropdownMenuItem>
-                        <DropdownMenuItem onClick={() => void toggleQr()}>
-                            <QrCodeIcon aria-hidden="true" />
-                            {qr ? 'Hide QR code' : 'Show as QR code'}
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem variant="destructive" onClick={onTurnOff}>
-                            <Link2OffIcon aria-hidden="true" />
-                            Turn off link
-                        </DropdownMenuItem>
-                    </DropdownMenuContent>
-                </DropdownMenu>
+                        {copied ? <CheckIcon /> : <CopyIcon />}
+                        {copied ? 'Copied' : 'Copy link'}
+                    </Button>
+                )}
+                {(own || onTurnOff) && (
+                    <DropdownMenu>
+                        <DropdownMenuTrigger
+                            render={
+                                <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    aria-label="More for this link"
+                                    title="More for this link"
+                                    disabled={busy}
+                                />
+                            }
+                        >
+                            <EllipsisIcon />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-auto min-w-52">
+                            {own && (
+                                <>
+                                    <DropdownMenuItem onClick={onOptions}>
+                                        <KeyRoundIcon aria-hidden="true" />
+                                        {optionsLabel}
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem onClick={() => void toggleQr()}>
+                                        <QrCodeIcon aria-hidden="true" />
+                                        {qr ? 'Hide QR code' : 'Show as QR code'}
+                                    </DropdownMenuItem>
+                                    {onTurnOff && <DropdownMenuSeparator />}
+                                </>
+                            )}
+                            {onTurnOff && (
+                                <DropdownMenuItem variant="destructive" onClick={onTurnOff}>
+                                    <Link2OffIcon aria-hidden="true" />
+                                    Turn off link
+                                </DropdownMenuItem>
+                            )}
+                        </DropdownMenuContent>
+                    </DropdownMenu>
+                )}
             </div>
             {qr && (
                 <div className="flex flex-col items-center gap-2 rounded-xl bg-muted p-4">
                     <QrCode value={qr} kind="share" title={`Link to ${node.name}`} />
                     <p id={qrNote} className="text-center text-[13px] text-muted-foreground">
-                        Whoever scans it, or a saved copy, can open “{node.name}”
-                        {link.hasPassword ? ' with the password' : ''} until the link ends.
+                        Whoever scans it, or a saved copy, can {does === 'view' ? 'open' : does} “
+                        {node.name}”{link.hasPassword ? ' with the password' : ''} until the link
+                        ends.
                     </p>
                     <Button
                         variant="outline"
