@@ -540,6 +540,8 @@ const ownerFirst = () =>
         'Its owner or a family manager needs to open the latest HushOS before this can move or be renamed.',
         409,
     );
+/* An app that doesn't name the key it wrapped, in a family's folder: it could put an old one back over the item's own. */
+const appTooOld = () => new DriveError('unsupported', 'Update HushOS to do this.', 426);
 /* In something set aside as a key change went by, since nothing opened its key (isFrozen in packages/db/src/kept.ts). */
 export const frozen = () =>
     new DriveError(
@@ -929,6 +931,8 @@ export async function moveNode(
             throw frozen();
         case 'rotating':
             throw rotating();
+        case 'unnamed':
+            throw appTooOld();
         case 'stale':
             throw stale({ node: view(result.node) });
     }
@@ -1172,6 +1176,8 @@ export async function restoreNode(
             throw tooDeep();
         case 'stale':
             throw stale({ node: nodeView(result.node) });
+        case 'unnamed':
+            throw appTooOld();
         case 'too-many-kept':
             throw ownerFirst();
         case 'removed':

@@ -415,8 +415,8 @@ export const driveApi = new Elysia()
                         parentId: uuidSchema,
                         parentKeyEpoch: epochSchema,
                         keyEnvelope: keyEnvelopeSchema,
-                        // The node key epoch the envelope wraps. Required once the released phone
-                        // apps send it: up to 1.15.0 they send none.
+                        // The node key epoch the envelope wraps, required in a family's folder: the
+                        // phone apps up to 1.15.0 send none, and get 426 there.
                         keyEpoch: t.Optional(epochSchema),
                         // Refused from anyone who is not a member, here and in a rename.
                         changeSeq: seenSchema,
@@ -447,7 +447,7 @@ export const driveApi = new Elysia()
                             t.Object({
                                 parentKeyEpoch: epochSchema,
                                 keyEnvelope: keyEnvelopeSchema,
-                                // As the move's, and required when the move's is.
+                                // As the move's, and required where the move's is.
                                 keyEpoch: t.Optional(epochSchema),
                                 changeSeq: seenSchema,
                                 sameKey: t.Optional(t.Boolean()),

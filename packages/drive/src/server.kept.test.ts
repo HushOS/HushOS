@@ -185,7 +185,8 @@ test('one account confirms only so many times a minute', async () => {
 });
 
 describe('in a family’s folder', () => {
-    test('a member who doesn’t manage the family is told nothing, and refused both routes', async () => {
+    /* A folder of a family the owner organizes and Carol is in, with its top folder. */
+    async function familyFolder() {
         const { areaIds } = await createTestFamily({
             organizerId: owner.userId,
             members: [{ userId: carol.userId }],
@@ -199,7 +200,11 @@ describe('in a family’s folder', () => {
             [area],
         );
         const held = { ...owner, workspaceId: area };
-        const familyTop = await root(held);
+        return { area, held, familyTop: await root(held) };
+    }
+
+    test('a member who doesn’t manage the family is told nothing, and refused both routes', async () => {
+        const { area, held, familyTop } = await familyFolder();
         const doc = await folder(held, familyTop);
         await server.moveNode(carol.userId, area, doc.id, {
             parentId: familyTop.id,
@@ -245,4 +250,45 @@ describe('in a family’s folder', () => {
             ],
         });
     });
+
+    /*
+     * A key change gave the item a new key, and an app that saw it before wraps the one from then: what the item is
+     * opened with has to stay as it is, or it never opens again. An app that names no key number at all could be doing
+     * the same unseen, and is told to update.
+     */
+    test.each(['move', 'restore'] as const)(
+        'a %s that wraps an old key, or doesn’t say which, leaves the item’s own in place',
+        async (write) => {
+            const { area, held, familyTop } = await familyFolder();
+            const outer = await folder(held, familyTop);
+            const doc = await folder(held, outer);
+            if (write === 'restore')
+                for (const { id } of [doc, outer]) await server.trashNode(owner.userId, area, id);
+            const now = doc.keyEpoch + 1;
+            await db.$client.query('update drive_nodes set key_epoch = $1 where id = $2', [
+                now,
+                doc.id,
+            ]);
+            const row = async () =>
+                (await db.$client.query('select * from drive_nodes where id = $1', [doc.id])).rows;
+            const before = await row();
+            const send = (keyEpoch?: number) => {
+                const wrapped = {
+                    parentKeyEpoch: familyTop.keyEpoch,
+                    keyEnvelope: b64(randomBytes(72)),
+                    keyEpoch,
+                };
+                return write === 'move'
+                    ? server.moveNode(owner.userId, area, doc.id, {
+                          ...wrapped,
+                          parentId: familyTop.id,
+                      })
+                    : server.restoreNode(owner.userId, area, doc.id, wrapped);
+            };
+            await expect(send(doc.keyEpoch)).rejects.toMatchObject({ code: 'stale', status: 409 });
+            await expect(send()).rejects.toMatchObject({ code: 'unsupported', status: 426 });
+            expect(await row()).toEqual(before);
+            expect((await send(now)).node).toMatchObject({ parentId: familyTop.id, keyEpoch: now });
+        },
+    );
 });

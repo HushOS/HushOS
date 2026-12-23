@@ -1249,6 +1249,7 @@ describe('departures', () => {
                 parentId: trips.id,
                 parentKeyEpoch: trips.keyEpoch,
                 keyEnvelope: randomBytes(72),
+                keyEpoch: loose.nodes[0]!.keyEpoch,
             }),
         ).toMatchObject({ status: 'rotating' });
         // The walk re-keys the root, then Trips: from then on it takes new folders again.
@@ -1474,7 +1475,11 @@ describe('departures', () => {
                 workspaceId: group.areaId,
                 writer: creator.userId,
                 nodeId: inner.id,
-                toRoot: { parentKeyEpoch, keyEnvelope: randomBytes(72) },
+                toRoot: {
+                    parentKeyEpoch,
+                    keyEnvelope: randomBytes(72),
+                    keyEpoch: inner.keyEpoch,
+                },
             });
         // The top folder is below the target: wrapped under it, the folder's key stays exposed.
         expect(await restore(root.keyEpoch)).toMatchObject({ status: 'rotating' });

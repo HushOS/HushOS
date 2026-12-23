@@ -759,7 +759,7 @@ In one transaction, under the workspace lock, the server:
 
     Both rotation conditions are explained in the sharing section.
 
-3. refuses if `keyEpoch` is named and is not the node's own, or if `parentKeyEpoch` is not the destination's current `key_epoch`;
+3. refuses if `keyEpoch` is named and is not the node's own, or is not named in a family's folder (426: the phone apps up to 1.15.0), or if `parentKeyEpoch` is not the destination's current `key_epoch`;
 4. keeps the envelope it is about to replace, unless the owner's device says it has seen the item as it is ([below](#envelopes-kept-after-a-move-or-a-rename)), then updates `parent_id`, `parent_key_epoch` and the envelope on the node and assigns it the workspace's next `change_seq`.
 
 Cost is one small AEAD on the client and, on the server, two bounded walks and one row update, whatever the size of the subtree.
