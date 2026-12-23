@@ -458,7 +458,7 @@ extension FamilySync {
         // With a departure waiting on a list that would keep them, the removal takes the role as well.
         if turn.removal.demote, manages(turn, person), try await !others(groupId, than: person).together {
             onStep(.demote)
-            if let stop = try await takeOwnKeys(summary, turn) { return stop }
+            if let stop = try await takeOwnKeys(summary, turn, noting: noting) { return stop }
             let end = try await callFor(summary, person: person, first: turn.removal.first, operation: .take, unchangedIsDone: true, before: { view in
                 try self.confirmed(turn, view)
                 // The entry this leaves if it lands, kept before it is signed: at the member list's next version, never the
@@ -579,12 +579,16 @@ extension FamilySync {
 
     /*
      * This account's own new keys on the member list, before a call that takes nobody's in: whoever signs one signs with the
-     * keys the list names. Nil once it names them; until then the removal waits, but for the server's no to that call.
+     * keys the list names. Nil once it names them; until then the removal waits, but for the server's no to that call. The
+     * call is the removal's (`noting`), so a no heard of later ends it too.
      */
-    private func takeOwnKeys(_ summary: GroupSummary, _ turn: RemovalTurn) async throws -> RemovalEnd? {
+    private func takeOwnKeys(_ summary: GroupSummary, _ turn: RemovalTurn, noting: @escaping (StagedCall) throws -> Void) async throws -> RemovalEnd? {
         guard Self.changedKeys(try await api.group(summary.id).due).contains(userId.lowercased()) else { return nil }
         var done = DueDone()
-        if try await takeNewKeys(summary, [userId.lowercased()], &done)?.wiped == true { return .wiped }
+        if try await takeNewKeys(summary, [userId.lowercased()], &done, check: noting)?.wiped == true { return .wiped }
+        if done.refused, let words = done.said.last, case .answered(let answer)? = refusals[summary.id], !Self.removalWaits(answer.code) {
+            return refused(summary, turn, words)
+        }
         // Another manager's phone may have taken them.
         guard !done.changed, Self.changedKeys(try await api.group(summary.id).due).contains(userId.lowercased()) else { return nil }
         if done.refused, let words = done.said.last { return refused(summary, turn, words) }

@@ -312,7 +312,10 @@ private class NotConfirmed(val present: Boolean) : Exception("not the membership
 private fun FamilySync.removeKept(summary: GroupSummary, removal: FamilyOutbox.Removal, names: (String) -> String?, pressed: Boolean, onStep: (RemovalStep) -> Unit): RemovalEnd {
     // Counted from the press; one kept without a time from now, as one a clock set back since put ahead.
     val now = System.currentTimeMillis()
-    val asked = removal.copy(at = if (pressed) now else minOf(removal.at ?: now, now))
+    // Pressed again: the call kept for the earlier press is still this removal's, and so is what its first step was to leave.
+    val before = if (removal.outboxId != null) null else outbox.removals(userId, summary.id).firstOrNull { it.userId.equals(removal.userId, ignoreCase = true) }
+    val asked = removal.copy(at = if (pressed) now else minOf(removal.at ?: now, now), outboxId = removal.outboxId ?: before?.outboxId,
+        demoted = if (before != null && before.confirmed == removal.confirmed) before.demoted else removal.demoted)
     outbox.keepRemoval(userId, summary.id, asked)
     // The intent as the turn last wrote it (its demotion's version, its last entry): what a pending end keeps.
     val turn = RemovalTurn(asked, pressed)
@@ -596,7 +599,7 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
     // With a departure waiting on a list that would keep them, the removal takes the role as well.
     if (demoteFirst && manages(view, userId) && !others(groupId, userId).together) {
         onStep(RemovalStep.DEMOTE)
-        takeOwnKeys(summary, turn, named)?.let { return it }
+        takeOwnKeys(summary, turn, named, ::link)?.let { return it }
         // The member list the demotion is staged over (callFor hands it to `before` right before the build).
         var stagedOver: FamilyView? = null
         when (val demoted = callFor(summary, userId, first, RoleOperation.TAKE, unchangedIsDone = true, before = { over -> requireBound(over); stagedOver = over },
@@ -856,17 +859,21 @@ private fun FamilySync.takeNewKeys(summary: GroupSummary, some: List<String>?, u
 
 /*
  * This account's own new keys on the member list, before a call that takes nobody's in: whoever signs one signs with the keys
- * the list names. Null once it names them; until then the removal waits, but for the server's no to that call.
+ * the list names. Null once it names them; until then the removal waits, but for the server's no to that call. The call is
+ * the removal's (`link`), so a no heard of later ends it too.
  */
-private fun FamilySync.takeOwnKeys(summary: GroupSummary, turn: RemovalTurn, names: (String) -> String?): RemovalEnd? {
+private fun FamilySync.takeOwnKeys(summary: GroupSummary, turn: RemovalTurn, names: (String) -> String?, link: (String) -> Unit): RemovalEnd? {
     fun due() = api.group(summary.id).due?.foldIn.orEmpty().any { it.equals(userId, ignoreCase = true) }
     if (!due()) return null
-    val sent = takeNewKeys(summary, listOf(userId), names = names).sent
+    val sent = takeNewKeys(summary, listOf(userId), names = names, beforeKept = link, goesOn = true).sent
+    val end = (sent as? Rotated.Sent)?.end
     return when {
-        sent is Rotated.Sent && sent.end == CallEnd.Landed -> null
-        sent == Rotated.Wiped || sent is Rotated.Sent && sent.end == CallEnd.Wiped -> RemovalEnd.Wiped
+        end == CallEnd.Landed -> null
+        sent == Rotated.Wiped || end == CallEnd.Wiped -> RemovalEnd.Wiped
+        end is CallEnd.Refused && !removalWaits(end.code) -> turn.refused(end.words, end.code, summary.name, end.said)
+        // Another manager's phone may have taken them.
         !due() -> null
-        sent is Rotated.Sent && sent.end is CallEnd.Refused -> turn.refused(sent.end.words, sent.end.code, summary.name, sent.end.said)
+        end is CallEnd.Refused -> turn.refused(end.words, end.code, summary.name, end.said)
         else -> RemovalEnd.Pending(keptForLater(summary.name))
     }
 }

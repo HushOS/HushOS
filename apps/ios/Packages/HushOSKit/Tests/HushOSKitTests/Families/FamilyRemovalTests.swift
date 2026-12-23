@@ -696,6 +696,16 @@ extension OnFakeDrive {
             m.server.lock.withLock { m.server.manage.previewAnswer = nil }
             if pressed {
                 #expect(end == .failed("Only someone who manages the family can do that."))
+                // Whatever route 3 names by then.
+                let server = m.server
+                server.lock.withLock {
+                    server.manage.rosterAnswers = [{
+                        server.lock.withLock { server.dueFoldIn = [] }
+                        return (403, ["code": "forbidden", "message": "Managers only."])
+                    }]
+                }
+                #expect(try await Self.remove(m, demote: true) == .failed("Only someone who manages the family can do that."))
+                #expect(Self.raw(m).isEmpty)
             } else {
                 #expect(Self.isPending(end), "\(end)")
                 let next = try await Self.relaunched(m)
@@ -704,6 +714,67 @@ extension OnFakeDrive {
                 next.phone.done()
             }
             #expect(try Self.intents(m).isEmpty)
+        }
+
+        /* An opening that can't read the family once a call was sent. */
+        private static func landsUnread(_ m: Managed) async throws {
+            let (server, calls) = (m.server, "/api/groups/\(m.family.groupId)/")
+            server.lock.withLock {
+                server.manage.beforeAnswer = { method, path in
+                    guard method != "GET", path.hasPrefix(calls) else { return }
+                    server.lock.withLock { server.rostersFail = true }
+                }
+            }
+            let landed = try await m.family.phone(server, records: m.phone.records, guards: m.phone.guards)
+            _ = try await view(m, on: landed)
+            _ = try? await FamilyManageTests.quickly { try await landed.sync.resumeOutbox(m.family.groupId, names: [:]) }
+            landed.done()
+            server.lock.withLock { (server.rostersFail, server.manage.beforeAnswer) = (false, nil) }
+            #expect(try m.kept.isEmpty)
+            #expect(try intents(m).count == 1)
+        }
+
+        /*
+         * That call goes unanswered, pressed once or twice, and the no comes when it is sent again at the next opening:
+         * Grace's removal is over and said once. Fails if it goes on over that no, since nothing says the call was the
+         * removal's.
+         */
+        @Test(arguments: [1, 2]) func aNoToOnesOwnNewKeysHeardLaterEndsTheRemoval(presses: Int) async throws {
+            let m = try await Self.family(managing: true)
+            defer { m.phone.done() }
+            _ = try m.server.replaceOwnKeys()
+            m.server.lock.withLock { m.server.manage.rosterAnswers = Array(repeating: { (503, ["message": "No."]) }, count: 8) }
+            for _ in 0 ..< presses { #expect(Self.isPending(try await Self.remove(m, demote: true))) }
+            #expect(try m.kept.count == 1)
+            m.server.lock.withLock { m.server.manage.rosterAnswers = [{ (403, ["code": "forbidden", "message": "Managers only."]) }] }
+            let next = try await Self.relaunched(m)
+            next.phone.done()
+            #expect(next.said == ["Grace wasn’t removed from \(m.summary.name)."], "\(next.said)")
+            #expect(try Self.intents(m).isEmpty && m.kept.isEmpty)
+            let after = try await Self.relaunched(m)
+            defer { after.phone.done() }
+            // Kept until its notice is closed, and said by nothing else.
+            #expect(after.said == next.said, "\(after.said)")
+            #expect(try await Self.isIn(m, on: after.phone))
+        }
+
+        /*
+         * That call lands with nobody waiting, and the family can't be read right after: it is a step of the removal, which
+         * goes on at the next opening. Fails if a step passes for the removal itself.
+         */
+        @Test func onesOwnNewKeysThatLandedUnheardAreAStep() async throws {
+            let m = try await Self.family(managing: true)
+            defer { m.phone.done() }
+            _ = try m.server.replaceOwnKeys()
+            m.server.lock.withLock { m.server.manage.rosterAnswers = Array(repeating: { (503, ["message": "No."]) }, count: 4) }
+            #expect(Self.isPending(try await Self.remove(m, demote: true)))
+            m.server.lock.withLock { m.server.manage.rosterAnswers = [] }
+            try await Self.landsUnread(m)
+            #expect(try Self.intents(m).first?.landed == false)
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(next.said == ["Grace is no longer in \(m.summary.name)."], "\(next.said)")
+            #expect(try await !Self.isIn(m, on: next.phone))
         }
 
         /*
@@ -807,20 +878,7 @@ extension OnFakeDrive {
                 let looked = try await Self.relaunched(m)
                 looked.phone.done()
             }
-            let calls = "/api/groups/\(m.family.groupId)/"
-            server.lock.withLock {
-                server.manage.beforeAnswer = { method, path in
-                    guard method != "GET", path.hasPrefix(calls) else { return }
-                    server.lock.withLock { server.rostersFail = true }
-                }
-            }
-            let landed = try await m.family.phone(server, records: m.phone.records, guards: m.phone.guards)
-            _ = try await Self.view(m, on: landed)
-            _ = try? await FamilyManageTests.quickly { try await landed.sync.resumeOutbox(m.family.groupId, names: [:]) }
-            landed.done()
-            server.lock.withLock { (server.rostersFail, server.manage.beforeAnswer) = (false, nil) }
-            #expect(try m.kept.isEmpty)
-            #expect(try Self.intents(m).count == 1)
+            try await Self.landsUnread(m)
             let next = try await Self.relaunched(m)
             next.phone.done()
             #expect(next.said == ["Grace is no longer in \(m.summary.name)."], "\(next.said)")

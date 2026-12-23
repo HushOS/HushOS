@@ -203,14 +203,14 @@ extension FamilySync {
     /*
      * The new keys of whoever is `due` (route 7, the web's foldIn), each taken only where the member's own signed link leads
      * from the keys the member list names, and the family's key then sealed again to the managers among them (route 9). A
-     * call that didn't land ends them. What the due work stops at, else nil.
+     * call that didn't land ends them. What the due work stops at, else nil. `check` hears each call before it is kept.
      */
-    func takeNewKeys(_ summary: GroupSummary, _ due: [String], _ done: inout DueDone) async throws -> DueDone? {
+    func takeNewKeys(_ summary: GroupSummary, _ due: [String], _ done: inout DueDone, check: ((StagedCall) throws -> Void)? = nil) async throws -> DueDone? {
         let groupId = summary.id
         for some in Self.newKeysCalls(due, me: userId.lowercased()) {
             var unlinked: [String: String?] = [:]
             var managers: [String: String] = [:]
-            let staged = try await stageOver(summary) { view, revision, identities in
+            let staged = try await stageOver(summary, check: check) { view, revision, identities in
                 let (call, sealAgain) = try await self.newKeysCall(groupId, view, revision, identities, some: some, left: [])
                 if case .needsCheck(let people) = call {
                     for id in people { unlinked.updateValue(view.members.first { $0.userId.lowercased() == id.lowercased() }?.commitment, forKey: id.lowercased()) }
