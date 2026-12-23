@@ -9,7 +9,7 @@ import { RESULT_MAX_BYTES } from '@/lib/tools/protocol';
 import { memoryReader } from '@/lib/tools/ranges';
 import { startToolRun, ToolCancelled, type ToolOutput } from '@/lib/tools/run';
 import { renderThumbnail } from '@/lib/viewers/thumbnails';
-import { locationWork } from './location';
+import { locationWork, namesNoPlace } from './location';
 import type { ReadyFile } from './sender';
 
 /*
@@ -100,7 +100,9 @@ async function withoutLocation(
     // The run's memory goes back at once; the copy is of what is on this device already, with less in it.
     const { size, mime } = output;
     const copy = new Blob([output.bytes], { type: mime ?? '' });
-    output.release();
+    const left = await namesNoPlace(new Uint8Array(output.bytes)).finally(() => output.release());
+    // Written by HushOS and still not known to name no place: not sent as if it did.
+    if (!left) return null;
     return {
         ...aboutOf(file),
         // "IMG_1.JPG" stays what it was; only a HEIC is another kind now.

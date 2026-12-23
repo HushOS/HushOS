@@ -81,7 +81,8 @@ export function LinkIncomplete() {
                 className="flex w-full gap-2 pt-2 text-left"
                 onSubmit={(event) => {
                     event.preventDefault();
-                    if (key) window.location.hash = key;
+                    // In place of this entry: Back would take the key off a page that is open by then.
+                    if (key) window.location.replace(`#${key}`);
                 }}
             >
                 <label htmlFor={id} className="sr-only">

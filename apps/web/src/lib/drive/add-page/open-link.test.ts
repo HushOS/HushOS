@@ -1,4 +1,4 @@
-import { DriveApiError, type AddPageApi } from '@hushos/drive/api';
+import { DriveApiError, type AddPageApi, type OpenAddLinkView } from '@hushos/drive/api';
 import type { Rpc } from '@hushos/drive/client';
 import { expect, test } from 'vitest';
 import { createLinkOpener, openingError, WRONG_PASSWORD } from './open-link';
@@ -56,6 +56,19 @@ test('opened again, it uses the password it was given, and asks only when that i
     now.password = 'second';
     expect(await errorOf(opener.again())).toBeInstanceOf(PasswordNeeded);
     now.password = null;
+    await opener.again();
+});
+
+/* "Try again", after a password came or went since the page was asked for. */
+test('tried again, it goes by whether the link has a password now', async () => {
+    const { now, opener } = link(null);
+    const { link: before } = { link: { id: 'l', workspaceId: 'w', hasPassword: false } };
+    now.password = 'new';
+    const first = await errorOf(opener.open(null, { link: before } as OpenAddLinkView));
+    expect(first).not.toBeInstanceOf(PasswordNeeded);
+    expect(await errorOf(opener.open(null))).toBeInstanceOf(PasswordNeeded);
+    now.password = null;
+    await opener.open('typed, and no longer needed');
     await opener.again();
 });
 

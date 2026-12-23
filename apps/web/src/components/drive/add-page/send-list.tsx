@@ -99,6 +99,7 @@ function Later({ until }: { until: number }) {
 function Row({ item, ended, sender }: { item: SendItem; ended: boolean; sender: Sender }) {
     const { id, name, status } = item;
     const moving = !ended && (status === 'sending' || status === 'finishing');
+    const stopped = ['failed', 'unsure', 'full', 'held'].includes(status);
     const line = statusLine(item, ended);
     const dot = name.lastIndexOf('.');
     return (
@@ -132,12 +133,14 @@ function Row({ item, ended, sender }: { item: SendItem; ended: boolean; sender: 
                 </p>
             </div>
             <div className="flex shrink-0 items-center">
-                {status === 'failed' && !ended && (
+                {(status === 'failed' || status === 'unsure') && !ended && (
                     <Button
                         variant="ghost"
                         size="icon"
-                        aria-label={`Try ${name} again`}
-                        title="Try again"
+                        aria-label={
+                            status === 'unsure' ? `Send ${name} again` : `Try ${name} again`
+                        }
+                        title={status === 'unsure' ? 'Send again' : 'Try again'}
                         onClick={() => sender.retry(id)}
                     >
                         <RotateCcwIcon />
@@ -152,12 +155,8 @@ function Row({ item, ended, sender }: { item: SendItem; ended: boolean; sender: 
                         variant="ghost"
                         size="icon"
                         disabled={status === 'finishing'}
-                        aria-label={`${status === 'failed' || status === 'full' || status === 'held' ? 'Remove' : 'Cancel'} ${name}`}
-                        title={
-                            status === 'failed' || status === 'full' || status === 'held'
-                                ? 'Remove'
-                                : 'Cancel'
-                        }
+                        aria-label={`${stopped ? 'Remove' : 'Cancel'} ${name}`}
+                        title={stopped ? 'Remove' : 'Cancel'}
                         onClick={() => sender.remove(id)}
                     >
                         <XIcon />

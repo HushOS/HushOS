@@ -74,5 +74,9 @@ describe('release', () => {
         expect(mayReloadPublicPage({ pathname: '/login', moved: true, visitedApp: false })).toBe(
             true,
         );
+        // So do the files somebody chose on a link's page.
+        expect(
+            mayReloadPublicPage({ pathname: '/add/token', moved: false, visitedApp: false }),
+        ).toBe(false);
     });
 });

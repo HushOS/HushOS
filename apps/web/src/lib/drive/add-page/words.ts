@@ -13,13 +13,14 @@ export function headline({ items, pause }: SendState, offline: boolean) {
         );
     if (going && offline) return 'Waiting for a connection';
     if (going) return items.length === 1 ? 'Sending' : `Sending, ${sent} of ${items.length} sent`;
-    return sent ? `${sent} of ${items.length} sent` : 'Not sent yet';
+    if (sent) return `${sent} of ${items.length} sent`;
+    return items.some(({ status }) => status === 'unsure') ? 'May have arrived' : 'Not sent yet';
 }
 
 /* `ended`: the link no longer works, so what isn't sent won't be. */
 export function statusLine(item: SendItem, ended: boolean) {
     const size = formatBytes(item.size);
-    if (ended && item.status !== 'sent') return `Not sent · ${size}`;
+    if (ended && item.status !== 'sent' && item.status !== 'unsure') return `Not sent · ${size}`;
     switch (item.status) {
         case 'waiting':
             return `Waiting · ${size}`;
@@ -33,6 +34,8 @@ export function statusLine(item: SendItem, ended: boolean) {
             return 'Finishing';
         case 'sent':
             return `Sent · ${size}`;
+        case 'unsure':
+            return `May have arrived · ${size}`;
         case 'full':
             return `Not sent · ${size}`;
         case 'failed':

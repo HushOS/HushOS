@@ -30,9 +30,16 @@ export type LinkOpener = ReturnType<typeof createLinkOpener>;
 export function createLinkOpener(rpc: Rpc, api: AddPageApi, address: LinkAddress) {
     let known: string | null = null;
     return {
+        /*
+         * `served`: what the server said of the link just now. Without it the server is asked, since a
+         * password may have come or gone meanwhile: PasswordNeeded where one is missing.
+         */
         async open(password: string | null, served?: OpenAddLinkView): Promise<AddPage> {
-            const page = await openAddPage(rpc, api, { ...address, password }, served);
-            known = password;
+            const view = served ?? (await api.open(address.token));
+            if (view.link.hasPassword && password === null) throw new PasswordNeeded();
+            const used = view.link.hasPassword ? password : null;
+            const page = await openAddPage(rpc, api, { ...address, password: used }, view);
+            known = used;
             return page;
         },
         /* With the password it was opened with; PasswordNeeded where the link has another now. */

@@ -1106,7 +1106,7 @@ export interface AddPageApi {
     complete(
         token: string,
         id: string,
-        input: { ticket: string; parts: { partNumber: number; etag: string }[] },
+        input: { ticket: string; objectId: string; parts: { partNumber: number; etag: string }[] },
     ): Promise<{ received: boolean }>;
     cancel(token: string, id: string, input: { ticket: string }): Promise<{ cancelled: boolean }>;
     report(

@@ -60,7 +60,8 @@ export function useReleaseStale() {
  * Whether a public page may reload itself after a deploy. Never once this tab
  * has been in the app: it may hold an open vault a reload would lock, and
  * uploads a reload would drop. A sign-in, sign-up or recovery form waits for
- * the next navigation so what was typed is not lost.
+ * the next navigation so what was typed is not lost, and the page that takes
+ * files (/add) so that what was chosen there isn't.
  */
 export function mayReloadPublicPage(page: {
     pathname: string;
@@ -68,7 +69,9 @@ export function mayReloadPublicPage(page: {
     visitedApp: boolean;
 }) {
     if (page.visitedApp || page.pathname.startsWith('/app')) return false;
-    const form = ['/login', '/register', '/recover'].some((p) => page.pathname.startsWith(p));
+    const form = ['/login', '/register', '/recover', '/add/'].some((p) =>
+        page.pathname.startsWith(p),
+    );
     return !form || page.moved;
 }
 

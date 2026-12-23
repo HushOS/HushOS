@@ -1,17 +1,25 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
-import { locationWork } from './location';
+import { hasLocation } from '@/lib/images/location';
+import { locationWork, namesNoPlace } from './location';
 
 /*
  * "Leave out location" before a file is sent: with it on, nothing that has a location, or may have one
  * nobody read, may go as it is. On photos of the table the location reader is held to.
  */
 
+type Walk = { name: string; file: string };
 const FIXTURES = join(__dirname, '../../../../../../e2e/fixtures/images');
 const bytes = (name: string) => new Uint8Array(readFileSync(join(FIXTURES, name)));
-const work = (name: string, type: string, from: string, size?: number) => {
-    const content = bytes(from);
+/* Photos put together by hand for Info's reader, each named for what is in it. */
+const { walks } = JSON.parse(readFileSync(join(FIXTURES, 'info/info.json'), 'utf8')) as {
+    walks: Walk[];
+};
+const walk = (name: string) =>
+    new Uint8Array(Buffer.from(walks.find((each) => each.name === name)!.file, 'hex'));
+const work = (name: string, type: string, from: string | Uint8Array, size?: number) => {
+    const content = typeof from === 'string' ? bytes(from) : from;
     return locationWork({ name, type, size: size ?? content.length }, async () => content);
 };
 
@@ -21,6 +29,63 @@ test('a photo with a place is written again without it, one with none stays as i
     expect(await work('a.jpg', 'image/jpeg', 'edit/location/xmp-plain.jpg')).toBe('as-it-is');
     // Named and typed by nothing but its ending, as Windows does with an iPhone's photos.
     expect(await work('IMG_1.JPE', '', 'gps.jpg')).toBe('clean');
+});
+
+/* None of these is in a place `hasLocation` looks, which says there is none. */
+test.each([
+    'a second EXIF block with a place',
+    'a place in Google\u0027s depth photos',
+    'XMP in two segments, a place across them',
+])('%s: never sent as it is', async (name) => {
+    expect(hasLocation(walk(name))).toBe(false);
+    expect(await work('a.jpg', 'image/jpeg', walk(name))).toBe('clean');
+});
+
+/* A GPS directory with how high it was, and no point: a place all the same. */
+test('a photo that says only how high it was taken is written again', async () => {
+    // Its one entry, a pointer to the GPS directory after it; there the altitude's side of the sea.
+    const [first, gps] = [
+        '0100 2588 0400 01000000 1a000000 00000000',
+        '0100 0500 0100 01000000 00000000 00000000',
+    ];
+    const tiff = `49492a0008000000${first}${gps}`.replaceAll(' ', '');
+    const exif = Buffer.concat([Buffer.from('Exif\0\0'), Buffer.from(tiff, 'hex')]);
+    const segment = Buffer.from([0xff, 0xe1, 0, exif.length + 2]);
+    const plain = bytes('edit/location/xmp-plain.jpg');
+    const photo = Buffer.concat([plain.subarray(0, 2), segment, exif, plain.subarray(2)]);
+    expect(await work('a.jpg', 'image/jpeg', new Uint8Array(photo))).toBe('clean');
+});
+
+/* What this page itself writes is read again with the same reader. */
+test('nor one of which not all could be read', async () => {
+    const plain = bytes('edit/location/xmp-plain.jpg');
+    expect(await namesNoPlace(plain)).toBe(true);
+    expect(await namesNoPlace(plain.subarray(0, plain.length - 2))).toBe(false);
+    const more = new Uint8Array(plain.length + 9);
+    more.set(plain);
+    more.set(new TextEncoder().encode('Trailhead'), plain.length);
+    expect(await namesNoPlace(more)).toBe(false);
+});
+
+/* A photo of more pixels than Info reads of one that is far away. */
+test('a large photo is read to its end', async () => {
+    const plain = bytes('edit/location/xmp-plain.jpg');
+    const large = new Uint8Array(33 * 1024 * 1024);
+    large.set(plain.subarray(0, plain.length - 2));
+    large.set([0xff, 0xd9], large.length - 2);
+    expect(await namesNoPlace(large)).toBe(true);
+});
+
+test('a GIF goes as it is only while it is nothing but its pictures', async () => {
+    const moving = bytes('edit/animated/two.gif');
+    expect(await work('a.gif', 'image/gif', moving)).toBe('as-it-is');
+    const comment = Buffer.concat([
+        moving.subarray(0, -1),
+        Buffer.from([0x21, 0xfe, 5, ...Buffer.from('Delft'), 0, 0x3b]),
+    ]);
+    expect(await work('a.gif', 'image/gif', new Uint8Array(comment))).toBe('ask');
+    expect(await work('a.gif', 'image/gif', moving.subarray(0, -1))).toBe('ask');
+    expect(await work('a.gif', 'image/gif', new Uint8Array([...moving, 1]))).toBe('ask');
 });
 
 test('a place this device can’t take out waits for the person', async () => {
@@ -38,6 +103,7 @@ test('what can’t be read for one is never taken to have none, nor read whole',
         ['a.jpg', 'video/mp4', 10],
         ['a.dng', '', 10],
         ['a.tif', 'image/tiff', 10],
+        ['a.svg', 'image/svg+xml', 10],
         ['a.jpg', 'image/jpeg', 65 * 1024 * 1024],
     ] as const)
         expect(await locationWork({ name, type, size }, read), name).toBe('ask');

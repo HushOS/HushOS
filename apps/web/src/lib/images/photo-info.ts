@@ -85,10 +85,11 @@ export type PhotoReader = {
 
 /*
  * A photo's details, read through `reader` by range. Rejects as a read does (offline, closed); a file
- * that isn't a photo, or whose metadata can't be read, has none, and may name a place.
+ * that isn't a photo, or whose metadata can't be read, has none, and may name a place. `most`: how much
+ * of it may be read, more than of one far away where its bytes are here.
  */
-export async function readPhotoInfo(reader: PhotoReader): Promise<PhotoInfo> {
-    return described(await look(reader));
+export async function readPhotoInfo(reader: PhotoReader, most = READ_MAX): Promise<PhotoInfo> {
+    return described(await look(reader, false, most));
 }
 
 /* A place's coordinates as text, latitude first: "51.507361, -0.127500". */
@@ -121,10 +122,13 @@ class Window {
     private start = 0;
     private bytes: Uint8Array = new Uint8Array(0);
     private spent = 0;
-    constructor(private readonly reader: PhotoReader) {}
+    constructor(
+        private readonly reader: PhotoReader,
+        private readonly most: number,
+    ) {}
     /* Whether more was asked for than is read of one file. */
     get over() {
-        return this.spent > READ_MAX;
+        return this.spent > this.most;
     }
     get size() {
         return this.reader.size;
@@ -220,8 +224,8 @@ async function thumbnailNamesNoPlace(jpeg: Uint8Array) {
 }
 
 /* `inner`: a picture inside another, a thumbnail, which isn't looked into for one of its own. */
-async function look(reader: PhotoReader, inner = false): Promise<Found> {
-    const walk = new Walk(new Window(reader), inner);
+async function look(reader: PhotoReader, inner = false, most = READ_MAX): Promise<Found> {
+    const walk = new Walk(new Window(reader, most), inner);
     const head = (await walk.window.get(0, Math.min(reader.size, 16))) ?? NOTHING;
     // Whether the walk got to the end of the file, everything in its place.
     let ended = false;

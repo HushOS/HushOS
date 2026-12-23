@@ -2,7 +2,7 @@ import type { UploadPartProgress } from '@hushos/crypto';
 import type { AddPage } from '@hushos/drive/add-links-client';
 import { DriveApiError, type PartUrls } from '@hushos/drive/api';
 import type { Rpc } from '@hushos/drive/client';
-import { MAX_PART_URLS_PER_REQUEST } from '@hushos/drive/protocol';
+import { MAX_PART_URLS_PER_REQUEST, PART_URL_TTL_SECONDS } from '@hushos/drive/protocol';
 import { backoffDelay, isOffline, onlineAgain } from '@hushos/drive/transfers';
 import { isNetworkFailure, OFFLINE_WORDS } from '@/lib/platform/network';
 
@@ -31,6 +31,8 @@ export type SendStatus =
     | 'sending'
     | 'finishing'
     | 'sent'
+    /* All of it was sent, and what the server said to that never came: it may have it. */
+    | 'unsure'
     /* There was no room for it. */
     | 'full'
     | 'failed';
@@ -51,7 +53,12 @@ export type SendPause =
     /* It has a password the page doesn't know. */
     | { why: 'password' }
     | { why: 'gone' };
-export type SendState = { items: SendItem[]; pause: SendPause | null };
+export type SendState = {
+    items: SendItem[];
+    pause: SendPause | null;
+    /* The page's, as it was last opened. */
+    title: string;
+};
 
 /* A file as it goes: without its location, where that was asked and could be done. */
 export type ReadyFile = {
@@ -81,7 +88,9 @@ export type Answer =
     | { to: 'full' }
     | { to: 'open-again' }
     | { to: 'gone' }
-    | { to: 'start-over' }
+    /* `status`: the server's, where it was one. */
+    | { to: 'start-over'; status?: number }
+    | { to: 'unsure' }
     | { to: 'fail'; error: unknown };
 export function answerOf(error: unknown, during: 'begin' | 'later'): Answer {
     if (!(error instanceof DriveApiError))
@@ -97,13 +106,29 @@ export function answerOf(error: unknown, during: 'begin' | 'later'): Answer {
     if (error.status === 403) return { to: 'open-again' };
     // Later, 404 is the link's or the upload's own end: beginning a new one tells which.
     if (error.status === 404) return { to: during === 'begin' ? 'gone' : 'start-over' };
-    if (error.status === 409 && error.code !== 'unsupported') return { to: 'start-over' };
+    if (error.status === 409 && error.code !== 'unsupported')
+        return { to: 'start-over', status: 409 };
     return { to: 'fail', error };
 }
+
+/*
+ * Whether the answer to a file's end, asked again, says the first try didn't land. The server takes
+ * one in once and says so however often it is asked, so a refusal over the file is one. That it
+ * knows no such upload, or no longer lets this page ask, isn't.
+ */
+const saysNo = (error: unknown) =>
+    error instanceof Stop &&
+    (error.answer.to === 'full' ||
+        (error.answer.to === 'start-over' && error.answer.status === 409));
 
 /* No answer at all, or none in time. */
 export const isLineError = (error: unknown) =>
     error instanceof Error && (error.name === 'TimeoutError' || isNetworkFailure(error.message));
+
+/* Whether the server may have done what was asked, and only its answer was lost. */
+const mayHaveLanded = (error: unknown) =>
+    isLineError(error) ||
+    (error instanceof DriveApiError && (error.status >= 500 || error.status === 408));
 
 /* The worker let go of the link's keys, as when somebody signed in here locks HushOS. */
 const isShut = (error: unknown) =>
@@ -112,8 +137,8 @@ const isShut = (error: unknown) =>
 type Entry = {
     item: SendItem;
     file: File;
-    /* Goes with its location: the person said so. */
-    asItIs: boolean;
+    /* As the person had it when they chose the file, or said of this one since. */
+    keepLocation: boolean;
     ready: ReadyFile | null;
     /* Sealed, and not begun yet: asked again, the server takes it for the same file. */
     prepared: Prepared | null;
@@ -138,7 +163,6 @@ export type SenderOptions = {
     reopen(): Promise<AddPage>;
     /* As they are when a file is sealed. */
     from(): string | null;
-    keepLocation(): boolean;
     now?: () => number;
     random?: () => number;
     offline?: () => boolean;
@@ -150,11 +174,14 @@ export function createSender(options: SenderOptions) {
     let page = options.page;
     const entries = new Map<string, Entry>();
     const listeners = new Set<() => void>();
-    let state: SendState = { items: [], pause: null };
+    let state: SendState = { items: [], pause: null, title: page.title };
     let pause: SendPause | null = null;
     let waking: ReturnType<typeof setTimeout> | undefined;
     let soon: ReturnType<typeof setTimeout> | undefined;
-    /* The smallest file there was no room for: nothing as large is asked for again until the person says so. */
+    /*
+     * The smallest there was no room for, as the server counts it: sealed, its thumbnail with it. Nothing
+     * as large is asked for again until the person says so.
+     */
     let refusedSize = Infinity;
     /* Opened again without a file beginning since. */
     let reopened = 0;
@@ -164,7 +191,7 @@ export function createSender(options: SenderOptions) {
     function emit() {
         clearTimeout(soon);
         soon = undefined;
-        state = { items: [...entries.values()].map(({ item }) => item), pause };
+        state = { items: [...entries.values()].map(({ item }) => item), pause, title: page.title };
         for (const listener of listeners) listener();
     }
     const emitSoon = () => {
@@ -186,19 +213,12 @@ export function createSender(options: SenderOptions) {
     function schedule() {
         if (closed || pause) return;
         let open = [...entries.values()].filter(({ turn }) => turn).length;
-        let full = false;
         for (const entry of entries.values()) {
             if (open >= OPEN_AT_ONCE) break;
             if (entry.item.status !== 'waiting' || entry.turn) continue;
-            if (entry.item.size >= refusedSize) {
-                entry.item = { ...entry.item, status: 'full' };
-                full = true;
-                continue;
-            }
             open++;
             void run(entry, (entry.turn = new AbortController()));
         }
-        if (full) emit();
     }
 
     async function run(entry: Entry, turn: AbortController) {
@@ -211,7 +231,7 @@ export function createSender(options: SenderOptions) {
         try {
             if (!entry.ready) {
                 set(entry, { status: 'preparing', error: null });
-                const keepLocation = entry.asItIs || options.keepLocation();
+                const { keepLocation } = entry;
                 // What makes it ready is loaded with the first file: that waits for a line like the rest.
                 const ready = await insist(
                     () => options.ready(entry.file, { keepLocation, signal }),
@@ -250,13 +270,16 @@ export function createSender(options: SenderOptions) {
                     break;
                 }
                 case 'full':
-                    refusedSize = Math.min(refusedSize, entry.item.size);
                     letGo(entry);
                     end({ status: 'full', progress: 0 });
                     break;
                 case 'gone':
                     end({ status: 'waiting', progress: 0 });
-                    stopAll({ why: 'gone' });
+                    linkGone();
+                    break;
+                case 'unsure':
+                    letGo(entry);
+                    end({ status: 'unsure', progress: 0 });
                     break;
                 case 'open-again':
                     end({ status: 'waiting', progress: 0 });
@@ -285,8 +308,19 @@ export function createSender(options: SenderOptions) {
     const forget = (objectId: string) =>
         void rpc('driveUploadForget', { objectId }).catch(() => {});
 
+    /* It takes nothing any more, so what is on its way stops too. One the server is putting together hears it itself. */
+    function linkGone() {
+        for (const entry of entries.values()) {
+            if (!entry.turn || entry.item.status === 'finishing') continue;
+            entry.turn.abort();
+            entry.turn = null;
+            entry.item = { ...entry.item, status: 'waiting', progress: 0 };
+        }
+        stopAll({ why: 'gone' });
+    }
+
     async function openAgain() {
-        if (reopened >= MAX_RESTARTS) return stopAll({ why: 'gone' });
+        if (reopened >= MAX_RESTARTS) return linkGone();
         reopened++;
         stopAll({ why: 'opening' });
         for (let tries = 1; !closed; tries++) {
@@ -295,7 +329,7 @@ export function createSender(options: SenderOptions) {
                 return stopAll(null);
             } catch (error) {
                 if (error instanceof PasswordNeeded) return stopAll({ why: 'password' });
-                if (answerOf(error, 'begin').to !== 'try-again') return stopAll({ why: 'gone' });
+                if (answerOf(error, 'begin').to !== 'try-again') return linkGone();
                 await pauseFor(tries);
             }
         }
@@ -349,9 +383,13 @@ export function createSender(options: SenderOptions) {
         }
         const prepared = entry.prepared;
         const { id, objectId } = prepared;
+        const size = Number(prepared.ciphertextSize);
         // The server may hold a place for it: not where it refused to begin.
         let open = false;
+        // Its end was asked for, and what came of that isn't known.
+        let unsure = false;
         try {
+            if (size >= refusedSize) throw new Stop({ to: 'full' });
             const begun = await insist(() => at.begin(prepared), 'begin', signal).catch(
                 (error: unknown) => {
                     open = !(error instanceof Stop);
@@ -359,13 +397,26 @@ export function createSender(options: SenderOptions) {
                 },
             );
             open = true;
+            // Taken off the list while the server made its place.
+            signal.throwIfAborted();
             set(entry, { status: 'sending', progress: 0 });
             const parts = await sendPieces(entry, ready, at, prepared, begun, signal);
             set(entry, { status: 'finishing', progress: 1 });
-            await insist(() => at.complete(id, parts), 'later', signal);
-        } catch (error) {
+            await insist(
+                () =>
+                    at.complete(prepared, parts).catch((error: unknown) => {
+                        unsure ||= mayHaveLanded(error);
+                        throw error;
+                    }),
+                'later',
+                signal,
+            );
+        } catch (caught) {
+            const error = unsure && !saysNo(caught) ? new Stop({ to: 'unsure' }) : caught;
             // Told to wait, nothing began: the same file is asked for again then.
             if (error instanceof Stop && error.answer.to === 'wait') throw error;
+            if (error instanceof Stop && error.answer.to === 'full')
+                refusedSize = Math.min(refusedSize, size);
             entry.prepared = null;
             await rpc('driveUploadCancel', { objectId }).catch(() => {});
             forget(objectId);
@@ -393,15 +444,17 @@ export function createSender(options: SenderOptions) {
         };
         const stopToo = () => stop(outer.reason);
         outer.addEventListener('abort', stopToo, { once: true });
+        // How long each still works, from when it came: this device's clock may be hours from the server's.
         const urls = new Map<number, { url: string; until: number }>();
-        const remember = ({ parts, urlExpiresAt }: PartUrls) => {
-            const until = Date.parse(urlExpiresAt);
+        const remember = ({ parts }: PartUrls) => {
+            const until = now() + PART_URL_TTL_SECONDS * 1000;
             for (const { partNumber, url } of parts) urls.set(partNumber, { url, until });
         };
         remember(begun);
         let fetching: Promise<void> | null = null;
         async function urlOf(part: number) {
-            for (;;) {
+            // The first ask may be another piece's, for those after it.
+            for (let asked = 0; asked <= PIECES_AT_ONCE; asked++) {
                 const known = urls.get(part);
                 if (known && known.until - now() > URL_SPARE_MS) return known.url;
                 fetching ??= insist(
@@ -415,6 +468,7 @@ export function createSender(options: SenderOptions) {
                     });
                 await fetching;
             }
+            throw new Error(DID_NOT_SEND);
         }
         const total = Number(ciphertextSize);
         const loaded = new Map<number, number>();
@@ -495,6 +549,7 @@ export function createSender(options: SenderOptions) {
         if (opened) {
             page = opened;
             reopened = 0;
+            emit();
         }
         if (pause) stopAll(null);
         schedule();
@@ -508,14 +563,15 @@ export function createSender(options: SenderOptions) {
             return () => void listeners.delete(listener);
         },
         getState: () => state,
-        add(files: readonly File[]) {
+        /* `keepLocation`: for these, whatever is chosen for the next ones. */
+        add(files: readonly File[], { keepLocation }: { keepLocation: boolean }) {
             for (const file of files) {
                 const id = crypto.randomUUID();
                 const { name, size } = file;
                 entries.set(id, {
                     item: { id, name, size, status: 'waiting', progress: 0, error: null },
                     file,
-                    asItIs: false,
+                    keepLocation,
                     ready: null,
                     prepared: null,
                     turn: null,
@@ -535,12 +591,12 @@ export function createSender(options: SenderOptions) {
             schedule();
         },
         retry(id: string) {
-            change(id, ['failed'], {});
+            change(id, ['failed', 'unsure'], {});
             schedule();
         },
         /* Those with a location that stays go too. */
         sendHeld() {
-            for (const id of entries.keys()) change(id, ['held'], { asItIs: true });
+            for (const id of entries.keys()) change(id, ['held'], { keepLocation: true });
             schedule();
         },
         removeHeld() {
@@ -570,7 +626,7 @@ export function createSender(options: SenderOptions) {
 /* Whether anything chosen would be lost with the page. */
 export const wouldLose = ({ items, pause }: SendState) =>
     pause?.why !== 'gone' &&
-    items.some(({ status }) => status !== 'sent' && status !== 'failed' && status !== 'full');
+    items.some(({ status }) => !['sent', 'failed', 'full', 'unsure'].includes(status));
 /* Whether files are on their way now, for the screen to stay on. */
 export const isSending = ({ items }: SendState) =>
     items.some(({ status }) => ['preparing', 'sending', 'finishing'].includes(status));

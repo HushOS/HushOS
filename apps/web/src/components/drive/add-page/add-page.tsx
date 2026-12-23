@@ -3,13 +3,12 @@ import { Link, useBlocker, useRouteContext } from '@tanstack/react-router';
 import { FlagIcon, PlusIcon, RotateCcwIcon } from 'lucide-react';
 import { cn } from 'cn';
 import {
-    lazy,
-    Suspense,
     useEffect,
     useId,
     useRef,
     useState,
     useSyncExternalStore,
+    type ComponentType,
     type DragEvent,
 } from 'react';
 import type { AddPage } from '@hushos/drive/add-links-client';
@@ -40,10 +39,18 @@ import {
 import { Alert, AlertTitle } from '@/components/ui/alert';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
+import { toast } from '@/components/ui/toast';
+import type { ReportPageDialog } from '@/components/drive/dialogs/report-dialog';
 import { authClient } from '@/lib/auth/auth-client';
 import { createChoices, type Choices } from '@/lib/drive/add-page/choices';
 import { createLinkOpener, openingError, type LinkOpener } from '@/lib/drive/add-page/open-link';
-import { createSender, isSending, wouldLose, type Sender } from '@/lib/drive/add-page/sender';
+import {
+    createSender,
+    isSending,
+    PasswordNeeded,
+    wouldLose,
+    type Sender,
+} from '@/lib/drive/add-page/sender';
 import { headline } from '@/lib/drive/add-page/words';
 import { addPageApi, driveApi } from '@/lib/drive/drive-api';
 import { collectDroppedFiles } from '@/lib/drive/transfers/dropped-files';
@@ -56,13 +63,7 @@ import { holdPageWhile } from '@/lib/platform/leave-guard';
  * folder, or what anybody else sent, and it isn't told.
  */
 
-const ReportPageDialog = lazy(() =>
-    import('@/components/drive/dialogs/report-dialog').then(({ ReportPageDialog }) => ({
-        default: ReportPageDialog,
-    })),
-);
-
-type Opened = { page: AddPage; sender: Sender; choices: Choices; opener: LinkOpener };
+type Opened = { sender: Sender; choices: Choices; opener: LinkOpener };
 
 export function AddPageScreen({ token }: { token: string }) {
     const secret = useLinkSecret();
@@ -83,7 +84,9 @@ function AtAddress({ token, secret }: { token: string; secret: string | null | u
     const [opened, setOpened] = useState<Opened | null>(null);
     const [gone, setGone] = useState(false);
     useEffect(() => () => opened?.sender.close(), [opened]);
-    const hasPassword = Boolean(meta.data?.link.hasPassword);
+    // One put on it since the page was asked for.
+    const [locked, setLocked] = useState(false);
+    const hasPassword = locked || Boolean(meta.data?.link.hasPassword);
     const failed = meta.isError ? openingError(meta.error, false) : null;
 
     return (
@@ -106,18 +109,19 @@ function AtAddress({ token, secret }: { token: string; secret: string | null | u
                     ) : meta.data && secret ? (
                         <Unlock
                             hasPassword={hasPassword}
-                            open={async (password) => {
+                            open={async (password, first) => {
                                 const opener = createLinkOpener(authClient.rpc, addPageApi, {
                                     token,
                                     secret,
                                 });
                                 const page = await opener.open(
                                     password,
-                                    // Asked once: what the server said just now opens it the first time.
-                                    password === null ? meta.data : undefined,
+                                    // What the server said just now opens it the first time.
+                                    first ? meta.data : undefined,
                                 );
                                 setOpened(startSending(page, opener));
                             }}
+                            onLocked={() => setLocked(true)}
                             onGone={() => setGone(true)}
                         />
                     ) : (
@@ -147,9 +151,8 @@ function startSending(page: AddPage, opener: LinkOpener): Opened {
         ready: (file, how) => loadReadyFile().then(({ readyFile }) => readyFile(file, how)),
         reopen: () => opener.again(),
         from: choices.from,
-        keepLocation: choices.keepLocation,
     });
-    return { page, sender, choices, opener };
+    return { sender, choices, opener };
 }
 
 /* As /s/'s header, without Sign in: nobody needs an account here, and none is told of this link. */
@@ -197,20 +200,23 @@ function CouldNotOpen({
 function Unlock({
     hasPassword,
     open,
+    onLocked,
     onGone,
 }: {
     hasPassword: boolean;
-    open: (password: string | null) => Promise<void>;
+    open: (password: string | null, first: boolean) => Promise<void>;
+    onLocked: () => void;
     onGone: () => void;
 }) {
     const [pending, setPending] = useState(!hasPassword);
     const [error, setError] = useState('');
-    async function attempt(password: string | null) {
+    async function attempt(password: string | null, first: boolean) {
         try {
-            await open(password);
+            await open(password, first);
         } catch (cause) {
             const words = openingError(cause, hasPassword);
-            if (words === null) onGone();
+            if (cause instanceof PasswordNeeded) onLocked();
+            else if (words === null) onGone();
             else setError(words);
             setPending(false);
         }
@@ -218,13 +224,13 @@ function Unlock({
     const again = (password: string | null) => {
         setPending(true);
         setError('');
-        void attempt(password);
+        void attempt(password, false);
     };
     const started = useRef(false);
     useEffect(() => {
         if (hasPassword || started.current) return;
         started.current = true;
-        void attempt(null);
+        void attempt(null, true);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [hasPassword]);
     if (hasPassword)
@@ -240,7 +246,7 @@ function Unlock({
     return <LinkOpening />;
 }
 
-function Adding({ page, sender, choices, opener }: Opened) {
+function Adding({ sender, choices, opener }: Opened) {
     const state = useSyncExternalStore(sender.subscribe, sender.getState, sender.getState);
     const nameField = useRef<HTMLInputElement>(null);
     const picker = useRef<HTMLInputElement>(null);
@@ -255,7 +261,7 @@ function Adding({ page, sender, choices, opener }: Opened) {
     useScreenOn(isSending(state));
 
     function add(files: File[]) {
-        if (files.length && !gone) sender.add(files);
+        if (files.length && !gone) sender.add(files, { keepLocation: choices.keepLocation() });
     }
     async function dropped(event: DragEvent) {
         // Text let go over the name's field is the field's.
@@ -264,8 +270,16 @@ function Adding({ page, sender, choices, opener }: Opened) {
         setOver(false);
         if (badName) return nameField.current?.focus();
         // A folder's files too: they arrive side by side, since a link takes files alone.
-        const { files } = await collectDroppedFiles([...event.dataTransfer.items]);
-        add(files.map(({ file }) => file));
+        try {
+            const { files } = await collectDroppedFiles([...event.dataTransfer.items]);
+            add(files.map(({ file }) => file));
+        } catch {
+            toast.add({
+                type: 'error',
+                title: 'Couldn’t read that folder',
+                description: 'Nothing from it was added. Try again, or choose the files.',
+            });
+        }
     }
 
     return (
@@ -285,7 +299,7 @@ function Adding({ page, sender, choices, opener }: Opened) {
             <div className="mx-auto flex w-full max-w-[600px] flex-1 flex-col gap-8 px-4 py-8 sm:px-8 sm:py-14">
                 <div className="flex flex-col gap-3">
                     <h1 className="text-[22px] leading-tight font-extrabold tracking-[-0.03em] text-balance wrap-anywhere sm:text-[28px]">
-                        <bdi>{page.title || 'Add files'}</bdi>
+                        <bdi>{state.title || 'Add files'}</bdi>
                     </h1>
                     <p className="text-[15px] leading-relaxed text-pretty text-muted-foreground">
                         People with access to the folder can open what you send and see your name.
@@ -390,36 +404,40 @@ function LeaveOutLocation({ onChange }: { onChange: (leaveOut: boolean) => void 
     );
 }
 
+type ReportProps = Parameters<typeof ReportPageDialog>[0];
 function ReportPage({ sender }: { sender: Sender }) {
     const { hasSession } = useRouteContext({ from: '__root__' });
     const [reporting, setReporting] = useState(false);
-    // Kept once asked for, so that closing it is seen.
-    const [asked, setAsked] = useState(false);
+    // The page as it was when somebody asked to report it: another may be opened behind the dialog.
+    const [page, setPage] = useState<AddPage | null>(null);
+    const [Dialog, setDialog] = useState<ComponentType<ReportProps> | null>(null);
+    async function report() {
+        setPage(sender.page());
+        try {
+            const { ReportPageDialog } = await import('@/components/drive/dialogs/report-dialog');
+            setDialog(() => ReportPageDialog);
+            setReporting(true);
+        } catch {
+            // Its own failure: what is being sent goes on.
+            toast.add({ type: 'error', title: 'Couldn’t open the report. Try again.' });
+        }
+    }
     return (
         <div className="mt-auto flex justify-center pt-4">
-            <Button
-                variant="ghost"
-                className="text-muted-foreground"
-                onClick={() => {
-                    setAsked(true);
-                    setReporting(true);
-                }}
-            >
+            <Button variant="ghost" className="text-muted-foreground" onClick={() => void report()}>
                 <FlagIcon />
                 Report this page
             </Button>
-            {asked && (
-                <Suspense>
-                    <ReportPageDialog
-                        signedIn={Boolean(hasSession)}
-                        open={reporting}
-                        onOpenChange={setReporting}
-                        send={async (said) => {
-                            const { operators } = await driveApi.reportOperators();
-                            return sender.page().report({ ...said, operators });
-                        }}
-                    />
-                </Suspense>
+            {Dialog && page && (
+                <Dialog
+                    signedIn={Boolean(hasSession)}
+                    open={reporting}
+                    onOpenChange={setReporting}
+                    send={async (said) => {
+                        const { operators } = await driveApi.reportOperators();
+                        return page.report({ ...said, operators });
+                    }}
+                />
             )}
         </div>
     );
