@@ -840,7 +840,7 @@ import Testing
             #expect(try phone.list().entries.isEmpty)
             try #require(phone.has(file))
             let item = phone.row(place, "before.txt")
-            #expect(Offline.localCopy(of: item) == nil && !Offline.isHere(item) && Offline.bytes(entry) == nil)
+            #expect(Offline.localCopy(of: item) == nil && !Offline.isHere(item) && Offline.readable(entry) == nil)
             #expect(try Offline.keptFile(entry) == nil && Offline.keptFile(of: item, family: nil) == nil)
             #expect(!Offline.remember(item), "back on the list")
 

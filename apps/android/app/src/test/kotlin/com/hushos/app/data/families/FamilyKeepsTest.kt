@@ -530,7 +530,7 @@ class FamilyKeepsTest {
             if (unshared) assertEquals(emptyList<String>(), Offline.forgetUnshared(app, emptyList(), listOf(entry))) else assertFalse(Offline.forget(app, entry.key))
             assertEquals(emptyList<Offline.Entry>() to listOf("older"), Offline.entries(app) to bytes())
             assertFalse(Offline.isHere(app, entry) || Offline.isHere(app, entry.key, row))
-            assertNull(Offline.bytes(app, entry))
+            assertNull(KeptReadable.file(app, entry))
             assertNull(phone.keptCopy(row))
             assertThrows("back on the list", java.io.IOException::class.java) { Offline.remember(app, row) }
 

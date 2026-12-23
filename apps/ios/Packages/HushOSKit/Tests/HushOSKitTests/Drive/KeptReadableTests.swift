@@ -131,19 +131,42 @@ import Testing
         }
     }
 
-    /* Removed or renamed as it is being sealed: it stays gone, or has its new name. */
+    /* Removed as it is being sealed, by a disk that keeps the file, or renamed: it stays gone, or has its new name. */
     @Test(arguments: [false, true]) func whatIsDoneMeanwhileCounts(removed: Bool) throws {
         try onPhone { phone in
             let place = try phone.place(), entry = phone.entry(place, "plan.txt")
-            try Offline.keepEarly(entry, Data("plan".utf8))
+            let version = try Offline.keepEarly(entry, Data("plan".utf8)).deletingLastPathComponent()
+            if removed { try mode(0o500, version) }
             try start(phone, phone.store { step in
                 guard step == "compare" else { return }
-                if removed { #expect(Offline.forget(entry)) } else { Offline.rename(entry, to: phone.row(place, "Plans.txt")) }
+                if removed { #expect(!Offline.forget(entry)) } else { Offline.rename(entry, to: phone.row(place, "Plans.txt")) }
             })
             #expect(opens() == (removed ? [:] : ["Plans.txt": Data("plan".utf8)]))
             #expect(phone.files() == (removed ? ["kept-key", "list"] : ["card", "kept-key", "list", "object"]))
+            if removed { try mode(0o700, version) }
             try start(phone)
             #expect(Offline.entries().count == (removed ? 0 : 1) && !phone.has(Offline.root()))
+        }
+    }
+
+    /* A sealed one that is gone again before the list says so: its file stays, and is sealed at the next start. */
+    @Test func aFileStaysWhileTheListNamesIt() throws {
+        try onPhone { phone in
+            let names = ["one.txt", "two.txt"], words = Dictionary(uniqueKeysWithValues: names.map { ($0, Data($0.utf8)) })
+            let files = try names.map { try Offline.keepEarly(phone.entry(try phone.place(), $0), Data($0.utf8)) }
+            var at = 0
+            try start(phone, phone.store { step in
+                guard step == "compare" else { return }
+                at += 1
+                guard at == 2 else { return }
+                let cards = (FileManager.default.enumerator(at: phone.path("drives"), includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []).filter { $0.lastPathComponent == "card" }
+                #expect(cards.count == 1)
+                try FileManager.default.removeItem(at: cards[0])
+            })
+            #expect(files.filter(phone.has).count == 1)
+            #expect(opens() == words)
+            try start(phone)
+            #expect(opens() == words && !phone.has(Offline.root()))
         }
     }
 

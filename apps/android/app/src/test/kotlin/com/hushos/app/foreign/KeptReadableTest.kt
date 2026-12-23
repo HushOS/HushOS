@@ -184,20 +184,34 @@ class KeptReadableTest {
         assertFalse(file.exists())
     }
 
-    /* Removed or renamed as it is being sealed: it stays gone, or has its new name. */
+    /* Removed as it is being sealed, by a disk that keeps the file, or renamed: it stays gone, or has its new name. */
     @Test
     fun whatIsDoneMeanwhileCounts() {
         val row = file("plan.txt", "plan".toByteArray())
         for (removed in listOf(false, true)) {
             fresh()
-            keepReadable(app, row, "plan".toByteArray())
-            stepping({ if (it == "compare") { if (removed) assertTrue(Offline.forget(app, entry(row).key)) else Offline.remember(app, row.copy(metadata = row.metadata.copy(name = "Plans.txt"))) } }, ::start)
+            val version = keepReadable(app, row, "plan".toByteArray()).parentFile!!
+            if (removed) assertTrue(version.setWritable(false))
+            stepping({ if (it == "compare") { if (removed) assertFalse(Offline.forget(app, entry(row).key)) else Offline.remember(app, row.copy(metadata = row.metadata.copy(name = "Plans.txt"))) } }, ::start)
             assertEquals(if (removed) emptyMap() else mapOf<String, String?>("Plans.txt" to "plan"), opens())
             assertEquals(if (removed) listOf("kept-key", "list") else listOf("card", "kept-key", "list", "object"), files())
+            version.setWritable(true)
             start()
             assertEquals(if (removed) 0 else 1, Offline.entries(app).size)
             assertFalse(offline.exists())
         }
+    }
+
+    /* A sealed one that is gone again before the list says so: its file stays, and is sealed at the next start. */
+    @Test
+    fun aFileStaysWhileTheListNamesIt() {
+        val files = listOf("one.txt", "two.txt").map { keepReadable(app, file(it), it.toByteArray()) }
+        var at = 0
+        stepping({ if (it == "compare" && at++ == 1) assertTrue(kept.walk().single { file -> file.name == "card" }.delete()) }, ::start)
+        assertEquals(1, files.count { it.exists() })
+        assertEquals(mapOf("one.txt" to "one.txt", "two.txt" to "two.txt"), opens())
+        start()
+        assertEquals(mapOf("one.txt" to "one.txt", "two.txt" to "two.txt") to false, opens() to offline.exists())
     }
 
     /* The session ends at any moment of it: from then on nothing here is written or deleted. Fails if a piece, a list or a deletion doesn't ask. */
