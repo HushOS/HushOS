@@ -1782,7 +1782,7 @@ final class DriveStore {
      * The tag list of `workspace` (nil: My files): a family folder's is its own, sealed under its key and shared
      * with the family. Read again for the place a screen shows; a family folder's list goes with its family.
      */
-    /* True once the list was read and is the one shown (a sheet that edits it waits for that). */
+    /* True once the server gave the list and it is the one shown (a sheet that edits it waits for that); this phone's copy isn't. */
     @discardableResult
     func refreshTags(in workspace: String? = nil) async -> Bool {
         guard let session = beginSession() else { return false }
@@ -1819,7 +1819,7 @@ final class DriveStore {
         }
     }
 
-    /* Rename, colour or remove a tag that is listed: never from this phone's copy, whose names and numbers may be old. */
+    /* Rename, colour, remove or tick a tag that is listed: never from this phone's copy, whose names and numbers may be old. */
     func changeTag(in workspace: String?, _ change: @escaping @Sendable (inout TagRegistry) throws -> Void) async {
         if tagsRead(in: workspace) { await editTags(in: workspace, change) }
     }
@@ -1840,13 +1840,14 @@ final class DriveStore {
      * stands as it did then: a clear (a removal, a fork, a refusal) that landed meanwhile keeps the list out, as a
      * folder listing that was out is kept out (refresh(folder:)). familyAreaGroups only grows, so it can't say this alone.
      */
-    private func publishTags(_ list: (registry: TagRegistry, version: Int), in workspace: String?, session: Session, mark: FamilyListings.Mark) -> Bool {
+    private func publishTags(_ list: TagList, in workspace: String?, session: Session, mark: FamilyListings.Mark) -> Bool {
         guard current(session) else { return false }
         if let workspace {
             guard familyAreaGroups[workspace.lowercased()] != nil, familyListings.admits(mark, states: familyStates) else { return false }
         }
-        tagLists.show(list.registry, version: list.version, in: workspace)
-        return true
+        // This phone's copy, for want of an answer, is shown and nothing more: not over a drive refused meanwhile either.
+        if list.fromServer || !unloaded { tagLists.show(list, in: workspace) }
+        return list.fromServer
     }
 
     /* The family workspace whose list an item's tags are in; nil for My files (and a share's item, which has none here). */
@@ -3404,8 +3405,11 @@ final class DriveStore {
             }
         }
         guard stands(run) else { return false }
-        // Nothing is left, so nothing this phone kept of it is either, read again below or not.
-        if place == .mine, !left { trashes[place]?.read.dropKept() }
+        // Said by the server, so it stands before anything is read again, and if that fails: no list asked for before now shows over it.
+        if place == .mine, !left {
+            trashes[place, default: TrashState()].read.emptied()
+            for list in ["trash:\(place)", Self.keptTrash] { listingOrder.close(list) }
+        }
         await settleTrash(run)
         guard stands(run) else { return false }
         // Done, or what is left and why; offline, the offline line already says why.

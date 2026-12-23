@@ -70,6 +70,8 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
         }
         // Not once the drive was refused since the page was asked for: it would put back what has just gone.
         mirror.apply(workspaceId, page.changes, page.nextCursor, since)
+        // What came is not in the catalogue yet.
+        if (page.changes.isNotEmpty()) catalogueFiled = null
         arrived.addAll(page.changes)
         first = false
         cursor = page.nextCursor
@@ -78,8 +80,13 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
     if (refilling) mirror.refilled(workspaceId)
     catalogueCursor = cursor
     catalogueGeneration = mirror.state(workspaceId).generation
-    cataloguePulled = true
     Pulled(arrived, reset)
+}
+
+/* All the feed brought is filed, by a pull begun when `emptyings` said `since`: the catalogue answers for the Trash, unless some of it was emptied meanwhile. */
+private fun Vault.filedWhole(since: Int) {
+    catalogueFiled = Any()
+    if (emptyings.get() != since) catalogueFiled = null
 }
 
 /* Rows in an order every parent precedes its children; rows whose parent is missing come back separately. */
@@ -373,7 +380,9 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
     if (catalogueState == CatalogueState.READY) return false
     val workspaceId = loadWorkspace().workspaceId
     val refusals = mirror.refusals
+    val emptied = emptyings.get()
     catalogueState = CatalogueState.BUILDING
+    catalogueFiled = null
     try {
         // One workspace per device: another account's tree is not kept beside this one.
         for (other in mirror.workspaces()) if (other != workspaceId) mirror.clear(other)
@@ -458,7 +467,7 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
                         catalogueChildren.keys.retainAll(filed.keys)
                         catalogueState = CatalogueState.READY
                         // Every row filed from a mirror the feed was read to the head of: writes need not wait any more.
-                        if (pulled && !at.refilling) earlyAtHead = true
+                        if (pulled && !at.refilling) { earlyAtHead = true; filedWhole(emptied) }
                         catalogueDevice = null
                         catalogueAnswers.clear()
                         catalogueEarly.clear()
@@ -506,11 +515,21 @@ private fun Vault.pullAndFile(): Set<String>? {
     if (catalogueState != CatalogueState.READY && (owedFiled != null || catalogueChildren.isNotEmpty())) return rebuildCatalogue(loadWorkspace().workspaceId)
     if (catalogueState != CatalogueState.READY) return if (buildCatalogue()) emptySet() else null
     val workspaceId = loadWorkspace().workspaceId
+    val emptied = emptyings.get()
     val pulled = try { pullFeed(workspaceId, catalogueCursor) } catch (stale: StaleCursor) { null }
     // The mirror was cleared (by this pull's resync or another vault's) or is mid-refill: the catalogue starts again from it.
     if (pulled == null || pulled.reset) return rebuildCatalogue(workspaceId)
     val changes = pulled.changes
-    if (changes.isEmpty()) return emptySet()
+    if (changes.isEmpty()) {
+        if (catalogueFiled == null) filedWhole(emptied)
+        return emptySet()
+    }
+    // The cursor is past them already: any of them left unfiled, the catalogue is built again rather than answered from.
+    return try { fileChanges(workspaceId, changes, emptied) } catch (error: Throwable) { catalogueState = CatalogueState.IDLE; throw error }
+}
+
+/* What a sync's pull, begun at `emptied` (emptyings), brought, filed: the ids that changed, as `sync` says. */
+private fun Vault.fileChanges(workspaceId: String, changes: List<NodeChange>, emptied: Int): Set<String> {
     val touched = HashSet<String>()
     // The folders inside one deleted for good: what they list changes with it, and the feed names them only later.
     val inside = HashSet<String>()
@@ -566,6 +585,8 @@ private fun Vault.pullAndFile(): Set<String>? {
         // A row under a folder this device never saw: the next build fills the gap.
         android.util.Log.w("HushOSSync", "sync: ${orphans.size} rows without an open parent")
         catalogueState = CatalogueState.IDLE
+    } else if (!cameBack) {
+        filedWhole(emptied)
     }
     foldersChanged(FilesRoots.foldersOf(touched, parentOf = { id -> nodes.row(workspaceId, id)?.node?.parentId ?: parents[id] },
         isFile = { id -> nodes.row(workspaceId, id)?.isFolder == false }) + inside)

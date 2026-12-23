@@ -341,6 +341,8 @@ public actor Vault {
      * what another device trashed since. The Trash, which Empty Trash counts before the server deletes everything, waits for it.
      */
     var catalogueCaughtUp = false
+    /* Batches of the Trash the server was asked to empty, and how many of them the last pull that got to the end began after: what one took is in the catalogue until then (`catalogueTrash`). */
+    var emptyings = 0, emptyingsPulled = 0
     /* A feed session has rows out to open: lists may lack some of what it brought until it is done. */
     var catalogueOpening = false
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
@@ -1618,7 +1620,8 @@ public actor Vault {
         var unread: [UnreadTrash] = []
         repeat {
             try refuseEndedSession()
-            let page = try await api.trashListing(workspaceId: workspace.workspaceId, after: after)
+            let from = after
+            let page = try await DriveAPIError.ofDrive { try await api.trashListing(workspaceId: workspace.workspaceId, after: from, certain: true) }
             try refuseEndedSession()
             // Another workspace's row is none of this Trash's, whatever the server lists: deleting it from here would delete
             // it there (a family's file, for everyone in it).

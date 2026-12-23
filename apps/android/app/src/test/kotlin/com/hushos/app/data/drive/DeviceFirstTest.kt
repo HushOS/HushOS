@@ -141,6 +141,60 @@ class DeviceFirstTest {
     }
 
     /*
+     * Another device trashes a second file, and the Trash is listed while this phone is still filing what the feed said of it.
+     * Fails if the catalogue answers without that file: Empty Trash would ask about one item and delete two.
+     */
+    @Test
+    fun aTrashListedWhileAChangeIsFiledMissesNothing() {
+        val kept = server.file(server.root, "kept.txt", "1".toByteArray())
+        val since = server.file(server.root, "since.txt", "2".toByteArray())
+        server.trash(kept)
+        val vault = vault()
+        vault.buildCatalogue()
+        assertEquals(listOf("kept.txt"), vault.ownTrash().rows.map { it.item.name })
+        server.trash(since)
+        var listed: List<String>? = null
+        vault.whileBatchOpens = { vault.whileBatchOpens = null; listed = vault.ownTrash().rows.map { it.item.name } }
+        vault.sync()
+        assertEquals(setOf("kept.txt", "since.txt"), listed?.toSet())
+        // Filed: the catalogue answers again, with nothing asked.
+        val asked = server.requests.size
+        assertEquals(setOf("kept.txt", "since.txt"), vault.ownTrash().rows.map { it.item.name }.toSet())
+        assertEquals(emptyList<String>(), server.requests.drop(asked))
+    }
+
+    /*
+     * The server emptied the Trash, and the feed that says so hasn't come: a pull asked for before the emptying ends after it.
+     * Fails if what went is listed again, to be restored or counted.
+     */
+    @Test
+    fun whatWasEmptiedIsNotListedFromTheCatalogue() {
+        val gone = server.file(server.root, "gone.txt", "1".toByteArray())
+        server.trash(gone)
+        val vault = vault()
+        vault.buildCatalogue()
+        assertEquals(1, vault.ownTrash().rows.size)
+        server.extraRoutes = { method, parts, _, _ ->
+            if (method == "POST" && parts.takeLast(2) == listOf("trash", "empty")) 200 to org.json.JSONObject().put("purged", 1).put("remaining", 0) else null
+        }
+        // Emptied while the pull's page is on its way; the page says nothing of it.
+        server.beforeAnswer = { _, path ->
+            if (path.endsWith("/changes")) {
+                server.beforeAnswer = null
+                vault.emptyTrash(com.hushos.app.data.vault.TrashGate(null) { true })
+            }
+        }
+        vault.sync()
+        server.bury(gone)
+        assertEquals(emptyList<String>(), vault.ownTrash().rows.map { it.item.name })
+        vault.sync()
+        val asked = server.requests.size
+        assertEquals(emptyList<String>(), vault.ownTrash().rows.map { it.item.name })
+        assertEquals("filed by now", emptyList<String>(), server.requests.drop(asked))
+        server.extraRoutes = null
+    }
+
+    /*
      * The tag list kept sealed on this phone, with nothing asked, and never another account's: it opens under this drive's key
      * alone. Fails if it waits for the server.
      */

@@ -130,7 +130,8 @@ fun TagsScreen(model: DriveViewModel, state: DriveState, browse: Boolean = true,
     val loading = shown.any { if (it.workspace == null) state.tagsRead == null && state.tags.tags.isEmpty() else registryOf(it) == null && failedIn(it) == null }
     // My files' own reason is in the message every page shows; a family folder's is said here.
     val failed: List<Pair<TagsPlace, String?>> = shown.mapNotNull { place ->
-        if (place.workspace == null) (place to null).takeIf { state.tagsRead == false } else failedIn(place)?.let { place to it.words }
+        // Offline with this phone's copy listed, the line above says it: only the changes wait.
+        if (place.workspace == null) (place to null).takeIf { state.tagsRead == false && !(state.unreachable && state.tags.tags.isNotEmpty()) } else failedIn(place)?.let { place to it.words }
     }
     Scaffold(
         contentWindowInsets = WindowInsets(0), containerColor = alpine.ground,

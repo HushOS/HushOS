@@ -854,6 +854,8 @@ object Auth {
         store(Shared.DeviceIdentity(userId, deviceEmailHash(email), id, key.seed))
     }
 
+    internal const val DEVICES_UNREAD = "Your devices didn’t load."
+
     /*
      * The devices of `session`'s account, this one first, once it has said what it is: waited for and asked under that one
      * session, whichever is stored by then, and shown by its caller only while it is still in use. An answer without the
@@ -861,7 +863,7 @@ object Auth {
      */
     fun devices(session: Shared.Session): List<AccountDevice> {
         DeviceRegistrations.settled(session)
-        val list = callAt(session, "/api/auth/devices").optJSONArray("devices") ?: throw AuthFailure("Your devices didn’t load.")
+        val list = callAt(session, "/api/auth/devices").optJSONArray("devices") ?: throw AuthFailure(DEVICES_UNREAD)
         return (0 until list.length()).map { AccountDevice.from(list.getJSONObject(it)) }
     }
 

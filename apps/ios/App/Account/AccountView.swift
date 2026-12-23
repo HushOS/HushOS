@@ -155,6 +155,8 @@ struct SettingsView: View {
         }
         // The app's own ask turned notifications on: the switch reads again.
         .onChange(of: PhonePush.shared.changed) { _, _ in Task { await notifications.load() } }
+        // The session replaced under the pages (a sign-in from the Files app).
+        .onChange(of: store.sessionKey) { twoStep.replaced(store) }
         // Left a family: its pool and plan stop showing here.
         .onChange(of: store.accountGeneration) { _, _ in Task { await load() } }
     }

@@ -1445,7 +1445,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun otherDevices(): Int? {
         val asked = Shared.session(context) ?: return null
         val others = withContext(Dispatchers.IO) { runCatching { Auth.devices(asked).count { !it.current } }.getOrNull() }
-        return others.takeIf { Shared.session(context) == asked }
+        return others.takeIf { Auth.stillSignedIn(Shared.session(context), asked) }
     }
 
     /*
@@ -1620,12 +1620,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         _state.update { if (it.gate == Gate.SIGNED_OUT) it.copy(signedOutNotice = true, removed = true) else it }
     }
 
-    /* The account's devices, for Settings › Devices. A failure is a message to show; a lost session signs out. */
+    /* The account's devices, for Settings › Devices. A failure is a message to show, a session replaced meanwhile among them; a lost session signs out. */
     fun loadDevices(done: (List<com.hushos.app.data.account.AccountDevice>?, String?) -> Unit) = viewModelScope.launch {
-        val asked = Shared.session(context) ?: return@launch
+        val asked = Shared.session(context) ?: run { done(null, Auth.DEVICES_UNREAD); return@launch }
         val result = withContext(Dispatchers.IO) { runCatching { Auth.devices(asked) } }
-        // Another account is signed in by now: this list is not its own.
-        if (Shared.session(context) != asked) return@launch
+        // Another session is in use by now: this list is not its own. The same one with a new e-mail address is the same.
+        if (!Auth.stillSignedIn(Shared.session(context), asked)) { done(null, Auth.DEVICES_UNREAD); return@launch }
         result.onSuccess { devices ->
             _state.update { it.copy(deviceCount = devices.size) }
             done(devices, null)
@@ -3235,11 +3235,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             val kept = withContext(Dispatchers.IO) { runCatching { from.tagsFromDevice() }.getOrNull() }
             if (kept != null && vault === from) _state.update { if (it.tagsRead == null && !it.unloaded) it.copy(tags = kept) else it }
         }
-        val read = load { it.tags().first }
+        val read = load { it.tags() }
         // An account since left has no tags to show here.
         if (vault !== from) return@launch
-        // A failure never over a list already shown.
-        _state.update { if (read != null) it.copy(tags = read, tagsRead = true) else it.copy(tagsRead = it.tagsRead ?: false) }
+        // A failure, or this phone's copy for want of an answer, never over a list the server gave.
+        _state.update {
+            if (read?.fromServer == true) it.copy(tags = read.registry, tagsRead = true)
+            else it.copy(tags = read?.registry?.takeIf { _ -> it.tagsRead != true } ?: it.tags, tagsRead = it.tagsRead ?: false)
+        }
         refreshFamilyTags()
     }
 
@@ -3284,7 +3287,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun tagsRead(workspaceId: String?): Boolean =
         workspaceId?.takeIf { families.isFamilyWorkspace(it) }?.let { state.value.tagsIn(it) != null } ?: (state.value.tagsRead == true)
 
-    /* Rename, colour or remove a tag that is listed: never from this phone's copy, whose names and numbers may be old. */
+    /* Rename, colour, remove or tick a tag that is listed: never from this phone's copy, whose names and numbers may be old. */
     fun changeTag(workspaceId: String?, change: (TagRegistry) -> Unit): kotlinx.coroutines.Job? = if (tagsRead(workspaceId)) editTags(workspaceId, change) else null
 
     /* Removes a tag the question said is on `count` items. On more by now, nothing is removed: said, and the list read again. */
@@ -5563,9 +5566,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         ) { row -> sendTrash(run, row) { vault, gate -> vault.purge(row.item, gate); markRestored(vault) { it.without(row.item.node.workspaceId, listOf(row.item.id)) } } }
         var left = result.gone.size < plan.going.size
         if (place == TrashPlace.Mine && !left && !result.stopped) left = families.drainOwnTrash(run.session) { requestFailed(it, null) }
+        // Said by the server, so it stands before anything is read again, and if that fails.
+        if (place == TrashPlace.Mine && !left && !result.stopped && stands(run)) families.ownTrashEmptied()
         if (!result.stopped) settleTrash(run)
-        // Nothing is left, so nothing this phone kept of it is either, read again by now or not.
-        if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(kept = it.kept.takeIf { left }, working = emptySet(), emptying = null) }
+        if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(working = emptySet(), emptying = null) }
         if (result.stopped || !stands(run)) return@launch
         when {
             place != TrashPlace.Mine -> if (!left || !state.value.unreachable) notify(TrashWords.emptied(plan, result.gone))

@@ -102,6 +102,8 @@ public struct TrashRead: Sendable {
     public mutating func show(_ list: TrashList) { (self.list, kept, loaded) = (list, nil, true) }
     public mutating func showKept(_ list: TrashList) { if !loaded { kept = list } }
     public mutating func dropKept() { kept = nil }
+    /* The server said that nothing is left in it: read, and empty. */
+    public mutating func emptied() { show(TrashList()) }
 
     /* Of the rows asked for, those a run may take: never this phone's own copy, nor one under way already. */
     public func taking(_ asked: [TrashRow], working: Set<String>) -> [TrashRow] { loaded ? asked.filter { !working.contains($0.id) } : [] }

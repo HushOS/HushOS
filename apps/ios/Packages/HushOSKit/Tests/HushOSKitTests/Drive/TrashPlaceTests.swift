@@ -133,6 +133,18 @@ import Testing
     }
 
     /*
+     * The server emptied the Trash before its list was ever read here (the storage-full sheet). Fails if it still counts as
+     * unread, or if this phone's copy, on its way meanwhile, shows what went.
+     */
+    @Test func anEmptiedTrashIsReadAndEmpty() {
+        var trash = TrashRead()
+        trash.showKept(TrashList(rows: [loose, trips]))
+        trash.emptied()
+        trash.showKept(TrashList(rows: [loose]))
+        #expect(trash.loaded && trash.rows.isEmpty)
+    }
+
+    /*
      * The server's own emptying is over only when it says that nothing is left. Fails if a batch that moved nothing, or one
      * that was never answered (the session changed), is taken for an empty Trash.
      */

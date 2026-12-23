@@ -181,6 +181,48 @@ class DriveViewModelTest {
     }
 
     /*
+     * The storage-full sheet empties the Trash while the Trash's first list is still on its way, and nothing answers after
+     * that. The Trash is read, and empty. Fails if it goes on as unread, or if that first list, from before, puts back what went.
+     */
+    @Test
+    fun anEmptiedTrashStaysEmptyWhateverWasAskedBefore() {
+        server.trash(photo)
+        model.refreshTrash(pulled = true)
+        eventually("in the Trash") { model.state.value.trashes[TrashPlace.Mine]?.loaded == true }
+        model.viewModelScope.cancel()
+        val (asked, let) = List(2) { java.util.concurrent.CountDownLatch(1) }
+        val lists = java.util.concurrent.atomic.AtomicInteger()
+        val listed = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, asks ->
+            when (asks.substringBefore('?').substringAfterLast('/')) {
+                "changes" -> throw java.io.IOException("cut off")
+                "trash" -> if (lists.incrementAndGet() == 1) { asked.countDown(); let.await(30, java.util.concurrent.TimeUnit.SECONDS); listed.countDown() } else throw java.io.IOException("cut off")
+            }
+        }
+        server.extraRoutes = { method, parts, _, _ ->
+            if (method == "POST" && parts.takeLast(2) == listOf("trash", "empty")) 200 to org.json.JSONObject().put("purged", 1).put("remaining", 0) else null
+        }
+        try {
+            model = DriveViewModel(RuntimeEnvironment.getApplication())
+            eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
+            model.refreshTrash()
+            eventually("asked for, the kept row shown") { asked.count == 0L && model.state.value.trashes[TrashPlace.Mine]?.rows?.size == 1 }
+            val emptying = model.emptyTrash()
+            eventually("over") { emptying.isCompleted }
+            fun shown() = model.state.value.trashes[TrashPlace.Mine]?.let { it.loaded to it.rows.map { row -> row.item.name } }
+            assertEquals(true to emptyList<String>(), shown())
+            let.countDown()
+            assertTrue(listed.await(30, java.util.concurrent.TimeUnit.SECONDS))
+            settle()
+            assertEquals("the list from before", true to emptyList<String>(), shown())
+        } finally {
+            let.countDown()
+            server.beforeAnswer = null
+            server.extraRoutes = null
+        }
+    }
+
+    /*
      * The tag list this phone kept, before the server's answer: a tag in it is looked at, never renamed or removed. Then a tag
      * is removed only from as many items as the question said: another device put it on one more meanwhile, so nothing is
      * removed, and the number is right for the next question. Fails if either is saved.
@@ -654,7 +696,7 @@ class DriveViewModelTest {
         val registering = com.hushos.app.data.account.DeviceRegistrations.begin(first) { let.await() }
         var shown = 0
         val counted = model.viewModelScope.async { model.otherDevices() }
-        val listed = model.loadDevices { _, _ -> shown++ }
+        val listed = model.loadDevices { devices, _ -> if (devices != null) shown++ }
         settle()
         assertEquals(emptyList<String>(), asked.toList())
         val next = first.copy(token = "next")

@@ -378,6 +378,7 @@ extension Vault {
             // A build reads this device's copy again. From here, in its turn, never from when it was asked for: a write under way
             // holds the turn, its rows are still the server's, and its next request would be refused.
             if building { catalogueCaughtUp = false }
+            let emptied = emptyings
             var lastError: Error?
             let decoder = JSONDecoder()
             // The workspace key as the next batch was chosen: one that changed since leaves that batch's failures to retry.
@@ -486,7 +487,7 @@ extension Vault {
                         // A 401 that came while the last page or batch was out: the report isn't taken in under it.
                         if let ended = sessionEnded() { throw ended }
                         // Caught up only while the last session got to the end: the caller says so once it did.
-                        if report.failure != nil || !report.reachedHead { catalogueCaughtUp = false }
+                        if report.failure != nil || !report.reachedHead { catalogueCaughtUp = false } else { emptyingsPulled = emptied }
                         return (report, lastError, feed)
                     }
                 }
@@ -906,8 +907,9 @@ extension Vault {
     public func catalogueTrash() -> [(item: Opened, parentTrashed: Bool)]? {
         // Not from a partial tree, nor from this device's copy before a pull reached the end of the feed (`catalogueCaughtUp`):
         // Empty Trash asks about what it counted, and deletes everything the server holds.
-        // Nor while a session's rows are still opening: one newly trashed may wait for its batch.
-        guard catalogueStands(), catalogueWhole, catalogueCaughtUp, !catalogueOpening, let feed = catalogueFeed else { return nil }
+        // Nor while a session's rows are still opening: one newly trashed may wait for its batch. Nor before what the server
+        // emptied is out of it.
+        guard catalogueStands(), catalogueWhole, catalogueCaughtUp, !catalogueOpening, emptyingsPulled == emptyings, let feed = catalogueFeed else { return nil }
         return feed.all(standing: .trashed).compactMap { own($0) }.sorted(by: Opened.byTrashed).map { item in
             (item, item.node.parentId.flatMap { feed.place(id: $0) }?.standing == .trashed)
         }

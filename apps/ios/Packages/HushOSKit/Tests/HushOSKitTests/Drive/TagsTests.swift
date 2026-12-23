@@ -45,19 +45,19 @@ struct TagRegistryTests {
         _ = try before.add(name: "Beach")
         var saved = before
         _ = try saved.add(name: "Trips")
-        lists.show(saved, version: 4, in: "Area")
-        lists.show(before, version: 3, in: "area")
+        lists.show(TagList(registry: saved, version: 4), in: "Area")
+        lists.show(TagList(registry: before, version: 3), in: "area")
         #expect(lists["area"].tags.map(\.name) == ["Beach", "Trips"])
-        lists.show(before, version: 1, in: nil)
+        lists.show(TagList(registry: before, version: 1), in: nil)
         #expect(lists[nil].tags.map(\.name) == ["Beach"])
         // Deleted elsewhere, at a later version: shown, and what was narrowed to it is let go of; the tag left still stands.
-        lists.show(before, version: 5, in: "area")
+        lists.show(TagList(registry: before, version: 5), in: "area")
         let trips = try #require(saved.tags.last?.id)
         #expect(saved.standing(trips) == trips && lists["area"].standing(trips) == nil)
         #expect(lists["area"].standing(before.tags.first?.id) != nil && lists["area"].standing(nil) == nil)
         // Let go of, and the family's list read again from its start.
         lists.drop("AREA")
-        lists.show(before, version: 2, in: "area")
+        lists.show(TagList(registry: before, version: 2), in: "area")
         #expect(lists["area"].tags.count == 1)
     }
 
@@ -68,7 +68,7 @@ struct TagRegistryTests {
         var lists = TagLists()
         lists.showKept(kept)
         #expect(lists[nil].tags.map(\.name) == ["Beach"] && !lists.holds(nil))
-        lists.show(.empty, version: 0, in: nil)
+        lists.show(TagList(registry: .empty, version: 0), in: nil)
         #expect(lists[nil].tags.isEmpty && lists.holds(nil))
         // Read already: the copy isn't put over it, nor taken away with a refusal.
         lists.showKept(kept)

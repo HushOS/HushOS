@@ -179,31 +179,40 @@ public struct DocumentView: Codable, Sendable {
     public var envelopeSuite: Int? = nil
 }
 
+/* A tag list as read, and the version the next write is based on. `fromServer`: the server gave it just now, else it is this phone's copy, for want of an answer. */
+public struct TagList: Sendable {
+    public var registry: TagRegistry
+    public let version: Int
+    public var fromServer = true
+}
+
 /*
  * The tag lists a screen shows, My files' and each family folder's, by the version the server keeps of each: a read that was
  * out while a newer one landed (a save made here, another screen's read) never shows over it.
  */
 public struct TagLists: Sendable {
-    private var lists: [String?: (registry: TagRegistry, version: Int)] = [:]
+    private var lists: [String?: TagList] = [:]
     public init() {}
 
     /* `workspace`: a family folder's; nil for My files. */
     public subscript(_ workspace: String?) -> TagRegistry { lists[workspace?.lowercased()]?.registry ?? .empty }
 
     /* Whether a list was read for that place, an empty one included; the one kept on this phone isn't. */
-    public func holds(_ workspace: String?) -> Bool { lists[workspace?.lowercased()].map { $0.version >= 0 } ?? false }
+    public func holds(_ workspace: String?) -> Bool { lists[workspace?.lowercased()]?.fromServer ?? false }
 
     /* My files' list as this phone kept it: to look at until the server's is read, which then replaces it whatever its version. */
     public mutating func showKept(_ registry: TagRegistry) {
-        if lists[nil as String?] == nil { lists[nil as String?] = (registry, -1) }
+        if !holds(nil) { lists[nil as String?] = TagList(registry: registry, version: 0, fromServer: false) }
     }
     /* The server refused the drive: nothing of it the server hasn't said is shown. */
     public mutating func dropKept() { if !holds(nil) { lists[nil as String?] = nil } }
 
-    public mutating func show(_ registry: TagRegistry, version: Int, in workspace: String?) {
+    /* A list the server gave or took; one that is only this phone's copy is shown as that (`showKept`). */
+    public mutating func show(_ list: TagList, in workspace: String?) {
+        guard list.fromServer else { if workspace == nil { showKept(list.registry) }; return }
         let key = workspace?.lowercased()
-        if let held = lists[key], held.version > version { return }
-        lists[key] = (registry, version)
+        if let held = lists[key], held.fromServer, held.version > list.version { return }
+        lists[key] = list
     }
 
     /* A family folder let go of. */
@@ -253,17 +262,17 @@ extension Vault {
      * replaced key (what a removed member could have written) is refused. Any other workspace (a share's)
      * has no list here: its owner's tags are theirs.
      */
-    public func tags(in workspaceId: String? = nil) async throws -> (registry: TagRegistry, version: Int) {
+    public func tags(in workspaceId: String? = nil) async throws -> TagList {
         let workspace = try await loadWorkspace()
         guard let workspaceId, workspaceId.lowercased() != workspace.workspaceId.lowercased() else { return try await ownTags(workspace.workspaceId) }
         guard isFamilyWorkspace(workspaceId) else { throw FamilyWriteError.unavailable }
         guard areaLedger.isArea(workspaceId: workspaceId) else { throw FamilyWriteError.notOpen }
         // Never kept in the mirror: what this phone holds of a family goes with the family (forgetWorkspaces).
-        guard let document = try await api.document(workspaceId: workspaceId, kind: Self.tagsKind) else { return (.empty, 0) }
+        guard let document = try await api.document(workspaceId: workspaceId, kind: Self.tagsKind) else { return TagList(registry: .empty, version: 0) }
         if let suite = document.envelopeSuite, suite != NodeView.readableEnvelopeSuite { throw DriveAPIError.newerEnvelope }
         let json = try areaLedger.openDocument(workspaceId: workspaceId, kind: Self.tagsKind, version: UInt64(document.version),
                                                envelope: try base64urlDecode(value: document.envelope))
-        return (try TagRegistry(json: Data(json.utf8)), document.version)
+        return TagList(registry: try TagRegistry(json: Data(json.utf8)), version: document.version)
     }
 
     /* This account's own list as the sealed copy kept here has it, with nothing asked; nil without one, and once this device's copy was withdrawn. */
@@ -290,7 +299,7 @@ extension Vault {
         mirror?.document(Self.tagsKey(workspaceId)).flatMap { try? JSONDecoder().decode(KeptTags.self, from: $0) }
     }
 
-    private func openTags(_ document: DocumentView, of workspaceId: String) throws -> (registry: TagRegistry, version: Int) {
+    private func openTags(_ document: DocumentView, of workspaceId: String) throws -> TagList {
         // Read with the copy kept here while out of reach; a save seals under the server's key alone (`saveOwnTags`).
         guard let key = displayKeyData() else { throw DriveAPIError.server(500, "Workspace not opened") }
         if let suite = document.envelopeSuite, suite != NodeView.readableEnvelopeSuite { throw DriveAPIError.newerEnvelope }
@@ -298,13 +307,14 @@ extension Vault {
             ctx: DocumentContext(workspaceId: workspaceId, kind: Self.tagsKind, version: UInt64(document.version)),
             workspaceKey: key, envelope: try base64urlDecode(value: document.envelope)
         )
-        return (try TagRegistry(json: Data(json.utf8)), document.version)
+        return TagList(registry: try TagRegistry(json: Data(json.utf8)), version: document.version)
     }
 
-    private func ownTags(_ workspaceId: String) async throws -> (registry: TagRegistry, version: Int) {
+    private func ownTags(_ workspaceId: String) async throws -> TagList {
         guard displayKeyData() != nil else { throw DriveAPIError.server(500, "Workspace not opened") }
         // Kept sealed in the mirror, so the registry reads without network too.
         let document: DocumentView?
+        var fromServer = true
         do {
             document = try await DriveAPIError.ofDrive { try await api.document(workspaceId: workspaceId, kind: Self.tagsKind, certain: true) }
             if let data = try? JSONEncoder().encode(KeptTags(envelope: document?.envelope, version: document?.version ?? 0, envelopeSuite: document?.envelopeSuite)) {
@@ -313,8 +323,11 @@ extension Vault {
         } catch DriveAPIError.transport(let message) {
             guard let kept = keptTags(workspaceId) else { throw DriveAPIError.transport(message) }
             document = kept.document
+            fromServer = false
         }
-        return try document.map { try openTags($0, of: workspaceId) } ?? (.empty, 0)
+        var list = try document.map { try openTags($0, of: workspaceId) } ?? TagList(registry: .empty, version: 0)
+        list.fromServer = fromServer
+        return list
     }
 
     /*
@@ -326,7 +339,7 @@ extension Vault {
      * once: the family checked again, then the save tried again.
      */
     @discardableResult
-    public func saveTags(in workspaceId: String? = nil, _ change: @Sendable (inout TagRegistry) throws -> Void) async throws -> (registry: TagRegistry, version: Int) {
+    public func saveTags(in workspaceId: String? = nil, _ change: @Sendable (inout TagRegistry) throws -> Void) async throws -> TagList {
         let workspace = try await loadWorkspace()
         guard let workspaceId, workspaceId.lowercased() != workspace.workspaceId.lowercased() else { return try await saveOwnTags(workspace.workspaceId, change) }
         guard isFamilyWorkspace(workspaceId) else { throw FamilyWriteError.unavailable }
@@ -355,20 +368,22 @@ extension Vault {
         return false
     }
 
-    private func saveFamilyTags(_ workspaceId: String, _ change: @Sendable (inout TagRegistry) throws -> Void) async throws -> (registry: TagRegistry, version: Int) {
+    private func saveFamilyTags(_ workspaceId: String, _ change: @Sendable (inout TagRegistry) throws -> Void) async throws -> TagList {
         try await writing {
             var attempt = 0
             while true {
                 // Refused before anything is read or sent: a folder this device may not write in takes no tag.
                 _ = try await familyTarget(workspaceId)
-                var (registry, version) = try await tags(in: workspaceId)
+                let read = try await tags(in: workspaceId)
+                var registry = read.registry
+                let version = read.version
                 try change(&registry)
                 let sealed = try areaLedger.sealDocument(workspaceId: workspaceId, kind: Self.tagsKind, version: UInt64(version + 1), json: try registry.json())
                 try await sendingIntoFamily(workspaceId)
                 do {
                     _ = try await api.putDocument(workspaceId: workspaceId, kind: Self.tagsKind, version: version, envelope: base64urlEncode(bytes: sealed.envelope),
                                                   keyVersion: sealed.keyVersion)
-                    return (registry, version + 1)
+                    return TagList(registry: registry, version: version + 1)
                 } catch DriveAPIError.stale where attempt == 0 {
                     attempt += 1
                 } catch DriveAPIError.server(409, _) where attempt == 0 {
@@ -378,15 +393,17 @@ extension Vault {
         }
     }
 
-    private func saveOwnTags(_ workspaceId: String, _ change: @Sendable (inout TagRegistry) throws -> Void) async throws -> (registry: TagRegistry, version: Int) {
+    private func saveOwnTags(_ workspaceId: String, _ change: @Sendable (inout TagRegistry) throws -> Void) async throws -> TagList {
         try await inWriteTurn { try await saveOwnTagsInTurn(workspaceId, change) }
     }
 
-    private func saveOwnTagsInTurn(_ workspaceId: String, _ change: @Sendable (inout TagRegistry) throws -> Void) async throws -> (registry: TagRegistry, version: Int) {
+    private func saveOwnTagsInTurn(_ workspaceId: String, _ change: @Sendable (inout TagRegistry) throws -> Void) async throws -> TagList {
         guard let key = workspaceKeyData() else { throw DriveAPIError.server(500, "Workspace not opened") }
         var attempt = 0
         while true {
-            var (registry, version) = try await ownTags(workspaceId)
+            let read = try await ownTags(workspaceId)
+            var registry = read.registry
+            let version = read.version
             try change(&registry)
             let json = try registry.json()
             let envelope = try documentSeal(
@@ -395,7 +412,7 @@ extension Vault {
             )
             do {
                 _ = try await api.putDocument(workspaceId: workspaceId, kind: Self.tagsKind, version: version, envelope: base64urlEncode(bytes: envelope))
-                return (registry, version + 1)
+                return TagList(registry: registry, version: version + 1)
             } catch DriveAPIError.server(409, _) where attempt == 0 {
                 attempt += 1
             } catch DriveAPIError.stale where attempt == 0 {

@@ -58,7 +58,8 @@ struct TagsView: View {
         let places = store.tagPlaces
         let several = places.count > 1
         let rows = shown.flatMap(tags)
-        let broken = shown.filter { failed.contains($0.id) }
+        // Offline with this phone's copy listed, the line above says it: only the changes wait.
+        let broken = shown.filter { failed.contains($0.id) && !(store.offline && $0.workspace == nil && !store.tags.tags.isEmpty) }
         List {
             if store.offline || several {
                 BareSection {
