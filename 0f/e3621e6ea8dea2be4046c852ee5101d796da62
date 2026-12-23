@@ -1,0 +1,31 @@
+packages/crypto/package.json
+  s_4677cab5ae2f49::t_f2f879b190344a 27
+packages/crypto/src/drive/replaced-history.test.ts
+  s_4677cab5ae2f49::t_c5354f90501879 151-153,160,176-181,186-189,193,199,416-427
+packages/crypto/src/drive/ring.ts
+  s_4677cab5ae2f49::t_8fcb4661de99cc 79-89,168,176,196-202,216,220-221
+packages/crypto/src/groups/rotation-records.ts
+  s_4677cab5ae2f49::t_27166a5d3e4da4 957,958,978
+packages/db/src/history.test.ts
+  s_4677cab5ae2f49::t_32205786f9f921 3,25,1026-1131
+packages/db/src/history.ts
+  s_4677cab5ae2f49::t_1802ec027f846d 358-368,371,375-376,383,386,412,414,421
+packages/db/test/history-device.ts
+  s_4677cab5ae2f49::t_96f6d8a820bbb1 4,130-131,175
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0fe3621e6ea8dea2be4046c852ee5101d796da62",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
