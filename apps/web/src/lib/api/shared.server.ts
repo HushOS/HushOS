@@ -348,8 +348,8 @@ export function requireClient(
  * The same for the account's routes that hand out or take keys: signing in or up, recovery, a new password,
  * this account's identity, its contacts' and the settings that keep those. An app too old for the keys served
  * here would say that a contact's account changed, or that its own keys don't work, so it is told to update
- * instead. Asked only where the operator has set a minimum: without one these routes serve a request that names
- * no client, as they always did.
+ * instead. Asked only where there is a minimum, the operator's or that of something turned on: without one these
+ * routes serve a request that names no client, as they always did.
  *
  * Never on a route somebody on an old app needs to get out or stay safe: the session check, signing out,
  * devices, approving a sign-in elsewhere, deleting the account.

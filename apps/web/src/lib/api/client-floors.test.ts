@@ -63,9 +63,10 @@ describe('a server with past keys on', () => {
 
     test('tells an older phone to update and an older tab to reload, before it asks who they are', async () => {
         const update = 'Update HushOS to keep using it.';
-        for (const path of ['/drive/workspace', '/groups']) {
+        const android = `${update} On Android 10, use HushOS in your browser instead.`;
+        for (const path of ['/drive/workspace', '/groups', '/auth/identity']) {
             expect(await status('ios/1.16.0', path)).toEqual([426, update]);
-            expect(await status('android/1.16.0', path)).toEqual([426, update]);
+            expect(await status('android/1.16.0', path)).toEqual([426, android]);
             expect(await status('web/1.15.0', path)).toEqual([
                 426,
                 'Reload the page to update HushOS.',
@@ -73,5 +74,10 @@ describe('a server with past keys on', () => {
             for (const client of ['ios/2.0.0', 'android/2.0.0', `web/${HUSHOS_VERSION}`])
                 expect((await status(client, path))[0]).not.toBe(426);
         }
+    });
+
+    test('signs nobody out for having an older app', async () => {
+        for (const client of ['ios/1.16.0', 'android/1.16.0', 'web/1.15.0'])
+            expect((await status(client, '/auth/session'))[0]).not.toBe(426);
     });
 });
