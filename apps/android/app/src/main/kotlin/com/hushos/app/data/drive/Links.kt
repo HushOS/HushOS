@@ -142,8 +142,6 @@ object Reports {
     }
 }
 
-private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
-
 /* One request to a public route, as built before it is sent: what a test can hold the token's place to. */
 data class PublicRequest(val method: String, val url: String, val headers: Map<String, String>, val body: String? = null)
 

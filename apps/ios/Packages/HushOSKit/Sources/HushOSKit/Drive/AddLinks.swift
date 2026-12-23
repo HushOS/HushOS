@@ -148,9 +148,12 @@ extension DriveAPI {
         try await performPublic(try requestPublic("/add-links/waiting", query: after.map { [URLQueryItem(name: "after", value: $0)] } ?? []), as: WaitingPage.self)
     }
 
-    func takeIn(_ files: [[String: Any]], workspaceId: String) async throws -> [TakenInAnswer] {
+    func takeInRequest(_ files: [[String: Any]], workspaceId: String) throws -> URLRequest {
+        try mutationPublic("/add-links/waiting/take-in", body: ["workspaceId": workspaceId, "files": files])
+    }
+    func takeIn(_ request: URLRequest) async throws -> [TakenInAnswer] {
         struct Reply: Decodable { let results: [TakenInAnswer] }
-        return try await performPublic(try mutationPublic("/add-links/waiting/take-in", body: ["workspaceId": workspaceId, "files": files]), as: Reply.self).results
+        return try await performPublic(request, as: Reply.self).results
     }
 
     /* For good. One that is gone already is no failure. */

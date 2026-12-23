@@ -15,7 +15,7 @@ extension DriveStore {
         let vault = vault
         try await takingIn.round(vault, asked: asked, current: { [weak self] in self?.current(session) == true }) { [weak self] folder in
             guard let self, current(session) else { return }
-            await refresh(folder: folder.id, session: session)
+            await refresh(folder: folder.nodeId, session: session)
         }
     }
 

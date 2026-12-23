@@ -180,7 +180,7 @@ extension Vault {
         var found: [String: String] = [:]
         func add(_ node: NodeView) { if let object = node.currentVersion?.objectId { found[object.lowercased()] = node.id.lowercased() } }
         for row in opened.values(in: id).values { add(row.node) }
-        for (ref, row) in catalogueClosed where ref.workspaceId == id { add(row.node) }
+        for (ref, row) in catalogueClosed where ref.workspaceId == id { add(row) }
         for row in (areaIndexes[id]?.waiting ?? [:]).values { add(row) }
         return found
     }
@@ -217,7 +217,7 @@ extension Vault {
             defer { if family { for (id, ask) in asks where !landed.contains(id) && sentAsked[id] == nil { areaLedger.forgetNodeKey(workspaceId: workspaceId, nodeId: ask.nodeId) } } }
             if !fresh.isEmpty {
                 guard let parent = opened[folder.ref], parent.node.keyEpoch == folder.keyEpoch else { throw DriveAPIError.stale(Self.changedSinceOpened) }
-                let own = !family && workspaceId == (try await loadWorkspace()).workspaceId.lowercased()
+                let own = try await loadWorkspace().workspaceId.lowercased() == workspaceId && !family
                 let from = own ? nil : try await api.allocateEpochs(workspaceId: workspaceId, count: fresh.count).from
                 var failure: (any Error)?
                 for (at, one) in fresh.enumerated() {
@@ -233,10 +233,11 @@ extension Vault {
             let sending = files.map(\.file.id).filter { asks[$0] != nil }
             var answers: [String: TakenInAnswer] = [:]
             if !sending.isEmpty {
+                let request = try api.takeInRequest(sending.compactMap { asks[$0]?.input }, workspaceId: workspaceId)
                 try await sendingIntoFamily(workspaceId)
                 try await beforeSend()
                 do {
-                    let results = try await api.takeIn(sending.compactMap { asks[$0]?.input }, workspaceId: workspaceId)
+                    let results = try await api.takeIn(request)
                     guard results.count == sending.count else { throw DriveAPIError.transport(DriveAPIError.noReply) }
                     answers = Dictionary(uniqueKeysWithValues: zip(sending, results))
                 } catch {

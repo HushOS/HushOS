@@ -94,6 +94,8 @@ extension Vault {
                          generation: maker.generation, record: maker.record)
     }
 
+    public nonisolated func isMe(_ userId: String) -> Bool { userId.lowercased() == session.userId.lowercased() }
+
     private func linksKey(create: Bool) async throws -> Data {
         guard let key = try await marksKey(kept: nil, create: create)?.key else { throw DriveAPIError.server(500, "Your settings key couldn’t be read. Try again.") }
         return key
@@ -147,27 +149,28 @@ extension Vault {
     private func sendAddLinkChange(_ link: AddLinkView, in workspaceId: String, _ change: AddLinkChange) async throws -> AddLinkView {
         let at = try mine(link, in: workspaceId)
         let sealedTitle = link.maker?.title ?? ""
-        var body: [String: Any] = ["workspaceId": workspaceId, "generation": at.generation]
-        let title: String? = if case .to(let title) = change.title { title } else { nil }
-        if case .to(let password) = change.password {
-            body["seal"] = Self.wire(try addLinkReseal(link: at, settingsKey: try await linksKey(create: false), password: password, title: title, sealedTitle: sealedTitle))
-            // Held to the title it kept: one changed since is read first, never put back.
-            if title == nil { body["titleWas"] = sealedTitle }
-        } else if let title {
-            body["title"] = try addLinkRetitle(link: at, settingsKey: try await linksKey(create: false), title: title)
-        }
-        if case .to(let bytes) = change.spaceLimit { body["spaceLimit"] = bytes.map { String($0) } as Any? ?? NSNull() }
-        if case .to(let end) = change.expiresAt { body["expiresAt"] = Self.end(end) }
+        let key = change.password == .keep && change.title == .keep ? Data() : try await linksKey(create: false)
         return try await writing {
+            var body: [String: Any] = ["workspaceId": workspaceId, "generation": at.generation]
+            let title: String? = if case .to(let title) = change.title { title } else { nil }
+            if case .to(let password) = change.password {
+                body["seal"] = Self.wire(try addLinkReseal(link: at, settingsKey: key, password: password, title: title, sealedTitle: sealedTitle))
+                // Held to the title it kept: one changed since is read first, never put back.
+                if title == nil { body["titleWas"] = sealedTitle }
+            } else if let title {
+                body["title"] = try addLinkRetitle(link: at, settingsKey: key, title: title)
+            }
+            if case .to(let bytes) = change.spaceLimit { body["spaceLimit"] = bytes.map { String($0) } as Any? ?? NSNull() }
+            if case .to(let end) = change.expiresAt { body["expiresAt"] = Self.end(end) }
             _ = try await familyTarget(workspaceId)
             try await sendingIntoFamily(workspaceId)
             return try await api.updateAddLink(link.id, body: body)
         }
     }
 
-    private static func end(_ date: Date) -> String { ISO8601DateFormatter().string(from: date) }
+    private nonisolated static func end(_ date: Date) -> String { ISO8601DateFormatter().string(from: date) }
 
-    private static func wire(_ seal: AddLinkSeal) -> [String: Any] {
+    private nonisolated static func wire(_ seal: AddLinkSeal) -> [String: Any] {
         ["salt": seal.salt, "box": seal.keyBox, "title": seal.title, "makerRecord": seal.makerRecord, "passHash": seal.passHash, "hasPassword": seal.hasPassword]
     }
 
@@ -186,7 +189,7 @@ extension Vault {
         try await writing {
             _ = try await familyTarget(workspaceId)
             try await sendingIntoFamily(workspaceId)
-            try await api.undoAddLink(undo.linkId, workspaceId: workspaceId, waitingUntil: undo.waitingUntil)
+            return try await api.undoAddLink(undo.linkId, workspaceId: workspaceId, waitingUntil: undo.waitingUntil)
         }
     }
 }

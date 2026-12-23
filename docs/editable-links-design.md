@@ -662,6 +662,7 @@ Each fails on something a person, an operator or an attacker would notice.
         - The question before a file that can run is asked where HushOS itself opens it elsewhere, saves it or sends a copy. An app that reads it through Files asks nothing.
         - Which names can run is one list in the core for both phones, held to the web's by `crates/hushos-core/fixtures/can-run-cases.json`.
         - A notice on a phone names neither the link nor the folder, and a tap opens the folder.
+        - The Mac app has no screen where any of this would show. What was taken in is a file in Finder like any other.
 
     A phone app from before A5 can't show such a link or turn it off, and asks nothing before a file that can run. Accepted: it holds only until that app is updated.
 

@@ -23,7 +23,7 @@ import UIKit
     /* "you" too, of one that is over; nil outside a family. */
     func makerEnded(_ id: String) -> String? {
         guard inFamily else { return nil }
-        return id.lowercased() == store.vault.session.userId.lowercased() ? "you" : name(id)
+        return store.vault.isMe(id) ? "you" : name(id)
     }
     /* Its maker, and whoever manages the family. */
     func mayEnd(_ link: AddLinkView) -> Bool { link.maker != nil || manager }
