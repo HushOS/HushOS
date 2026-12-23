@@ -411,7 +411,7 @@ public actor Vault {
     var areaMemory: Mirror?
     /* Opens the mirror's file, whether or not it opened as this vault was made; nil where the phone has no place for one. */
     var mirrorOnDisk: (@Sendable () -> Mirror?)?
-    /* Each family's latest check while it ended accepted (`familyChecked`), and what one under way began with (`familyChecking`). */
+    /* Each family's last check that ended accepted (`familyChecked`), and what one under way began with (`familyChecking`). */
     var familyChecks: [String: AcceptedCheck] = [:]
     var checksBegun: [String: [String: Int]] = [:]
     var familyCheckCount: UInt64 = 0

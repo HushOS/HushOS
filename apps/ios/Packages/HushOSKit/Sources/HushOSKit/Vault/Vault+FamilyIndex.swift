@@ -45,12 +45,14 @@ struct AreaIndex: Sendable {
 }
 
 /*
- * A family's check that ended accepted: its number, and how often each folder had been let go of as it began. A folder let go of
- * since was refused by another process (the Files extension), and only a later check of this one opens it here again.
+ * A family's last check that ended accepted: its number, and how often each folder had been let go of as it began. A folder let
+ * go of since was refused by another process (the Files extension), and only a later check accepted here opens it again: one
+ * without an answer leaves this standing as it was. `latest`: no check of the family ended otherwise since.
  */
 struct AcceptedCheck: Sendable {
     let number: UInt64
     var letGoes: [String: Int]
+    var latest = true
 }
 
 /* What a session of a family folder's feed came to: its report, the rows it handed to open in order, and where the copy stands. */
@@ -109,7 +111,7 @@ extension Vault {
         guard let start = areaIndexes[workspaceId] else { return [] }
         // Before anything is asked: the rows are marked for the next launch only under the very check they were read after.
         let check = acceptedCheck(of: workspaceId)
-        guard start.letGoes == letGoes, check.map({ $0.letGoes[workspaceId, default: 0] == letGoes }) ?? true else {
+        guard start.letGoes == letGoes, let check, check.letGoes[workspaceId, default: 0] == letGoes else {
             areaLetGo(workspaceId)
             return []
         }
@@ -150,7 +152,7 @@ extension Vault {
             areaIndexes[workspaceId]?.asked = asked
             built = "\(index.ids.count) rows, \(index.waiting.count) waiting"
             // What the next launch may draw from this copy before it asks: only under a top folder that opened.
-            if let check, check.number == acceptedCheck(of: workspaceId)?.number, index.ids.contains(where: { id in
+            if let now = acceptedCheck(of: workspaceId), now.latest, now.number == check.number, index.ids.contains(where: { id in
                 !waits(index, workspaceId, id) && trustedRow(NodeRef(workspaceId: workspaceId, nodeId: id)).map { $0.node.parentId == nil } == true
             }) { _ = copySession.whileOpen { mirror.confirm(workspaceId, at: read.at, letGoes: letGoes) } }
             return touched
@@ -396,14 +398,17 @@ extension Vault {
      * of this process, before the family's folders are pulled.
      */
     func familyChecked(_ groupId: String?, accepted: Bool) {
-        guard let key = groupId?.lowercased() else { return familyChecks = [:] }
+        guard let key = groupId?.lowercased() else {
+            for key in familyChecks.keys { familyChecks[key]?.latest = false }
+            return
+        }
         // A join's own check says no beginning: the folders are new to this phone then.
         let begun = checksBegun.removeValue(forKey: key) ?? (accepted ? areaMirror()?.letGoes() : nil)
         familyCheckCount += 1
-        familyChecks[key] = accepted ? begun.map { AcceptedCheck(number: familyCheckCount, letGoes: $0) } : nil
+        if accepted { familyChecks[key] = begun.map { AcceptedCheck(number: familyCheckCount, letGoes: $0) } } else { familyChecks[key]?.latest = false }
     }
 
-    /* The latest check of a folder's family, while that ended accepted. */
+    /* The last check of a folder's family that ended accepted. */
     private func acceptedCheck(of workspaceId: String) -> AcceptedCheck? { familyGroup(of: workspaceId).flatMap { familyChecks[$0.lowercased()] } }
 
     /*

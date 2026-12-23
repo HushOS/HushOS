@@ -509,12 +509,13 @@ extension OnFakeDrive {
             #expect(mirror.workspaces().contains(folder))
         }
 
-        enum Refused: CaseIterable { case before, whileAsked, whileChecked }
+        enum Refused: CaseIterable { case before, whileAsked, whileChecked, beforeNoAnswer, unread }
 
         /*
          * The Files extension hears the family refused: between two pulls of the app, while the app asks for changes and there are
-         * none, or while the app's own check is on its way. Fails if the app goes on finding the folder's files, or marks them for
-         * the next launch, before a check of its own that began later was accepted.
+         * none, while the app's own check is on its way, or before one that gets no answer (`unread`: with no index made since).
+         * Fails if the app goes on finding the folder's files, or marks them for the next launch, before a check of its own that
+         * began later was accepted.
          */
         @Test(arguments: Refused.allCases) func aFamilyAnotherProcessRefusedIsClosedUntilTheNextCheck(refused: Refused) async throws {
             let family = try FamilyFixture()
@@ -531,7 +532,7 @@ extension OnFakeDrive {
                 server.holds = {
                     asked.note($0, of: folder)
                     let now = switch refused {
-                    case .before: false
+                    case .before, .beforeNoAnswer, .unread: false
                     case .whileAsked: asked.all.count == 1
                     case .whileChecked: $0.url?.path.contains("/rosters") == true
                     }
@@ -541,17 +542,52 @@ extension OnFakeDrive {
             }
             if refused == .before { mirror.letGo(of: [folder], rows: false) }
             if refused == .whileChecked { _ = await phone.sync.sync(family.summary) }
-            #expect(await vault.indexFamilyAreas([folder]).contains(family.fileId.lowercased()), "nobody is told")
+            if refused == .beforeNoAnswer || refused == .unread {
+                if refused == .unread { await vault.indexFamilyAreas([]) }
+                mirror.letGo(of: [folder], rows: false)
+                server.lock.withLock { server.rostersFail = true }
+                guard case .failed = await phone.sync.sync(family.summary) else { Issue.record("the check was answered: not the case tested"); return }
+                #expect(vault.areaLedger.isArea(workspaceId: folder), "the folder's keys went: not the case tested")
+            }
+            #expect(await vault.indexFamilyAreas([folder]).contains(family.fileId.lowercased()) || refused == .unread, "nobody is told")
             for _ in 0 ..< 2 {
                 #expect(await vault.familyIndexed().isEmpty)
                 #expect(!mirror.confirmed(folder))
                 _ = await vault.indexFamilyAreas([folder])
             }
-            server.lock.withLock { server.holds = nil }
+            server.lock.withLock { (server.holds, server.rostersFail) = (nil, false) }
             guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("the family wasn't accepted"); return }
             _ = await vault.indexFamilyAreas([folder])
             #expect(SearchHits.of(await vault.searchable(), query: "recipes").map(\.id) == [family.fileId])
             #expect(mirror.confirmed(folder))
+        }
+
+        /*
+         * Nobody refused the family; a check only got no answer. Its files stay found, and what the feed brings next is opened under
+         * the last accepted check, by the index there was or by one made since. Fails if a lost answer closes a family folder.
+         */
+        @Test(arguments: [false, true]) func aCheckWithoutAnAnswerClosesNothing(indexedAgain: Bool) async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            let phone = try await indexed(family, server, file: Self.mirrorFile())
+            defer { phone.done() }
+            let (vault, folder) = (phone.vault, family.workspaceId.lowercased())
+            server.lock.withLock { server.rostersFail = true }
+            guard case .failed = await phone.sync.sync(family.summary) else { Issue.record("the check was answered: not the case tested"); return }
+            #expect(SearchHits.of(await vault.searchable(), query: "recipes").map(\.id) == [family.fileId], "the lost answer closed it")
+            let tax = try FamilyFixture.node(id: try newId(kind: .node, scopeId: family.workspaceId).id, in: family.workspaceId, parent: family.docs.id,
+                                             parentKey: family.docsKey, key: try randomBytes(length: 32), kind: .file, name: "Tax return.pdf",
+                                             writer: family.creator, parentKeyEpoch: 2)
+            // Past the place in the feed the first pull read to.
+            for var node in [family.docs, tax] {
+                while (node.changeSeq ?? 0) < 20 { node = node.with() }
+                server.put(node)
+            }
+            if indexedAgain { await vault.indexFamilyAreas([]) }
+            _ = await vault.indexFamilyAreas([folder])
+            let pool = await vault.searchable()
+            #expect(SearchHits.of(pool, query: "recipes").map(\.id) == [family.fileId], "the next pull closed it")
+            #expect(SearchHits.of(pool, query: "tax").map(\.id) == [tax.id], "what came since wasn't opened")
         }
 
         enum Listed: CaseIterable { case before, after }
