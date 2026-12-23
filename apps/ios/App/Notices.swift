@@ -39,6 +39,8 @@ final class NoticeCenter {
 
     func show(_ text: String, undo: (() -> Void)? = nil, actionLabel: String = "Undo", important: Bool = false, untilRead: Bool = false,
               trueUntil: TrueUntil? = nil) {
+        // The words of one still unread say nothing new, unless either goes by itself once it isn't true any more.
+        if untilRead, trueUntil == nil, stack.unread.contains(where: { $0.text == text && $0.trueUntil == nil }) { return }
         let notice = Notice(text: text, undo: undo, actionLabel: actionLabel, important: important, untilRead: untilRead, trueUntil: trueUntil)
         withAnimation(.snappy) { stack.show(notice, stays: untilRead) }
         if untilRead { return }
