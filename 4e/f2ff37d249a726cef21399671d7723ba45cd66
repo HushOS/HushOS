@@ -1,0 +1,83 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyManage.kt
+  s_4677cab5ae2f49::t_5c7b72c2d96df7 1117-1118,1169,1188-1189
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyRemoval.kt
+  s_4677cab5ae2f49::t_f0a036dab6284f 5-9,15,19-20,502-503,578-582,594,605,609-618,627-630,637-638,656-669,672,716-717,720-727,729-796,798-852,973,975-976,980-981,997-998,1005-1006,1012-1031,1045,1053,1056-1064
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_e50835ca837937 238-239
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/GroupsApi.kt
+  s_4677cab5ae2f49::t_605247256378b0 151-152,154,177-178,249-259,270,507-509
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_4677cab5ae2f49::t_77162f6a145183 307-308,369-383,874-881
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_03ef1571b7f6b2 35,37,449-495,502,524-526,541-544,2279
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_0ff4a33a0cf9e3 92-97,99-100,103-115,961
+apps/android/app/src/test/kotlin/com/hushos/app/data/FamilyFixture.kt
+  s_4677cab5ae2f49::t_5825560cd80913 112,219-222,283-294,309,331,382,581-582
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyRemovalTest.kt
+  s_4677cab5ae2f49::t_9c3fd87ad2c9fc 6,88-93,254,281-482,635,1078
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/FamilyManageModelTest.kt
+  s_4677cab5ae2f49::t_394a7b50010deb 665-693
+apps/android/docs/families.md
+  s_4677cab5ae2f49::t_16b0f9aa191201 422,426-427,437-441
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_19eadca8d06c3c 513-515
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_4fe9ac5f63ca0d 127-128,996-1000,1012,1018-1056,1406,1441,1449-1467
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyDue.swift
+  s_4677cab5ae2f49::t_76559c8b14b352 9-10,44,91,94,99,127-128,137-138,140-141,144-149,163-164,178-384
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyManage.swift
+  s_4677cab5ae2f49::t_8741706a0b0bb5 71-74,98-99,985,1005-1007
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyRemoval.swift
+  s_4677cab5ae2f49::t_b49f38a3f236ef 394-395,423-426,445,455,460-469,477-479,597-603,605-608,610
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_4b194bc1553c4f 270-271
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/GroupsAPI+Manage.swift
+  s_4677cab5ae2f49::t_0be64fc9cbeacb 293-297
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/GroupsAPI.swift
+  s_4677cab5ae2f49::t_9b98ce94932567 125-126,183-184,216-225
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyDueTests.swift
+  s_4677cab5ae2f49::t_1e98a920ad4cee 100-205
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyManageStub.swift
+  s_4677cab5ae2f49::t_fa802b507f816b 49-54,160,166-195,346-350,589-590
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyRemovalTests.swift
+  s_4677cab5ae2f49::t_bf9d5429d9864f 452-502
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_4677cab5ae2f49::t_4a4270e7a4dea2 957,985-1000,1201-1202,1213,1289-1290,1589,1591,1689,1710,1712-1714,1723
+apps/ios/docs/families.md
+  s_4677cab5ae2f49::t_53fb2af07a33af 281,283-286,302
+apps/web/src/lib/families/departure.db.test.ts
+  s_4677cab5ae2f49::t_dc539e988abcab 7,232-240
+crates/hushos-core/docs/families.md
+  s_4677cab5ae2f49::t_2b4fb74a696591 777,783,807-819
+crates/hushos-core/src/groups/groups.rs
+  s_4677cab5ae2f49::t_d678c08d0f29a1 1881-1885
+crates/hushos-core/src/groups/roster_calls.rs
+  s_4677cab5ae2f49::t_a217cc38f7466f 35,43,63,101-106,213-236,690,699-707,833-851,941-994,996-1034,1145,1149,1188-1195,1197-1209,1211,1222,1258,1546-1574,1578,1592-1593,1603-1604,1633-1634,1666-1668
+crates/hushos-core/src/groups/roster_calls/removal.rs
+  s_4677cab5ae2f49::t_2a61026ac945b2 566-569,583,598,603-608,618,674-798
+crates/hushos-core/src/groups/roster_calls/tests.rs
+  s_4677cab5ae2f49::t_22c41172ed546f 466,494,504,1762,1890,2655-3057
+crates/hushos-core/tests/common/removal_calls.rs
+  s_4677cab5ae2f49::t_6143aa41e5e33f 286,319
+crates/hushos-core/tests/common/roster_calls.rs
+  s_4677cab5ae2f49::t_6ce9b365b80184 344,441
+docs/devices-design.md
+  s_4677cab5ae2f49::t_0ed9efa493a3cf 214-223
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4ef2ff37d249a726cef21399671d7723ba45cd66",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
