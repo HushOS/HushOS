@@ -72,7 +72,7 @@ test('a video plays to the end of its last track, not only as long as its pictur
 });
 
 test('a transport stream plays from where its clock starts', async () => {
-    const at = join(import.meta.dirname, '../../../../../e2e/fixtures/media/clip.mts');
+    const at = join(import.meta.dirname, '../../../../../e2e/fixtures/media/clip.m2ts');
     const length = await videoLength(new Blob([readFileSync(at)]));
     // Its last moment is at 3.6 seconds.
     expect(length).toBeGreaterThan(1.9);
