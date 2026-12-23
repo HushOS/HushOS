@@ -2246,6 +2246,28 @@ extension OnFakeDrive {
     }
 
     /*
+     * The app heard the refusal itself, and the drive is served again: a folder asked for while the workspace is still on its
+     * way doesn't take the drive for refused once more. Fails if the first sync after a fault at the server fails for it.
+     */
+    @Test func anAppsOwnRefusalIsHeardOnce() async throws {
+        let drive = try await openable()
+        let (feed, server) = (drive.feed, drive.feed.drive)
+        answers(drive, refusedBy: nil)
+        let app = try await launched(drive)
+        #expect(await app.buildCatalogue())
+        answers(drive, refusedBy: "feed")
+        await #expect(throws: DriveAPIError.self) { _ = try await app.now(UUID().uuidString, after: 0) }
+        answers(drive, refusedBy: nil)
+        let held = feed.hold(answerTo: "workspace")
+        let building = Task { await app.buildCatalogue() }
+        await held.arrived()
+        _ = await app.catalogueChildren(of: server.root)
+        held.release()
+        #expect(await building.value)
+        #expect(await listed(app) == feed.all)
+    }
+
+    /*
      * The thumbnails and the tags kept of a refused drive go with its rows; what is kept of a family's folder stays, and an
      * answer asked for before the refusal isn't kept after it. Fails if either is left behind, or the family's goes too.
      */
