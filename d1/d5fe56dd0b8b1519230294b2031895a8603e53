@@ -1,0 +1,49 @@
+DESIGN.md
+  s_4677cab5ae2f49::t_bf64c1a98ce0ed 344,347
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_0968f68a52c9b9 397
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_4677cab5ae2f49::t_36b9306c64920e 1398-1405
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Invite.kt
+  s_4677cab5ae2f49::t_139b8a32b76939 1-127
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_4677cab5ae2f49::t_682f79a63e22ec 37,135,220,273-274
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/InviteScreen.kt
+  s_4677cab5ae2f49::t_22a63b4fa92537 1-154
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_83697b0fbcd2c0 271-272,2900,2903-2921
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/Sizes.kt
+  s_4677cab5ae2f49::t_1ea0f8acbae66d 1-27
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/InviteTest.kt
+  s_4677cab5ae2f49::t_f43df186fb6c2f 1-82
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_4b001dd4974ea2 275
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_90942bed71c421 94-95,173
+apps/ios/App/Account/InviteView.swift
+  s_4677cab5ae2f49::t_1cf55fcdada86d 1-139
+apps/ios/App/Account/SettingsPages.swift
+  s_4677cab5ae2f49::t_93f132f8bb78dd 12
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_7f4bcb9db82a02 496-497,1009,1018,1029-1031,1038,1051,1066
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Invite.swift
+  s_4677cab5ae2f49::t_a3974ee71394ac 1-169
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/InviteTests.swift
+  s_4677cab5ae2f49::t_19edd3d349e792 1-75
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d1d5fe56dd0b8b1519230294b2031895a8603e53",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
