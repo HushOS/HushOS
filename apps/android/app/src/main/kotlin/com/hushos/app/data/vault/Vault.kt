@@ -1720,11 +1720,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
                     // with the keys the stopped share had, so the rotation stays owed. Only a deletion lets it go.
                     val gone = try {
                         deletedForGood(nodeId)
-                    } catch (unclear: Exception) {
-                        // Of the drive, the session or this version, it is every item's, and of one in the Trash there is nothing to say.
-                        // Of this item alone, it holds up no other.
-                        if (unclear is DriveRefused || unclear is NotAuthenticated || Problems.refusedAsOld(unclear) || (unclear as? ApiError)?.code == "trashed") throw unclear
-                        stuck = stuck ?: unclear
+                    } catch (said: Exception) {
+                        // The server's answer about this item, or none, holds up no other. This version refused is every item's, of one
+                        // in the Trash there is nothing to say, and anything else (a refused drive, a sign-out) ends the run.
+                        val unclear = said is Unreachable || (said is ApiError && said.code != "trashed" && !Problems.refusedAsOld(said))
+                        if (!unclear) throw said
+                        stuck = stuck ?: said
                         false
                     }
                     if (gone) pending.remove(ws, nodeId)

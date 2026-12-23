@@ -198,7 +198,8 @@ class StoppedAccessTest {
      * its own word that there is none, from a drive it serves, lets go of the change; any other answer leaves it owed. Fails if
      * another 404, a refused drive, an error or no answer forgets it: a stopped share's key would still open the file. A note
      * waits for new keys too, and has them in the same run, whatever was said of the file: fails if one item holds up the rest.
-     * Only a refused drive ends the run, and goes from this phone as wherever that is heard: fails if its keys stay.
+     * A session that is over ends the run, and so does a refused drive, which goes from this phone as wherever that is heard:
+     * fails if its keys stay.
      */
     @Test fun anOwedKeyChangeGoesWithItsFile() = owedAfter("gone", stays = false)
     @Test fun anOwedKeyChangeStaysWhileTheDriveIsRefused() = owedAfter("refused", stays = true)
@@ -209,6 +210,7 @@ class StoppedAccessTest {
     @Test fun anOwedKeyChangeStaysWithoutAnAnswer() = owedAfter("no answer", stays = true)
     @Test fun anOwedKeyChangeStaysAfterANoAboutTheSession() = owedAfter("feed 403", stays = true)
     @Test fun anOwedKeyChangeStaysAfterTooManyRequests() = owedAfter("feed 429", stays = true)
+    @Test fun everyOwedKeyChangeStaysOnceTheSessionIsOver() = owedAfter("feed 401", stays = true)
     @Test fun anOwedKeyChangeOfAFolderElsewhereStays() = owedAfter("there", stays = true, folder = true)
     @Test fun anOwedKeyChangeOfAFileElsewhereStays() = owedAfter("there", stays = true)
 
@@ -234,10 +236,11 @@ class StoppedAccessTest {
                     .put("folder", server.node(server.root).json()).put("ancestors", org.json.JSONArray()).put("children", org.json.JSONArray().put(server.node(notes).json())).put("nextCursor", JSONObject.NULL)
                 segments.last() == "changes" && answer == "refused" -> no("This workspace does not exist.", "not-found")
                 segments.last() == "changes" && answer == "feed 403" && ++feedAsked == 1 -> 403 to JSONObject().put("message", "This needs your second step.").put("code", "forbidden")
+                segments.last() == "changes" && answer == "feed 401" && ++feedAsked == 1 -> 401 to JSONObject().put("message", "Sign in.")
                 segments.last() == "changes" && answer == "feed 429" && ++feedAsked == 1 -> 429 to JSONObject().put("message", "Too many requests.")
                 segments.getOrNull(2) != item || answer == "there" -> null
                 else -> when (answer) {
-                    "gone", "refused", "feed 403", "feed 429" -> gone
+                    "gone", "refused", "feed 401", "feed 403", "feed 429" -> gone
                     "served again" -> if (++asked <= 2) gone else null
                     "no words" -> no(null)
                     "other words" -> no("Not found.")
@@ -249,10 +252,10 @@ class StoppedAccessTest {
         if (answer == "no answer") server.dropReply = { _, path -> path.contains(item) }
         try { runCatching { next.finishRotations() } } finally { server.extraRoutes = null; server.dropReply = null }
         val refused = answer == "refused"
-        assertEquals(listOfNotNull(item.takeIf { stays }, note.takeIf { refused }).map { server.workspace to it }, owed())
+        assertEquals(listOfNotNull(item.takeIf { stays }, note.takeIf { refused || answer == "feed 401" }).map { server.workspace to it }, owed())
         assertEquals("keys of the drive left", !refused, next.nodes.key(server.workspace, server.root) != null)
         if (!stays) return
-        assertEquals(if (refused) 2 else 1, vault().also { it.buildCatalogue() }.finishRotations())
+        assertEquals(if (refused || answer == "feed 401") 2 else 1, vault().also { it.buildCatalogue() }.finishRotations())
         assertEquals(emptyList<Pair<String, String>>(), owed())
     }
 
