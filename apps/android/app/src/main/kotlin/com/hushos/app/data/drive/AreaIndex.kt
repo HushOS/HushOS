@@ -291,17 +291,17 @@ internal class AreaHeld(val open: List<Opened>, val shut: List<NodeView>)
 
 /*
  * The folder as the server has it: its feed read to the end now, by a pull that began under an accepted check of the family.
- * Never what was only kept. Null when it can't be said, a row that is on its way among it.
+ * Never what was only kept. Null when it can't be said.
  */
 internal fun Vault.areaHeld(workspaceId: String, groupId: String): AreaHeld? = synchronized(areaIndexLock) {
     val index = areaNow(workspaceId, groupId)
     if (!stands(index) || index.check == null) return null
     val (open, shut) = listOf(Standing.LIVE, Standing.TRASHED, Standing.IN_TRASH, Standing.WAITING).flatMap(index.feed::all)
-        .filter { !removed(index.workspaceId, it) }.partition { nodes.row(index.workspaceId, it) != null && !waits(index, it) }
+        .partition { nodes.row(index.workspaceId, it) != null && !waits(index, it) }
     val kept = familyMirror.bodies(index.workspaceId, shut)
     AreaHeld(
         open.map { nodes.row(index.workspaceId, it) ?: return null },
-        shut.map { id -> kept[id]?.takeIf { it.first == index.feed.place(id)?.changeSeq }?.let { NodeView.from(JSONObject(it.second)) } ?: return null },
+        shut.map { id -> kept[id]?.let { NodeView.from(JSONObject(it.second)) } ?: return null },
     )
 }
 

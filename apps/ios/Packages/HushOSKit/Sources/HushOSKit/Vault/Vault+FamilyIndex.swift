@@ -360,14 +360,14 @@ extension Vault {
     /*
      * What a family folder holds as the server has it, in the Trash and inside it too: the rows open here, and those that
      * aren't, nil for one this app can't read. Its feed is read to the end now, under a check this process saw accepted; never
-     * what was only kept. Nil when it can't be said, a row that is on its way among it.
+     * what was only kept. Nil when it can't be said.
      */
     func areaHeld(_ workspaceId: String) async throws -> (open: [Opened], shut: [NodeView?])? {
         _ = try await pullArea(workspaceId)
         guard isFamilyWorkspace(workspaceId), let index = areaIndexes[workspaceId], index.pulled else { return nil }
         let ids = [HushOSClient.Standing.live, .trashed, .inTrash, .waiting].flatMap { index.feed.all(standing: $0) }
         var open: [Opened] = [], shut: [String] = []
-        for id in ids where !removedRows.contains(NodeRef(workspaceId: workspaceId, nodeId: id)) {
+        for id in ids {
             if !waits(index, workspaceId, id), let row = trustedRow(NodeRef(workspaceId: workspaceId, nodeId: id)) { open.append(row) } else { shut.append(id) }
         }
         let decoder = JSONDecoder()
@@ -375,10 +375,7 @@ extension Vault {
         for start in stride(from: 0, to: shut.count, by: Self.bodiesAtOnce) {
             let part = Array(shut[start ..< min(start + Self.bodiesAtOnce, shut.count)])
             guard let kept = areaMirror()?.bodies(workspaceId, part) else { return nil }
-            for id in part {
-                guard let row = kept[id], row.changeSeq == index.feed.place(id: id)?.changeSeq else { return nil }
-                rows.append(row.body.flatMap { try? decoder.decode(NodeView.self, from: $0) })
-            }
+            rows += part.map { id in kept[id]?.body.flatMap { try? decoder.decode(NodeView.self, from: $0) } }
         }
         return (open, rows)
     }
