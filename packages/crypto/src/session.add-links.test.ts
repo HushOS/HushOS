@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { createDeviceKey, rememberAccountKey } from './account/device';
 import { createIdentity, publicIdentity } from './account/identity';
@@ -31,7 +32,7 @@ const [FOLDER, LINK, OTHER_LINK, NODE, VERSION, REPORT] = [1, 2, 3, 4, 5, 6].map
     string,
 ];
 const PASSWORD = 'a password for senders';
-const bytes = (count: number) => crypto.getRandomValues(new Uint8Array(count));
+const bytes = (count: number) => new Uint8Array(randomBytes(count));
 const { fingerprint: _, ...photo } = UNKNOWN_PHOTO;
 
 /* The store: what a page PUTs, by address, and what a device reads of it. */
@@ -112,7 +113,6 @@ async function maker(userId = USER) {
         ],
     });
     const folder = {
-        id: FOLDER,
         parentId: WS,
         parentKeyEpoch: 1,
         keyEpoch: 1,
@@ -121,7 +121,7 @@ async function maker(userId = USER) {
     };
     const folderKey = await openNodeKey(
         decode(nodes[0]!.keyEnvelope),
-        await openWorkspaceKey(root, userId, WS, grant),
+        await openWorkspaceKey(root, userId, grant),
         { workspaceId: WS, nodeId: FOLDER, parentId: WS, parentKeyEpoch: 1, keyEpoch: 1 },
     );
     return { call, device, folder, folderKey, identity, deviceKey, bundle };

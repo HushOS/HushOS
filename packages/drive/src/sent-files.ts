@@ -13,6 +13,7 @@ import {
     partUrls,
     requireMadeFor,
     TOKEN_PATTERN,
+    type Unproven,
 } from './server';
 import { objectKey, primaryStore } from './storage';
 
@@ -102,7 +103,7 @@ export function requireOpen(status: string) {
 export async function beginSentFile(
     token: string,
     address: string,
-    input: SendFileInput,
+    input: Unproven<SendFileInput, 'objectIdSeed'>,
 ): Promise<SentFileBegun> {
     const visit = await visiting(token, address, input.ticket);
     const found = await sentFilesRepository.visitedLink(visit);

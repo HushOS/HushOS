@@ -38,6 +38,7 @@ import {
     requireMember,
     stale,
     TOKEN_PATTERN,
+    type Unproven,
     tooDeep,
     trashed,
 } from './server';
@@ -109,7 +110,7 @@ export async function createAddLink(
     userId: string,
     workspaceId: string,
     nodeId: string,
-    input: AddLinkInput,
+    input: Unproven<AddLinkInput, 'linkIdSeed'>,
 ) {
     requireMadeFor(workspaceId, [{ kind: 'link', id: input.linkId, seed: input.linkIdSeed }]);
     await requireMember(userId, workspaceId);
