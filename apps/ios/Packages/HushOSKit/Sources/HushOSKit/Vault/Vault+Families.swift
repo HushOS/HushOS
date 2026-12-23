@@ -324,13 +324,33 @@ extension Vault {
         TemporaryCopies.forgetShareWorkspaces(workspaces, session: copySession)
         // The sealed thumbnails kept of them, in one step with their forget generation: one still on its way is refused
         // where it would be kept (`sealedThumbnail`). Not at a proof, where the folder stays and its pictures are its own.
-        if lettingGo { copySession.whileOpen { TemporaryCopies.letGo(workspaces); for store in [mirror, areaMemory] { store?.letGo(of: workspaces, rows: rows) } } }
+        if lettingGo {
+            let went = copySession.whileOpen { TemporaryCopies.letGo(workspaces); return letGoRows(workspaces, rows: rows) }
+            if rows, let went { if went { rowsOwed.subtract(workspaces) } else { rowsOwed.formUnion(workspaces) } }
+        }
         evictedRows.formUnion(gone.union(kept))
         forgetParents(gone)
         // A zip open from any of it (a family's file, a share's, a copy kept here, found by its node when its record
         // predates its workspace's) closes now: a let-go here, the proof's own call otherwise (noteFamilyWorkspaces).
         if lettingGo { ArchiveSessions.closeFamily(Array(workspaces), nodes: gone.union(kept), session: copySession) }
         return gone.union(kept)
+    }
+
+    private func letGoRows(_ workspaces: Set<String>, rows: Bool) -> Bool {
+        [mirror, areaMemory].compactMap(\.self).reduce(true) { $1.letGo(of: workspaces, rows: rows) && $0 }
+    }
+
+    /*
+     * Whether no sealed row of these family folders is left in the mirror by a let-go that failed there, which is tried once
+     * more. Asked before the record that names them goes: without it nothing would find those rows again.
+     */
+    func rowsGone(_ ids: some Collection<String>) -> Bool {
+        let owed = rowsOwed.intersection(ids.map { $0.lowercased() })
+        guard !owed.isEmpty else { return true }
+        // An ended session deletes nothing: what is there now may be the next one's.
+        guard copySession.whileOpen({ letGoRows(owed, rows: true) }) != false else { return false }
+        rowsOwed.subtract(owed)
+        return true
     }
 
     /* Whether a workspace is a family folder (as far as this session knows). */

@@ -19,19 +19,28 @@ struct AreaIndex: Sendable {
     var pulled = false
     /* The rows this index filed, lowercased: live or not, they are answered only while their row is held from the ledger. */
     var ids: Set<String> = []
-    /* Rows that didn't open when they came (their folder not opened yet, a key the ledger holds back): tried again at each pull. */
-    var waiting: [String: NodeView] = [:]
+    /*
+     * Rows the feed has as they are now and that isn't opened here, lowercased: it didn't open (yet), the copy no longer had
+     * it, or its folder is gone or not here. What is held of one says how it was before, so it answers nothing; where it is
+     * now is the feed's to say (`Feed.place`). Each is asked for again with every later pull.
+     */
+    var waiting: Set<String> = []
+    /*
+     * What changed, and what was said to be deleted, since the feed was last read to its end: judged once it is again. Halfway,
+     * a folder may be gone and what was moved out of it still inside.
+     */
+    var heard: Set<String> = []
+    var deleted: Set<String> = []
     /* What pulls changed and no `indexFamilyAreas` returned yet: a kept copy's look pulls this feed too. */
     var untold: Set<String> = []
-    /* When the last pull that read it whole, to its head, began asking: what the folder held before then is in here. */
+    /* When the last pull that read it to its head began asking: what the folder held before then is in here, opened or not. */
     var asked: ContinuousClock.Instant?
 }
 
-/* What a session of a family folder's feed came to: its report, the rows it handed to open in order, what it heard deleted, and where the copy stands. */
+/* What a session of a family folder's feed came to: its report, the rows it handed to open in order, and where the copy stands. */
 private struct AreaReading {
     var report: SyncReport
     var handed: [OpenRow]
-    var deleted: Set<String>
     var at: MirrorState
 }
 
@@ -56,13 +65,13 @@ extension Vault {
     }
 
     /*
-     * Whether each of these family folders was read to its feed's head by a pass that asked after `since`, and none of them
-     * holds `id` as a row that didn't open: an item not found then isn't in them.
+     * Whether each of these family folders was read to its feed's head by a pass that asked after `since`, and none of them has
+     * `id`: not as a row that didn't open, nor as one whose folder isn't here.
      */
     public func areasRead(_ workspaceIds: [String], since: ContinuousClock.Instant, for id: String) -> Bool {
         workspaceIds.map { $0.lowercased() }.allSatisfy { workspaceId in
             guard isFamilyWorkspace(workspaceId), let index = areaIndexes[workspaceId], let asked = index.asked else { return false }
-            return asked >= since && index.waiting[id.lowercased()] == nil
+            return asked >= since && index.feed.place(id: id.lowercased()) == nil
         }
     }
 
@@ -89,26 +98,24 @@ extension Vault {
         let building = start.pulled ? nil : FamilyMarks.marks.beginInterval("Build family index", id: FamilyMarks.marks.makeSignpostID())
         var built = "failed"
         defer { if let building { FamilyMarks.marks.endInterval("Build family index", building, "\(built, privacy: .public)") } }
-        feed.reopen(ids: start.waiting.values.map(\.id))
-        var touched: Set<String> = []
+        feed.reopen(ids: Array(start.waiting))
         while true {
             guard let read = try await readArea(workspaceId, token, from: feed, mirror, letGoes) else { return [] }
-            touched.formUnion(drop(read, of: workspaceId))
             guard read.report.reachedHead else {
                 feed.reopen(ids: read.handed.map(\.id))
                 if let failure = read.report.failure { throw Self.error(of: failure, thrown: nil) }
                 continue
             }
             if building != nil { FamilyMarks.marks.emitEvent("Family feed read", "\(read.handed.count) rows to open") }
-            let opened = try openArea(read.handed, of: workspaceId, from: feed, mirror)
-            touched.formUnion(opened.touched)
+            var touched = settle(read, of: workspaceId)
+            touched.formUnion(try openArea(read.handed, of: workspaceId, from: feed, mirror))
             guard let index = areaIndexes[workspaceId] else { return [] }
             areaIndexes[workspaceId]?.pulled = true
-            if opened.whole { areaIndexes[workspaceId]?.asked = asked }
+            areaIndexes[workspaceId]?.asked = asked
             built = "\(index.ids.count) rows, \(index.waiting.count) waiting"
             // What the next launch may draw from this copy before it asks: only under a top folder that opened.
             if let check, check == acceptedCheck(of: workspaceId), index.ids.contains(where: { id in
-                index.waiting[id] == nil && trustedRow(NodeRef(workspaceId: workspaceId, nodeId: id)).map { $0.node.parentId == nil } == true
+                !waits(index, workspaceId, id) && trustedRow(NodeRef(workspaceId: workspaceId, nodeId: id)).map { $0.node.parentId == nil } == true
             }) { _ = copySession.whileOpen { mirror.confirm(workspaceId, at: read.at, letGoes: letGoes) } }
             return touched
         }
@@ -120,7 +127,8 @@ extension Vault {
      */
     private func readArea(_ workspaceId: String, _ token: UUID, from feed: HushOSClient.Feed, _ mirror: Mirror, _ letGoes: Int) async throws -> AreaReading? {
         var handed: [OpenRow] = []
-        var deleted: Set<String> = []
+        // The deletions the page just handed over names. They count once the feed went on from it: a page it refused says nothing.
+        var named: Set<String> = []
         var at = MirrorState(generation: 0, cursor: 0, whole: false, fillingFrom: nil)
         var ended = false
         defer {
@@ -133,6 +141,11 @@ extension Vault {
         var step = try feed.begin()
         while true {
             guard areaIndexes[workspaceId]?.token == token, isFamilyWorkspace(workspaceId) else { return nil }
+            switch step {
+            case .commit, .ask: heardDeleted(&named, of: workspaceId)
+            case .finished(let report) where report.reachedHead: heardDeleted(&named, of: workspaceId)
+            default: break
+            }
             switch step {
             case .readState:
                 let state = mirror.state(workspaceId)
@@ -147,7 +160,7 @@ extension Vault {
                     continue
                 }
                 heard(kept: page.kept, replaced: page.replaced, head: page.head, of: workspaceId)
-                deleted.formUnion(page.changes.lazy.filter { $0.kind == "tombstone" }.compactMap { $0.nodeId?.lowercased() })
+                named = Set(page.changes.lazy.filter { $0.kind == "tombstone" }.compactMap { $0.nodeId?.lowercased() })
                 step = try feed.answer(answer: .page(body))
             case .commit(let batch):
                 // Under the copies' lock while the session stands, as the own drive's: an account's end comes before or after it.
@@ -170,86 +183,118 @@ extension Vault {
                 step = try feed.answer(answer: .opened(failed: []))
             case .finished(let report):
                 ended = true
-                return AreaReading(report: report, handed: handed, deleted: deleted, at: at)
+                areaIndexes[workspaceId]?.heard.formUnion(report.changes.lazy.map { $0.id.lowercased() })
+                return AreaReading(report: report, handed: handed, at: at)
             }
         }
     }
 
-    /* What a session says went, or can't be placed as it is now, let go of; every id that changed. */
-    private func drop(_ read: AreaReading, of workspaceId: String) -> Set<String> {
+    private func heardDeleted(_ named: inout Set<String>, of workspaceId: String) {
+        areaIndexes[workspaceId]?.deleted.formUnion(named)
+        named = []
+    }
+
+    /*
+     * The feed read to its end: what changed since it last was, judged as it is now; every id that changed. What is deleted
+     * goes; every row newer than the one held here answers nothing until it is opened.
+     */
+    private func settle(_ read: AreaReading, of workspaceId: String) -> Set<String> {
         guard var index = areaIndexes[workspaceId] else { return [] }
         var touched: Set<String> = []
-        func letGo(_ id: String) {
-            index.ids.remove(id)
-            index.waiting[id] = nil
-            touched.insert(id)
+        func behind(_ id: String, _ change: UInt64) {
+            guard heldChange(workspaceId, id) < change else { return }
+            if index.waiting.insert(id).inserted { touched.insert(id) }
         }
-        for change in read.report.changes {
-            let id = change.id.lowercased()
-            let ref = NodeRef(workspaceId: workspaceId, nodeId: id)
-            let held = opened[ref]?.node.changeSeq.map { UInt64(clamping: $0) }
-            guard let now = change.now else {
-                // Left out by a refill, which names no deletion: one changed after where the feed stands (a write landing
-                // meanwhile) can't be judged by that yet, and the next pull brings it.
-                if !read.deleted.contains(id) {
-                    if let held, held > read.at.cursor { continue }
-                    remove(ref)
-                    omittedRows.insert(ref)
-                }
-                letGo(id)
+        for id in index.heard.union(index.deleted) {
+            if let now = index.feed.place(id: id) {
+                touched.insert(id)
+                behind(id, now.changeSeq)
                 continue
             }
-            // In a folder that is gone or not here, and what is held says where it was before.
-            if now.standing == .gone || now.standing == .waiting, held != now.changeSeq { letGo(id) }
+            let ref = NodeRef(workspaceId: workspaceId, nodeId: id)
+            if index.deleted.contains(id) {
+                remove(ref)
+                omittedRows.remove(ref)
+            } else {
+                // Left out by a refill, which names no deletion: one changed after where the feed stands (a write landing
+                // meanwhile) can't be judged by that yet, and the next pull brings it.
+                if let held = opened[ref]?.node.changeSeq, UInt64(clamping: held) > read.at.cursor { continue }
+                remove(ref)
+                omittedRows.insert(ref)
+            }
+            index.ids.remove(id)
+            index.waiting.remove(id)
             touched.insert(id)
         }
-        for id in read.deleted {
-            let ref = NodeRef(workspaceId: workspaceId, nodeId: id)
-            letGo(id)
-            remove(ref)
-            omittedRows.remove(ref)
-        }
+        index.heard = []
+        index.deleted = []
+        for row in read.handed { behind(row.id.lowercased(), row.changeSeq) }
         index.untold.formUnion(touched)
         areaIndexes[workspaceId] = index
         return touched
     }
 
+    /* The change of the row the ledger opened here; 0 with none. */
+    private func heldChange(_ workspaceId: String, _ id: String) -> UInt64 {
+        UInt64(clamping: trustedRow(NodeRef(workspaceId: workspaceId, nodeId: id))?.node.changeSeq ?? 0)
+    }
+
+    /* Whether what is held of a row says how it was before: the feed has it newer, not opened here. A write from here may have moved it on since. */
+    func waits(_ index: AreaIndex, _ workspaceId: String, _ id: String) -> Bool {
+        guard index.waiting.contains(id) else { return false }
+        return index.feed.place(id: id).map { heldChange(workspaceId, id) < $0.changeSeq } ?? true
+    }
+
+    /* Whether where a family folder's row is can't be told from what is held: it, or a folder above it, is newer in the feed. */
+    public func unplaced(_ ref: NodeRef) -> Bool {
+        guard isFamilyWorkspace(ref.workspaceId), let index = areaIndexes[ref.workspaceId] else { return false }
+        var at: String? = ref.nodeId
+        for _ in 0 ..< 256 {
+            guard let id = at else { return false }
+            if waits(index, ref.workspaceId, id) { return true }
+            at = trustedRow(NodeRef(workspaceId: ref.workspaceId, nodeId: id))?.node.parentId?.lowercased()
+        }
+        return false
+    }
+
     /*
-     * The rows a session handed, each after its folder, opened through the ledger from this phone's copy: one that won't open
-     * (no key for its folder yet) waits. Every id that changed by it: a row that didn't open is one too, as the row it
-     * replaces is no longer answered (`familyIndexed`). `whole`: the copy still had each as it was handed.
+     * The rows a session handed, each after its folder, opened through the ledger from this phone's copy; every id that
+     * changed by it. One that won't open (no key for its folder yet), or that another process has moved on, waits. Ended
+     * before the last one, all of them are handed again.
      */
-    private func openArea(_ rows: [OpenRow], of workspaceId: String, from feed: HushOSClient.Feed, _ mirror: Mirror) throws -> (touched: Set<String>, whole: Bool) {
-        guard var index = areaIndexes[workspaceId] else { return ([], false) }
+    private func openArea(_ rows: [OpenRow], of workspaceId: String, from feed: HushOSClient.Feed, _ mirror: Mirror) throws -> Set<String> {
+        guard var index = areaIndexes[workspaceId] else { return [] }
         guard let bodies = rows.isEmpty ? [:] : mirror.bodies(workspaceId, rows.map(\.id)) else {
             feed.reopen(ids: rows.map(\.id))
             throw DriveAPIError.transport("HushOS couldn't read this phone's copy of your drive. Try again.")
         }
         let decoder = JSONDecoder()
         var touched: Set<String> = []
-        var whole = true
         for row in rows {
-            guard let kept = bodies[row.id], kept.changeSeq == row.changeSeq, let body = kept.body, let node = try? decoder.decode(NodeView.self, from: body) else {
-                // Another process has moved it on: this one's next pull brings it as it is then.
-                feed.reopen(ids: [row.id])
-                whole = false
+            let id = row.id.lowercased()
+            guard let kept = bodies[row.id], kept.changeSeq == row.changeSeq, let body = kept.body,
+                  let node = try? decoder.decode(NodeView.self, from: body), (try? open(node)) != nil else {
+                index.waiting.insert(id)
                 continue
             }
-            let id = row.id.lowercased()
-            let waited = index.waiting.removeValue(forKey: id)
-            do {
-                _ = try open(node)
-                omittedRows.remove(node.ref)
-                index.ids.insert(id)
-                touched.insert(id)
-            } catch {
-                index.waiting[id] = node
-                if waited != node { touched.insert(id) }
-            }
+            omittedRows.remove(node.ref)
+            let added = index.ids.insert(id).inserted
+            if index.waiting.remove(id) != nil || added { touched.insert(id) }
         }
         index.untold.formUnion(touched)
         areaIndexes[workspaceId] = index
-        return (touched, whole)
+        return touched
+    }
+
+    /* The live rows of a family folder that came and don't open here. One another process has moved on is only on its way. */
+    func unopened(_ workspaceId: String) -> [NodeView] {
+        guard let index = areaIndexes[workspaceId], !index.waiting.isEmpty else { return [] }
+        let live = index.waiting.compactMap { id in index.feed.place(id: id).flatMap { $0.standing == .live ? (id, $0.changeSeq) : nil } }
+        let decoder = JSONDecoder()
+        let bodies = areaMirror()?.bodies(workspaceId, live.map(\.0)) ?? [:]
+        return live.compactMap { id, change in
+            bodies[id].flatMap { $0.changeSeq == change ? $0.body : nil }.flatMap { try? decoder.decode(NodeView.self, from: $0) }
+        }
     }
 
     /* The mirror the family folders are kept in; with none on this phone (its disk refused it), one in memory for the run. */
@@ -292,26 +337,27 @@ extension Vault {
         for (workspaceId, index) in areaIndexes {
             var live: [String: Bool] = [:]
             func held(_ id: String) -> Opened? { trustedRow(NodeRef(workspaceId: workspaceId, nodeId: id)) }
-            /* The newer row of it that came and didn't open here: where it is, and whether it's in the Trash, is that one's to say. */
-            func newer(than row: NodeView) -> NodeView? { index.waiting[row.id.lowercased()].flatMap { row.isOlder(than: $0) ? $0 : nil } }
-            func isLive(_ row: NodeView, depth: Int) -> Bool {
-                let id = row.id.lowercased()
+            /* Where it is, and whether it's in the Trash, is the newer row's to say where one came and didn't open here. */
+            func isLive(_ id: String, depth: Int) -> Bool {
                 if let known = live[id] { return known }
-                let now = newer(than: row) ?? row
-                var value = now.trashedAt == nil && depth < 256
-                if value, let parent = now.parentId { value = held(parent).map { isLive($0.node, depth: depth + 1) } ?? false }
+                let now = waits(index, workspaceId, id) ? index.feed.place(id: id) : nil
+                let row = held(id)?.node
+                var value = depth < 256
+                    && (waits(index, workspaceId, id) ? now?.standing == .live || now?.standing == .inTrash : row.map { $0.trashedAt == nil } ?? false)
+                if value, let parent = now.map(\.parent) ?? row?.parentId { value = isLive(parent.lowercased(), depth: depth + 1) }
                 live[id] = value
                 return value
             }
-            for id in index.ids { if let item = held(id), newer(than: item.node) == nil, isLive(item.node, depth: 0) { out.append(item) } }
+            for id in index.ids { if let item = held(id), isLive(id, depth: 0), !waits(index, workspaceId, id) { out.append(item) } }
         }
         return out
     }
 
     /* A family folder row's parent, by id alone, from the indexes: Recent's walk up through folders it holds. */
     func familyParent(of id: String) -> String? {
-        for workspaceId in areaIndexes.keys {
-            if let row = trustedRow(NodeRef(workspaceId: workspaceId, nodeId: id)) { return row.node.parentId }
+        for (workspaceId, index) in areaIndexes {
+            guard let row = trustedRow(NodeRef(workspaceId: workspaceId, nodeId: id)) else { continue }
+            return waits(index, workspaceId, id.lowercased()) ? index.feed.place(id: id.lowercased())?.parent : row.node.parentId
         }
         return nil
     }

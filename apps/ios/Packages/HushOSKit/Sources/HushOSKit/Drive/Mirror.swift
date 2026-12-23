@@ -528,11 +528,14 @@ final class Mirror {
     /*
      * A family's folders let go of: their thumbnails go, and nothing asked for before is kept after, in any process. Their rows
      * go too, unless the family is only refused (`rows` false): what this phone holds of it stays, no longer confirmed, until a
-     * check accepts it again. All of it or none, and whether it did.
+     * check accepts it again. All of it or none, and whether none of it is left. Nothing is touched where another process
+     * wiped the store: what it holds since is the next account's.
      */
     @discardableResult
     func letGo(of workspaces: Set<String>, rows: Bool = true) -> Bool {
         transaction {
+            guard let unwiped = unwiped() else { return false }
+            guard unwiped else { return true }
             addWhose()
             addConfirmed()
             return Set(workspaces.map { $0.lowercased() }).allSatisfy { id in

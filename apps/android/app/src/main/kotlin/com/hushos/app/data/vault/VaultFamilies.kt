@@ -459,7 +459,8 @@ internal fun Vault.forgetWorkspaces(ids: Collection<String>, words: String = Fam
         FamilyCopies.delete(context.cacheDir, context.filesDir, theirs)
         // The sealed thumbnails and rows kept of them too: what is still on its way finds the count moved and is not kept
         // (Vault.thumbnail, FamilyMirror.commit).
-        runCatching { familyMirror.letGo(theirs, rows) }
+        val went = runCatching { familyMirror.letGo(theirs, rows) }.isSuccess
+        if (rows) theirs.map { it.lowercase() }.let { if (went) rowsOwed.removeAll(it.toSet()) else rowsOwed.addAll(it) }
         for (id in theirs) gone.addAll(nodes.forgetWorkspace(id))
         // Its zips, idle ones included, revoked in the same step as the count (by node too: a kept zip known only by
         // its node), and closed below, outside the lock: their keys don't wait for a next call to find the count moved.
@@ -469,6 +470,17 @@ internal fun Vault.forgetWorkspaces(ids: Collection<String>, words: String = Fam
     forgetParents(gone)
     if (theirs.isNotEmpty()) familyState.revoked()
     return gone
+}
+
+/*
+ * Whether no sealed row of these family folders is left in the mirror by a let-go that failed there, which is tried once
+ * more. Asked before the record that names them goes: without it nothing would find those rows again.
+ */
+internal fun Vault.rowsGone(ids: Collection<String>): Boolean = synchronized(familyCopiesLock) {
+    val owed = ids.map { it.lowercase() }.filter { it in rowsOwed }
+    // An ended session deletes nothing: what is there now may be the next one's.
+    if (owed.isEmpty() || closed) return true
+    runCatching { familyMirror.letGo(owed) }.onSuccess { rowsOwed.removeAll(owed.toSet()) }.isSuccess
 }
 
 /*

@@ -401,6 +401,8 @@ public actor Vault {
     var familyWorkspaces: Set<String> = []
     /* Each family folder's index for search and Recent (Vault+FamilyIndex), by lowercased workspace: for the session; its rows are in the mirror. */
     var areaIndexes: [String: AreaIndex] = [:]
+    /* Family folders let go of whose sealed rows the mirror couldn't delete yet (`rowsGone`). */
+    var rowsOwed: Set<String> = []
     /* A pull of a family folder's feed under way, by workspace, with who waits for its turn. */
     var areaTurns: [String: [CheckedContinuation<Void, Never>]] = [:]
     /* The family folders' mirror where this phone has none on its disk. */

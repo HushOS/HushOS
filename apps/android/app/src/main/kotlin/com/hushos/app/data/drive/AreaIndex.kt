@@ -1,5 +1,6 @@
 package com.hushos.app.data.drive
 
+import android.database.sqlite.SQLiteException
 import com.hushos.app.data.platform.FamilyMarks
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
@@ -34,22 +35,29 @@ internal class AreaIndex(val workspaceId: String, val groupId: String, val epoch
     /* Node id to the workspace its row is kept under (the feed's own spelling of it). */
     val ids = ConcurrentHashMap<String, String>()
     /*
-     * Rows the feed brought that didn't open yet (a key not held, or a folder above that didn't open either), tried again
-     * parents first with every later pull: the cursor has passed them.
+     * Rows the feed has as they are now and that isn't opened here: it didn't open (yet), the copy no longer had it, or its
+     * folder is gone or not here. What is held of one says how it was before, so it answers nothing; where it is now is the
+     * feed's to say (`Feed.place`). Each is asked for again with every later pull: the cursor has passed them.
      */
-    val pending = ConcurrentHashMap<String, NodeView>()
+    val pending: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /* Nodes the feed said were deleted for good, to this index: one from an earlier launch is only left out of `ids`. */
     val tombstones: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /*
+     * What changed, and what was said to be deleted, since the feed was last read to its end: judged once it is again. Halfway,
+     * a folder may be gone and what was moved out of it still inside. Under `areaIndexLock`, as every pull.
+     */
+    internal val heard = HashSet<String>()
+    internal val deleted = HashSet<String>()
     /*
      * The family's accepted check this reading of the feed was made under (FamilySessionState.acceptedCheck): null while it
      * is being read, and when the latest check hadn't ended accepted as it began. Only the kept copies' rule asks it.
      */
     @Volatile var check: Long? = null
-    /* A pull changed something and no `indexAreas` said so yet: one that failed after it, or a keep's own. */
-    @Volatile var untold = false
+    /* A pull changed something and no `indexAreas` said so yet: a new index, one that failed after it, or a keep's own. */
+    @Volatile var untold = true
     /*
-     * When the last pull that read it whole, to its head, after an accepted check began asking (System.nanoTime): what the folder
-     * held before then is in here. The next pass under way, or one without an answer, takes nothing of that back.
+     * When the last pull that read it to its head after an accepted check began asking (System.nanoTime): what the folder held
+     * before then is in here, opened or not. The next pass under way, or one without an answer, takes nothing of that back.
      */
     @Volatile var asked: Long? = null
 }
@@ -108,11 +116,8 @@ private fun Vault.buildArea(workspaceId: String, groupId: String): AreaIndex =
         AreaIndex(workspaceId, groupId, familyEpoch(workspaceId)).also { pullArea(it) }
     }
 
-/*
- * What a session of the feed came to: its report, the rows it handed to open in their order, each with its change, what it
- * heard deleted for good, and where the copy stands.
- */
-private class AreaReading(val report: SyncReport, val handed: Map<String, ULong>, val deleted: Set<String>, val at: MirrorState)
+/* What a session of the feed came to: its report, the rows it handed to open in their order, each with its change, and where the copy stands. */
+private class AreaReading(val report: SyncReport, val handed: Map<String, ULong>, val at: MirrorState)
 
 /*
  * One family folder brought to its feed's head, and what came with it opened. A first reading goes through this phone's copy
@@ -127,19 +132,19 @@ private fun Vault.pullArea(index: AreaIndex) {
     index.check = null
     // From before anything is asked: what a let-go meanwhile makes void is never kept (FamilyMirror.commit).
     val letGoes = familyMirror.letGoes(index.workspaceId)
-    index.feed.reopen(index.pending.keys.toList())
+    index.feed.reopen(index.pending.toList())
     while (true) {
         val read = readArea(index, letGoes)
-        drop(index, read)
         if (!read.report.reachedHead) {
             index.feed.reopen(read.handed.keys.toList())
             read.report.failure?.let { throw FamilyFeedFailed(it) }
             continue
         }
-        val whole = openArea(index, read.handed)
+        settle(index, read)
+        openArea(index, read.handed)
         index.cursor = read.at.cursor.toInt()
         index.check = check
-        if (whole && check != null) index.asked = asked
+        if (check != null) index.asked = asked
         // What the next launch may draw from this copy before it asks: only what this very check vouches for, under a top folder that opened.
         if (check != null && check == familyState.acceptedCheck(index.groupId) && stands(index) && topOpen(index)) familyMirror.confirm(index.workspaceId, read.at, letGoes)
         return
@@ -147,17 +152,22 @@ private fun Vault.pullArea(index: AreaIndex) {
 }
 
 private fun Vault.topOpen(index: AreaIndex): Boolean =
-    index.ids.any { (id, ws) -> !index.pending.containsKey(id) && item(ws, id)?.node?.let { it.parentId == null } == true }
+    index.ids.any { (id, ws) -> !waits(index, id) && item(ws, id)?.node?.let { it.parentId == null } == true }
 
 /* One session of the crate's feed, step by step. Ended without a report (no answer, a let-go), it is given up: what it kept stays, and what it handed is handed again. */
 private fun Vault.readArea(index: AreaIndex, letGoes: Long): AreaReading {
     val handed = LinkedHashMap<String, ULong>()
-    val deleted = HashSet<String>()
+    // The deletions the page just handed over names. They count once the feed went on from it: a page it refused says nothing.
+    var named: Set<String> = emptySet()
     var at = familyMirror.state(index.workspaceId)
     try {
         var step = index.feed.begin()
         while (true) {
             if (!stands(index)) throw FamilyIndexStale()
+            if (step is FeedStep.Commit || step is FeedStep.Ask || (step is FeedStep.Finished && step.report.reachedHead)) {
+                index.deleted.addAll(named)
+                named = emptySet()
+            }
             val answer: FeedAnswer = when (val now = step) {
                 is FeedStep.ReadState -> FeedAnswer.State(familyMirror.state(index.workspaceId).also { at = it })
                 is FeedStep.Ask -> {
@@ -165,17 +175,22 @@ private fun Vault.readArea(index: AreaIndex, letGoes: Long): AreaReading {
                     // Read as this app reads it before any of it is kept: a row it can't read would stand at the cursor and never come again.
                     val page = ChangeFeed.from(JSONObject(body))
                     heardKept(index.workspaceId, page.kept, page.head, page.replaced)
-                    for (change in page.changes) if (change.kind == "tombstone") change.nodeId?.let { deleted.add(it) }
+                    named = page.changes.mapNotNullTo(HashSet()) { change -> change.nodeId?.takeIf { change.kind == "tombstone" } }
                     FeedAnswer.Page(body)
                 }
-                is FeedStep.Commit -> when (familyMirror.commit(index.workspaceId, now.batch, letGoes)) {
+                // A disk that takes no page ends the session as the feed ends it, which may have reached the head already.
+                is FeedStep.Commit -> when (try { familyMirror.commit(index.workspaceId, now.batch, letGoes) } catch (_: SQLiteException) { null }) {
                     FamilyMirror.Committed.COMMITTED -> { at = now.batch.next; FeedAnswer.Committed }
                     FamilyMirror.Committed.MOVED -> FeedAnswer.Moved
                     FamilyMirror.Committed.LET_GO -> throw FamilyIndexStale()
+                    null -> FeedAnswer.Failed(Failure.STORAGE)
                 }
                 is FeedStep.ReadRows -> familyMirror.shapes(index.workspaceId).let { (state, rows) -> at = state; FeedAnswer.Rows(state, rows) }
                 is FeedStep.Open -> { for (row in now.rows) handed[row.id] = row.changeSeq; FeedAnswer.Opened(emptyList()) }
-                is FeedStep.Finished -> return AreaReading(now.report, handed, deleted, at)
+                is FeedStep.Finished -> {
+                    now.report.changes.mapTo(index.heard) { it.id }
+                    return AreaReading(now.report, handed, at)
+                }
             }
             step = index.feed.answer(answer)
         }
@@ -186,64 +201,87 @@ private fun Vault.readArea(index: AreaIndex, letGoes: Long): AreaReading {
     }
 }
 
-/* What a session says went, or can't be placed as it is now, let go of. */
-private fun Vault.drop(index: AreaIndex, read: AreaReading) {
-    fun letGo(id: String) {
+/*
+ * The feed read to its end: what changed since it last was, judged as it is now. What is deleted goes; every row newer than
+ * the one held here answers nothing until it is opened.
+ */
+private fun Vault.settle(index: AreaIndex, read: AreaReading) {
+    fun held(id: String) = item(index.workspaceId, id)?.node?.changeSeq?.toULong()
+    fun behind(id: String, change: ULong) { if ((held(id) ?: 0uL) < change) index.pending.add(id) }
+    if (index.heard.isNotEmpty() || index.deleted.isNotEmpty()) index.untold = true
+    for (id in index.heard + index.deleted) {
+        val now = index.feed.place(id)
+        if (now != null) {
+            behind(id, now.changeSeq)
+            continue
+        }
+        if (id in index.deleted) {
+            index.tombstones.add(id)
+            remove(index.workspaceId, id)
+        } else {
+            // Left out by a refill, which names no deletion: one changed after where the feed stands (a write landing
+            // meanwhile) can't be judged by that yet, and the next pull brings it.
+            val change = held(id)
+            if (change != null && change > read.at.cursor) continue
+            if (change != null) remove(index.workspaceId, id)
+        }
         index.pending.remove(id)
         index.ids.remove(id)
     }
-    for (change in read.report.changes) {
-        val now = change.now
-        val held = item(index.workspaceId, change.id)?.node?.changeSeq?.toULong()
-        if (now == null) {
-            // Left out by a refill, which names no deletion: one changed after where the feed stands (a write landing
-            // meanwhile) can't be judged by that yet, and the next pull brings it.
-            if (change.id !in read.deleted) {
-                if (held != null && held > read.at.cursor) continue
-                if (held != null) remove(index.workspaceId, change.id)
-            }
-            letGo(change.id)
-        } else if ((now.standing == Standing.GONE || now.standing == Standing.WAITING) && held != now.changeSeq) {
-            // In a folder that is gone or not here, and what is held says where it was before.
-            letGo(change.id)
-        }
-        index.untold = true
-    }
-    for (id in read.deleted) {
-        index.tombstones.add(id)
-        letGo(id)
-        remove(index.workspaceId, id)
-    }
-    if (read.report.built || read.deleted.isNotEmpty()) index.untold = true
+    index.heard.clear()
+    index.deleted.clear()
+    for ((id, change) in read.handed) behind(id, change)
 }
 
 /*
- * The rows a session handed, each after its folder, opened through the ledger from this phone's copy; one that won't open (no
- * key for its folder yet) stays out until it does. False when the copy no longer had one as it was handed: not read whole.
+ * The rows a session handed, each after its folder, opened through the ledger from this phone's copy. One that won't open (no
+ * key for its folder yet), or that another vault's pull has moved on, stays out until it does. Ended before the last one,
+ * all of them are handed again.
  */
-private fun Vault.openArea(index: AreaIndex, handed: Map<String, ULong>): Boolean {
-    var whole = true
-    for (part in handed.entries.chunked(500)) {
-        if (!stands(index)) throw FamilyIndexStale()
-        val kept = familyMirror.bodies(index.workspaceId, part.map { it.key })
-        for ((id, change) in part) {
-            val body = kept[id]?.takeIf { it.first == change }?.second
-            if (body == null) {
-                // Another vault's pull has moved it on: this one's next pull brings it as it is then.
-                index.feed.reopen(listOf(id))
-                whole = false
-                continue
+private fun Vault.openArea(index: AreaIndex, handed: Map<String, ULong>) {
+    try {
+        for (part in handed.entries.chunked(500)) {
+            if (!stands(index)) throw FamilyIndexStale()
+            val kept = familyMirror.bodies(index.workspaceId, part.map { it.key })
+            for ((id, change) in part) runCatching {
+                val body = kept[id]?.takeIf { it.first == change }?.second ?: throw FamilyIndexStale()
+                NodeView.from(JSONObject(body)).also { open(it) }
             }
-            val row = NodeView.from(JSONObject(body))
-            runCatching { open(row) }
-                .onSuccess {
+                .onSuccess { row ->
                     val added = index.ids.put(row.id, row.workspaceId) == null
-                    if (index.pending.remove(row.id) != null || added) index.untold = true
+                    index.tombstones.remove(row.id)
+                    if (index.pending.remove(row.id) || added) index.untold = true
                 }
-                .onFailure { index.pending[row.id] = row }
+                .onFailure { index.pending.add(id) }
         }
+    } catch (error: Throwable) {
+        index.feed.reopen(handed.keys.toList())
+        throw error
     }
-    return whole
+}
+
+/* The live rows of a folder that came and don't open here. One another vault's pull has moved on is only on its way. */
+internal fun Vault.unopened(index: AreaIndex): List<NodeView> {
+    val changes = index.pending.mapNotNull { id -> index.feed.place(id)?.takeIf { it.standing == Standing.LIVE }?.let { id to it.changeSeq } }.toMap()
+    return familyMirror.bodies(index.workspaceId, changes.keys).mapNotNull { (id, kept) ->
+        kept.second.takeIf { kept.first == changes[id] }?.let { runCatching { NodeView.from(JSONObject(it)) }.getOrNull() }
+    }
+}
+
+/* Whether what is held of a row says how it was before: the feed has it newer, not opened here. A write from here may have moved it on since. */
+internal fun Vault.waits(index: AreaIndex, id: String): Boolean =
+    id in index.pending && index.feed.place(id).let { now -> now == null || (item(index.workspaceId, id)?.node?.changeSeq?.toULong() ?: 0uL) < now.changeSeq }
+
+/* Whether where a family folder's row is can't be told from what is held: it, or a folder above it, is newer in the feed. */
+fun Vault.unplaced(workspaceId: String, id: String): Boolean {
+    val index = areaIndexes[workspaceId.lowercase()]?.takeIf(::stands) ?: return false
+    var at: String? = id
+    var steps = 0
+    while (at != null && steps++ < 256) {
+        if (waits(index, at)) return true
+        at = item(workspaceId, at)?.node?.parentId
+    }
+    return false
 }
 
 /* The feed answered something this app can't go on from: a page that isn't one, or a server older than this app. */
@@ -265,12 +303,15 @@ fun Vault.areaAll(): List<Opened> {
         val live = HashMap<String, Boolean>()
         fun row(id: String): Opened? = index.ids[id]?.let { item(it, id) }
         fun isLive(id: String, depth: Int = 0): Boolean = live[id] ?: run {
-            val node = row(id)?.node?.let { index.pending[id] ?: it }
-            val parent = node?.parentId
-            val value = node != null && node.trashedAt == null && depth < 256 && (parent == null || isLive(parent, depth + 1))
+            val waits = waits(index, id)
+            val now = if (waits) index.feed.place(id) else null
+            val node = row(id)?.node
+            val here = if (waits) now?.standing == Standing.LIVE || now?.standing == Standing.IN_TRASH else node != null && node.trashedAt == null
+            val parent = if (now != null) now.parent else node?.parentId
+            val value = here && depth < 256 && (parent == null || isLive(parent, depth + 1))
             value.also { live[id] = it }
         }
-        for (id in index.ids.keys) if (!index.pending.containsKey(id) && isLive(id)) row(id)?.let(out::add)
+        for (id in index.ids.keys) if (isLive(id) && !waits(index, id)) row(id)?.let(out::add)
     }
     return out
 }
@@ -280,23 +321,23 @@ fun Vault.indexedAreas(): Set<String> = areaIndexes.filterValues { stands(it) }.
 
 /*
  * Whether each of these family folders was read to its feed's head after an accepted check, by a pass that asked after
- * `since`, and none of them holds `id` as a row that didn't open: an item not found then isn't in them.
+ * `since`, and none of them has `id`: not as a row that didn't open, nor as one whose folder isn't here.
  */
 fun Vault.areasRead(workspaces: Collection<String>, id: String, since: Long): Boolean = workspaces.all { ws ->
     areaIndexes[ws.lowercase()]?.let { index ->
-        stands(index) && index.asked?.let { it - since >= 0 } == true && !index.pending.containsKey(id)
+        stands(index) && index.asked?.let { it - since >= 0 } == true && index.feed.place(id) == null
     } == true
 }
 
-/* A family folder row's parent, as its index holds it. */
+/* A family folder row's parent, as its feed has it. */
 internal fun Vault.areaParent(id: String): String? {
-    for (index in areaIndexes.values) index.ids[id]?.let { ws -> return item(ws, id)?.node?.parentId }
+    for (index in areaIndexes.values) index.ids[id]?.let { ws -> return if (waits(index, id)) index.feed.place(id)?.parent else item(ws, id)?.node?.parentId }
     return null
 }
 
 /*
  * Where a family folder's row is, top down: the folder's own name, then each folder below it down to the row's own
- * folder. Null for a row no index holds.
+ * folder. Null for a row no index holds, or under a folder whose name now isn't known here.
  */
 fun Vault.areaPath(item: Opened): List<String>? {
     val index = areaIndexes[item.node.workspaceId.lowercase()]?.takeIf { stands(it) && it.ids.containsKey(item.id) } ?: return null
@@ -304,7 +345,7 @@ fun Vault.areaPath(item: Opened): List<String>? {
     var parent = item.node.parentId
     var steps = 0
     while (parent != null && steps++ < 256) {
-        val folder = index.ids[parent]?.let { item(it, parent!!) } ?: return null
+        val folder = index.ids[parent]?.takeIf { !waits(index, parent!!) }?.let { item(it, parent!!) } ?: return null
         names.add(0, folder.name)
         parent = folder.node.parentId
     }

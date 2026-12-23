@@ -413,6 +413,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val mirror = Mirror.forAccount(context, api.session.generation)
     /* The family folders' part of it. */
     internal val familyMirror = com.hushos.app.data.drive.FamilyMirror(mirror)
+    /* Family folders let go of whose sealed rows the mirror couldn't delete yet (`rowsGone`). Under `familyCopiesLock`. */
+    internal val rowsOwed = HashSet<String>()
     @Volatile internal var catalogueState: CatalogueState = CatalogueState.IDLE
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
     internal var rotationPartBytes = ROTATION_REQUEST_BYTES

@@ -893,12 +893,13 @@ public actor FamilySync: FamilyJudge {
     }
 
     /* A device record nothing opens any more: its folders' rows and keys first (the sweep takes their copies), then the record. */
-    func dropUnreadableRecord(_ groupId: String) async {
+    func dropUnreadableRecord(_ groupId: String) async throws {
         let areas = await knownAreas(groupId)
         // Its copies, and any zip of it still open, go now, as every revocation's do: the sweep below
         // only cleans copies.
         forgetCopies(Array(areas))
         await vault.forgetWorkspaces(areas)
+        guard await vault.rowsGone(areas) else { throw FamilyRecords.RecordsError.busy }
         records.delete(userId: userId, groupId: groupId)
         sweepCopies()
     }
@@ -1087,7 +1088,7 @@ public actor FamilySync: FamilyJudge {
             case .fork(let of, let version, let sides):
                 return .fork(Self.fork(of: of, version: version, sides: sides))
             case .recordUnreadable:
-                await dropUnreadableRecord(groupId)
+                try await dropUnreadableRecord(groupId)
                 return .recordReset
             case .overtaken(let split):
                 overtaken += 1
@@ -1166,7 +1167,8 @@ public actor FamilySync: FamilyJudge {
         var forgotten: Set<String> = []
         if !dropped.isEmpty {
             await vault.forgetWorkspaces(dropped)
-            if forgetCopies(dropped) { forgotten = Set(dropped) }
+            let rowsGone = await vault.rowsGone(dropped)
+            if forgetCopies(dropped), rowsGone { forgotten = Set(dropped) }
         }
         areasOf[groupId] = family.map(\.workspaceId)
         await note(family.map(\.workspaceId), of: groupId)
@@ -1370,6 +1372,7 @@ public actor FamilySync: FamilyJudge {
         await vault.forgetWorkspaces(areas)
         forgetCopies(areas)
         await vault.finishKeptRemovals()
+        guard await vault.rowsGone(areas) else { throw FamilyRecords.RecordsError.busy }
         // A manager's calls kept for the family go with it, before the record: nothing of it is sent again.
         try records.outboxDeleteAll(userId: userId, groupId: groupId)
         records.delete(userId: userId, groupId: groupId)
