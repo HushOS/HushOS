@@ -53,6 +53,7 @@ export type PhotoIndexSource = Pick<
     | 'catalogues'
     | 'withdrawn'
     | 'openPhotos'
+    | 'newestFiles'
     | 'keptPhotoIndex'
     | 'keepPhotoIndex'
 >;
@@ -144,6 +145,12 @@ export function createPhotoIndex(options: PhotoIndexOptions) {
         get state() {
             return state;
         },
+        /* The row of a photo drawn ahead of the tree (`look`), until the tree is open. */
+        early: (id: string): DriveNode | null => run?.early.get(id) ?? null,
+        /* Whether what is drawn is only the newest of it, the rest still to come. */
+        get isEarly() {
+            return Boolean(run?.early.size);
+        },
         subscribe(listener: () => void) {
             listeners.add(listener);
             return () => void listeners.delete(listener);
@@ -195,6 +202,9 @@ function createRun(
     let running = false;
     /* What this device kept is in the table, or there is none: nothing is worked out before that. */
     let loaded = false;
+    /* The newest photos of a device that held nothing, drawn while its tree is on its way (`look`). */
+    const early = new Map<string, Photo>();
+    let looked = false;
     /* The tree changed since the last walk began. */
     let stale = true;
     /* The last walk was of the whole tree. */
@@ -334,9 +344,45 @@ function createRun(
         for (const id of gone) drop(id);
         judge();
         whole = all;
+        if (all) early.clear();
         walkedAt = performance.now();
         tell();
         return true;
+    }
+
+    /*
+     * With nothing kept here, the whole feed is pulled before one row opens: at 50,000 files, half a minute.
+     * What the space's newest changes brought is drawn meanwhile, and goes again where the tree, once it is
+     * open, doesn't have it, as with an index this device kept.
+     */
+    async function look() {
+        const newest = await client.newestFiles(workspaceId, () => !over);
+        if (!newest) return;
+        const photos = newest.files.filter(({ node }) =>
+            kindOf(node.name, node.metadata?.mime ?? null),
+        );
+        const said: (OpenedPhoto | null)[] = [];
+        for (let at = 0; at < photos.length; at += OPEN_BATCH) {
+            const batch = photos.slice(at, at + OPEN_BATCH).map(({ node }) => node);
+            said.push(...(await client.openPhotos(batch)));
+            // The tree opens now, and says all of this itself.
+            if (!newest.early()) return;
+        }
+        if (!photos.length) return;
+        const folders = backupFolders();
+        for (const [index, { node, above }] of photos.entries()) {
+            const photo = node as Photo;
+            put(photo, said[index]!, Boolean(node.metadata?.attributes?.[PHOTO_ATTRIBUTE]));
+            standing[made.get(node.id)!.slot] = {
+                name: node.name,
+                mime: node.metadata?.mime ?? null,
+                folderId: node.parentId!,
+                backedUp: above.some((id) => folders.has(id)),
+            };
+            early.set(node.id, photo);
+        }
+        judge();
+        tell();
     }
 
     /* The next few photos' values, the newest first. */
@@ -459,14 +505,22 @@ function createRun(
     }
     function heard() {
         stale = true;
+        if (!loaded) return;
+        const { phase, pulled } = client.catalogueState;
+        if (phase === 'pulling' && pulled > 0 && !looked && !table.count) {
+            looked = true;
+            // A help and no more: without it they come with the tree.
+            look().catch(() => {});
+        }
         // Not in the task that opened the last rows.
-        if (loaded) void turn().then(go);
+        void turn().then(go);
     }
 
     return {
         get table() {
             return table;
         },
+        early,
         /* What this device kept, drawn at once: the tree's word replaces it as it opens. */
         async load() {
             const index = await kept();
