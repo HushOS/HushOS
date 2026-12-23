@@ -628,6 +628,9 @@ class FamilyRemovalTest {
         family.graceReplacesHerKeys()
         val again = phone.sync.removeMember(summary, ada.id, "Ada", view(phone).members.single { it.userId.equals(ada.id, ignoreCase = true) })
         assertTrue("$again", again is RemovalEnd.Pending && family.rotatingCalls.isEmpty())
+        // Pressing puts one last: Ada's is the first kept again.
+        keptUnsigned(phone)
+        assertEquals(listOf(ada.id.lowercase(), graceId), intents(phone).map { it.userId })
         val ended = ArrayList<Pair<String, RemovalEnd>>()
         phone.sync.resumeOutbox(summary, continued = { removal, end -> ended.add(removal.userId to end) })
         assertEquals(listOf(graceId to RemovalEnd.Removed, ada.id.lowercase() to RemovalEnd.Removed), ended)

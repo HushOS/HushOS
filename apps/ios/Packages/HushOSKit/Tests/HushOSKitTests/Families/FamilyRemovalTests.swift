@@ -591,6 +591,11 @@ extension OnFakeDrive {
             }
             #expect(Self.isPending(try await FamilyManageTests.quickly { try await m.phone.sync.removeMember(m.summary, entry, first: "Ada") { _ in } }))
             #expect(Self.raw(m).isEmpty)
+            // Pressing puts one last: Ada's is the first kept again.
+            m.server.lock.withLock { m.server.manage.previewAnswer = (503, ["message": "No."]) }
+            #expect(Self.isPending(try await Self.remove(m)))
+            m.server.lock.withLock { m.server.manage.previewAnswer = nil }
+            #expect(try Self.intents(m).map(\.userId) == [ada, Self.grace(m)])
             let next = try await Self.relaunched(m)
             #expect(next.said == ["Grace is no longer in Lindqvist family.", "Ada is no longer in Lindqvist family."], "\(next.said)")
             #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty && Self.raw(m).count == 2)
