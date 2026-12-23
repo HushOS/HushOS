@@ -1,0 +1,46 @@
+apps/web/src/components/photos/photo-grid.test.tsx
+  s_4677cab5ae2f49::t_33bceaa3c7df8f 2-3,35,59-64,73-74,93,95-105,107-129,131-171,176
+  s_4677cab5ae2f49::t_db358812ebaecc 177-178
+  s_4677cab5ae2f49::t_4e4ddec2bae95f 94,106,130
+  s_4677cab5ae2f49::t_1657134ed6aac3 172-175
+apps/web/src/components/photos/photos-view.tsx
+  s_4677cab5ae2f49::t_b81b9babf74e2f 24,170
+  s_4677cab5ae2f49::t_620192cf69eda1 164
+apps/web/src/lib/photos/timeline.ts
+  s_4677cab5ae2f49::t_10e7e7f9662acb 213,215,240-241
+apps/web/src/components/photos/selecting.test.tsx
+  s_4677cab5ae2f49::t_7687459e4cdc60 51-52
+apps/web/src/lib/photos/timeline.test.ts
+  s_4677cab5ae2f49::t_d79af96ae5362e 80-85,301-317
+packages/drive/src/photos.ts
+  s_4677cab5ae2f49::t_aba47414ee3e43 56,148-153,205-207,347,353-385,506-512,514,521
+docs/photos-design.md
+  s_4677cab5ae2f49::t_164e59a76758d4 376-377
+  s_4677cab5ae2f49::t_57f8294c1b3afd 403-417
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_01d7d57cd20602 1899-1900,1998,2032-2087,3063,7749
+apps/web/src/components/photos/photo-grid.tsx
+  s_4677cab5ae2f49::t_a3d2eb7d415d56 118,122-123,147,203-208
+  s_4677cab5ae2f49::t_a82dd5a9a69263 660-663,667-670
+  s_4677cab5ae2f49::t_f498be5a7932c6 150-152
+  s_4677cab5ae2f49::t_7389841aa13a64 87,99-100,112-114,119-121,138,148-149,153-157,159-160,163-167,172-185,187-192,199-202
+  s_4677cab5ae2f49::t_146b6b564d1540 168-171
+packages/drive/src/photos.test.ts
+  s_4677cab5ae2f49::t_df870bdfdbf7fa 82-88,353-517
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1dd95bedab7477a7aec1b61570a39cfadfe85d77",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
