@@ -24,6 +24,8 @@ final class RotationStub: @unchecked Sendable {
     var runs: [String: Run] = [:]
     /* What each request to set aside named, in order, and how many fresh epochs were drawn for items given a key again. */
     var freezes: [[String]] = []
+    /* How many looks at what doesn't open were asked for. */
+    var looks = 0
     var fresh = 0
     /* The feed by change sequence, as the server keeps it, so a row changed since a cursor comes again; its tombstones; and no answer. */
     var feedBySequence = false
