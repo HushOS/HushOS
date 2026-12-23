@@ -10,7 +10,8 @@ import { useEffect, useMemo, useState } from 'react';
 const ASK_AGAIN_MS = 8_000;
 
 /* The server's own answer that this isn't there for them; anything else says nothing about access. */
-export const isRefusal = (error: unknown) => error instanceof DriveApiError && error.code === 'not-found';
+export const isRefusal = (error: unknown) =>
+    error instanceof DriveApiError && error.code === 'not-found';
 
 /*
  * Who this person is in someone else's folder (`path`: its top first, itself last; empty for a
