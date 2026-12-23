@@ -247,7 +247,10 @@ test('a page whose write the browser ends partway leaves none of its rows and it
     await mirror.apply(WS, 0, [put('root', null, 1, 'folder')], 1);
     const page = [put('a', 'root', 2), put('b', 'root', 3), put('c', 'root', 4)];
     // A full disk: rows already taken, the transaction is ended under the rest.
-    const write = IDBObjectStore.prototype.put;
+    const write = Reflect.get(IDBObjectStore.prototype, 'put') as (
+        this: IDBObjectStore,
+        ...args: Parameters<IDBObjectStore['put']>
+    ) => IDBRequest<IDBValidKey>;
     const full = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
         this: IDBObjectStore,
         ...args
