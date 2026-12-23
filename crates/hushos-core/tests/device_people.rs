@@ -191,8 +191,8 @@ fn a_rekeyed_item_names_its_writer_and_who_changed_the_key_by_the_items_own_key(
     let (maya, sam) = (person(1), person(2));
     let envelope = launch.keep(people(Some(&sam)), "list 3").unwrap();
     launch.open(&envelope, "contacts 7").unwrap();
-    // Sam's words under another key by `by`, or others in their place.
-    let rekeyed = |by: &Person, swapped: bool| {
+    // Sam's words under another key, or others in their place, signed with `by`'s keys as `named`'s.
+    let rekeyed = |named: &Person, by: &Person, swapped: bool| {
         let (old, key) = (vec![7u8; 32], vec![8u8; 32]);
         let ctx = MetadataContext { workspace_id: FILES.into(), node_id: ITEM.into(), metadata_version: 1 };
         let words = NodeMetadata {
@@ -234,7 +234,7 @@ fn a_rekeyed_item_names_its_writer_and_who_changed_the_key_by_the_items_own_key(
                 key_envelope: said.key_envelope,
             },
         };
-        (key, ServedRecord { key_epoch: Some(3), envelope, rekey: Some(rekey), ..record(&maya, None) })
+        (key, ServedRecord { key_epoch: Some(3), envelope, rekey: Some(rekey), ..record(named, None) })
     };
     let sides = |record: &ServedRecord| match launch.judged(vec![record.clone()]).unwrap().remove(0) {
         RecordVerdict::Rekeyed { verdict } => {
@@ -242,7 +242,7 @@ fn a_rekeyed_item_names_its_writer_and_who_changed_the_key_by_the_items_own_key(
         }
         other => panic!("a re-keyed record: {other:?}"),
     };
-    let (key, record) = rekeyed(&maya, false);
+    let (key, record) = rekeyed(&maya, &maya, false);
     // Before its name is read, nothing says the words are the ones Sam signed.
     assert_eq!(sides(&record).2, None);
     let root = read_root(&launch);
@@ -268,10 +268,10 @@ fn a_rekeyed_item_names_its_writer_and_who_changed_the_key_by_the_items_own_key(
     assert_eq!(name.unwrap().name, "letter.txt");
     assert_eq!(sides(&record), (GroupVerdict::Verified, GroupVerdict::Verified, Some(true)));
     // Somebody whose keys fit nothing kept changed it: Sam still wrote it.
-    let (_, record) = rekeyed(&person_at(1, 2), false);
+    let (_, record) = rekeyed(&sam, &person_at(2, 2), false);
     assert_eq!(sides(&record), (GroupVerdict::Verified, GroupVerdict::Unchecked, Some(true)));
     // Other words than Sam's: said as it is, for no key of his decides it.
-    let (_, record) = rekeyed(&maya, true);
+    let (_, record) = rekeyed(&maya, &maya, true);
     assert_eq!(sides(&record), (GroupVerdict::BadSignature, GroupVerdict::Verified, Some(false)));
 }
 
@@ -335,6 +335,112 @@ fn only_the_unlocked_accounts_own_judgement_is_kept_and_not_before_the_guard_is(
     sams.reader.user_id = person(2).user_id;
     assert!(launch.keep(sams, "list 4").is_err());
     assert!(launch.keep(people(None), "list 4").is_ok());
+}
+
+/*
+ * The check answers in the same session. Whichever way it says it, the device's word is gone: with the
+ * keys as they are now, what didn't fit is the writer's after all, or it isn't.
+ */
+#[test]
+fn the_checks_answer_replaces_the_devices_word_whichever_way_it_goes() {
+    let launch = Launch::at(3, 3);
+    let (sam, moved) = (person(2), person_at(2, 2));
+    let people = people(None);
+    let envelope = launch.keep(people.clone(), "list 3").unwrap();
+    launch.open(&envelope, "contacts 7").unwrap();
+    let record = || signed(&sam, &moved);
+    assert_eq!(said(&launch.judged(vec![record()]).unwrap()), [GroupVerdict::Unchecked]);
+    let guard = guard_of(&launch.shared["guards"]["list 3"]);
+    serve(&launch.ledger, &launch.shared, 3, &guard).unwrap();
+    // The device's rows still draw, but it judges none of them any more, nor when it is opened late.
+    assert_eq!(read(&launch.ledger, &launch.shared, "files").unwrap(), "Family files");
+    assert!(launch.judged(vec![record()]).is_err());
+    assert!(launch.open(&envelope, "contacts 7").is_err());
+    let area = &launch.shared["served"]["areas"][0];
+    assert_eq!(s(area, "workspaceId"), FILES);
+    let group = s(&launch.shared, "groupId");
+    launch
+        .ledger
+        .open_area(group.clone(), FILES.into(), s(area, "idSeed"), 2, area_key_at(FILES, 2), 2)
+        .unwrap();
+    let online = |writer: GroupWriter| {
+        let verdict =
+            launch.ledger.record_verdict(group.clone(), people.reader.clone(), vec![writer], record(), None);
+        said(&[verdict.unwrap()])[0]
+    };
+    let as_kept = people.people[1].writer.clone();
+    assert_eq!(online(as_kept.clone()), GroupVerdict::BadSignature);
+    let (next, link) = succeed(&sam);
+    assert_eq!(next.served.signing_public_key, moved.served.signing_public_key);
+    let followed = GroupWriter { served: Some(served_keys(&next)), links: Some(vec![link]), ..as_kept };
+    assert_eq!(online(followed), GroupVerdict::Verified);
+}
+
+#[test]
+fn a_refused_check_closes_the_devices_word_too() {
+    let launch = Launch::at(3, 3);
+    let envelope = launch.keep(people(None), "list 3").unwrap();
+    launch.open(&envelope, "contacts 7").unwrap();
+    let guard = guard_of(&launch.shared["guards"]["list 3, another history"]);
+    assert!(serve(&launch.ledger, &launch.shared, 3, &guard).is_err());
+    assert!(launch.judged(vec![signed(&person(2), &person(2))]).is_err());
+    assert!(launch.open(&envelope, "contacts 7").is_err());
+}
+
+/* Sam has left. Kim checked him in person, and his keys are the ones he had: still nobody's word for his work. */
+#[test]
+fn a_checked_member_who_left_isnt_said_to_be_fine() {
+    let (maya, sam, kim) = (person(1), person(2), person(3));
+    let mut lists = History::format_2();
+    let members = |sams| {
+        let maya = maya.entry(&[GroupRole::Billing, GroupRole::Members], 1, MemberStatus::Active);
+        vec![maya, sam.entry(&[], 1, sams), kim.entry(&[], 1, MemberStatus::Active)]
+    };
+    lists.roster(&maya, members(MemberStatus::Active), None);
+    lists.roster(&maya, members(MemberStatus::Left), None);
+    let everyone = [&maya, &sam, &kim];
+    let shared = cases();
+    let (session, next) = (launched(&shared), launched(&shared));
+    session.use_settings_envelope(kim.user_id.clone(), None, None).unwrap();
+    let served = ServedChain {
+        after: 0,
+        first_keys: lists.key(1),
+        rosters: lists.rosters.clone(),
+        successions: vec![],
+        signer_keys: served_ml_dsa(&everyone),
+    };
+    let me = OwnIdentities { user_id: kim.user_id.clone(), identities: vec![served_keys(&kim)] };
+    let guard = |version| FamilyGuard::Held { pin: pin_of(&lists, version, &everyone) };
+    let accepted = session.accept_served(me, GROUP.into(), None, served, guard(1), CHECKED.into()).unwrap();
+    let ServedAcceptance::Accepted { record: list, .. } = accepted else { panic!("accepted: {accepted:?}") };
+    let area = &shared["served"]["areas"][0];
+    session.open_area(GROUP.into(), FILES.into(), s(area, "idSeed"), 2, area_key_at(FILES, 2), 2).unwrap();
+    let kept = session.keep_area(GROUP.into(), FILES.into(), "Lindqvist".into(), guard(2)).unwrap();
+    let mut people = people(Some(&sam));
+    let current = base64url_decode(sam.served.signing_public_key.clone()).unwrap();
+    people.people[1].writer.personal = Some(TrustedKeys { current, retired: vec![], seen: false });
+    let envelope = session.keep_people(GROUP.into(), people, guard(2)).unwrap();
+    next.open_device(GROUP.into(), list, guard(2), vec![kept]).unwrap();
+    next.open_people(GROUP.into(), envelope, "contacts 7".into()).unwrap();
+    let verdicts = next.device_verdicts(GROUP.into(), FILES.into(), vec![signed(&sam, &sam)]);
+    assert_eq!(said(&verdicts.unwrap()), [GroupVerdict::FormerMember]);
+}
+
+/* Person 5 is a contact this person checked, with the right signature, whom the family's list doesn't name. */
+#[test]
+fn a_checked_contact_the_list_doesnt_name_isnt_said_to_be_fine() {
+    let launch = Launch::at(3, 3);
+    let five = person(5);
+    let mut people = people(None);
+    let mut contact = writer(&five, Some(&five));
+    let current = base64url_decode(five.served.signing_public_key.clone()).unwrap();
+    contact.writer.personal = Some(TrustedKeys { current, retired: vec![], seen: false });
+    people.people.push(contact);
+    let envelope = launch.keep(people.clone(), "list 3").unwrap();
+    launch.open(&envelope, "contacts 7").unwrap();
+    let records = || vec![signed(&five, &five), record(&five, None)];
+    assert_eq!(said(&launch.online(&people, records())), [GroupVerdict::Verified, GroupVerdict::Unsigned]);
+    assert_eq!(said(&launch.judged(records()).unwrap()), [GroupVerdict::Unchecked, GroupVerdict::Unsigned]);
 }
 
 /* Records of a folder judged as another's, whose family may be another. */

@@ -14,7 +14,11 @@
 //!   open from the device, so every mark waits for the server;
 //! - **it never accuses on old knowledge.** A member may have replaced their
 //!   keys, or joined, since. So a signature that fits none of the kept keys is
-//!   unchecked here ([`AreaLedger::device_verdicts`]), not a bad one.
+//!   unchecked here ([`AreaLedger::device_verdicts`]), not a bad one;
+//! - **nor does it vouch for anyone the list doesn't name**, whoever this
+//!   person checked: someone let go of since would read as fine;
+//! - **it ends with the check's answer.** An accepted list closes it, a refused
+//!   one too, so no mark from the device can stand beside the server's word.
 //!
 //! For marks and names only. A write, a share, a key change and all else that
 //! signs, seals or opens asks the server for its own.
@@ -85,15 +89,20 @@ pub(crate) struct DevicePeople {
     pub(crate) cache: Arc<SuccessionCache>,
 }
 
-/* A verdict from keys that may be older than the record: none of them fitting says nothing. */
-fn from_device(verdict: GroupIntegrity) -> GroupIntegrity {
+/*
+ * A verdict from keys that may be older than the record: none of them fitting says nothing. Nor does a
+ * fitting one of somebody the list doesn't name, as `listed` says.
+ */
+fn from_device(verdict: GroupIntegrity, listed: bool) -> GroupIntegrity {
     match verdict.verdict {
-        GroupVerdict::BadSignature | GroupVerdict::UnknownSigner => {
-            GroupIntegrity { verdict: GroupVerdict::Unchecked, via: None }
-        }
+        GroupVerdict::Unsigned => verdict,
+        GroupVerdict::BadSignature | GroupVerdict::UnknownSigner => UNCHECKED,
+        _ if !listed => UNCHECKED,
         _ => verdict,
     }
 }
+
+const UNCHECKED: GroupIntegrity = GroupIntegrity { verdict: GroupVerdict::Unchecked, via: None };
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 impl AreaLedger {
@@ -141,7 +150,8 @@ impl AreaLedger {
     /// [`AreaLedger::device_verdicts`] judges by from then on, returned for
     /// their names. Refused, and every mark then waits for the server, unless
     /// they were kept beside the very member list that is open, with the same
-    /// `contacts` and by this account with the signing key it has now.
+    /// `contacts` and by this account with the signing key it has now. Refused
+    /// too once this session accepted a list from the server.
     ///
     /// ```
     /// use hushos_core::*;
@@ -180,8 +190,9 @@ impl AreaLedger {
     /// [`AreaLedger::record_verdict`] by what was kept, in their order. Read an
     /// item's name first ([`AreaLedger::read_device_node`]): a re-keyed record
     /// is judged with its item's key. A signature that fits none of the kept
-    /// keys is unchecked, since its writer may have new ones. Refused while
-    /// nobody is open from the device ([`AreaLedger::open_people`]).
+    /// keys is unchecked, since its writer may have new ones, and so is any of
+    /// somebody the member list doesn't name. Refused while nobody is open from
+    /// the device ([`AreaLedger::open_people`]).
     ///
     /// ```
     /// use hushos_core::*;
@@ -202,16 +213,18 @@ impl AreaLedger {
             .iter()
             .map(|record| {
                 let node_key = device.record_key(&workspace_id, record)?;
+                let signer = judge.names(record.signer.as_deref());
                 Ok(match judge.record(record, node_key) {
                     RecordVerdict::Signed { verdict } => {
-                        RecordVerdict::Signed { verdict: from_device(verdict) }
+                        RecordVerdict::Signed { verdict: from_device(verdict, signer) }
                     }
                     RecordVerdict::Rekeyed { mut verdict } => {
                         // Words that aren't the ones its writer signed: no key of theirs decided that.
                         if verdict.bound != Some(false) {
-                            verdict.origin = from_device(verdict.origin);
+                            let writer = record.rekey.as_ref().and_then(|at| at.origin.signer_id.as_deref());
+                            verdict.origin = from_device(verdict.origin, judge.names(writer));
                         }
-                        verdict.rekeyer = from_device(verdict.rekeyer);
+                        verdict.rekeyer = from_device(verdict.rekeyer, signer);
                         RecordVerdict::Rekeyed { verdict }
                     }
                 })

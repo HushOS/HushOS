@@ -131,6 +131,16 @@ impl Judge {
         }
     }
 
+    /* Whether the family's list names them, as a member or as somebody who left; this account always. */
+    pub(crate) fn names(&self, user_id: Option<&str>) -> bool {
+        let Some(id) = user_id.map(str::to_lowercase) else { return false };
+        let chain = match &self.reading {
+            GroupReading::Accepted { chain } => Some(chain),
+            _ => None,
+        };
+        id == self.me || chain.is_some_and(|chain| chain.roster.entry(&id).is_some())
+    }
+
     /* The roster's trust in a writer, once per writer per judge. */
     fn trust_of(&self, user_id: &str) -> GroupWriterTrust {
         if let Some(held) = self.trust.borrow().get(user_id) {

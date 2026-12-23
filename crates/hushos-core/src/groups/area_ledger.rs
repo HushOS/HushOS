@@ -782,6 +782,10 @@ impl State {
         // Seeds of keys the family has replaced sign nothing any more.
         let current = chain.group_key_version;
         self.seeds.retain(|(group, version), _| *group != group_id || *version >= current);
+        // The check has answered: from here on its word says who wrote what, not the device's (device_people.rs).
+        if let Some(device) = self.devices.get_mut(&group_id) {
+            device.people = None;
+        }
         self.chains.insert(group_id, chain);
         Ok(())
     }
@@ -3288,8 +3292,8 @@ impl AreaLedger {
     ) -> CoreResult<()> {
         let mut state = self.lock();
         state.check_reader(&people.reader)?;
-        let same_session = state.generation == account.generation;
-        let device = state.devices.get_mut(group_id).filter(|_| same_session);
+        let waits = state.generation == account.generation && !state.chains.contains_key(group_id);
+        let device = state.devices.get_mut(group_id).filter(|_| waits);
         let open = device.filter(|device| {
             device.ledger.as_ref().is_some_and(|ledger| {
                 ledger.lock().chains.get(group_id).is_some_and(|chain| chain.roster_digest == roster)
