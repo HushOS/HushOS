@@ -21,6 +21,12 @@ export type RequestOptions = {
      * request finish, never longer than LOCK_DRAIN_MS, before the worker goes. Nothing new is taken.
      */
     drainOnLock?: boolean;
+    /*
+     * The tree opening batch after batch (the drive client's `openPlanned`), and what its photos say:
+     * its opens and its checks don't wait for one another, as each check is of rows already open and
+     * says nothing of the next.
+     */
+    build?: boolean;
 };
 
 /* How long a lock waits for requests asked for just before it (drainOnLock) before the worker goes. */
@@ -286,8 +292,14 @@ export function createBrowserCryptoTransport(
      * (another identity opened), or between it and the opens and checks asked after it.
      * `waiting` counts the pooled checks under way and what waits behind them; `tail` is when the
      * last of those may go.
+     *
+     * But the tree's own opens and checks while it is built (`build`): with nothing else waiting they
+     * run beside one another, as one unit that everything asked meanwhile waits behind. A check of
+     * re-keyed records is none of them: it reads the keys that an open may replace. `building` counts
+     * those of `waiting` that are.
      */
     let waiting = 0;
+    let building = 0;
     let tail: Promise<unknown> = Promise.resolve();
     /*
      * Part sends waiting on the page behind a pooled check. An upload's cancel goes to the worker
@@ -301,8 +313,9 @@ export function createBrowserCryptoTransport(
     function inTurn<T>(
         post: () => Promise<T>,
         send?: CryptoRequests['driveUploadSend'],
+        build = false,
     ): Promise<T> {
-        if (waiting === 0) return post();
+        if (waiting === 0 || (build && waiting === building)) return post();
         waiting++;
         let paused = false;
         let pause!: () => void;
@@ -335,14 +348,18 @@ export function createBrowserCryptoTransport(
                 held.pause();
             }
     }
-    function asOne<T>(run: () => Promise<T>): Promise<T> {
+    function asOne<T>(run: () => Promise<T>, build = false): Promise<T> {
         // With nothing ahead it starts at once, its preflight posted now, as a request would be.
-        const done = waiting === 0 ? run() : tail.then(run);
+        const starts = waiting === 0 || (build && waiting === building);
+        const done = starts ? run() : tail.then(run);
         waiting++;
+        if (build) building++;
         const finished = () => {
             waiting--;
+            if (build) building--;
         };
-        tail = done.then(finished, finished);
+        const before = tail;
+        tail = done.then(finished, finished).then(() => before);
         return done;
     }
     /* The helpers, started once Drive is about to need them. */
@@ -380,7 +397,10 @@ export function createBrowserCryptoTransport(
         );
         if (partsFor(pool().length, plain, rekeyed) < 2)
             return inTurn(() => primary.request('driveVerify', input, options));
-        return asOne(() => pooled(input, options, plain, rekeyed));
+        return asOne(
+            () => pooled(input, options, plain, rekeyed),
+            options.build === true && !rekeyed.length,
+        );
     }
     /*
      * How many checks would run at once: a share per helper, one for each POOL_MIN_RECORDS records
@@ -520,6 +540,8 @@ export function createBrowserCryptoTransport(
                 operation === 'driveUploadSend'
                     ? (input as CryptoRequests['driveUploadSend'])
                     : undefined,
+                options.build === true &&
+                    (operation === 'driveOpenNodes' || operation === 'driveOpenPhotos'),
             );
         },
     };
