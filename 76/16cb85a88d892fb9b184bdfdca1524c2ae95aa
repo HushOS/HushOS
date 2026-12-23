@@ -1,0 +1,55 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyManage.kt
+  s_4677cab5ae2f49::t_4a7424cafb1e69 1130-1138,1171
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyRemoval.kt
+  s_4677cab5ae2f49::t_28a85754564857 228-229,357,360-362,556,574-575,581,583-589,613-624,626-627,666-668,670,672-673,676-677,722-723,725,738-744,746,748-749,751-756,759,772-798,801-802,812-813,819-820,822,849-850,911,913,946-947,950,958-960,962-963,973-983,986-990,1000,1003,1011,1024,1042,1050,1055-1057,1060-1065
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_a3f53851133d17 239-245,688-690,698,702-704,706,709-717,721,1133-1135
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/GroupsApi.kt
+  s_4677cab5ae2f49::t_f3024ff7548ae0 260-262
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_8aa7c2b3cd0101 353,411-415,466,481,497-499
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_db22e7c5f6c1bf 152-161
+apps/android/app/src/test/kotlin/com/hushos/app/data/FamilyFixture.kt
+  s_4677cab5ae2f49::t_54b08cbb74d0e2 289
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyRemovalTest.kt
+  s_4677cab5ae2f49::t_5f1128cd7c949b 567-814
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Shares.swift
+  s_4677cab5ae2f49::t_cbe060230bb701 140-147,150
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyDue.swift
+  s_4677cab5ae2f49::t_902baa3d0018bd 52-54,89-95,97-99,143-144,156,158-162,164-165,202,204-208,213,253-255,257-266,273-280,282-298,303,313-314,321-322,324,330-333,337-343
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyManage.swift
+  s_4677cab5ae2f49::t_4adbf1a6a969c7 598-600,940-953,995
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyRemoval.swift
+  s_4677cab5ae2f49::t_e2b87bdb7c97b3 192-197,251-252,257-259,430-431,436,438-446,475-491,493-494,629-632,634,637-642
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_83be0f6e2bb706 270-276,1029-1031,1039,1046-1047,1056-1064,1067
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/GroupsAPI.swift
+  s_4677cab5ae2f49::t_bc40d613c92f0f 234-239
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Identity.swift
+  s_4677cab5ae2f49::t_2bac5a47a34821 10
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyDueTests.swift
+  s_4677cab5ae2f49::t_20f2b9493b3da1 227-271
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyManageStub.swift
+  s_4677cab5ae2f49::t_56a775d0b53265 53-54,191-192,194,196
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyRemovalTests.swift
+  s_4677cab5ae2f49::t_3e1ff870e5630c 523-729
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_4677cab5ae2f49::t_b3aca38c20cb9b 1295-1300,1720-1721,1726,1737-1742
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7616cb85a88d892fb9b184bdfdca1524c2ae95aa",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
