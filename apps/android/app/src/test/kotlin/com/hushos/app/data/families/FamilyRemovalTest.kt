@@ -356,6 +356,33 @@ class FamilyRemovalTest {
     }
 
     /*
+     * Maya's own new keys, and the question for the ones before them fails: no answer, a server error, or a page that isn't
+     * HushOS's (a Wi-Fi's). Nothing is sent, and the check after the server is back takes the keys. Fails if any of these is
+     * read as "there were none", or is still remembered as that once the server answers.
+     */
+    @Test
+    fun earlierKeysNobodyAnsweredForAreNotNone() {
+        phone()
+        family.mayaReplacedHerKeys()
+        val served = server.extraRoutes
+        val answers = listOf<() -> Pair<Int, JSONObject>>({ throw java.io.IOException("lost") }, { 503 to JSONObject() }, { 200 to JSONObject() })
+        val phones = answers.map { answer ->
+            val phone = family.phone()
+            server.extraRoutes = { method, segments, query, body ->
+                if (method == "GET" && segments == listOf("auth", "identity", "history")) answer() else served?.invoke(method, segments, query, body)
+            }
+            runCatching { phone.sync.runDue(summary) }
+            assertTrue(bodies("rosters").isEmpty())
+            phone
+        }
+        server.extraRoutes = served
+        // Each phone opens the family again; the first to check takes the keys.
+        assertTrue(phones.all { view(it).areas.single().opened })
+        assertTrue(phones.last().sync.runDue(summary).tookKeys)
+        assertEquals(server.me.keys.signingPublicKey, roster(bodies("rosters").single()).members.single { it.userId == mayaId }.signingPublicKey)
+    }
+
+    /*
      * Six people's new keys, this account's last on the server's list: five a call, its own in the first. Fails if they go
      * in one call, whose folder keys wouldn't fit, or if its own wait for a call it can't sign without them.
      */

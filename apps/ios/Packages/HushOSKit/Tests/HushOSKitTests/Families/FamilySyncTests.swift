@@ -1290,6 +1290,8 @@ final class FamilyServer: @unchecked Sendable {
     var beforeDetail: (@Sendable (Int) -> Void)?
     var details = 0
     var detailFails = false
+    /* What the history of the account's identities answers instead of it; status 0: the connection is lost. */
+    var historyAnswer: (Int, [String: Any])?
     /* The member list version route 3 says, where it isn't the one it serves. */
     var headVersion: Int?
     /* The one request this picks waits, once, for `heldRelease` before the server answers it; `heldArrived` says it came. */
@@ -1710,6 +1712,7 @@ final class FamilyServer: @unchecked Sendable {
             return (200, ["identity": Auth.json((lock.withLock { manage.renewed } ?? f.member).envelope)])
         // The account's identities before the one it has (replaceOwnKeys), as the history route serves them.
         case ("GET", "/api/auth/identity/history"):
+            if let answer = lock.withLock({ historyAnswer }) { return answer }
             return (200, ["identities": lock.withLock { manage.renewed } == nil ? [] : [Auth.json(f.member.envelope)]])
         case ("GET", "/api/groups/\(f.groupId)/identities"):
             var creator = identity(f.creator)
@@ -2089,6 +2092,10 @@ final class FamilyServerProtocol: URLProtocol {
     }
 
     private func deliver(_ status: Int, _ json: Any) {
+        if status == 0 {
+            client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+            return
+        }
         var headers = ["Content-Type": json is Data ? "application/octet-stream" : "application/json"]
         // The store answers a part PUT with its ETag.
         if request.url?.host == "store.test", request.httpMethod == "PUT" { headers["ETag"] = "\"etag-\(request.url?.lastPathComponent ?? "")\"" }

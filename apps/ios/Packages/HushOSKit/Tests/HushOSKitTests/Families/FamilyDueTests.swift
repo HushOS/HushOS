@@ -165,6 +165,32 @@ extension OnFakeDrive {
         }
 
         /*
+         * The account's own new keys, and the question for the ones before them fails: no answer, a server error, or a page
+         * that isn't HushOS's (a Wi-Fi's). Nothing is sent, and the check after the server is back takes the keys. Fails if
+         * any of these is read as "there were none", or is still remembered as that once the server answers.
+         */
+        @Test(arguments: [(0, false), (503, false), (200, false), (200, true)])
+        func earlierKeysNobodyAnsweredForAreNotNone(status: Int, open: Bool) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let own = try m.server.replaceOwnKeys()
+            // Unlocked with the new keys, or open since before they were replaced.
+            let phone = open ? m.phone : try await m.family.phone(m.server, renewed: own)
+            defer { if !open { phone.done() } }
+            m.server.lock.withLock {
+                m.server.manage.rosterCalls = []
+                m.server.historyAnswer = (status, [:])
+            }
+            _ = try? await Self.due(m, on: phone)
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+            m.server.lock.withLock { m.server.historyAnswer = nil }
+            #expect(try await Self.due(m, on: phone) == FamilySync.DueDone(changed: true))
+            let entry = try #require(try m.server.lock.withLock { try m.server.creatorChain() }.roster().members.first { $0.userId.lowercased() == own.userId.lowercased() })
+            #expect(entry.signingPublicKey == own.keys.signingPublicKey)
+            #expect(try await Self.view(m, on: phone).areas.first?.opened == true)
+        }
+
+        /*
          * Six people's new keys, this account's last on the server's list: five a call, its own in the first. Fails if they go
          * in one call, whose folder keys wouldn't fit, or if its own wait for a call it can't sign without them.
          */
