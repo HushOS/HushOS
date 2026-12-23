@@ -1,4 +1,5 @@
 import { THUMBNAIL_MAX_BYTES } from '@hushos/drive/protocol';
+import { blankLocation } from '@/lib/images/blank-location';
 import { cleanKind } from '@/lib/images/clean-plan';
 import { imagesWorker } from '@/lib/images/images-worker';
 import { ConvertLedger } from '@/lib/images/ledger';
@@ -27,8 +28,17 @@ export async function readyFile(
             async () => (bytes = new Uint8Array(await file.arrayBuffer())),
         );
         if (work === 'ask') return null;
-        if (work === 'clean') return withoutLocation(file, bytes!, signal);
+        if (work === 'leave-out') {
+            // The same photo but for what told its location; only then another made of its pixels.
+            const blanked = await blankLocation(bytes!);
+            if (!blanked) return writtenAgain(file, bytes!, signal);
+            return asItIs(file, new Blob([blanked as BlobPart], { type: file.type }), signal);
+        }
     }
+    return asItIs(file, file, signal);
+}
+
+async function asItIs(file: File, bytes: Blob, signal: AbortSignal): Promise<ReadyFile> {
     signal.throwIfAborted();
     const mime = file.type || null;
     const thumbnail = await renderThumbnail(file, mime).catch(() => null);
@@ -36,8 +46,8 @@ export async function readyFile(
         ...aboutOf(file),
         name: file.name,
         mime,
-        size: file.size,
-        bytes: file,
+        size: bytes.size,
+        bytes,
         thumbnail: thumbnail && new Uint8Array(await thumbnail.arrayBuffer()),
     };
 }
@@ -47,12 +57,13 @@ const aboutOf = (file: File) => ({
 });
 
 /* The photo written again with nothing but its colours, as sharing one without its details does (clean-copy.ts). */
-async function withoutLocation(
+async function writtenAgain(
     file: File,
     bytes: Uint8Array,
     signal: AbortSignal,
 ): Promise<ReadyFile | null> {
-    const kind = cleanKind(file.name, file.type)!;
+    const kind = cleanKind(file.name, file.type);
+    if (!kind) return null;
     const format: ConvertFormat = kind === 'heic' ? 'jpeg' : kind;
     // Its own failure is the line's, and tried again: it says nothing of the photo.
     const module = await vipsModule();

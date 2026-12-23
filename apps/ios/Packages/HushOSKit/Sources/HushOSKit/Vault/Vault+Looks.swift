@@ -18,6 +18,8 @@ struct WalkLook {
     var extra: [RotationWorkNode] = []
     /* The change's own item was set aside. */
     var ownAside = false
+    /* What the server last answered `unsupported`, at the change number it was sent at (`updateFinishes`). */
+    private(set) var unsupported: [String: Int] = [:]
 
     init(in workspaceId: String, of rootId: String, to targetEpoch: UInt64) {
         (self.workspaceId, self.rootId, self.targetEpoch) = (workspaceId.lowercased(), rootId.lowercased(), targetEpoch)
@@ -37,6 +39,17 @@ struct WalkLook {
     func owes(_ folderId: String) { _ = walk.shut(id: folderId) }
 
     func parts(of node: NodeView) -> LookedParts? { walk.parts(id: node.id, changeSeq: UInt64(node.changeSeq ?? 0)) }
+
+    /*
+     * What only a manager's device may send comes from a look, which the server gives no other: a member's phone hears `unsupported`
+     * only of what a newer version of the app sends otherwise.
+     */
+    mutating func answered(_ results: [RotationResults.Result], of sent: [RotationWorkNode]) {
+        for result in results {
+            let id = result.id.lowercased()
+            unsupported[id] = result.status == "unsupported" ? sent.first { $0.node.id.lowercased() == id }.map { $0.node.changeSeq ?? 0 } : nil
+        }
+    }
 }
 
 /* A look as the server sent it, beside what judges it. */
@@ -90,6 +103,8 @@ public enum TriedAgain: Sendable, Equatable {
     case unsure
     /* Another key change is in the way. */
     case busy
+    /* It opens, and its new keys take a newer version of the app. */
+    case outdated
 }
 
 extension Vault {
@@ -155,6 +170,20 @@ extension Vault {
         guard let own, own.keyEpoch < look.targetEpoch else { return false }
         look.ownAside = try await setAside([ItemAt(id: own.id, changeSeq: UInt64(own.changeSeq ?? 0))], of: look.rootId, in: look.workspaceId).first?.done == true
         return look.ownAside
+    }
+
+    /* `updateFinishes` of a walk that has nothing more to do, its work read once more. Nothing is left of one another device finished meanwhile. */
+    func updateFinishes(_ look: WalkLook) async throws -> Bool {
+        guard !look.unsupported.isEmpty, look.walk.fromTheTop() == nil else { return false }
+        var left: [LeftItem] = []
+        var after: String?
+        repeat {
+            let page = try await api.rotationWork(workspaceId: look.workspaceId, nodeId: look.rootId, after: after)
+            if page.done { return false }
+            left += page.nodes.map { LeftItem(id: $0.node.id.lowercased(), parentId: $0.node.parentId?.lowercased(), changeSeq: $0.node.changeSeq ?? 0) }
+            after = page.nextCursor == after ? nil : page.nextCursor
+        } while after != nil
+        return HushOSKit.updateFinishes(left, unsupported: look.unsupported)
     }
 
     /*
@@ -330,7 +359,9 @@ extension Vault {
         guard let now = try await lookAtOne(item.id) else { return .unsure }
         guard now.opens else { return now.shut ? .shut : .unsure }
         if isFamilyWorkspace(ws) {
-            switch try await rekeyFamilyItem(id, in: ws, thawing: true) {
+            let rekeyed: FamilyRekey
+            do { rekeyed = try await rekeyFamilyItem(id, in: ws, thawing: true) } catch let stopped as WalkStopped where stopped == .outdated { return .outdated }
+            switch rekeyed {
             case .rekeyed(let totals): return totals.aside ? .unsure : .opened
             case .busy: return .busy
             case .left, .top: return .unsure
@@ -341,6 +372,7 @@ extension Vault {
         case .done(let outcome): return outcome.aside ? .unsure : .opened
         case .nothing: return .opened
         case .stopped(RotationError.blocked, _, _): return .busy
+        case .stopped(RotationError.outdated, _, _): return .outdated
         case .stopped(let error, _, _):
             if FamilySync.transient(error) { throw error }
             return .unsure

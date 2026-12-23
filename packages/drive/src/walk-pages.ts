@@ -30,6 +30,23 @@ export type UnopenedItem = {
 };
 type Cursor = string | null;
 
+/*
+ * Whether only a newer version of the app can finish a change that stopped: every item still in its
+ * work (`left`, parents first) is one the server last answered `unsupported`, at the change number it
+ * has now, or is inside such an item. The phones ask the same (fixtures/update-finishes-cases.json).
+ */
+export function updateFinishes(
+    left: readonly WorkNode[],
+    unsupported: ReadonlyMap<string, number>,
+) {
+    const waits = new Set<string>();
+    for (const { id, parentId, changeSeq } of left)
+        if (unsupported.get(id) === (changeSeq ?? 0) || (parentId !== null && waits.has(parentId)))
+            waits.add(id);
+        else return false;
+    return left.length > 0;
+}
+
 const IDLE_ROUNDS = 3;
 
 export function createWalkPages(rootId: string) {

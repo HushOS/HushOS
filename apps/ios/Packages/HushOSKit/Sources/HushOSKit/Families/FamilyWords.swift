@@ -16,7 +16,7 @@ public enum FamilyWords {
     public static let notInFamily = "You’re not in this family any more, so it wasn’t uploaded."
     /* The core's KEY_CHANGE_PENDING, which both twins match exactly, and what the person reads instead. */
     static let keyChangePending = "This folder’s keys changed: the key change has not reached it yet."
-    static let keyChangeWait = "This folder is being updated. Try again in a moment."
+    public static let keyChangeWait = "This folder is being updated. Try again in a moment."
 
     /* The core's refusal while it holds a family's keys back (after a refusal or a fork, until the next acceptance). */
     static let noChain = "Check the family’s member list first."

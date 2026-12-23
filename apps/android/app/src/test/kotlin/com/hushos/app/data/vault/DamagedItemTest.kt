@@ -24,6 +24,7 @@ import com.hushos.app.data.drive.indexAreas
 import com.hushos.app.data.drive.saveFromLink
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.families.FamilyState
+import com.hushos.app.data.families.WalkOutdated
 import com.hushos.app.data.families.WalkStopped
 import com.hushos.app.data.families.walk
 import com.hushos.app.data.families.walkTarget
@@ -602,6 +603,95 @@ class DamagedItemTest {
         pending.add(server.workspace, second)
         assertEquals(1, vault().finishRotations())
         assertEquals(listOf(server.workspace to first), pending.all())
+    }
+
+    /*
+     * A folder the server takes only from a newer version of the app, among more than fill a page: everything else gets its new
+     * keys, and nothing in it goes out before it. It stays owed, and once it is taken the change ends. Fails if it is said not to
+     * open here, also where the work brings what is inside it on a page of its own.
+     */
+    @Test
+    fun aFolderOnlyANewerAppCanSendWaitsForTheUpdate() = waitsForTheUpdate(batch = 2)
+
+    @Test
+    fun aFolderOnlyANewerAppCanSendWaitsForTheUpdateOneByOne() = waitsForTheUpdate(batch = 1)
+
+    private fun waitsForTheUpdate(batch: Int) {
+        val folder = server.folder(server.root, "Plans")
+        val refused = server.folder(folder, "Refused")
+        val inside = server.file(refused, "inside.txt", text("inside"))
+        val good = (1..4).map { server.file(folder, "good $it.txt", text("good")) }
+        vault.listChildren(server.root)
+        val old = listOf(refused, inside).associateWith { server.node(it).keyEpoch }
+        server.untaken[refused] = Int.MAX_VALUE
+        server.rotationBatch = batch
+
+        assertThrows(RotationOutdated::class.java) { vault.rotate(vault.resolve(folder)) }
+        val target = server.node(folder).keyEpoch
+        for (id in good) assertEquals(target, server.node(id).keyEpoch)
+        for ((id, epoch) in old) assertEquals(epoch, server.node(id).keyEpoch)
+        assertFalse(server.rotationBatches.any { inside in it })
+        assertTrue(server.freezes.isEmpty())
+        assertEquals(listOf(server.workspace to folder), PendingRotations.of(app).all())
+        assertEquals(listOf("inside.txt"), vault.listChildren(refused).map { it.name })
+
+        // The next opening asks for the update too, and doesn't say of the whole folder that its keys are the old ones. No sync
+        // after it tries again, however long the app runs: only an update helps.
+        var now = 0L
+        vault.owedClock = { now }
+        assertEquals(listOf(null), assertThrows(KeysNeedUpdate::class.java) { vault.finishRotations() }.names)
+        now = 24 * 3_600_000L
+        assertFalse(vault.rotationsDue())
+
+        server.untaken[refused] = 1
+        assertEquals(1, vault.finishRotations())
+        for (id in listOf(refused, inside)) assertEquals(target, server.node(id).keyEpoch)
+        assertTrue(PendingRotations.of(app).all().isEmpty())
+    }
+
+    /* Beside an item that waits for another reason, an update alone doesn't finish it. Fails if it is said to. */
+    @Test
+    fun besideWhatWaitsForAnotherReasonNoUpdateIsAskedFor() {
+        val folder = server.folder(server.root, "Plans")
+        val outdated = server.folder(folder, "Refused")
+        val busy = server.file(folder, "busy.txt", text("busy"))
+        vault.listChildren(server.root)
+        server.untaken[outdated] = Int.MAX_VALUE
+        server.refuses = setOf(busy)
+        assertThrows(RotationStuck::class.java) { vault.rotate(vault.resolve(folder)) }
+    }
+
+    /*
+     * The same in a family's folder, which this version then leaves alone until something in the folder changed. Fails if every check
+     * walks it again, or if nothing ever does.
+     */
+    @Test
+    fun aFamilysWalkGoesPastWhatOnlyANewerAppCanSend() {
+        val family = FamilyFixture(server)
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val refused = server.folder(family.rootId, "Trips")
+        val inside = server.file(refused, "Packing.txt", text("packing"))
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        family.replaceKeys()
+        val target = (phone.sync.sync(family.summary) as FamilyState.Accepted).view.areas.single().walkTarget()!!
+        server.untaken[refused] = Int.MAX_VALUE
+        server.rotationBatch = 1
+        assertThrows(WalkOutdated::class.java) { phone.sync.walk(family.groupId, target) }
+        val epoch = server.node(family.rootId).keyEpoch
+        assertEquals(epoch, server.node(family.fileId).keyEpoch)
+        for (id in listOf(refused, inside)) assertTrue(server.node(id).keyEpoch < epoch)
+        assertFalse(server.rotationBatches.any { inside in it })
+        assertTrue(server.freezes.isEmpty())
+        assertTrue(server.running(family.rootId))
+
+        val sent = server.rotationBatches.size
+        assertThrows(WalkOutdated::class.java) { phone.sync.walk(family.groupId, target, byItself = true) }
+        assertEquals(sent, server.rotationBatches.size)
+
+        server.untaken.clear()
+        phone.sync.walk(family.groupId, target.copy(changeSeq = target.changeSeq!! + 1), byItself = true)
+        for (id in listOf(refused, inside)) assertEquals(epoch, server.node(id).keyEpoch)
     }
 
     /* A family folder's walk likewise: the damaged row waits, every other node is at the new keys, and the walk says it stopped. */

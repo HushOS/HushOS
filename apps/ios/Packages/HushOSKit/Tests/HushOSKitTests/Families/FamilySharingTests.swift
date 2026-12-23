@@ -783,6 +783,22 @@ extension OnFakeDrive {
         }
 
         /*
+         * A manager paused this person's changes for now, and new keys are asked for: said as that pause, and not as an answer
+         * that didn't come, which would be asked again and again meanwhile. Fails if the server's own word is taken for none.
+         */
+        @Test func newKeysDuringAPauseAreSaidAsThePause() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.view(m)
+            m.server.lock.withLock { m.server.manage.startAnswers[m.family.fileId] = (403, ["code": "held", "message": "A group manager has paused changes to this folder."]) }
+            do {
+                _ = try await m.phone.vault.rekeyFamilyItem(m.family.fileId, in: m.family.workspaceId)
+                Issue.record("changed keys under a pause")
+            } catch DriveAPIError.held {} catch { Issue.record("said as \(error)") }
+            #expect(m.server.rotationBatches.isEmpty)
+        }
+
+        /*
          * A manager's device after a check re-keys every item due in a writable folder, each walked to its end. Fails
          * if any is skipped (it would keep the keys an ended share or link opened).
          */
@@ -2008,6 +2024,36 @@ extension OnFakeDrive {
             #expect(applied.contains(plain.id) && applied.contains(m.family.fileId), "the rest waited too")
             #expect(applied.isDisjoint(with: [inner.id, below.id]))
             #expect(m.server.running(root))
+        }
+
+        /*
+         * An item with a link that waits for the folder's list, in a folder the server takes only from a newer version of the app: the
+         * walk ends as the wait, so that it is walked again once the list stands. Fails if it ends as one only an update finishes,
+         * which is left alone until then, the item with it.
+         */
+        @Test func theWaitForTheListIsSaidBeforeAnUpdate() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.sharedFile(m)
+            let (workspace, root) = (m.family.workspaceId, m.family.rootId)
+            let later = try await m.phone.vault.createFolder(in: root, name: "Later")
+            let inner = try await m.phone.vault.createFolder(in: later.id, name: "Inner")
+            let link = try await m.phone.vault.createLink(for: try #require(try await m.phone.vault.children(of: later.id, in: workspace).first { $0.id == inner.id }),
+                                                          password: nil, expiresAt: nil).link
+            let read = try await m.phone.vault.readList(workspace)
+            let seen = try await m.phone.vault.checkList(workspace, read: read)
+            try m.server.replaceKeys()
+            _ = try await Self.view(m)
+            let rival = try await Self.elsewhere(m, after: nil, seen + [try Self.phantom(m)], version: read.version + 1)
+            m.server.storeDocument(workspace, "family-shares", version: read.version + 1, envelope: rival.envelope)
+            let served = try Self.workLink(m, link)
+            m.server.lock.withLock {
+                m.server.rotations.workLinks = [inner.id: [served]]
+                m.server.rotations.untaken = [later.id]
+            }
+            Self.serveLive(m, refused: true)
+            let target = WalkTarget(workspaceId: workspace, rotationId: nil, nodeId: root, targetEpoch: 100)
+            await #expect(throws: WalkStopped.listWaits) { _ = try await m.phone.vault.walkFamilyFolder(target, progress: { _ in }, checkStop: {}) }
         }
 
         /*

@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.hushos.app.data.drive.areasRead
 import com.hushos.app.data.families.FamilyRemovedNow
 import com.hushos.app.data.families.LIST_WAIT_MS
 import com.hushos.app.data.families.createFolder
@@ -32,6 +33,7 @@ import com.hushos.app.data.families.walk
 import com.hushos.app.data.families.resumeOutbox
 import com.hushos.app.data.families.pending
 import com.hushos.app.data.families.invitations
+import com.hushos.app.data.families.leftForUpdate
 import com.hushos.app.data.families.letIn
 import com.hushos.app.data.families.invitedRoles
 import com.hushos.app.data.families.turnDown
@@ -299,6 +301,15 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     private val verdicts = FamilyVerdicts { folders.groupOfWorkspace(it) }
     private val checkedAt = HashMap<String, Long>()
     private var syncedAt = 0L
+    /* When the server was asked for the families it last listed (System.nanoTime), and whether one this phone knows is left that it neither listed nor said is over. */
+    private class Listing(val asked: Long, val unsettled: Boolean)
+    private var listing: Listing? = null
+    /* The list being asked for now: whose session's, when it was asked, and over once it is answered. */
+    private class ListRun(val session: FamilySession, val asked: Long) { val done = kotlinx.coroutines.Job() }
+    private var listRun: ListRun? = null
+    private data class Found(val listed: List<GroupSummary>, val gone: List<FamilySync.Revised>, val unsettled: List<String>, val unlisted: Set<String>)
+    /* When each family's last answered check began (System.nanoTime). */
+    private val asked = HashMap<String, Long>()
     private var ticks = 0
     /* Join screens open per family (a count): while any is open the screen owns the family; background checks wait. */
     private val joining = HashMap<String, Int>()
@@ -1698,6 +1709,40 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         }
     }
 
+    /*
+     * Why this account's families can't say that they don't hold `id`, in words: null once the server listed them, each was
+     * checked and its folders were read to the end, all since `since`, or there is none. Only then is what a link names gone
+     * (DriveViewModel.seek).
+     */
+    suspend fun unread(id: String, since: Long): String? {
+        val s = begin() ?: return FamilyWords.NO_ANSWER
+        // One that began after the tap (the app's own start asks too) is waited for, not asked beside.
+        listRun?.takeIf { it.session.generation == s.generation && it.session.owner === s.owner && it.asked - since >= 0 }?.done?.join()
+        if (listing?.let { it.asked - since < 0 || it.unsettled } != false) listFamilies(s)
+        // One this phone knows that the server neither lists nor says is over may hold it.
+        if (!gate.current(s) || listing?.let { it.asked - since >= 0 && !it.unsettled } != true) return FamilyWords.NO_ANSWER
+        if (served == false) return null
+        for (summary in list.orEmpty()) {
+            if (summary.state != "active") continue
+            syncDone[summary.id]?.join()
+            fun checked() = asked[summary.id]?.let { it - since >= 0 } == true
+            when (states[summary.id]) {
+                // One whose last check got no answer is asked once more now, however short ago that was.
+                null, is FamilyState.Failed, FamilyState.Waiting, FamilyState.Unchecked -> refreshFamily(summary, session = s)
+                else -> if (!checked()) refreshFamily(summary, session = s)
+            }
+            val state = states[summary.id]?.takeIf { gate.current(s) && checked() } ?: return FamilyWords.NO_ANSWER
+            if (state == FamilyState.Wiped) continue
+            FamilySync.checkProblem(state)?.let { return it }
+            // A folder whose keys didn't open here may hold it.
+            if ((state as? FamilyState.Accepted)?.view?.areas?.any { !it.openable } == true) return FamilyWords.KEY_CHANGE_WAIT
+        }
+        fun read() = s.owner.areasRead(indexable().keys, id, since)
+        // The pass that fills search and Recent may have read them all since then.
+        if (!read()) index(s)
+        return if (gate.current(s) && read()) null else FamilyWords.NO_ANSWER
+    }
+
     /* Family rows on screen outside any folder listing and Recent (Search's hits): judged again with them. */
     @Volatile private var outside: List<Opened> = emptyList()
     fun showing(rows: List<Opened>) { outside = rows }
@@ -1734,9 +1779,35 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     }
 
     private suspend fun runFamilyPass(s: FamilySession) {
+        val listed = listFamilies(s) ?: return
+        // One pass: route 25 asked once for every family listed, in this coroutine only (FamilySync.pass).
+        withContext(FamilySync.pass()) {
+            for (summary in listed) {
+                if (!gate.current(s)) return@withContext
+                refreshFamily(summary, session = s)
+            }
+        }
+    }
+
+    /* Route 2, and what became of a family it stopped listing: the families it listed, null without an answer. None is checked. */
+    private suspend fun listFamilies(s: FamilySession): List<GroupSummary>? {
+        val run = ListRun(s, System.nanoTime()).also { listRun = it }
+        try { return listNow(s, run.asked) } finally {
+            if (listRun === run) listRun = null
+            run.done.complete()
+        }
+    }
+
+    private suspend fun listNow(s: FamilySession, asked: Long): List<GroupSummary>? {
         listenForRemovals(s)
-        val result = gate.run(s) { s.owner.families.let { sync -> sync.listReconciling().let { (listed, gone) -> Triple(listed, gone, sync.unsettled(listed)) } } } ?: return
-        result.onSuccess { (listed, gone, unsettled) ->
+        val result = gate.run(s) {
+            s.owner.families.let { sync ->
+                val (listed, gone) = sync.listReconciling()
+                Found(listed, gone, sync.unsettled(listed), sync.unlisted(listed))
+            }
+        } ?: return null
+        result.onSuccess { (listed, gone, unsettled, unlisted) ->
+            listing = Listing(asked, unlisted.isNotEmpty())
             listed.forEach { names[it.id] = it.name }
             list = listed
             served = true
@@ -1746,21 +1817,15 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             model.familyWork(listed.any { it.state == "active" } || unsettled.isNotEmpty() || gone.any { it.state != FamilyState.Wiped })
             // Every removal found so far, by this pass or by the background work through the same vault.
             applyRemovals(s)
-            // One pass: route 25 asked once for every family listed, in this coroutine only (FamilySync.pass).
-            withContext(FamilySync.pass()) {
-                for (summary in listed) {
-                    if (!gate.current(s)) return@withContext
-                    refreshFamily(summary, session = s)
-                }
-            }
         }.onFailure { error ->
             error.rethrowIfCancelled()
             when {
                 error is NotAuthenticated -> model.lostSession()
-                error is GroupsApiError && (error.status == 404 || error.status == 501) -> { list = null; served = false }
+                error is GroupsApiError && (error.status == 404 || error.status == 501) -> { list = null; served = false; listing = Listing(asked, unsettled = false) }
                 // No answer: what was shown stays; the live sync asks again.
             }
         }
+        return result.getOrNull()?.listed
     }
 
     /* Every minute or so while the app is on screen (the live sync's tick): a removal elsewhere reaches an open app. */
@@ -1775,12 +1840,14 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         syncing[summary.id] = true
         val done = kotlinx.coroutines.Job().also { syncDone[summary.id] = it }
         var checked: com.hushos.app.data.families.FamilyView? = null
+        val began = System.nanoTime()
         try {
             val revised = (gate.run(s) { s.owner.families.syncRevised(summary) } ?: return).getOrElse { error ->
                 error.rethrowIfCancelled()
                 if (error is NotAuthenticated) { model.lostSession(); return }
                 FamilySync.Revised(FamilyState.Failed(FamilyWords.error(error)), 0L)
             }
+            asked[summary.id] = began
             show(revised.state, summary, s, revised.revision.takeIf { it > 0L })
             // Removals from its folders' lists of shares still owed on this phone, written with this check (quietly: an end
             // that left one owed said so already, and the next check tries again).
@@ -1970,6 +2037,10 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             val ws = target.workspaceId.lowercase()
             val key = "$ws:" + (target.rotationId ?: "${target.nodeId}@${target.targetEpoch}")
             if (ws in walking || now() < (walkEnded[key]?.second ?: 0L)) continue
+            if (s.owner.families.leftForUpdate(target)) {
+                walks[ws] = WalkShown(summary.id, walks[ws]?.done ?: 0, com.hushos.app.data.families.WALK_OUTDATED)
+                continue
+            }
             // Handed to the background work as well, in case the app goes. Not while one waits: each check would scan its folder again.
             model.walkSoon()
             walking.add(ws)
@@ -2002,7 +2073,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                         return@launch
                     }
                     walks[ws] = WalkShown(summary.id, done, walkWords(error))
-                    model.walkSoon()
+                    if (error !is com.hushos.app.data.families.WalkOutdated) model.walkSoon()
                 }
             }
         }
@@ -2211,7 +2282,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         // The ended session's pass: nobody waits on it any longer (refreshFamilies), whatever it is still stuck on.
         passRunning?.second?.complete()
         passRunning = null
-        list = null; served = null; invitation = null; checking = null
+        listRun?.done?.complete(); listRun = null
+        list = null; served = null; invitation = null; checking = null; listing = null; asked.clear()
         states.clear(); names.clear(); shown.clear(); details.clear(); syncing.clear(); refreshed.clear(); problems.clear(); verdicts.reset()
         syncDone.values.forEach { it.complete() }; syncDone.clear(); tagPlacesSeen = emptySet()
         checkedAt.clear(); joining.clear(); syncedAt = 0L; folders = FamilyFolders(); held = null; heldStack = emptyMap(); shownRevision.clear()

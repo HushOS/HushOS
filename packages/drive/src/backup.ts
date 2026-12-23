@@ -98,12 +98,14 @@ export function createBackupRecord(deps: {
         const row = document && { version: document.version, envelope: document.envelope };
         return { workspaceId, row, mark: marks.read(), me };
     }
-    async function look(): Promise<BackupSeen> {
+    /* `none`: there is no record and never was one here, which one that can't be gone by is not. */
+    async function look(): Promise<BackupSeen & { none: boolean }> {
         for (let tries = 0; tries < TRIES; tries++) {
-            const seen = await rpc('driveReadBackup', await row(''));
-            if (keep(seen.mark)) return seen;
+            const at = await row('');
+            const seen = await rpc('driveReadBackup', at);
+            if (keep(seen.mark)) return { ...seen, none: !at.row && !at.mark?.version };
         }
-        return { mark: marks.read(), record: null };
+        return { mark: marks.read(), record: null, none: false };
     }
 
     /*
@@ -165,6 +167,16 @@ export function createBackupRecord(deps: {
                 if (path) folders.push({ place, name: path.name, here: false, devices: [device] });
             }
         return folders;
+    }
+
+    /*
+     * The ids of every folder this account's devices back up to, also of one in a family that isn't open
+     * here, so nothing is asked about any. Null while there is a record that isn't to be gone by.
+     */
+    async function everywhere(): Promise<ReadonlySet<string> | null> {
+        const { record, none } = await marks.alone(look);
+        if (!record) return none ? new Set() : null;
+        return new Set(record.devices.flatMap(({ to }) => to.map(({ folder }) => folder)));
     }
 
     /* Makes `changes` on the newest record there is, and again on the next one when another device wrote first. */
@@ -255,5 +267,5 @@ export function createBackupRecord(deps: {
         return applied !== null && applied.slice(folders.length).every(Boolean);
     }
 
-    return { said, inside, agreed, moved };
+    return { said, inside, everywhere, agreed, moved };
 }

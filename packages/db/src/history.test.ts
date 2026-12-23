@@ -1,0 +1,1035 @@
+import { generateKey, openVersion, sealVersion } from '@hushos/crypto/drive';
+import { historyKeyId, openHistoryEntry, sealHistoryEntry } from '@hushos/crypto/history';
+import { eq } from 'drizzle-orm';
+import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import {
+    closeDatabase,
+    createTestFamily,
+    holdOwnWorkspace,
+    resetDatabase,
+    signerFor,
+} from '../test/helpers';
+import {
+    account,
+    driveOf,
+    garbage,
+    holdKey,
+    rowOf,
+    type Account,
+    type Item,
+} from '../test/kept-device';
+import * as signed from '../test/signed';
+import { db } from './client';
+import * as drive from './drive';
+import type { RingInput } from './history';
+import * as keptRepair from './kept-repair';
+import * as rotations from './rotations';
+import { driveReplacedHistory, driveReplacedKeys, fileVersions, driveNodes } from './schema';
+import { historyListStatement, listedVersion } from './signatures';
+
+import {
+    buffer,
+    change,
+    entriesOf,
+    older,
+    readsPast,
+    ringOf,
+    sealedUnder,
+    versionsOf,
+} from '../test/history-device';
+/*
+ * A file's past keys in a key change (history.ts). The keys, records, entries and lists are real, and the devices
+ * here have only what the server gives them: a version that is lost here is lost.
+ */
+let owner: Account;
+let own: ReturnType<typeof driveOf>;
+let root: Item;
+let folder: Item;
+
+beforeEach(async () => {
+    await resetDatabase();
+    owner = await account();
+    await holdOwnWorkspace(owner);
+    own = driveOf(owner.workspaceId, owner.userId);
+    root = await own.root();
+    folder = await own.folder(root);
+});
+afterAll(closeDatabase);
+
+/* A whole change of the folder and the file in it. */
+async function through(
+    file: Item,
+    how: Parameters<Awaited<ReturnType<typeof change>>['send']>[2] = {},
+) {
+    const run = await change(own, folder);
+    const above = await run.send(folder, root);
+    const sent = await run.send(file, above.now, how);
+    expect([above.status, sent.status]).toEqual(['ok', 'ok']);
+    expect(await run.finish()).toBe(true);
+    folder = above.now;
+    return sent.now;
+}
+
+describe('a key change of a file with earlier versions', () => {
+    test('leaves them as they are, and they open through every change since, on the list of their time', async () => {
+        let file = await own.file(folder);
+        const first = await older(own, file, owner.userId);
+        const before = (await versionsOf(file.id)).find((row) => row.id === first.id)!;
+        file = await through(file);
+        const second = await older(own, file, owner.userId);
+        const lists: Buffer[] = [];
+        for (let round = 0; round < 3; round++) {
+            file = await through(file);
+            for (const each of [first, second]) {
+                const read = await readsPast(own, file, each);
+                expect(buffer(read.contentKey).equals(buffer(each.contentKey))).toBe(true);
+                expect(read.listed).toBe(true);
+            }
+            lists.push(...(await entriesOf(file.id)).map((entry) => entry.signature));
+        }
+        // Closed once each: no later change signed one again.
+        expect(new Set(lists.map((each) => each.toString('hex'))).size).toBe(2);
+        const after = (await versionsOf(file.id)).find((row) => row.id === first.id)!;
+        expect(after).toEqual(before);
+        expect(await own.version(file.id, file.key)).toBe(1000);
+        // Finished: nothing is left under the key from before.
+        for (const entry of await entriesOf(file.id))
+            expect(entry).toMatchObject({ prevKeyEnvelope: null, prevKeyEpoch: null });
+        expect((await rotationsLeft()).nodes).toHaveLength(0);
+    });
+
+    test('names the key of versions from apps that don’t, and one that nothing opens holds nothing up', async () => {
+        let file = await own.file(folder);
+        const quiet = await older(own, file, owner.userId, { unnamed: true });
+        const loud = await older(own, file, owner.userId);
+        const unsigned = await older(own, file, owner.userId, { unnamed: true, unsigned: true });
+        const gone = await older(own, file, owner.userId, { unnamed: true, left: true });
+        const noise = await older(own, file, owner.userId, {
+            unnamed: true,
+            envelope: garbage(84),
+        });
+        file = await through(file);
+        for (const each of [quiet, loud])
+            expect((await readsPast(own, file, each)).listed).toBe(true);
+        // They open, and are on no list: nobody signed the one, and nobody can be named for the other.
+        for (const each of [unsigned, gone]) {
+            const read = await readsPast(own, file, each);
+            expect(buffer(read.contentKey).equals(buffer(each.contentKey))).toBe(true);
+            expect(read.listed).toBe(false);
+        }
+        const row = (await versionsOf(file.id)).find((version) => version.id === noise.id)!;
+        expect([row.keyId, row.contentKeyEnvelope!.length]).toEqual([null, 84]);
+        expect(await entriesOf(file.id)).toHaveLength(1);
+    });
+
+    test('a key a device doesn’t have goes along, and opens again for one that has it', async () => {
+        const start = await own.file(folder);
+        const past = await older(own, start, owner.userId);
+        const second = await through(start);
+        const drop = (ring: RingInput): RingInput => ({
+            ...ring,
+            entries: ring.entries.map((entry) => ({ ...entry, keyEnvelope: null })),
+        });
+        const [had] = await entriesOf(start.id);
+        const third = await through(second, { ring: drop });
+        const [left] = await entriesOf(start.id);
+        // As it was, and said to be under the key it is under.
+        expect(left).toMatchObject({ keyEnvelope: had!.keyEnvelope, keyEpoch: second.epoch });
+        const opened = await openHistoryEntry(left!, second.key, left!.keyEnvelope!);
+        expect(buffer(opened.key).equals(buffer(start.key))).toBe(true);
+        expect(await own.version(third.id, third.key)).toBe(1000);
+        // The next device still has the key it is sealed under.
+        const fourth = await through(third, { held: [second] });
+        const read = await readsPast(own, fourth, past);
+        expect(buffer(read.contentKey).equals(buffer(past.contentKey))).toBe(true);
+        expect(read.listed).toBe(true);
+    });
+
+    test('a version found under a key that ended before opens, and isn’t on that key’s list', async () => {
+        const start = await own.file(folder);
+        const known = await older(own, start, owner.userId);
+        let file = await through(start);
+        const late = await older(own, start, owner.userId, { unnamed: true });
+        file = await through(file);
+        const read = await readsPast(own, file, late);
+        expect(buffer(read.contentKey).equals(buffer(late.contentKey))).toBe(true);
+        // The epoch the file had with that key: without it a record that a family sealed again can’t be checked.
+        expect([read.listed, read.row.keyEpoch]).toEqual([false, start.epoch]);
+        expect((await readsPast(own, file, known)).listed).toBe(true);
+    });
+
+    test('a look at the file has its present version alone, as only that says whether it opens', async () => {
+        const plain = await own.file(folder);
+        await older(own, plain, owner.userId);
+        const run = await change(own, folder);
+        const above = await run.send(folder, root);
+        const seen = async (pastKeys?: 'every') => {
+            const page = await keptRepair.lookAt({
+                workspaceId: own.workspaceId,
+                userId: owner.userId,
+                items: [plain.id],
+                had: [],
+                pastKeys,
+            });
+            if (page.status !== 'ok') throw new Error(page.status);
+            return page.items[0]!.versions.map((version) => version.id).sort();
+        };
+        const present = (await rowOf(plain.id)).currentVersionId!;
+        expect([await seen(), await seen('every')]).toEqual([
+            (await versionsOf(plain.id)).map((version) => version.id).sort(),
+            [present],
+        ]);
+        await run.send(plain, above.now);
+        expect(await seen()).toEqual([present]);
+    });
+
+    test('a past key goes with the last version under it', async () => {
+        let file = await own.file(folder);
+        const first = await older(own, file, owner.userId);
+        const second = await older(own, file, owner.userId);
+        file = await through(file);
+        const discard = (id: string) => drive.discardVersion(own.workspaceId, id, owner.userId);
+        await discard(first.id);
+        // The list still says what was there, so the other is on it.
+        expect((await readsPast(own, file, second)).listed).toBe(true);
+        await discard(second.id);
+        expect(await entriesOf(file.id)).toHaveLength(0);
+    });
+
+    test('but not while the file has a version nobody named the key of, which may be under it', async () => {
+        const start = await own.file(folder);
+        const first = await older(own, start, owner.userId);
+        const second = await older(own, start, owner.userId);
+        const file = await through(start);
+        // Sealed again under its key, which takes its name (file_versions_clear_key_id).
+        const { contentKey, context } = second;
+        const record = { contentKey, plaintextSize: 10, thumbnailBytes: 0 };
+        const contentKeyEnvelope = buffer(await sealVersion(record, start.key, context));
+        await db
+            .update(fileVersions)
+            .set({ contentKeyEnvelope })
+            .where(eq(fileVersions.id, second.id));
+        expect((await versionsOf(file.id)).find(({ id }) => id === second.id)!.keyId).toBeNull();
+        await drive.discardVersion(own.workspaceId, first.id, owner.userId);
+        expect(await entriesOf(file.id)).toHaveLength(1);
+        // The entry is all that a device has of that key.
+        const now = await through(file);
+        const read = await readsPast(own, now, second);
+        expect(buffer(read.contentKey).equals(buffer(second.contentKey))).toBe(true);
+    });
+
+    test('a save can’t name a key that ended as the file’s', async () => {
+        const start = await own.file(folder);
+        await older(own, start, owner.userId);
+        const file = await through(start);
+        const save = async (key: Uint8Array) =>
+            own.upload({ onto: file, keyId: buffer(await historyKeyId(key)) });
+        await expect(save(start.key)).rejects.toThrow('stale');
+        await older(own, file, owner.userId);
+        // Nor one that began before the key ended, when it is sent for the new one.
+        const begun = await save(file.key);
+        const now = await through(file);
+        await expect(begun.finish()).rejects.toThrow('conflicted');
+        const attach = async (key: Uint8Array) => {
+            const attached = await signed.attachUpload(own.workspaceId, begun.uploadId, {
+                mode: 'same-node',
+                userId: owner.userId,
+                keyEpoch: now.epoch,
+                contentKeyEnvelope: garbage(84),
+                keyId: buffer(await historyKeyId(key)),
+            });
+            return attached.status;
+        };
+        expect(await attach(file.key)).toBe('stale');
+        expect(await attach(now.key)).toBe('published');
+    });
+});
+
+describe('a batch that isn’t of what is there is refused, and changes nothing', () => {
+    type Bad = [
+        what: string,
+        status: string,
+        ring: (ring: RingInput, file: Item) => RingInput | null | Promise<RingInput>,
+    ];
+    const other = async () => buffer(await historyKeyId(generateKey()));
+    const cases: Bad[] = [
+        ['a past key left out', 'stale', (ring) => ({ ...ring, entries: [] })],
+        [
+            'one more past key',
+            'stale',
+            async (ring) => ({
+                ...ring,
+                entries: [...ring.entries, { ...ring.entries[0]!, keyId: await other() }],
+            }),
+        ],
+        [
+            'a past key twice',
+            'stale',
+            (ring) => ({ ...ring, entries: [...ring.entries, ring.entries[0]!] }),
+        ],
+        ['a key that nothing closes', 'stale', (ring) => ({ ...ring, closes: [] })],
+        [
+            'a list somebody else signed',
+            'bad-signature',
+            (ring) => ({
+                ...ring,
+                closes: ring.closes.map((each) => ({ ...each, signature: garbage(64) })),
+            }),
+        ],
+        ['a version nobody named left out', 'stale', (ring) => ({ ...ring, named: [] })],
+        [
+            'a version that has its name',
+            'stale',
+            async (ring, file) => ({
+                ...ring,
+                named: [
+                    ...ring.named,
+                    {
+                        versionId: (await versionsOf(file.id)).find((row) => row.keyId)!.id,
+                        key: ring.named[0]!.key,
+                    },
+                ],
+            }),
+        ],
+        [
+            'the new key for a past one',
+            'stale',
+            (ring) => ({ ...ring, keyId: ring.entries[0]!.keyId }),
+        ],
+        // The server was set to carry them since the device read the work.
+        ['no past at all', 'stale', () => null],
+    ];
+    test.each(cases)('%s', async (_what, status, ring) => {
+        const file = await own.file(folder);
+        await older(own, file, owner.userId);
+        await older(own, file, owner.userId, { unnamed: true });
+        const run = await change(own, folder);
+        const above = await run.send(folder, root);
+        const before = [await rowOf(file.id), await versionsOf(file.id)];
+        const sent = await run.send(file, above.now, { ring: (made) => ring(made, file) });
+        expect(sent.status).toBe(status);
+        expect([await rowOf(file.id), await versionsOf(file.id)]).toEqual(before);
+        expect(await entriesOf(file.id)).toHaveLength(0);
+        // And the change goes on.
+        expect((await run.send(file, above.now)).status).toBe('ok');
+    });
+
+    test('a list of the versions there were before one was deleted', async () => {
+        const file = await own.file(folder);
+        await older(own, file, owner.userId);
+        const gone = await older(own, file, owner.userId);
+        const run = await change(own, folder);
+        const above = await run.send(folder, root);
+        const sent = await run.send(file, above.now, {
+            ring: async (ring) => {
+                await drive.discardVersion(own.workspaceId, gone.id, owner.userId);
+                return ring;
+            },
+        });
+        expect(['stale', 'bad-signature']).toContain(sent.status);
+        expect(await entriesOf(file.id)).toHaveLength(0);
+        expect((await run.send(file, above.now)).status).toBe('ok');
+    });
+
+    test('every version sealed again, as before there were past keys, once the file has one', async () => {
+        let file = await own.file(folder);
+        await older(own, file, owner.userId);
+        file = await through(file);
+        const run = await change(own, folder);
+        const above = await run.send(folder, root);
+        const sent = await run.send(file, above.now, { old: true, ring: () => null });
+        expect(sent.status).toBe('unsupported');
+        expect((await run.send(file, above.now)).status).toBe('ok');
+    });
+
+    test('a folder’s: its past key opens what was moved out of it', async () => {
+        const run = await change(own, folder);
+        const ring = {
+            keyId: await other(),
+            entries: [],
+            closes: [],
+            named: [],
+        };
+        const sent = await run.send(folder, root, { ring: () => ring });
+        expect(sent.status).toBe('unsupported');
+    });
+});
+
+test('a record sealed again by a server from before has no key named', async () => {
+    const file = await own.file(folder);
+    const past = await older(own, file, owner.userId);
+    await db
+        .update(fileVersions)
+        .set({ contentKeyEnvelope: garbage(84) })
+        .where(eq(fileVersions.id, past.id));
+    const row = (await versionsOf(file.id)).find((version) => version.id === past.id)!;
+    expect([row.keyId, row.keyEpoch]).toEqual([null, null]);
+});
+
+const rotationsLeft = async () =>
+    rotations.listRotationWork({
+        workspaceId: own.workspaceId,
+        rootId: folder.id,
+        targetEpoch: folder.epoch,
+        pastKeys: 'every',
+    });
+
+test('a release from before past keys can’t give the file another key, or swap a version back', async () => {
+    let file = await own.file(folder);
+    const past = await older(own, file, owner.userId);
+    file = await through(file);
+    const plain = await own.file(folder);
+    const other = await older(own, plain, owner.userId);
+    const refused = { cause: { code: '55000' } };
+    const newKey = (item: Item) =>
+        db
+            .update(driveNodes)
+            .set({ keyEpoch: item.epoch + 1, keyEnvelope: garbage(72) })
+            .where(eq(driveNodes.id, item.id));
+    const swap = async (item: Item, to: string) => {
+        const present = (await rowOf(item.id)).currentVersionId!;
+        await db.transaction(async (tx) => {
+            const set = (id: string, supersededAt: Date | null) =>
+                tx.update(fileVersions).set({ supersededAt }).where(eq(fileVersions.id, id));
+            await set(present, new Date());
+            await set(to, null);
+        });
+    };
+    await expect(newKey(file)).rejects.toMatchObject(refused);
+    await expect(swap(file, past.id)).rejects.toMatchObject(refused);
+    // Anything else of it goes on, and a file without past keys isn't held up.
+    await own.rename(file, owner.userId, 'plan');
+    expect((await readsPast(own, file, past)).listed).toBe(true);
+    await newKey(plain);
+    await swap(plain, other.id);
+});
+
+describe('in a family, a member’s batch', () => {
+    let manager: Account;
+    let carol: Account;
+    let family: ReturnType<typeof driveOf>;
+    let top: Item;
+    beforeEach(async () => {
+        manager = await account();
+        carol = await account();
+        const made = await createTestFamily({
+            organizerId: manager.userId,
+            members: [{ userId: carol.userId }],
+        });
+        for (const person of [manager, carol]) await holdKey(made.areaIds[0]!, person.userId);
+        family = driveOf(made.areaIds[0]!, manager.userId);
+        top = await family.root();
+        area = { id: family.workspaceId, key: family.top, epoch: 1 };
+    });
+    let area: Item;
+    async function walked(
+        file: Item,
+        by: string,
+        how: Parameters<Awaited<ReturnType<typeof change>>['send']>[2] = {},
+    ) {
+        const run = await change(family, top, manager.userId);
+        const above = await run.send(top, area);
+        const sent = await run.send(file, above.now, { ...how, by });
+        expect([above.status, sent.status]).toEqual(['ok', 'ok']);
+        expect(await run.finish()).toBe(true);
+        top = above.now;
+        return sent.now;
+    }
+    const confirm = async (id: string, pastKeys = true) => {
+        const done = await keptRepair.confirmReplaced({
+            workspaceId: family.workspaceId,
+            userId: manager.userId,
+            items: [{ id, changeSeq: (await rowOf(id)).changeSeq! }],
+            pastKeys,
+        });
+        if (done.status !== 'ok') throw new Error(done.status);
+        const [result] = done.results;
+        return result!.status === 'confirmed' ? 'confirmed' : result!.reason;
+    };
+    const keptOf = async (nodeId: string) => ({
+        entries: await db
+            .select()
+            .from(driveReplacedHistory)
+            .where(eq(driveReplacedHistory.nodeId, nodeId)),
+        keys: await db.select().from(driveReplacedKeys).where(eq(driveReplacedKeys.nodeId, nodeId)),
+    });
+
+    test('has what it replaced kept until it is confirmed: the first entry, and every key it ended', async () => {
+        const start = await family.file(top);
+        await older(family, start, carol.userId);
+        const second = await walked(start, manager.userId);
+        const [mine] = await entriesOf(start.id);
+        // By the manager's own batch nothing waits.
+        expect(mine!.waits).toBe(false);
+        expect(await keptOf(start.id)).toEqual({ entries: [], keys: [] });
+
+        await older(family, second, carol.userId);
+        const third = await walked(second, carol.userId);
+        const once = await keptOf(start.id);
+        expect(once.entries).toHaveLength(1);
+        expect(once.entries[0]).toMatchObject({
+            keyId: mine!.keyId,
+            keyEnvelope: mine!.keyEnvelope,
+            keyEpoch: second.epoch,
+        });
+        const waits = new Map(
+            (await entriesOf(start.id)).map((row) => [row.keyId.toString('hex'), row.waits]),
+        );
+        expect(waits.get(mine!.keyId.toString('hex'))).toBe(false);
+        expect([...waits.values()].filter(Boolean)).toHaveLength(1);
+        expect(waits.size).toBe(2);
+
+        // Her second one: the first entry stays the one that counts, and the key it ended is kept beside the other.
+        await older(family, third, carol.userId);
+        await walked(third, carol.userId);
+        const twice = await keptOf(start.id);
+        expect(twice.entries.find((row) => row.keyId.equals(mine!.keyId))).toEqual(once.entries[0]);
+        const opened = await family.keysFrom(
+            (await family.replaced([start.id])).items[0]!.replaced.keys,
+            (await family.replaced([start.id])).replacedSteps,
+        );
+        for (const { key } of [second, third]) expect(family.among(opened, key)).toBe(true);
+
+        // An app from before past keys compared the rest of it, and lets go of nothing.
+        expect(await confirm(start.id, false)).toBe('past-keys');
+        expect(await keptOf(start.id)).toEqual(twice);
+        expect(await confirm(start.id)).toBe('confirmed');
+        expect(await keptOf(start.id)).toEqual({ entries: [], keys: [] });
+        for (const row of await entriesOf(start.id)) expect(row.waits).toBe(false);
+    });
+
+    test('keeps what opens the first entry when a second batch replaces it too, before anybody looked', async () => {
+        const start = await family.file(top);
+        const past = await older(family, start, carol.userId);
+        const other = await older(family, start, carol.userId, { unnamed: true });
+        const second = await walked(start, carol.userId);
+        const keyId = buffer(await historyKeyId(start.key));
+        await walked(second, carol.userId, {
+            ring: (ring) => ({ ...ring, entries: [{ keyId, keyEnvelope: garbage(168) }] }),
+        });
+        // One of the versions is deleted for good meanwhile, which takes nothing another needs.
+        await drive.discardVersion(family.workspaceId, other.id, manager.userId);
+
+        // A manager's device, from what was kept alone.
+        const { items, replacedSteps } = await family.replaced([start.id]);
+        const keys = await family.keysFrom(items[0]!.replaced.keys, replacedSteps);
+        const [entry] = (await keptOf(start.id)).entries;
+        const opened = await Promise.all(
+            keys.map((key) => openHistoryEntry(entry!, key, entry!.keyEnvelope).catch(() => null)),
+        );
+        const found = opened.find((each) => each !== null)!;
+        const row = (await versionsOf(start.id)).find((version) => version.id === past.id)!;
+        const read = await openVersion(row.contentKeyEnvelope!, found.key, past.context);
+        expect(buffer(read.contentKey).equals(buffer(past.contentKey))).toBe(true);
+    });
+
+    test('goes back whole when the file is set aside in the same change', async () => {
+        const start = await family.file(top);
+        const past = await older(family, start, carol.userId);
+        const file = await walked(start, manager.userId);
+        await older(family, file, carol.userId);
+        const before = await entriesOf(file.id);
+        const run = await change(family, top, manager.userId);
+        const above = await run.send(top, area);
+        const hers = await run.send(file, above.now, { by: carol.userId });
+        expect([hers.status, (await entriesOf(file.id)).length]).toEqual(['ok', 2]);
+
+        expect(await setAside(run, file)).toBe('ok');
+        expect((await rowOf(file.id)).keyEpoch).toBe(file.epoch);
+        expect(await entriesOf(file.id)).toEqual(before);
+        expect((await readsPast(family, file, past)).listed).toBe(true);
+    });
+
+    async function setAside(run: Awaited<ReturnType<typeof change>>, file: Item) {
+        const { workspaceId, rootId, targetEpoch } = run;
+        const { changeSeq } = await rowOf(file.id);
+        const nodes = [{ id: file.id, changeSeq: changeSeq! }];
+        const by = { userId: manager.userId, nodes };
+        const [aside] = await rotations.freezeNodes({ workspaceId, rootId, targetEpoch, ...by });
+        return aside!.status;
+    }
+
+    const linesOf = async (fileId: string, ...ids: string[]) =>
+        Buffer.concat(
+            (await Promise.all(ids.map((id) => linesFor(id, fileId)))).sort((a, b) => a.compare(b)),
+        );
+
+    test('whose list a manager signs again has that back too when the file is set aside', async () => {
+        const start = await family.file(top);
+        const past = await older(family, start, carol.userId);
+        const hers = await walked(start, carol.userId);
+        const before = await entriesOf(start.id);
+        // With one that came since on it as well.
+        const late = await older(family, start, carol.userId);
+        const statement = historyListStatement({
+            workspaceId: family.workspaceId,
+            nodeId: start.id,
+            keyId: before[0]!.keyId,
+            signerId: manager.userId,
+            signerKeyVersion: 1,
+            listed: await linesOf(start.id, past.id, late.id),
+        });
+        const signature = signerFor(manager.userId).sign(statement);
+        const signs = (ring: RingInput): RingInput => ({
+            ...ring,
+            closes: [{ keyId: before[0]!.keyId, signature }],
+        });
+        const run = await change(family, top, manager.userId);
+        const above = await run.send(top, area);
+        expect((await run.send(hers, above.now, { ring: signs })).status).toBe('ok');
+        expect((await entriesOf(start.id))[0]).toMatchObject({
+            signerId: manager.userId,
+            prevSignerId: carol.userId,
+        });
+        expect(await setAside(run, start)).toBe('ok');
+        expect(await entriesOf(start.id)).toEqual(before);
+        expect((await readsPast(family, hers, past)).listed).toBe(true);
+    });
+
+    test('and once the change is over, only the new list is there', async () => {
+        const start = await family.file(top);
+        const past = await older(family, start, carol.userId);
+        const hers = await walked(start, carol.userId);
+        const listed = await linesFor(past.id, start.id);
+        await walked(hers, manager.userId, {
+            ring: (ring) => {
+                const { keyId } = ring.entries[0]!;
+                const at = { workspaceId: family.workspaceId, nodeId: start.id, keyId };
+                const by = { signerId: manager.userId, signerKeyVersion: 1 };
+                const statement = historyListStatement({ ...at, ...by, listed });
+                const signature = signerFor(manager.userId).sign(statement);
+                return { ...ring, closes: [{ keyId, signature }] };
+            },
+        });
+        expect((await entriesOf(start.id))[0]).toMatchObject({
+            signerId: manager.userId,
+            prevListed: null,
+            prevSignerId: null,
+            prevSignerKeyVersion: null,
+            prevSignature: null,
+        });
+    });
+
+    test('of a file given a second key in the change leaves no entry for its own key when it is set aside', async () => {
+        const file = await family.file(top);
+        const past = await older(family, file, carol.userId);
+        const run = await change(family, top, manager.userId);
+        const above = await run.send(top, area);
+        const hers = await run.send(file, above.now, { by: carol.userId });
+        const { from } = (await drive.allocateKeyEpochs(family.workspaceId, 1))!;
+        const his = await run.send(hers.now, above.now, { again: from });
+        expect([his.status, (await entriesOf(file.id)).length]).toEqual(['ok', 1]);
+        expect(await setAside(run, file)).toBe('ok');
+        // The version is under the file's own key again, which is no past one.
+        expect(await entriesOf(file.id)).toEqual([]);
+        const row = (await versionsOf(file.id)).find((version) => version.id === past.id)!;
+        expect(row.keyId!.equals(buffer(await historyKeyId(file.key)))).toBe(true);
+    });
+
+    test.each([
+        ['a member’s batch', () => carol.userId],
+        ['a manager’s', () => manager.userId],
+    ])('of a file %s gave a dead key come back with the key it had before', async (_who, by) => {
+        const start = await family.file(top);
+        const first = await older(family, start, carol.userId);
+        const file = await walked(start, manager.userId);
+        const second = await older(family, file, carol.userId);
+        const [had] = await entriesOf(file.id);
+
+        const run = await change(family, top, manager.userId);
+        const above = await run.send(top, area);
+        const dead = await run.send(file, above.now, { by: by(), dead: true });
+        expect([dead.status, (await entriesOf(file.id)).length]).toEqual(['ok', 2]);
+        const { from: again } = (await drive.allocateKeyEpochs(family.workspaceId, 1))!;
+        const back = await run.send(file, above.now, { again, before: dead.now });
+        expect(back.status).toBe('ok');
+        // The key that was ended for nobody is ended by this one, with a list of its own.
+        const key = buffer(await historyKeyId(file.key));
+        const ended = (await entriesOf(file.id)).find((entry) => entry.keyId.equals(key))!;
+        expect(ended.signerId).toBe(manager.userId);
+        const other = (await entriesOf(file.id)).find((entry) => !entry.keyId.equals(key))!;
+        expect([other.listed, other.signature]).toEqual([had!.listed, had!.signature]);
+        expect(await run.finish()).toBe(true);
+        top = above.now;
+        const now = await walked(back.now, carol.userId);
+        for (const past of [first, second]) {
+            const read = await readsPast(family, now, past);
+            expect(buffer(read.contentKey).equals(buffer(past.contentKey))).toBe(true);
+            expect(read.listed).toBe(true);
+        }
+    });
+
+    test('of a file given its key again after a dead one leaves it as it was when it is set aside', async () => {
+        const start = await family.file(top);
+        const first = await older(family, start, carol.userId);
+        const file = await walked(start, manager.userId);
+        const second = await older(family, file, carol.userId);
+        const before = await entriesOf(file.id);
+
+        const run = await change(family, top, manager.userId);
+        const above = await run.send(top, area);
+        const dead = await run.send(file, above.now, { by: carol.userId, dead: true });
+        const { from: again } = (await drive.allocateKeyEpochs(family.workspaceId, 1))!;
+        const back = await run.send(file, above.now, { again, before: dead.now });
+        expect([dead.status, back.status]).toEqual(['ok', 'ok']);
+        expect(await entriesOf(file.id)).toHaveLength(2);
+
+        expect(await setAside(run, file)).toBe('ok');
+        expect((await rowOf(file.id)).keyEpoch).toBe(file.epoch);
+        expect(await entriesOf(file.id)).toEqual(before);
+        expect((await readsPast(family, file, first)).listed).toBe(true);
+        const row = (await versionsOf(file.id)).find((version) => version.id === second.id)!;
+        const read = await openVersion(row.contentKeyEnvelope!, file.key, second.context);
+        expect(buffer(read.contentKey).equals(buffer(second.contentKey))).toBe(true);
+    });
+
+    /*
+     * The key of an earlier version is only among what was kept. A manager's batch finds it, names the version with it
+     * and closes it, and the file is set aside in the same change: its entry goes, and only what was kept has the key.
+     */
+    test.each(['replaced by a member’s batch', 'replaced by a member’s move'])(
+        'that a file set aside needs for its past is held until it has new keys: a key %s',
+        async (what) => {
+            const batch = what.includes('batch');
+            const start = await family.file(top);
+            const past = await older(family, start, carol.userId, { unnamed: true });
+            // Hers leaves it without a name, as the change before had to.
+            if (batch)
+                await db
+                    .update(fileVersions)
+                    .set({ unopened: true })
+                    .where(eq(fileVersions.id, past.id));
+            const file = batch
+                ? await walked(start, carol.userId, {
+                      ring: (ring) => ({
+                          ...ring,
+                          entries: [],
+                          closes: [],
+                          named: ring.named.map((each) => ({ ...each, key: null })),
+                      }),
+                  })
+                : await besides(start);
+            const run = await change(family, top, manager.userId);
+            const above = await run.send(top, area);
+            const his = await run.send(file, above.now, { held: [start] });
+            expect(his.status).toBe('ok');
+            expect(await setAside(run, file)).toBe('ok');
+            expect(await run.finish()).toBe(true);
+            top = above.now;
+            const keyId = buffer(await historyKeyId(start.key));
+            const named = async () =>
+                (await versionsOf(file.id)).find((version) => version.id === past.id)!.keyId;
+            expect(await named()).toEqual(keyId);
+            expect((await entriesOf(file.id)).some((entry) => entry.keyId.equals(keyId))).toBe(
+                false,
+            );
+
+            // A manager’s device that compared it doesn’t let go of the key.
+            const { changeSeq } = await rowOf(file.id);
+            if (batch) expect(await confirm(file.id)).toBe('unnamed');
+            else expect(await family.confirm(file.id, changeSeq!)).toBe('needs-new-keys');
+            const keys = batch
+                ? await family.keysFrom(
+                      (await family.replaced([file.id])).items[0]!.replaced.keys,
+                      (await family.replaced([file.id])).replacedSteps,
+                  )
+                : await family.keptKeys(file.id);
+            expect(family.among(keys, start.key)).toBe(true);
+
+            // Its next new keys, with what was kept, put it right.
+            const next = await change(family, file, manager.userId, 'every', true);
+            const sent = await next.send(file, top, {
+                held: keys.map((key) => ({ ...start, key })),
+                // Its name and its present version went with his batch.
+                before: his.now,
+            });
+            expect([sent.status, await next.finish()]).toEqual(['ok', true]);
+            const read = await readsPast(family, sent.now, past);
+            expect(buffer(read.contentKey).equals(buffer(past.contentKey))).toBe(true);
+            expect(read.listed).toBe(true);
+        },
+    );
+
+    test('that waits doesn’t hold up the next change when the last version under a past key is gone', async () => {
+        const start = await family.file(top);
+        const past = await older(family, start, carol.userId);
+        const hers = await walked(start, carol.userId);
+        await drive.discardVersion(family.workspaceId, past.id, manager.userId);
+        const [entry] = await entriesOf(start.id);
+        const next = await walked(hers, manager.userId);
+        const [after] = await entriesOf(start.id);
+        expect([after!.keyId, after!.keyEpoch]).toEqual([entry!.keyId, next.epoch]);
+        expect(await confirm(start.id)).toBe('confirmed');
+        expect(await entriesOf(start.id)).toHaveLength(0);
+    });
+
+    /* Her batch gives a version of no known key the name of one that doesn't open it. */
+    async function misnamed(start: Item, versionId: string) {
+        const [key, other] = [generateKey(), generateKey()];
+        const keyId = buffer(await historyKeyId(other));
+        const at = { workspaceId: family.workspaceId, nodeId: start.id, keyId };
+        const now = await walked(start, carol.userId, {
+            key,
+            ring: async (ring) => {
+                const statement = historyListStatement({
+                    ...at,
+                    signerId: carol.userId,
+                    signerKeyVersion: 1,
+                    listed: await linesFor(versionId, start.id),
+                });
+                const entry = { key: other, list: null, upgrade: null, reserved: null };
+                const envelope = await sealHistoryEntry({ ...at, keyEpoch: 1 }, key, entry);
+                return {
+                    ...ring,
+                    entries: [{ keyId, keyEnvelope: buffer(envelope) }],
+                    closes: [{ keyId, signature: signerFor(carol.userId).sign(statement) }],
+                    named: [{ versionId, key: { id: keyId, epoch: start.epoch } }],
+                };
+            },
+        });
+        return { now };
+    }
+
+    test('that a version lost its name after isn’t confirmed until it has one', async () => {
+        const start = await family.file(top);
+        const past = await older(family, start, carol.userId, { unnamed: true });
+        const { now } = await misnamed(start, past.id);
+        // A manager's device takes the wrong name off, and may not have had the kept key.
+        const again = await walked(now, manager.userId, {
+            ring: (ring) => ({ ...ring, named: [{ versionId: past.id, key: null }] }),
+        });
+        const waits = async () =>
+            (await versionsOf(start.id)).find((version) => version.id === past.id)!.keyIdWaits;
+        expect([await confirm(start.id), await waits()]).toEqual(['unnamed', true]);
+        // Nor does a member's change in between end that.
+        const hers = await walked(again, carol.userId);
+        expect([await confirm(start.id), await waits()]).toEqual(['unnamed', true]);
+        expect((await keptOf(start.id)).keys).not.toHaveLength(0);
+        // It names it with the key that was kept.
+        const named = await walked(hers, manager.userId, { held: [start] });
+        expect((await readsPast(family, named, past)).listed).toBe(true);
+        expect(await confirm(start.id)).toBe('confirmed');
+        expect((await keptOf(start.id)).keys).toHaveLength(0);
+    });
+
+    /* The file under another key of its epoch, its own kept beside it. */
+    async function besides(file: Item) {
+        const other = { ...file, key: generateKey() };
+        const moved = await family.move(file, top, carol.userId, { key: other.key });
+        expect(moved.status).toBe('ok');
+        await sealedUnder(family, file, other.key, carol.userId);
+        const { metadataVersion } = await rowOf(file.id);
+        await db
+            .update(driveNodes)
+            .set({
+                metadataEnvelope: await family.named(file.id, other.key, metadataVersion, 'New'),
+            })
+            .where(eq(driveNodes.id, file.id));
+        return other;
+    }
+
+    /*
+     * A file whose past is sealed under a key that is kept beside its present one of the same epoch: whoever's device
+     * walks it without that key, it stays, and gives the versions back later.
+     */
+    test.each([
+        ['a member’s device', () => carol.userId, ['unsupported', 'ok']],
+        ['a manager’s', () => manager.userId, ['ok']],
+    ])('of %s that lacks a kept key costs the file nothing of its past', async (_who, by, said) => {
+        const start = await family.file(top);
+        const first = await older(family, start, carol.userId);
+        const file = await walked(start, manager.userId);
+        const second = await older(family, file, carol.userId);
+        const third = await older(family, file, carol.userId, { unnamed: true });
+        const other = await besides(file);
+
+        // What a member's device can't open waits for a manager's, as with anything else that doesn't open.
+        const run = await change(family, top, manager.userId);
+        const above = await run.send(top, area);
+        let sent = await run.send(other, above.now, { by: by() });
+        const answers = [sent.status];
+        if (sent.status !== 'ok') {
+            sent = await run.send(other, above.now, { by: manager.userId });
+            answers.push(sent.status);
+        }
+        expect(answers).toEqual(said);
+        expect(await run.finish()).toBe(true);
+        top = above.now;
+        const kept = await family.keptKeys(file.id);
+        expect(family.among(kept, file.key)).toBe(true);
+        // Nor does a manager's device that finds the name and the key in order let go of it.
+        await family.confirm(file.id, (await rowOf(file.id)).changeSeq!);
+        expect(await family.keptKeys(file.id)).toHaveLength(kept.length);
+
+        const held = kept.map((key) => ({ ...file, key }));
+        const now = await walked(sent.now, manager.userId, { held });
+        // The list of the key the second is under was made without the third, which nobody had named the key of.
+        for (const [past, listed] of [
+            [first, true],
+            [second, true],
+            [third, false],
+        ] as const) {
+            const read = await readsPast(family, now, past);
+            expect(buffer(read.contentKey).equals(buffer(past.contentKey))).toBe(true);
+            expect(read.listed).toBe(listed);
+        }
+        // With nothing left that needs it, it goes.
+        expect(await family.keptKeys(file.id)).toHaveLength(0);
+    });
+
+    test('of a member finishes what a manager’s left unopened, and the first list stays when the key is there', async () => {
+        const file = await family.file(top);
+        const past = await older(family, file, carol.userId);
+        const his = await walked(await besides(file), manager.userId);
+        const [first] = await entriesOf(file.id);
+        expect([first!.keyEnvelope, first!.signerId]).toEqual([null, manager.userId]);
+        // Hers has no more of it than his had, and the change is finished all the same.
+        const hers = await walked(his, carol.userId);
+        expect((await rowOf(file.id)).keyEpoch).toBe(hers.epoch);
+        expect(await entriesOf(file.id)).toEqual([first]);
+        expect(family.among(await family.keptKeys(file.id), file.key)).toBe(true);
+        // The key is only ever given to a manager's device: from hers it isn't taken.
+        const run = await change(family, top, manager.userId);
+        const above = await run.send(top, area);
+        type Ring = (ring: RingInput) => RingInput;
+        const send = (by: string, ring?: Ring) =>
+            run.send(hers, above.now, { by, held: [file], ring });
+        expect((await send(carol.userId)).status).toBe('unsupported');
+        // Nor another list for it, a manager's either.
+        const statement = historyListStatement({
+            workspaceId: family.workspaceId,
+            nodeId: file.id,
+            keyId: first!.keyId,
+            signerId: manager.userId,
+            signerKeyVersion: 1,
+            listed: await linesFor(past.id, file.id),
+        });
+        const signature = signerFor(manager.userId).sign(statement);
+        const again: Ring = (ring) => ({ ...ring, closes: [{ keyId: first!.keyId, signature }] });
+        expect((await send(manager.userId, again)).status).toBe('stale');
+        expect(await entriesOf(file.id)).toEqual([first]);
+        expect((await send(manager.userId)).status).toBe('ok');
+        const list = { listed: first!.listed, signature: first!.signature, waits: false };
+        expect(await entriesOf(file.id)).toMatchObject([list]);
+        // Set aside in the same change, it is as it was before, and the list too.
+        expect([await setAside(run, file), await entriesOf(file.id)]).toEqual(['ok', [first]]);
+    });
+
+    test('and with the key there, the versions open, and one that came since isn’t on the list', async () => {
+        const file = await family.file(top);
+        const past = await older(family, file, carol.userId);
+        const his = await walked(await besides(file), manager.userId);
+        const [first] = await entriesOf(file.id);
+        const late = await older(family, file, carol.userId);
+        const kept = await family.keptKeys(file.id);
+        const now = await walked(his, manager.userId, {
+            held: kept.map((key) => ({ ...file, key })),
+        });
+        for (const [version, listed] of [
+            [past, true],
+            [late, false],
+        ] as const) {
+            const read = await readsPast(family, now, version);
+            expect(buffer(read.contentKey).equals(buffer(version.contentKey))).toBe(true);
+            expect(read.listed).toBe(listed);
+        }
+        const [after] = await entriesOf(file.id);
+        expect([after!.listed, after!.signature]).toEqual([first!.listed, first!.signature]);
+        // It goes along with the next change like any other, whoever's.
+        expect((await readsPast(family, await walked(now, carol.userId), past)).listed).toBe(true);
+    });
+
+    test('that names a version leaves what else may open it until that is confirmed', async () => {
+        const file = await family.file(top);
+        const past = await older(family, file, carol.userId, { unnamed: true });
+        const his = await walked(await besides(file), manager.userId);
+        const has = async () => family.among(await family.keptKeys(file.id), file.key);
+        expect(await has()).toBe(true);
+        await misnamed(his, past.id);
+        expect((await versionsOf(file.id)).find(({ id }) => id === past.id)!.keyIdWaits).toBe(true);
+        expect(await has()).toBe(true);
+        const look = async () =>
+            family.confirm(file.id, (await rowOf(file.id)).changeSeq!).then(has);
+        expect(await look()).toBe(true);
+        // Compared by a manager's device, the name stands, and nothing needs the key any more.
+        expect(await confirm(file.id)).toBe('confirmed');
+        expect(await look()).toBe(false);
+    });
+
+    test('leaves behind only what a manager’s device already did', async () => {
+        const start = await family.file(top);
+        await older(family, start, carol.userId);
+        const file = await walked(start, manager.userId);
+        const drop = (ring: RingInput): RingInput => ({
+            ...ring,
+            entries: ring.entries.map((entry) => ({ ...entry, keyEnvelope: null })),
+        });
+        const run = await change(family, top, manager.userId);
+        const above = await run.send(top, area);
+        const send = (item: Item, by: string, ring?: typeof drop) =>
+            run.send(item, above.now, { by, ring });
+        const rows = [await versionsOf(file.id), await entriesOf(file.id)];
+        expect((await send(file, carol.userId, drop)).status).toBe('unsupported');
+        expect([await versionsOf(file.id), await entriesOf(file.id)]).toEqual(rows);
+        const envelope = garbage(84);
+        const lost = await older(family, file, carol.userId, { unnamed: true, envelope });
+        expect((await send(file, carol.userId)).status).toBe('unsupported');
+        const his = await send(file, manager.userId, drop);
+        expect(his.status).toBe('ok');
+        expect(await run.finish()).toBe(true);
+        top = above.now;
+
+        // Now hers may: nobody has to wait for a manager each time.
+        const hers = await walked(his.now, carol.userId, { ring: drop });
+        expect((await rowOf(file.id)).keyEpoch).toBe(hers.epoch);
+        expect((await versionsOf(file.id)).find(({ id }) => id === lost.id)!.keyId).toBeNull();
+    });
+
+    test('that named a version is put right by a manager’s, and by nobody else’s', async () => {
+        const start = await family.file(top);
+        const past = await older(family, start, carol.userId, { unnamed: true });
+        const { now } = await misnamed(start, past.id);
+        const right = async (ring: RingInput): Promise<RingInput> => {
+            const made = await ringOf(
+                family,
+                now,
+                manager.userId,
+                {
+                    key: rightKey,
+                    epoch: (await db.select().from(driveNodes).where(eq(driveNodes.id, top.id)))[0]!
+                        .keyEpoch,
+                },
+                { entries: [], open: [], unnamed: [past.id] },
+                [start],
+            );
+            return { ...made, keyId: ring.keyId };
+        };
+        const rightKey = generateKey();
+        const run = await change(family, top, manager.userId);
+        const above = await run.send(top, area);
+        const hers = await run.send(now, above.now, {
+            by: carol.userId,
+            ring: right,
+            key: rightKey,
+        });
+        expect(hers.status).toBe('unsupported');
+        const his = await run.send(now, above.now, {
+            by: manager.userId,
+            ring: right,
+            key: rightKey,
+        });
+        expect(his.status).toBe('ok');
+        expect((await readsPast(family, his.now, past)).listed).toBe(true);
+    });
+
+    async function linesFor(versionId: string, nodeId: string) {
+        const row = (await versionsOf(nodeId)).find((version) => version.id === versionId)!;
+        return listedVersion({
+            ...row,
+            versionId,
+            objectId: row.objectId!,
+            contentSuite: 2,
+            contentKeyEnvelope: row.contentKeyEnvelope!,
+        })!;
+    }
+});

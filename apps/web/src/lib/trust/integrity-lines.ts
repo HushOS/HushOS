@@ -707,6 +707,44 @@ export function seenLine(
 }
 
 /*
+ * Who changed an item since it came through a link, for the line beside whose it was: whoever wrote
+ * the version it has now, or while that is still the one that came, whoever named it since. Taking it
+ * in signs both, which is no change. `checked`: null where a mark speaks, or nobody can be named.
+ */
+export function changedSince(
+    node: Parameters<typeof seenLine>[0] & {
+        currentVersion: { signer?: Signer | null; byLink?: true } | null;
+    },
+    names: SignerNames,
+): { name: string; signer: Signer; checked: boolean } | null {
+    const integrity = shownIntegrity(node.integrity);
+    const version = node.currentVersion;
+    if (!integrity || !version) return null;
+    const metadataSigner = node.metadataSigner ?? null;
+    const issues = integrityIssues({
+        metadataSigner,
+        currentVersion: { signer: version.signer ?? null },
+        integrity,
+    });
+    if (issues.length) return null;
+    const writer = verdictSigner(version.signer ?? null, integrity.rekeyed?.version);
+    const namer = verdictSigner(metadataSigner, integrity.rekeyed?.metadata);
+    const [signer, verdict] = version.byLink
+        ? [namer && writer && namer.id !== writer.id ? namer : null, integrity.metadata]
+        : [writer, integrity.version];
+    if (!signer || (verdict !== 'verified' && verdict !== 'seen')) return null;
+    const named = nameSigner(signer, names);
+    if (named.kind === 'unknown') return null;
+    const name =
+        named.kind === 'you'
+            ? 'You'
+            : named.kind === 'contact'
+              ? plainContact(named)
+              : memberWords(named, '');
+    return { name, signer, checked: verdict !== 'seen' };
+}
+
+/*
  * A re-keyed record's check as Technical details says it: what the contents
  * showed, then the re-key signature. Plain enough to read, exact enough to
  * report.

@@ -15,7 +15,7 @@ import { FileMark } from '@/components/drive/file-mark';
 import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
 import { Brand } from '@/components/marks/brand';
 import { Cover } from '@/components/site/cover';
-import { SiteFooter } from '@/components/site/site-header';
+import { ShortFooter } from '@/components/site/site-header';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { toast } from '@/components/ui/toast';
@@ -36,7 +36,7 @@ import { saveCopy } from '@/lib/drive/save-copy';
 import { guardUnloadWhileUploading } from '@/lib/drive/transfers/transfers';
 import { fetchSessionUser } from '@/lib/auth/session';
 import type { OpenedLink } from '@hushos/drive/api';
-import { contentSize, type DriveNode } from '@hushos/drive/client';
+import { lastChanged, contentSize, type DriveNode } from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, Link, useRouteContext, useRouter } from '@tanstack/react-router';
 import { cardMeta, publicOrigin } from '@/lib/site/social';
@@ -153,7 +153,7 @@ function LinkPage() {
                         />
                     )}
                 </main>
-                <SiteFooter />
+                <ShortFooter />
             </div>
             {!opened && meta.data?.link.hasPassword && secret && <LinkPanel word="OPEN" />}
         </div>
@@ -531,9 +531,7 @@ function LinkContents({ opened }: { opened: Opened }) {
                                                 </span>
                                             </button>
                                             <span className="text-[13px] text-muted-foreground tabular-nums max-sm:hidden">
-                                                {formatWhen(
-                                                    node.metadata?.modified ?? node.updatedAt,
-                                                )}
+                                                {formatWhen(lastChanged(node))}
                                             </span>
                                             <span className="text-right text-[13px] text-muted-foreground tabular-nums">
                                                 {node.kind === 'folder'

@@ -18,6 +18,8 @@ const world = vi.hoisted(() => ({
     sent: [] as string[],
     answer: Promise.resolve() as Promise<void>,
     refreshed: 0,
+    /* The one the server turns away. */
+    refuse: '',
 }));
 vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
 vi.mock('@/lib/account/device-session', () => ({
@@ -48,7 +50,14 @@ const parts: Omit<TrashParts, 'purge'> = {
 async function reply(what: string, ids: string[], status: string) {
     world.sent.push(`${what} ${ids.join(',')}`);
     await world.answer;
-    return { results: ids.map((id) => ({ id, status, trashedAt: '', changeSeq: 2 })) } as never;
+    return {
+        results: ids.map((id) => ({
+            id,
+            status: id === world.refuse ? 'forbidden' : status,
+            trashedAt: '',
+            changeSeq: 2,
+        })),
+    } as never;
 }
 vi.mock('@/lib/drive/drive', () => ({
     trashNodes: (nodes: DriveNode[], stands: () => boolean) =>
@@ -59,7 +68,7 @@ vi.mock('@/lib/drive/drive', () => ({
         world.refreshed++;
     },
     refreshSharing: async () => {},
-    driveError: (error: Error) => error.message,
+    driveError: (error: Error | null) => error?.message ?? 'Refused',
 }));
 const { trashSelection } = await import('./trash-selection');
 
@@ -125,4 +134,31 @@ test('an Undo answered after a lock takes its toast, name and all, away', async 
     world.session++;
     release();
     await vi.waitFor(() => expect(shown()).toEqual([]));
+});
+
+test('what goes along with an item goes to the Trash and comes back with it, and is no item of its own', async () => {
+    const node = (id: string) => ({ ...file, id, name: `${id}.heic` }) as unknown as DriveNode;
+    const along = (nodes: DriveNode[]) =>
+        nodes.flatMap((at) => (at.id === 'beach' ? [at, node('beach-video')] : [at]));
+    const run = (...ids: string[]) =>
+        trashSelection(new QueryClient(), ids.map(node), { folders: ['root'], along });
+    await run('beach');
+    expect(shown()).toMatchObject([{ title: '“beach.heic” moved to Trash' }]);
+    shown()[0]!.actionProps!.onClick();
+    await vi.waitFor(() => expect(shown()[0]!.title).toBe('“beach.heic” is back'));
+    expect(world.sent).toEqual(['trash beach,beach-video', 'restore beach,beach-video']);
+
+    world.toasts.clear();
+    await run('beach', 'lake');
+    expect(shown()).toMatchObject([{ title: '2 items moved to Trash' }]);
+
+    // Half of one refused: it is still here, and Undo is for what did go.
+    world.toasts.clear();
+    world.refuse = 'beach-video';
+    await run('beach', 'lake', 'hill');
+    expect(shown()).toMatchObject([{ title: '2 of 3 moved to Trash' }]);
+    world.refuse = '';
+    shown()[0]!.actionProps!.onClick();
+    await vi.waitFor(() => expect(shown()[0]!.title).toBe('3 items are back'));
+    expect(world.sent.at(-1)).toBe('restore beach,lake,hill');
 });

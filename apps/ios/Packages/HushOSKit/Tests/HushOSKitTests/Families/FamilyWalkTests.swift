@@ -72,6 +72,36 @@ extension OnFakeDrive {
         }
 
         /*
+         * The server no longer lets this version change keys (426, from the work or from a batch): the walk stops with the words its
+         * notice on the family page shows, nothing is set aside or left pending, and the family stays as it is. Updated, the phone
+         * walks it to its end. Fails if the walk ends with nothing to say, if an item is given up on for it, or if the whole
+         * family counts as out of date with it.
+         */
+        @Test(arguments: ["work", "nodes"]) func aKeyChangeThisVersionIsTooOldForSaysSo(route: String) async throws {
+            let (family, server, deep) = try await Self.walkable()
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            _ = try await phone.vault.children(of: family.rootId)
+            try server.replaceKeys(target: 100)
+            let target = try await Self.dueWalk(phone, family)
+            server.keptRoute = { _, rest, _, _ in
+                guard rest.count == 4, rest[0] == "nodes", rest[2] == "rotation", rest[3] == route else { return nil }
+                return (426, ["code": "unsupported", "message": "Update HushOS to finish this."])
+            }
+            let refused = await #expect(throws: DriveAPIError.self) { _ = try await phone.sync.walk(family.groupId, target) }
+            #expect(refused.flatMap { ErrorWords.say($0) } == AppUpdate.words, "\(String(describing: refused))")
+            #expect(server.rotationBatches.isEmpty && server.lock.withLock { server.rotations.freezes.isEmpty })
+            #expect(phone.vault.areaLedger.rotateDropAll(workspaceId: family.workspaceId) == 0, "a key was left pending")
+            #expect(server.node(deep.id)?.keyEpoch != 100)
+            guard case .accepted(let view) = await phone.sync.sync(family.summary) else { Issue.record("the family went with the key change"); return }
+            #expect(view.areas.contains { $0.rotating })
+            server.keptRoute = nil
+            #expect(try await phone.sync.walk(family.groupId, target) == .walked())
+            #expect(server.node(deep.id)?.keyEpoch == 100)
+        }
+
+        /*
          * Someone ends a share on another device, and its key change is over before this phone's next check: no check sees one
          * running, and the member list stays. Fails if the family page then goes on showing the ended share, or if checks that
          * find nothing new read the list again.
@@ -113,6 +143,69 @@ extension OnFakeDrive {
             await #expect(throws: WalkStopped.couldNotFinish) { _ = try await phone.sync.walk(family.groupId, target) }
             for id in [family.rootId, family.docs.id, family.photo.id] { #expect(server.node(id)?.keyEpoch == 100, "\(id) wasn't re-keyed") }
             for id in [family.fileId, deep.id] { #expect(server.node(id)?.keyEpoch != 100, "\(id) was sealed again") }
+        }
+
+        /*
+         * A folder the server takes only from a newer version of the app: everything beside it gets its new key, nothing in it goes
+         * out before it, it is never set aside, and the walk says that an update finishes it. This version then leaves the run alone
+         * until something in the folder changed. Fails if every pass walks it again, or if nothing ever does.
+         */
+        @Test(arguments: [nil, 1]) func aWalkGoesOnPastWhatOnlyANewerAppCanSend(batch: Int?) async throws {
+            let (family, server, deep) = try await Self.walkable()
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            _ = try await phone.vault.children(of: family.rootId)
+            try server.replaceKeys(target: 100)
+            let target = try await Self.dueWalk(phone, family)
+            server.lock.withLock { server.rotations.untaken = [family.docs.id]; server.rotations.rotationBatch = batch }
+            await #expect(throws: WalkStopped.outdated) { _ = try await phone.sync.walk(family.groupId, target) }
+            for id in [family.rootId, family.fileId, family.photo.id] { #expect(server.node(id)?.keyEpoch == 100, "\(id) wasn't re-keyed") }
+            #expect(!server.rotationBatches.contains { $0.contains(deep.id) })
+            #expect(server.lock.withLock { server.rotations.freezes }.isEmpty && server.running(family.rootId))
+
+            // Its own batches moved the folder's number: one more walk, which moves nothing.
+            _ = await phone.sync.backgroundPass(current: { true }, checkStop: {})
+            let sent = server.rotationBatches.count
+            _ = await phone.sync.backgroundPass(current: { true }, checkStop: {})
+            #expect(server.rotationBatches.count == sent)
+
+            server.lock.withLock { server.rotations.untaken = [] }
+            var changed = target
+            changed.changeSeq = .max
+            #expect(await !phone.sync.leftForUpdate(changed))
+            _ = try await phone.sync.walk(family.groupId, target)
+            #expect(server.node(deep.id)?.keyEpoch == 100 && !server.running(family.rootId))
+        }
+
+        /*
+         * What only an update finishes is remembered for the session it was found in and by the folder's change number. Fails if the
+         * next session of the phone, another account's in the same family, never walks it, or if one is left for good where the server
+         * gave no number.
+         */
+        @Test func aRunLeftForAnUpdateIsLeftByThisSessionAlone() async throws {
+            let (family, server, _) = try await Self.walkable()
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            _ = try await phone.vault.children(of: family.rootId)
+            try server.replaceKeys(target: 100)
+            let target = try await Self.dueWalk(phone, family)
+            server.lock.withLock { server.rotations.untaken = [family.docs.id] }
+            var unnumbered = target
+            unnumbered.changeSeq = nil
+            await #expect(throws: WalkStopped.outdated) { _ = try await phone.sync.walk(family.groupId, unnumbered, byItself: true) }
+            #expect(await !phone.sync.leftForUpdate(unnumbered))
+            await #expect(throws: WalkStopped.outdated) { _ = try await phone.sync.walk(family.groupId, target, byItself: true) }
+            server.lock.withLock { server.rotations.untaken = [] }
+            let sent = server.rotationBatches.count
+            await #expect(throws: WalkStopped.outdated) { _ = try await phone.sync.walk(family.groupId, target, byItself: true) }
+            #expect(server.rotationBatches.count == sent)
+
+            let next = try await family.phone(server, records: phone.records, guards: phone.guards)
+            guard case .accepted = await next.sync.sync(family.summary) else { Issue.record("not accepted again"); return }
+            _ = try await next.vault.children(of: family.rootId)
+            #expect(try await next.sync.walk(family.groupId, target, byItself: true) == .walked())
         }
 
         /*

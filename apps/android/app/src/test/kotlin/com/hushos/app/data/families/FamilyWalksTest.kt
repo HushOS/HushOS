@@ -10,6 +10,8 @@ import com.hushos.app.data.drive.sync
 import com.hushos.app.data.transfers.JobStopped
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.ui.families.walkWords
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -111,6 +113,35 @@ class FamilyWalksTest {
         val sends = server.rotationBatches.size
         assertEquals(WalkEnd.ENDED_ELSEWHERE, phone.sync.walk(family.groupId, target))
         assertEquals(sends, server.rotationBatches.size)
+    }
+
+    /*
+     * The server no longer lets this version change keys (426, from the work or from a batch): the walk stops with the words its
+     * notice on the family page shows, nothing is set aside or left pending, and the family stays as it is. Updated, the phone
+     * walks it to its end. Fails if the walk ends with nothing to say, if an item is given up on for it, or if the whole
+     * family counts as out of date with it.
+     */
+    @Test fun aKeyChangeThisVersionIsTooOldForSaysSo() = tooOldFor("work")
+    @Test fun soDoesOneWhoseBatchIsRefused() = tooOldFor("nodes")
+    private fun tooOldFor(route: String) {
+        val phone = opened()
+        family.replaceKeys()
+        val target = accepted(phone).areas.single().walkTarget()!!
+        val words = "Update HushOS to finish this."
+        val served = server.extraRoutes
+        server.extraRoutes = { method, path, query, body ->
+            if (path.takeLast(2) == listOf("rotation", route)) 426 to JSONObject().put("code", "unsupported").put("message", words)
+            else served?.invoke(method, path, query, body)
+        }
+        val refused = runCatching { phone.sync.walk(family.groupId, target) }.exceptionOrNull()
+        assertEquals(words, walkWords(refused ?: throw AssertionError("walked")))
+        assertTrue(server.freezes.isEmpty())
+        assertEquals(0u, phone.vault.areaLedger.rotateDropAll(family.workspaceId))
+        assertTrue(server.node(deep).keyEpoch != 100L)
+        assertTrue(accepted(phone).areas.single().rotating)
+        server.extraRoutes = served
+        assertEquals(WalkEnd.WALKED, phone.sync.walk(family.groupId, target))
+        walkedEverything()
     }
 
     /*
@@ -378,6 +409,25 @@ class FamilyWalksTest {
         // Each session's work has its own key: one session never names another's.
         val one = Shared.Session(server.origin, "a", "u", "e")
         assertTrue(FamilyWalkWork.sessionKey(one) != FamilyWalkWork.sessionKey(one.copy(token = "b")))
+    }
+
+    /*
+     * The hourly check finds the app's own vault open behind it, and a file of My files owed new keys: they change then. Fails
+     * if they wait until the app is next on screen. A check with a vault of its own leaves them to the app.
+     */
+    @Test
+    fun theBackgroundCheckChangesTheKeysTheOpenAppOwes() {
+        val vault = Vault(app, DriveApi(Shared.session(app)!!))
+        val file = server.file(server.root, "plan.txt", "plan".toByteArray())
+        val before = server.node(file).keyEpoch
+        val owed = com.hushos.app.data.vault.PendingRotations.of(app)
+        owed.add(server.workspace, file)
+        assertEquals(FamilyWalkWork.Outcome.DONE, FamilyWalkWork.run(app, vault, stop = {}))
+        assertEquals(listOf(server.workspace to file), owed.all())
+        com.hushos.app.data.LiveVaults.app = vault
+        try { assertEquals(FamilyWalkWork.Outcome.DONE, FamilyWalkWork.run(app, vault, stop = {})) } finally { com.hushos.app.data.LiveVaults.app = null }
+        assertEquals(emptyList<Pair<String, String>>(), owed.all())
+        assertTrue(server.node(file).keyEpoch > before)
     }
 
     /*

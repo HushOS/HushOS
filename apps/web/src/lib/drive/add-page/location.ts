@@ -1,17 +1,16 @@
 import { cleanKind } from '@/lib/images/clean-plan';
 import { CONVERT_MAX_BYTES } from '@/lib/images/limits';
-import { hasLocation } from '@/lib/images/location';
-import { readsNoPlace } from '@/lib/images/photo-info';
+import { hasLocation } from '@/lib/images/photo-info';
 import { kindOf } from '@/lib/images/photo-value';
 import { extensionOf } from '@/lib/viewers/previews';
 
 /*
  * What "Leave out location" does with a file, before any of it is sent. A picture goes as it is only
- * when all of it was read and none of it can name a place; otherwise it is written again without its
- * details where the image module can (`cleanForSharing` uses the same kinds), and read again. The
- * rest is never sent quietly: it waits for the person, as every video does.
+ * when all of it was read and none of it can name a place; otherwise its location is taken out where it
+ * stands, or the picture written again without its details where the image module can. The rest is never
+ * sent quietly: it waits for the person, as every video does.
  */
-export type LocationWork = 'as-it-is' | 'clean' | 'ask';
+export type LocationWork = 'as-it-is' | 'leave-out' | 'ask';
 
 /* Pictures there is a reader for: any other, a RAW say, is asked about without being read. */
 const READ = /^(?:png|jpe?g|jpe|jfif|gif|webp|avif|heic|heif)$/;
@@ -28,20 +27,14 @@ export async function locationWork(
     if (kind !== 'picture' && kind !== 'video') return 'as-it-is';
     const film = kind === 'video' || /^video\//i.test(file.type);
     if (film || !isRead(file) || file.size > CONVERT_MAX_BYTES) return 'ask';
-    if (await namesNoPlace(await read())) return 'as-it-is';
-    return cleanKind(file.name, file.type) ? 'clean' : 'ask';
+    const bytes = await read();
+    if (await namesNoPlace(bytes)) return 'as-it-is';
+    return isGif(bytes) ? 'ask' : 'leave-out';
 }
 
-/*
- * Whether a picture is known to name no place. Info's reader answers that for JPEG, PNG, WebP and
- * HEIF: "perhaps" for all it doesn't know, whatever that is. `hasLocation` alone finds what is in the
- * usual places and says nothing of the rest.
- */
-export async function namesNoPlace(bytes: Uint8Array) {
-    if (hasLocation(bytes)) return false;
-    if (isGif(bytes)) return gifNamesNoPlace(bytes);
-    return readsNoPlace(bytes);
-}
+/* Whether a picture is known to name no place: of a GIF, which `hasLocation` doesn't read, too. */
+export const namesNoPlace = async (bytes: Uint8Array) =>
+    isGif(bytes) ? gifNamesNoPlace(bytes) : !(await hasLocation(bytes));
 
 const text = (bytes: Uint8Array, at: number, length: number) =>
     String.fromCharCode(...bytes.subarray(at, at + length));

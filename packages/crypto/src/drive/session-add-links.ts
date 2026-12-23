@@ -147,7 +147,8 @@ export type AddLinkResults = {
     driveSealPageReport: { envelopes: { userId: string; keyEnvelope: string }[] };
     /* In the order given. `link`: its link's record doesn't open here, which says nothing of the file. */
     driveSentOpen: { files: (OpenedSentFile | { error: 'link' | 'file' })[] };
-    driveSentRead: { chunkCount: number };
+    /* `proven`: its last chunk opened already, and it was listed as it was since. */
+    driveSentRead: { chunkCount: number; proven: boolean };
     driveSentForget: { forgotten: number };
 };
 export type OpenedSentFile = OpenedDropDetails & { size: number };

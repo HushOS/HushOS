@@ -1,6 +1,7 @@
 import type { WorkspaceKeyEnvelope } from '@hushos/crypto';
 import type { UpgradeLink } from '@hushos/crypto/identity-v3';
 import type { Made } from '@hushos/crypto/made';
+import type { Ring } from '@hushos/crypto/ring';
 import type { Capabilities, DriveErrorCode } from './protocol';
 
 /*
@@ -63,6 +64,8 @@ export type VersionView = {
      * is tried on it, whatever key the file has by now.
      */
     unopened?: true;
+    /* It was sent through a link that lets people add files: whose drive it is in may report it. */
+    byLink?: true;
 };
 
 /* A dropped origin, as served: who dropped it, as the server says (see originDropped). */
@@ -446,11 +449,17 @@ export type ReplacedPage = Omit<KeptPage, 'items'> & {
 };
 /*
  * POST /drive/workspaces/:id/replaced/confirm: compared at `changeSeq`, and nothing of the item is lost.
- * `yours`: this account's own batch replaced some of it, and somebody else is to look.
+ * `yours`: this account's own batch replaced some of it, and somebody else is to look. `unnamed`: an
+ * earlier version's key isn't known since, and what was replaced may open it. `past-keys`: what was
+ * replaced of a file's past keys is still to be compared, which this app didn't do.
  */
 export type ReplacedConfirmResult =
     | { id: string; status: 'confirmed' }
-    | { id: string; status: 'refused'; reason: 'not-found' | 'stale' | 'yours' };
+    | {
+          id: string;
+          status: 'refused';
+          reason: 'not-found' | 'stale' | 'yours' | 'unnamed' | 'past-keys';
+      };
 /*
  * A share's feed, as a grantee sees it: only changes inside the share (a
  * tombstone only for what was inside when it was purged), in order, with no
@@ -497,6 +506,15 @@ export type RotationWorkNode = NodeView & {
         unopened?: true;
     }[];
     /*
+     * A file's past, in a change that leaves its earlier versions as they are and carries its past keys: of every
+     * file then, and `versions` has the present one and the ones whose key isn't named. Absent, all are sealed again.
+     */
+    history?: PastWork & {
+        unnamed: string[];
+        /* Of a file this change gave a key already: what it had before, and the epoch its key had. */
+        before?: PastWork & { keyEpoch: number };
+    };
+    /*
      * Each live share with the grantee's served identity, for the owner's pin check before
      * re-sealing; in a family folder, with the record its maker signed (null for none), which
      * the walk checks instead (docs/family-sharing-design.md 3).
@@ -514,6 +532,24 @@ export type RotationWorkNode = NodeView & {
         kdfVersion: number;
         record?: ShareRecordView | null;
     }[];
+};
+/* A file's past keys in a key change (`history`), and those that no list closes yet. */
+type PastWork = {
+    /* `keyEpoch`: of the key it is sealed under; `ofEpoch`: the past key's own, where a version says it. */
+    entries: {
+        keyId: string;
+        keyEnvelope: string | null;
+        keyEpoch: number;
+        ofEpoch: number | null;
+        /* Without an envelope: the list that closes it, which the key is sealed with. */
+        closed: {
+            listed: string;
+            signerId: string;
+            signerKeyVersion: number;
+            signature: string;
+        } | null;
+    }[];
+    open: { keyId: string; count: number; digest: string; listed: string | null }[];
 };
 /* A family share's or link's record as stored beside it: the statement, its signature and the maker's ML-DSA key, Base64url. */
 /* Who can open each item of a workspace beyond its members (GET /drive/workspaces/:id/grants). */
@@ -570,6 +606,8 @@ export type RotateNodeWire = {
          * nobody: sealed again from its previous envelope. In a family folder, by a manager.
          */
         againAt?: number | null;
+        /* A file's past keys, where the work gives its `history`. */
+        ring?: Ring | null;
     } | null;
 };
 /*
@@ -750,14 +788,15 @@ export type CompletedNameInput = {
     changeSeq?: number;
 };
 /* Either way a fresh envelope, signed over the version where it lands (the sibling's id, if so). */
-export type UploadAttachInput =
+export type UploadAttachInput = { keyId?: string } & (
     | { mode: 'same-node'; keyEpoch: number; contentKeyEnvelope: string; versionSignature: string }
     | {
           mode: 'sibling';
           node: { id: string; idSeed: string; parentId: string } & NodeEnvelopes;
           contentKeyEnvelope: string;
           versionSignature: string;
-      };
+      }
+);
 
 /*
  * Who may open a folder as the person agreed to it, for uploads in a batch: 32 bytes, Base64url, the
@@ -822,12 +861,62 @@ export type VersionListView = VersionView & {
     mayDelete: boolean;
 };
 
+/* A page of a file's versions, newest first, and the past keys they are under. */
+export type HistoryPage = {
+    versions: (VersionListView & {
+        /* Which of the file's keys its record is under, as the server has it: the key that opens it decides. */
+        keyId: string | null;
+        keyEpoch: number | null;
+    })[];
+    pastKeys: {
+        keyId: string;
+        keyEnvelope: string | null;
+        keyEpoch: number;
+        /* The digests of the versions there were when the key ended, and who signed for them. */
+        listed: string;
+        signer: Signer;
+        signature: string;
+    }[];
+    nextCursor: string | null;
+};
+/* An earlier version restored as a new one on top: its content key under the file's present key, signed. */
+export type RestoreVersionInput = {
+    nodeId: string;
+    changeSeq: number;
+    fromVersionId: string;
+    expectedVersionId: string;
+    versionId: string;
+    versionIdSeed: string;
+    contentKeyEnvelope: string;
+    keyId?: string;
+    versionSignature: string;
+};
+export type RestoreVersionRefusal =
+    | 'not-found'
+    | 'gone'
+    | 'forbidden'
+    | 'held'
+    | 'trashed'
+    | 'frozen'
+    | 'rotating'
+    | 'stale'
+    | 'not-superseded'
+    | 'unavailable'
+    | 'invalid'
+    | 'bad-signature'
+    | 'conflict';
+export type RestoreVersionResult =
+    | { id: string; status: 'restored'; node: NodeView }
+    | { id: string; status: 'refused'; reason: RestoreVersionRefusal; message: string };
+
 export type CopyInput = {
     sourceVersionId: string;
     node: { id: string; idSeed: string; parentId: string } & NodeEnvelopes;
     versionId: string;
     versionIdSeed: string;
     contentKeyEnvelope: string;
+    /* The name of the copy's key (@hushos/crypto/history). */
+    keyId?: string;
     /* Over the copy's node and version, the source version's object and its content suite. */
     versionSignature: string;
 };
@@ -908,6 +997,8 @@ export type LinkView = {
     /* How the link's key is derived (see @hushos/crypto/links); a reader refuses any version it does not know. */
     kdfVersion: number;
     expiresAt: string | null;
+    /* That is past, by the server's clock: it opens nothing any more. */
+    ended?: true;
     useCount: number;
     lastUsedAt: string | null;
     createdAt: string;
@@ -960,14 +1051,16 @@ export type AddLinksView = {
     undo: {
         linkId: string;
         madeById: string;
-        /* Null while it is live. */
+        /* Null while it is live, and past its date until the server has ended it. */
         endedAt: string | null;
         /* Files that would go to the Trash, */
         files: number;
         /* that somebody has changed since, which stay (a tag is no change here: the server can't read it), */
         changed: number;
-        /* and that wait to be taken in, which are deleted. */
+        /* and that wait to be taken in, which are deleted: */
         waiting: number;
+        /* when the last of those came. Sent back with an undo, it deletes none that came after. */
+        waitingUntil: string | null;
     }[];
 };
 
@@ -985,6 +1078,10 @@ export type WaitingFilesView = {
         /* The maker's record, sealed under a key of their settings key. */
         record: string;
         ended: boolean;
+        /* That folder and those above it, the outermost first. */
+        path: string[];
+        /* The same, as far as they are in the Trash: nothing goes in meanwhile. */
+        trashed: string[];
     }[];
     files: WaitingFileView[];
     after: string | null;
@@ -1193,6 +1290,8 @@ export interface DriveApi {
             objectId: string;
             objectIdSeed: string;
             contentKeyEnvelope: string;
+            /* The name of the key it is sealed under (@hushos/crypto/history). */
+            keyId?: string;
             /* The writer's signature over the version statement; the suite in it is 3. */
             versionSignature: string;
             contentNonce: string;
@@ -1367,6 +1466,12 @@ export interface DriveApi {
     copy(workspaceId: string, sourceNodeId: string, input: CopyInput): Promise<{ node: NodeView }>;
     versions(workspaceId: string, nodeId: string): Promise<{ versions: VersionListView[] }>;
     restoreVersion(workspaceId: string, versionId: string): Promise<{ node: NodeView }>;
+    history(workspaceId: string, nodeId: string, after?: string | null): Promise<HistoryPage>;
+    /* Up to 200 files, each answered for itself; a file at most once. */
+    restoreVersions(
+        workspaceId: string,
+        files: RestoreVersionInput[],
+    ): Promise<{ results: RestoreVersionResult[] }>;
     /*
      * Removes a copy this device made and didn't share, only while `versionId`, the version it
      * saved, is the copy's only one, nobody has a share or link on it, and it is still in the folder
@@ -1567,14 +1672,20 @@ export interface DriveApi {
         input: AddLinkInput,
     ): Promise<{ link: AddLinkView }>;
     addLinks(workspaceId: string, nodeId: string): Promise<AddLinksView>;
+    /* Every one the caller made that is live, with its folder to name it. */
+    myAddLinks(): Promise<{ links: (AddLinkView & { node: NodeView })[] }>;
     updateAddLink(
         workspaceId: string,
         linkId: string,
         input: AddLinkChange,
     ): Promise<{ link: AddLinkView }>;
     stopAddLink(workspaceId: string, linkId: string): Promise<{ revoked: boolean }>;
-    /* Turns it off too, if it is on. Cut off part way, asking again goes on. */
-    undoAddLink(workspaceId: string, linkId: string): Promise<{ trashed: number; deleted: number }>;
+    /* Turns it off too, if it is on. Cut off part way, asking again goes on. `waitingUntil` is AddLinksView's. */
+    undoAddLink(
+        workspaceId: string,
+        linkId: string,
+        waitingUntil: string | null,
+    ): Promise<{ trashed: number; deleted: number }>;
     /* What waits for this account in every drive, and taking it in, up to MAX_UPLOAD_BATCH at once. */
     waitingFiles(after?: string): Promise<WaitingFilesView>;
     takeIn(workspaceId: string, files: TakeInInput[]): Promise<{ results: TakenInView[] }>;

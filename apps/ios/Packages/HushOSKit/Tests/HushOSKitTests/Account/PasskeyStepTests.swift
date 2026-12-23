@@ -744,7 +744,7 @@ extension OnFakeDrive {
             // The reply was lost: the key's answer is kept, and the next press sends it as it is.
             let failure = try #require(thrown)
             #expect(screen.failed(failure, tried: .webauthn, answer: made.last) == nil)
-            #expect(screen.notice == StepWords.lostStep)
+            #expect(screen.notice == StepWords.lostSignIn)
             #expect(screen.lost == StepAnswer(token: token, proof: .webauthn(assertion: assertion)))
             let againPressed = screen.press()
             let again = try #require(againPressed)

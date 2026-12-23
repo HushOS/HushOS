@@ -94,6 +94,9 @@ final class DriveStore {
     var recents: [Opened] = []
     /* Whether `recents` is an answer. While the server refuses the drive, or before the first answer, none in it says nothing. */
     private(set) var recentsRead = false
+    /* The server refused this account's drive and hasn't served it since: each screen that waits for it says so (UnloadedView). */
+    private(set) var unloaded = false
+    @ObservationIgnored private var loadingAgain: Session?
     /* The newest changes as they are (every type, nothing folded in): what search falls back on before the catalogue. */
     var latest: [Opened] = []
     /*
@@ -159,7 +162,8 @@ final class DriveStore {
     var loading: Set<String> = []
     /*
      * The folders a screen waits on with nothing to show, until a listing puts each back (`pull`): the own drive's a withdrawal
-     * of the catalogue took off the screens, and any whose first listing the session's going out stopped (`OwedListings`).
+     * of the catalogue took off the screens, and any whose first listing the session's going out or a refused drive stopped
+     * (`OwedListings`).
      */
     @ObservationIgnored private var owedListings = OwedListings()
     /* A key rotation in progress (after a link is turned off or someone is removed): listings wait for it. */
@@ -178,6 +182,8 @@ final class DriveStore {
     @ObservationIgnored var familyIndexedAreas: Set<String>?
     @ObservationIgnored var familyIndexing = false
     @ObservationIgnored var familyIndexAgain = false
+    /* Woken once the pass under way (`familyIndexing`) has shown what it read. */
+    @ObservationIgnored let familyIndexTurn = Turn()
     /* The family folders' rows search shows now: judged again with the listings and Recent (`rejudgeFamilies`). */
     @ObservationIgnored var searchShown: [Opened] = []
     /* This account's own workspace; items from elsewhere (shared with this account) say nothing about who can open them. */
@@ -204,6 +210,7 @@ final class DriveStore {
     var route: AppLink? {
         get { routing }
         set {
+            if newValue != nil { routedAt = .now }
             if editorOpen, let newValue {
                 heldRoute = newValue
                 editorLeaveAsked += 1
@@ -213,6 +220,10 @@ final class DriveStore {
         }
     }
     private var routing: AppLink?
+    /* When the last link or notice was tapped: an answer from before it can't say that what it names is gone (Following). */
+    @ObservationIgnored var routedAt = ContinuousClock.now
+    /* Moves with each round of the live sync that isn't offline (BrowseView's links that couldn't be opened yet). */
+    private(set) var looksAgain = 0
     @ObservationIgnored private var heldRoute: AppLink?
     @ObservationIgnored private var heldIntent: (@MainActor () -> Void)?
     @ObservationIgnored private var intentDropped: (@MainActor () -> Void)?
@@ -431,6 +442,15 @@ final class DriveStore {
     var familiesServed: Bool?
     var familyDetails: [String: GroupDetail] = [:]
     var familySyncing: Set<String> = []
+    /* Woken as each check in `familySyncing` ends. */
+    @ObservationIgnored let familySyncTurn = Turn()
+    /* When the server was asked for the families it last listed, and whether one this phone knows is left that it neither listed nor said is over. */
+    @ObservationIgnored var familyListing: (asked: ContinuousClock.Instant, unsettled: Bool)?
+    /* When the list being asked for now was, and who waits for its answer. */
+    @ObservationIgnored var familyListAsked: ContinuousClock.Instant?
+    @ObservationIgnored let familyListTurn = Turn()
+    /* When each family's last answered check began. */
+    @ObservationIgnored var familyAsked: [String: ContinuousClock.Instant] = [:]
     /* Join screens open per family (a count: two screens for one family never turn the gate off for each other). While any is open the screen owns the family, so a background check neither clears nor forgets it. */
     var familyJoining: [String: Int] = [:]
 
@@ -537,8 +557,8 @@ final class DriveStore {
     @ObservationIgnored private var sharesListed = false
     var mountsError: String?
     var mountsLoaded = false
-    /* A file out of a share is in the viewer, which says so: a zip read there leaves no copy to be asked about. */
-    @ObservationIgnored var shareOnScreen = false
+    /* The file out of a share in the viewer, which says so: a zip read there leaves no copy to be asked about. */
+    @ObservationIgnored var sharedOnScreen: NodeRef?
     /* Moved on by each answer of what is shared with this account. */
     private(set) var mountsSeen = 0
     var busy = false
@@ -704,6 +724,7 @@ final class DriveStore {
      * same-account sign-in from the Files sheet) starts again when its task is keyed on this.
      */
     var sessionKey: ObjectIdentifier { ObjectIdentifier(vault) }
+    var account: AccountOwner { AccountOwner(vault.api.session) }
 
     func adopt(_ next: Vault) async {
         guard next !== vault else { return }
@@ -804,8 +825,11 @@ final class DriveStore {
      */
     @ObservationIgnored private(set) var rootMayLoad = true
 
-    /* `quietly`: one more try after a failure already said; what ends the tries is said, a session's end and what the identity finds too. */
-    func loadRoot(quietly: Bool = false) async -> String? {
+    /*
+     * `quietly`: one more try after a failure already said; what ends the tries is said, a session's end and what the identity finds too.
+     * `words`: what the person is doing that needs the top folder, said when it didn't happen, a refused drive too. A screen passes none.
+     */
+    func loadRoot(quietly: Bool = false, otherwise words: String? = nil) async -> String? {
         if let rootId { return rootId }
         let asked = vault
         // From here to the catalogue built and the lists drawn from it (docs/client-design.md, section 8, "When to stop").
@@ -847,7 +871,8 @@ final class DriveStore {
             // A session replaced meanwhile, or a screen that went away: neither says anything of the top folder.
             guard asked === vault, !ErrorWords.isCancellation(error) else { return nil }
             rootMayLoad = FamilySync.transient(error) || endsThisSession(error)
-            if !quietly || !rootMayLoad || endsThisSession(error) { report(error) }
+            if refusedDrive(error), words == nil { return nil }
+            if !quietly || !rootMayLoad || endsThisSession(error) { report(error, otherwise: words ?? ErrorWords.generic) }
             return nil
         }
     }
@@ -904,21 +929,23 @@ final class DriveStore {
     /*
      * Pulls what changed since the cursor and redraws the lists it touched; then what this account
      * shares follows any change in its drive (the server leaves trashed items out of it, and a change
-     * can't say it was a restore), and always after a restore (`restored`).
+     * can't say it was a restore), and always after a restore (`restored`). Whether the server answered.
      */
-    func sync(restored: Bool = false, session: Session? = nil) async {
-        guard let session = session ?? beginSession() else { return }
+    @discardableResult
+    func sync(restored: Bool = false, session: Session? = nil) async -> Bool {
+        guard let session = session ?? beginSession() else { return false }
         let touched = await pull(session)
-        guard current(session), error != Self.sessionEnded else { return }
+        guard current(session), error != Self.sessionEnded else { return false }
         Task { await sharingLoads.afterSync(touched: touched, restored: restored) }
         // A landed file moved or deleted elsewhere before its folder was listed: its placeholder goes. So does the real row of
         // a new folder drawn before its answer.
         await settleIncoming()
         await settlePendingFolders()
-        guard touched != nil, current(session) else { return }
+        guard touched != nil, current(session) else { return false }
         Task { await finishOwed() }
         // A tool's new version that landed without its record gets it now. On its own: nothing of the sync waits for it.
         Task { [vault] in await vault.payOwedPhotos() }
+        return true
     }
 
     /*
@@ -946,6 +973,7 @@ final class DriveStore {
             // A session that ended is the one failure the feed reports: the app checks why at once
             // (this phone may have been removed) and the polling stops.
             if endsThisSession(error) { self.error = Self.sessionEnded }
+            _ = current(session) && refusedDrive(error)
             // A server too old for this app, found by the pull after this phone's copy opened: said once; and what was drawn
             // from that copy goes.
             await dropWithdrawnCatalogue()
@@ -955,6 +983,7 @@ final class DriveStore {
         guard let touched else { return nil }
         // The feed answered: whatever was said before it, the server is reachable now.
         reach.answered(at: losses)
+        servedAgain()
         // Reachable again after whom to trust failed to load: try once more, so "Couldn't check" clears by itself.
         if case .failed = trust { Task { await refreshSigners() } }
         // The family folders' feeds on every tick, whether or not the own drive changed: another member's upload is news
@@ -982,6 +1011,7 @@ final class DriveStore {
             // A family clear that landed meanwhile stands, and a listing begun since that showed first is never covered.
             guard familyListings.admits(mark, states: familyStates), listingOrder.admits(ticket, of: id) else { continue }
             show(listed, in: id)
+            folderProblems[id] = nil
         }
         guard current(session) else { return nil }
         try? await loadRecents(session)
@@ -1046,8 +1076,11 @@ final class DriveStore {
     /* Two-step's row alone, as after its settings closed. */
     func loadTwoStep() async { await askAccount(twoStep: true, figures: false) }
 
-    /* The invite alone, as its own page reads it. */
-    func loadInvite() async { await askAccount(twoStep: false, figures: false, invite: true) }
+    /*
+     * What the invite's own page shows: the invite, and the plan and the storage its rows go by where neither is known yet.
+     * False when one of them couldn't be read: what is on screen may be old, or not all of it.
+     */
+    func loadInvite() async -> Bool { await askAccount(twoStep: false, figures: false, invite: true) }
 
     /*
      * Each asked as this store's own session, never whichever the keychain holds by then (a sign-in from the Files sheet
@@ -1055,25 +1088,36 @@ final class DriveStore {
      * nothing. Only while this is still the store's vault, and only over what an earlier ask found: the startup prefetch
      * and Settings' own refresh can both be out. A failed one keeps what was there (`forgetPlan` says when not to).
      */
-    private func askAccount(twoStep: Bool, figures: Bool, invite: Bool = false) async {
+    @discardableResult
+    private func askAccount(twoStep: Bool, figures: Bool, invite: Bool = false) async -> Bool {
         let asked = vault
         let owner = asked.api.session
         accountAsks += 1
         let ask = accountAsks
-        await withTaskGroup(of: AccountAnswer?.self) { group in
+        return await withTaskGroup(of: AccountAnswer?.self) { group in
+            if figures || (invite && accountAllowance == nil) { group.addTask { (try? await Auth.storage(as: owner)).map(AccountAnswer.allowance) } }
+            if figures || (invite && accountBilling == nil) { group.addTask { (try? await Auth.billing(as: owner)).map(AccountAnswer.billing) } }
             if figures {
-                group.addTask { (try? await Auth.storage(as: owner)).map(AccountAnswer.allowance) }
-                group.addTask { (try? await Auth.billing(as: owner)).map(AccountAnswer.billing) }
                 group.addTask { (try? await asked.storageBreakdown()).map(AccountAnswer.breakdown) }
                 group.addTask { (try? await asked.contacts()).map { AccountAnswer.contacts($0.count) } }
                 group.addTask { (try? await Devices.list(as: owner)).map { AccountAnswer.devices($0.count) } }
             }
-            if figures || invite { group.addTask { (try? await Auth.invite(as: owner)).map(AccountAnswer.invite) } }
+            if figures || invite {
+                group.addTask {
+                    do { return .invite(try await Auth.invite(as: owner)) } catch {
+                        // On its own page an ended session is said as everywhere, not as a page that wasn't updated.
+                        if invite, endsSession(error) { await self.report(error) }
+                        return nil
+                    }
+                }
+            }
             if twoStep {
                 // Nil from the server (two-step off there) is an answer; a failure is none.
                 group.addTask { do { return .twoStep(try await TwoStep.status(as: owner)) } catch { return nil } }
             }
+            var whole = true
             for await answer in group {
+                if answer == nil { whole = false }
                 guard let answer, asked === vault, ask >= accountAnswered[answer.field, default: 0] else { continue }
                 accountAnswered[answer.field] = ask
                 switch answer {
@@ -1086,6 +1130,7 @@ final class DriveStore {
                 case .invite(let value): accountInvite = value
                 }
             }
+            return whole
         }
     }
 
@@ -1165,17 +1210,6 @@ final class DriveStore {
         return known(id)
     }
 
-    /* The folders from the top down to `item` (excluded), for a navigation path. */
-    func trail(to item: Opened) async -> [Opened] {
-        var chain: [Opened] = []
-        var cursor = item.node.parentId
-        while let id = cursor, id != rootId, chain.count < 64, let folder = await lookUp(id) {
-            chain.insert(folder, at: 0)
-            cursor = folder.node.parentId
-        }
-        return chain
-    }
-
     /* Whose `item` is, for what is said about who can open it; `.unknown` until this account's own workspace is loaded. */
     func owner(of item: Opened) -> ItemOwner {
         ItemOwner.of(workspace: item.node.workspaceId, family: isFamily(item), own: myWorkspace, received: mounts.lazy.map(\.share.workspaceId))
@@ -1222,7 +1256,7 @@ final class DriveStore {
             mounts = found
             mountsError = nil
             mountsSeen += 1
-            look = SharesLook(session: session, mounts: found, kept: kept, copies: copies)
+            look = SharesLook(session: session, seen: mountsSeen, mounts: found, kept: kept, copies: copies)
         } catch {
             // Left before it answered (Shared's task ends with the tab): what was shown stays.
             guard current(session), let words = ErrorWords.say(error) else { return nil }
@@ -1236,29 +1270,38 @@ final class DriveStore {
     }
 
     /*
-     * The share, of those just listed, that names `item` or holds it. Nil is no word that it ended: a folder above it may
-     * not be held here just now (its keys are changing). `shareEnded` asks that of the share that held it.
+     * The share, of those just listed, that names each of `items` or holds it. One without is no word that it ended: a folder
+     * above it may not be held here just now (its keys are changing). `shareEnded` asks that of the share that held it.
      */
-    func throughShare(_ item: Opened) async -> NodeRef? {
-        for share in mounts.map(\.place) {
-            if await !vault.within([share], [item.ref]).isEmpty { return share }
-        }
-        return nil
+    func sharesHolding(_ items: [Opened]) async -> [NodeRef: NodeRef] {
+        await vault.holders(Set(mounts.map(\.place)), of: Set(items.map(\.ref)))
     }
 
     /*
-     * Whether `item`, which `share` held, is no longer shared. A file can be shared by itself and with a folder above it that
+     * How `file`, which `share` held, stopped being shared; nil while it is. A file can be shared by itself and with a folder above it that
      * isn't known here, so while anything else of that drive is shared, only the server's answer for the file ends it.
      */
-    func shareEnded(_ share: NodeRef, holding item: Opened) async -> Bool {
-        guard !mounts.contains(where: { $0.place == share }) else { return false }
-        guard mounts.contains(where: { $0.place.workspaceId == share.workspaceId }) else { return true }
-        return await vault.sharedItemGone(item.ref, isFolder: item.isFolder)
+    func shareEnded(_ share: NodeRef, holding file: NodeRef) async -> SharedEnd? {
+        if mounts.contains(where: { $0.place == share }) { return nil }
+        return await goneFromShares(file)
+    }
+
+    /* The server's answers for files, once for each list of shares: the viewer closes and the copy under it goes by the same one. */
+    @ObservationIgnored private var sharesAsked: (seen: Int, files: [NodeRef: Task<SharedEnd?, Never>]) = (0, [:])
+    private func goneFromShares(_ file: NodeRef) async -> SharedEnd? {
+        guard mounts.contains(where: { $0.place.workspaceId == file.workspaceId }) else { return .gone }
+        if sharesAsked.seen != mountsSeen { sharesAsked = (mountsSeen, [:]) }
+        let vault = vault
+        let asked = sharesAsked.files[file] ?? Task { await vault.sharedItemEnd(file, isFolder: false) }
+        sharesAsked.files[file] = asked
+        return await asked.value
     }
 
     /* The shares as the server listed them, the session they were asked for in, and what this phone kept or had opened before that. */
     struct SharesLook {
         let session: Session
+        /* `mountsSeen` as it was then: a newer list decides for itself. */
+        let seen: Int
         let mounts: [ShareMount]
         let kept: Set<Offline.KeptID>
         let copies: Set<NodeRef>
@@ -1606,6 +1649,15 @@ final class DriveStore {
                 }
                 return
             }
+            // The drive refused: the pull that answers next lists the folder, where it still lives (`owedListings`). One in
+            // someone else's drive is not what was refused. An ordinary not-found while the drive is refused already says no
+            // more of the folder than that: the same pull says where it lives.
+            var waiting = false
+            if case DriveAPIError.notFound = error { waiting = waitsForDrive(id) }
+            if refusedDrive(error) || waiting {
+                if waitsForDrive(id) { owedListings.interrupted(id, shown: folders[id] != nil) } else if folders[id] == nil { folderProblems[id] = .failed }
+                return
+            }
             // A folder already on screen keeps its rows; one with nothing to show says why instead. A first listing the
             // session's going out stopped is owed: the next pull that answers lists it, so a screen on it (the Move picker,
             // whose task runs again only when its folder changes) never waits on a spinner for good.
@@ -1632,7 +1684,8 @@ final class DriveStore {
             guard let read = try await inSession(session, { try await $0.tags(in: workspace) }) else { return false }
             return publishTags(read, in: workspace, session: session, mark: mark)
         } catch {
-            if current(session) { report(error) }
+            // A family folder's list too: its read opens this account's own workspace first.
+            if current(session), !refusedDrive(error) { report(error) }
             return false
         }
     }
@@ -1760,6 +1813,36 @@ final class DriveStore {
         recentsRead = true
     }
 
+    /* Whether a folder with nothing to show is this account's own while the server refuses its drive: it says so, as Home does. */
+    func waitsForDrive(_ folder: String) -> Bool {
+        guard unloaded, !isFamilyFolder(folder), folderProblems[folder] != .removed else { return false }
+        let drive = workspace(ofFolder: folder)?.lowercased()
+        return drive == nil || drive == myWorkspace?.lowercased()
+    }
+
+    /*
+     * Try again, after the drive didn't load: the top folder, Recent and tags, and the Trash. The folders that waited for it are
+     * listed by the pull this makes (`owedListings`), never here: one that failed for a reason of its own (trashed, deleted)
+     * keeps saying so.
+     */
+    func loadAgain() async {
+        // One at a time for a session: the one before it, still waiting for its answers, holds nobody back.
+        guard let session = beginSession(), loadingAgain != session else { return }
+        loadingAgain = session
+        defer { if loadingAgain == session { loadingAgain = nil } }
+        _ = await loadRoot()
+        await refreshRecents()
+        await refreshTags()
+        if trashes[.mine]?.loaded != true { await refreshTrash() }
+    }
+
+    /* The server answered for the drive after it refused it, whoever asked: every screen that said so is read again by itself. */
+    private func servedAgain() {
+        guard unloaded else { return }
+        unloaded = false
+        Task { await loadAgain() }
+    }
+
     func refreshRecents(session: Session? = nil) async {
         guard let session = session ?? beginSession() else { return }
         do {
@@ -1767,7 +1850,7 @@ final class DriveStore {
             try await loadRecents(session)
         } catch {
             if current(session), recents.isEmpty, !ErrorWords.isCancellation(error) { recentsRead = false }
-            report(error)
+            if !current(session) || !refusedDrive(error) { report(error) }
         }
     }
 
@@ -1778,6 +1861,7 @@ final class DriveStore {
         latest = loaded.latest
         recents = loaded.rows
         recentsRead = true
+        servedAgain()
     }
 
     /*
@@ -1815,6 +1899,7 @@ final class DriveStore {
             trashes[place, default: TrashState()].problem = nil
         } catch {
             guard stands(), !ErrorWords.isCancellation(error), !staleRefusal(error) else { return }
+            if place == .mine, refusedDrive(error) { return }
             // Rows already shown stay, and the failure is said as any is; with nothing to show, the place says why.
             if trashes[place]?.loaded != true, !isSessionEnd(error) { trashes[place, default: TrashState()].problem = FamilyWords.error(error) } else { report(error) }
         }
@@ -1908,7 +1993,7 @@ final class DriveStore {
     // MARK: Writes
 
     /* With `failed`, a transfer's reason goes to its row in the panel instead of the alert. */
-    private func perform(_ title: String? = nil, in folder: String?, failed: ((String) -> Void)? = nil, _ work: () async throws -> Void) async -> Bool {
+    private func perform(_ words: String = ErrorWords.generic, in folder: String?, failed: ((String) -> Void)? = nil, _ work: () async throws -> Void) async -> Bool {
         busy = true
         defer { busy = false }
         do {
@@ -1927,7 +2012,7 @@ final class DriveStore {
                 if case DriveAPIError.transport = error { offline = true }
                 if case DriveAPIError.server(402, _) = error, let folder, await isSomeoneElses(folder) { failed(TransferWords.sharedFull) } else { failed(reason(error)) }
             } else {
-                report(error)
+                report(error, otherwise: words)
             }
             return false
         }
@@ -1982,7 +2067,7 @@ final class DriveStore {
             return made
         } catch {
             if ErrorWords.isCancellation(error) || staleRefusal(error) { return nil }
-            report(error)
+            report(error, otherwise: "Couldn’t create the folder. Try again.")
             return nil
         }
     }
@@ -2041,7 +2126,7 @@ final class DriveStore {
     func rename(_ item: Opened, to name: String) async {
         let top = isShareTop(item)
         // The top of a share received sits in its owner's folder, which this account can't list: Shared shows it instead.
-        let ok = await perform(in: top ? nil : item.node.parentId) { _ = try await vault.rename(item.ref, to: name) }
+        let ok = await perform("Couldn’t rename it. Try again.", in: top ? nil : item.node.parentId) { _ = try await vault.rename(item.ref, to: name) }
         if ok && top { await refreshMounts() }
     }
 
@@ -2057,7 +2142,7 @@ final class DriveStore {
     func recolour(_ items: [Opened], to colour: String?) async {
         for item in items where folderColour(attributes: item.metadata.attributes) != colour {
             let top = isShareTop(item)
-            guard await perform(in: top ? nil : item.node.parentId, { _ = try await vault.recolour(item.ref, to: colour) }) else { return }
+            guard await perform("Couldn’t change the colour. Try again.", in: top ? nil : item.node.parentId, { _ = try await vault.recolour(item.ref, to: colour) }) else { return }
             if top { await refreshMounts() }
         }
     }
@@ -2065,7 +2150,7 @@ final class DriveStore {
     func move(_ item: Opened, to folder: String) async {
         // Where it is now: an Undo hands back the item as it was before the move, whose parent is the destination.
         let from = await vault.item(item.id)?.node.parentId ?? item.node.parentId
-        let ok = await perform(in: from) { _ = try await vault.move(item.id, to: folder) }
+        let ok = await perform("Couldn’t move it. Try again.", in: from) { _ = try await vault.move(item.id, to: folder) }
         if ok {
             createdFolders.left([item.id])
             pendingFolders.left([item.id])
@@ -2402,7 +2487,7 @@ final class DriveStore {
         sayFamilyRemovals()
         guard Offline.keptFolders().contains(where: { $0.groupId == nil })
                 || Offline.entries().contains(where: { $0.groupId == nil && $0.workspaceId != nil && $0.workspaceId != myWorkspace })
-                || !TemporaryCopies.shareCopies().isEmpty || shareOnScreen else { return }
+                || !TemporaryCopies.shareCopies().isEmpty || sharedOnScreen != nil else { return }
         if let look = await refreshMounts() { await settleKeptShares(look) }
         refreshKeptFolders(includingShares: true)
     }
@@ -2434,13 +2519,22 @@ final class DriveStore {
 
     /*
      * What was opened from a share that ended goes from the temporary copies too: of those here before the shares were asked
-     * for, each that isn't in one of them now. One whose folders aren't known here goes as well: it comes down again.
+     * for, each that isn't in one of them now. One whose folders aren't known here goes as well: it comes down again. The one
+     * in the viewer stays as long as the viewer does, whichever one that is once the server has answered.
      */
     private func dropOpenedCopies(_ look: SharesLook) async {
         guard !look.copies.isEmpty, current(look.session) else { return }
-        let gone = look.copies.subtracting(await look.session.owner.within(Set(look.mounts.map(\.place)), look.copies))
-        await Offline.apart { [copies = look.session.owner.copySession] in TemporaryCopies.forgetShareCopies(gone, session: copies) }
+        var gone = look.copies.subtracting(await look.session.owner.within(Set(look.mounts.map(\.place)), look.copies))
+        var asked: Set<NodeRef> = []
+        while current(look), let open = sharedOnScreen, gone.contains(open), asked.insert(open).inserted {
+            if await goneFromShares(open) == nil { gone.remove(open) }
+        }
+        guard current(look) else { return }
+        await Offline.apart { [gone, copies = look.session.owner.copySession] in TemporaryCopies.forgetShareCopies(gone, session: copies) }
     }
+
+    /* Its session still open, and no newer list of the shares come since. */
+    private func current(_ look: SharesLook) -> Bool { current(look.session) && mountsSeen == look.seen }
 
     /* Copies kept from shares that are no longer shared with this account go, and the notice says so. */
     private func dropUnshared(_ look: SharesLook) async {
@@ -2448,7 +2542,7 @@ final class DriveStore {
         guard current(session), let own = myWorkspace else { return }
         let shared = Set(look.mounts.map(\.share.workspaceId))
         let ended = await session.owner.endedShareFiles(roots: Set(look.mounts.map(\.share.node.id)), shared: shared)
-        guard current(session) else { return }
+        guard current(look) else { return }
         let removed = await Offline.apart { [kept = look.kept, copies = session.owner.copySession] in Offline.forgetUnshared(own: own, shared: shared, ended: ended, among: kept, session: copies) }
         guard !removed.isEmpty, current(session) else { return }
         offlineVersion += 1
@@ -2584,8 +2678,8 @@ final class DriveStore {
             }
             await afterRotation(stale)
         case .nothing, .stopped(_, sent: false, _): break
-        case .stopped(RotationError.stuck, _, _):
-            // Everything that opens here has its new keys; what doesn't keeps the change open, and hides no folder.
+        case .stopped(RotationError.stuck, _, _), .stopped(RotationError.outdated, _, _):
+            // Everything else has its new keys, and what is left still opens as it did: it keeps the change open, and hides no folder.
             await afterRotation(stale)
         case .stopped:
             // Half-rotated: what is on screen may not open any more, so those folders say so with Try again. Behind someone
@@ -2700,6 +2794,7 @@ final class DriveStore {
             case .opened: notify("It opens again")
             case .busy: notify("HushOS is busy with this drive. Try again in a moment.")
             case .shut, .unsure: notify("It still doesn’t open")
+            case .outdated: notify(WalkStopped.outdated.message)
             }
         } catch {
             guard asked === vault else { return }
@@ -2834,6 +2929,8 @@ final class DriveStore {
             // Retried while the list hasn't loaded (offline, a 5xx at launch); only a server that said it has no
             // families (404/501) is left alone.
             if tick % 6 == 0, familiesServed != false { await refreshFamilies() }
+            // A link's place that couldn't be found for want of an answer is looked for again now there may be one.
+            if !offline { looksAgain += 1 }
             // A share's kept folders aren't in this drive's feed: they are listed again every half minute.
             tick += 1
             if tick % 3 == 0 { await syncKeptNow() }
@@ -2853,7 +2950,7 @@ final class DriveStore {
         var across = false
         for item in items where item.node.parentId != folder {
             if !((try? await vault.movesAcross(item.id, to: folder)) ?? false) {
-                let ok = await perform(in: item.node.parentId) { _ = try await vault.move(item.id, to: folder) }
+                let ok = await perform("Couldn’t move it. Try again.", in: item.node.parentId) { _ = try await vault.move(item.id, to: folder) }
                 if ok { moved.append(item) }
             } else {
                 // Between one's own files and a family folder, either way: one server step per file (`moveOf`).
@@ -2897,12 +2994,14 @@ final class DriveStore {
         }
     }
 
+    private static let copyNotSaved = "Couldn’t save a copy. Try again."
+
     /*
      * Save a copy to my files: something shared with this account, read through the share's key and
      * uploaded again into the top folder under this account's own keys, under a name free there.
      */
     func saveCopy(_ item: Opened) async {
-        guard let root = await loadRoot() else { return }
+        guard let root = await loadRoot(otherwise: Self.copyNotSaved) else { return }
         if folders[root] == nil { await refresh(folder: root) }
         let name = Self.freeName(item.name, among: (folders[root] ?? []).map(\.name))
         notify("Saving “\(item.name)” to your files")
@@ -2917,7 +3016,7 @@ final class DriveStore {
 
     /* The same from a link someone opened: fetched through the link, uploaded into the top folder. */
     func saveCopy(_ item: Opened, from link: LinkVault) async {
-        guard let root = await loadRoot() else { return }
+        guard let root = await loadRoot(otherwise: Self.copyNotSaved) else { return }
         if folders[root] == nil { await refresh(folder: root) }
         notify("Saving “\(item.name)” to your files")
         let ticket = begin(.copy, item.name)
@@ -3141,7 +3240,7 @@ final class DriveStore {
         let top = isShareTop(item)
         var restored: Opened?
         // A file shared on its own sits in its owner's folder, which this account can't list: Shared reads it again instead.
-        guard await perform(in: top ? nil : item.node.parentId, { restored = try await vault.restoreVersion(version, of: item.ref) }) else { return nil }
+        guard await perform("Couldn’t restore that version. Try again.", in: top ? nil : item.node.parentId, { restored = try await vault.restoreVersion(version, of: item.ref) }) else { return nil }
         if top { await refreshMounts() }
         return restored
     }
@@ -3375,7 +3474,8 @@ final class DriveStore {
         }
     }
 
-    func report(_ error: Error) {
+    /* `otherwise`: what the person was doing, for an error with no words of its own (the drive refused). Said each time they do it. */
+    func report(_ error: Error, otherwise words: String = ErrorWords.generic) {
         // Cancelled work (a view that went away, a request a newer one replaced) failed nobody: nothing to say.
         if ErrorWords.isCancellation(error) { return }
         // A late 401 of a session no longer in use (the same account signed in again meanwhile): nothing to say,
@@ -3387,13 +3487,23 @@ final class DriveStore {
             if case DriveAPIError.transport = error { offline = true; break error_ }
             if case AuthError.message(let text) = error, text == AuthError.unreachable { offline = true; break error_ }
             // The core's own sentence (a family folder's write rules among them), never an error's own description.
-            let message = ErrorWords.say(error) ?? ErrorWords.generic
+            let message = ErrorWords.say(error, otherwise: words) ?? words
             // The same failure from every list and every sync would put the alert back the moment
             // it is dismissed and lock the person out of the app (Account, Sign out): once a minute is enough.
-            if let last = lastReported, last.message == message, Date().timeIntervalSince(last.at) < 60 { break error_ }
+            if words == ErrorWords.generic, let last = lastReported, last.message == message, Date().timeIntervalSince(last.at) < 60 { break error_ }
             lastReported = (message, Date())
             self.error = message
         }
+    }
+
+    /* A read of the drive the server refused: said in the place of what was to be drawn, never in an alert over an empty screen. */
+    private func refusedDrive(_ error: Error) -> Bool {
+        guard DriveAPIError.refusesDrive(error) else { return false }
+        unloaded = true
+        trashes[.mine] = nil
+        // A read of the Trash already on its way says what was there before: it shows nothing when it lands.
+        listingOrder.close("trash:\(TrashPlace.mine)")
+        return true
     }
 
     private var lastReported: (message: String, at: Date)?

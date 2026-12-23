@@ -21,6 +21,14 @@ import Testing
         return try JSONDecoder().decode(StorageAllowance.self, from: Data(body.utf8))
     }
 
+    /* Taken for "sells no plans", an answer nobody could read would be kept: the invite would lose its reward and never ask again. */
+    @Test func anAnswerThatDoesNotSayWhetherPlansAreSoldIsNone() throws {
+        for body in [#"{}"#, #"{"enabled":null}"#, #"{"enabled":"true"}"#, #"{"enabled":1}"#, #"{"subscription":null}"#] {
+            #expect(throws: DecodingError.self, "\(body)") { try JSONDecoder().decode(BillingSummary.self, from: Data(body.utf8)) }
+        }
+        #expect(try JSONDecoder().decode(BillingSummary.self, from: Data(#"{"enabled":false}"#.utf8)).enabled == false)
+    }
+
     @Test(arguments: ["active", "trialing", "past_due"])
     func aLivePlanIsTheCurrentPlan(status: String) throws {
         let plan = PlanDisplay(allowance: try storage(), billing: try billing(status: status))

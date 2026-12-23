@@ -95,6 +95,14 @@ export interface TreeMirror {
     savedWorkspace?(userId: string): Promise<WorkspaceView | null>;
     keepWorkspace?(userId: string, view: WorkspaceView, database?: DatabaseId): Promise<void>;
     forgetWorkspace?(userId: string): Promise<void>;
+    /*
+     * The workspace's photo index as `keepPhotoIndex` was given it, sealed; null when there is none.
+     * It goes with the rows it is a copy of: with `clear`, and with the database. `confirmedOnly`: as
+     * for `confirmed`, a family folder's.
+     */
+    photoIndex?(workspaceId: string, confirmedOnly?: boolean): Promise<Uint8Array | null>;
+    /* Kept only beside the workspace's rows, and only in the `database` they were written to. */
+    keepPhotoIndex?(workspaceId: string, sealed: Uint8Array, database: DatabaseId): Promise<void>;
 }
 /* Null for one an earlier version of the app made. */
 export type DatabaseId = string | null;
@@ -121,6 +129,8 @@ const isSavedWorkspace = (key: string) => key.startsWith(SAVED_WORKSPACE);
  * (`TreeMirror.database`).
  */
 const MADE = SAVED_WORKSPACE;
+/* A workspace's photo index, in a record like those. */
+const PHOTO_INDEX = `${SAVED_WORKSPACE}photos:`;
 const made = (): CursorRecord => ({ workspaceId: MADE, cursor: 0, made: crypto.randomUUID() });
 
 interface Schema extends DBSchema {
@@ -142,6 +152,8 @@ type CursorRecord = {
     view?: WorkspaceView;
     /* Only on `MADE`; none in a database an earlier version of the app made. */
     made?: string;
+    /* Only on a photo index's record (`PHOTO_INDEX`). */
+    photos?: Uint8Array;
 };
 
 /*
@@ -162,6 +174,12 @@ const asServed = (rows: NodeView[]) => {
     return rows;
 };
 
+/*
+ * What `confirmed` asks of a record, for all that a family's folder may be drawn from before the server
+ * answered. One without `purged` was written by an older version of the app since (`clearOld`).
+ */
+const isConfirmed = (record: CursorRecord | undefined) =>
+    Boolean(record?.confirmed && record.purged);
 /* The folders of `purged` that some row is in. */
 function stillHolding(purged: Iterable<string>, rows: NodeView[]) {
     const parents = new Set(rows.map((row) => row.parentId));
@@ -185,6 +203,7 @@ async function clearWorkspace(
         }
     }
     await cursors.delete(workspaceId);
+    await cursors.delete(PHOTO_INDEX + workspaceId);
 }
 
 /*
@@ -232,45 +251,55 @@ export function createIndexedDbMirror(
             const db = await openFor(database);
             if (!db) throw new MirrorWiped();
             const tx = db.transaction(['nodes', 'cursors'], 'readwrite');
-            const nodes = tx.objectStore('nodes');
-            const cursors = tx.objectStore('cursors');
-            const wiped = await another(database, cursors);
-            const record = await cursors.get(workspaceId);
-            const current = record?.cursor ?? 0;
-            if (wiped || from > current) {
-                await tx.done;
-                if (wiped) throw new MirrorWiped();
-                return false;
-            }
-            const purged = new Set(record?.purged);
-            for (const change of changes) {
-                if (change.changeSeq <= current) continue;
-                if (change.kind === 'node') await nodes.put(change.node);
-                else if (change.kind === 'tombstone') {
-                    // One never held may be a folder too: a pull from nothing gets what is inside
-                    // a purged folder, and the folder only as its tombstone.
-                    const row = await nodes.get(change.nodeId);
-                    if (row) await nodes.delete(change.nodeId);
-                    if (row?.kind !== 'file') purged.add(change.nodeId);
+            // Whichever of its steps hears first that it ended, the others' word of it is let be.
+            tx.done.catch(() => {});
+            // The first row that failed: it ends the page, and the rest then say only that it ended.
+            let failure: unknown;
+            try {
+                const nodes = tx.objectStore('nodes');
+                const cursors = tx.objectStore('cursors');
+                const wiped = await another(database, cursors);
+                const record = await cursors.get(workspaceId);
+                const current = record?.cursor ?? 0;
+                if (wiped || from > current) {
+                    await tx.done;
+                    if (wiped) throw new MirrorWiped();
+                    return false;
                 }
+                const purged = new Set(record?.purged);
+                for (const change of changes) {
+                    if (change.changeSeq <= current) continue;
+                    // Not waited for one by one, which took most of a large drive's first pull. One that
+                    // fails takes the whole page with it, cursor and all.
+                    if (change.kind === 'node')
+                        nodes.put(change.node).catch((error: unknown) => (failure ??= error));
+                    else if (change.kind === 'tombstone') {
+                        // One never held may be a folder too: a pull from nothing gets what is inside
+                        // a purged folder, and the folder only as its tombstone.
+                        const row = await nodes.get(change.nodeId);
+                        if (row) await nodes.delete(change.nodeId);
+                        if (row?.kind !== 'file') purged.add(change.nodeId);
+                    }
+                }
+                const next: CursorRecord = { workspaceId, cursor: Math.max(current, nextCursor) };
+                if (!record || record.purged) next.purged = [...purged];
+                // Never behind another tab's pull, which may be partway past where this one ended.
+                if (confirmed && nextCursor >= current) next.confirmed = true;
+                await cursors.put(next);
+                await tx.done;
+                return true;
+            } catch (error) {
+                throw failure ?? error;
             }
-            const next: CursorRecord = { workspaceId, cursor: Math.max(current, nextCursor) };
-            if (!record || record.purged) next.purged = [...purged];
-            // Never behind another tab's pull, which may be partway past where this one ended.
-            if (confirmed && nextCursor >= current) next.confirmed = true;
-            await cursors.put(next);
-            await tx.done;
-            return true;
         },
         async confirmed(workspaceId) {
             const db = await open.existing();
             if (!db) return null;
             const tx = db.transaction(['nodes', 'cursors']);
             const record = await tx.objectStore('cursors').get(workspaceId);
-            const rows =
-                record?.confirmed && record.purged
-                    ? asServed(await tx.objectStore('nodes').index('workspace').getAll(workspaceId))
-                    : null;
+            const rows = isConfirmed(record)
+                ? asServed(await tx.objectStore('nodes').index('workspace').getAll(workspaceId))
+                : null;
             await tx.done;
             return rows;
         },
@@ -336,6 +365,28 @@ export function createIndexedDbMirror(
         async forgetWorkspace(userId) {
             await (await open.existing())?.delete('cursors', SAVED_WORKSPACE + userId);
         },
+        async photoIndex(workspaceId, confirmedOnly) {
+            const db = await open.existing();
+            if (!db) return null;
+            const { store } = db.transaction('cursors');
+            const [record, kept] = await Promise.all([
+                store.get(workspaceId),
+                store.get(PHOTO_INDEX + workspaceId),
+            ]);
+            if (!record || (confirmedOnly && !isConfirmed(record))) return null;
+            return kept?.photos ?? null;
+        },
+        async keepPhotoIndex(workspaceId, sealed, database) {
+            const tx = (await open.existing())?.transaction('cursors', 'readwrite');
+            if (!tx) return;
+            if (!(await another(database, tx.store)) && (await tx.store.getKey(workspaceId)))
+                await tx.store.put({
+                    workspaceId: PHOTO_INDEX + workspaceId,
+                    cursor: 0,
+                    photos: sealed,
+                });
+            await tx.done;
+        },
     };
 }
 
@@ -346,6 +397,7 @@ export function createMemoryMirror(): TreeMirror {
     const deleted = new Map<string, Set<string>>();
     const saved = new Map<string, WorkspaceView>();
     const confirmedAt = new Set<string>();
+    const photos = new Map<string, Uint8Array>();
     let made = crypto.randomUUID();
     return {
         async database() {
@@ -400,11 +452,13 @@ export function createMemoryMirror(): TreeMirror {
                 deleted.clear();
                 saved.clear();
                 confirmedAt.clear();
+                photos.clear();
                 made = crypto.randomUUID();
             } else {
                 cursors.delete(workspaceId);
                 confirmedAt.delete(workspaceId);
                 deleted.delete(workspaceId);
+                photos.delete(workspaceId);
             }
         },
         async workspaces() {
@@ -419,6 +473,15 @@ export function createMemoryMirror(): TreeMirror {
         },
         async forgetWorkspace(userId) {
             saved.delete(userId);
+        },
+        async photoIndex(workspaceId, confirmedOnly) {
+            if (!cursors.has(workspaceId) || (confirmedOnly && !confirmedAt.has(workspaceId)))
+                return null;
+            return photos.get(workspaceId) ?? null;
+        },
+        async keepPhotoIndex(workspaceId, sealed, database) {
+            if (database === made && cursors.has(workspaceId))
+                photos.set(workspaceId, sealed.slice());
         },
     };
 }

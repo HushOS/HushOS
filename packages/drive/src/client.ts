@@ -16,6 +16,7 @@ import type {
 } from '@hushos/crypto';
 import { checkName, DRIVE_ENVELOPE_SUITE, PHOTO_ATTRIBUTE } from '@hushos/crypto/drive';
 import { newId } from '@hushos/crypto/ids';
+import type { OpenedPhoto } from '@hushos/crypto/photo';
 import {
     OLDER_LIST,
     REPAIRABLE_LISTS,
@@ -24,6 +25,7 @@ import {
     type CarryReason,
 } from '@hushos/crypto/family-shares';
 import { LINK_KDF_VERSION } from '@hushos/crypto/links';
+import type { Ring } from '@hushos/crypto/ring';
 import {
     ITEM_CHANGED,
     KEY_CHANGE_PENDING,
@@ -42,7 +44,7 @@ import {
 import { CREATED_METADATA_VERSION } from '@hushos/crypto/made';
 import { COLOUR_ATTRIBUTE, toColour } from './colour';
 import { createMakersLinks } from './add-links-client';
-import type { TreeMirror } from './mirror';
+import type { DatabaseId, TreeMirror } from './mirror';
 import type { OwedPhoto } from './transfers';
 import { foldersOver, openersOf, type Noted, type Opener } from './openers';
 import {
@@ -92,7 +94,7 @@ import { createReplacedPass, passesByItself } from './replaced';
 import { rotationParts } from './rotation-parts';
 import { checkedAsShown, fromRowNow } from './row-now';
 import { holdFolder, takeFolders } from './walk-holds';
-import { createWalkPages, type UnopenedItem } from './walk-pages';
+import { createWalkPages, updateFinishes, type UnopenedItem } from './walk-pages';
 import {
     isBehind,
     isUnsent,
@@ -101,6 +103,7 @@ import {
     KEY_CHANGE_GIVE_UP_MS,
     NOT_CAUGHT_UP,
     ROW_UNSETTLED,
+    STILL_CATCHING_UP,
     WriteRefused,
     type Naming,
     type WriteGate,
@@ -174,6 +177,39 @@ export function versionEnvelopeOf(version: VersionView): DriveVersionEnvelope {
         ...(version.unopened ? { unopened: true } : {}),
     };
 }
+
+/*
+ * The versions a key change's work has of an item, as the worker takes them. Where a change leaves earlier
+ * ones as they are, those of them whose key isn't named go with the file's past instead (`history`).
+ */
+export function versionsOfWork(node: Pick<RotationWorkNode, 'versions' | 'history'>) {
+    const unnamed = new Set(node.history?.unnamed);
+    const versions = node.versions.map((v) => ({
+        id: v.id,
+        objectId: v.objectId,
+        contentKeyEnvelope: v.contentKeyEnvelope,
+        contentSuite: v.contentSuite,
+        plaintextSize: v.plaintextSize === null ? null : Number(v.plaintextSize),
+        signer: v.signer?.id ?? null,
+        signature: v.signature ?? null,
+        rekey: servedRekeyOf(v.rekey),
+        ...(v.unopened ? { unopened: true } : {}),
+    }));
+    return {
+        versions: versions.filter(({ id }) => !unnamed.has(id)),
+        ...(node.history
+            ? {
+                  history: {
+                      ...node.history,
+                      unnamed: versions.filter(({ id }) => unnamed.has(id)),
+                  },
+              }
+            : {}),
+    };
+}
+/* Whether every past key opened, and the key of every version was found. */
+const isWhole = (ring: Ring) =>
+    ring.entries.every((entry) => entry.keyEnvelope) && ring.named.every((each) => each.key);
 
 /*
  * Folders a member's batch gave a dead key, each with a fresh epoch and as the change's work has it:
@@ -334,6 +370,28 @@ export function contentSize(node: Pick<DriveNode, 'content' | 'currentVersion'>)
     if (node.content) return node.content.plaintextSize;
     const size = node.currentVersion?.plaintextSize;
     return size == null ? null : Number(size);
+}
+
+/*
+ * Whether a file's sealed size and date are those of another version than the current one: an earlier
+ * version was restored, or somebody whose word doesn't go into the record (`saysPhoto`) saved one.
+ */
+function detailsAreStale(node: Pick<DriveNode, 'content' | 'currentVersion' | 'metadata'>) {
+    const size = contentSize(node);
+    const sealed = node.metadata?.size ?? null;
+    return size !== null && sealed !== null && size !== sealed;
+}
+
+/*
+ * When an item last changed, as every list, sort and Info says it: the file's own date, sealed with its
+ * name, unless that one is another version's; then the server's, which is the restore's or the save's.
+ * The phones have the same rule (Vault.swift and Vault.kt, `modified`).
+ */
+export function lastChanged(
+    node: Pick<DriveNode, 'content' | 'currentVersion' | 'metadata' | 'updatedAt'>,
+) {
+    const own = node.metadata?.modified;
+    return detailsAreStale(node) ? node.updatedAt : (own ?? node.updatedAt);
 }
 
 export type FolderListing = {
@@ -895,8 +953,27 @@ export class RotationWaitsError extends Error {
  */
 export class RotationUnopenedError extends Error {
     override name = 'RotationUnopenedError';
-    constructor(readonly items: readonly UnopenedItem[]) {
+    constructor(
+        readonly items: readonly UnopenedItem[],
+        /* The item whose keys the change is of: not always the one somebody was stopped on (`rotateSince`). */
+        readonly nodeId: string,
+    ) {
         super('Some items don’t open, so this can’t finish yet.');
+    }
+}
+
+/*
+ * A key change that gave new keys to everything but what the server doesn't take from this version of
+ * the app. It stays open on the server for a newer one: trying again from here finds the same.
+ */
+export class RotationOutdatedError extends Error {
+    override name = 'RotationOutdatedError';
+    constructor(
+        /* The change it is of: not always the one asked for (`rotateSince`). */
+        readonly nodeId: string,
+        readonly targetEpoch: number,
+    ) {
+        super('Some keys haven’t changed yet. Reload the page to update HushOS.');
     }
 }
 
@@ -923,6 +1000,11 @@ const WAIT_SAID_MS = 2_000;
  * that hangs is told, not left looking dead. Queued work has KEY_CHANGE_GIVE_UP_MS.
  */
 const PRESSED_WAIT_MS = 30_000;
+/*
+ * How long it waits for the feed (`awaitFeed`): a page just opened is at the head within a second or
+ * two. Past this the feed is out of reach, or there is much to take in, and the person is told.
+ */
+const PRESSED_CATCH_UP_MS = 5_000;
 const isKeysPending = (error: unknown) =>
     error instanceof Error && error.message === KEY_CHANGE_PENDING;
 /* Refused by the gate, unsent, for a key change of this tab's own alone. */
@@ -1023,6 +1105,7 @@ const READS: ReadonlySet<string> = new Set([
     'nodeLinks',
     'nodeShares',
     'kept',
+    'myAddLinks',
     'rekeysDue',
     'reportOperators',
     'shareChanges',
@@ -1055,6 +1138,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     let ownDrive = false;
     /* Bumped by close(): an answer that lands after a lock is nobody's. */
     let session = 0;
+    /* Throws once the client was closed since: nothing more is sent for whoever asked then. */
+    const whileOpen = () => {
+        const startedIn = session;
+        return () => {
+            if (session !== startedIn) throw new Error('Unlock your account first.');
+        };
+    };
     /*
      * Drives drawn this session that the server refused or replaced: nothing asked of one goes
      * through, whatever is confirmed later.
@@ -1314,9 +1404,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * against the keys this person trusts. Rows asked for through a link never
      * come here (`decorate`). Checking fails closed: without signers, or when
      * loading them or the check fails, every record is `unchecked`, never left
-     * unmarked. `sure`: throws instead where the check couldn't run, for a
-     * record signed again by what it says. `unchecked` is then what the check
-     * itself found, and would find again.
+     * unmarked. `sure`: throws instead where the check couldn't run or left a
+     * record out, for one signed again by what it says. `unchecked` is then
+     * what the check itself found, and would find again.
      */
     async function verify(nodes: NodeView[], sure = false) {
         const out = new Map<string, NodeIntegrity>();
@@ -1335,6 +1425,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 const version = node.currentVersion
                     ? result?.versions.find((v) => v.id === node.currentVersion!.id)
                     : undefined;
+                if (sure && (!result || (node.currentVersion && !version)))
+                    throw new Error(RECORD_UNSURE);
                 const rekeyed = {
                     metadata: rekeyNoteOf(
                         node.metadataRekey,
@@ -1523,9 +1615,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /*
      * The workspace as the server serves it, opened in the worker, its root made on a first open:
      * what writes, documents, rotations and shares use (rule 9), asked once per session and again
-     * after a failure. Kept on the device for the next load. When it differs from the copy drawn
-     * from, what was drawn is drawn again (`redraw`); when the server refuses it, the copy and
-     * everything drawn from it are withdrawn.
+     * after a failure, or before a key change is taken up again. Kept on the device for the next
+     * load. When it differs from the copy drawn from, what was drawn is drawn again (`redraw`); when
+     * the server refuses it, the copy and everything drawn from it are withdrawn.
      */
     function confirm() {
         if (workspace) return Promise.resolve(workspace);
@@ -1563,7 +1655,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // An account's own workspace never changes: another one served in place of the one drawn is
         // a reset (another account's copy left here, or a server that misbehaves), never a
         // confirmation. Everything drawn is withdrawn, and the drive opens again from the server.
-        if (kept && view.workspaceId !== kept.workspaceId) {
+        const held = workspace ?? kept;
+        if (held && view.workspaceId !== held.workspaceId) {
             const error = new Error('This isn’t the drive this browser kept. Opening it again.');
             await refused(userId, error);
             throw error;
@@ -1619,7 +1712,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         ended();
         const confirmed = { ...view, root };
-        const drawn = kept;
+        const drawn = workspace ?? kept;
         workspace = confirmed;
         // Where the server's feed stood as it answered: writes wait until this catalogue has filed it.
         if (confirmed.workspaceId === catalogueWorkspace) owe(confirmed.changeSeq);
@@ -1639,8 +1732,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // Whatever is waiting for a confirmation (`ready`) is refused with this one; and what was
         // asked of the drive drawn is never let through to whichever is confirmed next.
         confirmations++;
+        const drawn = workspace ?? kept;
         workspace = undefined;
-        const drawn = kept;
         kept = undefined;
         if (drawn) retired.add(drawn.workspaceId);
         const startedIn = session;
@@ -1803,6 +1896,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * a pull still on its way must not write the tree back. Where another tab signed out and this
      * one hasn't heard, the write is refused and the pull fails (TreeMirror.apply).
      */
+    /* The mirror's database the last pull wrote to. */
+    let pulledInto: DatabaseId | undefined;
     /* What the workspace's own feed last said of it; unset until it did. */
     let keptWaiting: boolean | undefined;
     function saidKept(workspaceId: string, page: ChangeFeed) {
@@ -1818,6 +1913,36 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     function pullFeed(workspaceId: string, from?: number) {
         const mirror = options.mirror!;
         const startedIn = generation;
+        /*
+         * Listen at once, believe in order. What an answer says of the server (its head, the changes of
+         * others, a refusal) counts as it arrives, whether or not its page is ever filed; its rows and
+         * its cursor wait for the page before it to be written.
+         */
+        const ask = async (since: number) => {
+            const page = await api.changes(workspaceId, since, FEED_PAGE);
+            if (generation !== startedIn) return page;
+            saidKept(workspaceId, page);
+            // Where the server stands, as each page says it: writes wait from the first page, before
+            // the next is awaited or this one reaches the mirror, until it is filed.
+            owe(newsOf(page));
+            heardChanges(workspaceId, page.changes);
+            return page;
+        };
+        // The next page's refusal, once what the device holds is withdrawn: it ends the pull, whatever
+        // became of the page before. One that comes after the pull has ended withdraws all the same.
+        let refused: Promise<never> | null = null;
+        let refuse!: (error: unknown) => void;
+        const refusal = new Promise<never>((_, reject) => (refuse = reject));
+        const askAhead = (since: number) => {
+            const page = ask(since);
+            page.catch((error: unknown) => {
+                if (!accessRefused(error)) return;
+                if (generation !== startedIn || catalogueWorkspace !== workspaceId) return;
+                refused = refusal;
+                void withdraw(workspaceId, error).finally(() => refuse(error));
+            });
+            return page;
+        };
         const work = feedChain.then(async () => {
             const arrived: NodeChange[] = [];
             let refile = false;
@@ -1826,6 +1951,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const confirming = options.confirms?.() === true;
             // The one mirror this whole pull is for: deleted meanwhile, the pull ends there.
             const database = await mirror.database();
+            pulledInto = database;
             let mirrored = await mirror.cursor(workspaceId);
             // Another tab's pull put the device's copy past what this catalogue filed: what it
             // brought may re-key what this tab's worker holds, so writes wait until it is filed.
@@ -1839,14 +1965,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             let firstHead: number | null = null;
             // From nothing, a pull names no deletion: a catalogue that stood anywhere refiles.
             if (cursor === 0 && from) refile = true;
+            // The page after the one being written, asked for meanwhile: one, never more. Nothing of it
+            // is filed until the pull stands where it was asked from, which only the write brings
+            // about; a pull that goes on from elsewhere, or ends, never files it.
+            let ahead: { from: number; page: Promise<ChangeFeed> } | null = null;
             for (;;) {
-                const page = await api.changes(workspaceId, cursor, FEED_PAGE);
+                const page: ChangeFeed = await (ahead?.from === cursor ? ahead.page : ask(cursor));
+                ahead = null;
                 if (generation !== startedIn) break;
-                saidKept(workspaceId, page);
-                // Where the server stands, as each page says it: writes wait from the first page,
-                // before the next is awaited or this one reaches the mirror, until it is filed.
-                owe(newsOf(page));
-                heardChanges(workspaceId, page.changes);
                 // Deletions went by unnamed, on whichever page of an incremental pull it is said:
                 // the mirror may still be current when this pull started from behind it, else it
                 // starts over from nothing.
@@ -1867,16 +1993,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 }
                 for (const change of page.changes)
                     if (change.kind === 'node') remember([change.node]);
-                if (
-                    !(await mirror.apply(
-                        workspaceId,
-                        cursor,
-                        page.changes,
-                        page.nextCursor,
-                        database,
-                        !page.hasMore && confirming && options.confirms?.() === true,
-                    ))
-                ) {
+                if (page.hasMore)
+                    ahead = { from: page.nextCursor, page: askAhead(page.nextCursor) };
+                const written = await mirror.apply(
+                    workspaceId,
+                    cursor,
+                    page.changes,
+                    page.nextCursor,
+                    database,
+                    !page.hasMore && confirming && options.confirms?.() === true,
+                );
+                if (generation !== startedIn) break;
+                if (!written) {
                     cursor = Math.min(cursor, await mirror.cursor(workspaceId));
                     if (cursor === 0 && from) refile = true;
                     continue;
@@ -1891,7 +2019,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             return { arrived, cursor, refile };
         });
         feedChain = work.catch(() => {});
-        return work;
+        const ended = work.then(
+            (pulled) => refused ?? pulled,
+            (error: unknown) => refused ?? Promise.reject(error),
+        );
+        return Promise.race([ended, refusal]);
     }
 
     function holdBack(rows: NodeView[]) {
@@ -1914,10 +2046,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
 
     /*
      * What the screen shows, so a build opens it ahead of the rest (docs/fast-open-design.md, rules
-     * 2 and 8): a folder (the folders above it, then its children), or Home's Recent (`limit` rows).
+     * 2 and 8): a folder (the folders above it, then its children), Home's Recent (`limit` rows), or
+     * the photos on screen (`items`, each with the folders above it).
      * The latest call wins; a folder this device doesn't hold changes nothing.
      */
-    type Want = { folder: string } | { recent: number } | null;
+    type Want = { folder: string } | { recent: number } | { items: readonly string[] } | null;
     let wanted: Want = null;
     function want(target: Want) {
         wanted = target;
@@ -1985,14 +2118,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     function wantedRows(current: Plan): NodeView[] {
         if (!wanted) return [];
         if ('recent' in wanted) return recentRows(current, wanted.recent);
-        const chain: NodeView[] = [];
-        for (
-            let row = current.byId.get(wanted.folder);
-            row && !chain.includes(row);
-            row = row.parentId === null ? undefined : current.byId.get(row.parentId)
-        )
-            chain.unshift(row);
-        return [...chain, ...(current.children.get(wanted.folder) ?? [])];
+        const chainTo = (id: string) => {
+            const chain: NodeView[] = [];
+            for (
+                let row = current.byId.get(id);
+                row && !chain.includes(row);
+                row = row.parentId === null ? undefined : current.byId.get(row.parentId)
+            )
+                chain.unshift(row);
+            return chain;
+        };
+        if ('items' in wanted) return [...new Set(wanted.items.flatMap(chainTo))];
+        return [...chainTo(wanted.folder), ...(current.children.get(wanted.folder) ?? [])];
     }
     /* The next rows to open: what is wanted, alone, while any of it is left; else the next in order. */
     function nextBatch(current: Plan) {
@@ -2456,8 +2593,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // At the head, and held back by a key change of this tab's alone.
         if (settledNow()) return KEY_CHANGE_PENDING;
         // Another device is blamed only for what was heard of it, never for a feed out of reach.
-        const unheard = buildPending || clearedFail < failSeq;
-        return unheard ? NOT_CAUGHT_UP : ROW_UNSETTLED;
+        if (clearedFail < failSeq) return NOT_CAUGHT_UP;
+        return buildPending ? STILL_CATCHING_UP : ROW_UNSETTLED;
     }
     /*
      * `writeRefusal` for a write about to be sealed or sent: one refused for being behind brings the
@@ -2525,10 +2662,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * batch may take minutes on a slow line, which no grace can tell from a feed out of reach. The
      * caller waits for `keysSettled`, as long as it takes, and says what it waits for.
      */
-    async function admitWrite(workspaceId: string) {
+    async function admitWrite(
+        workspaceId: string,
+        graceMs = options.writeGraceMs ?? 15_000,
+        naming: Naming = null,
+    ) {
         const startedIn = session;
-        const deadline = Date.now() + (options.writeGraceMs ?? 15_000);
-        for (let refused; (refused = writeRefusal(workspaceId));) {
+        const deadline = Date.now() + graceMs;
+        for (let refused; (refused = writeRefusal(workspaceId, naming));) {
             const left = deadline - Date.now();
             if (left <= 0 || refused === KEY_CHANGE_PENDING) throw new WriteRefused(refused);
             // One registration and one timer per wait, both gone on every way out, so a long outage
@@ -2600,6 +2741,49 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         deadline = Date.now() + PRESSED_WAIT_MS,
     ) {
         await aloud(workspaceId, options.onWait, () => keysBy(workspaceId, startedIn, deadline));
+    }
+    /*
+     * For what someone pressed, before anything is read or planned for it: a page just opened is still
+     * taking the feed in, so this waits for that a few seconds. Never asked inside an operation, as
+     * `admitWrite`. Still behind by then, or Drive locked meanwhile, it throws: the press is over, whatever
+     * comes in a moment later. A key change of this tab's own is no part of it: what is pressed waits
+     * that out itself. Whether it waited.
+     */
+    async function awaitFeed(workspaceId: string, naming: Naming = null) {
+        const startedIn = session;
+        if (!writeRefusal(workspaceId, naming)) return false;
+        const graceMs = Math.min(options.writeGraceMs ?? PRESSED_CATCH_UP_MS, PRESSED_CATCH_UP_MS);
+        try {
+            await aloud(workspaceId, options.onWait, () =>
+                admitWrite(workspaceId, graceMs, naming),
+            );
+        } catch (error) {
+            if (session === startedIn && !isKeysPending(error)) throw error;
+        }
+        if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
+        return true;
+    }
+    /*
+     * After such a wait, right before anything is sent: which of `shown` have changed since they were
+     * drawn, whoever changed them. A change of this session's own counts too: it may lie over another
+     * device's. Throws where the feed is behind again, since nobody can say then.
+     */
+    function changedSince(
+        workspaceId: string,
+        shown: readonly Pick<DriveNode, 'id' | 'changeSeq'>[],
+    ): ReadonlySet<string> {
+        const refused = writeRefusal(workspaceId, { items: shown.map(({ id }) => id) });
+        if (refused && refused !== KEY_CHANGE_PENDING) throw new WriteRefused(refused);
+        const changed = new Set<string>();
+        for (const { id, changeSeq } of shown) {
+            // As it was filed, whether or not it has opened yet.
+            const now = Math.max(
+                catalogue.get(id)?.changeSeq ?? 0,
+                plan?.byId.get(id)?.changeSeq ?? 0,
+            );
+            if (changeSeq !== null && now > changeSeq) changed.add(id);
+        }
+        return changed;
     }
     /*
      * `admitWrite` for work with no row of its own to wait in: a rotation's next batch, the folders a
@@ -3589,6 +3773,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * the item is looked up and sealed once more from what is there now. A record someone else
      * wrote meanwhile is never written over, nor one this client read when the edit began and can't
      * read now: its type, size, date and attributes would go.
+     *
+     * A size and date that are another version's go in as the current one's (lastChanged), or a new name
+     * would read as a change of the file: the server's date moves with it.
      */
     async function reseal(
         node: DriveNode,
@@ -3605,7 +3792,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
     }
     async function resealOnce(node: DriveNode, change: Parameters<typeof reseal>[1]) {
-        const metadata = change(node.metadata ?? { mime: null, size: null, modified: null });
+        const before = node.metadata ?? { mime: null, size: null, modified: null };
+        const metadata = change(
+            detailsAreStale(node)
+                ? { ...before, size: contentSize(node), modified: lastChanged(node) }
+                : before,
+        );
         const result = await api.rename(
             node.workspaceId,
             node.id,
@@ -3674,16 +3866,20 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         return holder || (currentUserId !== undefined && node.metadataSigner?.id === currentUserId);
     }
     /*
-     * A replaced file's record with the `photo` value of the version that replaces it, everything else as
-     * it is: goes in with that version (CompletedNameInput). None for a record that did not open, whose
-     * name would be lost.
+     * A replaced file's record with the `photo` value, size and date of the version that replaces it,
+     * everything else as it is: goes in with that version (CompletedNameInput). None for a record that
+     * did not open, whose name would be lost.
      *
      * None either where it isn't this person's to say (`saysPhoto`).
      */
-    async function sealPhotoRecord(node: DriveNode, photo: string) {
+    async function sealPhotoRecord(
+        node: DriveNode,
+        photo: string,
+        { size, modified }: Pick<NodeMetadata, 'size' | 'modified'>,
+    ) {
         if (!saysPhoto(node) || !node.metadata) return undefined;
         const attributes = { ...node.metadata.attributes, [PHOTO_ATTRIBUTE]: photo };
-        return sealRecord(node, { ...node.metadata, attributes });
+        return sealRecord(node, { ...node.metadata, size, modified, attributes });
     }
     /*
      * An item's envelope for the worker to open again as a write is prepared, which then names the
@@ -3900,14 +4096,19 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * New keys for an item a pass put right (`settleKept`): `rotate`, after finishing the key change
      * this drive already had running, which the very item may have held up. `busy` when that one
      * can't finish, and `unopened` when this one can't: either holds up every other. In a family
-     * folder a running change is the family's to walk (lib/families/family-work.ts).
+     * folder a running change is the family's to walk (lib/families/family-work.ts). `waited`: another
+     * walk of the drive came first, and may have been of something the item is in. `already`: it was, or
+     * another tab or device came first, and nothing was walked here.
      */
     async function changeKeptKeys(
         node: NodeView,
-    ): Promise<'rekeyed' | 'busy' | 'unopened' | 'refused'> {
+        waited = false,
+    ): Promise<'rekeyed' | 'already' | 'busy' | 'unopened' | 'outdated' | 'refused'> {
         const ws = node.workspaceId;
+        const stillOpen = whileOpen();
         /* What a walk that stopped says of it: that it can't finish, unless something passing stopped it. */
         const stopped = (error: unknown) => {
+            stillOpen();
             if (
                 error instanceof DriveApiError ||
                 error instanceof TypeError ||
@@ -3915,8 +4116,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 passesByItself(error)
             )
                 throw error;
-            return 'unopened' as const;
+            return error instanceof RotationOutdatedError ? 'outdated' : 'unopened';
         };
+        const settled = async () => {
+            const { items } = await api.kept(ws, { item: node.id });
+            stillOpen();
+            return !items.length;
+        };
+        if (waited && (await settled())) return 'already';
         if (options.view) {
             const result = await rekeyItem(ws, node.id, {
                 ...(node.frozen ? { frozen: true } : {}),
@@ -3933,17 +4140,19 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 return stopped(error);
         }
         try {
+            stillOpen();
             const { rotation } = await api.workspace();
+            stillOpen();
             if (rotation) await walkRotation(rotation);
+            stillOpen();
             // It may have been in that one.
-            if (!(await api.kept(ws, { item: node.id })).items.length) return 'rekeyed';
+            if (await settled()) return rotation ? 'rekeyed' : 'already';
             await rotate(node, undefined, undefined, node.frozen);
             return 'rekeyed';
         } catch (error) {
             if (error instanceof RotationRefusedError) return 'refused';
             if (error instanceof DriveApiError && error.code === 'rotating') return 'busy';
-            stopped(error);
-            return 'busy';
+            return stopped(error) === 'outdated' ? 'outdated' : 'busy';
         }
     }
     /*
@@ -4044,13 +4253,19 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * (nothing opens it, for certain), or `unsure` (something was out of reach, or isn't this app's to
      * read).
      */
-    async function tryAgain(node: NodeView): Promise<'opened' | 'shut' | 'unsure' | 'busy'> {
+    async function tryAgain(
+        node: NodeView,
+    ): Promise<'opened' | 'shut' | 'unsure' | 'busy' | 'outdated'> {
         const ws = node.workspaceId;
+        const stillOpen = whileOpen();
         await ready(ws);
         const now = await lookAtOne(node);
+        stillOpen();
         if (!now?.opens) return now?.shut ? 'shut' : 'unsure';
-        const outcome = await changeKeptKeys(now.row);
-        return outcome === 'rekeyed' ? 'opened' : outcome === 'busy' ? 'busy' : 'unsure';
+        // Not frozen any more: another tab or device came first, and may have given it its new keys.
+        const outcome = await changeKeptKeys(now.row, !now.row.frozen);
+        if (outcome === 'rekeyed' || outcome === 'already') return 'opened';
+        return outcome === 'busy' || outcome === 'outdated' ? outcome : 'unsure';
     }
     /*
      * The keys kept for this workspace's items, opened in the worker for a key change that met
@@ -4099,14 +4314,38 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         return photo?.state === 'open' && photo.own ? photo.details : null;
     }
     async function openPhotoOf(node: DriveNode) {
-        const photo = node.metadata?.attributes?.[PHOTO_ATTRIBUTE];
-        const version = node.currentVersion;
-        if (!photo || !version) return null;
-        const { photos } = await rpc('driveOpenPhotos', {
-            workspaceId: node.workspaceId,
-            files: [{ nodeId: node.id, version: versionEnvelopeOf(version), photo }],
+        return (await openPhotos([node]))[0] ?? null;
+    }
+    /*
+     * What the files' `photo` values say, whoever sealed them, in the order given: null for a file
+     * without one, and for one that couldn't be asked about here. All of one workspace.
+     */
+    async function openPhotos(nodes: readonly DriveNode[]): Promise<(OpenedPhoto | null)[]> {
+        const asked = nodes.flatMap((node) => {
+            const photo = node.metadata?.attributes?.[PHOTO_ATTRIBUTE];
+            const version = node.currentVersion;
+            return photo && version
+                ? [{ nodeId: node.id, version: versionEnvelopeOf(version), photo }]
+                : [];
         });
-        return photos[0] ?? null;
+        if (!asked.length) return nodes.map(() => null);
+        const { photos } = await rpc('driveOpenPhotos', {
+            workspaceId: nodes[0]!.workspaceId,
+            files: asked,
+        });
+        const opened = new Map(asked.map(({ nodeId }, index) => [nodeId, photos[index] ?? null]));
+        return nodes.map(({ id }) => opened.get(id) ?? null);
+    }
+    /*
+     * This device's sealed copy of what Photos draws (photos.ts), beside the rows it is of: a family
+     * folder's is answered only where the folder itself may be drawn before the server is asked.
+     */
+    async function keptPhotoIndex(workspaceId: string) {
+        return (await options.mirror?.photoIndex?.(workspaceId, Boolean(options.view))) ?? null;
+    }
+    async function keepPhotoIndex(workspaceId: string, sealed: Uint8Array) {
+        if (catalogueWorkspace === workspaceId && pulledInto !== undefined)
+            await options.mirror?.keepPhotoIndex?.(workspaceId, sealed, pulledInto);
     }
     /*
      * Whether a file's record says when or where its photo was taken and `said`, of the bytes that are to
@@ -4150,8 +4389,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const { metadata } = now;
         if (!metadata) return 'waits';
         if (metadata.attributes?.[PHOTO_ATTRIBUTE] === owed.photo) return 'paid';
-        const attributes = { ...metadata.attributes, [PHOTO_ATTRIBUTE]: owed.photo };
-        await reseal(now, () => ({ ...metadata, attributes }));
+        const { name } = metadata;
+        await reseal(now, ({ attributes, ...others }) => ({
+            ...others,
+            name,
+            attributes: { ...attributes, [PHOTO_ATTRIBUTE]: owed.photo },
+        }));
         return 'paid';
     }
 
@@ -5588,12 +5831,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const againAt = new Map<string, { epoch: number; before: boolean; changeSeq: number }>();
         /* Those the server took none for, each as the look had it: not given one again unless it changed. */
         const notGiven = new Map<string, number>();
+        /* What the server last answered `unsupported`, at the change number it was sent at (updateFinishes). */
+        const unsupported = new Map<string, number>();
         /* How a kept name put back is signed. */
         const putBackAs = new Map<string, SignatureForm>();
         /* Folders to give a key again: no work, so asked for by themselves and sent first. */
         let extra: RotationWorkNode[] = [];
         /*
-         * Items that open, with a link that doesn't, at their change numbers: looked at for the keys kept
+         * Items that open, with a link that doesn't, or a past key or the key of an earlier version not
+         * found, at their change numbers: looked at for the keys kept
          * for them alone. Nothing such a look says of the item itself counts, so it never freezes one or
          * keeps it waiting: after one with others, and one by itself where that wasn't enough, the item
          * goes on with what opened it. Apart from `lookedAt`: one that stops opening is looked at as any.
@@ -6022,6 +6268,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             listed.clear();
             return true;
         }
+        /* All that is still to be done, read once more; nothing where another device finished it meanwhile. */
+        async function left() {
+            const nodes: RotationWork['nodes'] = [];
+            let after: string | null = null;
+            do {
+                const page: RotationWork = await api.rotationWork(ws, rootId, after);
+                if (page.done) return [];
+                nodes.push(...page.nodes);
+                after = page.nextCursor;
+            } while (after);
+            return nodes;
+        }
         async function withKept() {
             if (keptOpened) return false;
             keptOpened = true;
@@ -6158,6 +6416,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         ...(againAt.has(n.id)
                             ? {
                                   againAt: epochOf(n.id),
+                                  ...(againAt.get(n.id)!.before ? { fromBefore: true } : {}),
                                   ...(n.nameBefore && againAt.get(n.id)!.before
                                       ? {
                                             nameBefore: {
@@ -6186,18 +6445,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         metadataSignature: n.metadataSignature ?? null,
                         // The origin an earlier rotation kept: carried on, never sent back.
                         metadataRekey: servedRekeyOf(n.metadataRekey),
-                        versions: n.versions.map((v) => ({
-                            id: v.id,
-                            objectId: v.objectId,
-                            contentKeyEnvelope: v.contentKeyEnvelope,
-                            contentSuite: v.contentSuite,
-                            plaintextSize:
-                                v.plaintextSize === null ? null : Number(v.plaintextSize),
-                            signer: v.signer?.id ?? null,
-                            signature: v.signature ?? null,
-                            rekey: servedRekeyOf(v.rekey),
-                            ...(v.unopened ? { unopened: true } : {}),
-                        })),
+                        ...versionsOfWork(n),
                         shares: (
                             await Promise.all(
                                 n.shares.map(async (share) => {
@@ -6321,9 +6569,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     // the server would end the link for good, so the item waits until every key kept
                     // for it was tried: in a look with others, and by itself where that wasn't enough.
                     const at = `${source.id}:${source.changeSeq ?? 0}`;
+                    // As the past key, or the key of an earlier version, that isn't found.
                     if (
                         canLook &&
-                        result.links.some((link) => 'unopened' in link) &&
+                        (result.links.some((link) => 'unopened' in link) ||
+                            (result.ring && !isWhole(result.ring))) &&
                         !linksTried.has(at)
                     ) {
                         wants(source, true);
@@ -6371,6 +6621,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                                   versions: result.versions.map(({ carried, ...version }) =>
                                       carried ? { ...version, contentKeyEnvelope: null } : version,
                                   ),
+                                  ...(result.ring ? { ring: result.ring } : {}),
                                   shares: result.shares,
                                   links: result.links.flatMap((link) =>
                                       'unsealable' in link
@@ -6408,6 +6659,20 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     for (const r of results)
                         if (r.status === 'ok' || r.status === 'already') kept.add(r.id);
                         else refused.add(r.id);
+                    for (const { id, status } of results) {
+                        const source = sending.find((each) => each.id === id);
+                        const { ring } = batch.find((each) => each.id === id)?.rotated ?? {};
+                        // A past key or an earlier version it couldn't open: a manager's device can go on.
+                        const missing = ring && !isWhole(ring);
+                        if (status === 'unsupported' && source && missing)
+                            pages.shut(source, 'version');
+                        // Else it is the form this version sends. What only a manager's device may send comes from
+                        // a look, which the server gives no other, and a version is named only if none has been.
+                        // One that something was to go back of is sent again without that first.
+                        if (status === 'unsupported' && !missing && !putting.has(id))
+                            unsupported.set(id, part.find((n) => n.id === id)!.changeSeq);
+                        else unsupported.delete(id);
+                    }
                     applied = kept.size;
                 }
             } catch (error) {
@@ -6497,6 +6762,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // Or a shared folder given a key again waits, and what is in it was passed over as shut.
         if (pages.end() && waits && !shared && !notCarried)
             throw new RotationWaitsError(waits === 'here');
+        if (
+            pages.end() === 'late' &&
+            unsupported.size &&
+            !owed.size &&
+            updateFinishes(await left(), unsupported)
+        )
+            throw new RotationOutdatedError(rootId, targetEpoch);
         if (pages.end() === 'late')
             throw new Error(
                 shared
@@ -6507,7 +6779,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             );
         // Envelopes changed under every folder: what this client listed is stale.
         openedNodes.clear();
-        if (pages.end()) throw new RotationUnopenedError(pages.unopened());
+        if (pages.end()) throw new RotationUnopenedError(pages.unopened(), rootId);
         if (owed.size)
             throw new RotationUnopenedError(
                 [...owed].map(([id, { within }]) => ({
@@ -6515,6 +6787,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     parentId: within[0] ?? null,
                     what: 'key',
                 })),
+                rootId,
             );
         return { rotated: done };
     }
@@ -6668,8 +6941,51 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const pending = workspace?.rotation;
         if (!pending || !workspace) return null;
         const result = await walkRotation(pending, onProgress);
-        workspace = { ...workspace, rotation: null };
+        // Not if the drive was confirmed anew meanwhile (a lock and an unlock, say): that answer stands.
+        if (workspace?.rotation === pending) workspace = { ...workspace, rotation: null };
         return result;
+    }
+    /*
+     * This item's key change, taken up again as the server names it now. Null when it runs no more:
+     * another tab or device finished it, and starting over would re-key everything once more.
+     */
+    async function resumeRotationOf(workspaceId: string, nodeId: string) {
+        const running = await runningNow(workspaceId);
+        return running?.nodeId === nodeId ? resumeRotation() : null;
+    }
+    /*
+     * The change of an item's keys that a stop of someone's access owes. Only one that started after
+     * the stop landed is it: one running by then may have given the item's new key to them already,
+     * so that one is finished first and a new one follows, as on the phones. So is another item's,
+     * left half-way by a tab that closed: the server starts none beside it. `started` is set once the
+     * server has the one of this stop, and kept by the caller until it is through. Null when that one
+     * runs no more: another tab or device finished it.
+     */
+    async function rotateSince(
+        node: Pick<DriveNode, 'id' | 'workspaceId' | 'kind' | 'parentId'>,
+        stop: { started: boolean },
+    ) {
+        const startedIn = session;
+        const running = await runningNow(node.workspaceId);
+        // One change runs at a time: of this item, it is the stop's own by now, or a later one.
+        if (stop.started) return running?.nodeId === node.id ? resumeRotation() : null;
+        if (running) await resumeRotation();
+        // Locked meanwhile: nothing is started for whoever comes next.
+        if (session !== startedIn) throw new Error('Unlock your account first.');
+        // What the server named of the drive just now is filed first: the write gate starts nothing before.
+        await admitQueued(node.workspaceId);
+        return rotate(node, undefined, () => (stop.started = true));
+    }
+    /*
+     * The key change running in this account's own drive, asked now, as the drive was first confirmed:
+     * a refusal withdraws it, and writes wait for the changes it names. An item of another drive, a
+     * family folder's say, is refused: this one's answer would call its change finished.
+     */
+    async function runningNow(workspaceId: string) {
+        await ready();
+        if (!ownDrive || workspace?.workspaceId !== workspaceId)
+            throw new Error('Open Drive first.');
+        return (await confirmNow()).rotation;
     }
     /*
      * Walks a rotation running in this workspace to its end, from what the
@@ -6803,9 +7119,22 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /* What this person shares out, nodes named, for managing in one place. */
     async function mySharing() {
         const mine = await sharedByMe();
+        const named = await nameShared([...mine.shares, ...mine.links].map(({ node }) => node));
+        return {
+            shares: mine.shares.map((share) => ({ ...share, node: named.get(share.node.id)! })),
+            links: mine.links.map((link) => ({ ...link, node: named.get(link.node.id)! })),
+        };
+    }
+    /* The live links this person made that let people add files, their folders named. They open nothing. */
+    async function myAddLinks() {
+        const { links } = await api.myAddLinks();
+        const named = await nameShared(links.map(({ node }) => node));
+        return links.map((link) => ({ ...link, node: named.get(link.node.id)! }));
+    }
+    async function nameShared(listed: NodeView[]) {
         const own = ownWorkspaceId();
         const nodes = new Map<string, NodeView>();
-        for (const entry of [...mine.shares, ...mine.links]) nodes.set(entry.node.id, entry.node);
+        for (const node of listed) nodes.set(node.id, node);
         // By the folder each is in: the first of a folder opens it, and the rest go by its keys.
         const folders = new Map<string, NodeView[]>();
         for (const node of nodes.values()) {
@@ -6840,10 +7169,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     for (const node of folder) await nameOf(node);
             }),
         );
-        return {
-            shares: mine.shares.map((share) => ({ ...share, node: named.get(share.node.id)! })),
-            links: mine.links.map((link) => ({ ...link, node: named.get(link.node.id)! })),
-        };
+        return named;
     }
 
     /* `trustGranters` for the shares of one listing: each answer gives its keys, or throws why not. */
@@ -7266,6 +7592,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         heldBack.clear();
         catalogueWorkspace = null;
         catalogueCursor = 0;
+        pulledInto = undefined;
         registry = null;
         setCatalogueState({ phase: 'idle', pulled: 0, opened: 0, error: null });
     }
@@ -7274,7 +7601,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         worker,
         rpc,
         api,
-        send: (ws, send) => sendAdmitted(ws, undefined, () => send(server), { waits: true }),
+        send: (ws, send, check) =>
+            sendAdmitted(ws, undefined, () => send(server), { waits: true, check }),
         async keyholder(create) {
             if (!currentUserId || !options.openSettingsKey) throw new Error('Open Drive first.');
             const userId = currentUserId;
@@ -7358,6 +7686,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         opensNowhere,
         copyFile,
         photoOf,
+        openPhotos,
+        keptPhotoIndex,
+        keepPhotoIndex,
         takesOut,
         payPhoto,
         copyTree,
@@ -7373,6 +7704,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         mountShares,
         openShare,
         mySharing,
+        myAddLinks,
         sharingNow,
         whoCanOpen,
         versionsNow,
@@ -7389,6 +7721,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         resealReport,
         rotate,
         resumeRotation,
+        resumeRotationOf,
+        rotateSince,
         walkRotation,
         pendingRotation,
         changesSince,
@@ -7400,6 +7734,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         /* Rule 9's write gate for this client's workspace (write-gate.ts); `admitWrite` waits for it to open. */
         writeRefusal,
         admitWrite,
+        /* For a press, before it starts: waits for the feed; then names those of its items that changed. */
+        awaitFeed,
+        changedSince,
         admitQueued,
         keysSettled,
         recentNodes,
@@ -7409,6 +7746,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         subscribeCatalogue,
         get catalogueState() {
             return catalogueState;
+        },
+        /* Whether the catalogue, once it has begun, is this workspace's: the client may go on to another account. */
+        catalogues: (workspaceId: string) => catalogueWorkspace === workspaceId,
+        /* Whether the server refused this account the workspace: nothing of it may stay on screen. */
+        get withdrawn() {
+            return withdrawn;
         },
         localListing,
         settledListing,

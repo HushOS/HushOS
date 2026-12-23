@@ -247,11 +247,19 @@ class RosterPage(val rosters: List<SignedGroupStatement>, val successions: List<
 /* Route 6's row: a member's current identity (none for an account that is gone) and their succession links. */
 class MemberIdentity(val userId: String, val identity: ServedKeys?, val links: List<SuccessionLink>) {
     companion object {
-        fun from(json: JSONObject) = MemberIdentity(
+        /*
+         * Null where the server didn't answer for them. Only an explicit null says the account is gone; a field left out
+         * or of another type is no answer.
+         */
+        fun from(json: JSONObject): MemberIdentity? =
+            if (json.has("identity") && json.isNull("identity")) MemberIdentity(json.getString("userId"), null, emptyList())
+            else try { served(json) } catch (_: org.json.JSONException) { null }
+
+        private fun served(json: JSONObject) = MemberIdentity(
             json.getString("userId"),
-            json.optJSONObject("identity")?.let { ServedKeys(it.getLong("keyVersion").toULong(), it.getString("encryptionPublicKey"), it.getString("signingPublicKey"),
+            json.getJSONObject("identity").let { ServedKeys(it.getLong("keyVersion").toULong(), it.getString("encryptionPublicKey"), it.getString("signingPublicKey"),
                 it.getString("mlDsaPublicKey"), it.getString("kemPublicKey")) },
-            json.optJSONArray("links").objects().map {
+            json.getJSONArray("links").let { links -> (0 until links.length()).map(links::getJSONObject) }.map {
                 SuccessionLink(it.getLong("oldKeyVersion").toULong(), it.getLong("newKeyVersion").toULong(), it.getString("oldEncryptionPublicKey"),
                     it.getString("oldSigningPublicKey"), it.getString("oldMlDsaPublicKey"), it.getString("newEncryptionPublicKey"), it.getString("newSigningPublicKey"),
                     it.getString("newMlDsaPublicKey"), it.getString("newKemPublicKey"), it.getString("signature"), if (it.isNull("consent")) null else it.optString("consent").ifEmpty { null })
@@ -279,7 +287,7 @@ data class SpaceRotation(val id: String?, val nodeId: String, val targetEpoch: U
 /* Route 25: one family's areas (the personal space is never read from here). */
 class SpaceArea(
     val workspaceId: String, val idSeed: String?, val workspaceKeyVersion: ULong, val root: NodeView?, val rotation: SpaceRotation?,
-    val grant: AreaGrantRow?, val selfGrant: WorkspaceGrant?, val changeSeq: Long = 0,
+    val grant: AreaGrantRow?, val selfGrant: WorkspaceGrant?, val changeSeq: Long? = null,
 ) {
     val rotating: Boolean get() = rotation != null
 
@@ -295,7 +303,7 @@ class SpaceArea(
                 it.getString("granterUserId"), it.getLong("rosterVersion").toULong(), it.getString("rosterDigest"), it.getString("envelope")) },
             // One that doesn't decode is none: the ledger ignores a bad self-grant anyway, and it must not stop the list loading.
             json.optJSONObject("selfGrant")?.let { runCatching { GrantView(it).grant }.getOrNull() },
-            json.optLong("changeSeq"),
+            json.optLong("changeSeq").takeIf { json.has("changeSeq") && !json.isNull("changeSeq") },
         )
     }
 }
@@ -376,7 +384,7 @@ class GroupsApi(private val session: Shared.Session) {
     /* 6, one page. */
     fun identities(groupId: String, after: String?): Pair<List<MemberIdentity>, String?> {
         val page = call("/groups/${id(groupId)}/identities" + (after?.let { "?after=" + URLEncoder.encode(it, "UTF-8") } ?: ""))
-        return page.getJSONArray("identities").objects().map(MemberIdentity::from) to (if (page.isNull("next")) null else page.optString("next").ifEmpty { null })
+        return page.getJSONArray("identities").objects().mapNotNull(MemberIdentity::from) to (if (page.isNull("next")) null else page.optString("next").ifEmpty { null })
     }
 
     /* 25: the areas of every family this account can open, by lowercase family id. */
