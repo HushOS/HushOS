@@ -1,7 +1,9 @@
+import type { GroupView, RosterCallBody } from '@hushos/crypto';
 import * as groups from '@hushos/groups/server';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { closeDatabase, resetDatabase } from '../../../../../packages/db/test/helpers';
 import { deviceOf, family, type Device, type Person } from '@/lib/families/db-testkit';
+import { joinStatus } from '@/lib/groups/join';
 import { stageChange } from '@/lib/groups/outbox';
 import { continueFoldIn, removeMember, runDue } from '@/lib/groups/removal';
 import { syncGroup } from '@/lib/groups/sync';
@@ -43,6 +45,25 @@ describe('a departure and members’ new keys, on one member list', () => {
             due: { markLeft: [], foldIn: [], grants: [], succession: false },
         });
         return (who: Person) => synced.view.members.find((member) => member.userId === who.userId);
+    };
+
+    /* Continue, or a first look at somebody: this account's own pin of the keys served for them now. */
+    const pin = async (device: Device, who: Parameters<typeof pinOf>[0]) => {
+        const { settings, version } = await device.ctx.settings.read();
+        const contacts = { ...settings.contacts, [who.userId]: await pinOf(who) };
+        expect(await device.ctx.settings.write(version, { ...settings, contacts })).toBe(true);
+    };
+    const entryOf = (view: GroupView, who: { userId: string }) =>
+        view.members.find((member) => member.userId === who.userId)!;
+    /* Every call that writes the member list, or gives anybody a key, as it was sent. */
+    const sending = ({ ctx: { api } }: Device) => {
+        const calls = [
+            vi.spyOn(api, 'postRoster'),
+            vi.spyOn(api, 'patchMember'),
+            vi.spyOn(api, 'removeMember'),
+            vi.spyOn(api, 'putKeySeals'),
+        ];
+        return () => calls.flatMap((call) => call.mock.calls.map((sent) => sent.at(-1)));
     };
 
     test('the only manager’s own new keys', async () => {
@@ -127,22 +148,12 @@ describe('a departure and members’ new keys, on one member list', () => {
         await groups.leave(f.mallory.userId, f.groupId);
         await f.alice.replaceKeys(f.a);
         const bob = await f.bob.startOver();
-        // Asked about, and nothing is sent before that. Removing him says the same.
-        const { synced: before } = await f.a.open(f.groupId);
-        const his = before.view.members.find((member) => member.userId === f.bob.userId)!;
+        // Asked about, and nothing is sent before that.
         const sent = vi.spyOn(f.a.ctx.api, 'postRoster');
         const report = await work(f.a, f.groupId);
         expect(report).toMatchObject({ done: [], needsCheck: [f.bob.userId] });
-        expect(await removeMember(f.a.ctx, f.groupId, { confirmed: his, first: 'Bob' })).toEqual({
-            status: 'failed',
-            message: 'Bob’s account changed. Press Continue first, then remove them.',
-        });
         expect(sent).not.toHaveBeenCalled();
-        const { settings, version } = await f.a.ctx.settings.read();
-        await f.a.ctx.settings.write(version, {
-            ...settings,
-            contacts: { ...settings.contacts, [f.bob.userId]: await pinOf(bob) },
-        });
+        await pin(f.a, bob);
         expect(await continueFoldIn(f.a.ctx, f.groupId, [f.bob.userId])).toMatchObject({
             status: 'sent',
             outcome: { status: 'landed' },
@@ -154,5 +165,121 @@ describe('a departure and members’ new keys, on one member list', () => {
         expect(entry(f.mallory)?.status).toBe('left');
         expect(entry(f.alice)?.keyVersion).toBe(2);
         expect(entry(f.bob)?.signingPublicKey).toBe(bob.served.signingPublicKey);
+    });
+
+    test('somebody is removed without anybody accepting their new keys, and the departure marked with it', async () => {
+        const f = await family();
+        // Mallory managed the family as well, so its key goes with her.
+        for (const { userId } of [f.bob, f.mallory])
+            await stageChange(f.a.ctx, f.groupId, { kind: 'roles', userId, roles: ['members'] });
+        await pin(f.a, f.carol);
+        await f.admit(f.carol);
+        const c = await deviceOf(f.carol, []);
+        expect((await joinStatus(c.ctx, f.groupId)).status).toBe('joined');
+        const { synced: before } = await f.a.open(f.groupId);
+        const [area] = Object.values(before.view.areas);
+        await groups.leave(f.mallory.userId, f.groupId);
+        await f.alice.replaceKeys(f.a);
+        await f.bob.startOver();
+        // As the page answers while a departure isn't marked: nothing on the lists of shares counts.
+        f.a.ctx.rotations!.seeShares = async () => 'left';
+        const sent = sending(f.a);
+        expect(
+            await removeMember(f.a.ctx, f.groupId, {
+                confirmed: entryOf(before.view, f.bob),
+                first: 'Bob',
+                // As when he paused this manager: the removal takes the role along.
+                demoteFirst: true,
+            }),
+        ).toEqual({ status: 'removed' });
+        // One call, with no key made for Bob or Mallory in it.
+        expect(sent()).toHaveLength(1);
+        const { grants, seals } = sent()[0] as unknown as Pick<RosterCallBody, 'grants' | 'seals'>;
+        expect(grants!.map((grant) => grant.granteeUserId).sort()).toEqual(
+            [f.alice.userId, f.carol.userId].sort(),
+        );
+        expect(seals!.map((seal) => seal.holderUserId)).toEqual([f.alice.userId]);
+        const { synced } = await c.open(f.groupId);
+        expect(entryOf(synced.view, f.bob).status).toBe('left');
+        expect(entryOf(synced.view, f.mallory).status).toBe('left');
+        expect(entryOf(synced.view, f.alice).keyVersion).toBe(2);
+        expect(Object.values(synced.view.areas)).toEqual([area! + 1]);
+        expect(synced.view.groupKeyVersion).toBe(before.view.groupKeyVersion + 1);
+    });
+
+    test('a removal takes in the others’ new keys, a manager’s with the family’s key', async () => {
+        const f = await family();
+        const { synced } = await f.a.open(f.groupId);
+        await stageChange(f.a.ctx, f.groupId, {
+            kind: 'roles',
+            userId: f.mallory.userId,
+            roles: ['members'],
+        });
+        await f.alice.replaceKeys(f.a);
+        await f.mallory.replaceKeys(f.m);
+        expect(
+            await removeMember(f.a.ctx, f.groupId, { confirmed: entryOf(synced.view, f.bob) }),
+        ).toEqual({ status: 'removed' });
+        const { synced: after } = await f.m.open(f.groupId);
+        expect(entryOf(after.view, f.bob).status).toBe('left');
+        expect(entryOf(after.view, f.alice).keyVersion).toBe(2);
+        expect(entryOf(after.view, f.mallory).keyVersion).toBe(2);
+        expect(await groups.getKeySeal(f.mallory.userId, f.groupId)).toMatchObject({
+            holderKeyVersion: 2,
+        });
+    });
+
+    test('another member whose account was started over is asked about before somebody is removed', async () => {
+        const f = await family();
+        await pin(f.a, f.carol);
+        await f.admit(f.carol);
+        const { synced } = await f.a.open(f.groupId);
+        await f.carol.startOver();
+        const remove = () =>
+            removeMember(f.a.ctx, f.groupId, {
+                confirmed: entryOf(synced.view, f.bob),
+                first: 'Bob',
+            });
+        const sent = sending(f.a);
+        const asked = {
+            status: 'failed',
+            message: 'Someone’s account changed. Press Continue first, then remove Bob.',
+        };
+        // Asked for by the removal, by the marking before it, and by the removal that marks.
+        expect(await remove()).toEqual(asked);
+        await groups.leave(f.mallory.userId, f.groupId);
+        expect(await remove()).toEqual(asked);
+        await f.bob.startOver();
+        expect(await remove()).toEqual(asked);
+        expect(sent()).toEqual([]);
+    });
+
+    test('Continue marks whoever it was pressed for who left meanwhile, and gives them nothing', async () => {
+        const f = await family();
+        await f.a.open(f.groupId);
+        await stageChange(f.a.ctx, f.groupId, {
+            kind: 'roles',
+            userId: f.mallory.userId,
+            roles: ['members'],
+        });
+        await pin(f.a, await f.bob.startOver());
+        await pin(f.a, await f.mallory.startOver());
+        await groups.leave(f.mallory.userId, f.groupId);
+        const sent = sending(f.a);
+        expect(
+            await continueFoldIn(f.a.ctx, f.groupId, [f.bob.userId, f.mallory.userId]),
+        ).toMatchObject({ status: 'sent', outcome: { status: 'landed' } });
+        const { grants, seals } = sent()[0] as unknown as Pick<RosterCallBody, 'grants' | 'seals'>;
+        expect(grants!.map((grant) => grant.granteeUserId)).not.toContain(f.mallory.userId);
+        expect(seals!.map((seal) => seal.holderUserId)).toEqual([f.alice.userId]);
+        const { synced } = await f.a.open(f.groupId);
+        // As the list last had them: nobody took their new keys in.
+        expect(entryOf(synced.view, f.mallory)).toMatchObject({
+            status: 'left',
+            signingPublicKey: f.mallory.served.signingPublicKey,
+        });
+        expect(entryOf(synced.view, f.bob).status).toBe('active');
+        // Mallory managed the family: its key is a new one.
+        expect(synced.view.groupKeyVersion).toBe(2);
     });
 });

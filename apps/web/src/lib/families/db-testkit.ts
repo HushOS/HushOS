@@ -340,5 +340,5 @@ export async function family() {
     const m = await deviceOf(mallory, []);
     expect((await joinStatus(b.ctx, groupId)).status).toBe('joined');
     expect((await joinStatus(m.ctx, groupId)).status).toBe('joined');
-    return { groupId, a, b, m, carol, dave, alice, bob, mallory };
+    return { groupId, a, b, m, carol, dave, alice, bob, mallory, admit };
 }
