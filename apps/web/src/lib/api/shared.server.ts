@@ -25,6 +25,7 @@ import {
     legacyMinimums,
     parseMinimums,
 } from '@hushos/drive/protocol';
+import { REPORT_CATEGORIES } from '@hushos/drive/api';
 import * as drive from '@hushos/drive/server';
 import * as groups from '@hushos/groups/server';
 import {
@@ -602,6 +603,19 @@ export const emailSchema = t.String({
     maxLength: 254,
     pattern: auth.EMAIL_ADDRESS_PATTERN.source,
 });
+/* What every report says, whatever it is about. */
+export const reportFieldsSchema = {
+    id: uuidSchema,
+    reportIdSeed: idSeedSchema,
+    category: t.UnionEnum(REPORT_CATEGORIES),
+    reason: t.String({ minLength: 1, maxLength: 2000 }),
+    reporterEmail: t.Nullable(emailSchema),
+    keys: t.Array(
+        t.Object({ operatorUserId: uuidSchema, keyEnvelope: reportEnvelopeSchema }),
+        // One envelope per current operator; an instance with more operators than this cannot take reports.
+        { minItems: 1, maxItems: MAX_REPORT_OPERATORS },
+    ),
+};
 export const opaqueMessage = t.String({ minLength: 1, maxLength: 4096 });
 export const tokenSchema = t.String({ minLength: 43, maxLength: 43, pattern: '^[A-Za-z0-9_-]+$' });
 export const envelopeSchema = t.Object({

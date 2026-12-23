@@ -237,10 +237,15 @@ export function cleanLinkTitle(typed: string) {
     return text;
 }
 
+/* The title's own key, which opens nothing else: a report of the page gives it to the operators. */
+export function linkTitleKey(linkKey: Uint8Array, linkId: string) {
+    return derive(linkKey, 'title', KEY, linkId);
+}
+
 /* Sealed also when there is none, so the server can't tell. */
 export async function sealLinkTitle(typed: string, linkKey: Uint8Array, ctx: AddFilesContext) {
     const body = packShortText(cleanLinkTitle(typed));
-    const key = await derive(linkKey, 'title', KEY, ctx.linkId);
+    const key = await linkTitleKey(linkKey, ctx.linkId);
     try {
         return await seal(body, key, linkStatement('title', ctx));
     } finally {
@@ -255,15 +260,23 @@ export async function openLinkTitle(
     linkKey: Uint8Array,
     ctx: AddFilesContext,
 ) {
-    if (envelope.length !== SIZES.addFiles.title) throw new UnopenedError(LINK_CHANGED);
-    const key = await derive(linkKey, 'title', KEY, ctx.linkId);
+    const key = await linkTitleKey(linkKey, ctx.linkId);
     try {
-        const body = await open(envelope, key, linkStatement('title', ctx), LINK_CHANGED);
-        const title = unpackShortText(body);
-        return title !== null && showableShortText(title, LINK_TEXT_MAX_CHARACTERS) ? title : '';
+        return await openTitleWithKey(envelope, key, ctx);
     } finally {
         key.fill(0);
     }
+}
+/* The same with the title's own key, as an operator has it. */
+export async function openTitleWithKey(
+    envelope: Uint8Array,
+    titleKey: Uint8Array,
+    ctx: AddFilesContext,
+) {
+    if (envelope.length !== SIZES.addFiles.title) throw new UnopenedError(LINK_CHANGED);
+    const body = await open(envelope, titleKey, linkStatement('title', ctx), LINK_CHANGED);
+    const title = unpackShortText(body);
+    return title !== null && showableShortText(title, LINK_TEXT_MAX_CHARACTERS) ? title : '';
 }
 
 /* ------------------------------------------------------------------------- */

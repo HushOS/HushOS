@@ -3,7 +3,9 @@ import { SIZES } from '@hushos/crypto/sizes';
 import {
     ADD_TICKET_MS,
     addLinksRepository,
+    reportsRepository,
     sealAddTicket,
+    sentFilesRepository,
     undoLinkRepository,
     visitOfTicket,
 } from '@hushos/db';
@@ -16,10 +18,15 @@ import {
     frozen,
     hashToken,
     limitLink,
+    limitReports,
     linkExpiry,
     linkGone,
     notFound,
     notYours,
+    reportFiled,
+    reportFiling,
+    type Reporter,
+    type ReportInput,
     requireMadeFor,
     requireMember,
     stale,
@@ -27,7 +34,7 @@ import {
     tooDeep,
     trashed,
 } from './server';
-import { linkChanged } from './sent-files';
+import { linkChanged, requireOpen, visiting } from './sent-files';
 
 /*
  * Links that let whoever has them add files to a folder and see nothing of it
@@ -307,4 +314,32 @@ export async function startAddVisit(
         }),
         endsAt: endsAt.toISOString(),
     };
+}
+
+/*
+ * The third: a report of the page itself, by whoever has a ticket, so of a page they opened. It names
+ * no folder and no file: the evidence is the title, sealed as the server keeps it (`title` is what
+ * their page showed, and has to be the same), and its key sealed to the operators.
+ */
+export async function reportAddPage(
+    token: string,
+    actor: Reporter,
+    input: ReportInput & { ticket: string; title: string },
+) {
+    const visit = await visiting(token, actor.network, input.ticket);
+    const found = await sentFilesRepository.visitedLink(visit);
+    requireOpen(found.status);
+    if (found.status !== 'ok') throw linkGone();
+    const { workspaceId, makerUserId } = found.link;
+    requireMadeFor(workspaceId, [{ kind: 'report', id: input.id, seed: input.reportIdSeed }]);
+    await limitReports(actor);
+    if (actor.userId === makerUserId)
+        throw new DriveError('invalid', 'You cannot report your own link.', 409);
+    const result = await reportsRepository.createPageReport(visit, {
+        ...reportFiling(actor, input),
+        title: decodeEnvelope(input.title, SIZES.addFiles.title),
+    });
+    if (result.status === 'gone') throw linkGone();
+    if (result.status === 'changed') throw linkChanged();
+    return reportFiled(result);
 }

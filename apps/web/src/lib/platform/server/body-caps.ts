@@ -45,7 +45,7 @@ export const BODY_CAPS: readonly Cap[] = [
     // 64 folders of a folder upload, about 1.2 KB each; the schema allows about 404 KB.
     { method: 'POST', path: /^\/drive\/folders$/, bytes: 512 * KiB, signedInFirst: true },
     // A few KB in practice. Filing a report needs no session (a link holder may), so its cap stays open to anyone.
-    { method: 'POST', path: /^\/drive\/reports$/, bytes: REPORT_KEYS_BODY_BYTES },
+    { method: 'POST', path: /^\/drive\/(add-links\/)?reports$/, bytes: REPORT_KEYS_BODY_BYTES },
     {
         method: 'POST',
         path: /^\/admin\/reports\/[^/]+\/keys$/,

@@ -3,17 +3,14 @@ import { log as serverLog } from '@hushos/logging';
 import { Elysia, t } from 'elysia';
 import * as auth from '@hushos/auth/server';
 import { LINK_TOKEN_HEADER, MAX_BATCH_PARTS, MAX_KEPT_CONFIRM } from '@hushos/drive/protocol';
-import { REPORT_CATEGORIES } from '@hushos/drive/api';
 import * as drive from '@hushos/drive/server';
 import * as groups from '@hushos/groups/server';
 import {
-    MAX_REPORT_OPERATORS,
     anyVersionEnvelopeSchema,
     cursorSchema,
     describeFailure,
     documentEnvelopeSchema,
     documentKindSchema,
-    emailSchema,
     epochSchema,
     guards,
     idSeedSchema,
@@ -38,7 +35,7 @@ import {
     uploadAttachSchema,
     uploadBatchSize,
     uploadFieldsSchema,
-    reportEnvelopeSchema,
+    reportFieldsSchema,
     requestAddress,
     requestIp,
     requireClient,
@@ -290,26 +287,14 @@ export const driveApi = new Elysia()
         {
             mutation: true,
             body: t.Object({
-                id: uuidSchema,
-                reportIdSeed: idSeedSchema,
+                ...reportFieldsSchema,
                 workspaceId: uuidSchema,
                 nodeId: uuidSchema,
                 keyEpoch: epochSchema,
-                category: t.UnionEnum(REPORT_CATEGORIES),
-                reason: t.String({ minLength: 1, maxLength: 2000 }),
                 via: t.Union([
                     t.Object({ link: linkTokenSchema }),
                     t.Object({ share: t.Literal(true) }),
                 ]),
-                reporterEmail: t.Nullable(emailSchema),
-                keys: t.Array(
-                    t.Object({
-                        operatorUserId: uuidSchema,
-                        keyEnvelope: reportEnvelopeSchema,
-                    }),
-                    // One envelope per current operator; an instance with more operators than this cannot take reports.
-                    { minItems: 1, maxItems: MAX_REPORT_OPERATORS },
-                ),
             }),
             response: { 200: fileReportResponse },
         },

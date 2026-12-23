@@ -90,7 +90,13 @@ import {
     type TrustedSigner,
     type VersionStatement,
 } from './primitives/signatures';
-import { openReportKey, sealReportKey } from './drive/reports';
+import {
+    openReportKey,
+    sealToOperators,
+    type AnyReportContext,
+    type ServedOperator,
+} from './drive/reports';
+import { openTitleWithKey } from './drive/add-files';
 import { rekeyedFor } from './groups/rekeyed-scope';
 import {
     carryNode,
@@ -494,23 +500,7 @@ type BaseRequests = {
         nodeId: string;
         keyEpoch: number;
         reportId: string;
-        /*
-         * Each operator's identity as the server served it. A version 2 identity's
-         * KEM key is used once its keys statement holds. A version 1 identity (an
-         * operator who has not signed in since the upgrade) has no statement, and
-         * its served KEM key is used as served: operator keys come from the
-         * server and are pinned by nobody, so its old Ed25519 binding never
-         * protected against the server either (the reports dialog says so).
-         */
-        operators: {
-            userId: string;
-            keyVersion: number;
-            encryptionPublicKey: string;
-            signingPublicKey: string;
-            mlDsaPublicKey: string | null;
-            kemPublicKey: string | null;
-            keysSignature: string | null;
-        }[];
+        operators: ServedOperator[];
     };
     driveOpenReport: {
         workspaceId: string;
@@ -519,6 +509,19 @@ type BaseRequests = {
         reportId: string;
         operatorUserId: string;
         keyEnvelope: string;
+    };
+    /*
+     * The page of an "add files" link, reported by itself: its title, opened by the key the reporter
+     * sealed to this operator, and that key sealed to the operators in `sealTo` as well.
+     */
+    driveOpenPageReport: {
+        workspaceId: string;
+        linkId: string;
+        reportId: string;
+        operatorUserId: string;
+        keyEnvelope: string;
+        title: string;
+        sealTo: ServedOperator[];
     };
     /* The owner reads a link's secret and token back from the envelope sealed under the node key. */
     driveLinkSecret: {
@@ -1162,6 +1165,7 @@ type BaseResults = {
     driveOpenLink: { opened: true };
     driveSealReport: { envelopes: { userId: string; keyEnvelope: string }[] };
     driveOpenReport: { opened: true };
+    driveOpenPageReport: { title: string; envelopes: { userId: string; keyEnvelope: string }[] };
     driveLinkSecret: { secret: string; token: string };
     driveResealLink: { linkEnvelope: string; salt: string; secretEnvelope: string };
     /* `familyShares`: in a family folder, what the batch carried and ended (design 3, "What the walker reports"). */
@@ -1505,6 +1509,17 @@ export function createCryptoSession() {
         if (!identityKey?.mlDsa)
             throw new CryptoError('Your keys need upgrading first. Unlock again and retry.');
         return decode(identityKey.mlDsa.publicKey, ML_DSA_PUBLIC_KEY_BYTES);
+    }
+    /* The key a reporter sealed to this operator, under their open identity. */
+    async function openReport(keyEnvelope: string, ctx: AnyReportContext) {
+        if (!identityKey || identityKey.userId !== ctx.operatorUserId)
+            throw new CryptoError('Open your identity first.');
+        const secrets = {
+            publicKey: decode(identityKey.publicKey, 32),
+            privateKey: identityKey.key,
+            kemSecretKey: identityKey.kem?.secretKey ?? null,
+        };
+        return openReportKey(decode(keyEnvelope), secrets, ctx);
     }
     /* A statement signed by the open identity, base64url. */
     async function sign(statement: Uint8Array) {
@@ -3228,45 +3243,12 @@ export function createCryptoSession() {
                     throw new CryptoError(
                         'This item changed since it was opened. Refresh and retry.',
                     );
-                const envelopes = [];
-                for (const operator of message.input.operators) {
-                    // A version 2 identity's KEM key is used only once its keys statement holds.
-                    const hybrid =
-                        operator.mlDsaPublicKey && operator.kemPublicKey && operator.keysSignature;
-                    if (
-                        hybrid &&
-                        !(await verifyIdentityKeys(operator.userId, {
-                            keyVersion: operator.keyVersion,
-                            encryptionPublicKey: operator.encryptionPublicKey,
-                            signingPublicKey: operator.signingPublicKey,
-                            mlDsaPublicKey: operator.mlDsaPublicKey!,
-                            kemPublicKey: operator.kemPublicKey!,
-                            keysSignature: operator.keysSignature!,
-                        }))
-                    )
-                        throw new CryptoError("An operator's key does not match their identity.");
-                    envelopes.push({
-                        userId: operator.userId,
-                        keyEnvelope: encode(
-                            await sealReportKey(
-                                node.key,
-                                {
-                                    encryptionPublicKey: decode(operator.encryptionPublicKey, 32),
-                                    kemPublicKey: operator.kemPublicKey
-                                        ? decode(operator.kemPublicKey, KEM_PUBLIC_KEY_BYTES)
-                                        : null,
-                                },
-                                {
-                                    workspaceId,
-                                    nodeId,
-                                    keyEpoch,
-                                    reportId,
-                                    operatorUserId: operator.userId,
-                                },
-                            ),
-                        ),
-                    });
-                }
+                const envelopes = await sealToOperators(node.key, message.input.operators, {
+                    workspaceId,
+                    nodeId,
+                    keyEpoch,
+                    reportId,
+                });
                 return { envelopes };
             }
             case 'driveOpenReport': {
@@ -3276,17 +3258,35 @@ export function createCryptoSession() {
                     throw new CryptoError('Open your identity first.');
                 const cached = nodeKey(workspaceId, nodeId);
                 if (cached && cached.epoch === keyEpoch) return { opened: true as const };
-                const key = await openReportKey(
-                    decode(message.input.keyEnvelope),
-                    {
-                        publicKey: decode(identityKey.publicKey, 32),
-                        privateKey: identityKey.key,
-                        kemSecretKey: identityKey.kem?.secretKey ?? null,
-                    },
-                    { workspaceId, nodeId, keyEpoch, reportId, operatorUserId },
-                );
+                const key = await openReport(message.input.keyEnvelope, {
+                    workspaceId,
+                    nodeId,
+                    keyEpoch,
+                    reportId,
+                    operatorUserId,
+                });
                 rememberNodeKey(workspaceId, nodeId, key, keyEpoch);
                 return { opened: true as const };
+            }
+            case 'driveOpenPageReport': {
+                const { workspaceId, linkId, reportId, operatorUserId, sealTo } = message.input;
+                const about = { workspaceId, linkId, reportId };
+                const key = await openReport(message.input.keyEnvelope, {
+                    ...about,
+                    operatorUserId,
+                });
+                try {
+                    // The reporter chose the key: one that isn't the title's must not be passed on.
+                    const title = await openTitleWithKey(decode(message.input.title), key, {
+                        workspaceId,
+                        linkId,
+                    }).catch(() => {
+                        throw new CryptoError('The key the reporter sent doesn’t open the title.');
+                    });
+                    return { title, envelopes: await sealToOperators(key, sealTo, about) };
+                } finally {
+                    key.fill(0);
+                }
             }
             case 'driveLinkSecret': {
                 const { workspaceId, nodeId, keyEpoch, linkId } = message.input;

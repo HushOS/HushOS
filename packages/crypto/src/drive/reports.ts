@@ -1,6 +1,8 @@
 import sodium from 'libsodium-wrappers';
+import { verifyIdentityKeys } from '../account/identity';
 import { CryptoError } from '../primitives/errors';
 import { hybridKey } from '../primitives/hybrid';
+import { decode, encode } from '../primitives/keys';
 import {
     KEM_CIPHERTEXT_BYTES,
     KEM_PUBLIC_KEY_BYTES,
@@ -9,6 +11,7 @@ import {
     kemEncapsulate,
 } from '../primitives/pq';
 import { SIZES } from '../primitives/sizes';
+import { linkTitleKey } from './add-files';
 
 /*
  * A report hands an operator the key to what was reported, and nobody else:
@@ -28,6 +31,10 @@ import { SIZES } from '../primitives/sizes';
  * context as associated data. The envelope is the ephemeral public key, the
  * KEM ciphertext, the nonce, then the body. Suite 1 is still opened but no
  * longer made: an operator who has no KEM key yet is refused, not sealed to.
+ *
+ * The page of an "add files" link is reported by itself (docs/editable-links-design.md 7): what is
+ * sealed is the key of its title, which opens nothing else, under a label and an info of its own, so
+ * that neither kind of report opens as the other. It never had suite 1.
  */
 
 export const REPORT_KEY_BYTES = 32;
@@ -36,8 +43,6 @@ export const HYBRID_REPORT_ENVELOPE_BYTES = SIZES.report[2]; // ephemeral key, c
 
 export type ReportSuite = 1 | 2;
 
-const REPORT_KEY_INFO = 'hushos/drive/report-key/v2';
-
 export type ReportContext = {
     workspaceId: string;
     nodeId: string;
@@ -45,6 +50,15 @@ export type ReportContext = {
     reportId: string;
     operatorUserId: string;
 };
+export type PageReportContext = {
+    workspaceId: string;
+    linkId: string;
+    reportId: string;
+    operatorUserId: string;
+};
+export type AnyReportContext = ReportContext | PageReportContext;
+const keyInfo = (ctx: AnyReportContext) =>
+    'linkId' in ctx ? 'hushos/drive/page-report-key/v2' : 'hushos/drive/report-key/v2';
 
 /* The operator as the reporter sees them: the X25519 key, and the KEM key when they have one. */
 export type OperatorKeys = {
@@ -65,21 +79,28 @@ export function reportSuite(envelope: Uint8Array): ReportSuite {
     throw new CryptoError('Invalid report envelope.');
 }
 
-export function reportContext(ctx: ReportContext, suite: ReportSuite = 1) {
+export function reportContext(ctx: AnyReportContext, suite: ReportSuite = 1) {
+    const about =
+        'linkId' in ctx
+            ? [
+                  'hushos/drive/page-report',
+                  suite,
+                  ctx.workspaceId.toLowerCase(),
+                  ctx.linkId.toLowerCase(),
+              ]
+            : [
+                  'hushos/drive/report',
+                  suite,
+                  ctx.workspaceId.toLowerCase(),
+                  ctx.nodeId.toLowerCase(),
+                  ctx.keyEpoch,
+              ];
     return new TextEncoder().encode(
-        JSON.stringify([
-            'hushos/drive/report',
-            suite,
-            ctx.workspaceId.toLowerCase(),
-            ctx.nodeId.toLowerCase(),
-            ctx.keyEpoch,
-            ctx.reportId.toLowerCase(),
-            ctx.operatorUserId.toLowerCase(),
-        ]),
+        JSON.stringify([...about, ctx.reportId.toLowerCase(), ctx.operatorUserId.toLowerCase()]),
     );
 }
 
-async function contextDigest(ctx: ReportContext, suite: ReportSuite) {
+async function contextDigest(ctx: AnyReportContext, suite: ReportSuite) {
     await sodium.ready;
     return sodium.crypto_generichash(
         32,
@@ -103,7 +124,7 @@ function pairKey(theirPublicKey: Uint8Array, myPrivateKey: Uint8Array) {
  * X25519 key the envelope carries, so another encoding of that key (one the
  * same DH output would answer to) cannot pass for the same envelope.
  */
-function hybridReportData(ctx: ReportContext, ephemeralPublicKey: Uint8Array) {
+function hybridReportData(ctx: AnyReportContext, ephemeralPublicKey: Uint8Array) {
     const context = reportContext(ctx, 2);
     const out = new Uint8Array(context.length + 32);
     out.set(context);
@@ -114,7 +135,7 @@ function hybridReportData(ctx: ReportContext, ephemeralPublicKey: Uint8Array) {
 export async function sealReportKey(
     nodeKey: Uint8Array,
     operator: OperatorKeys,
-    ctx: ReportContext,
+    ctx: AnyReportContext,
 ) {
     await sodium.ready;
     if (nodeKey.length !== REPORT_KEY_BYTES) throw new CryptoError('Invalid node key.');
@@ -136,7 +157,7 @@ export async function sealReportKey(
         ephemeral.privateKey.fill(0);
         try {
             const { ciphertext, sharedSecret } = kemEncapsulate(operator.kemPublicKey);
-            const key = await hybridKey(pair, sharedSecret, ciphertext, REPORT_KEY_INFO);
+            const key = await hybridKey(pair, sharedSecret, ciphertext, keyInfo(ctx));
             sharedSecret.fill(0);
             try {
                 const nonce = sodium.randombytes_buf(24);
@@ -167,10 +188,11 @@ export async function sealReportKey(
 export async function openReportKey(
     envelope: Uint8Array,
     operator: OperatorSecrets,
-    ctx: ReportContext,
+    ctx: AnyReportContext,
 ) {
     await sodium.ready;
     const suite = reportSuite(envelope);
+    if (suite === 1 && 'linkId' in ctx) throw new CryptoError('Invalid report envelope.');
     let plaintext: Uint8Array;
     if (suite === 1) {
         try {
@@ -193,7 +215,7 @@ export async function openReportKey(
         const pair = pairKey(envelope.subarray(0, 32), operator.privateKey);
         try {
             const sharedSecret = kemDecapsulate(ciphertext, operator.kemSecretKey);
-            const key = await hybridKey(pair, sharedSecret, ciphertext, REPORT_KEY_INFO);
+            const key = await hybridKey(pair, sharedSecret, ciphertext, keyInfo(ctx));
             sharedSecret.fill(0);
             try {
                 plaintext = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
@@ -219,5 +241,70 @@ export async function openReportKey(
         return plaintext.slice(0, REPORT_KEY_BYTES) as Uint8Array<ArrayBuffer>;
     } finally {
         plaintext.fill(0);
+    }
+}
+
+/*
+ * An operator's identity as the server serves it. A version 2 identity's KEM key is used once its
+ * keys statement holds. A version 1 identity (an operator who has not signed in since the upgrade)
+ * has no statement, and its served KEM key is used as served: operator keys come from the server and
+ * are pinned by nobody, so its old Ed25519 binding never protected against the server either (the
+ * reports dialog says so).
+ */
+export type ServedOperator = {
+    userId: string;
+    keyVersion: number;
+    encryptionPublicKey: string;
+    signingPublicKey: string;
+    mlDsaPublicKey: string | null;
+    kemPublicKey: string | null;
+    keysSignature: string | null;
+};
+
+/* A report's key, sealed to each of these operators. */
+export async function sealToOperators(
+    key: Uint8Array,
+    operators: readonly ServedOperator[],
+    ctx: Omit<ReportContext, 'operatorUserId'> | Omit<PageReportContext, 'operatorUserId'>,
+) {
+    const envelopes: { userId: string; keyEnvelope: string }[] = [];
+    for (const operator of operators) {
+        const { mlDsaPublicKey, kemPublicKey, keysSignature } = operator;
+        if (
+            mlDsaPublicKey &&
+            kemPublicKey &&
+            keysSignature &&
+            !(await verifyIdentityKeys(operator.userId, {
+                ...operator,
+                mlDsaPublicKey,
+                kemPublicKey,
+                keysSignature,
+            }))
+        )
+            throw new CryptoError("An operator's key does not match their identity.");
+        const envelope = await sealReportKey(
+            key,
+            {
+                encryptionPublicKey: decode(operator.encryptionPublicKey, 32),
+                kemPublicKey: kemPublicKey ? decode(kemPublicKey, KEM_PUBLIC_KEY_BYTES) : null,
+            },
+            { ...ctx, operatorUserId: operator.userId },
+        );
+        envelopes.push({ userId: operator.userId, keyEnvelope: encode(envelope) });
+    }
+    return envelopes;
+}
+
+/* The reporter's side for a page: whoever opened the link has the key its title follows from. */
+export async function sealPageReport(
+    linkKey: Uint8Array,
+    operators: readonly ServedOperator[],
+    ctx: Omit<PageReportContext, 'operatorUserId'>,
+) {
+    const key = await linkTitleKey(linkKey, ctx.linkId);
+    try {
+        return await sealToOperators(key, operators, ctx);
+    } finally {
+        key.fill(0);
     }
 }

@@ -93,6 +93,7 @@ const EXPECTED: Record<string, readonly number[]> = {
     'drive_report_items.content_key_envelope': versions,
     'drive_report_items.metadata_signature': writer,
     'drive_report_items.version_signature': writer,
+    'drive_reports.page_title': [SIZES.addFiles.title],
     'drive_report_keys.key_envelope': [...Object.values(SIZES.report), SIZES.reportV3],
     'drive_shares.share_envelope': shares,
     'drive_shares.prev_share_envelope': shares,
