@@ -2,12 +2,15 @@ package com.hushos.app.data.vault
 
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.CatalogueState
+import com.hushos.app.data.drive.DriveRefused
 import com.hushos.app.data.drive.ENVELOPE_SUITE
+import com.hushos.app.data.drive.ItemUnreadable
 import com.hushos.app.data.drive.LinkKdf
 import com.hushos.app.data.drive.NewerFormat
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.families.FamilySync
 import com.hushos.app.data.trust.AccountChanged
 import com.hushos.app.data.trust.Contact
 import com.hushos.app.data.trust.ContactProblem
@@ -16,6 +19,7 @@ import com.hushos.app.data.trust.Settings
 import com.hushos.app.data.trust.ShareSeals
 import com.hushos.app.data.trust.SharingLedger
 import com.hushos.app.data.trust.SharingRefused
+import com.hushos.app.data.trust.TrustUnavailable
 import com.hushos.app.data.trust.metadataVerdict
 import com.hushos.app.data.trust.trustGrantee
 import com.hushos.app.data.trust.versionVerdict
@@ -713,8 +717,39 @@ private fun Vault.endedElsewhere(ws: String, rootId: String, target: ULong): Boo
 }
 
 /*
+ * When an owed key change is tried again after a try that didn't finish it: with the next sync, then after the iPhone's pauses
+ * (OwedRetry, RotationsOwed.swift), the last of them for as long as it stays owed. What an answer from the server won't mend
+ * gets one more try after the longest pause, and what doesn't open here none: both wait for the app's next start then.
+ */
+internal class OwedRetry {
+    private var failures = 0
+    private var answered = false
+    private var next = 0L
+
+    fun due(now: Long): Boolean = now >= next
+
+    fun failed(error: Throwable, now: Long) {
+        next = when {
+            error is ItemUnreadable || error is RotationStuck || error is NewerFormat -> Long.MAX_VALUE
+            passes(error) -> now + PAUSES_MS[minOf(failures++, PAUSES_MS.lastIndex)]
+            answered -> Long.MAX_VALUE
+            else -> { answered = true; now + PAUSES_MS.last() }
+        }
+    }
+
+    companion object {
+        val PAUSES_MS = longArrayOf(0, 30_000, 2 * 60_000, 10 * 60_000)
+
+        /* Whether an answer, whom to trust, or another key change's end may be all that is missing. */
+        private fun passes(error: Throwable): Boolean = FamilySync.transient(error) || error is DriveRefused || error is TrustUnavailable ||
+            (error is ApiError && (error.status == 403 || error.code == "rotating"))
+    }
+}
+
+/*
  * Rotations started and not finished: one that stopped (the trust set didn't load, the network dropped) is tried again
- * at the next Drive open, so a revoke never leaves a subtree half re-locked for long. Account data: a sign-out removes it.
+ * after a sync (`OwedRetry`) and at the next Drive open, so a revoke never leaves a subtree half re-locked for long. Account
+ * data: a sign-out removes it.
  *
  * Each entry is a stop's, and only a rotation started after that stop landed may clear it: one already running may have
  * sealed the item's new key to the person before. The server hands a running rotation back to whoever asks for one, so an

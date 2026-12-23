@@ -1335,6 +1335,28 @@ class DriveViewModelTest {
     }
 
     /*
+     * The server refuses the drive as a folder is owed new keys, and serves it again. The app stays open: its syncs change
+     * the keys, with nothing opened. Fails if whoever was stopped keeps a key until the app is started another time.
+     */
+    @Test
+    fun owedKeysChangeWithASyncOnceTheDriveIsBack() {
+        val owed = com.hushos.app.data.vault.PendingRotations.of(RuntimeEnvironment.getApplication())
+        fun sync() {
+            val job = model.viewModelScope.launch { model.liveSync() }
+            eventually("a sync is over") { job.isCompleted }
+        }
+        refuseDrive()
+        hearRefusal()
+        owed.add(server.workspace, trips)
+        sync()
+        assertEquals(listOf(server.workspace to trips), owed.all())
+        val before = server.node(trips).keyEpoch
+        server.extraRoutes = null
+        eventually("the keys changed") { sync(); owed.all().isEmpty() }
+        assertTrue("new keys", server.node(trips).keyEpoch > before)
+    }
+
+    /*
      * What stays until it is read says at its end what to do, after a name of any length. Fails if the bar cuts it at three
      * lines, as a passing notice is.
      */

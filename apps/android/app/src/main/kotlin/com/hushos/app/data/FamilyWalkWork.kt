@@ -180,6 +180,17 @@ object FamilyWalkWork {
                 } catch (_: Exception) {
                 }
             }
+            // The app's own vault, open behind this check: the key changes it still owes in My files too, as after a sync.
+            if (LiveVaults.app === session && current(context, session)) try {
+                checkStop()
+                if (session.rotationsDue()) session.finishRotations(again = true)
+            } catch (error: NotAuthenticated) {
+                throw error
+            } catch (stopped: JobStopped) {
+                throw stopped
+            } catch (_: Exception) {
+                // Still owed: the app's next sync, or the next check.
+            }
             // Nothing left to check only once no family is listed and none is kept on this phone.
             // Reached only while the session still stands: the pass returned at the first check after it ended.
             if (listed.isEmpty() && unsettled.isEmpty() && !again) stop()
