@@ -1,0 +1,57 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/GroupsApi.kt
+  s_4677cab5ae2f49::t_224be312abaf6c 344
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Platform/AppUpdateTests.swift
+  s_4677cab5ae2f49::t_df7a8c0975a26f 1-91
+apps/android/app/src/main/kotlin/com/hushos/app/data/platform/Problems.kt
+  s_4677cab5ae2f49::t_daf89455733641 18,80
+apps/android/app/src/test/kotlin/com/hushos/app/data/platform/AppUpdateTest.kt
+  s_4677cab5ae2f49::t_b1e3dc546d18f2 1-94
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/SignInScreen.kt
+  s_4677cab5ae2f49::t_f74a4a258e8a47 141-147
+apps/android/app/src/main/kotlin/com/hushos/app/ui/UpdateScreen.kt
+  s_4677cab5ae2f49::t_d5029371c9761d 1-60
+apps/ios/App/Account/SignInView.swift
+  s_4677cab5ae2f49::t_1f7926d544fe7f 97-102,108
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_fa84b6751ec240 248-251
+apps/android/app/src/main/kotlin/com/hushos/app/HushOSApplication.kt
+  s_4677cab5ae2f49::t_ec999ae196a79c 19,35-36
+apps/android/app/src/test/kotlin/com/hushos/app/data/platform/ProblemsTest.kt
+  s_4677cab5ae2f49::t_41345b9cea2d40 51
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/AppUpdate.swift
+  s_4677cab5ae2f49::t_1319ed8b6c1a71 23-63
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_6e44f61cd33708 2113-2124,2127
+apps/android/app/src/main/kotlin/com/hushos/app/data/platform/AppUpdate.kt
+  s_4677cab5ae2f49::t_0d4d366e86023e 1-61
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_bae67ef638dcb8 358
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_4697ca043825fa 187-190,193,195,201-210,257
+apps/ios/App/UpdateView.swift
+  s_4677cab5ae2f49::t_9d0d8cdc524c06 1-68
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_276c3762caaa28 1738
+apps/ios/App/MainView.swift
+  s_4677cab5ae2f49::t_c8279e3f27b424 64-77,80-82,253,266-277,284-285,339,342-343,347
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/GroupsAPI.swift
+  s_4677cab5ae2f49::t_f4ec3db3318afd 304-307
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  s_4677cab5ae2f49::t_65f07121c0ed12 247,258-263,513-525,1080-1082,1096,1246-1258
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8e9c11b44a516aeb835d519bfb2840e8eb0f800e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
