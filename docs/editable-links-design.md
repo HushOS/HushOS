@@ -415,7 +415,7 @@ Most people open these on a phone, once, without an account.
 **Add files:** the title, a name, one button, the list of what was sent.
 
 - Title: what the maker wrote, or "Add files".
-- One line: "People with access to the folder can open what you send and see your name. HushOS isn’t asking for it." It says who will see it, and that the request isn't ours. Not "only the person who asked": once added, everyone the folder is shared with can open it.
+- One line: "People with access to the folder can open what you send and see your name. This request isn’t from HushOS." It says who will see it, and that the request isn't ours. Not "only the person who asked": once added, everyone the folder is shared with can open it.
 - **Your name (optional)**, and under it "Remember my name", off. It goes with the files sent from then on, and changing it changes nothing already sent.
 - One blue button, **Add files**. The phone's own picker offers the camera, photos and files. Several at once, each with its progress, retry and cancel.
 - After: "Sent", with a tick per file. Closing the page during an upload warns; the screen is kept awake where the browser allows.
