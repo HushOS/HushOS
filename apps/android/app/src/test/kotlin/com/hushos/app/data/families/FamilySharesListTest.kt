@@ -373,7 +373,7 @@ class FamilySharesListTest {
     @Test
     fun theWalkersReportNamesRemovedPeoplesSharesOnlyWhenThereAreAny() {
         assertEquals(listOf("3 shares kept."), CarryTally(carried = 3).lines())
-        assertEquals(listOf("1 share kept.", "1 was made by people no longer in the family. Check them in Shared outside the family.", "2 shares ended."),
+        assertEquals(listOf("1 share kept.", "1 was made by someone no longer in the family. Check it in Shared outside the family.", "2 shares ended."),
             CarryTally(carried = 1, ended = 2, fromRemoved = 1).lines())
         assertEquals("2 were made by people no longer in the family. Check them in Shared outside the family.", CarryTally(carried = 2, fromRemoved = 2).lines()[1])
     }

@@ -9,13 +9,14 @@ import { scrollerOf, viewportHeight, type Scroller } from '@/components/drive/vi
 export type RangeDrag = {
     /* The id of the item nearest a point on the screen: its place may change during a drag. */
     itemAt: (x: number, y: number) => string | null;
+    /* With the item that was under the press, wherever that has gone by the time the pointer moves. */
     onBegin: (item: string) => void;
     /* The drag is over `item` now, or the list has scrolled until it is. */
     onReach: (item: string) => void;
     /* Let go, with `item` the last it was over. It may have left the list since. */
     onEnd: (item: string) => void;
-    /* What lies over the top of a page that scrolls as a whole, in pixels. */
-    cover?: () => number;
+    /* Only a press on one of these begins one, where the space between items is the list's own. */
+    checks?: string;
 };
 
 /* How near the edge the list begins to scroll by itself, and how fast at the edge itself, a second. */
@@ -31,15 +32,54 @@ export function edgeSpeed(y: number, top: number, bottom: number) {
 /* A press on these is theirs, but for an item's own check: `data-own-drag` marks what is dragged itself. */
 const OWN_PRESS = 'button, a, input, [role=menu], [data-own-drag]';
 const STARTS_AT = 4;
+/* A phone's top bar lies over the page it scrolls with (routes/_authenticated/app/route.tsx). */
+export const TOP_BAR_REM = 3.5;
+export const remNow = () =>
+    Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
 /* What of the page the list is seen through: under a phone's top bar and over the selection's own bar. */
 export const selectionRoom = () =>
     Number.parseFloat(document.documentElement.style.getPropertyValue('--selection-room')) || 0;
-function viewOf(scroller: Scroller, cover: number) {
+function viewOf(scroller: Scroller) {
     const whole = scroller instanceof Window;
     const top = whole ? 0 : scroller.getBoundingClientRect().top;
     return {
-        top: top + (whole ? cover : 0),
+        top: top + (whole ? TOP_BAR_REM * remNow() : 0),
         bottom: top + viewportHeight(scroller) - selectionRoom(),
+    };
+}
+
+/*
+ * Every press on `element`, once. WebKit drops the pointerdown of the first press after a drag and drop,
+ * sending the mousedown alone; that press counts too. A pointerdown and its mousedown come from the same
+ * input, a few milliseconds apart at most, and a touch sends a mousedown after its pointerup for the same
+ * tap. (A drag in WebKit ends without a pointerup, so no press can be held open between the two.)
+ */
+export function onEachPress(
+    element: HTMLElement,
+    press: (event: PointerEvent | MouseEvent) => void,
+) {
+    let lastPointerDown = -Infinity;
+    let lastTouchUp = -Infinity;
+    const onPointerDown = (event: PointerEvent) => {
+        lastPointerDown = event.timeStamp;
+        press(event);
+    };
+    const onMouseDown = (event: MouseEvent) => {
+        if (event.timeStamp - lastPointerDown < 50 || event.timeStamp - lastTouchUp < 1000) return;
+        press(event);
+    };
+    const onPointerUp = (event: PointerEvent) => {
+        if (event.pointerType === 'touch') lastTouchUp = event.timeStamp;
+    };
+    element.addEventListener('pointerdown', onPointerDown);
+    element.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    return () => {
+        element.removeEventListener('pointerdown', onPointerDown);
+        element.removeEventListener('mousedown', onMouseDown);
+        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerUp);
     };
 }
 
@@ -49,8 +89,10 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
         latest.current = drag;
     });
     useEffect(() => {
-        const element = root.current!;
-        let from: { id: number; x: number; y: number } | null = null;
+        const element = root.current;
+        if (!element) return;
+        /* `id`: the pointer's, or null of a press that only the mouse's own event told of. */
+        let from: { id: number | null; x: number; y: number; item: string | null } | null = null;
         let at: { x: number; y: number } | null = null;
         let over: string | null = null;
         let frame = 0;
@@ -66,7 +108,7 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
         const roll = (now: number) => {
             if (!at) return;
             const scroller = scrollerOf(element);
-            const { top, bottom } = viewOf(scroller, latest.current.cover?.() ?? 0);
+            const { top, bottom } = viewOf(scroller);
             const by = (edgeSpeed(at.y, top, bottom) * Math.min(50, now - last)) / 1000;
             last = now;
             if (Math.abs(by) >= 0.5) {
@@ -75,21 +117,27 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
             }
             frame = requestAnimationFrame(roll);
         };
-        const onDown = (event: PointerEvent) => {
+        const checksNow = () => latest.current.checks ?? 'input[type=checkbox]';
+        const onDown = (event: PointerEvent | MouseEvent) => {
             const target = event.target as Element;
-            const check = target.closest('input[type=checkbox]') !== null;
-            const between = event.pointerType === 'mouse' && !target.closest(OWN_PRESS);
-            if (event.button !== 0 || !event.isPrimary || !(check || between)) return;
-            from = { id: event.pointerId, x: event.clientX, y: event.clientY };
+            const pointer = 'pointerId' in event ? event : null;
+            const mouse = !pointer || pointer.pointerType === 'mouse';
+            const check = target.closest(checksNow()) !== null;
+            const between = !latest.current.checks && mouse && !target.closest(OWN_PRESS);
+            if (event.button !== 0 || pointer?.isPrimary === false || !(check || between)) return;
+            const { clientX: x, clientY: y } = event;
+            // Now: the list may scroll or change before the pointer moves.
+            from = { id: pointer?.pointerId ?? null, x, y, item: latest.current.itemAt(x, y) };
         };
+        const isOurs = ({ pointerId, pointerType }: PointerEvent) =>
+            from !== null && (from.id === null ? pointerType === 'mouse' : pointerId === from.id);
         const onMove = (event: PointerEvent) => {
-            if (!from || event.pointerId !== from.id) return;
+            if (!from || !isOurs(event)) return;
             if (!at) {
                 if (Math.hypot(event.clientX - from.x, event.clientY - from.y) < STARTS_AT) return;
-                const item = latest.current.itemAt(from.x, from.y);
-                if (item === null) return;
+                if (from.item === null) return;
                 dragged = true;
-                latest.current.onBegin(item);
+                latest.current.onBegin(from.item);
                 last = performance.now();
                 frame = requestAnimationFrame(roll);
             }
@@ -97,7 +145,7 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
             reach();
         };
         const onUp = (event: PointerEvent) => {
-            if (!from || event.pointerId !== from.id) return;
+            if (!isOurs(event)) return;
             cancelAnimationFrame(frame);
             if (over !== null) latest.current.onEnd(over);
             from = at = over = null;
@@ -110,7 +158,23 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
             event.preventDefault();
             event.stopPropagation();
         };
-        element.addEventListener('pointerdown', onDown);
+        /*
+         * An item that drags to move (My files') stays where it is when it is dragged by its check, whatever
+         * was heard of the press: moving it is never what was meant there. The check is found by its place,
+         * as one that shows only under the pointer isn't under it any more.
+         */
+        const onDragStart = (event: DragEvent) => {
+            const { clientX: x, clientY: y } = event;
+            const onCheck = [...element.querySelectorAll(checksNow())].some((check) => {
+                const { left, right, top, bottom } = check.getBoundingClientRect();
+                return x >= left && x <= right && y >= top && y <= bottom;
+            });
+            if (!from && !onCheck) return;
+            event.preventDefault();
+            event.stopPropagation();
+        };
+        const unpress = onEachPress(element, onDown);
+        element.addEventListener('dragstart', onDragStart, { capture: true });
         element.addEventListener('click', onClick, { capture: true });
         window.addEventListener('pointermove', onMove);
         window.addEventListener('pointerup', onUp);
@@ -119,7 +183,8 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
         window.addEventListener('scroll', reach, { capture: true, passive: true });
         return () => {
             cancelAnimationFrame(frame);
-            element.removeEventListener('pointerdown', onDown);
+            unpress();
+            element.removeEventListener('dragstart', onDragStart, { capture: true });
             element.removeEventListener('click', onClick, { capture: true });
             window.removeEventListener('pointermove', onMove);
             window.removeEventListener('pointerup', onUp);

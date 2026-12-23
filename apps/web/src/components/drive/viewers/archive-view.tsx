@@ -18,6 +18,7 @@ import {
     AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { openSink } from '@/lib/drive/transfers/download-sinks';
+import { mayRunItem } from '@/lib/drive/transfers/downloads';
 import { formatBytes, formatWhen, nodeSize } from '@/lib/drive/drive';
 import {
     archiveReader,
@@ -66,7 +67,15 @@ type Download = {
 
 let downloadIds = 0;
 
-export function ArchiveView({ node, onDownload }: { node: DriveNode; onDownload: () => void }) {
+export function ArchiveView({
+    node,
+    onDownload,
+    unasked,
+}: {
+    node: DriveNode;
+    onDownload: () => void;
+    unasked: boolean;
+}) {
     const [session, setSession] = useState<ArchiveSession | null>(null);
     const [listing, setListing] = useState<Listing | null>(null);
     const [failure, setFailure] = useState<string | null>(null);
@@ -90,12 +99,15 @@ export function ArchiveView({ node, onDownload }: { node: DriveNode; onDownload:
         waitingNow.current = askFor;
     });
     const versionId = node.currentVersion?.id ?? node.id;
+    // Ends as this archive is closed: a question about an item of it goes with it.
+    const openFor = useRef<AbortSignal | null>(null);
 
     useEffect(() => {
         let active = true;
         let current: ArchiveSession | null = null;
         // Closing the viewer while a small archive is read whole stops the read itself.
         const leaving = new AbortController();
+        openFor.current = leaving.signal;
         void (async () => {
             try {
                 const reader = await archiveReader(node, leaving.signal);
@@ -158,7 +170,16 @@ export function ArchiveView({ node, onDownload }: { node: DriveNode; onDownload:
           (listed?.listing === listing && listed.id === shown ? listed.rows : null))
         : [];
 
+    /* Asked about first where a stranger sent the archive and the item can run. */
     function startDownload(entry: ArchiveEntry) {
+        const open = openFor.current;
+        if (!open) return;
+        const answer = unasked || mayRunItem(node, entry, open);
+        if (answer === true) save(entry);
+        else void answer.then((yes) => yes && !open.aborted && save(entry));
+    }
+
+    function save(entry: ArchiveEntry) {
         if (!session) return;
         // The sink first, while the click still counts as one (a save dialog needs it). Under the
         // name made safe in the worker: no bidi override can make "…exe" read as "…txt".

@@ -119,6 +119,7 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
     - Without both, dark mode showed grey text on white.
 - Nested screens pass `contentWindowInsets = WindowInsets(0)`, because the outer Scaffold already pays the navigation bar inset.
 - `SegmentedButton` must be called inside `SingleChoiceSegmentedButtonRow` unqualified: it is a member of the row scope.
+- A dialog that renames something uses `NameField` (`ui/Components.kt`): the keyboard up and the name selected, a file's without its extension, as on the iPhone. The keyboard's tick saves, under the same condition as the button. A plain string puts the cursor before the name.
 - Compose dialogs shift up when the keyboard opens.
     - Read positions again after typing.
     - Hide the keyboard with Back (not Escape, which dismisses the dialog) before tapping a dialog button.
@@ -270,7 +271,7 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
 - Taps reach `MainActivity` as `com.hushos.app.push.OPEN:<devices|shared:false|families|app>`, written and read by `PushOpening` (`data/platform/PushNotifications.kt`, iOS's `PushOpening`).
     - A `family-waiting` event carries its family and who waits (`PushEvent.waitingUserId`, null on older events) as the intent's `GROUP`/`WAITING` extras (`PushOpening.LetIn`), lowercase UUIDs only; anything else opens less (the families, or the app as it was).
     - Like the web's deep link, only the family the account is in opens Let them in (`noticeLanding`, route 2 read first if it hasn't been): a notice for another family lands on the account's own family page (or Settings when it is in none), the person named ignored.
-    - The tap's request is `letin:<group>:<waiting or nothing>`: Settings opens the family's settings (`SettingsScreen`, `PushOpening.fromRequest`) and `FamiliesModel.openLetIn` keeps the ask (`letInOpening`) until the family's waiting list is read, then opens Let them in for whoever `letInTarget` picks (the one named, or with none named the oldest who can be let in, never someone `inFamily`). Nobody waiting any more: the page as it is. A family this account doesn't manage drops the ask (`dropOpening`).
+    - The tap's request is `letin:<group>:<waiting or nothing>`: Settings opens the family's page at its people (`SettingsScreen`, `PushOpening.fromRequest`) and `FamiliesModel.openLetIn` keeps the ask (`letInOpening`) until the family's waiting list is read, then opens Let them in for whoever `letInTarget` picks (the one named, or with none named the oldest who can be let in, never someone `inFamily`). Nobody waiting any more: the page as it is. A family this account doesn't manage drops the ask (`dropOpening`).
     - Tests: `PushOpeningTest`, `FamilyManageTest.aTappedNoticeOpensLetInForTheRightPerson`, `FamilyManageModelTest.aTappedWaitingNoticeOpensLetInForWhoItNames`.
 
 ### Two-step sign-in

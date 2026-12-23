@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import com.hushos.app.data.account.Auth
 import com.hushos.app.data.transfers.Background
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.NameField
 import com.hushos.app.ui.Appearance
 import com.hushos.app.ui.Subheader
 import com.hushos.app.ui.drive.DriveState
@@ -170,15 +171,17 @@ internal fun ProfileScreen(model: DriveViewModel, state: DriveState, onBack: () 
         SettingsGroup { SettingsRow("Delete account", danger = true) { deleting = true } }
     }
     if (editingName) {
-        var name by rememberSaveable { mutableStateOf(state.user?.name.orEmpty()) }
+        // Names stay in memory: saved state is written outside the app.
+        var name by retain { mutableStateOf(state.user?.name.orEmpty()) }
+        val save: () -> Unit = {
+            editingName = false
+            model.updateName(name.trim()) { failure -> model.notify(failure ?: "Name saved") }
+        }
         AlertDialog(
             onDismissRequest = { editingName = false },
             title = { Text("Your name") },
-            text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Name") }) },
-            confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = {
-                editingName = false
-                model.updateName(name.trim()) { failure -> model.notify(failure ?: "Name saved") }
-            }) { Text("Save") } },
+            text = { NameField(name, { name = it }, null, canSave = name.isNotBlank(), onSave = save) },
+            confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = save) { Text("Save") } },
             dismissButton = { TextButton(onClick = { editingName = false }) { Text("Cancel") } },
         )
     }
