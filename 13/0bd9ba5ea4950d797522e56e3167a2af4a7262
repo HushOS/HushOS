@@ -1,0 +1,39 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_09afc83fa89ca0 550
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Mirror.kt
+  s_4677cab5ae2f49::t_e0b8c52e7ec1fa 32-33,62-63,151-152,154,159-174,178-183,301,323-328
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Tags.kt
+  s_4677cab5ae2f49::t_706806972e0128 165-166,169
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_4b0c1577f18f38 698,821-823,825,2866,2878
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/DeviceFirstTest.kt
+  s_4677cab5ae2f49::t_cd253bcc824008 1218-1272
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_0c39345e81db9f 417
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Mirror.swift
+  s_4677cab5ae2f49::t_e549a9edbbe4db 27-28,32,88-89,91,398-399,402,405,416-422,424-430,433-438,457
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Tags.swift
+  s_4677cab5ae2f49::t_b5145392588fd1 257-258,263
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Catalogue.swift
+  s_4677cab5ae2f49::t_76bb3b7b650f8a 308-309,314-316,395
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_618a9ebb2e2a9e 279-280,600,650,711-718,726-739,753-760
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/CatalogueFeedTests.swift
+  s_4677cab5ae2f49::t_355e4efb914a3f 2134-2210
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "130bd9ba5ea4950d797522e56e3167a2af4a7262",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
