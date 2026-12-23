@@ -1,0 +1,43 @@
+crates/hushos-core/fixtures/backup-record-cases.json
+  s_4677cab5ae2f49::t_928bc0dcb8001c 2614-2748,6435-6842
+crates/hushos-core/fixtures/backup-record-cases.md
+  s_4677cab5ae2f49::t_714d6baabf5ed5 37-38,43,91
+crates/hushos-core/fixtures/make_photo_cases.py
+  s_4677cab5ae2f49::t_26c5d967346cac 109-111,115,285
+crates/hushos-core/fixtures/photo-cases.json
+  s_4677cab5ae2f49::t_b0e5179e53b7de 8
+crates/hushos-core/src/drive/backup_record.rs
+  s_4677cab5ae2f49::t_d89e9dfe6ceda4 19,24,36-39,45,206-212,221,237-268,326-331,350-351,559-566,889-902
+crates/hushos-core/src/drive/photo.rs
+  s_4677cab5ae2f49::t_85453fe3e4cc23 318-325,327,330-339,348,355-359,480-502,704-731
+crates/hushos-core/tests/backup_record_cases.rs
+  s_4677cab5ae2f49::t_d1b233b0b664fd 109-111,149-153,235
+docs/photos-design.md
+  s_4677cab5ae2f49::t_f81f6ef9d153e6 466-473
+packages/crypto/scripts/backup-record-cases.ts
+  s_4677cab5ae2f49::t_12dd8ef7b14d58 127,391-393,426-428,937-977
+packages/crypto/src/drive/backup-record.test.ts
+  s_4677cab5ae2f49::t_ae69ad7b7fba48 6,21,32,62,77,461,467
+packages/crypto/src/drive/backup-record.ts
+  s_4677cab5ae2f49::t_b8e5c2e4c48856 4,29-33,131-136,174-175,210-218,243-244,320-326,486-493
+packages/crypto/src/drive/photo.test.ts
+  s_4677cab5ae2f49::t_eabb2825479011 17-18,93-114
+packages/crypto/src/drive/photo.ts
+  s_4677cab5ae2f49::t_e0be4b8b4a8732 67,206-210,214-217,232-239,241-249,314,340-361,382
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2b30316b4c0bb82f51570aecf0c634ec94fa3d64",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
