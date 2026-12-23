@@ -1,6 +1,7 @@
 import { MAX_BATCH_PARTS, MAX_TRASH_BATCH, MAX_UPLOAD_BATCH } from '@hushos/drive/protocol';
 import { describe, expect, test } from 'vitest';
 import {
+    bodyCaps,
     boundBody,
     DEFAULT_BODY_BYTES,
     ROTATION_BODY_BYTES,
@@ -228,6 +229,30 @@ describe('every other write', () => {
             await refused(await boundBody(send('POST', path, body), signedOut), 401);
         },
     );
+
+    test('a restore of versions of as many files as it takes fits', async () => {
+        const of = (length: number) => 'A'.repeat(length);
+        const file = {
+            nodeId: ID,
+            changeSeq: Number.MAX_SAFE_INTEGER,
+            fromVersionId: ID,
+            expectedVersionId: ID,
+            versionId: ID,
+            versionIdSeed: of(64),
+            contentKeyEnvelope: of(112),
+            keyId: of(22),
+            versionSignature: of(86),
+        };
+        const body = JSON.stringify({ files: Array.from({ length: 200 }, () => file) });
+        expect(body.length).toBeGreaterThan(DEFAULT_BODY_BYTES);
+        const path = `/api/drive/workspaces/${ID}/versions/restore`;
+        expect(await boundBody(send('POST', path, body), signedIn)).toBeInstanceOf(Request);
+        await refused(await boundBody(send('POST', path, body), signedOut), 401);
+        // On a server that doesn't restore this way yet, no more than for a route it doesn't have.
+        const off = bodyCaps({ addLinks: true, pastKeys: false });
+        for (const session of [signedIn, signedOut])
+            await refused(await boundBody(send('POST', path, body), session, off), 413);
+    });
 
     test('a read goes on untouched', async () => {
         const request = new Request(`${ORIGIN}/api/drive/workspace`);

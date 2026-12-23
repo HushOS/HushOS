@@ -24,6 +24,7 @@ import {
     type CarryReason,
 } from '@hushos/crypto/family-shares';
 import { LINK_KDF_VERSION } from '@hushos/crypto/links';
+import type { Ring } from '@hushos/crypto/ring';
 import {
     ITEM_CHANGED,
     KEY_CHANGE_PENDING,
@@ -174,6 +175,39 @@ export function versionEnvelopeOf(version: VersionView): DriveVersionEnvelope {
         ...(version.unopened ? { unopened: true } : {}),
     };
 }
+
+/*
+ * The versions a key change's work has of an item, as the worker takes them. Where a change leaves earlier
+ * ones as they are, those of them whose key isn't named go with the file's past instead (`history`).
+ */
+export function versionsOfWork(node: Pick<RotationWorkNode, 'versions' | 'history'>) {
+    const unnamed = new Set(node.history?.unnamed);
+    const versions = node.versions.map((v) => ({
+        id: v.id,
+        objectId: v.objectId,
+        contentKeyEnvelope: v.contentKeyEnvelope,
+        contentSuite: v.contentSuite,
+        plaintextSize: v.plaintextSize === null ? null : Number(v.plaintextSize),
+        signer: v.signer?.id ?? null,
+        signature: v.signature ?? null,
+        rekey: servedRekeyOf(v.rekey),
+        ...(v.unopened ? { unopened: true } : {}),
+    }));
+    return {
+        versions: versions.filter(({ id }) => !unnamed.has(id)),
+        ...(node.history
+            ? {
+                  history: {
+                      ...node.history,
+                      unnamed: versions.filter(({ id }) => unnamed.has(id)),
+                  },
+              }
+            : {}),
+    };
+}
+/* Whether every past key opened, and the key of every version was found. */
+const isWhole = (ring: Ring) =>
+    ring.entries.every((entry) => entry.keyEnvelope) && ring.named.every((each) => each.key);
 
 /*
  * Folders a member's batch gave a dead key, each with a fresh epoch and as the change's work has it:
@@ -5596,7 +5630,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         /* Folders to give a key again: no work, so asked for by themselves and sent first. */
         let extra: RotationWorkNode[] = [];
         /*
-         * Items that open, with a link that doesn't, at their change numbers: looked at for the keys kept
+         * Items that open, with a link that doesn't, or a past key or the key of an earlier version not
+         * found, at their change numbers: looked at for the keys kept
          * for them alone. Nothing such a look says of the item itself counts, so it never freezes one or
          * keeps it waiting: after one with others, and one by itself where that wasn't enough, the item
          * goes on with what opened it. Apart from `lookedAt`: one that stops opening is looked at as any.
@@ -6161,6 +6196,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         ...(againAt.has(n.id)
                             ? {
                                   againAt: epochOf(n.id),
+                                  ...(againAt.get(n.id)!.before ? { fromBefore: true } : {}),
                                   ...(n.nameBefore && againAt.get(n.id)!.before
                                       ? {
                                             nameBefore: {
@@ -6189,18 +6225,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         metadataSignature: n.metadataSignature ?? null,
                         // The origin an earlier rotation kept: carried on, never sent back.
                         metadataRekey: servedRekeyOf(n.metadataRekey),
-                        versions: n.versions.map((v) => ({
-                            id: v.id,
-                            objectId: v.objectId,
-                            contentKeyEnvelope: v.contentKeyEnvelope,
-                            contentSuite: v.contentSuite,
-                            plaintextSize:
-                                v.plaintextSize === null ? null : Number(v.plaintextSize),
-                            signer: v.signer?.id ?? null,
-                            signature: v.signature ?? null,
-                            rekey: servedRekeyOf(v.rekey),
-                            ...(v.unopened ? { unopened: true } : {}),
-                        })),
+                        ...versionsOfWork(n),
                         shares: (
                             await Promise.all(
                                 n.shares.map(async (share) => {
@@ -6324,9 +6349,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     // the server would end the link for good, so the item waits until every key kept
                     // for it was tried: in a look with others, and by itself where that wasn't enough.
                     const at = `${source.id}:${source.changeSeq ?? 0}`;
+                    // As the past key, or the key of an earlier version, that isn't found.
                     if (
                         canLook &&
-                        result.links.some((link) => 'unopened' in link) &&
+                        (result.links.some((link) => 'unopened' in link) ||
+                            (result.ring && !isWhole(result.ring))) &&
                         !linksTried.has(at)
                     ) {
                         wants(source, true);
@@ -6374,6 +6401,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                                   versions: result.versions.map(({ carried, ...version }) =>
                                       carried ? { ...version, contentKeyEnvelope: null } : version,
                                   ),
+                                  ...(result.ring ? { ring: result.ring } : {}),
                                   shares: result.shares,
                                   links: result.links.flatMap((link) =>
                                       'unsealable' in link
@@ -6410,7 +6438,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     const { results } = await rotating;
                     for (const r of results)
                         if (r.status === 'ok' || r.status === 'already') kept.add(r.id);
-                        else refused.add(r.id);
+                        else {
+                            refused.add(r.id);
+                            // A past key or an earlier version it couldn't open: a manager's device can go on.
+                            const source = sending.find(({ id }) => id === r.id);
+                            const { ring } = batch.find(({ id }) => id === r.id)?.rotated ?? {};
+                            if (r.status === 'unsupported' && source && ring && !isWhole(ring))
+                                pages.shut(source, 'version');
+                        }
                     applied = kept.size;
                 }
             } catch (error) {

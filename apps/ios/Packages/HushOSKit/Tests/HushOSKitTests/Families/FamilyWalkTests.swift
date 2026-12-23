@@ -72,6 +72,36 @@ extension OnFakeDrive {
         }
 
         /*
+         * The server no longer lets this version change keys (426, from the work or from a batch): the walk stops with the words its
+         * notice on the family page shows, nothing is set aside or left pending, and the family stays as it is. Updated, the phone
+         * walks it to its end. Fails if the walk ends with nothing to say, if an item is given up on for it, or if the whole
+         * family counts as out of date with it.
+         */
+        @Test(arguments: ["work", "nodes"]) func aKeyChangeThisVersionIsTooOldForSaysSo(route: String) async throws {
+            let (family, server, deep) = try await Self.walkable()
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            _ = try await phone.vault.children(of: family.rootId)
+            try server.replaceKeys(target: 100)
+            let target = try await Self.dueWalk(phone, family)
+            server.keptRoute = { _, rest, _, _ in
+                guard rest.count == 4, rest[0] == "nodes", rest[2] == "rotation", rest[3] == route else { return nil }
+                return (426, ["code": "unsupported", "message": "Update HushOS to finish this."])
+            }
+            let refused = await #expect(throws: DriveAPIError.self) { _ = try await phone.sync.walk(family.groupId, target) }
+            #expect(refused.flatMap { ErrorWords.say($0) } == AppUpdate.words, "\(String(describing: refused))")
+            #expect(server.rotationBatches.isEmpty && server.lock.withLock { server.rotations.freezes.isEmpty })
+            #expect(phone.vault.areaLedger.rotateDropAll(workspaceId: family.workspaceId) == 0, "a key was left pending")
+            #expect(server.node(deep.id)?.keyEpoch != 100)
+            guard case .accepted(let view) = await phone.sync.sync(family.summary) else { Issue.record("the family went with the key change"); return }
+            #expect(view.areas.contains { $0.rotating })
+            server.keptRoute = nil
+            #expect(try await phone.sync.walk(family.groupId, target) == .walked())
+            #expect(server.node(deep.id)?.keyEpoch == 100)
+        }
+
+        /*
          * Someone ends a share on another device, and its key change is over before this phone's next check: no check sees one
          * running, and the member list stays. Fails if the family page then goes on showing the ended share, or if checks that
          * find nothing new read the list again.

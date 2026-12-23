@@ -359,9 +359,13 @@ export async function family() {
 
     /*
      * The manager's browser: the real client over the server's functions. `shares`: with the folder's
-     * list of what is shared outside the family, as the web gives it.
+     * list of what is shared outside the family, as the web gives it. `pastKeys`: an app that takes
+     * files' past keys along in a key change.
      */
-    async function browser(call: Call = mine, { shares = false }: { shares?: boolean } = {}) {
+    async function browser(
+        call: Call = mine,
+        { shares = false, pastKeys = false }: { shares?: boolean; pastKeys?: boolean } = {},
+    ) {
         const requests: { what: string; ids: string[] }[] = [];
         /* Asked as each batch goes out: throw to stop the walk there. */
         const hooks = {
@@ -397,7 +401,11 @@ export async function family() {
             ) => asked('start', [id], server.startRotation(by, ws, id, options)),
             rotationWork: async (_ws: string, id: string, after?: string | null) => {
                 await hooks.beforeWork();
-                return asked('work', [id], server.rotationWork(by, ws, id, after));
+                return asked(
+                    'work',
+                    [id],
+                    server.rotationWork(by, ws, id, after, undefined, pastKeys),
+                );
             },
             replaced: async (_ws: string, ask: { after?: string; items?: string[] }) => {
                 await hooks.beforeReplaced();
@@ -436,7 +444,7 @@ export async function family() {
                 return asked('freeze', ids, server.freezeNodes(by, ws, id, nodes));
             },
             rotationItems: (_ws: string, id: string, items: string[]) =>
-                asked('items', items, server.rotationItems(by, ws, id, items)),
+                asked('items', items, server.rotationItems(by, ws, id, items, pastKeys)),
             allocateEpochs: (_ws: string, count: number) =>
                 asked('epochs', [], server.allocateEpochs(by, ws, count)),
             createLink: (_ws: string, id: string, input: Parameters<typeof server.createLink>[3]) =>
@@ -453,7 +461,7 @@ export async function family() {
             rotateNodes: async (_ws: string, id: string, nodes: server.RotatedNodeWire[]) => {
                 const ids = nodes.map((node) => node.id);
                 await hooks.beforeBatch(ids);
-                return asked('rotate', ids, server.rotateNodes(by, ws, id, nodes));
+                return asked('rotate', ids, server.rotateNodes(by, ws, id, nodes, pastKeys));
             },
         } as unknown as DriveApi;
         /* What the worker answered for each item it could not re-key, in order. */
@@ -737,6 +745,7 @@ export async function family() {
     return {
         ws,
         groupId,
+        publicKey: raw(identity.signingPublicKey),
         manager,
         member,
         top,

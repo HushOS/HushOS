@@ -720,6 +720,7 @@ export async function walk(c: RotationCase) {
                     granterUserId: walker.userId,
                     node,
                     judge: rekeyOnly,
+                    closer: () => null,
                     old,
                     fresh,
                     parentKey,

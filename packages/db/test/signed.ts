@@ -145,7 +145,7 @@ export function beginUpload(
                   expectedParentId?: string | null;
                   editSession?: { id: string; amends: string | null } | null;
               };
-        version: { id: string; contentKeyEnvelope: Buffer };
+        version: { id: string; contentKeyEnvelope: Buffer; keyId?: Buffer };
     },
     forms: Forms = {},
 ) {
@@ -295,7 +295,7 @@ export function takeIn(
     });
 }
 
-type UnsignedAttach = { userId: string; contentKeyEnvelope: Buffer } & (
+type UnsignedAttach = { userId: string; contentKeyEnvelope: Buffer; keyId?: Buffer } & (
     | { mode: 'same-node'; keyEpoch: number }
     | {
           mode: 'sibling';

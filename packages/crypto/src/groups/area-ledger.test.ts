@@ -45,6 +45,38 @@ describe('the family write rules, step by step', () => {
         });
 });
 
+it('hands a change each key an item had before at every epoch it had it', async () => {
+    const ledger = createAreaLedger();
+    ledger.commit((await chains()).get('f2-v1')!);
+    await ledger.openArea(GROUP, AREA, AREA_SEED, 1, areaKeyAt(AREA, 1).slice(), 1);
+    const root = rootKeyAt(AREA, 1);
+    const top = { workspaceId: AREA, parentId: AREA, parentKeyEpoch: 1, keyEpoch: 1 };
+    const rootEnvelope = await wrapNodeKey(root, areaKeyAt(AREA, 1), { ...top, nodeId: ROOT_ID });
+    await ledger.openListedNode(AREA, { id: ROOT_ID, ...top, keyEnvelope: encode(rootEnvelope) });
+    const id = '0d0d0d0d-0000-4000-8000-000000000002';
+    const at = { workspaceId: AREA, parentId: ROOT_ID, parentKeyEpoch: 1, keyEpoch: 4 };
+    const node = {
+        id,
+        ...at,
+        wrappedParentKeyEpoch: 1,
+        keyEnvelope: encode(
+            await wrapNodeKey(new Uint8Array(32).fill(4), root, { ...at, nodeId: id }),
+        ),
+    };
+    const before = () => new Uint8Array(32).fill(3);
+    // A change gave it the key it had, and a page that is read twice says each again.
+    for (const epoch of [2, 3, 2, 3]) ledger.holdEarlier(AREA, id, epoch, [before()]);
+    const { earlier } = await ledger
+        .rotateKey(AREA, node, 9, async (keys) => ({
+            earlier: keys.earlier.map(({ key, epoch }) => ({ key: key.slice(), epoch })),
+        }))
+        .then((rotated) => (rotated.rewrap ? { earlier: [] } : rotated.result));
+    expect(earlier).toEqual([
+        { key: before(), epoch: 2 },
+        { key: before(), epoch: 3 },
+    ]);
+});
+
 describe('a family held back while a listed key opens', () => {
     it('neither keeps nor hands out a key whose envelope finished opening after an uncommit', async () => {
         const ledger = createAreaLedger();

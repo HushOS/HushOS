@@ -71,6 +71,13 @@ export const storageEnv = createEnv({
          * their routes aren't there; a link made while it was on still ends on its date.
          */
         DRIVE_ADD_LINKS_ENABLED: flag,
+        /*
+         * A key change leaves a file's earlier versions as they are and carries their keys
+         * (docs/version-history-design.md 4). Being built: leave it off. On, a key change is only for
+         * apps that say they know the past keys, and the others are told to update. Not to be turned off
+         * again; if it is, the files that have past keys go on with them (docs/self-hosting.md).
+         */
+        DRIVE_PAST_KEYS_ENABLED: flag,
         DRIVE_MAX_FILE_BYTES: z
             .string()
             .regex(/^[0-9]{1,16}$/)

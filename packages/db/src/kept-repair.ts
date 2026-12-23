@@ -11,7 +11,8 @@ import {
     type Tx,
     type Walk,
 } from './drive';
-import { dropKept, dropReplaced, isHolder, NO_JIT } from './kept';
+import { confirmHistory, pastWaits, type PastKeys } from './history';
+import { asideWithPast, dropKept, dropReplaced, isHolder, NO_JIT } from './kept';
 
 /*
  * What the owner's device (in a family folder, a manager's) does with kept envelopes (kept.ts):
@@ -345,6 +346,11 @@ export async function lookAt(input: {
     userId: string;
     items: readonly string[];
     had: readonly HadPath[];
+    /*
+     * For these files a key change leaves earlier versions as they are: what doesn't open of one is no
+     * word on the item.
+     */
+    pastKeys?: PastKeys;
 }) {
     const { workspaceId, userId } = input;
     const asked = [...new Set(input.items.map((id) => id.toLowerCase()))];
@@ -393,7 +399,7 @@ export async function lookAt(input: {
                     { wrapped: wrapped.own, had },
                 );
                 if (!around.cut || !several) {
-                    const versions = await lookVersions(tx, ids);
+                    const versions = await lookVersions(tx, ids, input.pastKeys ?? 'held');
                     const before = await namesBefore(tx, ids);
                     const items = around.items.map((item) => ({
                         ...item,
@@ -486,12 +492,17 @@ async function wrapsNamed(tx: Tx, ids: readonly string[]) {
     }
     return { own, around };
 }
-async function lookVersions(tx: Tx, ids: readonly string[]) {
+async function lookVersions(tx: Tx, ids: readonly string[], pastKeys: PastKeys) {
     const { rows } = await tx.execute<LookVersionRow>(sql`
         select v.id, v.node_id, v.object_id, o.content_suite, v.content_key_envelope,
                v.origin_envelope, v.unopened
         from file_versions v join drive_objects o on o.id = v.object_id
         where v.node_id = any(${idList(ids)}) and v.status = 'ready'
+          and (v.superseded_at is null or ${
+              pastKeys === 'every'
+                  ? sql`false`
+                  : sql`not exists (select 1 from drive_history_keys k where k.node_id = v.node_id)`
+          })
         order by v.id`);
     return byNode(rows);
 }
@@ -822,7 +833,7 @@ async function replacedOf(
     };
 }
 
-export type SettleRefusal = 'not-found' | 'stale' | 'yours';
+export type SettleRefusal = 'not-found' | 'stale' | 'yours' | 'unnamed' | 'past-keys';
 export type SettleOutcome =
     | { id: string; status: 'confirmed' }
     | { id: string; status: 'refused'; reason: SettleRefusal };
@@ -832,7 +843,11 @@ export type SettleOutcome =
  *
  * - `stale` when the item has another change number than the one it was compared at;
  * - `yours` when this person's own batch replaced any of it, before they managed the family, while
- *   somebody else manages it too: nobody vouches for their own.
+ *   somebody else manages it too: nobody vouches for their own;
+ * - `unnamed` while an earlier version has no key named since such a batch, or a file that was set aside
+ *   has none for a key one names (asideWithPast): what was kept may open it;
+ * - `past-keys` while anything of a file's past waits and the device didn't say that it compared that as
+ *   well (`pastKeys`): an app from before past keys compares the name and the versions' records alone.
  *
  * An item with nothing kept is `confirmed` again.
  */
@@ -840,8 +855,9 @@ export async function confirmReplaced(input: {
     workspaceId: string;
     userId: string;
     items: readonly { id: string; changeSeq: number }[];
+    pastKeys?: boolean;
 }) {
-    const { workspaceId, userId } = input;
+    const { workspaceId, userId, pastKeys = false } = input;
     const items = input.items.map((item) => ({ ...item, id: item.id.toLowerCase() }));
     if (items.length < 1 || items.length > MAX_NODE_BATCH)
         throw new RangeError(`Confirm between 1 and ${MAX_NODE_BATCH} items at a time.`);
@@ -856,9 +872,15 @@ export async function confirmReplaced(input: {
             there: boolean;
             changed: boolean;
             yours: boolean;
+            unnamed: boolean;
+            past: boolean;
         }>(sql`
             select i.id, n.id is not null as there, n.change_seq <> i.seen as changed,
-                   ${yours(sql`n.id`, workspaceId, userId)} as yours
+                   ${yours(sql`n.id`, workspaceId, userId)} as yours,
+                   exists (select 1 from file_versions v
+                           where v.node_id = n.id and v.key_id_waits and v.key_id is null
+                             and v.status = 'ready') or ${asideWithPast(sql`n.id`)} as unnamed,
+                   ${pastWaits(sql`n.id`)} as past
             from unnest(${idList(items.map((item) => item.id))},
                         string_to_array(${items.map((item) => item.changeSeq).join(',')}, ',')::bigint[])
                      as i(id, seen)
@@ -876,14 +898,18 @@ export async function confirmReplaced(input: {
                   ? 'stale'
                   : row.yours
                     ? 'yours'
-                    : null;
+                    : row.unnamed
+                      ? 'unnamed'
+                      : row.past && !pastKeys
+                        ? 'past-keys'
+                        : null;
             return reason ? { id, status: 'refused', reason } : { id, status: 'confirmed' };
         });
-        await dropReplaced(
-            tx,
-            workspaceId,
-            results.filter((result) => result.status === 'confirmed').map((result) => result.id),
-        );
+        const settled = results
+            .filter((result) => result.status === 'confirmed')
+            .map((result) => result.id);
+        await dropReplaced(tx, workspaceId, settled);
+        await confirmHistory(tx, settled);
         inTime();
         return { status: 'ok' as const, results };
     });
