@@ -55,6 +55,7 @@ import com.hushos.app.data.families.familyItemNamed
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.FamilyTags
 import com.hushos.app.data.drive.tags
+import com.hushos.app.data.drive.trashFromDevice
 import com.hushos.app.ui.drive.thumbnailItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1437,7 +1438,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         model.updateState { st -> st.copy(familyTags = st.familyTags.filterKeys { it in places } + (places - st.familyTags.keys).associateWith { FamilyTags.Loading }) }
         for (ws in places) {
             val epoch = s.owner.familyEpoch(ws)
-            val result = gate.run(s) { s.owner.tags(ws).first } ?: return
+            val result = gate.run(s) { s.owner.tags(ws).registry } ?: return
             val value = result.fold({ FamilyTags.Ready(it) }) { error ->
                 error.rethrowIfCancelled()
                 if (error is NotAuthenticated) { model.lostSession(); return }
@@ -1565,15 +1566,39 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         return null
     }
 
-    /* My files' Trash read again, for the session it was asked in. */
+    /* My files' Trash from this phone's copy until the server's is read: rows to look at (TrashState.kept), so nothing is done to them. */
+    suspend fun showTrashFromDevice(session: FamilySession) {
+        val held = own(session, {}) { java.util.Optional.ofNullable(it.trashFromDevice()) }?.orElse(null) ?: return
+        val place = com.hushos.app.ui.drive.TrashPlace.Mine
+        model.updateState { st ->
+            val now = st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()
+            if (now.loaded || st.unloaded || session.owner.ownWorkspaceId == null) st else st.copy(trashes = st.trashes + (place to now.copy(kept = held)))
+        }
+    }
+
+    /* Each read of My files' Trash as it began, and the last one shown: one begun before that shows nothing any more. */
+    private var ownTrashReads = 0L
+    private var ownTrashShown = 0L
+
+    /* The server said that nothing is left in My files' Trash: read, and empty, over any list asked for before now. */
+    fun ownTrashEmptied() {
+        ownTrashShown = ++ownTrashReads
+        val place = com.hushos.app.ui.drive.TrashPlace.Mine
+        model.updateState { st -> st.copy(trashes = st.trashes + (place to (st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()).read(com.hushos.app.data.vault.TrashList()))) }
+    }
+
+    /* My files' Trash read again, for the session it was asked in, never over a later read. */
     suspend fun refreshOwnTrash(session: FamilySession, failed: (Throwable) -> Unit) {
-        val listed = own(session, failed) { it.ownTrash() } ?: return
+        val read = ++ownTrashReads
+        val listed = own(session, { if (read > ownTrashShown || it is com.hushos.app.data.drive.DriveRefused) failed(it) }) { it.ownTrash() } ?: return
+        if (read <= ownTrashShown) return
+        ownTrashShown = read
         // The drive was refused while its Trash was read (Vault.dropDrive): nothing of it is drawn after that.
         if (session.owner.ownWorkspaceId == null) return
         val place = com.hushos.app.ui.drive.TrashPlace.Mine
         model.updateState { st ->
             val now = st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()
-            st.copy(trashes = st.trashes + (place to now.copy(list = listed, loaded = true, problem = null)))
+            st.copy(trashes = st.trashes + (place to now.read(listed)))
         }
     }
 
@@ -1618,7 +1643,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         } ?: return
         if (!trashStands(mark, s) || read < trashShown) return
         trashShown = read
-        result.onSuccess { list -> update { it.copy(list = list, loaded = true, problem = null) }; model.updateState { it.copy(unreachable = false) } }
+        result.onSuccess { list -> update { it.read(list) }; model.updateState { it.copy(unreachable = false) } }
             .onFailure { error ->
                 error.rethrowIfCancelled()
                 if (error is NotAuthenticated) return model.lostSession()

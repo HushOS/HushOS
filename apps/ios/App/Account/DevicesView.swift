@@ -76,7 +76,9 @@ struct DevicesView: View {
             await ApprovalInbox.shared.load()
             await load()
         }
-        .task { await load() }
+        // Again under a session that replaced the one it was read in: nothing of that one stays, nor is asked about.
+        .task(id: store.sessionKey) { await load() }
+        .onChange(of: store.sessionKey) { (devices, problem, removing, removingOthers, password) = (nil, nil, nil, false, "") }
         // Opened from a notice, or by hand: what is waiting is read at once (Account goes on looking while it is up).
         .task { await ApprovalInbox.shared.load() }
         .alert(removing.map { "Remove \($0.label)?" } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {

@@ -203,13 +203,17 @@ describe('every Drive request', () => {
     });
 });
 
-test('one file refused for its signature has the account’s keys opened again, though the request went through', async () => {
-    const stale = vi.fn();
-    onStaleIdentity(stale);
-    sent.results.push({ id: 'a', status: 'refused', code: 'stale' });
-    await driveApi.takeIn('w', []);
-    expect(stale).not.toHaveBeenCalled();
-    sent.results.push({ id: 'b', status: 'refused', code: 'bad-signature' });
-    expect((await driveApi.takeIn('w', [])).results).toHaveLength(2);
-    expect(stale).toHaveBeenCalledOnce();
-});
+test.each(['takeIn', 'restoreVersions'] as const)(
+    'one file refused for its signature has the account’s keys opened again, though the request went through: %s',
+    async (method) => {
+        const stale = vi.fn();
+        onStaleIdentity(stale);
+        sent.results.length = 0;
+        sent.results.push({ id: 'a', status: 'refused', code: 'stale' });
+        await driveApi[method]('w', []);
+        expect(stale).not.toHaveBeenCalled();
+        sent.results.push({ id: 'b', status: 'refused', code: 'bad-signature' });
+        expect((await driveApi[method]('w', [])).results).toHaveLength(2);
+        expect(stale).toHaveBeenCalledOnce();
+    },
+);

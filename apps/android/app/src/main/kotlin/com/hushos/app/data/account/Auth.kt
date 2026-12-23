@@ -656,6 +656,7 @@ object Auth {
      */
     internal fun finishHalf(context: Context, origin: String, email: String, startText: String, attemptToken: String, request: String, exportKey: ByteArray, by: SignInBy): Met {
         // The device key's proof, only for the account it was made for: the same device comes back.
+        DeviceRegistrations.settled(Shared.session(context))
         val identity = Shared.deviceIdentity(context)
         val device = deviceProof(identity, email, attemptToken)
         val passkeys = Passkeys.usable(origin)
@@ -791,10 +792,10 @@ object Auth {
             if (!(attached && Shared.session(context) != null)) endSession(origin, token)
             throw refused
         }
-        // A device the proof did not bring back describes itself and gets a key; a failure waits for the next launch.
+        // A device the proof did not bring back describes itself and gets a key, while the drive opens. A key made for this
+        // sign-in that could not be registered is dropped with the try: the next launch registers a fresh one.
         SessionDevice.from(finished.body.optJSONObject("device"))?.let { device ->
-            // A key made for this sign-in that could not be registered is dropped with this call: the next launch registers a fresh one.
-            runCatching { registerDevice(context, device, user.id, user.email.ifEmpty { email }, made, session) }
+            DeviceRegistrations.begin(session) { registerDevice(context, device, user.id, user.email.ifEmpty { email }, made, session) }
         }
         val envelope = AccountKeyEnvelope(
             envelopeJson.getInt("envelopeVersion").toUInt(), envelopeJson.getLong("keyVersion").toULong(), envelopeJson.getLong("credentialVersion").toULong(),
@@ -853,9 +854,16 @@ object Auth {
         store(Shared.DeviceIdentity(userId, deviceEmailHash(email), id, key.seed))
     }
 
-    /* The account's devices, this one first. An answer without the list is thrown: read as none, it would hide that turning two-step on removes the others. */
-    fun devices(context: Context, `as`: Shared.Session? = null): List<AccountDevice> {
-        val list = call(context, "/api/auth/devices", `as` = `as`).optJSONArray("devices") ?: throw AuthFailure("Your devices didn’t load.")
+    internal const val DEVICES_UNREAD = "Your devices didn’t load."
+
+    /*
+     * The devices of `session`'s account, this one first, once it has said what it is: waited for and asked under that one
+     * session, whichever is stored by then, and shown by its caller only while it is still in use. An answer without the
+     * list is thrown: read as none, it would hide that turning two-step on removes the others.
+     */
+    fun devices(session: Shared.Session): List<AccountDevice> {
+        DeviceRegistrations.settled(session)
+        val list = callAt(session, "/api/auth/devices").optJSONArray("devices") ?: throw AuthFailure(DEVICES_UNREAD)
         return (0 until list.length()).map { AccountDevice.from(list.getJSONObject(it)) }
     }
 
