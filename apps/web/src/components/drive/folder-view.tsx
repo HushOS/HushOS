@@ -370,10 +370,10 @@ const ListRow = memo(function ListRow({
     tagsIn: string | null;
     /* The item's tags can be changed from here (folderCapabilities). */
     canTag: boolean;
-    access: Access | undefined;
+    access: Access | undefined | null;
     inherited: boolean;
     /* Who opens an item nothing is shared from (AccessCell `alone`): the family, in its folder. */
-    accessAlone?: string | null;
+    accessAlone?: string;
     /* The Shared with column's class (useListColumns), or null without one (shared folders). */
     accessColumn: string | null;
     changedColumn: string;
@@ -969,10 +969,10 @@ export function FolderView({ folderId }: { folderId: string }) {
     // shared means everything here is open to the same people. A family folder is open to
     // the family, which its space page says.
     const ownIndex = useAccessIndex(ownAccess);
-    const familyAccess = useFamilyAccessIndex(
+    const familyIndex = useFamilyAccessIndex(
         area && !area.device && showAccess ? area.workspaceId : null,
     );
-    const access = area ? familyAccess.index : ownIndex;
+    const access = area ? familyIndex : ownIndex;
     const inheritedFrom = [...crumbs].reverse().find((crumb) => access.has(crumb.id)) ?? null;
     const sharedBy = shared
         ? (mounts?.find((mount) => mount.node.id === crumbs[0]?.id) ?? null)
@@ -1845,11 +1845,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                                                 canTag={capsOf([node]).tags}
                                                 access={access.get(node.id)}
                                                 inherited={inheritedFrom !== null}
-                                                accessAlone={
-                                                    area && !familyAccess.known
-                                                        ? null
-                                                        : area?.family
-                                                }
+                                                accessAlone={area?.family}
                                                 accessColumn={showAccess ? columns.access : null}
                                                 changedColumn={changedColumn}
                                                 sizeColumn={sizeColumn}
