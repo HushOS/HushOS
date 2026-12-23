@@ -141,7 +141,7 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
         if (busy) {
             // Not a try: looked at again after the same pause, and nothing is said.
             if (!change.held()) unsent.add(change);
-            tryLater(queryClient, change, attempt, attempt);
+            tryLater(queryClient, change, Math.max(attempt - 1, 0), attempt);
         } else if (result) countFinishedRotation();
     } catch (error) {
         if (signedOut()) return;

@@ -622,16 +622,22 @@ describe('a key change that goes on failing on a page left open', () => {
         },
     );
 
-    test('a page opened meanwhile finishes what the tab walking it left behind', async () => {
+    test.each([
+        ['a page left open', false],
+        ['a page opened meanwhile', true],
+    ])('%s soon finishes what the tab walking it left behind', async (_what, opened) => {
         const server = refusing();
-        server.served = server.running = true;
+        if (opened) server.running = true;
+        else void rotateAfterRevoke(queryClient(), stale);
+        await vi.advanceTimersByTimeAsync(1_000);
+        server.served = true;
         const tab = otherTab();
-        resumePendingRotation(queryClient());
+        if (opened) resumePendingRotation(queryClient());
         await vi.advanceTimersByTimeAsync(5 * MINUTE);
         expect(server.rekeyed).toBe(0);
-        // Closed half way.
+        // Closed half way. Looking whether it is free cost nothing, so the pause hasn't grown.
         tab.free();
-        await vi.advanceTimersByTimeAsync(MINUTE);
+        await vi.advanceTimersByTimeAsync(30_000);
         expect(server.rekeyed).toBe(1);
     });
 
