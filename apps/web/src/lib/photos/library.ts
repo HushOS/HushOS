@@ -22,26 +22,69 @@ export const groupOf = (whose: Whose) =>
     whose === 'yours' ? null : typeof whose === 'object' ? whose.id : NOBODY;
 const NOBODY = '';
 
-export type Library = 'photos' | 'loading' | 'empty' | 'failed' | 'no-family';
-export function libraryOf({
-    whose,
-    photos,
-    familyIndex,
-    backupFolders,
-}: {
-    whose: Whose;
-    photos: Pick<Photos, 'count' | 'read'>;
+/* How reading something stands. */
+export type Reading = 'waiting' | 'read' | 'failed';
+/* What a timeline is read from, each with its own word on how that went. */
+export type Sources = {
+    /* The server's list of families, and whether it has any. */
+    list: Reading;
+    /* The opening of the family's folders (lib/families/family-index.ts). */
     familyIndex: FamilyIndex;
+    /* The drive and the folders themselves, null before any was begun (`photosOf`). */
+    spaces: Photos['read'];
     /* Which folders the phones back up to: what is a photo goes by them. */
-    backupFolders: 'pending' | 'read' | 'failed';
-}): Library {
-    if (whose === 'none') return 'no-family';
-    if (whose === 'waiting') return 'loading';
-    if (whose === 'failed') return 'failed';
-    if (photos.count > 0) return 'photos';
-    if (photos.read === 'pending' || familyIndex === 'pending' || backupFolders === 'pending')
-        return 'loading';
-    if (photos.read === 'failed' || familyIndex === 'partial' || backupFolders === 'failed')
-        return 'failed';
-    return 'empty';
+    backup: Reading;
+};
+export type Source = keyof Sources;
+export type Library = {
+    shows: 'photos' | 'loading' | 'empty' | 'failed' | 'no-family';
+    /* What couldn't be read, also beside photos that could: Try again asks for these and no others. */
+    failed: Source[];
+};
+
+/*
+ * The one answer for the page. Photos show as soon as there is one; without any, the page waits while
+ * anything may still bring one, and only when everything was read says that there are none.
+ */
+export function libraryOf(whose: Whose, count: number, sources: Sources): Library {
+    const readings = Object.entries({
+        list: sources.list,
+        familyIndex: INDEXED[sources.familyIndex],
+        spaces: spacesRead(sources),
+        backup: sources.backup,
+    } satisfies Record<Source, Reading>) as [Source, Reading][];
+    const failed = readings.filter(([, reading]) => reading === 'failed').map(([source]) => source);
+    const waiting = readings.some(([, reading]) => reading === 'waiting');
+    const shows =
+        whose === 'none'
+            ? 'no-family'
+            : whose === 'waiting'
+              ? 'loading'
+              : whose === 'failed'
+                ? 'failed'
+                : count > 0
+                  ? 'photos'
+                  : waiting
+                    ? 'loading'
+                    : failed.length
+                      ? 'failed'
+                      : 'empty';
+    return { shows, failed };
+}
+const INDEXED = {
+    none: 'read',
+    pending: 'waiting',
+    whole: 'read',
+    partial: 'failed',
+} as const satisfies Record<FamilyIndex, Reading>;
+
+/* All of them read, or the worst of what they say: one still to come before one that failed. */
+function spacesRead({ spaces, familyIndex }: Sources): Reading {
+    if (!spaces) return 'waiting';
+    // A family's folder that nothing is opening, though the opening of them is over: that failed.
+    const each = spaces.map(({ family, read }) =>
+        read === 'idle' && family && familyIndex === 'partial' ? 'failed' : read,
+    );
+    if (each.some((read) => read === 'idle' || read === 'pending')) return 'waiting';
+    return each.includes('failed') ? 'failed' : 'read';
 }

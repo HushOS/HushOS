@@ -201,6 +201,34 @@ describe('what is said before somebody is let in', () => {
     });
 });
 
+describe('every folder that is backed up to', () => {
+    test('is named without being looked for, also one that isn’t here', async () => {
+        const { browser, phone } = backingUp([place, { space: FAMILY, folder: id(40) }]);
+        phone([{ do: 'device', name: 'Maya’s iPad', to: [place] }], TABLET);
+        expect(await browser.everywhere()).toEqual(new Set([SUMMER, id(40)]));
+    });
+
+    test('is none without a record, and not known by one that can’t be gone by', async () => {
+        const { browser, server, phone } = setup();
+        expect(await browser.everywhere()).toEqual(new Set());
+        // Damaged from the first look on, and still so at the next.
+        server.onRead = () => ({ version: 1, document: 'damaged' });
+        expect(await browser.everywhere()).toBeNull();
+        expect(await browser.everywhere()).toBeNull();
+        server.onRead = null;
+        phone([
+            { do: 'start', id: id(9) },
+            { do: 'device', name: 'Maya’s iPhone', to: [place] },
+        ]);
+        expect(await browser.everywhere()).toEqual(new Set([SUMMER]));
+        // It was here, and the server says there is none.
+        server.onRead = () => null;
+        expect(await browser.everywhere()).toBeNull();
+        server.onRead = null;
+        expect(await browser.everywhere()).toEqual(new Set([SUMMER]));
+    });
+});
+
 describe('the yes', () => {
     test('covers the share that was made, and no other of the same person', async () => {
         const { browser, asks } = backingUp();

@@ -8,6 +8,7 @@ import { driveApi } from '@/lib/drive/drive-api';
 import { kindOf } from '@/lib/images/photo-value';
 import { createPictures } from '@/lib/photos/pictures';
 import { photoThumbnails } from '@/lib/photos/thumbnail-store';
+import type { Reading } from '@/lib/photos/library';
 import { createPhotoSpaces, photosOf, type Photos } from '@/lib/photos/timeline';
 import { forgetWithThumbnails } from '@/lib/viewers/thumbnails';
 
@@ -63,15 +64,12 @@ export function usePhotos(userId: string, workspaceId: string, groupId: string |
         [spaces, version, groupId],
     );
     const { refetch } = backup;
-    const retry = useCallback(() => {
-        spaces.retry();
-        if (!folders) void refetch();
-    }, [spaces, folders, refetch]);
-    return {
-        photos,
-        backupFolders: folders ? 'read' : backup.isError ? 'failed' : 'pending',
-        retry,
-    } as const;
+    const retry = useCallback(
+        (what: 'spaces' | 'backup') => (what === 'spaces' ? spaces.retry() : void refetch()),
+        [spaces, refetch],
+    );
+    const backupRead: Reading = folders ? 'read' : backup.isError ? 'failed' : 'waiting';
+    return { photos, backup: backupRead, retry };
 }
 
 /* The app's pictures of photos, let go of with a lock, a sign-out and a family (lib/viewers/thumbnails.ts). */

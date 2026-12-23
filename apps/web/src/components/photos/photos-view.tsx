@@ -2,7 +2,7 @@ import type { DriveNode } from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getRouteApi, Navigate, useRouter } from '@tanstack/react-router';
 import { ChevronDownIcon, FileUpIcon, ImageIcon, RotateCcwIcon, UsersIcon } from 'lucide-react';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useDrive } from '@/components/drive/drive-shell';
 import { EmptyState } from '@/components/drive/file-list';
 import { useListActions } from '@/components/drive/list-actions';
@@ -24,14 +24,13 @@ import {
     driveClient,
     folderQueryOptions,
     groupOfSpace,
-    mySharingQueryOptions,
     useCataloguesVersion,
 } from '@/lib/drive/drive';
 import { capabilitiesQueryOptions, familiesQueryOptions } from '@/lib/families/families-shell';
 import { familiesSyncAllKey } from '@/lib/families/families-keys';
 import { useFamilyIndex } from '@/lib/families/family-index';
 import { useFamilyStanding } from '@/lib/families/your-family';
-import { groupOf, libraryOf, whoseOf, type Whose } from '@/lib/photos/library';
+import { groupOf, libraryOf, whoseOf, type Source, type Whose } from '@/lib/photos/library';
 import { usePhotos } from '@/lib/photos/photos';
 import type { Photos } from '@/lib/photos/timeline';
 
@@ -62,17 +61,20 @@ function Timeline() {
     const known = useFamilyStanding(userId);
     const family = known.family ?? null;
     const whose = whoseOf(of, known);
-    const { photos, backupFolders, retry } = usePhotos(userId, workspaceId, groupOf(whose));
+    const { photos, backup, retry } = usePhotos(userId, workspaceId, groupOf(whose));
     const familyIndex = useFamilyIndex(userId);
-    const library = libraryOf({ whose, photos, familyIndex, backupFolders });
+    const library = libraryOf(whose, photos.count, {
+        list: known.list,
+        familyIndex,
+        spaces: photos.read,
+        backup,
+    });
     const top = useQuery(folderQueryOptions(rootId)).data;
     const picker = useRef<UploadPicker>(null);
     const pushed = useRef(false);
 
     const { viewable, current, place, ended } = useViewed(photos, preview);
     const access = useAccessIndex(true);
-    // Until it's known who has what, nothing says that nobody does.
-    const accessKnown = useQuery(mySharingQueryOptions).data !== undefined;
     const inherited = (node: DriveNode) =>
         driveClient.ancestorsOf(node.id).some((above) => access.has(above.id));
     function show(node: DriveNode | null, replace = false) {
@@ -85,21 +87,28 @@ function Timeline() {
         } else void navigate({ search: { of }, replace: true });
     }
     const list = useListActions({ onOpen: show, inherited });
+    // A folder that is no longer here takes Info and the share sheet of its photo along, as it does the viewer.
+    const left = list.about.some((node) => !photos.holds(node.workspaceId));
+    useLayoutEffect(() => {
+        if (left) list.close();
+    });
     const showWhose = (theirs: boolean) =>
         void navigate({ search: theirs ? { of: 'family' } : {} });
     const leaveEnded = useCallback(() => {
         pushed.current = false;
         void navigate({ search: { of }, replace: true });
     }, [navigate, of]);
-    function tryAgain() {
-        retry();
-        if (whose === 'failed') {
+    const again: Record<Source, () => void> = {
+        list() {
             void queryClient.refetchQueries({ queryKey: capabilitiesQueryOptions.queryKey });
             void queryClient.refetchQueries({ queryKey: familiesQueryOptions(userId).queryKey });
-        }
-        if (familyIndex === 'partial')
-            void queryClient.refetchQueries({ queryKey: familiesSyncAllKey(userId) });
-    }
+        },
+        familyIndex: () =>
+            void queryClient.refetchQueries({ queryKey: familiesSyncAllKey(userId) }),
+        spaces: () => retry('spaces'),
+        backup: () => retry('backup'),
+    };
+    const tryAgain = () => library.failed.forEach((source) => again[source]());
 
     const upload = top && whose === 'yours' && (
         <Button onClick={() => picker.current?.pickFiles()}>
@@ -119,30 +128,32 @@ function Timeline() {
                     )
                 }
             >
-                {library === 'photos' && upload}
+                {library.shows === 'photos' && upload}
             </PageHeader>
-            {library === 'photos' ? (
-                <div className="flex flex-col pb-8 md:px-8">
+            {library.shows === 'photos' ? (
+                <div className="relative flex flex-col pb-8 md:px-8">
+                    {library.failed.length > 0 && <NotAll onRetry={tryAgain} />}
                     <PhotoGrid
                         // Another's photos begin at their own top.
                         key={groupOf(whose) ?? 'yours'}
                         photos={photos}
-                        family={whose === 'yours' ? family : null}
+                        marks={whose === 'yours'}
+                        family={family}
                         onOpen={(photo) => {
                             const node = photos.settled(photo);
                             if (node) show(node);
                         }}
                     />
                 </div>
-            ) : library === 'failed' ? (
+            ) : library.shows === 'failed' ? (
                 <NotLoaded onRetry={tryAgain} />
-            ) : library === 'no-family' ? (
+            ) : library.shows === 'no-family' ? (
                 <EmptyState icon={UsersIcon} title="You’re not in a family">
                     <Button variant="outline" onClick={() => showWhose(false)}>
                         Your photos
                     </Button>
                 </EmptyState>
-            ) : library === 'empty' ? (
+            ) : library.shows === 'empty' ? (
                 <EmptyState icon={ImageIcon} title="No photos yet">
                     {upload}
                 </EmptyState>
@@ -165,14 +176,15 @@ function Timeline() {
                 onShare={current && list.capsOf([current]).share ? list.share : undefined}
                 onInfo={list.openInfo}
                 access={(node) =>
-                    groupOfSpace(node.workspaceId) === null ? (
+                    node.workspaceId === workspaceId ? (
                         <AccessCell
                             access={access.get(node.id)}
                             inherited={inherited(node)}
-                            alone={accessKnown ? 'Only you' : null}
+                            alone="Only you"
                         />
                     ) : (
-                        <FamilyAccess node={node} />
+                        // Of a folder that is no longer here, nothing is known.
+                        groupOfSpace(node.workspaceId) !== null && <FamilyAccess node={node} />
                     )
                 }
                 editable={(node) => list.capsOf([node]).edit}
@@ -189,6 +201,22 @@ function NotLoaded({ onRetry }: { onRetry: () => void }) {
                 Try again
             </Button>
         </EmptyState>
+    );
+}
+
+/* Beside the photos there are: in the first month's line, where it moves none of them. */
+function NotAll({ onRetry }: { onRetry: () => void }) {
+    return (
+        <p className="absolute top-0 right-0 z-10 flex h-12 items-end gap-2 pb-3 text-[13px] leading-tight max-md:right-5 md:right-8">
+            <span className="text-muted-foreground max-[22rem]:sr-only">Not all loaded</span>
+            <button
+                type="button"
+                onClick={onRetry}
+                className="relative cursor-pointer rounded-sm font-semibold text-primary outline-none after:absolute after:-inset-x-2 after:-top-5 after:-bottom-3 hover:text-primary-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            >
+                Try again
+            </button>
+        </p>
     );
 }
 

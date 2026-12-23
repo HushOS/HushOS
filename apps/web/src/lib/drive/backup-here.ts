@@ -17,7 +17,7 @@ import { settingsQueryOptions } from '@/lib/trust/contacts';
  * The folders this account's phones back photos up to, as the sealed record in the person's own drive has
  * them (packages/drive/src/backup.ts), for what a dialog says before it lets more people into one.
  */
-export function backupRecord(userId: string, pathOf = pathHere) {
+export function backupRecord(userId: string) {
     return createBackupRecord({
         api: driveApi,
         rpc: authClient.rpc,
@@ -32,18 +32,15 @@ export function backupRecord(userId: string, pathOf = pathHere) {
             return device.id;
         },
         marks: marksOf(userId),
-        pathOf,
+        pathOf: pathHere,
     });
 }
 
-/*
- * The ids of all of them, for telling what is a photo (lib/photos/photos.ts): also of one in a family that
- * isn't open here yet, so nothing is asked about any.
- */
+/* The ids of all of them, for telling what is a photo (lib/photos/photos.ts). */
 export async function backupFolderIds(userId: string): Promise<ReadonlySet<string>> {
-    const named = async () => ({ name: '', above: [] });
-    const folders = await backupRecord(userId, named).inside(() => true);
-    return new Set(folders.map(({ place }) => place.folder));
+    const folders = await backupRecord(userId).everywhere();
+    if (!folders) throw new Error('The backup record can’t be read.');
+    return folders;
 }
 
 async function pathHere({ space, folder }: BackupPlace): Promise<FolderPath | null> {

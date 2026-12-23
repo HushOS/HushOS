@@ -10,6 +10,7 @@ import {
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, expect, test, vi } from 'vitest';
 
 /*
@@ -22,9 +23,17 @@ type Space = 'own' | 'house';
 const node = (id: string, workspaceId: Space) => ({ id, workspaceId, name: `${id}.jpg` });
 type Node = ReturnType<typeof node>;
 const world = vi.hoisted(() => ({
+    asked: [] as (string | null)[],
     /* What each space holds; one that isn't here is closed. */
     spaces: {} as Partial<Record<'own' | 'house', { id: string }[]>>,
-    asked: [] as (string | null)[],
+    /* How reading each source went, and which were tried again. */
+    drive: 'whole',
+    backup: 'read',
+    familyIndex: 'whole',
+    again: [] as string[],
+    /* What Info is open on. */
+    info: null as { id: string } | null,
+    closed: 0,
     share: true,
     preview: {} as Record<string, unknown>,
 }));
@@ -33,7 +42,7 @@ function photosOf(groupId: string | null) {
     const those = mine.flatMap((space) => (world.spaces[space as Space] ?? []) as Node[]);
     return {
         count: those.length,
-        read: 'whole',
+        read: [{ family: false, read: world.drive }],
         at: (photo: number) => those[photo],
         settled: (photo: number) => those[photo] ?? null,
         indexOf: (id: string) => those.findIndex((photo) => photo.id === id),
@@ -43,7 +52,11 @@ function photosOf(groupId: string | null) {
 vi.mock('@/lib/photos/photos', () => ({
     usePhotos: (_user: string, _space: string, groupId: string | null) => {
         world.asked.push(groupId);
-        return { photos: photosOf(groupId), backupFolders: 'read', retry: () => {} };
+        return {
+            photos: photosOf(groupId),
+            backup: world.backup,
+            retry: (what: string) => void world.again.push(what),
+        };
     },
 }));
 vi.mock('@/components/photos/photo-grid', () => ({
@@ -72,7 +85,12 @@ vi.mock('@/components/drive/list-actions', () => ({
         dialogs: null,
         capsOf: () => ({ share: world.share, edit: true }),
         share: () => {},
-        openInfo: () => {},
+        about: world.info ? [world.info] : [],
+        close: () => {
+            world.info = null;
+            world.closed++;
+        },
+        openInfo: (of: Node) => void (world.info = of),
         download: () => {},
     }),
 }));
@@ -91,11 +109,12 @@ vi.mock('@/lib/drive/drive', () => ({
     clientFor: () => {},
     familySpaceOf: () => null,
     folderQueryOptions: () => ({ queryKey: ['top'], enabled: false }),
-    groupOfSpace: (space: Space) => (space === 'own' ? null : 'lee'),
+    // As the registry has it: a folder that closed is in no family.
+    groupOfSpace: (space: Space) => (space === 'house' && world.spaces.house ? 'lee' : null),
     mySharingQueryOptions: { queryKey: ['sharing'], enabled: false },
     useCataloguesVersion: () => 0,
 }));
-vi.mock('@/lib/families/family-index', () => ({ useFamilyIndex: () => 'whole' }));
+vi.mock('@/lib/families/family-index', () => ({ useFamilyIndex: () => world.familyIndex }));
 const server = vi.hoisted(() => ({
     capabilities: async (): Promise<object> => ({ photos: true, groups: true }),
     families: async (): Promise<object[]> => [],
@@ -152,6 +171,8 @@ beforeEach(() => {
     world.spaces = { own: [node('mine', 'own')], house: [node('theirs', 'house')] };
     world.asked = [];
     world.share = true;
+    Object.assign(world, { drive: 'whole', backup: 'read', familyIndex: 'whole', info: null });
+    Object.assign(world, { again: [], closed: 0 });
     server.capabilities = async () => ({ photos: true, groups: true });
     server.families = async () => [LEE];
 });
@@ -224,4 +245,57 @@ test('“Only you” is said once it is known, and Share is there where it does 
     act(() => void client.setQueryData(['sharing'], { shares: [], links: [] }));
     await waitFor(() => expect(screen.getByTestId('who')).toHaveTextContent('Only you'));
     expect(world.preview.onShare).toBeUndefined();
+});
+
+test('Info over a photo closes with the photo’s folder, and not with another', async () => {
+    const { client } = await open('?preview=mine');
+    await screen.findByText('mine.jpg');
+    const draw = (drawn: number) =>
+        act(() => void client.setQueryData(['families'], [{ ...LEE, drawn }]));
+    world.info = node('mine', 'own');
+    delete world.spaces.house;
+    draw(1);
+    expect(world.closed).toBe(0);
+    world.info = node('theirs', 'house');
+    draw(2);
+    await waitFor(() => expect(world.closed).toBe(1));
+});
+
+test('a family’s photo is never said to be only this person’s, also once its folder is gone', async () => {
+    const { client } = await open('?of=family&preview=theirs');
+    await screen.findByText('theirs.jpg');
+    act(() => void client.setQueryData(['sharing'], { shares: [], links: [] }));
+    // Outside the page: drawn into it, each look would set off the next.
+    const access = (of: Node) =>
+        renderToStaticMarkup((world.preview.access as (of: Node) => ReactNode)(of)).replace(
+            /<[^>]+>/g,
+            '',
+        );
+    // Who has one's own is known.
+    await waitFor(() => expect(access(node('mine', 'own'))).toBe('Only you'));
+    expect(access(node('theirs', 'house'))).toBe('Your family');
+    // An editor with changes stays open over it.
+    delete world.spaces.house;
+    act(() => void client.setQueryData(['families'], [{ ...LEE, drawn: 1 }]));
+    expect(access(node('theirs', 'house'))).toBe('');
+});
+
+test('what couldn’t be read is said beside the photos there are, and only that is tried again', async () => {
+    Object.assign(world, { drive: 'failed', backup: 'failed' });
+    await open('');
+    expect(await screen.findByText('mine.jpg')).toBeInTheDocument();
+    expect(screen.getByText('Not all loaded')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(world.again).toEqual(['spaces', 'backup']);
+});
+
+test('your own page without photos asks for the family again, when that is what failed', async () => {
+    world.spaces = { own: [] };
+    server.families = async () => Promise.reject(new Error('Offline.'));
+    await open('');
+    await screen.findByRole('region', { name: 'Photos couldn’t be loaded' });
+    server.families = async () => [LEE];
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await screen.findByRole('region', { name: 'No photos yet' });
+    expect(world.again).toEqual([]);
 });

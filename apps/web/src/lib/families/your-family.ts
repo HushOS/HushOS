@@ -17,7 +17,8 @@ export function useYourFamily(userId: string) {
 
 /*
  * The same, and how it is known: none is someone in no family only once the server said so
- * ('known'), not while it is asked ('waiting') or when it couldn't be ('failed').
+ * ('known'), not while it is asked ('waiting') or when it couldn't be ('failed'). `list`: how asking
+ * the server went by itself, whatever this device kept.
  */
 export function useFamilyStanding(userId: string) {
     const enabled = useGroupsEnabled();
@@ -25,11 +26,12 @@ export function useFamilyStanding(userId: string) {
     const families = useQuery({ ...familiesQueryOptions(userId), enabled });
     const device = useDeviceFamily(userId);
     if (capabilities.data?.groups === false)
-        return { family: undefined, standing: 'known' as const };
+        return { family: undefined, standing: 'known', list: 'read' } as const;
     // Until the server lists it: as this device kept it, and nothing that takes a role.
     const kept = device ? { id: device.groupId, name: device.family, roles: [] } : undefined;
     const family = families.data ? activeFamily(families.data) : kept;
     const failed = (capabilities.data ? families : capabilities).isError;
-    const standing = families.data || kept ? 'known' : failed ? 'failed' : 'waiting';
-    return { family, standing } as const;
+    const list = families.data ? 'read' : failed ? 'failed' : 'waiting';
+    const standing = list === 'read' || kept ? 'known' : list;
+    return { family, standing, list } as const;
 }

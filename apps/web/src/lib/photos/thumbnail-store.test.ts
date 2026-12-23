@@ -1,7 +1,7 @@
 // @vitest-environment node
 import 'fake-indexeddb/auto';
 import { openDB } from 'idb';
-import { beforeEach, describe, expect, test } from 'vitest';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { createThumbnailStore } from './thumbnail-store';
 
 /*
@@ -121,6 +121,29 @@ describe('the thumbnails kept', () => {
         await keep(store, picture('d', 10));
         expect(await taken()).toBe(90);
         expect(await kept(store, 'a', 'b', 'c', 'd')).toEqual(['b', 'c', 'd']);
+    });
+
+    test('a full disk keeps none of a batch, and lets nothing go unheard', async () => {
+        const store = createThumbnailStore(name);
+        await keep(store, picture('a'), picture('theirs', 10, FAMILY));
+        // Taken, then refused by the store: what of it nobody hears would fail this run.
+        const put = Reflect.get(IDBObjectStore.prototype, 'put') as (
+            ...args: Parameters<IDBObjectStore['put']>
+        ) => IDBRequest<IDBValidKey>;
+        const full = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+            this: IDBObjectStore,
+            ...[value, key]: Parameters<IDBObjectStore['put']>
+        ) {
+            const again = Reflect.apply(put, this, [value, key]);
+            return this.name === 'counts' ? this.add(value, key) : again;
+        });
+        try {
+            await keep(store, picture('b'), picture('c'));
+            await expect(store.forget(FAMILY)).rejects.toThrow();
+        } finally {
+            full.mockRestore();
+        }
+        expect(await kept(store, 'a', 'b', 'c', 'theirs')).toEqual(['a', 'theirs']);
     });
 
     test('are neither read nor written once signed out, also by what began before', async () => {

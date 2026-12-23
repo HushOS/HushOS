@@ -71,11 +71,14 @@ export type FamilyMark = { id: string; name: string };
 
 export function PhotoGrid({
     photos,
+    marks,
     family,
     onOpen,
 }: {
     photos: Photos;
-    /* Marked on the photos that are in its folders, where the page shows others too; null for no marks. */
+    /* Whether a family's photos stand among others here, and so wear its mark. */
+    marks: boolean;
+    /* The family as the server names it, once it has. */
     family: FamilyMark | null;
     onOpen: (photo: number) => void;
 }) {
@@ -222,6 +225,8 @@ export function PhotoGrid({
             for (const stop of stops) stop();
         };
     }, [photos, layout, view]);
+    // The page left, nothing more is fetched for it.
+    useEffect(() => () => pictures.want([]), []);
 
     const shown = useMemo(
         () =>
@@ -315,7 +320,12 @@ export function PhotoGrid({
                             <Tile
                                 key={said.id}
                                 {...tileOf(layout, photo, said)}
-                                family={said.groupId === family?.id ? family : null}
+                                familyId={marks ? said.groupId : null}
+                                familyName={
+                                    (said.groupId === family?.id && family?.name) ||
+                                    said.family ||
+                                    'Your family'
+                                }
                                 tabStop={photo === stop}
                                 onPress={press}
                                 onKey={onKey}
@@ -352,12 +362,15 @@ const Tile = memo(function Tile({
     top,
     left,
     side,
-    family,
+    familyId,
+    familyName,
     tabStop,
     onPress,
     onKey,
 }: ReturnType<typeof tileOf> & {
-    family: FamilyMark | null;
+    /* Null for no mark. */
+    familyId: string | null;
+    familyName: string;
     tabStop: boolean;
     onPress: (id: string) => void;
     onKey: (event: KeyboardEvent) => void;
@@ -367,7 +380,7 @@ const Tile = memo(function Tile({
         <button
             type="button"
             data-photo={id}
-            aria-label={[name, length, family && `in ${family.name}`].filter(Boolean).join(', ')}
+            aria-label={[name, length, familyId && `in ${familyName}`].filter(Boolean).join(', ')}
             tabIndex={tabStop ? 0 : -1}
             onClick={(event) => {
                 // WebKit focuses no button that is clicked, and the viewer closes onto what had the focus.
@@ -394,10 +407,10 @@ const Tile = memo(function Tile({
                     />
                 )
             )}
-            {family && (
+            {familyId && (
                 <PersonAvatar
-                    name={family.name}
-                    seed={family.id}
+                    name={familyName}
+                    seed={familyId}
                     size={20}
                     className="absolute bottom-1.5 left-1.5"
                 />

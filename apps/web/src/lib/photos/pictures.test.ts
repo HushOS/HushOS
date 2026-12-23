@@ -101,6 +101,25 @@ describe('the pictures of what is on screen', () => {
         expect(drawn).toHaveBeenCalledTimes(1);
     });
 
+    test('the page left, nothing more is fetched, and what failed isn’t tried again', async () => {
+        vi.useFakeTimers();
+        try {
+            const { pictures, calls, down, later } = set();
+            down.on = true;
+            pictures.want(nodes(0, 30));
+            await vi.advanceTimersByTimeAsync(0);
+            const before = calls.urls.length;
+            expect(before).toBeGreaterThan(0);
+            pictures.want([]);
+            down.on = false;
+            later(3_600_000);
+            await vi.advanceTimersByTimeAsync(3_600_000);
+            expect(calls.urls).toHaveLength(before);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     test('nothing is asked for twice, on screen or not', async () => {
         const { pictures, calls } = set();
         pictures.want(nodes(0, 5));

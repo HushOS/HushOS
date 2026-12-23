@@ -31,6 +31,9 @@ interface Schema extends DBSchema {
 }
 export type KeptThumbnail = { versionId: string; workspaceId: string; bytes: Uint8Array };
 
+/* Not waited for one by one: a write that fails takes the others with it, and the transaction's end says so. */
+const letBe = (work: Promise<unknown>) => void work.catch(() => {});
+
 export function createThumbnailStore(
     name = 'hushos-photo-thumbnails',
     { most = MOST_BYTES, session }: { most?: number; session?: SignedOutOf } = {},
@@ -59,6 +62,7 @@ export function createThumbnailStore(
             const found = new Map<string, Uint8Array>();
             try {
                 const tx = (await open()).transaction(['thumbnails', 'seen'], 'readwrite');
+                letBe(tx.done);
                 const seen = tx.objectStore('seen');
                 const turn = await nextTurn(seen);
                 await Promise.all(
@@ -89,6 +93,7 @@ export function createThumbnailStore(
                 try {
                     await write(async (db) => {
                         const tx = db.transaction(['thumbnails', 'seen', 'counts'], 'readwrite');
+                        letBe(tx.done);
                         const thumbnails = tx.objectStore('thumbnails');
                         const seen = tx.objectStore('seen');
                         const counts = tx.objectStore('counts');
@@ -98,19 +103,19 @@ export function createThumbnailStore(
                         for (const { versionId, workspaceId, bytes } of kept) {
                             const size = bytes.byteLength;
                             total += size - ((await seen.get(versionId))?.size ?? 0);
-                            void thumbnails.put({ versionId, bytes });
-                            void seen.put({ versionId, workspaceId, size, turn });
+                            letBe(thumbnails.put({ versionId, bytes }));
+                            letBe(seen.put({ versionId, workspaceId, size, turn }));
                         }
                         if (total > most) {
                             let oldest = await seen.index('turn').openCursor();
                             while (oldest && total > most * CLEARED_TO) {
                                 total -= oldest.value.size;
-                                void thumbnails.delete(oldest.value.versionId);
-                                void oldest.delete();
+                                letBe(thumbnails.delete(oldest.value.versionId));
+                                letBe(oldest.delete());
                                 oldest = await oldest.continue();
                             }
                         }
-                        void counts.put(total, 'bytes');
+                        letBe(counts.put(total, 'bytes'));
                         await tx.done;
                     });
                 } catch {
@@ -121,16 +126,17 @@ export function createThumbnailStore(
         /* A family's, once it is let go of here: gone for every tab, and none of them brings one back. */
         async forget(workspaceId: string) {
             const tx = (await open()).transaction(['thumbnails', 'seen', 'counts'], 'readwrite');
+            letBe(tx.done);
             const seen = tx.objectStore('seen');
             const counts = tx.objectStore('counts');
             let total = (await counts.get('bytes')) ?? 0;
             for (const { versionId, size } of await seen.index('workspaceId').getAll(workspaceId)) {
                 total -= size;
-                void tx.objectStore('thumbnails').delete(versionId);
-                void seen.delete(versionId);
+                letBe(tx.objectStore('thumbnails').delete(versionId));
+                letBe(seen.delete(versionId));
             }
-            void counts.put(total, 'bytes');
-            void counts.put(((await counts.get('forgets')) ?? 0) + 1, 'forgets');
+            letBe(counts.put(total, 'bytes'));
+            letBe(counts.put(((await counts.get('forgets')) ?? 0) + 1, 'forgets'));
             await tx.done;
         },
     };

@@ -25,6 +25,7 @@ const TAKEN = [
     ['cloister.jpg', '2012:12:24 10:00:00'],
 ] as const;
 const STORE = 'hushos-photo-thumbnails';
+const SCREEN = { width: 700, height: 420 };
 
 let context: BrowserContext;
 let page: Page;
@@ -50,7 +51,7 @@ test.beforeAll(async ({ browser, request }) => {
     });
     test.skip(((await answer.json()) as { photos?: boolean }).photos !== true, 'Photos is off');
     // Four months of two photos, three to a row, are more than two screens here: the handle is there.
-    context = await newContext(browser, { viewport: { width: 700, height: 420 } });
+    context = await newContext(browser, { viewport: SCREEN });
     context.on('request', (asked) => {
         if (/\/ws\/[\w-]+\/[\w-]+\?/.test(asked.url()) && asked.method() === 'GET') fetched++;
     });
@@ -117,6 +118,21 @@ test('the date goes to a month with the keyboard alone, and shows only while itâ
     await expect.poll(shown).toBe(1);
     await date.blur();
     await expect.poll(shown, { timeout: 10_000 }).toBe(0);
+    // Unseen, it takes no click from what is under it, also where a mouse at the edge shows it.
+    await page.setViewportSize({ width: 800, height: 420 });
+    await expect(date).toBeAttached();
+    expect(
+        await date.evaluate((input) => {
+            const handle = input.parentElement!;
+            return [handle, ...handle.querySelectorAll('span')].some((part) => {
+                const { left, top, width, height } = part.getBoundingClientRect();
+                return handle.contains(
+                    document.elementFromPoint(left + width / 2, top + height / 2),
+                );
+            });
+        }),
+    ).toBe(false);
+    await page.setViewportSize(SCREEN);
 });
 
 test('a second visit takes the small pictures from this device', async () => {

@@ -20,18 +20,22 @@ import type { PhotoIndex } from '@hushos/drive/photos';
 type Space = {
     workspaceId: string;
     groupId: string | null;
+    /* The family's name, where a folder here has it. */
+    family: string | null;
     client: DriveClient;
     index: PhotoIndex;
     /*
-     * 'whole': every photo of it was in the index once since the page opened; a change later doesn't take
-     * that back. 'failed': its tree couldn't be opened, so what it holds isn't known.
+     * 'idle': nothing has begun to open its tree. 'whole': every photo of it was in the index once since
+     * the page opened; a change later doesn't take that back. 'failed': its tree couldn't be opened, so
+     * what it holds isn't known.
      */
-    read: 'pending' | 'whole' | 'failed';
+    read: 'idle' | 'pending' | 'whole' | 'failed';
     leave: () => void;
 };
 type SpaceEntry = {
     workspaceId: string;
     groupId: string;
+    family: string | null;
     client: DriveClient;
     searchable: boolean;
 };
@@ -59,15 +63,24 @@ export function createPhotoSpaces({
         version++;
         for (const listener of listeners) listener();
     };
-    function add(workspaceId: string, groupId: string | null, client: DriveClient): Space {
+    function add({
+        workspaceId,
+        groupId,
+        family,
+        client,
+    }: Pick<Space, 'workspaceId' | 'groupId' | 'family' | 'client'>): Space {
         const index = openIndex(client, workspaceId, () => backupFolders);
-        const failed = () => client.catalogueState.phase === 'failed';
+        const reading = () => {
+            const { phase } = client.catalogueState;
+            return phase === 'failed' || phase === 'idle' ? phase : 'pending';
+        };
         const space: Space = {
             workspaceId,
             groupId,
+            family,
             client,
             index,
-            read: failed() ? 'failed' : 'pending',
+            read: reading(),
             leave() {
                 unwatch();
                 index.stop();
@@ -78,7 +91,7 @@ export function createPhotoSpaces({
             tell();
         });
         const unwatch = client.subscribeCatalogue(() => {
-            const now = space.read === 'whole' ? 'whole' : failed() ? 'failed' : 'pending';
+            const now = space.read === 'whole' ? 'whole' : reading();
             if (now === space.read) return;
             space.read = now;
             tell();
@@ -99,7 +112,7 @@ export function createPhotoSpaces({
         );
         const added = open
             .filter((entry) => !kept.some((space) => space.workspaceId === entry.workspaceId))
-            .map((entry) => add(entry.workspaceId, entry.groupId, entry.client));
+            .map(add);
         const left = spaces.filter((space) => !kept.includes(space));
         if (!added.length && !left.length) return;
         spaces = [...kept, ...added];
@@ -108,7 +121,7 @@ export function createPhotoSpaces({
     }
     return {
         start() {
-            spaces = [add(own.workspaceId, null, own.client)];
+            spaces = [add({ ...own, groupId: null, family: null })];
             // Whoever drew before had no spaces at all: that isn't a library without photos.
             tell();
             follow();
@@ -160,6 +173,7 @@ export function photosOf(spaces: readonly Space[], groupId: string | null) {
             ...entry,
             workspaceId: space.workspaceId,
             groupId: space.groupId,
+            family: space.family,
             /* What the clock said, as if it were UTC's: where the photo stands. */
             clock: local ? moment : moment + deviceZone(moment) * 60_000,
         };
@@ -202,14 +216,14 @@ export function photosOf(spaces: readonly Space[], groupId: string | null) {
         clients: those.map(({ client }) => client),
         /* Whether a space's photos are among these: no more, once it closed. */
         holds: (workspaceId: string) => those.some((space) => space.workspaceId === workspaceId),
-        /* Every photo there was as the page opened is in it ('whole'): with none, there are none. */
-        read: readOf(spaces, those),
+        /*
+         * How reading each of them went. Null while nothing was begun: the own drive is always one of
+         * `spaces`, so none at all isn't a library without photos.
+         */
+        read: spaces.length
+            ? those.map(({ groupId: family, read }) => ({ family: family !== null, read }))
+            : null,
     };
-}
-/* The own drive is always one of `spaces`: with none at all, nothing was begun. */
-function readOf(spaces: readonly Space[], those: readonly Space[]): Space['read'] {
-    if (!spaces.length || those.some(({ read }) => read === 'pending')) return 'pending';
-    return those.some(({ read }) => read === 'failed') ? 'failed' : 'whole';
 }
 export type Photos = ReturnType<typeof photosOf>;
 export type Photo = ReturnType<Photos['at']>;

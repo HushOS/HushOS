@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, test } from 'vitest';
-import { groupOf, libraryOf, whoseOf } from './library';
+import { groupOf, libraryOf, whoseOf, type Source, type Sources } from './library';
 
 /*
  * What the page says it has: a family asked for is never answered with one's own photos, and "No photos
@@ -8,16 +8,15 @@ import { groupOf, libraryOf, whoseOf } from './library';
  */
 
 const LEE = { id: 'lee', name: 'The Lees' };
-const read = (count: number, how: 'pending' | 'whole' | 'failed' = 'whole') => ({
-    count,
-    read: how,
-});
-const all = {
-    whose: 'yours',
-    photos: read(0),
+type Spaces = NonNullable<Sources['spaces']>;
+const own = (read: Spaces[number]['read']) => ({ family: false, read });
+const house = (read: Spaces[number]['read']) => ({ family: true, read });
+const all: Sources = {
+    list: 'read',
     familyIndex: 'whole',
-    backupFolders: 'read',
-} as const;
+    spaces: [own('whole'), house('whole')],
+    backup: 'read',
+};
 
 describe('a family’s photos', () => {
     test.each([
@@ -27,7 +26,7 @@ describe('a family’s photos', () => {
     ] as const)('are never one’s own %s', (_, known, said) => {
         const whose = whoseOf('family', known);
         // Even with photos of one's own at hand.
-        expect(libraryOf({ ...all, whose, photos: read(9) })).toBe(said);
+        expect(libraryOf(whose, 9, all).shows).toBe(said);
         expect(groupOf(whose)).not.toBeNull();
     });
     test('are the family’s once it is known, and one’s own where they were asked for', () => {
@@ -37,27 +36,87 @@ describe('a family’s photos', () => {
     });
 });
 
-describe('a page without photos', () => {
-    test('is empty only when everything was read', () => {
-        expect(libraryOf(all)).toBe('empty');
-        expect(libraryOf({ ...all, familyIndex: 'none' })).toBe('empty');
+/* Each source in every state it has, and what that is: to wait for, read, or couldn't be. */
+const STATES = {
+    list: [
+        ['waiting', 'waits'],
+        ['read', 'read'],
+        ['failed', 'failed'],
+    ],
+    familyIndex: [
+        ['none', 'read'],
+        ['pending', 'waits'],
+        ['whole', 'read'],
+        ['partial', 'failed'],
+    ],
+    spaces: [
+        // Not begun is not a drive without photos.
+        [null, 'waits'],
+        [[own('idle')], 'waits'],
+        [[own('pending'), house('failed')], 'waits'],
+        [[own('failed'), house('whole')], 'failed'],
+        [[own('whole'), house('failed')], 'failed'],
+        [[own('whole')], 'read'],
+        // A family without a folder open here.
+        [[], 'read'],
+    ],
+    backup: [
+        ['waiting', 'waits'],
+        ['read', 'read'],
+        ['failed', 'failed'],
+    ],
+} as const;
+type Row = readonly [sources: Sources, states: Record<Source, string>];
+const every: Row[] = STATES.list.flatMap(([list, a]) =>
+    STATES.familyIndex.flatMap(([familyIndex, b]) =>
+        STATES.spaces.flatMap(([spaces, c]) =>
+            STATES.backup.map(([backup, d]): Row => [
+                { list, familyIndex, spaces: spaces && [...spaces], backup },
+                { list: a, familyIndex: b, spaces: c, backup: d },
+            ]),
+        ),
+    ),
+);
+
+describe('whatever each source says', () => {
+    test('no photos is said only once all are read, that it failed only once none is waited for', () => {
+        expect(every).toHaveLength(3 * 4 * 7 * 3);
+        for (const [sources, states] of every)
+            for (const whose of ['yours', LEE] as const) {
+                const said = Object.values(states);
+                const { shows } = libraryOf(whose, 0, sources);
+                expect([sources, shows === 'loading']).toEqual([sources, said.includes('waits')]);
+                expect([sources, shows === 'empty']).toEqual([
+                    sources,
+                    said.every((state) => state === 'read'),
+                ]);
+                expect(['loading', 'empty', 'failed']).toContain(shows);
+            }
     });
-    test.each([
-        ['the drive', { photos: read(0, 'pending') }, { photos: read(0, 'failed') }],
-        ['the family', { familyIndex: 'pending' }, { familyIndex: 'partial' }],
-        ['the backup’s folders', { backupFolders: 'pending' }, { backupFolders: 'failed' }],
-    ] as const)('waits for %s, and says when it couldn’t be read', (_, waiting, failed) => {
-        for (const whose of ['yours', LEE] as const) {
-            expect(libraryOf({ ...all, whose, ...waiting })).toBe('loading');
-            expect(libraryOf({ ...all, whose, ...failed })).toBe('failed');
-        }
-        // What there is shows all the same.
-        expect(
-            libraryOf({
-                ...all,
-                ...failed,
-                photos: { ...read(1), ...('photos' in failed ? failed.photos : {}), count: 1 },
-            }),
-        ).toBe('photos');
+    test('photos show all the same, and what couldn’t be read is named, for trying that again', () => {
+        for (const [sources, states] of every)
+            for (const count of [0, 1]) {
+                const { shows, failed } = libraryOf('yours', count, sources);
+                if (count) expect(shows).toBe('photos');
+                const those = Object.keys(states).filter((of) => states[of as Source] === 'failed');
+                expect([sources, [...failed].sort()]).toEqual([sources, those.sort()]);
+            }
+    });
+});
+
+describe('a family’s folder that nothing is opening', () => {
+    const idle = { ...all, spaces: [own('whole'), house('idle')] };
+    test('is waited for until the opening of them is over, and then it failed', () => {
+        expect(libraryOf(LEE, 0, { ...idle, familyIndex: 'pending' }).shows).toBe('loading');
+        expect(libraryOf(LEE, 0, { ...idle, familyIndex: 'whole' }).shows).toBe('loading');
+        expect(libraryOf(LEE, 0, { ...idle, familyIndex: 'partial' })).toEqual({
+            shows: 'failed',
+            failed: ['familyIndex', 'spaces'],
+        });
+    });
+    test('is waited for while it is being opened again, and one’s own drive always is', () => {
+        const again = { ...all, familyIndex: 'partial' } as const;
+        expect(libraryOf(LEE, 0, { ...again, spaces: [house('pending')] }).shows).toBe('loading');
+        expect(libraryOf('yours', 0, { ...again, spaces: [own('idle')] }).shows).toBe('loading');
     });
 });

@@ -150,10 +150,11 @@ export function DateHandle({
                 onPointerCancel={release}
             >
                 <div
+                    // Unseen, it takes no click from the photo under it.
                     ref={thumb}
                     style={{ height: bar }}
                     className={cn(
-                        'absolute top-0 right-0 flex w-11 touch-none items-center justify-end pr-1.5 opacity-0 transition-opacity duration-200 group-hover/date:opacity-100 has-focus-visible:opacity-100 motion-reduce:transition-none',
+                        'pointer-events-none absolute top-0 right-0 flex w-11 touch-none items-center justify-end pr-1.5 opacity-0 transition-opacity duration-200 group-hover/date:opacity-100 has-focus-visible:opacity-100 motion-reduce:transition-none',
                         (scrolling || dragging) && 'pointer-events-auto opacity-100',
                     )}
                 >
@@ -171,7 +172,7 @@ export function DateHandle({
                     />
                     <span
                         aria-hidden="true"
-                        className="absolute right-10 rounded-full bg-primary px-4 py-2 text-sm font-semibold whitespace-nowrap text-primary-foreground"
+                        className="pointer-events-none absolute right-10 rounded-full bg-primary px-4 py-2 text-sm font-semibold whitespace-nowrap text-primary-foreground"
                     >
                         {monthName(months[now]!)}
                     </span>

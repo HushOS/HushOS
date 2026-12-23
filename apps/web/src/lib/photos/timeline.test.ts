@@ -89,13 +89,27 @@ function indexOver(photos: PhotoTable) {
     };
     return { index: index as unknown as PhotoIndex, spies: index };
 }
-type Entries = { workspaceId: string; groupId: string; client: DriveClient; searchable: boolean }[];
+type Entries = {
+    workspaceId: string;
+    groupId: string;
+    family: string | null;
+    client: DriveClient;
+    searchable: boolean;
+}[];
 
 function page(own: PhotoTable, family: PhotoTable) {
     const [mine, theirs] = [drive(), drive()];
     const indexes = { own: indexOver(own), house: indexOver(family) };
     const families: { now: Entries } = {
-        now: [{ workspaceId: 'house', groupId: 'lee', client: theirs.client, searchable: true }],
+        now: [
+            {
+                workspaceId: 'house',
+                groupId: 'lee',
+                family: 'The Lees',
+                client: theirs.client,
+                searchable: true,
+            },
+        ],
     };
     let changed = () => {};
     const spaces = createPhotoSpaces({
@@ -114,6 +128,9 @@ function page(own: PhotoTable, family: PhotoTable) {
     };
     return { spaces, stop, shown, mine, theirs, families, indexes, changed: () => changed() };
 }
+
+const readOf = (at: ReturnType<typeof page>, group: string | null) =>
+    photosOf(at.spaces.spaces(), group).read?.map(({ read }) => read);
 
 describe('whose photos', () => {
     test('yours: your own, and of the family’s only what your phone put there; the family’s: all of its own', () => {
@@ -156,7 +173,7 @@ describe('whose photos', () => {
 
     test('nobody is told there are no photos before all of them were looked at; a change then takes nothing back', () => {
         const at = page(table(), table());
-        const whole = () => photosOf(at.spaces.spaces(), null).read === 'whole';
+        const whole = () => readOf(at, null)!.every((read) => read === 'whole');
         const { own, house } = at.indexes;
         own.spies.say({ settled: true, reading: 0 });
         expect(whole()).toBe(false);
@@ -176,33 +193,50 @@ describe('whose photos', () => {
             onFamilies: () => () => {},
             openIndex: () => indexOver(table()).index,
         });
-        for (const group of [null, 'lee'])
-            expect(photosOf(spaces.spaces(), group).read).toBe('pending');
+        for (const group of [null, 'lee']) expect(photosOf(spaces.spaces(), group).read).toBeNull();
         const told = vi.fn();
         spaces.subscribe(told);
         spaces.start();
         expect(told).toHaveBeenCalled();
-        expect(photosOf(spaces.spaces(), null).read).toBe('pending');
+        expect(photosOf(spaces.spaces(), null).read).toEqual([{ family: false, read: 'pending' }]);
     });
 
     test('a drive that couldn’t be opened is told from an empty one, asked again, and forgotten once it opens', () => {
         const at = page(table(), table());
-        const read = (group: string | null) => photosOf(at.spaces.spaces(), group).read;
+        const read = (group: string | null) => readOf(at, group);
         at.indexes.own.spies.say({ settled: true, reading: 0 });
         const told = vi.fn();
         at.spaces.subscribe(told);
         at.theirs.says('failed');
         expect(told).toHaveBeenCalledTimes(1);
-        expect([read(null), read('lee')]).toEqual(['failed', 'failed']);
+        expect([read(null), read('lee')]).toEqual([['whole', 'failed'], ['failed']]);
         at.spaces.retry();
         expect(at.theirs.client.buildCatalogue).toHaveBeenCalledWith('house');
         expect(at.mine.client.buildCatalogue).not.toHaveBeenCalled();
         at.theirs.says('opening');
-        expect(read('lee')).toBe('pending');
+        expect(read('lee')).toEqual(['pending']);
         at.indexes.house.spies.say({ settled: true, reading: 0 });
         // Read once: a later pull that fails doesn't make it unknown.
         at.theirs.says('failed');
-        expect(read('lee')).toBe('whole');
+        expect(read('lee')).toEqual(['whole']);
+    });
+
+    test('a folder nothing has begun to open is told from one that is opening', () => {
+        const at = page(table(), table());
+        at.theirs.says('idle');
+        expect(readOf(at, 'lee')).toEqual(['idle']);
+        at.theirs.says('pulling');
+        expect(readOf(at, 'lee')).toEqual(['pending']);
+    });
+
+    test('a family’s photo knows whose it is by its own folder', () => {
+        const at = page(table([1, PHOTO_SHOWN]), table([2, PHOTO_SHOWN | PHOTO_OWN]));
+        const photos = photosOf(at.spaces.spaces(), null);
+        const said = [photos.at(0), photos.at(1)].map(({ groupId, family }) => [groupId, family]);
+        expect(said).toEqual([
+            [null, null],
+            ['lee', 'The Lees'],
+        ]);
     });
 
     test('where the phones back up, once known, is asked of every index', () => {
