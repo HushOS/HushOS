@@ -81,6 +81,8 @@ struct BackupStatusView: View {
     let press: BackupPresses
     var actions: [BackupAction] = []
     var onClose: () -> Void = {}
+    /* Grows with the mark, which grows with the text. */
+    @ScaledMetric(relativeTo: .title3) private var mark = 30
 
     var body: some View {
         List {
@@ -110,7 +112,7 @@ struct BackupStatusView: View {
 
     private var status: some View {
         HStack(alignment: .top, spacing: Alpine.Space.s3) {
-            Image(systemName: card.mark.symbol).font(.title3).foregroundStyle(card.mark == .full ? Alpine.danger : Alpine.primary).frame(width: 30)
+            Image(systemName: card.mark.symbol).font(.title3).foregroundStyle(card.mark == .full ? Alpine.danger : Alpine.primary).frame(width: mark)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(card.title).font(.headline).foregroundStyle(Alpine.ink)
@@ -128,6 +130,7 @@ struct BackupFolderView: View {
     let onOpen: (BackupFolder) -> Void
     let onNew: () -> Void
     let onUse: () -> Void
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         List {
@@ -138,8 +141,12 @@ struct BackupFolderView: View {
                 if !group.folders.isEmpty {
                     Section {
                         ForEach(group.folders) { folder in
-                            Button { onOpen(folder) } label: { row(folder) }.buttonStyle(.plain).disabled(!folder.takes)
-                                .accessibilityAddTraits(folder.picked ? .isSelected : []).itemRow()
+                            // One that only opens to look at is no button: a disabled one would be greyed a second time.
+                            Group {
+                                if folder.takes { Button { onOpen(folder) } label: { row(folder) }.buttonStyle(.plain).accessibilityAddTraits(folder.picked ? .isSelected : []) }
+                                else { row(folder).accessibilityElement(children: .combine) }
+                            }
+                            .itemRow()
                         }
                     } header: {
                         if let title = group.title { SectionTitle(title) }
@@ -164,18 +171,22 @@ struct BackupFolderView: View {
         HStack(spacing: Alpine.Space.s3) {
             FolderGlyph().frame(width: Theme.mark * 0.9, height: Theme.mark * 0.9 * 46 / 56).frame(width: Theme.mark, height: Theme.mark).opacity(folder.takes ? 1 : 0.45)
             VStack(alignment: .leading, spacing: 2) {
-                Text(folder.name).font(Theme.Text.body).foregroundStyle(folder.takes ? Alpine.ink : Alpine.inkMuted).lineLimit(1)
+                Text(folder.name).font(Theme.Text.body).foregroundStyle(folder.takes ? Alpine.ink : Alpine.inkMuted).lineLimit(size.isAccessibilitySize ? 2 : 1)
                 if let also = folder.also { Text("Also used by \(also)").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted) }
+                if !folder.takes, size.isAccessibilitySize { viewOnly }
             }
+            .padding(.vertical, Alpine.Space.s1)
             Spacer(minLength: 0)
-            if !folder.takes { Text("View only").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted) }
+            if !folder.takes { if !size.isAccessibilitySize { viewOnly } }
             // The row says that it is the one; the mark only shows it.
             else if folder.picked { Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(Alpine.primary).accessibilityHidden(true) }
-            else { Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted).accessibilityHidden(true) }
+            else { SettingsArrow(symbol: "chevron.right") }
         }
         .frame(minHeight: Theme.row)
         .contentShape(Rectangle())
     }
+
+    private var viewOnly: some View { Text("View only").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted) }
 }
 
 /* Everyone who can open the folder new photos go to. */
@@ -198,8 +209,19 @@ struct BackupOlderView: View {
     let photos: Int
     let onAll: () -> Void
     let onNew: () -> Void
+    /* The sheet is as tall as what it says, at every text size; past the screen's height it scrolls. */
+    @State private var height: CGFloat = 260
 
     var body: some View {
+        ScrollView {
+            question.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .background(Alpine.ground)
+        .presentationDetents([.height(height)])
+    }
+
+    private var question: some View {
         VStack(spacing: Alpine.Space.s3) {
             Text(BackupWords.older(photos)).font(.title3.weight(.bold)).foregroundStyle(Alpine.ink).accessibilityAddTraits(.isHeader)
             Text("Some may be photos you deleted there.").foregroundStyle(Alpine.inkMuted).padding(.bottom, Alpine.Space.s2)
@@ -207,7 +229,8 @@ struct BackupOlderView: View {
             Button(action: onNew) { Text("Only new ones").frame(maxWidth: .infinity) }.buttonStyle(SecondaryCapsuleStyle())
         }
         .multilineTextAlignment(.center)
-        .padding(Alpine.Space.s6)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, Alpine.Space.s6).padding(.top, Alpine.Space.s8).padding(.bottom, Alpine.Space.s4)
     }
 }
 
