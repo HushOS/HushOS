@@ -1,0 +1,23 @@
+apps/web/src/lib/api/client-floors.test.ts
+  s_4677cab5ae2f49::t_6281aa7c650b1c 15,17
+apps/web/src/lib/api/client-floors.ts
+  s_4677cab5ae2f49::t_7e1696057c252c 10,13
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_704c830c2e490f 1756
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "93bb76488c398aaa4d7011640a1a403b0c7441df",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}

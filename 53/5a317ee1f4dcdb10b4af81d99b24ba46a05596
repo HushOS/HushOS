@@ -1,0 +1,31 @@
+packages/crypto/src/groups/rotation-records.ts
+  s_53a3f33e2f60ea::t_53b5c75cd342f6 945-946,955,959
+packages/db/test/history-device.ts
+  s_7196eed3c16847::t_e91f56c8c0c425 5,121-127,222-228,290
+packages/drive/src/client.past-keys.test.ts
+  s_7196eed3c16847::t_67f861d5ee7549 22,415-422,430,440-442
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "535a317ee1f4dcdb10b4af81d99b24ba46a05596",
+  "prompts": {},
+  "sessions": {
+    "s_53a3f33e2f60ea": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "02abd143-4565-4920-b34f-0acf9ebeead5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_7196eed3c16847": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a1b7-b2c8-7060-acfa-752d1bee9b4b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}

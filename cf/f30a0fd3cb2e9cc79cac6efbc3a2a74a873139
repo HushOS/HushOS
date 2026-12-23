@@ -1,0 +1,65 @@
+crates/hushos-core/fixtures/history-cases.json
+  s_d964855314f824::t_c5f962f1ca7709 453,457-458,470,474-475,487,491-509,521,533,545,557,569,583-594
+crates/hushos-core/fixtures/sizes.json
+  s_4677cab5ae2f49::t_e722e7254cccb9 56
+crates/hushos-core/src/drive/history.rs
+  s_4677cab5ae2f49::t_09703b7792c514 210-212,218,231,233,263-270
+crates/hushos-core/src/primitives/sizes.rs
+  s_4677cab5ae2f49::t_e99cc682483296 111
+crates/hushos-core/tests/history_cases.rs
+  s_4677cab5ae2f49::t_939be15d9ed388 150,153,168-169,172-177
+docs/version-history-design.md
+  s_4677cab5ae2f49::t_24df2b3c869b57 187-189,223,228-229
+packages/crypto/scripts/history-cases.ts
+  s_4677cab5ae2f49::t_76eabd8530b948 224,247,254,256,258-260,264-267,270,282
+packages/crypto/src/drive/history.test.ts
+  s_4677cab5ae2f49::t_c8c469b9c37119 65,140,144,147,159,162,166
+packages/crypto/src/drive/history.ts
+  s_4677cab5ae2f49::t_19d5608d1b1039 16-17,27-28,229-232,237,260,262,307
+packages/crypto/src/drive/ring.test.ts
+  s_4677cab5ae2f49::t_7550eac50ccf52 53-54,66-67,126-131
+packages/crypto/src/drive/ring.ts
+  s_4677cab5ae2f49::t_dec2f9394c6c0f 163,209-214
+packages/crypto/src/groups/rotation-records.ts
+  s_4677cab5ae2f49::t_2504e6dc330dbe 945,954,958
+packages/crypto/src/primitives/sizes.ts
+  s_4677cab5ae2f49::t_8efbb6a7e0ee19 152
+packages/db/drizzle/20261223050822_past_keys/migration.sql
+  s_4677cab5ae2f49::t_effae49e3e87a7 26,37
+packages/db/drizzle/20261223050822_past_keys/snapshot.json
+  s_4677cab5ae2f49::t_906d5c4b4a15aa 738,758
+packages/db/src/history.test.ts
+  s_4677cab5ae2f49::t_270794b33f92f5 508,552-556,562-563,570,662-752,780
+packages/db/src/kept-repair.ts
+  s_4677cab5ae2f49::t_aaee2e163e1d83 15,847-848,882
+packages/db/src/kept.ts
+  s_4677cab5ae2f49::t_35c81b183cc6af 430-442
+packages/db/test/history-device.ts
+  s_4677cab5ae2f49::t_e1b2a261d250ee 197-198,204,210-214
+packages/drive/src/client.past-keys.test.ts
+  s_4677cab5ae2f49::t_9ba948f363e0d0 29,386-387,397-417,419,427-462
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cff30a0fd3cb2e9cc79cac6efbc3a2a74a873139",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_d964855314f824": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a183-3625-7152-933f-96ddb1d4e1df",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
