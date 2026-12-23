@@ -6819,7 +6819,8 @@ export async function updateLink(input: {
         const chain = await walk(tx, link.nodeId);
         if (!chain || chain.purged) return { status: 'not-found' as const };
         // The note is under none of the item's keys, so neither its state nor its epoch holds it up.
-        const noteAlone = !input.seal && input.expiresAt === undefined;
+        const nothing = !input.seal && input.expiresAt === undefined;
+        const noteAlone = nothing && input.noteEnvelope !== undefined;
         if (!noteAlone && (await inFrozen(tx, link.nodeId))) return { status: 'frozen' as const };
         // Every app names the epoch the link is sealed under, as it was served. A link a key change
         // left behind (linkOpens) takes an end date under its own, but no new seal: a password's
@@ -6827,6 +6828,14 @@ export async function updateLink(input: {
         if (!noteAlone && link.keyEpoch !== input.keyEpoch) return { status: 'stale' as const };
         if (input.seal && link.keyEpoch !== chain.node.key_epoch)
             return { status: 'stale' as const };
+        // Saved as it was: the form sends that too.
+        if (nothing && !noteAlone) {
+            const [same] = await tx
+                .select(managedLinkColumns)
+                .from(driveLinks)
+                .where(eq(driveLinks.id, link.id));
+            return { status: 'ok' as const, link: same!, changeSeq: null };
+        }
         const changeSeq = input.seal ? await nextChangeSeq(tx, input.workspaceId) : null;
         if (changeSeq !== null) await sealedOnNode(tx, link.nodeId, changeSeq);
         const [row] = await tx

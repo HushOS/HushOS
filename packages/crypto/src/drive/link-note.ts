@@ -84,7 +84,10 @@ export async function sealLinkNote(
     }
 }
 
-/* The note, or UnopenedError: sealed for another link or account, changed, or not a note's text. */
+/*
+ * The note, or UnopenedError: sealed for another link or account, changed, or not a note's text. An id
+ * that is none is a wrong call, not a note that doesn't open.
+ */
 export async function openLinkNote(
     envelope: Uint8Array,
     settingsKey: Uint8Array<ArrayBuffer>,
@@ -92,15 +95,11 @@ export async function openLinkNote(
 ) {
     const refused = () => new UnopenedError(UNREADABLE);
     if (envelope.length !== SIZES.linkNote) throw refused();
+    const about = context(ctx);
     const key = await sealingKey(settingsKey);
     let plaintext: Uint8Array | undefined;
     try {
-        plaintext = await decryptKey(
-            envelope.subarray(24),
-            key,
-            envelope.subarray(0, 24),
-            context(ctx),
-        );
+        plaintext = await decryptKey(envelope.subarray(24), key, envelope.subarray(0, 24), about);
         const note = unpackShortText(plaintext);
         if (!note || !showableShortText(note, LINK_NOTE_MAX_CHARACTERS)) throw refused();
         return note;

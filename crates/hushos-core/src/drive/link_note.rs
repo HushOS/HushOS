@@ -81,7 +81,8 @@ pub fn link_note_seal(settings_key: Vec<u8>, ctx: LinkNoteContext, typed: String
     seal(sealing_key(&settings_key)?.as_slice(), &pack_short_text(&note), &context(&ctx)?)
 }
 
-/// The note, or `Sealed`: sealed for another link or account, changed, or not a note's text.
+/// The note, or `Sealed`: sealed for another link or account, changed, or not a note's text. An
+/// id that is none is `Input`.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn link_note_open(settings_key: Vec<u8>, ctx: LinkNoteContext, envelope: Vec<u8>) -> CoreResult<String> {
     let settings_key = Zeroizing::new(settings_key);
@@ -89,8 +90,9 @@ pub fn link_note_open(settings_key: Vec<u8>, ctx: LinkNoteContext, envelope: Vec
     if envelope.len() != LINK_NOTE {
         return Err(unreadable());
     }
+    let about = context(&ctx)?;
     let key = sealing_key(&settings_key)?;
-    let body = Zeroizing::new(open(key.as_slice(), &envelope, &context(&ctx)?).map_err(|_| unreadable())?);
+    let body = Zeroizing::new(open(key.as_slice(), &envelope, &about).map_err(|_| unreadable())?);
     unpack_short_text(&body)
         .filter(|note| !note.is_empty() && showable_short_text(note, LINK_NOTE_MAX_CHARACTERS))
         .map(|note| note.to_string())
@@ -144,6 +146,20 @@ mod tests {
         for case in shared["refused"].as_array().unwrap() {
             let opened = link_note_open(key.clone(), ctx.clone(), bytes(&case["envelope"]));
             assert!(matches!(opened, Err(CoreError::Sealed(_))), "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn an_id_that_is_none_is_a_wrong_call_as_on_the_web() {
+        let shared = shared();
+        let (key, envelope) = (bytes(&shared["settingsKey"]), bytes(&shared["web"]["envelope"]));
+        for case in shared["badIds"].as_array().unwrap() {
+            let mut with = shared.clone();
+            for (field, id) in case["ctx"].as_object().unwrap() {
+                with["ctx"][field] = id.clone();
+            }
+            let opened = link_note_open(key.clone(), context_of(&with), envelope.clone());
+            assert!(matches!(opened, Err(CoreError::Input(_))), "{}", case["name"]);
         }
     }
 

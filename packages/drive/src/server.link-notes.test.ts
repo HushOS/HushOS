@@ -18,6 +18,13 @@ vi.mock('./storage', () => ({ objectKey: () => '', primaryStore: () => ({}) }));
 
 const ADDRESS = '203.0.113.7';
 const sealed = () => randomBytes(442).toString('base64url');
+/* That an answer has the note nowhere: neither a field for one nor the note itself. */
+function withoutNote(answer: unknown, note: string) {
+    const said = JSON.stringify(answer);
+    expect(said).not.toContain(note);
+    // Field names alone: what else is sealed is random, and may spell anything.
+    expect(said.match(/"\w+":/g)?.filter((name) => /note/i.test(name))).toEqual([]);
+}
 beforeEach(resetDatabase);
 afterAll(closeDatabase);
 
@@ -62,13 +69,14 @@ describe('on a link in My files', () => {
 
     test('whoever opens the link is served no trace of it', async () => {
         const { shared, token, change } = await noted();
-        await change({ noteEnvelope: sealed() });
+        const note = sealed();
+        await change({ noteEnvelope: note });
         const answers = [
             await server.openLink(token, ADDRESS),
             await server.linkChildren(token, ADDRESS, shared.id),
         ];
         expect(answers[0]).toMatchObject({ node: { id: shared.id } });
-        expect(JSON.stringify(answers)).not.toMatch(/note/i);
+        withoutNote(answers, note);
     });
 
     test('an app that knows no notes changes the password and the end date, and it stays', async () => {
@@ -102,6 +110,27 @@ describe('on a link in My files', () => {
             ),
         ).toMatchObject({ status: 409 });
         expect(await stored(id)).toBe(note);
+    });
+
+    test('a form saved as it was changes nothing, and still says when the link did', async () => {
+        const { shared, at, id, keyEpoch, change } = await noted();
+        const later = new Date(Date.now() + 86_400_000).toISOString();
+        await change({ expiresAt: later, noteEnvelope: sealed() });
+        const [before] = (await server.listNodeLinks(...at, shared.id)).links;
+        expect((await change({})).link).toEqual(before);
+        expect(await refusal(server.updateLink(...at, id, { keyEpoch: keyEpoch + 5 }))).toEqual({
+            status: 409,
+            code: 'stale',
+        });
+        // As a key change leaves an item no key opens.
+        await db.$client.query(
+            `insert into drive_kept_keys
+                (node_id, replaced_seq, workspace_id, key_envelope, key_epoch, parent_id,
+                 parent_key_epoch, by_other, repaired, frozen)
+             values ($1, 1, $2, $3, $4, $5, 1, false, false, true)`,
+            [shared.id, at[1], randomBytes(72), shared.keyEpoch, shared.parentId],
+        );
+        expect(await refusal(change({}))).toMatchObject({ code: 'frozen' });
     });
 
     test('any other length is refused: it would tell a long note from a short one', async () => {
@@ -177,7 +206,7 @@ describe('on a link in a family folder', () => {
         expect(answers.links).toHaveLength(1);
         expect(answers.family!.links).toHaveLength(1);
         expect(answers.work.nodes.flatMap(({ links }) => links)).toHaveLength(1);
-        expect(JSON.stringify([changed, answers])).not.toMatch(/note/i);
+        withoutNote([changed, answers], note);
         expect(await stored(made.id)).toBe(note);
     });
 

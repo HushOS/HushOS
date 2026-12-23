@@ -115,5 +115,16 @@
             "name": "one character too long",
             "envelope": "xSBSl8nMSTyYX6A5R01GyS6mDOCTYQDbNvyN21VUlLaa6FC3iSqT0uuY3DinWKwD_Bx_rPfZqElnm4-woHA1fTkt1qSyc88XG13s7fT8v7a7TNjSCMwqVFAOBqP3qnDJ7GuEf7lz2H7JJhSc4wi7nEwUfE8CiJKoMF522BhAnLDhVRDR9Z52DDeafKqvKmiCQ4AwrtliGorvQP_ezYuK7dFOO-pWXvwXaYrve8kTDcP5FAhyDn-PScgzwHjmFSUM39tEADQgkGhoDi1ptlmVpIQnbvsWGqTWQcOvIEhq0ErLcG-dlkTqc85Wmkex2A_HJ3B8vKvYuZ-tIsGQfqBsi6Fzrcg_3gQgvcFfuE0bRYVe8XP2x5yeE_OIy3zvWapKEWDNduJgZ-uPv-w9egEbSicBW0Meg5s4l-ugch5zGg7MADvWfHF9_ukNy2AgzOfAg20riY7jMaUdAjJKdDZh2IsR1sfLvtKJvlof6A6Tb25B_y7vwVDi31Gafe8b0tCXbiGGvAcXGaD4tIskIQBeKkZSv_XMstjX_ThsOjKnJX2MTrcPxYKg7LEB3XD8D4bWEWfGtVlJsnkDWQ"
         }
+    ],
+    "badIds": [
+        {
+            "name": "a link id cut short",
+            "ctx": { "linkId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb" }
+        },
+        { "name": "no workspace id", "ctx": { "workspaceId": "" } },
+        {
+            "name": "an account id that is no hex",
+            "ctx": { "userId": "6b1a3f0e-2c4d-4e5f-8a9b-0c1d2e3f4a5g" }
+        }
     ]
 }

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { cleanLinkNote, openLinkNote, sealLinkNote } from './link-note';
+import { UnopenedError } from '../primitives/errors';
 import { decode } from '../primitives/keys';
 import shared from '../../../../crates/hushos-core/fixtures/link-notes.json';
 
@@ -32,9 +33,14 @@ describe('a link’s private note', () => {
     });
 
     test.each(shared.refused)('refuses a body that is no note: $name', async ({ envelope }) => {
-        await expect(openLinkNote(decode(envelope), key, ctx)).rejects.toThrow(
-            'could not be opened',
-        );
+        await expect(openLinkNote(decode(envelope), key, ctx)).rejects.toThrow(UnopenedError);
+    });
+
+    test.each(shared.badIds)('says a wrong call is one: $name', async ({ ctx: wrong }) => {
+        const opened = openLinkNote(decode(shared.web.envelope), key, { ...ctx, ...wrong });
+        const error = await opened.catch((caught: unknown) => caught);
+        expect(error).toMatchObject({ message: expect.stringMatching(/^Invalid .* id\.$/) });
+        expect(error).not.toBeInstanceOf(UnopenedError);
     });
 
     test('opens for its maker and its link only', async () => {
