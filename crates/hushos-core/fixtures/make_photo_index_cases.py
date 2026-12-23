@@ -1,0 +1,310 @@
+"""Writes photo-index-cases.json: the photo index worked out by a third implementation.
+
+The format and the rules are in photo-index-cases.md. Every expected answer about the timeline is
+stated here by hand; the bytes are put together here, and the cipher is make_photo_cases.py's. Python's
+standard library only:
+
+    bun run --cwd packages/crypto fixtures:photo-index
+"""
+
+import hashlib
+import json
+import pathlib
+import struct
+
+from make_photo_cases import b64, compact, hkdf32, xchacha20poly1305
+
+STEP = 64 * 1024
+USER = "11111111-1111-4111-8111-111111111111"
+SPACE = "22222222-2222-4222-8222-222222222222"
+ROOT = bytes(range(32))
+NONCE = bytes(range(0x40, 0x58))
+PAIR = "5f4e3d2c1b0a99887766554433221100"
+OTHER_PAIR = "00112233445566778899aabbccddeeff"
+JUNE = 1718390520000  # 14 June 2024, 18:42 by the clock there
+
+KINDS = {"picture": 2, "video": 3}
+TIMES = ["unknown", "none", "local", "local-no-offset", "utc"]
+PLACES = ["unknown", "none", "at"]
+PAIRS = ["unknown", "none", "live-still", "live-video", "raw", "raw-jpeg"]
+
+
+def photo_id(n):
+    return f"a0000000-0000-4000-8000-{n:012d}"
+
+
+def raw(text):
+    return bytes.fromhex(text.replace("-", ""))
+
+
+def entry(n=1, **said):
+    return {
+        "id": photo_id(n),
+        "versionId": f"b0000000-0000-4000-8000-{n:012d}",
+        "detailsVersion": 1,
+        "kind": "picture",
+        "marks": 1,
+        "taken": {"state": "local-no-offset", "at": JUNE},
+        "place": {"state": "unknown"},
+        "lengthMs": None,
+        "pair": {"state": "unknown"},
+        **said,
+    }
+
+
+def packed(e):
+    taken, place, pair = e["taken"], e["place"], e["pair"]
+    out = raw(e["id"]) + raw(e["versionId"])
+    out += struct.pack(">IBBBB", e["detailsVersion"], KINDS[e["kind"]], e["marks"], TIMES.index(taken["state"]), PLACES.index(place["state"]))
+    out += struct.pack(">qhBB", taken["at"], taken.get("offsetMinutes", 0), PAIRS.index(pair["state"]), 0)
+    out += struct.pack(">iiI", place.get("latitudeE6", 0), place.get("longitudeE6", 0), e["lengthMs"] or 0)
+    out += raw(pair["id"]) if "id" in pair else bytes(16)
+    assert len(out) == 80
+    return out
+
+
+def body(entries, earlier=0):
+    out = struct.pack(">B3xIB7x", 1, len(entries), earlier) + b"".join(packed(e) for e in entries)
+    return out + bytes(-len(out) % STEP)
+
+
+def sealed(plain, user=USER, space=SPACE):
+    key = hkdf32(ROOT, compact(["hushos/photo-index/v1", user, space]))
+    about = compact(["hushos/photo-index", 1, user, space])
+    return b"\x01" + NONCE + xchacha20poly1305(key, NONCE, plain, about)
+
+
+ENTRIES = [
+    ("everything at once", entry(1, detailsVersion=4294967295, marks=15, taken={"state": "local", "at": JUNE, "offsetMinutes": 60}, place={"state": "at", "latitudeE6": 38711900, "longitudeE6": -9130400}, pair={"state": "live-still", "id": PAIR})),
+    ("nothing but when it was changed", entry(2, marks=0, taken={"state": "unknown", "at": 1734000000123})),
+    ("before 1970, west by its clock, at the edges of the map", entry(3, taken={"state": "local", "at": -86400000, "offsetMinutes": -570}, place={"state": "at", "latitudeE6": -90000000, "longitudeE6": 180000000}, pair={"state": "raw", "id": PAIR})),
+    ("read, and it has neither time nor place, and is no half of anything", entry(4, taken={"state": "none", "at": 0}, place={"state": "none"}, pair={"state": "none"})),
+    ("a video, its moment in UTC, as long as can be said", entry(5, kind="video", taken={"state": "utc", "at": JUNE}, lengthMs=4294967295, pair={"state": "live-video", "id": PAIR})),
+]
+
+FULL = [e for _, e in ENTRIES]
+MANY = [entry(n) for n in range(1, 820)]
+index = []
+for name, entries, earlier in [
+    ("no photos", [], 0),
+    ("five", FULL, 0),
+    ("five, made with two earlier keys", FULL, 2),
+    ("819, the most that go into one step", MANY[:819], 0),
+    ("820, the first of the next", [*MANY, entry(820)], 0),
+]:
+    plain = body(entries, earlier)
+    index.append({
+        "name": name,
+        "count": len(entries),
+        "earlierKeys": earlier,
+        **({"entries": entries} if len(entries) < 10 else {"ids": [entries[0]["id"], entries[-1]["id"]]}),
+        "bytes": len(plain),
+        "bodySha256": hashlib.sha256(plain).hexdigest(),
+        "sealedSha256": hashlib.sha256(sealed(plain)).hexdigest(),
+    })
+
+# A file in the tree, and what its entry says. `said`: its opened `photo` value.
+UNKNOWN = {"kind": "unknown", "edited": False, "taken": {"state": "unknown"}, "place": {"state": "unknown"}, "lengthMs": None, "pair": {"state": "unknown"}, "fingerprint": None}
+
+
+def file(n=1, **has):
+    return {"id": photo_id(n), "versionId": f"b0000000-0000-4000-8000-{n:012d}", "detailsVersion": 3, "kind": "picture", "changedAt": 1734000000000, "thumbnail": False, "said": None, **has}
+
+
+def of(n=1, **says):
+    return entry(n, **{"detailsVersion": 3, "marks": 0, "taken": {"state": "unknown", "at": 1734000000000}, **says})
+
+
+files = [
+    {"name": "no value: it stands at the day it was changed", "file": file(thumbnail=True), "entry": of(marks=2)},
+    {
+        "name": "this account's own value, all of it",
+        "file": file(thumbnail=True, said={"own": True, "details": {**UNKNOWN, "kind": "picture", "edited": True, "taken": {"state": "local", "at": JUNE, "offsetMinutes": 60}, "place": {"state": "none"}, "pair": {"state": "raw-jpeg", "id": PAIR}, "fingerprint": "A" * 43}}),
+        "entry": of(marks=2 | 4 | 8, taken={"state": "local", "at": JUNE, "offsetMinutes": 60}, place={"state": "none"}, pair={"state": "raw-jpeg", "id": PAIR}),
+    },
+    {
+        "name": "somebody else's: the same, and not one's own",
+        "file": file(said={"own": False, "details": {**UNKNOWN, "taken": {"state": "utc", "at": JUNE}}}),
+        "entry": of(taken={"state": "utc", "at": JUNE}),
+    },
+    {
+        "name": "read, and it has no time: not the same as never read",
+        "file": file(said={"own": True, "details": {**UNKNOWN, "taken": {"state": "none"}}}),
+        "entry": of(marks=8, taken={"state": "none", "at": 1734000000000}),
+    },
+    {
+        "name": "a length is a video's alone",
+        "file": file(said={"own": False, "details": {**UNKNOWN, "lengthMs": 5000}}),
+        "entry": of(),
+    },
+    {
+        "name": "a video's length",
+        "file": file(kind="video", said={"own": False, "details": {**UNKNOWN, "lengthMs": 5000}}),
+        "entry": of(kind="video", lengthMs=5000),
+    },
+]
+
+DATED = {"state": "local-no-offset", "at": JUNE}
+UNDATED = {"state": "none", "at": 1734000000000}
+
+
+# name, type, taken, kind, pair, folder, below a backup folder, whether it is in the timeline
+# `later`: byte 38 as a later app would write it, a state nobody here knows
+def stands(name, mime, shown, taken=UNDATED, kind="picture", pair=None, folder="c", backed=False, later=None):
+    return {
+        **({"laterTime": later} if later else {}),
+        "standing": {"name": name, "mime": mime, "folderId": f"c0000000-0000-4000-8000-{ord(folder):012d}", "backedUp": backed},
+        "entry": {"kind": kind, "taken": taken, "pair": pair or {"state": "none"}},
+        "shown": shown,
+    }
+
+
+half = lambda state, pair_id=PAIR: {"state": state, "id": pair_id}
+shown = [
+    {
+        "name": "JPEG, HEIC, RAW and videos are always in; drawings only with a date, or in a backup",
+        "photos": [
+            stands("IMG_1.JPG", "image/jpeg", True),
+            stands("IMG_2.HEIC", None, True),
+            stands("IMG_3.dng", "image/x-adobe-dng", True),
+            stands("no name of a type", "image/heif", True),
+            stands("clip.mov", "video/quicktime", True, kind="video"),
+            stands("logo.png", "image/png", False),
+            stands("LOGO.PNG", None, False),
+            stands("a drawing", "image/webp", False),
+            stands("icon.svg", "image/svg+xml", False),
+            stands("scan.tiff", None, False),
+            stands("unread.gif", None, False, taken={"state": "unknown", "at": JUNE}),
+            stands("screenshot.png", "image/png", True, taken=DATED),
+            stands("in utc.webp", None, True, taken={"state": "utc", "at": JUNE}),
+            stands("backed up.png", "image/png", True, backed=True),
+        ],
+    },
+    {
+        "name": "only the formats a camera writes go without a date; one nobody has heard of doesn't",
+        "photos": [
+            stands("one.jfif", None, True),
+            stands("two.hif", None, True),
+            stands("three.CR3", None, True),
+            stands("no name of a type", "image/x-nikon-nef", True),
+            stands("no name of a type either", "IMAGE/JPEG", True),
+            stands("diagram.xbm", "image/x-xbitmap", False),
+            stands("next.jxl", "image/jxl", False),
+            stands("later.xyz", "image/x-something-new", False),
+            stands("nothing known", "image/", False),
+            stands("dated.xyz", "image/x-something-new", True, taken=DATED),
+        ],
+    },
+    {
+        "name": "a time in a state of a later app is none",
+        "photos": [
+            stands("next.png", None, False, taken=DATED, later=5),
+            stands("last.png", None, False, taken=DATED, later=255),
+            stands("next.jpg", None, True, taken=DATED, later=5),
+            stands("backed up.png", None, True, taken=DATED, later=5, backed=True),
+        ],
+    },
+    {
+        "name": "one picture stands for a pair, in one folder",
+        "photos": [
+            stands("IMG_1.HEIC", None, True, pair=half("live-still")),
+            stands("IMG_1.MOV", None, False, kind="video", pair=half("live-video")),
+            stands("DSC_1.NEF", None, False, pair=half("raw", OTHER_PAIR)),
+            stands("DSC_1.JPG", None, True, pair=half("raw-jpeg", OTHER_PAIR)),
+            stands("alone.MOV", None, True, kind="video", pair=half("live-video"), folder="d"),
+            stands("alone.NEF", None, True, pair=half("raw"), folder="d"),
+        ],
+    },
+    {
+        "name": "a pair's id on the wrong halves hides nothing",
+        "photos": [
+            stands("one.HEIC", None, True, pair=half("live-still")),
+            stands("two.HEIC", None, True, pair=half("live-still")),
+            stands("three.NEF", None, True, pair=half("raw")),
+            stands("four.JPG", None, True, pair=half("raw-jpeg", OTHER_PAIR)),
+        ],
+    },
+]
+
+
+# id, what it says of its time, marks
+def at(n, taken, marks=1):
+    return {"id": photo_id(n), "taken": taken, "marks": marks}
+
+
+local = lambda ms, offset=0: {"state": "local", "at": ms, "offsetMinutes": offset}
+MAY_31_2330_UTC = 1717198200000
+timeline = [
+    {
+        "name": "by the clock where it was taken; a moment alone, and a day of change, by this device's",
+        "zone": [[None, 120]],
+        "indexes": [{"wanted": 1, "photos": [
+            at(1, local(MAY_31_2330_UTC, 540)),
+            at(2, {"state": "utc", "at": MAY_31_2330_UTC}),
+            at(3, {"state": "unknown", "at": MAY_31_2330_UTC + 1000}),
+            at(4, {"state": "local-no-offset", "at": MAY_31_2330_UTC + 60000}),
+        ]}],
+        "order": [3, 2, 4, 1],
+        "months": [{"year": 2024, "month": 6, "first": 0, "count": 2}, {"year": 2024, "month": 5, "first": 2, "count": 2}],
+    },
+    {
+        "name": "this device's clock as it was then: summer time ends in between",
+        # Lisbon: UTC+1 until 27 October 2024, 01:00 UTC.
+        "zone": [[None, 60], [1729990800000, 0]],
+        "indexes": [{"wanted": 1, "photos": [
+            at(1, {"state": "utc", "at": 1729990740000}),
+            at(2, {"state": "utc", "at": 1729990860000}),
+        ]}],
+        "order": [1, 2],
+        "months": [{"year": 2024, "month": 10, "first": 0, "count": 2}],
+    },
+    {
+        "name": "taken in one moment: by id, the lowest first",
+        "zone": [[None, 0]],
+        "indexes": [{"wanted": 1, "photos": [at(3, local(JUNE)), at(1, local(JUNE)), at(2, local(JUNE))]}],
+        "order": [1, 2, 3],
+        "months": [{"year": 2024, "month": 6, "first": 0, "count": 3}],
+    },
+    {
+        "name": "Yours: all of one's own drive that is shown, and of the family's what is one's own",
+        "zone": [[None, 0]],
+        "indexes": [
+            {"wanted": 1, "photos": [at(1, local(JUNE), 1), at(2, local(JUNE + 1), 2)]},
+            {"wanted": 9, "photos": [at(3, local(JUNE + 2), 9), at(4, local(JUNE + 3), 1), at(5, local(JUNE + 4), 8)]},
+        ],
+        "order": [3, 1],
+        "months": [{"year": 2024, "month": 6, "first": 0, "count": 2}],
+    },
+    {
+        "name": "months without photos aren't there, whatever the years between",
+        "zone": [[None, 0]],
+        "indexes": [{"wanted": 1, "photos": [
+            at(1, local(1704067200000)),  # 1 January 2024, 00:00
+            at(2, local(1704067199999)),  # a millisecond before
+            at(3, local(-2177452800000)),  # 1 January 1901
+            at(4, local(-62125920000000)),  # 23 April of the year 1
+        ]}],
+        "order": [1, 2, 3, 4],
+        "months": [
+            {"year": 2024, "month": 1, "first": 0, "count": 1},
+            {"year": 2023, "month": 12, "first": 1, "count": 1},
+            {"year": 1901, "month": 1, "first": 2, "count": 1},
+            {"year": 1, "month": 4, "first": 3, "count": 1},
+        ],
+    },
+    {"name": "nothing", "zone": [[None, 0]], "indexes": [{"wanted": 1, "photos": []}], "order": [], "months": []},
+]
+
+out = {
+    "about": "Written by make_photo_index_cases.py; photo-index-cases.md says what each part is.",
+    "root": b64(ROOT),
+    "userId": USER,
+    "workspaceId": SPACE,
+    "nonce": b64(NONCE),
+    "entries": [{"name": name, "entry": e, "hex": packed(e).hex()} for name, e in ENTRIES],
+    "index": index,
+    "files": files,
+    "shown": shown,
+    "timeline": timeline,
+}
+pathlib.Path(__file__).with_name("photo-index-cases.json").write_text(json.dumps(out, indent=4) + "\n")

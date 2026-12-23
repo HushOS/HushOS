@@ -15,13 +15,23 @@ import {
     createIdentity,
     openIdentityEncryptionKey,
     openIdentityKemKey,
+    openIdentitySigningKey,
     publicIdentity,
     verifySuccessionConsent,
     type IdentityEnvelope,
     type SuccessionLink,
 } from './account/identity';
 import { publicIdentityV3, upgradeToV3 } from './account/identity-v3';
-import { CONTENT_SUITE, openNodeKey, wrapNodeKey, wrapPreviousRootKey } from './drive/drive';
+import {
+    CONTENT_SUITE,
+    generateKey,
+    openNodeKey,
+    sealMetadata,
+    sealVersion,
+    wrapNodeKey,
+    wrapPreviousRootKey,
+} from './drive/drive';
+import { historyKeyId, openHistoryEntry, signHistoryList } from './drive/history';
 import { decode, encode } from './primitives/keys';
 import { keyCommitment, type GroupPin } from './trust/pins';
 import {
@@ -3854,6 +3864,217 @@ describe('group verdicts', () => {
         ).toBe(true);
         // Nor does the walk depend on who the family's list names at all.
         expect(await signedOver(await walk([]), bobs.metadataSignature)).toBe(true);
+    });
+
+    test('a past key that only a look found takes a list from who is on the member list now, not from who left', async () => {
+        const f = await family();
+        const { alice, bob, groupId, ws, area, server, marks } = f;
+        const root = decode(
+            (
+                await alice.call('driveExportKeys', {
+                    workspaceId: ws,
+                    nodeId: area.root.id,
+                    version: null,
+                })
+            ).nodeKey,
+        );
+        // A file with one past key, whose entry the server doesn't have: Bob closed the key.
+        const [past, own] = [generateKey(), generateKey()];
+        const at = { workspaceId: ws, nodeId: CHILD };
+        const under = async (key: Uint8Array, keyEpoch: number) =>
+            encode(
+                await wrapNodeKey(key, root, {
+                    ...at,
+                    parentId: area.root.id,
+                    parentKeyEpoch: 1,
+                    keyEpoch,
+                }),
+            );
+        const metadataEnvelope = encode(
+            await sealMetadata(folder('Will'), own, { ...at, metadataVersion: 1 }),
+        );
+        const version = { versionId: LATER, objectId: GRAND, suite: CONTENT_SUITE };
+        const contentKeyEnvelope = encode(
+            await sealVersion(
+                { contentKey: generateKey(), plaintextSize: 10, thumbnailBytes: 0 },
+                own,
+                { ...at, ...version },
+            ),
+        );
+        const keyId = await historyKeyId(past);
+        const line = new Uint8Array(32).fill(7);
+        const list = await signHistoryList(
+            { version: 1, ...at, closes: { key: keyId }, signer: { userId: BOB, keyVersion: 1 } },
+            1,
+            new Uint8Array(await crypto.subtle.digest('SHA-256', line)),
+            await openIdentitySigningKey(bob.root, BOB, bob.identity),
+        );
+        const closed = {
+            listed: encode(line),
+            signerId: BOB,
+            signerKeyVersion: 1,
+            signature: encode(list.signature),
+        };
+        const none = { prevKeyEnvelope: null, prevKeyEpoch: null, prevParentKeyEpoch: null };
+        const served = { trashedAt: null, changeSeq: 7, envelopeSuite: 1 };
+        const item = {
+            id: CHILD,
+            parentId: area.root.id,
+            keyEpoch: 2,
+            keyEnvelope: await under(own, 2),
+            metadataVersion: 1,
+            metadataEnvelope,
+        };
+        type Page = CryptoRequests['driveJudgeKept']['page'];
+        /* What the entry holds after a change that gave it the key a look found. */
+        const listAfter = async (
+            top: Omit<Page['above'][number]['node'], keyof typeof served | 'parentId'>,
+            targetEpoch: number,
+            rootKey: Uint8Array,
+        ) => {
+            await alice.call('driveJudgeKept', {
+                workspaceId: ws,
+                page: {
+                    items: [
+                        {
+                            node: { ...none, ...item, ...served, parentKeyEpoch: 1 },
+                            needsNewKeys: false,
+                            keys: [
+                                {
+                                    keyEpoch: 1,
+                                    parentKeyEpoch: 1,
+                                    parentId: area.root.id,
+                                    keyEnvelope: await under(past, 1),
+                                    replacedBy: { id: BOB },
+                                },
+                            ],
+                            names: [],
+                        },
+                    ],
+                    above: [
+                        {
+                            node: { ...top, ...served, parentId: null },
+                            needsNewKeys: false,
+                            keys: [],
+                            names: [],
+                        },
+                    ],
+                    steps: [],
+                    cut: false,
+                } as Page,
+            });
+            const { nodes } = await alice.call('driveRotateNodes', {
+                workspaceId: ws,
+                targetEpoch,
+                granterUserId: ALICE,
+                signers: {},
+                group: { groupId, staged: null, writers: [writer({}, bob.served)] },
+                nodes: [
+                    {
+                        ...item,
+                        kind: 'file',
+                        parentKeyEpoch: top.keyEpoch,
+                        wrappedParentKeyEpoch: 1,
+                        metadataSigner: ALICE,
+                        metadataSignature: null,
+                        versions: [
+                            {
+                                id: version.versionId,
+                                objectId: version.objectId,
+                                contentSuite: version.suite,
+                                contentKeyEnvelope,
+                                plaintextSize: null,
+                                signer: ALICE,
+                                signature: null,
+                            },
+                        ],
+                        history: {
+                            entries: [
+                                {
+                                    keyId: encode(keyId),
+                                    keyEnvelope: null,
+                                    keyEpoch: 1,
+                                    ofEpoch: 1,
+                                    closed,
+                                },
+                            ],
+                            open: [],
+                            unnamed: [],
+                        },
+                        shares: [],
+                        links: [],
+                    },
+                ],
+            });
+            await alice.call('driveRotateDrop', { workspaceId: ws, nodeIds: [CHILD] });
+            const node = nodes[0]!;
+            if (node.error !== undefined) throw new Error(node.error);
+            const fresh = await openNodeKey(decode(node.keyEnvelope), rootKey, {
+                ...at,
+                parentId: area.root.id,
+                parentKeyEpoch: top.keyEpoch,
+                keyEpoch: targetEpoch,
+            });
+            const [entry] = node.ring!.entries;
+            const holds = await openHistoryEntry(
+                { ...at, keyId, keyEpoch: targetEpoch },
+                fresh,
+                decode(entry!.keyEnvelope!),
+            );
+            expect(holds.key).toEqual(past);
+            return holds.list;
+        };
+        const top = { ...none, ...f.rootListing };
+        expect(await listAfter(top, 5, root)).toEqual(list.statementDigest);
+
+        // Bob leaves the family: the same page and the same list.
+        const removal = await alice.call('groupStage', {
+            groupId,
+            expectedRevision: 2,
+            op: {
+                kind: 'remove',
+                userId: BOB,
+                rotations: [
+                    { workspaceId: ws, targetEpoch: 7, root: f.rootInput(), documents: [] },
+                ],
+            },
+            kems: {},
+            writers: [writer({}, bob.served)],
+        });
+        if (removal.outboxId === null) throw new Error('nothing staged');
+        const [rotation] = removal.body.rotations!;
+        server.store(removal.body);
+        await alice.call('groupDrop', { outboxId: removal.outboxId });
+        await f.sync(alice, marks.alice);
+        await alice.call('groupOpenArea', {
+            groupId,
+            workspaceId: ws,
+            idSeed: area.idSeed,
+            servedVersion: 2,
+            grant: null,
+            selfGrant: rotation!.selfGrant,
+        });
+        const rotatedTop = {
+            id: area.root.id,
+            parentKeyEpoch: 2,
+            keyEpoch: 7,
+            keyEnvelope: rotation!.root.keyEnvelope,
+            metadataVersion: 1,
+            metadataEnvelope: rotation!.root.rotated!.metadataEnvelope,
+            prevKeyEnvelope: rotation!.previousRootKeyEnvelope,
+            prevKeyEpoch: 1,
+            prevParentKeyEpoch: 2,
+        };
+        await alice.call('driveOpenNodes', {
+            workspaceId: ws,
+            nodes: [{ ...rotatedTop, parentId: ws }],
+        });
+        const { nodeKey } = await alice.call('driveExportKeys', {
+            workspaceId: ws,
+            nodeId: area.root.id,
+            version: null,
+        });
+        expect(await listAfter(rotatedTop, 9, decode(nodeKey))).toBeNull();
     });
 
     test('a removal’s rotation keeps the removed member’s records as theirs and never re-signs them as the remover’s', async () => {

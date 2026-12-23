@@ -204,7 +204,8 @@ struct MainView: View {
                 .onChange(of: appeared ? model.pendingLink : nil, initial: true) { _, url in
                     guard let url else { return }
                     model.pendingLink = nil
-                    Task { await route(url, store: store) }
+                    let tapped = model.linkTapped
+                    Task { await route(url, store: store, tapped: tapped) }
                 }
                 // The moment a request says the session is over, find out whether this phone was removed.
                 .onChange(of: store.error) { _, error in
@@ -262,7 +263,7 @@ struct MainView: View {
     }
 
     /* A link, once signed in: the tab it belongs to, then the place inside it. */
-    private func route(_ url: URL, store: DriveStore) async {
+    private func route(_ url: URL, store: DriveStore, tapped: ContinuousClock.Instant) async {
         switch AppLinks.parse(url, server: model.origin) {
         case .success(.join(let token)):
             store.whenEditorAllows { invitation = InvitationLink(token: token) }
@@ -271,6 +272,8 @@ struct MainView: View {
         case .success(let link):
             // The tab follows the route (below); the tab's view picks the rest up once it is on screen.
             store.route = link
+            // Not now: one that started the app came before anything of the drive was read.
+            store.routedAt = tapped
         case .failure(.otherServer(let host)):
             store.notify("That link is for another HushOS server (\(host)).")
         case .failure(.webOnly):
