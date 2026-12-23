@@ -56,6 +56,9 @@ struct BrowseView: View {
                     FollowingView(following: link) {
                         link.again()
                         Task { await follow(link) }
+                    } shared: {
+                        path = NavigationPath()
+                        store.route = .shared(byMe: false)
                     }
                     .onFinishedAppearing {
                         waiting = true
@@ -111,7 +114,7 @@ struct BrowseView: View {
             }
         }
         // It couldn't be told where a link leads: looked for again as the live sync goes on.
-        .onChange(of: store.looksAgain) { _, _ in if let link = following, link.failed, !link.looking { Task { await follow(link) } } }
+        .onChange(of: store.looksAgain) { _, _ in if let link = following, link.failed, !link.maybeShared, !link.looking { Task { await follow(link) } } }
         .onChange(of: store.leftFamily) { _, left in if let left, left.groupId == linkedFamily { path = NavigationPath() } }
     }
 
@@ -152,19 +155,21 @@ struct BrowseView: View {
             link.page()
             path = NavigationPath([FollowingRoute()])
         }
-        /* Nil: this time is over, or not known, which the link's page says. */
-        func sought(_ id: String) async -> Sought? {
-            let found = await store.seek(id, since: link.since, looking: looking)
+        /* Nil: this time is over, or it can't be told or found, which the link's page says. */
+        func sought(_ id: String, in folder: Opened? = nil, opens: Bool = true) async -> Sought? {
+            let found = await store.seek(id, in: folder, since: link.since, looking: looking)
             guard stands else { return nil }
-            guard case .unknown(let why) = found else { return found }
-            looking()
-            link.ended(why)
+            switch found {
+            case .unknown(let why): looking(); link.ended(why)
+            case .maybeShared where opens: looking(); link.ended(nil, maybeShared: true)
+            default: return found
+            }
             return nil
         }
         _ = await store.loadRoot()
         guard stands else { return }
-        // The folders to open, and the file: nil without one, and when it is gone from a folder that isn't.
-        var (trail, file, missing): ([Opened], Opened?, Bool) = ([], nil, false)
+        // The folders to open, and the file: nil without one, and when it isn't in a folder that is (`missing`: what is said then).
+        var (trail, file, missing): ([Opened], Opened?, String?) = ([], nil, nil)
         switch link.link {
         case .files(let folder, let preview):
             if let folder, folder != store.rootId {
@@ -173,8 +178,12 @@ struct BrowseView: View {
                 trail = above + [item]
             }
             if let preview {
-                guard let found = await sought(preview) else { return }
-                if case .here(let item, _) = found, !item.isFolder { file = item } else { missing = true }
+                guard let found = await sought(preview, in: trail.last, opens: false) else { return }
+                switch found {
+                case .here(let item, _) where !item.isFolder: file = item
+                case .maybeShared: missing = "This couldn’t be found."
+                default: missing = "This isn’t available any more."
+                }
             }
         case .node(let id):
             guard let found = await sought(id) else { return }
@@ -187,7 +196,7 @@ struct BrowseView: View {
         following = nil
         path = NavigationPath(trail)
         linkedFamily = trail.last.flatMap { store.familyAreaGroups[$0.node.workspaceId.lowercased()] }
-        if missing { store.notify("This isn’t available any more.") }
+        if let missing { store.notify(missing) }
         guard let file else { return }
         let parent = file.node.parentId ?? store.rootId ?? ""
         if store.folders[parent] == nil { await store.refresh(folder: parent) }
