@@ -275,6 +275,26 @@ test('a shared folder in the trash leaves both lists, without breaking either, a
 });
 
 test('stopping the share, from the Shared page’s “by me” view, cuts the guest off on the next request', async () => {
+    // The guest may edit again, and is in the folder with something typed and not saved.
+    await owner.goto('/app/drive');
+    await row(owner, 'Project').locator('button').first().click(grip);
+    await owner.getByRole('button', { name: 'Share', exact: true }).click();
+    const theirs = dialog(owner).locator(`[data-share="${guestEmail}"]`);
+    await theirs.getByRole('combobox', { name: /can do$/ }).click();
+    await owner.getByRole('option', { name: 'Can edit' }).click();
+    await expect(theirs).toContainText('Can edit');
+    const url = guest.url();
+    await guest.goto('/app/shared');
+    await expect(guest.locator('[data-shared="Project"]')).toContainText('can edit', {
+        timeout: 60_000,
+    });
+    await guest.goto(url);
+    await row(guest, 'notes.md').getByRole('link', { name: 'notes.md' }).click();
+    await dialog(guest).getByRole('button', { name: 'Edit', exact: true }).click();
+    const typed = dialog(guest).locator('.cm-content');
+    await typed.click({ timeout: 60_000 });
+    await guest.keyboard.type('Mine, not saved. ');
+
     await owner.goto('/app/shared?view=by-me');
     const entry = owner.locator(`[data-by-me="${guestEmail}"]`);
     await expect(entry).toBeVisible({ timeout: 60_000 });
@@ -290,7 +310,19 @@ test('stopping the share, from the Shared page’s “by me” view, cuts the gu
     await waitForRotation(owner, rotated);
     await expect(owner.getByText(/Rotating the keys|Keys rotated|re-keyed/)).toHaveCount(0);
 
-    const url = guest.url();
+    // The folder is no longer drawn behind the editor, whose text stays until the guest closes it.
+    await expect(rows(guest)).toHaveCount(0, { timeout: 60_000 });
+    await expect(typed).toContainText('Mine, not saved.');
+    await dialog(guest).getByRole('button', { name: 'Close preview' }).click();
+    await guest.getByRole('alertdialog').getByRole('button', { name: 'Discard changes' }).click();
+    await expect(guest.getByText('“Project” is no longer shared with you.')).toBeVisible();
+    await expect(guest).toHaveURL(/\/app\/shared$/);
+    // Back to where it was: nothing it held is drawn again from what was listed then.
+    await guest.goBack();
+    await expect(guest).toHaveURL(url);
+    await expect(guest.getByText('This item no longer exists.')).toBeVisible({ timeout: 60_000 });
+    await expect(rows(guest)).toHaveCount(0);
+
     await guest.goto('/app/shared');
     await expect(guest.getByText('Nothing shared with you yet')).toBeVisible({ timeout: 60_000 });
     await guest.goto(url);

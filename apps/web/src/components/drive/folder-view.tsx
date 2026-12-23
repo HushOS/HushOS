@@ -110,7 +110,6 @@ import {
     formatWhen,
     invalidateFolders,
     refuseWrite,
-    sharedQueryOptions,
     sortNodesBy,
     DEFAULT_SORT,
     SORT_KEYS,
@@ -118,7 +117,8 @@ import {
     type SortOrder,
 } from '@/lib/drive/drive';
 import { saveCopy } from '@/lib/drive/save-copy';
-import { sharedRoles } from '@/lib/drive/shared-folder';
+import { forgetUnshared, sayEnded, useSharedFolder } from '@/lib/drive/share-ended';
+import { SHARE_ENDED, sharedRoles } from '@/lib/drive/shared-folder';
 import { cue } from '@/lib/platform/sounds';
 import { placeTagsQueryOptions } from '@/lib/drive/tags';
 import { folderColour, tagsOf, type TagRegistry } from '@hushos/drive/client';
@@ -156,6 +156,7 @@ import {
     lazy,
     memo,
     Suspense,
+    useCallback,
     useEffect,
     useMemo,
     useRef,
@@ -171,6 +172,10 @@ import {
  * drawn on empty space, arrows), a double click or Enter opens, and every action
  * is also a keyboard shortcut and a palette entry.
  */
+
+/* A folder of one's own, or a family's: no share it came through. */
+const NO_PATH: DriveNode[] = [];
+const STAY = () => {};
 
 // One PDF's dialog arrives when it is first asked for, not with the folder view.
 const PdfPagesDialog = lazy(() =>
@@ -583,31 +588,54 @@ export function FolderView({ folderId }: { folderId: string }) {
     const sortColumn = order.key === 'name' ? null : order.key;
     // Kind has no column of its own: the Name header says it, and carries its aria-sort.
     const sortHidden = useHiddenColumn(table, sortColumn) || order.key === 'kind';
+    // While a folder loads for the first time, its path is already known from the
+    // listing it was opened from, so the title never blanks on the way in.
+    const knownPath = useMemo(() => {
+        if (listing.data) return null;
+        for (const [, cached] of queryClient.getQueriesData<FolderListing>({
+            queryKey: [...driveKeys.all, 'folder'],
+        })) {
+            const child = cached?.children.find((node) => node.id === folderId);
+            if (cached && child) return [...cached.ancestors, cached.folder, child];
+        }
+        return null;
+    }, [listing.data, queryClient, folderId]);
+    const crumbs = useMemo(
+        () => (listing.data ? [...listing.data.ancestors, listing.data.folder] : (knownPath ?? [])),
+        [listing.data, knownPath],
+    );
+    const shared = crumbs.length > 0 && crumbs[0]!.workspaceId !== workspaceId;
+    // Who this person is in a shared folder, and whether they still are anyone there.
+    const { mounts, roles, ended, lost } = useSharedFolder(shared ? crumbs : NO_PATH, listing);
     // Trashed from here, or put back by Undo: the list changes as each lands, ahead of the
     // listing, until the one refresh after the batch has the listing say so itself.
     const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
     const [back, setBack] = useState<ReadonlyMap<string, DriveNode>>(new Map());
     const rows = useMemo(() => {
-        if (!listing.data) return [];
+        if (!listing.data || lost) return [];
         const listed = new Map(listing.data.children.map((node) => [node.id, node]));
         for (const [id, node] of back) if (!listed.has(id)) listed.set(id, node);
         return sortNodesBy(
             [...listed.values()].filter((node) => !gone.has(node.id)),
             order,
         );
-    }, [listing.data, order, gone, back]);
+    }, [listing.data, order, gone, back, lost]);
     const ids = useMemo(() => rows.map((row) => row.id), [rows]);
     // Folders being made here and files on their way, drawn among the rows but never acted on
     // (lib/drive/pending-rows.ts): only what is drawn reads them, never what selects, moves,
     // drops, pastes or checks names, which go by `rows`.
     const uploads = useUploadsInto(listing.data?.folder.id);
-    const pendingRows = usePendingRows(listing.data?.folder, listing.data?.children, uploads);
+    const pendingRows = usePendingRows(
+        lost ? undefined : listing.data?.folder,
+        listing.data?.children,
+        uploads,
+    );
     const drawn = useMemo(
         () => (pendingRows.length ? sortNodesBy([...rows, ...pendingRows], order) : rows),
         [rows, pendingRows, order],
     );
     const drawnIds = useMemo(() => drawn.map((row) => row.id), [drawn]);
-    const empty = listing.data !== undefined && drawn.length === 0;
+    const empty = listing.data !== undefined && drawn.length === 0 && !lost;
     const dropRef = useRef<HTMLDivElement>(null);
     const mobile = useIsMobile();
     const {
@@ -719,6 +747,52 @@ export function FolderView({ folderId }: { folderId: string }) {
         } else void navigate({ ...page, search: {}, replace: true });
     }
 
+    // What was opened from this folder names what is in it: it closes with the rows.
+    const [closed, setClosed] = useState(false);
+    if (lost !== closed) {
+        setClosed(lost);
+        for (const close of [
+            setRenaming,
+            setMoving,
+            setCopying,
+            setVersionsOf,
+            setInfoOf,
+            setSharing,
+            setReporting,
+            setTagging,
+            setColouring,
+            setPdfImages,
+            setConverting,
+            setPdfPages,
+            setExtracting,
+            setCompressing,
+        ])
+            close(null);
+        setCreating(false);
+    }
+    /* The share this folder came through has ended: the page goes too, once nothing typed is open over it. */
+    const left = useRef(false);
+    const leaveEnded = useCallback(() => {
+        if (left.current) return;
+        left.current = true;
+        sayEnded(crumbs.at(-1)!.name);
+        void navigate({ to: '/app/shared', replace: true });
+    }, [crumbs, navigate]);
+    // Left by whatever way: what was listed here goes with the page, or Back would draw it again.
+    useEffect(() => {
+        if (!lost) return;
+        return () => {
+            // Once this page no longer watches its own listing.
+            window.setTimeout(() => {
+                queryClient.removeQueries({
+                    queryKey: driveKeys.folder(folderId),
+                    type: 'inactive',
+                });
+                forgetUnshared(queryClient, workspaceId);
+            });
+        };
+    }, [lost, queryClient, folderId, workspaceId]);
+
     const selecting = selection.length > 0;
     const single = selection.length === 1 ? selection[0]! : null;
     const allSelected = rows.length > 0 && selection.length === rows.length;
@@ -819,35 +893,11 @@ export function FolderView({ folderId }: { folderId: string }) {
     useHotkey('Escape', clear, { enabled });
 
     const folder = listing.data?.folder;
-    // While a folder loads for the first time, its path is already known from the
-    // listing it was opened from, so the title never blanks on the way in.
-    const knownPath = useMemo(() => {
-        if (listing.data) return null;
-        for (const [, cached] of queryClient.getQueriesData<FolderListing>({
-            queryKey: [...driveKeys.all, 'folder'],
-        })) {
-            const child = cached?.children.find((node) => node.id === folderId);
-            if (cached && child) return [...cached.ancestors, cached.folder, child];
-        }
-        return null;
-    }, [listing.data, queryClient, folderId]);
-    const crumbs = useMemo(
-        () => (listing.data ? [...listing.data.ancestors, listing.data.folder] : (knownPath ?? [])),
-        [listing.data, knownPath],
-    );
     /* A folder's name as the path shows it: one's own top folder is "My files". */
     const crumbName = (crumb: DriveNode) =>
         crumb.parentId === null && !area && crumb.workspaceId === workspaceId
             ? 'My files'
             : crumb.name;
-    const shared = crumbs.length > 0 && crumbs[0]!.workspaceId !== workspaceId;
-    const mounts = useQuery({ ...sharedQueryOptions, enabled: shared });
-    // Who this person is in a shared folder (lib/drive/shared-folder.ts), worked out once for its
-    // path, not once per selected row.
-    const roles = useMemo(
-        () => sharedRoles(mounts.data ?? [], [...crumbs].reverse()),
-        [mounts.data, crumbs],
-    );
     const scope = {
         family: area
             ? { writable: area.write === 'writable', waiting, mayShare: area.mayShare }
@@ -900,8 +950,8 @@ export function FolderView({ folderId }: { folderId: string }) {
     // Where a move or a copy is picked from: the top of what is shared. A viewer's copy goes to their
     // own files, the one place it can.
     const topId = shared ? crumbs[0]!.id : rootId;
-    const canAdd = thisFolder.add && !fromDevice;
-    const canMakeFolder = thisFolder.makeFolder && !fromDevice;
+    const canAdd = thisFolder.add && !fromDevice && !lost;
+    const canMakeFolder = thisFolder.makeFolder && !fromDevice && !lost;
     useHotkey('Shift+N', () => canMakeFolder && setCreating(true), { enabled });
     const title = folder ? crumbName(folder) : crumbs.length ? crumbName(crumbs.at(-1)!) : '';
     // Who can open what, from everything this person shares; a folder in the path that is
@@ -914,7 +964,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     const access = area ? familyAccess.index : ownIndex;
     const inheritedFrom = [...crumbs].reverse().find((crumb) => access.has(crumb.id)) ?? null;
     const sharedBy = shared
-        ? (mounts.data?.find((mount) => mount.node.id === crumbs[0]?.id) ?? null)
+        ? (mounts?.find((mount) => mount.node.id === crumbs[0]?.id) ?? null)
         : null;
     // The whole view takes drops, not only the list: an empty folder has no list.
     const over = useDropZone(dropRef, canAdd ? folder : undefined, rows);
@@ -1114,7 +1164,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     const takes = (destination: DriveNode) => {
         const at = crumbs.findIndex((crumb) => crumb.id === destination.id);
         if (at < 0) return capsOf([destination]).add;
-        const above = sharedRoles(mounts.data ?? [], crumbs.slice(0, at + 1).reverse());
+        const above = sharedRoles(mounts ?? [], crumbs.slice(0, at + 1).reverse());
         return folderCapabilities(placeOf({ ...scope, ...above }, destination)).add;
     };
     const dragState = useRef({ selected, select, moveTo, moveCrumb, rows, crumbs, takes });
@@ -1531,7 +1581,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                     {/* Nothing to sort or see another way in an empty folder, or one that couldn’t open. */}
-                    {!empty && (!listing.isError || listing.data) && (
+                    {!empty && !lost && (!listing.isError || listing.data) && (
                         <>
                             <SortMenu
                                 order={order}
@@ -1610,11 +1660,11 @@ export function FolderView({ folderId }: { folderId: string }) {
                         onTouchStartCapture={aimMenu}
                     >
                         {listing.isPending && <SkeletonRows />}
-                        {listing.isError && (
+                        {(listing.isError || lost) && (
                             <EmptyState
                                 icon={FolderXIcon}
                                 title="This folder couldn’t be opened"
-                                body={driveError(listing.error)}
+                                body={ended ? SHARE_ENDED : driveError(listing.error)}
                             >
                                 <Button onClick={() => void listing.refetch()}>
                                     <RotateCcwIcon />
@@ -2078,7 +2128,10 @@ export function FolderView({ folderId }: { folderId: string }) {
             <Preview
                 files={rows.filter((row) => row.kind === 'file')}
                 current={previewing}
-                onChange={(node) => showPreview(node, node !== null)}
+                onChange={(node) =>
+                    ended && !node ? leaveEnded() : showPreview(node, node !== null)
+                }
+                onEnded={ended ? leaveEnded : lost ? STAY : undefined}
                 onDownload={(node) => download([node])}
                 onShare={thisFolder.share ? setSharing : undefined}
                 onInfo={setInfoOf}

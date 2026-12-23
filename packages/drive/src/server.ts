@@ -3141,6 +3141,13 @@ type ReportRow =
             : never
         : never;
 
+/* How the reporter could see it. Neither a link nor a share: it is in their own Drive. */
+function viaOf(report: ReportRow) {
+    if (report.linkId) return 'link' as const;
+    if (report.shareId) return 'share' as const;
+    // A release clears the share: which of the two it was can't be told any more.
+    return report.releasedAt ? null : ('drive' as const);
+}
 function reportView(report: ReportRow, uploaderSuspended = false) {
     return {
         id: report.id,
@@ -3148,7 +3155,7 @@ function reportView(report: ReportRow, uploaderSuspended = false) {
         nodeId: report.nodeId,
         nodeKind: report.nodeKind,
         keyEpoch: report.keyEpoch,
-        via: (report.linkId ? 'link' : 'share') as 'link' | 'share',
+        via: viaOf(report),
         category: report.category,
         reason: report.reason,
         reporter: { userId: report.reporterUserId, email: report.reporterEmail },
@@ -3311,7 +3318,8 @@ export async function fileReport(
             input.nodeId,
         );
         if (!access) throw notFound();
-        if (access.role === 'owner')
+        // But for what somebody sent them through a link.
+        if (access.role === 'owner' && !(await reportsRepository.cameThroughLink(input.nodeId)))
             throw new DriveError('invalid', 'You cannot report your own files.', 409);
         shareId = access.shareId;
     }
@@ -3401,8 +3409,24 @@ export async function getReport(reportId: string) {
     return {
         report: reportView(found.report, Boolean(found.uploader?.suspendedAt)),
         events: found.events.map(reportEventView),
+        items: found.marked.map(({ nodeId, linkWrote, linkAlone, removedAt }) => ({
+            nodeId,
+            fromLink: linkWrote,
+            changedSince: linkWrote && !linkAlone,
+            removed: removedAt !== null,
+        })),
     };
 }
+
+/* What would go, if these items of the report were removed. */
+export async function reportRemoval(reportId: string, nodeIds: string[]) {
+    await loadHeldReport(reportId);
+    const removal = await reportsRepository.countRemoval(reportId, nodeIds);
+    if (!removal) throw notInReport();
+    return removal;
+}
+const notInReport = () =>
+    new DriveError('not-found', 'This report has no such item. Refresh and try again.', 404);
 
 /* Hands the operator their sealed key and the reported node; every open is on the record. */
 export async function openReport(operatorUserId: string, reportId: string) {
@@ -3544,10 +3568,13 @@ export async function recordPacket(operatorUserId: string, reportId: string) {
 
 export type ReportResolution =
     | { status: 'dismissed'; hold: boolean }
-    | { status: 'removed'; hold: boolean }
+    | { status: 'removed'; hold: boolean; nodeIds: string[]; peoples: number; latest: number }
     | { status: 'filed'; filedWith: string; filedReference: string | null };
 
-/* Closes an open report. Removal takes the content down with it: trashed, unrestorable, every share and link on it revoked. */
+/*
+ * Closes an open report. Removal takes the items named down with it: trashed, unrestorable, every
+ * share and link on them revoked. Refused when something came or changed since the operator was told.
+ */
 export async function resolveReport(
     operatorUserId: string,
     reportId: string,
@@ -3557,6 +3584,13 @@ export async function resolveReport(
     const result = await reportsRepository.resolveReport(reportId, operatorUserId, resolution);
     if (result.status === 'released') throw reportReleased();
     if (result.status === 'closed') throw reportClosed();
+    if (result.status === 'not-in-report') throw notInReport();
+    if (result.status === 'changed')
+        throw new DriveError(
+            'stale',
+            'Something in it has changed since. Look at what would go, and try again.',
+            409,
+        );
     if (result.status !== 'ok') throw reportGone();
     return { report: reportView(result.report, Boolean(found.uploader?.suspendedAt)) };
 }

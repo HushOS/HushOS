@@ -93,7 +93,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { segmentOn, segmentTrack } from '@/components/ui/segment';
 import { editableFile, TEXT_EDIT_LIMIT, viewText } from '@/lib/editor/text-edit';
-import { type StandIn, useStandIn } from '@/lib/viewers/stand-in';
+import { atHand, type StandIn, useStandIn } from '@/lib/viewers/stand-in';
 import { swipeAllowed } from '@/lib/viewers/swipe';
 import { useSwipe } from '@/components/drive/viewers/use-swipe';
 import { editableImage, IMAGE_EDIT_MAX_BYTES } from '@/lib/images/editable';
@@ -170,6 +170,7 @@ export function Preview({
     files,
     current,
     onChange,
+    onEnded,
     onDownload,
     onShare,
     onInfo,
@@ -180,6 +181,12 @@ export function Preview({
     files: DriveNode[];
     current: DriveNode | null;
     onChange: (node: DriveNode | null) => void;
+    /*
+     * Given once the files are no longer this person's to open (their share ended, or the folder was
+     * moved out of it): an editor closes unless it holds something unsaved, and this is called once none
+     * is open. One that does stays until the person closes it.
+     */
+    onEnded?: () => void;
     onDownload: (node: DriveNode) => void;
     /* Where the person may share the file, Share in the header. */
     onShare?: (node: DriveNode) => void;
@@ -327,6 +334,22 @@ export function Preview({
         dirtyNow.current = false;
         onChange(null);
     };
+    const over = editing === null;
+    useEffect(() => {
+        if (!onEnded) return;
+        if (over) return onEnded();
+        const session = liveSession.current;
+        const leave = () => {
+            if (liveSession.current !== session || dirtyNow.current) return;
+            guard.current.discarded = true;
+            liveSession.current = null;
+            setEditing(null);
+        };
+        // A save on its way is waited for: it may still land, or leave its text here unsaved.
+        const finishing = guard.current.finishing?.();
+        if (finishing) void finishing.then((landed) => landed && leave());
+        else leave();
+    }, [onEnded, over]);
     const canEditText =
         current !== null &&
         editableFile(current, sniffed !== null && current.currentVersion?.id === sniffed) &&
@@ -861,7 +884,8 @@ export function PreviewBody({
         open,
     );
     // Only for the file itself, as listed: an archive's entry has no thumbnail of its own.
-    const standsIn = !open && !held && remembered === null && (kind === 'image' || kind === 'pdf');
+    const standsIn =
+        !open && !held && (kind === 'image' || (kind === 'pdf' && remembered === null));
     const standIn = useStandIn(standsIn ? node : null, kind === 'pdf' ? 'pdf' : 'image');
     // A file of no known kind shown as text from memory: the viewer's own file (not an archive's entry) offers Edit.
     const reportText = useContext(SniffedText);
@@ -893,7 +917,15 @@ export function PreviewBody({
         );
     if (error) return <Failed message={error} onDownload={download} />;
     if (remembered?.kind === 'image')
-        return <ImageFrame url={remembered.url} node={node} large={opened} onDownload={download} />;
+        return (
+            <ImageFrame
+                url={remembered.url}
+                standIn={standIn}
+                node={node}
+                large={opened}
+                onDownload={download}
+            />
+        );
     if (remembered?.kind === 'text')
         return (
             <TextFrame
@@ -1078,7 +1110,7 @@ function ImagePreview({
     useEffect(() => {
         if (!reader) return;
         let active = true;
-        // Set when the cache didn't keep the URL (an image over 16 MB): this view owns it then.
+        // Set when the cache didn't keep the URL (an image past the usual limit): this view owns it then.
         let release: (() => void) | null = null;
         readAll(reader, limit, (value) => active && setProgress(value))
             .then(({ bytes }) => {
@@ -1111,6 +1143,7 @@ function ImagePreview({
             url={state.url}
             standIn={misplaced ? null : standIn}
             onMisplaced={() => setMisplaced(true)}
+            opening={<Opening name={node.name} progress={progress} />}
             progress={progress}
             node={node}
             large={limit > PREVIEW_LIMITS.image}
@@ -1119,11 +1152,16 @@ function ImagePreview({
     );
 }
 
-/* The picture; one the browser can't decode (damaged, or too big for this device) says so. */
+/*
+ * The picture; one the browser can't decode (damaged, or too big for this device) says so. What stood
+ * in its place (the thumbnail, or the spinner) lies over it until it is decoded: taken away at its load,
+ * which comes sooner, or before the picture under it was whole, the empty window showed through.
+ */
 function ImageFrame({
     url,
     standIn = null,
     onMisplaced,
+    opening,
     progress = null,
     node,
     large = false,
@@ -1134,6 +1172,8 @@ function ImageFrame({
     standIn?: StandIn | null;
     /* The stand-in's place can't be told in this window: the caller goes back to its spinner. */
     onMisplaced?: () => void;
+    /* What showed before the picture came, where there is no stand-in. */
+    opening?: ReactNode;
     progress?: ReadProgress | null;
     node: DriveNode;
     /* Opened past the usual limit, where a failed decode most likely means too big for this device. */
@@ -1141,14 +1181,8 @@ function ImageFrame({
     onDownload?: () => void;
 }) {
     const [broken, setBroken] = useState(false);
-    // A picture that finds a stand-in fades in over it; one that finds none is simply there.
-    const [fades, setFades] = useState(standIn !== null && standIn !== undefined);
-    const [loaded, setLoaded] = useState(false);
-    useEffect(() => {
-        if (!loaded || !fades) return;
-        const timer = setTimeout(() => setFades(false), 200);
-        return () => clearTimeout(timer);
-    }, [loaded, fades]);
+    // One remembered from before is most times still at hand: nothing need stand in its place.
+    const [drawn, setDrawn] = useState(() => url !== null && atHand(url) !== null);
     if (broken)
         return (
             <Notice
@@ -1165,23 +1199,28 @@ function ImageFrame({
             tabIndex={-1}
             className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-4 outline-none sm:p-6"
         >
-            {standIn && fades && <StandInPicture standIn={standIn} onMisplaced={onMisplaced} />}
-            {url ? (
+            {url && (
                 <img
                     src={url}
                     alt={node.name}
-                    onLoad={() => setLoaded(true)}
+                    // Drawn in one go with the rest of the window, never a frame after it.
+                    decoding="sync"
+                    onLoad={({ currentTarget }) => {
+                        const done = () => setDrawn(true);
+                        // Refused for a picture that is too large to decode ahead, and drawn all the same.
+                        currentTarget.decode().then(done, done);
+                    }}
                     onError={() => setBroken(true)}
-                    className={cn(
-                        'relative max-h-full max-w-full rounded-sm object-contain',
-                        fades &&
-                            'transition-opacity duration-150 ease-out motion-reduce:transition-none',
-                        fades && !loaded && 'opacity-0',
-                    )}
+                    className="max-h-full max-w-full rounded-sm object-contain"
                 />
-            ) : (
-                <StandInProgress progress={progress} />
             )}
+            {standIn ? (
+                <StandInPicture standIn={standIn} gone={drawn} onMisplaced={onMisplaced} />
+            ) : (
+                opening && !drawn && <div className="absolute inset-0 flex">{opening}</div>
+            )}
+            {/* Over the stand-in, which may fill the window. */}
+            {!url && <StandInProgress progress={progress} />}
         </div>
     );
 }
@@ -1189,9 +1228,17 @@ function ImageFrame({
 /*
  * The thumbnail exactly where the picture will be: in the middle of the same space, as large as the
  * picture there and no larger than its own size. Where the picture may turn out smaller than this window
- * has room for, its place isn't known, and nothing is drawn.
+ * has room for, its place isn't known, and nothing is drawn. It fades off the picture once that is drawn.
  */
-function StandInPicture({ standIn, onMisplaced }: { standIn: StandIn; onMisplaced?: () => void }) {
+function StandInPicture({
+    standIn,
+    gone,
+    onMisplaced,
+}: {
+    standIn: StandIn;
+    gone: boolean;
+    onMisplaced?: () => void;
+}) {
     const space = useRef<HTMLDivElement>(null);
     const [placed, setPlaced] = useState(!standIn.atLeast);
     const { url, width, height, atLeast } = standIn;
@@ -1208,7 +1255,10 @@ function StandInPicture({ standIn, onMisplaced }: { standIn: StandIn; onMisplace
         <div
             ref={space}
             aria-hidden="true"
-            className="pointer-events-none absolute inset-4 [container-type:size] flex items-center justify-center sm:inset-6"
+            className={cn(
+                'pointer-events-none absolute inset-4 [container-type:size] flex items-center justify-center transition-opacity duration-150 ease-out motion-reduce:transition-none sm:inset-6',
+                gone && 'opacity-0',
+            )}
         >
             {placed && (
                 <div

@@ -13,7 +13,13 @@ import { beforeEach, expect, test, vi } from 'vitest';
 const ME = 'a0000000-0000-4000-8000-000000000001';
 const JONAS = 'a0000000-0000-4000-8000-000000000002';
 const AT = '2026-12-22T00:00:00.000Z';
-const world = vi.hoisted(() => ({ shares: [] as unknown[], added: [] as unknown[] }));
+const world = vi.hoisted(() => ({
+    shares: [] as unknown[],
+    added: [] as unknown[],
+    /* What an open dialog of the list is about (Info, Versions). */
+    about: [] as unknown[],
+    closed: vi.fn(),
+}));
 
 vi.mock('@/lib/drive/drive', () => ({
     // As the catalogues do it: what the page accepts as someone else's.
@@ -21,7 +27,8 @@ vi.mock('@/lib/drive/drive', () => ({
         world.added
             .filter((node) => madeBy(node) !== null)
             .map((node) => ({ node, at: AT, settled: true })),
-    driveKeys: { shared: ['shared'] },
+    driveKeys: { all: ['drive'], shared: ['shared'] },
+    groupOfSpace: () => null,
     familySpaceOf: () => ({ groupId: 'family', family: 'Lindqvist family', folder: 'Household' }),
     formatAgo: () => 'today',
     sharedQueryOptions: queryOptions({
@@ -49,7 +56,13 @@ vi.mock('@tanstack/react-router', () => ({
     useNavigate: () => () => {},
 }));
 vi.mock('@/components/drive/list-actions', () => ({
-    useListActions: () => ({ open: false, dialogs: null, entriesFor: () => [] }),
+    useListActions: () => ({
+        open: false,
+        about: world.about,
+        close: world.closed,
+        dialogs: null,
+        entriesFor: () => [],
+    }),
 }));
 vi.mock('@/components/drive/node-actions', () => ({ NodeMoreMenu: () => null }));
 vi.mock('@/components/drive/file-mark', () => ({ FileMark: () => null }));
@@ -62,6 +75,7 @@ vi.mock('@/lib/drive/transfers/downloads', () => ({ downloadNodes: () => {} }));
 vi.mock('@/lib/drive/everywhere', () => ({ nodeTarget: () => null }));
 
 const { FromOthers } = await import('./from-others');
+const { toast } = await import('@/components/ui/toast');
 
 const layers = vi.fn();
 const file = (name: string, more: object = {}) =>
@@ -91,9 +105,9 @@ const KNOWN = share({
     granter: { id: 'maya', name: 'Maya' } as never,
 });
 
-async function show() {
+async function show(client = new QueryClient()) {
     render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={client}>
             <FromOthers now={Date.parse(AT)} onLayer={layers} />
         </QueryClientProvider>,
     );
@@ -104,7 +118,7 @@ async function show() {
 /* No name, no initials, no words of his anywhere on the page. */
 const saysJonas = () => /jonas|\bJB\b/i.test(document.body.innerHTML);
 
-beforeEach(() => Object.assign(world, { shares: [KNOWN], added: [] }));
+beforeEach(() => Object.assign(world, { shares: [KNOWN], added: [], about: [] }));
 
 test.each([
     ['unsigned', { metadata: 'unsigned' }],
@@ -169,4 +183,40 @@ test('the page is told while a shared file is open over it, and once it is close
     expect(layers).toHaveBeenLastCalledWith(true);
     fireEvent.click(screen.getByRole('button', { name: 'Close the viewer' }));
     expect(layers).toHaveBeenLastCalledWith(false);
+});
+
+/* The last share takes the whole section with it: the viewer once went without a word. */
+test.each([
+    ['the only one', []],
+    ['one of several', [share({})]],
+])('a file open from a share that ends, %s, closes and says so once', async (_what, left) => {
+    const client = new QueryClient();
+    const said = vi.spyOn(toast, 'add');
+    world.shares = [KNOWN, ...left];
+    await show(client);
+    fireEvent.click(screen.getByRole('button', { name: 'Plans.md' }));
+    world.shares = left;
+    await act(async () => {
+        await client.refetchQueries({ queryKey: ['shared'] });
+        await new Promise((done) => setTimeout(done));
+    });
+    expect(screen.queryByRole('button', { name: 'Close the viewer' })).toBeNull();
+    expect(said.mock.calls).toEqual([[{ title: '“Plans.md” is no longer shared with you.' }]]);
+    said.mockRestore();
+});
+
+test('a dialog over a file whose share ends closes too, and says so', async () => {
+    const client = new QueryClient();
+    const said = vi.spyOn(toast, 'add');
+    world.about = [KNOWN.node];
+    await show(client);
+    world.closed.mockClear();
+    world.shares = [];
+    await act(async () => {
+        await client.refetchQueries({ queryKey: ['shared'] });
+        await new Promise((done) => setTimeout(done));
+    });
+    expect(world.closed).toHaveBeenCalled();
+    expect(said).toHaveBeenCalledWith({ title: '“Plans.md” is no longer shared with you.' });
+    said.mockRestore();
 });

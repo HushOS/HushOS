@@ -194,7 +194,13 @@ test('the operator sees it in the queue, opens the content under their own ident
 test('removing the content stops the link and the owner’s restore; suspending the owner ends their session; lifting it lets them back', async ({
     browser,
 }) => {
-    await operator.getByRole('button', { name: 'Remove the content' }).click();
+    await operator.getByRole('button', { name: 'Remove content' }).click();
+    // Nothing of a folder goes by default: some of it is picked, or all of it said yes to.
+    await expect(operator.getByRole('button', { name: 'Remove', exact: true })).toBeDisabled();
+    await check(operator.getByRole('checkbox', { name: 'Pick notes.md' }));
+    await expect(operator.getByText('Includes 1 item people put there.')).toBeVisible();
+    await check(operator.getByRole('radio', { name: 'The whole folder' }));
+    await expect(operator.getByText('Includes 2 items people put there.')).toBeVisible();
     // Held: a report closed without one is released, its keys deleted (the last test checks).
     await check(operator.getByRole('checkbox', { name: 'Keep the bytes on hold after closing' }));
     await operator.getByRole('button', { name: 'Remove', exact: true }).click();
@@ -216,8 +222,8 @@ test('removing the content stops the link and the owner’s restore; suspending 
         timeout: 60_000,
     });
 
-    await operator.getByRole('button', { name: 'Suspend the uploader' }).click();
-    await expect(operator.getByText('Uploader suspended').first()).toBeVisible({ timeout: 60_000 });
+    await operator.getByRole('button', { name: 'Suspend the owner' }).click();
+    await expect(operator.getByText('Owner suspended').first()).toBeVisible({ timeout: 60_000 });
     await owner.reload();
     await owner.waitForURL(/\/login/, { timeout: 60_000 });
     // Typing before hydration is typing into a form hydration then resets.
@@ -229,8 +235,8 @@ test('removing the content stops the link and the owner’s restore; suspending 
     await owner.locator('form button[type=submit]').click();
     await expect(owner.getByText(/suspended/)).toBeVisible({ timeout: 60_000 });
 
-    await operator.getByRole('button', { name: 'Reinstate the uploader' }).click();
-    await expect(operator.getByText('Uploader reinstated').first()).toBeVisible({
+    await operator.getByRole('button', { name: 'Reinstate the owner' }).click();
+    await expect(operator.getByText('Owner reinstated').first()).toBeVisible({
         timeout: 60_000,
     });
     await owner.locator('form button[type=submit]').click();

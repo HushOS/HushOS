@@ -72,7 +72,7 @@ export const GUIDANCE: Record<ReportCategory, Guidance> = {
             'In the European Union a removal order under the Terrorist Content Online Regulation must be acted on within one hour of receipt. Treat every report in this category as if that order is coming: the queue gives it one hour.',
         handling: [
             'Remove the content first, then file. A live link is the harm.',
-            'Preserve everything: removal orders and later prosecutions ask for the content, the uploader’s account details and the timeline. Keep the report on hold.',
+            'Preserve everything: removal orders and later prosecutions ask for the content, the owner’s account details and the timeline. Keep the report on hold.',
             'Files are included in this packet; hand them only to the authority.',
         ],
         authorities: [
@@ -178,7 +178,7 @@ export const GUIDANCE: Record<ReportCategory, Guidance> = {
             'No statutory clock for a report from a bystander; the queue gives it a week. A formal notice from the rights holder starts the takedown process your jurisdiction defines.',
         handling: [
             'A report here is not a takedown notice. Ask the rights holder for a proper notice (in the United States a DMCA notice under 17 U.S.C. § 512(c)(3); in the European Union a notice under Article 16 of the Digital Services Act) before removing on copyright grounds alone.',
-            'Give the uploader the notice and the chance to counter-notice where the law provides one.',
+            'Give the owner the notice and the chance to counter-notice where the law provides one.',
             'Files are included in this packet; the rights holder may ask for them.',
         ],
         authorities: [
