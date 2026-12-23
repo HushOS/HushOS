@@ -3077,14 +3077,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val asked = vault ?: return@launch
         val session = asked.api.session
         val ask = ++accountAsks
-        launch {
-            val allowance = withContext(Dispatchers.IO) { runCatching { Auth.storage(context, session) }.getOrNull() }
-            if (allowance != null && answered("allowance", ask, asked)) _state.update { it.copy(allowance = allowance) }
-        }
-        launch {
-            val billing = withContext(Dispatchers.IO) { runCatching { Auth.billing(context, session) }.getOrNull() }
-            if (billing != null && answered("billing", ask, asked)) _state.update { it.copy(billing = billing) }
-        }
+        launch { askAllowance(asked, ask) }
+        launch { askBilling(asked, ask) }
         launch {
             val contacts = withContext(Dispatchers.IO) { runCatching { asked.contacts().size }.getOrNull() }
             if (contacts != null && answered("contacts", ask, asked)) _state.update { it.copy(contactCount = contacts) }
@@ -3096,16 +3090,43 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         launch { askInvite(asked, ask) }
     }
 
-    private suspend fun askInvite(asked: Vault, ask: Int) {
-        val session = asked.api.session
-        val invite = withContext(Dispatchers.IO) { runCatching { Auth.invite(session) }.getOrNull() }
-        if (invite != null && answered("invite", ask, asked)) _state.update { it.copy(invite = invite) }
+    /* One figure each: whether the server answered. */
+    private suspend fun askAllowance(asked: Vault, ask: Int): Boolean {
+        val allowance = withContext(Dispatchers.IO) { runCatching { Auth.storage(context, asked.api.session) }.getOrNull() } ?: return false
+        if (answered("allowance", ask, asked)) _state.update { it.copy(allowance = allowance) }
+        return true
     }
 
-    /* The invite alone, as its own page reads it. False when there is none to show, now or from before. */
+    private suspend fun askBilling(asked: Vault, ask: Int): Boolean {
+        val billing = withContext(Dispatchers.IO) { runCatching { Auth.billing(context, asked.api.session) }.getOrNull() } ?: return false
+        if (answered("billing", ask, asked)) _state.update { it.copy(billing = billing) }
+        return true
+    }
+
+    private suspend fun askInvite(asked: Vault, ask: Int): Boolean {
+        val session = asked.api.session
+        val result = change { Auth.invite(session) }
+        // As `refreshTwoStep` does: a 401 ends this session only while it is still the one signed in.
+        if (result.exceptionOrNull() is NotAuthenticated) sessionEnded(session)
+        result.onSuccess { invite -> if (answered("invite", ask, asked)) _state.update { it.copy(invite = invite) } }
+        return result.isSuccess
+    }
+
+    /*
+     * What the invite's own page shows: the invite, and the plan and the storage its rows go by where neither is known yet.
+     * False when one of them couldn't be read, or there is no invite: what is on screen may be old, or not all of it.
+     */
     suspend fun readInvite(): Boolean {
-        vault?.let { askInvite(it, ++accountAsks) }
-        return state.value.invite is com.hushos.app.data.account.InviteAnswer.Served
+        val asked = vault ?: return false
+        val ask = ++accountAsks
+        val whole = kotlinx.coroutines.coroutineScope {
+            listOfNotNull(
+                async { askInvite(asked, ask) },
+                if (state.value.billing == null) async { askBilling(asked, ask) } else null,
+                if (state.value.allowance == null) async { askAllowance(asked, ask) } else null,
+            ).map { it.await() }.all { it }
+        }
+        return whole && state.value.invite is com.hushos.app.data.account.InviteAnswer.Served
     }
 
     /*

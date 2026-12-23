@@ -16,6 +16,8 @@ struct InviteView: View {
     var body: some View {
         List {
             if let invite {
+                // The link still works; what it brings may have changed since.
+                if failed { NotRead(words: "This page couldn’t be updated.") { await load() } }
                 let sells = store.accountBilling?.enabled == true
                 Section {
                     copied("Your link", invite.shownLink, copies: invite.url.absoluteString, as: "Copy link", said: "Link copied")
@@ -33,10 +35,7 @@ struct InviteView: View {
                     if invite.earns(sells: sells) { SectionTitle("Space you earn") }
                 }
             } else if failed {
-                Section {
-                    Text("Your invite didn’t load.").foregroundStyle(Alpine.ink).alpineRow()
-                    Button("Try again") { Task { await load() } }.foregroundStyle(Alpine.primary).alpineRow()
-                }
+                NotRead(words: "Your invite didn’t load.") { await load() }
             } else {
                 ProgressView().frame(maxWidth: .infinity).bareRow()
             }
@@ -50,9 +49,8 @@ struct InviteView: View {
     }
 
     private func load() async {
-        failed = false
-        await store.loadInvite()
-        failed = invite == nil
+        let whole = await store.loadInvite()
+        failed = !whole || invite == nil
     }
 
     private func copied(_ title: String, _ value: String, copies: String, as label: String, said: String) -> some View {
@@ -122,7 +120,8 @@ private struct InviteSeatsRow: View {
                         Circle().strokeBorder(Alpine.edge, style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
                     }
                 }
-                .frame(width: 26, height: 26).clipShape(Circle())
+                // Ten don't fit a small iPhone at their size: they share its width then, a little smaller.
+                .aspectRatio(1, contentMode: .fit).frame(minWidth: 0, idealWidth: 26, maxWidth: 26).clipShape(Circle())
             }
         }
         .accessibilityElement(children: .ignore).accessibilityLabel("\(seats.taken) of \(seats.total) seats taken")

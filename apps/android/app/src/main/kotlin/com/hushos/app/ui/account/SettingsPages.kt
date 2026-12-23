@@ -30,6 +30,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -49,7 +50,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -130,6 +133,14 @@ internal fun SettingsNote(text: String, danger: Boolean = false) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = if (danger) Alpine.colors.danger else Alpine.colors.inkMuted,
         modifier = Modifier.padding(start = AlpineSpace.S8, end = AlpineSpace.S8, bottom = AlpineSpace.S4))
 }
+
+/* A page that couldn't be read, or read again: what is said of it, and the way to try. `trying`: it is being read now. */
+@Composable
+internal fun NotRead(words: String, trying: Boolean, colour: Color = Alpine.colors.ink, onTry: () -> Unit) =
+    Column(Modifier.padding(AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+        Text(words, style = MaterialTheme.typography.bodyLarge, color = colour, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        OutlinedButton(enabled = !trying, onClick = onTry) { Text("Try again") }
+    }
 
 /* Who you are, to HushOS: the name, the email, the account ID support may ask for, and deleting the account, last. */
 @Composable
