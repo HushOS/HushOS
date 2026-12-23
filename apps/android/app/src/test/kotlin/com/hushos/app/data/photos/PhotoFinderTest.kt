@@ -373,6 +373,15 @@ class PhotoFinderTest {
         phone.shows = true
         phone.take("2", "d|home", "8")
         goes(PhotoStep.EDITED, look(two))
+        // Nor can it by a mark that an edit may keep.
+        val three = PhotoRef("3")
+        phone.exact = false
+        phone.shows = false
+        phone.take("3", "e|home", "size and date")
+        back(PhotoStep.SEND, three)
+        phone.shows = true
+        phone.take("3", "f|home", "size and date")
+        goes(PhotoStep.EDITED, look(three))
     }
 
     /* The month's question answers while a look is under way. Fails if the look writes over it what it had read before. */

@@ -434,6 +434,15 @@ extension OnFakeDrive {
         here.phone.shows = true
         here.phone.take("2", "d|home", "8")
         _ = try here.goes(.edited, try await here.look(two))
+        // Nor can it by a mark that an edit may keep.
+        let three = PhotoRef(id: "3")
+        here.phone.exact = false
+        here.phone.shows = false
+        here.phone.take("3", "e|home", "size and date")
+        _ = try await here.back(.send, three)
+        here.phone.shows = true
+        here.phone.take("3", "f|home", "size and date")
+        _ = try here.goes(.edited, try await here.look(three))
     }
 
     /* The month's question answers while a look is under way. Fails if the look writes over it what it had read before. */
