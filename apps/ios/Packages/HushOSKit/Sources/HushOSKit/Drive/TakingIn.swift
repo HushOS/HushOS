@@ -115,6 +115,8 @@ public final class TakingIn {
     func gone(_ ids: Set<String>) { settled(ids) }
     /* What was for a family folder this phone let go of is nobody's to answer here. */
     public func keepOnly(_ holds: (String) -> Bool) { settled(Set(aside.filter { !holds($0.at.workspaceId) }.map(\.id))) }
+    /* The app left the screen: the round ends where it is, and what it hasn't sent stays for the next. */
+    public func stop() { running?.cancel() }
     /* A lock or a sign-out. */
     public func forget() {
         running?.cancel()
@@ -177,6 +179,7 @@ public final class TakingIn {
             for at in order {
                 await into(parts, at, places[at] ?? [])
                 guard parts.stands() else { return }
+                try Task.checkCancellation()
             }
             after = page.after
         } while after != nil
@@ -240,6 +243,7 @@ public final class TakingIn {
         guard !whole.isEmpty, parts.stands() else { return }
         let sending = whole.map(\.one)
         let answers = try await parts.takeIn(whole.map { ($0.one.file, $0.name) }, into: there.folder, audience: openers.filter(\.served).map(\.who)) { [self] in
+            try Task.checkCancellation()
             guard parts.stands(), await parts.writable(at.workspaceId), sending.allSatisfy({ (instead[$0.id] ?? $0.at) == at }) else {
                 throw DriveAPIError.stale("This changed meanwhile. Try again.")
             }

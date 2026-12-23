@@ -175,13 +175,15 @@ extension Vault {
      * that check would write it, and what is inside could never be opened again. The build's pull, or a pull of its own that
      * leaves what it changed owed to the screens' next sync, whatever became of the build: one that stopped is no reason to
      * refuse while the server answers, and a server that refuses says so itself. One that doesn't get there refuses the write
-     * before it is prepared (`CatchingUp`): nothing was sent.
+     * before it is prepared (`CatchingUp`): nothing was sent. `again`: pulled though it was before, for what has to know what
+     * the drive holds now.
      */
-    func catchUpBeforeWriting() async throws {
+    func catchUpBeforeWriting(again: Bool = false) async throws {
         _ = try await loadWorkspace()
         // Only the server's answer: a copy kept here (out of reach) may hold a grant the server has replaced.
         guard workspace != nil else { throw CatchingUp() }
-        if rowsAheadOfServer, mirror != nil, let workspaceId = workspace?.workspaceId,
+        var read = !again
+        if again || rowsAheadOfServer, mirror != nil, let workspaceId = workspace?.workspaceId,
            let (report, error, feed) = try await withdrawingIfEnded(of: workspaceId, { try await runFeed(workspaceId, mark: catalogueMarks.makeSignpostID()) }) {
             catalogueOwed.formUnion(settle(report, in: workspaceId))
             if feedClient === feed {
@@ -191,7 +193,10 @@ extension Vault {
                     if !report.partial { letGoOfRowsGone(from: feed, in: workspaceId, by: mirror?.state(workspaceId)?.cursor ?? 0) }
                 }
                 catalogueWhole = !report.partial
-                if report.failure == nil, report.reachedHead { catalogueCaughtUp = true }
+                if report.failure == nil, report.reachedHead {
+                    catalogueCaughtUp = true
+                    read = true
+                }
             }
             // A session that ended, an account refused, a server too old: said as that, never as something to try again, and
             // this device's copy goes.
@@ -202,7 +207,7 @@ extension Vault {
             }
         }
         // Out of reach, or the pull broke off: nothing was sent, and the write may be tried again (`Resumable.retryable`).
-        if rowsAheadOfServer { throw CatchingUp() }
+        if rowsAheadOfServer || !read { throw CatchingUp() }
     }
 
     /* A folder of the own drive on screen: the feed opens it, the folders above it and what it holds before the rest. */

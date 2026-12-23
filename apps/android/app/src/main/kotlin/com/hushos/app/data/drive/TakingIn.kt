@@ -20,11 +20,15 @@ import com.hushos.app.data.vault.waitingFiles
 import com.hushos.core.CoreException
 import com.hushos.core.checkName
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -96,6 +100,11 @@ class TakingIn {
     private val instead = ConcurrentHashMap<String, FolderAt>()
     private val agreed = HashMap<String, Set<String>>()
     private val turn = Mutex()
+    private var running: Job? = null
+
+    /* Whether the app is on screen. Leaving it ends the round that runs, and what that hasn't sent stays for the next. */
+    var inFront = true
+        set(now) { field = now; if (!now) running?.cancel() }
 
     // What the person says.
 
@@ -141,7 +150,12 @@ class TakingIn {
     /* Looks through all that waits, once. One at a time: `asked` by the person, it waits for its turn, where a round of its own is skipped. */
     internal suspend fun round(parts: TakingInParts, asked: Boolean = false) {
         if (asked) turn.lock() else if (!turn.tryLock()) return
-        try { look(parts) } finally { turn.unlock() }
+        try {
+            if (inFront) coroutineScope { running = launch { look(parts) } }
+        } finally {
+            running = null
+            turn.unlock()
+        }
     }
 
     private class Sent(val file: WaitingFile, val at: FolderAt, val linkFolderId: String) {
@@ -318,7 +332,9 @@ private class VaultTakingIn(private val vault: Vault, private val current: () ->
     override suspend fun folder(at: FolderAt) = ask { vault.folderForSent(at.folderId, at.workspaceId) }
     override suspend fun openers(folder: NodeView) = ask { vault.openersOfSent(folder) }
     override suspend fun prove(file: WaitingFile) = ask { vault.proveWaiting(file) }
-    override suspend fun takeIn(files: List<Pair<WaitingFile, String>>, folder: NodeView, audience: List<String>, beforeSend: suspend () -> Unit) =
-        ask { vault.takeIn(files, folder, audience) { runBlocking { beforeSend() } } }
+    override suspend fun takeIn(files: List<Pair<WaitingFile, String>>, folder: NodeView, audience: List<String>, beforeSend: suspend () -> Unit): List<TakenIn> {
+        val round = currentCoroutineContext()
+        return ask { vault.takeIn(files, folder, audience) { round.ensureActive(); runBlocking { beforeSend() } } }
+    }
     override suspend fun landed(folder: NodeView) = onLanded(folder)
 }

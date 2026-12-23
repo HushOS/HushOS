@@ -9,8 +9,9 @@ import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.TakenInAnswer
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.drive.WaitingPage
-import com.hushos.app.data.drive.areaNow
+import com.hushos.app.data.drive.areaWhole
 import com.hushos.app.data.drive.deleteWaiting
+import com.hushos.app.data.drive.heldNode
 import com.hushos.app.data.drive.pullForWrite
 import com.hushos.app.data.drive.putId
 import com.hushos.app.data.drive.stands
@@ -38,7 +39,6 @@ import com.hushos.core.chunkDecrypt
 import com.hushos.core.chunkRange
 import com.hushos.core.contentSuite
 import com.hushos.core.metadataSeal
-import com.hushos.core.nameCanRun
 import com.hushos.core.photoAttribute
 import com.hushos.core.photoUnread
 import com.hushos.core.sentFilesOpen
@@ -81,8 +81,6 @@ data class SentBy(val name: String?) {
 }
 
 val Opened.sentBy: SentBy? get() = SentBy.of(metadata.attributes)
-/* A stranger sent it and it can run: asked about before it is saved. */
-val Opened.sentToRun: Boolean get() = !isFolder && sentBy != null && nameCanRun(name)
 /* Whose drive it is in may report one while what it holds is what was sent, as the server has it. */
 val Opened.mayReportSent: Boolean get() = !isFolder && node.currentVersion?.byLink == true
 
@@ -90,10 +88,13 @@ val Opened.mayReportSent: Boolean get() = !isFolder && node.currentVersion?.byLi
  * How many files wait for one link, for what is said before something goes that takes them with it. `path`: its folder and
  * those above it, and `trashed` as many of them as are in the Trash.
  */
-data class WaitingCount(val workspaceId: String, val nodeId: String, val path: List<String>, val trashed: List<String>, val files: Int)
+data class WaitingCount(val workspaceId: String, val nodeId: String, val path: List<String>, val trashed: List<String>, val files: Int) {
+    /* Whether its link is on this folder or one inside it. */
+    fun isIn(folder: NodeView): Boolean = workspaceId == folder.workspaceId.lowercase() && folder.id.lowercase() in path
+}
 
 /* What the server was asked to take in and never said what came of: sent again as it was, until it says. */
-internal class TakenAsk(val input: JSONObject, val workspaceId: String, val nodeId: String, val nodeKey: ByteArray, val metadata: NodeMetadata)
+internal class TakenAsk(val input: JSONObject, val workspaceId: String, val folderId: String, val nodeId: String, val nodeKey: ByteArray, val metadata: NodeMetadata)
 
 /* A folder as the server has it now, for files to go in. `opens`: whether it and everything above it open here. */
 class FolderForSent(val folder: NodeView, val opens: Boolean, val names: List<String>)
@@ -202,11 +203,13 @@ internal fun Vault.takesSent(workspaceId: String): Boolean {
 private fun Vault.filed(workspaceId: String): Set<String> {
     val id = workspaceId.lowercase()
     val family = familyOf(id)
-    if (family != null) areaNow(id, family) else pullForWrite() ?: throw Unreachable()
+    if (family != null) areaWhole(id, family) else pullForWrite() ?: throw Unreachable()
     if (!takesSent(id)) throw changed()
-    val rows = nodes.rowsIn(id).map { it.node } + nodes.unreadIn(id) + areaIndexes[id]?.pending?.values.orEmpty() +
-        // What the copy holds and couldn't place.
-        if (family == null) mirror.rowsWith(this.workspaceId, catalogueHeldBack) else emptyList()
+    val rows = nodes.rowsIn(id).map { it.node } + nodes.unreadIn(id) + areaIndexes[id]?.pending?.values.orEmpty() + if (family != null) emptyList() else {
+        // What the copy holds and couldn't place, or was dropped to be read again.
+        val own = this.workspaceId
+        mirror.rowsWith(own, catalogueHeldBack + catalogueChildren.values.flatten().filter { heldNode(own, it) == null })
+    }
     return rows.mapNotNullTo(HashSet()) { it.currentVersion?.objectId?.lowercase() }
 }
 
@@ -215,15 +218,20 @@ private fun Vault.filed(workspaceId: String): Set<String> {
 /*
  * Makes files of `folder` out of proven ones, in the drive their link is in, up to a page of them. `audience` says who can
  * open the folder, as the person knows it: where somebody else can, that file is refused. One whose object the drive has is
- * left alone, whatever the server lists. One whose answer was lost goes again as it was, whatever folder and name are asked
- * for now: under new ids the server couldn't tell that it had done it. `beforeSend` throws to send nothing, asked as the
- * request leaves. Answers in the order given.
+ * left alone, whatever the server lists. One whose answer was lost goes again as it was, whatever name is asked for now:
+ * under new ids the server couldn't tell that it had done it. Sent to another folder since, and not in the drive, it is asked
+ * for anew: the server makes one file of it, whichever request comes first, and never puts it where it was sent before.
+ * `beforeSend` throws to send nothing, asked as the request leaves. Answers in the order given.
  */
 internal fun Vault.takeIn(files: List<Pair<WaitingFile, String>>, folder: NodeView, audience: List<String>, beforeSend: () -> Unit): List<TakenIn> = writing {
     val ws = folder.workspaceId.lowercase()
     val family = familyTarget(ws)
     val filed = filed(ws)
     sentAsked.keys.removeAll(filed)
+    for ((file) in files) sentAsked[file.id]?.takeIf { it.workspaceId == ws && it.folderId != folder.id.lowercase() }?.let { elsewhere ->
+        sentAsked.remove(file.id)
+        if (family) areaLedger.forgetNodeKey(ws, elsewhere.nodeId)
+    }
     val asks = HashMap<String, TakenAsk>()
     for ((file) in files) sentAsked[file.id]?.takeIf { it.workspaceId == ws }?.let { asks[file.id] = it }
     val landed = HashSet<String>()
@@ -307,7 +315,7 @@ private fun Vault.sealSent(file: WaitingFile, name: String, parent: Opened, keyE
             .put("metadataSignature", signCopiedMetadata(ws, made.id, NodeKind.FILE, sealed, Prior.FROM_LINK))
         val input = JSONObject().put("linkId", file.file.linkId).put("id", file.file.id).put("audience", audience).put("node", node).putId(version)
             .put("contentKeyEnvelope", base64urlEncode(content)).put("versionSignature", signCopiedVersion(ws, made.id, version.id, file.id, suite, content, Prior.FROM_LINK))
-        return TakenAsk(input, ws, made.id, key, metadata)
+        return TakenAsk(input, ws, parent.id.lowercase(), made.id, key, metadata)
     } catch (error: Exception) {
         if (family) areaLedger.forgetNodeKey(ws, made.id)
         throw error

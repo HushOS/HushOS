@@ -92,6 +92,16 @@ internal fun Vault.areaNow(workspaceId: String, groupId: String): AreaIndex = sy
     areaIndexes[key] ?: throw FamilyIndexStale()
 }
 
+/* The same with every row it names held here: a key change drops rows that no pull brings again, and the folder is read whole then. */
+internal fun Vault.areaWhole(workspaceId: String, groupId: String): AreaIndex = synchronized(areaIndexLock) {
+    fun whole(index: AreaIndex) = index.ids.all { (id, ws) -> nodes.row(ws, id) != null || index.pending.containsKey(id) }
+    val held = areaNow(workspaceId, groupId)
+    if (whole(held)) held else buildArea(workspaceId, groupId, previous = held).also {
+        areaIndexes[workspaceId.lowercase()] = it
+        if (!whole(it)) throw FamilyIndexStale()
+    }
+}
+
 /*
  * The whole feed of one family folder, opened parents first through its family's ledger. Over a `previous` index (a
  * cursor the server no longer remembers): a refill names no deletion, so a row that index held which the whole feed no

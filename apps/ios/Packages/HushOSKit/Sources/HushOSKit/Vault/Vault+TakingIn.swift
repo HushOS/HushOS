@@ -1,4 +1,5 @@
 import Foundation
+import HushOSClient
 import HushOSCore
 
 /*
@@ -48,8 +49,6 @@ public struct SentBy: Equatable, Hashable, Sendable {
 
 extension Opened {
     public var sentBy: SentBy? { SentBy(metadata.attributes) }
-    /* A stranger sent it and it can run: asked about before it is saved. */
-    public var sentToRun: Bool { !isFolder && sentBy != nil && nameCanRun(name: name) }
     /* Whose drive it is in may report one while what it holds is what was sent, as the server has it. */
     public var mayReportSent: Bool { !isFolder && node.currentVersion?.byLink == true }
 }
@@ -62,12 +61,16 @@ public struct WaitingCount: Sendable, Equatable {
     public let path: [String]
     public let trashed: [String]
     public var files: Int
+
+    /* Whether its link is on this folder or one inside it. */
+    public func isIn(_ folder: NodeRef) -> Bool { workspaceId == folder.workspaceId.lowercased() && path.contains(folder.nodeId.lowercased()) }
 }
 
 /* What the server was asked to take in and never said what came of: sent again as it was, until it says. */
 struct TakenAsk {
     let input: [String: Any]
     let workspaceId: String
+    let folderId: String
     let nodeId: String
     let nodeKey: Data
     let metadata: NodeMetadata
@@ -148,7 +151,11 @@ extension Vault {
     // MARK: Where it goes
 
     func folderForSent(_ folderId: String, in workspaceId: String) async throws -> FolderForSent {
-        let found = try await openListing(of: folderId, in: workspaceId)
+        let found: OpenedListing
+        do { found = try await openListing(of: folderId, in: workspaceId) } catch where Damage.explains(error) {
+            // The folder, or one it needs above it, doesn't open here: said as that, and not tried again as if it were the connection.
+            return FolderForSent(folder: try await api.children(of: folderId, workspaceId: workspaceId, after: nil).folder, opens: false, names: [])
+        }
         let above = found.listing.ancestors + [found.listing.folder]
         // One whose name doesn't open here still has it: the server can't tell, and neither can this phone, that it is free.
         let names = found.listing.children.compactMap { opened[$0.ref]?.name }
@@ -171,17 +178,41 @@ extension Vault {
         return id == workspace?.workspaceId.lowercased() && catalogueStandsWhole
     }
 
-    /* The item each object of the drive is the current version of, the Trash included, by this phone's own copy. */
+    /*
+     * The item each object of the drive is the current version of, the Trash included, by this phone's own copy read to its
+     * head. A key change drops rows that no pull brings again: a family's folder is read whole then, and the own drive's are
+     * taken from the copy on the disk.
+     */
     private func filed(in workspaceId: String) async throws -> [String: String] {
         let id = workspaceId.lowercased()
-        // A family's folder is read to its head first: the own drive is, by the write's turn.
-        if isFamilyWorkspace(id) { _ = try await pullArea(id) }
-        guard takesSent(id) else { throw DriveAPIError.stale("This changed meanwhile. Try again.") }
+        let family = isFamilyWorkspace(id)
+        func dropped() -> Bool {
+            guard let index = areaIndexes[id] else { return true }
+            return index.ids.contains { opened[NodeRef(workspaceId: id, nodeId: $0)] == nil && index.waiting[$0] == nil }
+        }
+        if family {
+            _ = try await pullArea(id)
+            if dropped() {
+                areaIndexes[id] = nil
+                _ = try await pullArea(id)
+            }
+        } else { try await catchUpBeforeWriting(again: true) }
+        let changed = DriveAPIError.stale("This changed meanwhile. Try again.")
+        guard takesSent(id), !family || !dropped() else { throw changed }
         var found: [String: String] = [:]
         func add(_ node: NodeView) { if let object = node.currentVersion?.objectId { found[object.lowercased()] = node.id.lowercased() } }
         for row in opened.values(in: id).values { add(row.node) }
         for (ref, row) in catalogueClosed where ref.workspaceId == id { add(row) }
         for row in (areaIndexes[id]?.waiting ?? [:]).values { add(row) }
+        if !family, let feed = catalogueFeed, let workspace {
+            let unheld = [HushOSClient.Standing.live, .trashed, .inTrash].flatMap { feed.all(standing: $0) }
+                .filter { own($0) == nil && catalogueClosed[NodeRef(workspaceId: id, nodeId: $0)] == nil }
+            guard let rows = unheld.isEmpty ? [:] : mirror?.bodies(workspace.workspaceId, unheld) else { throw changed }
+            for one in unheld {
+                guard let body = rows[one]?.body, let node = try? JSONDecoder().decode(NodeView.self, from: body) else { throw changed }
+                add(node)
+            }
+        }
         return found
     }
 
@@ -198,9 +229,10 @@ extension Vault {
     /*
      * Makes files of `folder` out of proven ones, in the drive their link is in, up to a page of them. `audience` says who can
      * open the folder, as the person knows it: where somebody else can, that file is refused. One whose object the drive has is
-     * left alone, whatever the server lists. One whose answer was lost goes again as it was, whatever folder and name are asked
-     * for now: under new ids the server couldn't tell that it had done it. `beforeSend` throws to send nothing, asked as the
-     * request leaves. Answers in the order given.
+     * left alone, whatever the server lists. One whose answer was lost goes again as it was, whatever name is asked for now:
+     * under new ids the server couldn't tell that it had done it. Sent to another folder since, and not in the drive, it is asked
+     * for anew: the server makes one file of it, whichever request comes first, and never puts it where it was sent before.
+     * `beforeSend` throws to send nothing, asked as the request leaves. Answers in the order given.
      */
     func takeIn(_ files: [(file: WaitingFile, name: String)], into folder: NodeView, audience: [String],
                 beforeSend: @Sendable () async throws -> Void) async throws -> [TakenIn] {
@@ -209,6 +241,11 @@ extension Vault {
             let family = try await familyTarget(workspaceId)
             let filed = try await filed(in: workspaceId)
             for id in Array(sentAsked.keys) where filed[id] != nil { sentAsked[id] = nil }
+            for one in files {
+                guard let ask = sentAsked[one.file.id], ask.workspaceId == workspaceId, ask.folderId != folder.id.lowercased() else { continue }
+                sentAsked[one.file.id] = nil
+                if family { areaLedger.forgetNodeKey(workspaceId: workspaceId, nodeId: ask.nodeId) }
+            }
             let digest = uploadAudienceDigest(audience: audience)
             var asks: [String: TakenAsk] = sentAsked.filter { entry in entry.value.workspaceId == workspaceId && files.contains { $0.file.id == entry.key } }
             let fresh = files.filter { filed[$0.file.id] == nil && asks[$0.file.id] == nil }
@@ -294,7 +331,7 @@ extension Vault {
                 "versionSignature": try await signVersion(workspaceId: workspaceId, nodeId: made.id, versionId: version.id, objectId: file.id, suite: suite, envelope: content,
                                                           signing: .savedFromLink),
             ]
-            return TakenAsk(input: input, workspaceId: workspaceId, nodeId: made.id.lowercased(), nodeKey: key, metadata: metadata)
+            return TakenAsk(input: input, workspaceId: workspaceId, folderId: parent.id.lowercased(), nodeId: made.id.lowercased(), nodeKey: key, metadata: metadata)
         } catch {
             if family { areaLedger.forgetNodeKey(workspaceId: workspaceId, nodeId: made.id) }
             throw error
