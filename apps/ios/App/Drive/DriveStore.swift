@@ -136,6 +136,9 @@ final class DriveStore {
     }
     /* By its drive and id; read through `thumbnailData(for:)`, which only answers for the version a row shows. */
     var thumbnails: [NodeRef: Thumbnail] = [:]
+    /* Some 6 MB of them at most: many screens, on an iPad too. */
+    @ObservationIgnored private var thumbnailsAsked = LastAsked<NodeRef>(limit: 400)
+    @ObservationIgnored private var memoryListener: NSObjectProtocol?
 
     /* The thumbnail for exactly the version `item` shows; nil while it is loading or for another version. */
     func thumbnailData(for item: Opened) -> Data? {
@@ -764,6 +767,7 @@ final class DriveStore {
         BackgroundTransfers.shared.vault = next
         // Told to leave when the last session closed, if it did.
         listenToLandings()
+        listenToMemory()
         attachFamilies()
         // Everything below runs in the new session, as one operation: what the old one still has out is dropped.
         guard let session = beginSession() else { return }
@@ -795,6 +799,7 @@ final class DriveStore {
         attachFamilies()
         incomingFiles.account = AccountOwner(vault.api.session)
         listenToLandings()
+        listenToMemory()
         // The offline line follows the network, not the next failed request: back online, the lists catch up at once.
         // The same process-wide watch the transfers wait on, so the line and the waits never disagree.
         if !NetworkWatch.shared.online { offline = true }
@@ -833,6 +838,7 @@ final class DriveStore {
     isolated deinit {
         if let networkToken { NetworkWatch.shared.stop(networkToken) }
         if let sharesEndingListener { NotificationCenter.default.removeObserver(sharesEndingListener) }
+        if let memoryListener { NotificationCenter.default.removeObserver(memoryListener) }
     }
 
     /*
@@ -2072,7 +2078,9 @@ final class DriveStore {
         let version = item.node.currentVersion?.id
         // By session too: one the last session left in flight never holds back its replacement.
         let task = "\(item.pageKey)@\(version ?? "")@\(sessionKey.hashValue)"
-        guard item.hasThumbnail, thumbnailData(for: item) == nil, !thumbnailTasks.contains(task), let session = beginSession() else { return }
+        guard item.hasThumbnail else { return }
+        thumbnailsAsked.ask(item.ref)
+        guard thumbnailData(for: item) == nil, !thumbnailTasks.contains(task), let session = beginSession() else { return }
         thumbnailTasks.insert(task)
         // A family item's picture is kept to the family as it stands now: one decrypted before a clear never lands after.
         let gate = copyGate(item)
@@ -2089,6 +2097,20 @@ final class DriveStore {
             guard current(session), (try? gate.check()) != nil, familyListings.admits(mark, states: familyStates),
                   (held?.node.currentVersion?.id ?? version) == version else { return }
             thumbnails[item.ref] = Thumbnail(version: version, data: data)
+            dropThumbnails(thumbnailsAsked.over(shown: rowsOnScreen))
+        }
+    }
+
+    private func dropThumbnails(_ gone: Set<NodeRef>) {
+        if !gone.isEmpty { thumbnails = thumbnails.filter { !gone.contains($0.key) } }
+    }
+
+    private func listenToMemory() {
+        memoryListener = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.dropThumbnails(self.thumbnailsAsked.all(but: self.rowsOnScreen))
+            }
         }
     }
 

@@ -322,8 +322,8 @@ extension Vault {
         let kept = copySession.whileOpen { Offline.forgetWorkspaces(workspaces, ids: Set(gone.map { $0.lowercased() })) } ?? []
         TemporaryCopies.forgetShareWorkspaces(workspaces, session: copySession)
         // The sealed thumbnails kept of them, in one step with their forget generation: one still on its way is refused
-        // where it would be kept (`sealedThumbnail`). Not at a proof, where the folder stays and its pictures are its own.
-        if lettingGo { copySession.whileOpen { TemporaryCopies.letGo(workspaces); mirror?.dropThumbnails(of: workspaces) } }
+        // where it would be kept (`ThumbnailStore.keep`). Not at a proof, where the folder stays and its pictures are its own.
+        if lettingGo { copySession.whileOpen { TemporaryCopies.letGo(workspaces); mirror?.thumbnails?.letGo(of: workspaces) } }
         evictedRows.formUnion(gone.union(kept))
         forgetParents(gone)
         // A zip open from any of it (a family's file, a share's, a copy kept here, found by its node when its record

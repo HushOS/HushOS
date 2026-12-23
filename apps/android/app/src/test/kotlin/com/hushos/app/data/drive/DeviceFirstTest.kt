@@ -15,6 +15,7 @@ import com.hushos.core.TextEncoding
 import com.hushos.core.TextFormat
 import com.hushos.core.deviceRemember
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -261,6 +262,21 @@ class DeviceFirstTest {
         assertNull("nothing of the account written back", Mirror.shared(context).document("workspace:${server.userId}"))
     }
 
+    /* Fails if a picture that was damaged on the phone is never shown again, however good the network is. */
+    @Test
+    fun aPictureDamagedOnThePhoneIsFetchedAgain() {
+        val small = ByteArray(600) { (it % 199).toByte() }
+        val photo = server.file(server.root, "Dunes.jpg", ByteArray(2000) { it.toByte() }, mime = "image/jpeg", thumbnail = small)
+        val vault = vault()
+        val node = vault.listChildren(server.root).single { it.id == photo }.node
+        val kept = ThumbnailStore.shared(context)
+        kept.keep(node.currentVersion!!.id, node.workspaceId, ByteArray(616) { 3 })
+        assertArrayEquals(small, vault.thumbnail(photo))
+        assertArrayEquals(small, vault.thumbnail(photo))
+        server.beforeAnswer = { _, path -> if (path.startsWith("/store/objects/")) throw AssertionError("asked for again: $path") }
+        assertArrayEquals("kept as it came", small, vault.thumbnail(photo))
+    }
+
     /*
      * The account signs out (its session cleared, then the wipe) just as the session is read: the credentials were read
      * before the wipe. The snapshot never carries the generation after it with them: the read goes again and finds no
@@ -285,14 +301,14 @@ class DeviceFirstTest {
 
     /*
      * Another account signs in on this phone while a picture of the last one's is on its way from the store: nothing of it
-     * lands in the next account's mirror. Fails if a thumbnail is written whatever happened since it was asked for.
+     * is kept for the next account. Fails if a thumbnail is written whatever happened since it was asked for.
      */
     @Test
     fun aPictureStillOnItsWayWhenAnotherAccountSignsInIsNotKept() {
         val photo = server.file(server.root, "Dunes.jpg", ByteArray(2000) { it.toByte() }, mime = "image/jpeg", thumbnail = ByteArray(600) { (it % 199).toByte() })
         val vault = vault()
         val versionId = vault.listChildren(server.root).single { it.id == photo }.node.currentVersion!!.id
-        val store = AccountStore(context.filesDir, context.cacheDir, context.noBackupFilesDir) { Mirror.shared(context).clear() }
+        val store = AccountStore(context.filesDir, context.cacheDir, context.noBackupFilesDir) { ThumbnailStore.shared(context).clear() }
         store.adopt(server.userId)
         server.beforeAnswer = { _, path ->
             if (path.startsWith("/store/objects/")) {
@@ -302,29 +318,7 @@ class DeviceFirstTest {
         }
         val late = runCatching { vault.thumbnail(photo) }
         assertTrue("refused: $late", late.exceptionOrNull() is NotAuthenticated)
-        assertNull("the last account's thumbnail is in the next one's mirror", Mirror.shared(context).thumbnail(versionId))
-    }
-
-    /*
-     * A mirror an earlier version of the app wrote opens, its thumbnails still drawn; which family each was of was never
-     * said, so they go with the first one that goes. Fails if the update can't open the mirror, or if a family's picture
-     * kept before it outlives the family.
-     */
-    @Test
-    fun aMirrorFromBeforeThumbnailsSaidWhoseTheyAreKeepsThemUntilAFamilyGoes() {
-        context.openOrCreateDatabase("mirror.db", Context.MODE_PRIVATE, null).use { db ->
-            db.execSQL("CREATE TABLE nodes (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, json TEXT NOT NULL)")
-            db.execSQL("CREATE TABLE cursors (workspace_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL)")
-            db.execSQL("CREATE TABLE thumbnails (version_id TEXT PRIMARY KEY, bytes BLOB NOT NULL)")
-            db.execSQL("INSERT INTO thumbnails (version_id, bytes) VALUES ('old', x'01')")
-            db.version = 1
-        }
-        val mirror = Mirror.shared(context)
-        assertNotNull(mirror.thumbnail("old"))
-        mirror.putThumbnail("mine", "own-drive", byteArrayOf(2))
-        mirror.dropThumbnails(listOf("family-folder"))
-        assertNull(mirror.thumbnail("old"))
-        assertNotNull("another drive's stays", mirror.thumbnail("mine"))
+        assertNull("the last account's thumbnail is on the next one's phone", ThumbnailStore.shared(context).sealed(versionId))
     }
 
     /*
@@ -353,7 +347,7 @@ class DeviceFirstTest {
         runCatching { vault.list(folder, fresh = true) }
         val mirror = android.database.sqlite.SQLiteDatabase.openDatabase(context.getDatabasePath("mirror.db").path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
         val left = mirror.use { db ->
-            listOf("nodes", "cursors", "thumbnails", "documents", "purged", "resets").associateWith { table ->
+            listOf("nodes", "cursors", "documents", "purged", "resets").associateWith { table ->
                 db.rawQuery("SELECT COUNT(*) FROM $table", null).use { it.moveToFirst(); it.getInt(0) }
             }.filterValues { it > 0 }
         }

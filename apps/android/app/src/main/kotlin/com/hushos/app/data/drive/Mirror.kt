@@ -13,8 +13,8 @@ import org.json.JSONObject
  * provider read the same rows. Rows are envelopes and ids, the same bytes the
  * server holds; no name or key ever lands here. A page of the change feed and
  * the cursor it advances to are written in one transaction, so the cursor
- * never claims a page that was not kept. Thumbnail trailers are kept beside
- * the rows, still sealed, so a list draws its pictures without a round trip.
+ * never claims a page that was not kept. The small pictures are in a store of
+ * their own (ThumbnailStore).
  *
  * Nothing of an account stays on the phone after it leaves (a sign-out, the device removed). A session's work holds a
  * handle made with the account generation it began in (`forAccount`, the upload ledger's, which every wipe moves before
@@ -34,7 +34,6 @@ class Mirror private constructor(private val store: Store, val accountGeneration
             db.execSQL("CREATE TABLE nodes (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, json TEXT NOT NULL)")
             db.execSQL("CREATE INDEX nodes_workspace ON nodes (workspace_id)")
             db.execSQL("CREATE TABLE cursors (workspace_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL)")
-            db.execSQL("CREATE TABLE thumbnails (version_id TEXT PRIMARY KEY, bytes BLOB NOT NULL)")
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
@@ -45,9 +44,8 @@ class Mirror private constructor(private val store: Store, val accountGeneration
             // Folders deleted for good whose contents may still be here (`purged`).
             db.execSQL("CREATE TABLE IF NOT EXISTS purged (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL)")
             db.execSQL("CREATE TABLE IF NOT EXISTS resets (workspace_id TEXT PRIMARY KEY, generation INTEGER NOT NULL, refilling INTEGER NOT NULL)")
-            // Whose each thumbnail is, so a family's go with it; one kept before this column says nothing, and goes with any.
-            val placed = db.rawQuery("PRAGMA table_info(thumbnails)", null).use { columns -> generateSequence { if (columns.moveToNext()) columns.getString(1) else null }.any { it == "workspace_id" } }
-            if (!placed) db.execSQL("ALTER TABLE thumbnails ADD COLUMN workspace_id TEXT")
+            // The small pictures were here until they got a store of their own: fetched again as they are drawn.
+            db.execSQL("DROP TABLE IF EXISTS thumbnails")
         }
     }
 
@@ -273,7 +271,7 @@ class Mirror private constructor(private val store: Store, val accountGeneration
     fun clear(workspaceId: String? = null) {
         if (workspaceId == null) {
             write { db ->
-                for (table in listOf("nodes", "cursors", "thumbnails", "documents", "purged", "resets")) db.delete(table, null, null)
+                for (table in listOf("nodes", "cursors", "documents", "purged", "resets")) db.delete(table, null, null)
             }
             // An account leaving the phone: its rows don't linger in the file's free pages either.
             store.writableDatabase.execSQL("VACUUM")
@@ -290,24 +288,5 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         val out = ArrayList<String>()
         while (cursor.moveToNext()) out.add(cursor.getString(0))
         out
-    }
-
-    fun thumbnail(versionId: String): ByteArray? = readableDatabase.rawQuery("SELECT bytes FROM thumbnails WHERE version_id = ?", arrayOf(versionId)).use {
-        if (it.moveToFirst()) it.getBlob(0) else null
-    }
-
-    /* A family's only under the copies lock, its invalidation count asked first (Vault.thumbnail): a removal drops them under it. */
-    fun putThumbnail(versionId: String, workspaceId: String, sealed: ByteArray) {
-        write { db ->
-            db.insertWithOnConflict("thumbnails", null, ContentValues().apply {
-                put("version_id", versionId); put("workspace_id", workspaceId.lowercase()); put("bytes", sealed)
-            }, SQLiteDatabase.CONFLICT_REPLACE)
-        }
-    }
-
-    /* Every thumbnail kept of these workspaces, whichever run of the app kept it, gone (a family's folders let go of). */
-    fun dropThumbnails(workspaceIds: Collection<String>) {
-        if (workspaceIds.isEmpty()) return
-        write { db -> for (id in workspaceIds) db.delete("thumbnails", "workspace_id = ? OR workspace_id IS NULL", arrayOf(id.lowercase())) }
     }
 }

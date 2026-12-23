@@ -457,7 +457,7 @@ internal fun Vault.forgetWorkspaces(ids: Collection<String>, words: String = Fam
         for (id in theirs) familyEpochs.compute(id.lowercase()) { _, old -> ((old?.first ?: 0L) + 1) to words }
         FamilyCopies.delete(context.cacheDir, context.filesDir, theirs)
         // The sealed thumbnails kept of them too: one still on its way finds the count moved and is not kept (Vault.thumbnail).
-        runCatching { mirror.dropThumbnails(theirs) }
+        thumbnails.letGo(theirs)
         for (id in theirs) gone.addAll(nodes.forgetWorkspace(id))
         // Its zips, idle ones included, revoked in the same step as the count (by node too: a kept zip known only by
         // its node), and closed below, outside the lock: their keys don't wait for a next call to find the count moved.

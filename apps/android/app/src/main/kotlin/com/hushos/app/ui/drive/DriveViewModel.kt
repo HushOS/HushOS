@@ -61,6 +61,7 @@ import com.hushos.app.data.trust.remove
 import com.hushos.app.data.trust.shareeChanged
 import com.hushos.app.data.trust.theyMatch
 import com.hushos.app.data.trust.ContactPin
+import com.hushos.app.data.drive.LastAsked
 import com.hushos.app.data.drive.LinkView
 import com.hushos.app.data.trust.Lookup
 import com.hushos.app.data.trust.OwnedShare
@@ -579,6 +580,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     override fun accountChanged() { forgetPlan(); refreshAccount(); refreshStorage() }
     override fun accountChangedFor(change: com.hushos.app.data.trust.AccountChange) { contactStep = ContactStep.Changed(change) }
     private val thumbnailTasks = HashSet<String>()
+    /* Some 6 MB of them at most: many screens, on a tablet too. */
+    private val thumbnailsAsked = LastAsked(400)
+    /* Out of sight, or short of memory: all but some screens' go. */
+    private val memory = object : android.content.ComponentCallbacks2 {
+        override fun onTrimMemory(level: Int) = dropThumbnails(thumbnailsAsked.allBut(100))
+        override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {}
+        @Deprecated("Android calls it still when there is no memory left at all") override fun onLowMemory() = onTrimMemory(0)
+    }
     /* Who can open what (`access`): one request at a time, and one more after it for anything asked meanwhile. */
     private val sharingLoads = SharingRefresh(viewModelScope) { loadAccess() }
     /* What the last answer listed; main thread only. */
@@ -606,6 +615,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     init {
+        context.registerComponentCallbacks(memory)
         // A recovery kit left from a page that never closed (the app was stopped): it isn't kept.
         File(context.cacheDir, "kit").deleteRecursively()
         // Kept copies a family's removal took off the phone, found by any vault or job of this process: the lists and the notice follow.
@@ -1632,6 +1642,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // The model going (not a rotation, which keeps it): the editor's session closes, its text and its work with it.
         endTextEdit()
         runCatching { connectivity.unregisterNetworkCallback(network) }
+        context.unregisterComponentCallbacks(memory)
         super.onCleared()
     }
 
@@ -4032,6 +4043,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     fun thumbnail(item: Opened) {
         val key = thumbnailKey(item)
+        if (item.hasThumbnail) thumbnailsAsked.ask(key)
         if (!thumbnailDue(item, state.value.thumbnails) || !thumbnailTasks.add(key)) return
         viewModelScope.launch {
             val vault = vault ?: return@launch
@@ -4044,10 +4056,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             val stale = (family && (vault.familyEpoch(item.node.workspaceId) != epoch || this@DriveViewModel.vault !== vault)) ||
                 vault.item(item.node.workspaceId, item.id)?.node?.currentVersion?.id != item.node.currentVersion?.id
             // An earlier version's thumbnail of the item goes as the newer one comes.
-            if (bytes != null && !stale) _state.update { s -> s.copy(thumbnails = s.thumbnails.filterKeys { thumbnailItem(it) != item.id } + (key to bytes)) }
+            val gone = thumbnailsAsked.over()
+            if (bytes != null && !stale) _state.update { s -> s.copy(thumbnails = s.thumbnails.filterKeys { thumbnailItem(it) != item.id && it !in gone } + (key to bytes)) }
+            else dropThumbnails(gone)
             thumbnailTasks.remove(key)
         }
     }
+
+    private fun dropThumbnails(gone: Set<String>) { if (gone.isNotEmpty()) _state.update { it.copy(thumbnails = it.thumbnails - gone) } }
 
     /* `restored`: the write takes something out of the trash (see sync). */
     /* `answered`: runs once the server took the write, before the feed is pulled (a new folder's row drawn from its answer). */

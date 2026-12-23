@@ -1469,7 +1469,10 @@ class FakeDrive : AutoCloseable {
  */
 fun freshMirror() {
     com.hushos.app.data.drive.Mirror::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
-    org.robolectric.RuntimeEnvironment.getApplication().deleteDatabase("mirror.db")
+    val app = org.robolectric.RuntimeEnvironment.getApplication()
+    app.deleteDatabase("mirror.db")
+    com.hushos.app.data.drive.ThumbnailStore.reopen(app)
+    app.deleteDatabase(com.hushos.app.data.drive.ThumbnailStore.NAME)
 }
 
 /*

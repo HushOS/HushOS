@@ -1,6 +1,5 @@
 import Foundation
 import HushOSClient
-import SQLite3
 import Testing
 @testable import HushOSKit
 
@@ -16,7 +15,7 @@ import Testing
     }
 
     /*
-     * The extension fetches a thumbnail, the tags list and a page of the feed; the app signs out and wipes; the extension's
+     * The extension fetches the tags list and a page of the feed; the app signs out and wipes; the extension's
      * writes land after. Fails if any of them is kept, or if the next session's mirror is refused as well.
      */
     @Test func nothingIsWrittenAfterAnotherProcessWiped() throws {
@@ -24,23 +23,11 @@ import Testing
         try files.putDocument("tags", Data([1]), gate: gate)
         try #require(Mirror(url: file)).wipe()
         #expect(throws: CancellationError.self) { try files.putDocument("tags", Data([1]), gate: gate) }
-        #expect(throws: CancellationError.self) { try files.putThumbnail("v", of: "w", Data([1]), gate: gate, asked: files.letGoes) }
         #expect(files.commit("w", batch) == .failed)
         let next = try #require(Mirror(url: file))
-        #expect(next.document("tags") == nil && next.thumbnail("v") == nil && next.state("w")?.cursor == 0)
+        #expect(next.document("tags") == nil && next.state("w")?.cursor == 0)
         try next.putDocument("tags", Data([2]), gate: gate)
         #expect(next.document("tags") == Data([2]) && next.commit("w", batch) == .committed)
-    }
-
-    /* Fails if a thumbnail the extension asked for before the app let go of its family is kept after. */
-    @Test func aThumbnailOfAFamilyAnotherProcessLetGoOfIsntKept() throws {
-        let files = try #require(Mirror(url: file))
-        let asked = files.letGoes
-        try #require(Mirror(url: file)).dropThumbnails(of: ["w"])
-        try files.putThumbnail("v", of: "w", Data([1]), gate: gate, asked: asked)
-        #expect(files.thumbnail("v") == nil)
-        try files.putThumbnail("v", of: "w", Data([1]), gate: gate, asked: files.letGoes)
-        #expect(files.thumbnail("v") != nil)
     }
 
     /*
@@ -55,20 +42,6 @@ import Testing
         stored = true
         try mirror.putDocument("tags", Data([1]), gate: gate)
         #expect(mirror.document("tags") != nil)
-    }
-
-    /* A mirror from before the column, opened while another process writes for longer than it waits. Fails if this run then keeps no thumbnail. */
-    @Test func theColumnALongWriteRefusedIsAddedLater() throws {
-        _ = try #require(Mirror(url: file))
-        var other: OpaquePointer?
-        try #require(sqlite3_open(file.path, &other) == SQLITE_OK)
-        defer { sqlite3_close(other) }
-        try #require(sqlite3_exec(other, "ALTER TABLE thumbnails DROP COLUMN workspace_id", nil, nil, nil) == SQLITE_OK)
-        try #require(sqlite3_exec(other, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
-        let mirror = try #require(Mirror(url: file))
-        try #require(sqlite3_exec(other, "COMMIT", nil, nil, nil) == SQLITE_OK)
-        try mirror.putThumbnail("v", of: "w", Data([1]), gate: gate, asked: mirror.letGoes)
-        #expect(mirror.thumbnail("v") == Data([1]))
     }
 
     /*

@@ -15,6 +15,8 @@ import com.hushos.app.data.account.openOwnIdentity
 import com.hushos.app.data.account.ownFingerprint
 import com.hushos.app.data.account.succeedOwnIdentity
 import com.hushos.app.data.drive.AlreadyEnded
+import com.hushos.app.data.drive.ThumbnailAddresses
+import com.hushos.app.data.drive.ThumbnailStore
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.DecryptedCopies
@@ -412,6 +414,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private var workspaceKey: ByteArray? = null
     /* The tree mirror on disk and the catalogue built from it (see Catalogue.kt); nothing is written once the account left (Mirror.write). */
     internal val mirror = Mirror.forAccount(context, api.session.generation)
+    internal val thumbnails = ThumbnailStore.forAccount(context, api.session.generation)
+    private val thumbnailAddresses = ThumbnailAddresses(ask = api::thumbnailUrls)
     @Volatile internal var catalogueState: CatalogueState = CatalogueState.IDLE
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
     internal var rotationPartBytes = ROTATION_REQUEST_BYTES
@@ -3025,18 +3029,21 @@ class Vault(internal val context: Context, val api: DriveApi) {
         if (!item.hasThumbnail) return null
         val v = openVersion(item)
         if (v.content.thumbnailBytes == 0u) return null
-        val ciphertext = mirror.thumbnail(v.versionId) ?: run {
-            val url = api.thumbnailUrl(v.versionId, item.node.workspaceId) ?: return null
-            // The range is a fixed tail window (so the store never learns the trailer's length); keep only the trailer at its end.
-            val window = api.range(url, thumbnailRange(v.content.suite, v.content.plaintextSize, v.content.thumbnailBytes))
-            window.copyOfRange(maxOf(0, window.size - v.content.thumbnailBytes.toInt() - 16), window.size).also {
-                synchronized(familyCopiesLock) {
-                    requireFamilyEpoch(item.node.workspaceId, epoch)
-                    mirror.putThumbnail(v.versionId, item.node.workspaceId, it)
-                }
-            }
+        thumbnails.sealed(v.versionId)?.let { kept ->
+            runCatching { thumbnailDecrypt(v.content, kept) }.onSuccess { return it }
+            // Its bytes on the phone are damaged: fetched again.
+            thumbnails.forget(v.versionId)
         }
-        return thumbnailDecrypt(v.content, ciphertext)
+        val url = thumbnailAddresses.of(v.versionId, item.node.workspaceId) ?: return null
+        // The range is a fixed tail window (so the store never learns the trailer's length); keep only the trailer at its end.
+        val window = api.range(url, thumbnailRange(v.content.suite, v.content.plaintextSize, v.content.thumbnailBytes))
+        val trailer = window.copyOfRange(maxOf(0, window.size - v.content.thumbnailBytes.toInt() - 16), window.size)
+        val picture = thumbnailDecrypt(v.content, trailer)
+        synchronized(familyCopiesLock) {
+            requireFamilyEpoch(item.node.workspaceId, epoch)
+            thumbnails.keep(v.versionId, item.node.workspaceId, trailer)
+        }
+        return picture
     }
 
     fun trash(): List<TrashItem> = ownTrash().rows
