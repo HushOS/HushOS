@@ -1,0 +1,25 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Screens.kt
+  s_4677cab5ae2f49::t_c2084f2bdcba4b 290
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_d13132a3753af9 2685,2690-2691,2699
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_02f516f685ff1e 1723,1734,1742
+apps/ios/App/Drive/RecentsView.swift
+  s_4677cab5ae2f49::t_680d1ad47dcdc0 389
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cef1317b94ec513038e6a9f2b9ae64f1f69ed7d8",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
