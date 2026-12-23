@@ -1,0 +1,63 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_4677cab5ae2f49::t_80f35ae68d8eec 590,1120-1131
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/OwnIdentity.kt
+  s_4677cab5ae2f49::t_e163e51451bba5 6,11,14,28,39-40,42-44,55-56,60-64,71-78
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyLines.kt
+  s_4677cab5ae2f49::t_65fcd8e9c5a838 30-31
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_1d458fe76b8c03 515-516
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_4677cab5ae2f49::t_e319fdc557f53e 516-517
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_4677cab5ae2f49::t_b446f994f3185e 73,1025-1027
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/ContactsUi.kt
+  s_4677cab5ae2f49::t_3cf38905b44be2 208-209,236,262-271
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/OwnIdentityTest.kt
+  s_4677cab5ae2f49::t_491a22590a4af7 211-261
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/TypedPasswordTest.kt
+  s_4677cab5ae2f49::t_f9ca3724b8286f 126
+apps/ios/App/Drive/BrowseView.swift
+  s_4677cab5ae2f49::t_35bd4bec2f3f07 134,504-508
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_4ea66bc361ad9b 498-500,1254,1398-1402
+apps/ios/App/Sharing/Contacts.swift
+  s_4677cab5ae2f49::t_bf536aafa30e07 146-147,178-180,202,240-257
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Signup.swift
+  s_4677cab5ae2f49::t_119e9d1f7844eb 61
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyWords.swift
+  s_4677cab5ae2f49::t_78645bec63d96f 21-23
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Identity.swift
+  s_4677cab5ae2f49::t_3e5dd5d6c98d9a 22-37
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_5f6309ed959960 831-832,873-875,887-890,915-929
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/IdentityUpgradeTests.swift
+  s_4677cab5ae2f49::t_f10950b7b44039 112-142,275-279,337-350
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/TypedPasswordTests.swift
+  s_4677cab5ae2f49::t_eeb8fcf421396e 252
+crates/hushos-core/examples/fixtures.rs
+  s_4677cab5ae2f49::t_367a19d4b87453 228
+crates/hushos-core/src/account/signup.rs
+  s_4677cab5ae2f49::t_ed1447e1e14c6e 9,27,37-38,43,49,57-58,78,86,129-139
+crates/hushos-core/src/groups/area_ledger.rs
+  s_4677cab5ae2f49::t_99e625ebf8e1a5 135-137
+crates/hushos-core/src/groups/family_v3_tests.rs
+  s_4677cab5ae2f49::t_42ce6092027852 8,188-221
+crates/hushos-core/src/groups/group_trust.rs
+  s_4677cab5ae2f49::t_266993ee3405f7 23,39,1573-1634,1716
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "be022c959ea8bc95dacb784a5c72a3493b4095e2",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
