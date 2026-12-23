@@ -307,7 +307,9 @@ async function removeKept(
     const now = ctx.now().getTime();
     const at = pressed ? now : Math.min(asked.at ?? now, now);
     const turn: Turn = { removal: { ...asked, at }, pressed, undecided: false };
-    // Under the family's lock, as every sync that may let go of it.
+    // A press is noted at once: whatever holds the family's lock now looks for it before it signs.
+    if (pressed) await keepRemoval(ctx, groupId, turn.removal);
+    // Then under that lock, as every sync that may let go of it.
     if (!(await ctx.lock(groupId, () => keepRemoval(ctx, groupId, turn.removal, !pressed))))
         return { status: 'changed' };
     const later: RemovalOutcome = { status: 'pending', message: carriesOn(asked.family) };
@@ -771,7 +773,7 @@ export async function replaceKeys(ctx: GroupContext, groupId: string, workspaceI
         ctx,
         groupId,
         { kind: 'rotate', rotation: rotation! },
-        { writers: await rotations.writers(groupId) },
+        { writers: await rotations.writers(groupId), due: true },
     );
 }
 
@@ -831,9 +833,10 @@ async function foldInSome(
             if (members.length === 0) return null;
             return { kind: 'foldIn', members, ...(await takingKeys(ctx, groupId, members)) };
         };
-        staged = await stageChange(ctx, groupId, build, removal ? { removal } : {});
+        staged = await stageChange(ctx, groupId, build, removal ? { removal } : { due: true });
     } catch (error) {
-        // A removal of one of them was kept here since they were found due.
+        // A removal of one of them was kept here since they were found due, or a call of one has no
+        // answer yet.
         if (error instanceof RemovalFirst)
             return { needsCheck: [], landed: false, stop: true, staged: null };
         throw error;
@@ -906,8 +909,9 @@ export type DueReport = {
  * A removal confirmed on this device comes before the new keys of whoever it
  * is about: continueRemovals goes on with it right before this, and while it
  * still waits they aren't taken in, nor is a departure marked on a list that
- * would. A folder's own key change waits for members' new keys: it goes to the
- * keys the member list names.
+ * would. While a call of a removal has no answer, nothing else is signed: the
+ * same call goes again first. A folder's own key change waits for members' new
+ * keys: it goes to the keys the member list names.
  */
 export async function runDue(
     ctx: GroupContext,
@@ -927,7 +931,8 @@ export async function runDue(
         try {
             marked = await markDepartedLeft(ctx, groupId, due.markLeft);
         } catch (error) {
-            // The removal marks them with it. Until then the server takes no other member list.
+            // The removal, or its call, goes first, and marks them with it. Until then the server
+            // takes no other member list.
             if (error instanceof RemovalFirst) return report;
             throw error;
         }
@@ -946,7 +951,11 @@ export async function runDue(
         due = (await ctx.api.group(groupId)).due ?? due;
     }
     for (const workspaceId of due.foldIn?.length ? [] : (due.rotations ?? [])) {
-        const staged = await replaceKeys(ctx, groupId, workspaceId);
+        const staged = await replaceKeys(ctx, groupId, workspaceId).catch((error) => {
+            if (error instanceof RemovalFirst) return null;
+            throw error;
+        });
+        if (!staged) break;
         if (staged.status === 'sent' && staged.outcome.status === 'landed')
             report.done.push('rotations');
     }

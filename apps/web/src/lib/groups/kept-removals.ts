@@ -33,6 +33,8 @@ export type KeptRemoval = {
     demoted: FamilyEntry | null;
     /* The outbox entry it staged last: its end may be the removal's too. */
     outboxId: string | null;
+    /* A kept call that took them out landed; said once the member list was read (sayRemoved). */
+    landed?: true;
 };
 
 /* An entry's every field, so nothing of it can have moved unseen. */
@@ -95,8 +97,8 @@ export async function keepRemoval(
         store: 'removals',
         value: removal,
     });
-    sameSession(ctx, began);
     if (still && !(await hasRemoval(ctx, groupId, removal.id))) return false;
+    sameSession(ctx, began);
     await ctx.store.putRemoval({ id: removal.id, userId: ctx.userId, groupId, envelope });
     return true;
 }
@@ -121,23 +123,25 @@ export async function loadRemovals(ctx: GroupContext, groupId: string) {
 }
 
 /*
- * Whom the removals kept on this device are about, with their first name. One that no longer opens
- * can never go on, so is about nobody (loadRemovals lets go of it, and says so); a worker that fails
- * for another reason throws, never read as none.
+ * The removals kept on this device, for whoever only looks. One that no longer opens can never go on,
+ * so isn't one (loadRemovals lets go of it, and says so); a worker that fails for another reason
+ * throws, never read as none.
  */
-export async function beingRemoved(ctx: GroupContext, groupId: string) {
-    const people = new Map<string, string>();
-    for (const row of await ctx.store.removals(ctx.userId, groupId)) {
-        const kept = await open(ctx, row);
-        if (kept) people.set(kept.userId, kept.first);
-    }
-    return people;
+export async function keptRemovals(ctx: GroupContext, groupId: string) {
+    const rows = await ctx.store.removals(ctx.userId, groupId);
+    const kept = await Promise.all(rows.map((row) => open(ctx, row)));
+    return kept.filter((removal) => removal !== null);
 }
+
+/* Whom they are about, with their first name. */
+export const beingRemoved = async (ctx: GroupContext, groupId: string) =>
+    new Map((await keptRemovals(ctx, groupId)).map(({ userId, first }) => [userId, first]));
 
 /*
  * A member list would take in the keys of someone whose removal a manager confirmed here (`people`,
- * by first name): that removal goes first. Thrown before anything is signed, so their entry stays the
- * one it was confirmed over.
+ * by first name), or what is due would be signed beside a call of theirs that has no answer yet: that
+ * removal goes first. Thrown before anything is kept or sent, so their entry stays the one it was
+ * confirmed over.
  */
 export class RemovalFirst extends Error {
     override name = 'RemovalFirst';
@@ -162,11 +166,18 @@ export const removedWords = (first: string, family: string) =>
 
 /*
  * Kept calls that removed someone landed with nobody waiting on them: said once, if the member list
- * read since no longer has them. A call may have landed long ago, and they were let in again.
+ * read since no longer has them. A call may have landed long ago, and they were let in again. Kept
+ * until then: where that list couldn't be read, the next one says it.
  */
-export function sayRemoved(ctx: GroupContext, ended: readonly KeptRemoval[], view: GroupView) {
-    for (const { userId, first, family } of ended)
+export async function sayRemoved(
+    ctx: GroupContext,
+    ended: readonly KeptRemoval[],
+    view: GroupView,
+) {
+    for (const { id, userId, first, family } of ended) {
+        await ctx.store.deleteRemoval(id);
         if (!activeEntry(view, userId)) ctx.removalEnded?.(removedWords(first, family), true);
+    }
 }
 
 /* How long a removal may go on by itself: past this, only the manager asking again removes anyone. */
@@ -193,6 +204,9 @@ export function tooLongAgo(ctx: GroupContext, removal: KeptRemoval) {
     return now - (removal.at ?? now) > GOES_ON_MS;
 }
 
+/* What no other press mends before somebody else did something: said with why (refusalCopy). */
+const NEEDS_MORE = ['root-mid-rotation', 'last-holder', 'organizer', 'too-large'];
+
 /* Everyone who stays gets the folders' new keys: another member the page offers Continue for is let back in first. */
 export const continueWords = ({ first }: Pick<KeptRemoval, 'first'>) =>
     `Someone’s account changed. Press Continue first, then remove ${first}.`;
@@ -216,6 +230,8 @@ export function stoppedWords(
         return said
             ? `${notRemoved({ first, family }, false)} ${said}`
             : refusalCopy(code, data, { family, person: first });
+    if (NEEDS_MORE.includes(code))
+        return `${notRemoved({ first, family }, false)} ${refusalCopy(code, data, { family })}`;
     return notRemoved({ first, family }, code !== 'forbidden');
 }
 

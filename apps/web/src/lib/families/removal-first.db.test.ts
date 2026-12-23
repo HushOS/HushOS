@@ -181,6 +181,30 @@ describe('a confirmed removal is finished before anything else', () => {
         expect(await removal).toEqual({ status: 'removed' });
     });
 
+    test('nor is a list sent that was being signed when it was confirmed', async () => {
+        const f = await family();
+        await f.a.open(f.groupId);
+        await f.bob.replaceKeys(f.b);
+        const { view } = await listed(f.a, f.groupId);
+        const { ctx } = f.a;
+        const rpc = ctx.rpc;
+        let removal: ReturnType<typeof remove> | undefined;
+        ctx.rpc = async (operation, input) => {
+            const answer = await rpc(operation, input);
+            if (operation === 'groupStage' && !removal) {
+                removal = remove(f.a, f.groupId, view, f.bob);
+                await vi.waitFor(async () =>
+                    expect(await ctx.store.removals(ctx.userId, f.groupId)).toHaveLength(1),
+                );
+            }
+            return answer;
+        };
+        const taken = vi.spyOn(ctx.api, 'postRoster');
+        expect((await due(f.a, f.groupId)).done).toEqual([]);
+        expect(await removal).toEqual({ status: 'removed' });
+        expect(taken).not.toHaveBeenCalled();
+    });
+
     test('of two with new keys, one that lapsed makes way for the other', async () => {
         const f = await family();
         const said = ends(f.a);
@@ -269,6 +293,14 @@ describe('a confirmed removal is finished before anything else', () => {
 });
 
 describe('a confirmed removal goes on until it ended', () => {
+    /* The family opened once more: what goes on by itself, then whatever is due. */
+    const opensAgain = async (f: Family) => {
+        await continueRemovals(f.a.ctx, f.groupId, FAMILY);
+        await due(f.a, f.groupId);
+    };
+    const signedOnce = (sent: {
+        mock: { calls: Parameters<Device['ctx']['api']['postRoster']>[] };
+    }) => new Set(sent.mock.calls.map(([, call]) => call.roster.statement)).size === 1;
     const managed = async () => {
         const f = await family();
         await f.a.open(f.groupId);
@@ -303,10 +335,10 @@ describe('a confirmed removal goes on until it ended', () => {
         expect(await demoteAndRemove(f)).toMatchObject({ status: 'pending' });
         // However often it is tried, the one call signed for it is the one sent.
         const { ctx } = f.a;
-        const [signed] = await ctx.store.outbox(ctx.userId, f.groupId);
-        for (let at = 0; at < 2; at++) await continueRemovals(ctx, f.groupId, FAMILY);
-        const kept = await ctx.store.outbox(ctx.userId, f.groupId);
-        expect(kept.map((row) => row.id)).toEqual([signed!.id]);
+        await f.mallory.replaceKeys(f.m);
+        for (let at = 0; at < 2; at++) await opensAgain(f);
+        expect(await ctx.store.outbox(ctx.userId, f.groupId)).toHaveLength(1);
+        expect(signedOnce(unanswered)).toBe(true);
         unanswered.mockRestore();
         await continueRemovals(ctx, f.groupId, FAMILY);
         expect(said).toEqual([`Bob is no longer in ${FAMILY}.`]);
@@ -387,11 +419,29 @@ describe('a confirmed removal goes on until it ended', () => {
         await keptRemoval(f);
         await groups.leave(f.bob.userId, f.groupId);
         const unanswered = vi.spyOn(f.a.ctx.api, 'postRoster').mockRejectedValue(busy());
-        await continueRemovals(f.a.ctx, f.groupId, FAMILY);
+        for (let at = 0; at < 2; at++) await opensAgain(f);
         expect(said).toEqual([]);
+        expect(signedOnce(unanswered)).toBe(true);
         unanswered.mockRestore();
         await syncGroup(f.a.ctx, f.groupId);
         await continueRemovals(f.a.ctx, f.groupId, FAMILY);
+        expect(said).toEqual([`Bob is no longer in ${FAMILY}.`]);
+    });
+
+    test('nor is a folder’s own key change signed beside its call', async () => {
+        const f = await family();
+        const said = ends(f.a);
+        const { synced } = await f.a.open(f.groupId);
+        const unanswered = vi.spyOn(f.a.ctx.api, 'removeMember').mockRejectedValue(busy());
+        expect(await remove(f.a, f.groupId, synced.view, f.bob)).toMatchObject({
+            status: 'pending',
+        });
+        await db.update(workspaces).set({ rotationDueAt: new Date() });
+        const changed = vi.spyOn(f.a.ctx.api, 'rotateArea');
+        await opensAgain(f);
+        expect(changed).not.toHaveBeenCalled();
+        unanswered.mockRestore();
+        await opensAgain(f);
         expect(said).toEqual([`Bob is no longer in ${FAMILY}.`]);
     });
 

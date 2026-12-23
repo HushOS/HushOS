@@ -4,7 +4,7 @@ import { parseRoster } from '@hushos/crypto/groups';
 import { describe, expect, test, vi } from 'vitest';
 import { GroupApiError } from './api';
 import type { GroupContext } from './context';
-import type { FamilyEntry } from './kept-removals';
+import { keepRemoval, loadRemovals, type FamilyEntry } from './kept-removals';
 import { createFamily, stageChange } from './outbox';
 import {
     continueRemovals,
@@ -771,6 +771,23 @@ describe('a removal kept on this device', () => {
         expect(said).toHaveLength(1);
     });
 
+    test('and once the member list can be read, where it can’t right after', async () => {
+        const { server, ctx, groupId } = await family({ carol: true });
+        const said = hears(ctx);
+        silent(server, 'remove');
+        expect(await remove(ctx, groupId, BOB)).toEqual(LATER);
+        const { rosters } = server.api;
+        server.api.rosters = async () => {
+            throw noAnswer();
+        };
+        await expect(syncGroup(ctx, groupId)).rejects.toThrow();
+        server.api.rosters = rosters;
+        expect(said).toEqual([]);
+        for (let at = 0; at < 2; at++) await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(said).toEqual([['Bob is no longer in Lindqvist.', true]]);
+        expect(await ctx.store.removals(ALICE, groupId)).toEqual([]);
+    });
+
     test('nor is it said of someone let in again since, or made again', async () => {
         const { server, ctx, groupId } = await family({ carol: true });
         const other = await server.device();
@@ -931,11 +948,26 @@ describe('a removal kept on this device', () => {
         ]);
     });
 
+    test.each([
+        [
+            'root-mid-rotation',
+            'A family folder is stuck in a key change. Contact the server’s operator.',
+        ],
+        ['last-holder', 'Let someone else manage the family first.'],
+        ['organizer', 'Make someone else the organizer first.'],
+        ['too-large', 'That change is too large for this server.'],
+    ])('a no only somebody else can mend (%s) is said with why', async (code, why) => {
+        const { server, ctx, groupId, said } = await keptUnsigned();
+        server.answer('remove', refusal(409, code));
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(said).toEqual([[`Bob wasn’t removed from Lindqvist. ${why}`, false]]);
+    });
+
     test.each(['remove-preview', 'hold', 'remove'])(
         'the server’s no at %s ends one that goes on by itself, and names them',
         async (route) => {
             const { server, ctx, groupId, said } = await keptUnsigned();
-            server.answer(route, refusal(409, 'last-holder'));
+            server.answer(route, refusal(409, 'invalid'));
             await continueRemovals(ctx, groupId, 'Lindqvist');
             await continueRemovals(ctx, groupId, 'Lindqvist');
             expect(said).toEqual([
@@ -986,7 +1018,7 @@ describe('a removal kept on this device', () => {
         const said = hears(ctx);
         silent(server, 'remove');
         expect(await remove(ctx, groupId, BOB)).toEqual(LATER);
-        server.answer('remove', refusal(409, 'last-holder'));
+        server.answer('remove', refusal(409, 'invalid'));
         // Nor are his changes paused once more for it.
         const hold = vi.spyOn(server.api, 'hold');
         for (let at = 0; at < 2; at++) await continueRemovals(ctx, groupId, 'Lindqvist');
@@ -996,6 +1028,44 @@ describe('a removal kept on this device', () => {
         expect(said).toEqual([
             ['Bob wasn’t removed from Lindqvist. Remove them again if you still want to.', false],
         ]);
+    });
+
+    test('pressed again while the call before it is refused for good, it is kept all the same', async () => {
+        const { server, ctx, groupId } = await family({ carol: true });
+        silent(server, 'remove');
+        expect(await remove(ctx, groupId, BOB)).toEqual(LATER);
+        server.answer('remove', refusal(409, 'forbidden'));
+        server.answer('remove-preview', noAnswer());
+        const confirmed = await entryOf(ctx, groupId, BOB);
+        const { removeMember: sent } = server.api;
+        let again: ReturnType<typeof removeMember> | undefined;
+        server.api.removeMember = async (...asked) => {
+            again ??= removeMember(ctx, groupId, { confirmed, first: 'Bob', family: 'Lindqvist' });
+            await vi.waitFor(async () =>
+                expect((await ctx.store.removals(ALICE, groupId))[0]!.envelope).not.toEqual(before),
+            );
+            return sent(...asked);
+        };
+        const before = (await ctx.store.removals(ALICE, groupId))[0]!.envelope;
+        await syncGroup(ctx, groupId);
+        expect(await again).toEqual(LATER);
+        expect(await ctx.store.removals(ALICE, groupId)).toHaveLength(1);
+    });
+
+    test('what is kept is sealed and stored in one session', async () => {
+        const { ctx, groupId } = await keptUnsigned();
+        const [removal] = (await loadRemovals(ctx, groupId)).removals;
+        let session = 1;
+        ctx.session = () => session;
+        const removals = ctx.store.removals.bind(ctx.store);
+        ctx.store.removals = async (...asked) => {
+            const rows = await removals(...asked);
+            session++;
+            return rows;
+        };
+        const put = vi.spyOn(ctx.store, 'putRemoval');
+        await expect(keepRemoval(ctx, groupId, removal!, true)).rejects.toThrow('Unlock');
+        expect(put).not.toHaveBeenCalled();
     });
 
     test('nor is one let go of in another tab while it goes on here', async () => {
