@@ -69,6 +69,12 @@ struct ArchiveScreen: View {
         name = entry.name
     }
 
+    /* What an item of it goes as: it came as the archive did. */
+    private func leaving(_ entry: ArchiveEntry) async -> Leaving? {
+        let whole: Leaving? = if let kept { Leaving(kept, row: await store.vault.row(of: kept.keptID)) } else { (archive?.row ?? item).map { Leaving($0) } }
+        return whole?.holding(entry.saveName, at: entry.index)
+    }
+
     private var title: String { archive?.row?.name ?? name }
     /* A tar or tar.gz by its name, as the core is told when it opens it. */
     private var isTar: Bool { ArchiveEntries.isTar(name: item?.name ?? name, mime: item?.metadata.mime ?? kept?.mime) }
@@ -221,9 +227,9 @@ struct ArchiveScreen: View {
                isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })) {
             Button(ArchiveWords.cancel, role: .cancel) { asking = nil }
             Button(ArchiveWords.download) {
-                saving = asking
+                let entry = asking
                 asking = nil
-                picking = true
+                if let entry { pick(entry) }
             }
         }
     }
@@ -323,8 +329,18 @@ struct ArchiveScreen: View {
             asking = entry
             return
         }
-        saving = entry
-        picking = true
+        pick(entry)
+    }
+
+    /* Where to save it, once asked where it came through a link and can run. */
+    private func pick(_ entry: ArchiveEntry) {
+        Task {
+            guard let leaving = await leaving(entry) else { return }
+            store.handOver(leaving, .download) {
+                saving = entry
+                picking = true
+            }
+        }
     }
 
     /*

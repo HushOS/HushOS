@@ -234,6 +234,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
             if (state.unreachable) OfflineCapsule()
             // Another device is asking this one to confirm it's you: said first, with the way to answer.
             ApprovalBanner(model.approvals)
+            com.hushos.app.ui.sharing.ArrivalsLine(model, state, folderId = null)
             PullToRefreshBox(isRefreshing = loading && state.recents.isNotEmpty(), onRefresh = { model.refreshRecents(pulled = true); model.refreshAccess() }, modifier = Modifier.weight(1f)) {
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 88.dp + LocalFootBars.current)) {
                     if (firstRun) {
@@ -285,7 +286,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                         // Offline, a file that isn't on this phone can't open: it dims and says so.
                         val away = state.unreachable && !item.isFolder && state.offline.none(model.keepKey(item)::names)
                         NodeRow(model, state, item, away = away, recent = true,
-                            onClick = { if (item.isFolder) go(folderScreen(item, model.families.isFamilyItem(item))) else if (!model.showArchive(item) && !model.showViewer(item, rows)) scope.launch { model.downloadOpened(item)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) } } },
+                            onClick = { if (item.isFolder) go(folderScreen(item, model.families.isFamilyItem(item))) else if (!model.showArchive(item) && !model.showViewer(item, rows)) scope.launch { model.downloadOpened(item)?.let { openWith(context, it, model) } } },
                             onLongClick = { selected = item }, onMore = { selected = item })
                     }
                 }
@@ -425,7 +426,7 @@ fun SearchScreen(model: DriveViewModel, state: DriveState, onBack: () -> Unit) {
                 NodeRow(model, state, item, note = model.placeOf(item)?.let { "In $it" },
                     onClick = {
                         model.rememberSearch(query)
-                        if (item.isFolder) folder = item else if (!model.showArchive(item) && !model.showViewer(item, hits)) scope.launch { model.downloadOpened(item)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) } }
+                        if (item.isFolder) folder = item else if (!model.showArchive(item) && !model.showViewer(item, hits)) scope.launch { model.downloadOpened(item)?.let { openWith(context, it, model) } }
                     },
                     onLongClick = { selected = item }, onMore = { selected = item })
             }
@@ -447,6 +448,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
     // A kept folder this session can't open in the tree (a family's or a share's without a connection): its files, as kept.
     var holding by rememberSaveable { mutableStateOf<String?>(null) }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     BackHandler(onBack = onBack)
     LaunchedEffect(Unit) { model.refreshOffline() }
     // A kept folder opens as a folder: what is in it opens without a connection.

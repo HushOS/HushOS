@@ -100,7 +100,7 @@ struct AccountDeletedView: View {
         VStack(alignment: .leading, spacing: Alpine.Space.s3) {
             Spacer()
             Text("Your account is deleted").font(Theme.Text.titleLarge).foregroundStyle(Alpine.ink).accessibilityAddTraits(.isHeader)
-            Text("Your files, shares, links and account are gone.")
+            Text("Your account and your own files, shares and links are gone.")
                 .font(.body).foregroundStyle(Alpine.inkMuted)
             Spacer()
             Button { model.leaveDeleted() } label: { Text("Done").frame(maxWidth: .infinity) }

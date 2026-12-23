@@ -80,7 +80,7 @@ class Backup internal constructor(private val vault: Vault) {
         val folders = ArrayList<BackupQuestion.Folder>()
         val seen = ArrayList<BackupChange>()
         for (spot in wanted + others) {
-            val sharing = sharing(spot)
+            val sharing = folderSharing(spot)
             fun without(folder: String) = sharing.openers(folder).filterNot { kept.hasAnswer(it, spot.place, shown) }
             val everyone = sharing.openers(spot.into)
             val open = without(spot.into)
@@ -113,7 +113,7 @@ class Backup internal constructor(private val vault: Vault) {
     /* Who can open a folder before this phone backs up to it; null for one nobody else can. */
     fun questionAdding(place: BackupPlace): BackupQuestion? {
         val reading = read()
-        val who = sharing(BackupSpot(place)).openers(place.folder)
+        val who = folderSharing(BackupSpot(place)).openers(place.folder)
         return if (who.isEmpty()) null else BackupQuestion(listOf(BackupQuestion.Folder(place, who)), reading.asked(), first = false)
     }
 
@@ -287,7 +287,7 @@ class Backup internal constructor(private val vault: Vault) {
      * The sharing of `spot`'s folder and of everything above it, as the server says now, and by this phone's own sealed list
      * beside it: a server that leaves somebody out must not make the list shorter. Thrown where it can't be told.
      */
-    private fun sharing(spot: BackupSpot): FolderSharing {
+    internal fun folderSharing(spot: BackupSpot): FolderSharing {
         val space = spot.place.space
         val page = vault.api.children(spot.into, space, null)
         val rows = page.ancestors + page.folder

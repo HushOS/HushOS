@@ -2,9 +2,11 @@ package com.hushos.app.data.families
 
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
+import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.vault.forgetWorkspaces
 import com.hushos.app.data.vault.viewerMark
 import com.hushos.app.data.vault.viewerStands
+import com.hushos.app.ui.drive.leaving
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -101,9 +103,9 @@ class ViewerMarksTest {
     @Test
     fun aKeptCopyWithoutATypeGoesByItsName() {
         org.robolectric.Shadows.shadowOf(android.webkit.MimeTypeMap.getSingleton()).addExtensionMimeTypeMapping("avif", "image/avif")
-        fun copy(name: String, mime: String?) = com.hushos.app.ui.viewers.KeptCopy(com.hushos.app.data.drive.Offline.Entry("n", name, "v", 1, mime, "2026-12-22T10:00:00Z"))
-        assertEquals("image/avif", copy("beach.avif", null).mime)
-        assertEquals("image/avif", copy("beach.avif", "application/octet-stream").mime)
-        assertEquals("image/heic", copy("beach.avif", "image/heic").mime)
+        fun copy(name: String, mime: String?) = Offline.Entry("f1", name, "v1", 1, mime, "2026-12-22T00:00:00Z").let { com.hushos.app.ui.viewers.KeptCopy(it) { it.leaving() } }
+        assertEquals("image/avif", copy("beach.avif", null).leaving.mime)
+        assertEquals("image/avif", copy("beach.avif", "application/octet-stream").leaving.mime)
+        assertEquals("image/heic", copy("beach.avif", "image/heic").leaving.mime)
     }
 }

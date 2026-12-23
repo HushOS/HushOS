@@ -113,6 +113,8 @@ class KeptReadableTest {
         val family = Offline.Family(UUID.randomUUID().toString(), "Home")
         for ((row, text) in rows) keepReadable(app, row, text.toByteArray())
         keepReadable(app, file("family.txt"), "family".toByteArray(), family)
+        // Somebody sent one through a link, and nobody wrote down where the others came from.
+        KeptLists.change(app) { list -> list.copy(entries = list.entries.map { if (it.name == "alone.txt") it.copy(byLink = true) else it }) }
         val before = Offline.entries(app)
         val words = opens()
         assertEquals(rows.associate { (row, text) -> row.name to text } + ("family.txt" to "family"), words)
@@ -395,6 +397,8 @@ class KeptReadableTest {
         server.beforeAnswer = null
         assertEquals(mapOf("plan.txt" to "two") to 1, opens() to files().count { it == "card" })
         assertEquals(0, fetched.get())
+        // Where it came from is written down with it: no question for want of that.
+        assertEquals(false, Offline.entries(app).single().byLink)
     }
 
     /* A stop left a sealed one beside a file that is still readable, and the file is renamed before the next start: that is no comparison, so it stays readable until there was one. */

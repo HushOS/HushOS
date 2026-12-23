@@ -36,7 +36,7 @@ import Testing
     /* One of each layout, an empty file and one of more than one piece. */
     private func early(_ phone: Phone) throws -> (entries: [Offline.Entry], words: [String: Data]) {
         var byDrive = phone.entry(try phone.place(), "drive.txt", folder: UUID().uuidString.lowercased())
-        byDrive.byDrive = true
+        (byDrive.byDrive, byDrive.byLink) = (true, true)
         let long = Data((0 ..< (8 << 20) + 5000).map { UInt8(truncatingIfNeeded: ($0 &* 31) >> 3) })
         let all = [(phone.entry(try phone.place(), "alone.txt"), Data("alone".utf8)), (byDrive, Data("drive".utf8)),
                    (phone.entry(try phone.place(family: UUID().uuidString), "family.txt"), Data("family".utf8)),
@@ -55,7 +55,7 @@ import Testing
             #expect(!phone.has(Offline.root()) && Offline.clearFiles.allSatisfy { !phone.has($0) })
             let now = Offline.entries()
             #expect(now.allSatisfy { $0.sealed == true && $0.byDrive == nil })
-            func said(_ entries: [Offline.Entry]) -> [[String?]] { entries.map { [$0.name, $0.versionId, $0.folderId, $0.groupId, $0.keptAt] }.sorted { $0[0]! < $1[0]! } }
+            func said(_ entries: [Offline.Entry]) -> [[String?]] { entries.map { [$0.name, $0.versionId, $0.folderId, $0.groupId, $0.keptAt, $0.byLink.map(String.init)] }.sorted { $0[0]! < $1[0]! } }
             #expect(said(now) == said(entries))
             // Once as they were taken over, once as they were sealed: not once for each.
             #expect(steps.count { $0 == "write list" } == 2)
@@ -474,6 +474,8 @@ extension OnFakeDrive {
                 server.intercept = { _, parts, _ in parts.contains("objects") || parts.contains("download") ? (500, ["message": "busy"]) : nil }
                 #expect(await vault.refreshOffline([server.f]).isEmpty)
                 #expect(Offline.entries().first.flatMap(Offline.bytes) == Data("new".utf8))
+                // Where it came from is written down with it: no question for want of that.
+                #expect(Offline.entries().first?.byLink == false)
                 #expect(!store.has(old))
                 #expect(await !vault.keptVersionMissing(server.f))
             }

@@ -74,6 +74,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.hushos.app.data.transfers.rethrowIfCancelled
+import com.hushos.app.data.drive.AddLinkWords
+import com.hushos.app.data.vault.TitledAddLink
+import com.hushos.app.data.vault.MyAddLinkEntry
 import com.hushos.app.data.trust.GranterTrust
 import com.hushos.app.data.drive.LinkView
 import com.hushos.app.data.trust.Outgoing
@@ -122,7 +126,11 @@ private fun first(name: String, email: String) = name.trim().split(Regex("\\s+")
 
 /* What Stop sharing or Turn off link was asked for: some of an item's people, or one of its links. */
 /* What is about to stop. `linked`: a link opens the item too, and goes on doing so for the people taken off it. */
-private data class Stopping(val item: Opened, val name: String, val shares: List<OwnedShare>, val link: LinkView?, val linked: Boolean)
+private data class Stopping(val item: Opened, val name: String, val shares: List<OwnedShare>, val link: LinkView?, val linked: Boolean,
+                            /* A link that lets people add files, and all the folder has: what it is told apart from. */
+                            val adds: TitledAddLink? = null, val among: List<TitledAddLink> = emptyList()) {
+    val ofLink: Boolean get() = link != null || adds != null
+}
 
 /*
  * Shared, in two halves. With me: what others handed this account, each row
@@ -146,6 +154,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
     var people by rememberSaveable { mutableStateOf(false) }
     var byMe by rememberSaveable { mutableStateOf(false) }
     var mine by remember { mutableStateOf<List<SharedByMe>?>(null) }
+    var adding by remember { mutableStateOf<List<MyAddLinkEntry>>(emptyList()) }
     var mineFailed by remember { mutableStateOf(false) }
     var received by retain { mutableStateOf<Vault.ShareMount?>(null) }
     // Review on a waiting row (6.7), and the row whose Open is running.
@@ -159,9 +168,14 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
     // A received item's Rename, Colour, Versions or Info, opened from its sheet.
     var acting by retain { mutableStateOf<Pair<Opened, ItemSheet>?>(null) }
     var reload by remember { mutableStateOf(0) }
-    suspend fun loadMine() { val rows = model.sharedByMe(); mineFailed = rows == null; if (rows != null) mine = rows }
+    suspend fun loadMine() {
+        val adds = try { model.addLinks.mine() } catch (failure: Exception) { failure.rethrowIfCancelled(); null }
+        val rows = if (adds == null) null else model.sharedByMe()
+        mineFailed = rows == null
+        if (rows != null) { adding = adds.orEmpty(); mine = rows }
+    }
     // Read again when what this account shares changed (a restore, a change from another device, a share stopped) while it is open.
-    LaunchedEffect(byMe, reload, state.accessLoads) { if (byMe) loadMine() }
+    LaunchedEffect(byMe, reload, state.accessLoads, model.addLinks.changes) { if (byMe) loadMine() }
     // A link opened from elsewhere (retyped whole on a link that was cut short).
     LaunchedEffect(state.request) {
         val request = state.request ?: return@LaunchedEffect
@@ -191,7 +205,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
     // The top folder reads as Files, as everywhere else in the app.
     fun nameOf(item: Opened?) = when { item == null -> "Item outside this drive"; item.id == state.rootId -> "Files"; else -> item.name }
     fun open(item: Opened) {
-        if (item.isFolder) openedId = item.id else if (!model.showArchive(item) && !model.showViewer(item, state.shares.orEmpty().mapNotNull { it.root })) scope.launch { model.downloadOpened(item)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) } }
+        if (item.isFolder) openedId = item.id else if (!model.showArchive(item) && !model.showViewer(item, state.shares.orEmpty().mapNotNull { it.root })) scope.launch { model.downloadOpened(item)?.let { openWith(context, it, model) } }
     }
     Scaffold(contentWindowInsets = WindowInsets(0), containerColor = alpine.ground, topBar = {
         DestinationBar("Shared") {
@@ -262,8 +276,8 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                                 }
                             }
                             rows == null -> item(key = "loading") { SkeletonRows(4) }
-                            rows.isEmpty() -> item(key = "empty") { EmptyState("You haven’t shared anything yet", modifier = Modifier.padding(top = 64.dp)) }
-                            else -> items(outgoingItems(rows), key = { it.id }) { row ->
+                            rows.isEmpty() && adding.isEmpty() -> item(key = "empty") { EmptyState("You haven’t shared anything yet", modifier = Modifier.padding(top = 64.dp)) }
+                            else -> items(outgoingItems(rows, adding), key = { it.id }) { row ->
                                 OutgoingRow(model, state, row, nameOf(row.item), onOpen = { row.item?.let { sharing = it } }, onMore = { outgoing = row })
                             }
                         }
@@ -325,12 +339,19 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
         val item = row.item ?: return@let
         val name = nameOf(item)
         fun ask(shares: List<OwnedShare>, link: LinkView? = null) { outgoing = null; stopping = Stopping(item, name, shares, link, linked = row.links.any { opensStill(it) }) }
+        // " “Photos”", or " · can add files · not used yet · ends 22 Jan": which of them, where the item has another or it has a title.
+        fun addsWith(entry: TitledAddLink): String = when {
+            !entry.title.isNullOrEmpty() && row.adding.count { it.title == entry.title } == 1 -> " “${entry.title}”"
+            row.links.size + row.adding.size == 1 -> ""
+            else -> " · " + AddLinkWords.describe(entry.link, titled = true, apart = AddLinkWords.tellApart(entry, row.adding)).replaceFirstChar { it.lowercase() }
+        }
+        val several = row.links.size + row.adding.size > 1
         Sheet(onDismissRequest = { outgoing = null }) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S4)) {
                 // Everyone, not the row's first two: this is where the whole of it is read.
-                ItemHeader(model, state, item, subtitle = sharedWith(row.shares, row.links, most = Int.MAX_VALUE, day = ::longDate), open = row.links.any { opensStill(it) })
+                ItemHeader(model, state, item, subtitle = sharedWith(row.shares, row.links, row.adding, most = Int.MAX_VALUE, day = ::longDate), open = row.anyLink())
                 HorizontalDivider(color = alpine.divider)
-                for (link in row.links) SheetRow(if (row.links.size == 1) "Copy link" else "Copy link · ${linkIs(link)}", Icons.Outlined.Link) {
+                for (link in row.links) SheetRow(if (!several) "Copy link" else "Copy link · ${linkIs(link)}", Icons.Outlined.Link) {
                     outgoing = null
                     scope.launch {
                         val url = model.linkUrl(link, item)
@@ -340,12 +361,24 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                         } else model.notify("This link can’t be shown again. Turn it off and make a new one.")
                     }
                 }
+                for (entry in row.adding) SheetRow("Copy link${addsWith(entry)}", Icons.Outlined.Link) {
+                    outgoing = null
+                    scope.launch {
+                        try {
+                            SensitiveClipboard.copy(context, "HushOS link", model.addLinks.urlOf(entry.link, item.node.workspaceId))
+                            model.notify("Link copied. Anyone with it can add files to “$name”${addsUntil(entry.link)}.")
+                        } catch (failure: Exception) { failure.rethrowIfCancelled(); model.notify("Couldn’t copy the link. ${model.addLinks.say(failure)}") }
+                    }
+                }
                 SheetRow("Who can open", Icons.Outlined.Group) { outgoing = null; sharing = item }
                 if (!item.isFolder) SheetRow("Send a copy", Icons.AutoMirrored.Outlined.Send) { outgoing = null; sending = item }
                 HorizontalDivider(Modifier.padding(horizontal = AlpineSpace.S4), color = alpine.divider)
                 for (share in row.shares) SheetRow("Stop sharing with ${shortName(share, row.shares)}", Icons.Outlined.PersonRemove, danger = true) { ask(listOf(share)) }
                 if (row.shares.size > 1) SheetRow("Stop sharing with these people", Icons.Outlined.PersonRemove, danger = true) { ask(row.shares) }
-                for (link in row.links) SheetRow(if (row.links.size == 1) "Turn off link" else "Turn off link · ${linkIs(link)}", Icons.Outlined.LinkOff, danger = true) { ask(emptyList(), link) }
+                for (link in row.links) SheetRow(if (!several) "Turn off link" else "Turn off link · ${linkIs(link)}", Icons.Outlined.LinkOff, danger = true) { ask(emptyList(), link) }
+                for (entry in row.adding) SheetRow("Turn off link${addsWith(entry)}", Icons.Outlined.LinkOff, danger = true) {
+                    outgoing = null; stopping = Stopping(item, name, emptyList(), null, linked = false, adds = entry, among = row.adding)
+                }
             }
         }
     }
@@ -354,15 +387,18 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
         val who = names(row.shares.map { it.granteeName.ifEmpty { it.granteeEmail } })
         AlertDialog(
             onDismissRequest = { stopping = null },
-            title = { Text(if (row.link != null) "Turn off this link?" else "Stop sharing “${row.name}”?") },
+            title = { Text(if (row.ofLink) "Turn off this link?" else "Stop sharing “${row.name}”?") },
             text = { Text(when {
+                row.adds != null -> "Nobody can add files to “${row.name}” with ${AddLinkWords.which(row.adds.title, apart = AddLinkWords.tellApart(row.adds, row.among))} any more. What it brought stays."
                 row.link != null -> "It stops working for everyone who has it."
                 row.linked -> "Anyone with the link can still open it, $who too. Turn off the link to stop that."
                 else -> "$who can’t open it any more. Copies they downloaded stay with them."
             }) },
             confirmButton = { TextButton(onClick = {
                 stopping = null
-                scope.launch {
+                // What it brought stays: to undo that too is offered in the folder's sheet, also after this.
+                if (row.adds != null) scope.launch { model.addLinks.end(row.adds.id, item, undo = null, ended = false) }
+                else scope.launch {
                     val current = model.item(item.id) ?: item
                     val stop = if (row.link != null) model.revokeLink(row.link, current) else model.revokeShares(row.shares, current)
                     val ok = stop == StopWords.Stop.DONE
@@ -377,7 +413,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                     // By me reads its list again when the answer changed (accessLoads).
                     model.refreshAccess()
                 }
-            }) { Text(if (row.link != null) "Turn off link" else "Stop sharing", color = alpine.danger) } },
+            }) { Text(if (row.ofLink) "Turn off link" else "Stop sharing", color = alpine.danger) } },
             dismissButton = { TextButton(onClick = { stopping = null }) { Text("Cancel") } },
         )
     }
@@ -504,7 +540,7 @@ private fun OutgoingRow(model: DriveViewModel, state: DriveState, row: Outgoing,
             val large = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f
             Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = if (large) 2 else 1, overflow = TextOverflow.Ellipsis)
             // Never cut short at the largest text sizes: this is who can see it.
-            AccessText(sharedWith(row.shares, row.links, day = ::longDate), linked = row.links.any { opensStill(it) }, maxLines = if (large) Int.MAX_VALUE else 2)
+            AccessText(sharedWith(row.shares, row.links, row.adding, day = ::longDate), linked = row.anyLink(), maxLines = if (large) Int.MAX_VALUE else 2)
         }
         if (item != null) IconButton(onClick = onMore) { Icon(Icons.Outlined.MoreVert, "More for $name", tint = alpine.inkMuted) }
     }

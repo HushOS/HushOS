@@ -136,6 +136,7 @@ fun ArchiveScreen(model: DriveViewModel, browse: ArchiveBrowse, close: () -> Uni
     val current = browse.archive
     val tree = browse.tree
     var sending by remember(item.id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     // Downloads stream into the file the person picks (SAF): no copy of the entry is made anywhere
     // else. The entry waited for lives in the model, so a rotation while the dialog is up loses nothing.
@@ -151,9 +152,12 @@ fun ArchiveScreen(model: DriveViewModel, browse: ArchiveBrowse, close: () -> Uni
     fun pick(entry: ArchiveEntry) {
         // Closed meanwhile (a family let go of it): no Save dialog, so no empty file for a download that can't run.
         if (browse.archive == null) return
-        browse.waitingFor = entry
-        // Under the name made safe by the core: no bidi override can make "…exe" read as "…txt".
-        picker.launch(entry.saveName)
+        scope.launch {
+            if (!model.addLinks.mayLeave(listOf(browse.subject.leaving(entry)), com.hushos.app.ui.sharing.RunAsk.Way.DOWNLOAD) || browse.archive == null) return@launch
+            browse.waitingFor = entry
+            // Under the name made safe by the core: no bidi override can make "…exe" read as "…txt".
+            picker.launch(entry.saveName)
+        }
     }
     fun download(entry: ArchiveEntry) {
         // Its password first, then this download goes on (browse.unlockedFor).

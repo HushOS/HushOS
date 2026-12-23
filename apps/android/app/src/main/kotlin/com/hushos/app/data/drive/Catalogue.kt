@@ -80,6 +80,7 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
     if (refilling) mirror.refilled(workspaceId)
     catalogueCursor = cursor
     catalogueGeneration = mirror.state(workspaceId).generation
+    cataloguePulled = true
     Pulled(arrived, reset)
 }
 

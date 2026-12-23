@@ -895,6 +895,26 @@ See `docs/identity-pq-design.md`.
 - Writes land in the parent folder's workspace (a shared folder is the granter's).
 - The server copies within one workspace only. So the paste bar refuses a cross-drive paste, and pasting into another drive re-uploads (`copyAcross`).
 
+### Links that let people add files
+
+Design: `docs/editable-links-design.md`; what the phones do otherwise is in section 15, A5.
+
+| File                                                       | Role                                                             |
+| ---------------------------------------------------------- | ---------------------------------------------------------------- |
+| `HushOSKit/Drive/AddLinks.swift`, `AddLinkWords.swift`     | The routes and their answers; every sentence about such a link   |
+| `HushOSKit/Vault/Vault+AddLinks.swift`                     | Making, changing, ending and undoing one; who may                |
+| `HushOSKit/Drive/TakingIn.swift`                           | The rounds. Tests: `TakingInTests`                               |
+| `HushOSKit/Vault/Vault+TakingIn.swift`                     | What waits, opened; the proof of its sizes; the files made of it |
+| `App/Sharing/AddLinks.swift`, `App/Sharing/Arrivals.swift` | The screens                                                      |
+
+- Nothing shows, and nothing is asked, while the server doesn't offer them (`addLinks` in `GET /drive/capabilities`). The share sheet waits for that answer: a new link would otherwise be one to view, to somebody who wants to be sent files.
+- `TakingIn` decides what goes in and what is set aside, over `TakingInParts`, so its tests need no drive. What the person chose or agreed to lives as long as the app runs unlocked.
+- Whether the drive may be changed, and whether each file is still meant for that folder, is asked again as the request leaves. Keep that check last. It is `SendPermit`, past the wait for a family guard (`Vault.finalGate`). "Add here" means the folder a group is shown for, and takes back another one chosen before.
+- A name its sender typed proves nothing. Show it only through `SentBy.words`, which says "by link", and where room is short through `SentLine`: the name is cut, those words never are.
+- Before a deletion that takes waiting files with it, the count is read as the question opens (`WaitingLoss`), and the button waits for it. What is deleted is what was counted (`DeletionAsk`).
+- A file leaves the app through `DriveStore.handOver` only, with a `Leaving`: its name, its version and how it came, as they are at that moment. A kept copy's `byLink` was written down as it was kept; nil means that isn't known, and then a name that can run is asked about. `LeavingTests` counts the ways out.
+- A second go after an answer that was lost sends the same request, unless another folder was chosen since. The drive is read to its head first, so what the lost one made is found.
+
 ### Rotation
 
 - Revoking a share rotates the subtree (`Vault+Rotation.swift`, the web's protocol).

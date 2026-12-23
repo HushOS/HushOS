@@ -34,6 +34,8 @@ public enum Offline {
         public var byDrive: Bool?
         /* Its file is sealed (KeptStore); without it, readable in `offline/`, where an earlier version put it. */
         public var sealed: Bool?
+        /* Somebody sent this version through a link (SentBy); nil where an earlier version of the app kept it and didn't write that down. */
+        public var byLink: Bool?
 
         public var keptID: KeptID { KeptID(id: id, workspaceId: workspaceId, family: groupId) }
     }
@@ -483,7 +485,7 @@ public enum Offline {
             // Kept on its own before: it stays its own, and outlives the folder.
             let now = Entry(id: item.id, name: item.name, versionId: place.versionId, size: item.size, mime: item.metadata.mime,
                             keptAt: existing?.keptAt ?? ISO8601DateFormatter().string(from: Date()), workspaceId: item.node.workspaceId,
-                            folderId: existing.map { $0.folderId } ?? folder, groupId: at.groupId)
+                            folderId: existing.map { $0.folderId } ?? folder, groupId: at.groupId, byLink: item.sentBy != nil)
             // A new name alone is the list's: the card keeps the one it was sealed with.
             guard (try? kept.store.record(now, kept.key) { $0.failures[at.key] = nil }) != nil else { return false }
             if let existing { dropReadable(existing) }

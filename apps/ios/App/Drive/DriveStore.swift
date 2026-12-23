@@ -199,6 +199,8 @@ final class DriveStore {
     @ObservationIgnored private let sharingReady = SharingReadiness<Vault>()
     /* Moves when what `/shares/mine` lists changed (`SharingRefresh.listing`): an open By me reads its list again then. */
     var sharingVersion = 0
+    /* Links that let people add files, made, changed or ended here: By me reads its list again. */
+    var addLinkChanges = 0
     @ObservationIgnored private var listed: Set<String>?
     /* When `sharing` is asked again: on start, a pull, the share sheet, reconnecting, every restore and syncs with changes (at most every 10 s). */
     @ObservationIgnored private lazy var sharingLoads = SharingRefresh { [weak self] in await self?.loadSharing() }
@@ -415,6 +417,9 @@ final class DriveStore {
     @ObservationIgnored private var verdicts = VerdictCache()
     /* The key changes still owed for stopped shares and links, and when each is tried again (HushOSKit). */
     let keyChanges = OwedKeyChanges()
+    /* What came through this person's links, taken into their folders (Arrivals.swift), and what they agreed to of files that can run. */
+    let takingIn = TakingIn()
+    var runAgreed = RunAgreed()
     /* Items this phone put right after someone's move or rename, said on their rows and in Info until they are looked at. */
     private(set) var restoredMarks: RestoredMarks
     @ObservationIgnored private var loadingSigners: Session?
@@ -3161,6 +3166,7 @@ final class DriveStore {
             // Retried while the list hasn't loaded (offline, a 5xx at launch); only a server that said it has no
             // families (404/501) is left alone.
             if tick % 6 == 0, familiesServed != false { await refreshFamilies() }
+            if tick % 6 == 0 { lookForArrivals() }
             // A link's place that couldn't be found for want of an answer is looked for again now there may be one.
             if !offline { looksAgain += 1 }
             // A share's kept folders aren't in this drive's feed: they are listed again every half minute.
@@ -3419,14 +3425,19 @@ final class DriveStore {
     /*
      * Empty Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
      * bar can say "4 of 12" and only the row going spins. In My files the server's batches then take whatever the list
-     * didn't show, until nothing is left or nothing moves; in the family's nothing is asked for that isn't listed here.
-     * Before My files' list was read (the storage-full sheet asks too), those batches take all of it: this phone's copy says
-     * nothing of what to delete. Whether nothing is left; what is, and why, is said.
+     * didn't show, until nothing is left or nothing moves; in the family's nothing is asked for that isn't listed here, nor
+     * that the question didn't count (`counted`). Before My files' list was read (the storage-full sheet asks too), those
+     * batches take all of it: this phone's copy says nothing of what to delete. Whether nothing is left; what is, and why, is said.
      */
     @discardableResult
-    func emptyTrash(in place: TrashPlace = .mine) async -> Bool {
+    func emptyTrash(in place: TrashPlace = .mine, counted: [TrashRow]? = nil) async -> Bool {
         guard trashes[place]?.emptying == nil, let run = beginTrash(place) else { return false }
-        let plan = EmptyTrashPlan(trashes[place]?.list ?? TrashList(), refused: trashRefused)
+        var list = trashes[place]?.list ?? TrashList()
+        if place != .mine, let counted {
+            let ids = Set(counted.map(\.id))
+            list = TrashList(rows: list.rows.filter { ids.contains($0.id) }, unopened: list.unopened, unread: list.unread)
+        }
+        let plan = EmptyTrashPlan(list, refused: trashRefused)
         // What My files' list doesn't show goes last, with the server's batches.
         let unseen = place == .mine ? plan.unread.count : 0
         trashes[place, default: TrashState()].emptying = (0, TrashRuns.tops(plan.going).count + unseen)

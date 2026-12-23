@@ -810,16 +810,33 @@ private struct KeptCopyViewer: View {
 
     /* Only while it may still leave: its folder not proven a family's, let go of or purged since, asked again once its copy is made. */
     private func send() {
-        guard !copying else { return }
+        guard mayLeave() else { return }
+        Task {
+            let leaving = Leaving(entry, row: await store.vault.row(of: entry.keptID))
+            store.handOver(leaving, .send) { copyOut() }
+        }
+    }
+
+    /* Only once it may go: until then nothing readable of it is made. */
+    private func copyOut() {
+        guard mayLeave(), !copying else { return }
         copying = true
         Task {
             defer { copying = false }
-            let (file, full) = ArchiveSessions.keptMayLeave(entry) ? await copy() : (nil, nil)
+            let (file, full) = await copy()
             guard store.current(session) else { return }
             if full != nil { return store.notify(notOpened(full)) }
             guard let file, ArchiveSessions.keptMayLeave(entry) else { return store.notify(FamilyWords.openAgain) }
             sending = file
         }
+    }
+
+    private func mayLeave() -> Bool {
+        guard store.current(session), ArchiveSessions.keptMayLeave(entry) else {
+            store.notify(FamilyWords.openAgain)
+            return false
+        }
+        return true
     }
 }
 
