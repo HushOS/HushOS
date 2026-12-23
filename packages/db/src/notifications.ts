@@ -20,7 +20,7 @@ import {
 
 /* Notifications (docs/devices-design.md 5); the tables are in schema/notifications.ts. */
 
-/* While a device has an unfetched `other` ping this recent, no other `other` ping goes. */
+/* While an app has an unfetched `other` ping this recent, no other `other` ping goes to it. */
 export const OTHER_PING_COALESCE_MS = 60_000;
 /* How long an event can be fetched; a device that slept longer finds it gone. */
 export const NOTIFICATION_RETENTION_DAYS = 30;
@@ -140,17 +140,6 @@ const SETTING_OF: Partial<Record<NotificationKind, 'shared' | 'family'>> = {
     'family-waiting': 'family',
 };
 
-/*
- * Pushed to a browser however shortly after another. A browser shows the event a push names and asks
- * for no others, so one held back would never be shown, and these are not said again.
- */
-const PUSHED_TO_BROWSERS_ALWAYS: ReadonlySet<NotificationKind> = new Set([
-    'link-files',
-    'link-quarter',
-    'link-half',
-    'link-full',
-]);
-
 /* The events a device may be handed: the account's, and the ones that are its alone. */
 const forDevice = (deviceId: string) =>
     or(isNull(notificationEvents.deviceId), eq(notificationEvents.deviceId, deviceId));
@@ -187,10 +176,11 @@ function targets(
 /*
  * Records an event for an account and says which handles to ping, or that the person turned this
  * kind off (nothing recorded). Security notices always go to every live registered device. An
- * `other` event skips a device that still has an unfetched `other` ping from the last minute: it
- * will fetch this one with the rest when it wakes (but for a browser and some kinds,
- * PUSHED_TO_BROWSERS_ALWAYS). Those it pings are marked pinged in the same transaction, so two
- * events at once cannot both ping a device.
+ * `other` event skips an app that still has an unfetched `other` ping from the last minute: it
+ * will fetch this one with the rest when it wakes. Those it pings are marked pinged in the same
+ * transaction, so two events at once cannot both ping one. A browser is always pushed to: it shows
+ * the event a push names and asks for no others, so one held back would never be shown. It puts
+ * those that say the same in one notice itself (apps/web/public/push-sw.js).
  *
  * `onlyDeviceId`: the event is that one device's. No other device is pinged for it, and no
  * other is handed it by `listPending` or `getEvent`. `on`: the transaction it belongs in, if any.
@@ -258,19 +248,15 @@ export async function recordEvent(
         const coalesceFrom = now.getTime() - OTHER_PING_COALESCE_MS;
         const due = registered.filter(
             (r) =>
-                (r.webEndpoint && PUSHED_TO_BROWSERS_ALWAYS.has(input.kind)) ||
+                !r.handle ||
                 !(r.otherPingOpen && r.otherPingedAt && r.otherPingedAt.getTime() > coalesceFrom),
         );
-        if (due.length)
+        const apps = due.filter((r) => r.handle).map((r) => r.deviceId);
+        if (apps.length)
             await tx
                 .update(notificationRegistrations)
                 .set({ otherPingedAt: now, otherPingOpen: true })
-                .where(
-                    inArray(
-                        notificationRegistrations.deviceId,
-                        due.map((r) => r.deviceId),
-                    ),
-                );
+                .where(inArray(notificationRegistrations.deviceId, apps));
         return { id: event!.id, class: eventClass, ...targets(due) };
     });
 }

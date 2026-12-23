@@ -5,7 +5,8 @@
  * the words from what it can decrypt. With no tab, or a locked one, it shows the generic text.
  *
  * Every push shows a notification, the generic one included, so a server that pings this browser
- * without reason is seen (docs/devices-design.md 7).
+ * without reason is seen (docs/devices-design.md 7). Those that say the same share one: the generic
+ * ones, and those a tab says are about the same. It alerts again when the last alert is a minute old.
  *
  * Scope is /hushos-push/ only: nothing the app loads passes through here. Plain JavaScript on
  * purpose: served as a static file at its own URL so the browser can register it.
@@ -13,6 +14,7 @@
 
 const GENERIC = { title: 'HushOS', body: 'New activity in HushOS', url: '/app' };
 const ASK_MS = 3000;
+const ALERT_AGAIN_MS = 60_000;
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
@@ -70,11 +72,19 @@ self.addEventListener('push', (event) => {
                         ? said.url
                         : GENERIC.url,
             };
+            // One whose words name something of its own (a sign-in, say) stands alone, by its id.
+            const tag = !said ? 'activity' : typeof said.about === 'string' ? said.about : id;
+            // A browser that can't list them still shows this one.
+            const [showing] = await self.registration.getNotifications({ tag }).catch(() => []);
+            const now = Date.now();
+            const last = showing?.data?.alertedAt ?? 0;
+            const quiet = now - last < ALERT_AGAIN_MS;
             await self.registration.showNotification(shown.title, {
                 body: shown.body,
-                tag: isEventId(id) ? id : undefined,
+                tag,
+                renotify: !quiet,
                 icon: '/android-chrome-192x192.png',
-                data: { url: shown.url },
+                data: { url: shown.url, alertedAt: quiet ? last : now },
             });
         })(),
     );
