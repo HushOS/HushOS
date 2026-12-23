@@ -143,20 +143,10 @@ struct WorkCursor {
     private(set) var after: String?
     private var idle = 0
     private var moved = false
-    /* What this round of the work left as it was, and the tops of it: the ones not inside another. */
-    private var passed: Set<String> = []
-    private(set) var left: Set<String> = []
 
     /* False once the walk can't finish. */
     mutating func next(applied: Int, of work: RotationWork) -> Bool {
         let asked = after
-        if asked == nil { (passed, left) = ([], []) }
-        if applied == 0 {
-            for node in work.nodes.map(\.node) {
-                if !(node.parentId.map { passed.contains($0.lowercased()) } ?? false) { left.insert(node.id.lowercased()) }
-                passed.insert(node.id.lowercased())
-            }
-        }
         if applied > 0 {
             (moved, idle) = (true, 0)
             after = applied == work.nodes.count ? work.nextCursor : nil
@@ -171,46 +161,25 @@ struct WorkCursor {
     }
 }
 
+/* An item still in a change's work, as `updateFinishes` asks of it. */
+struct LeftItem: Decodable {
+    let id: String
+    let parentId: String?
+    let changeSeq: Int
+}
+
 /*
- * What the server doesn't take from this version of the app (`unsupported`), each at the change number it was sent at: left out of
- * the batches, with what is inside it, until nothing else can take new keys, then tried once more.
+ * Whether only a newer version of the app can finish a change that stopped: every item still in its work (`left`, parents first) is
+ * one the server last answered `unsupported`, at the change number it has now, or is inside such an item. The web and Android ask
+ * the same (update-finishes-cases.json).
  */
-struct UntakenItems {
-    private var at: [String: Int] = [:]
-    private var inside: Set<String> = []
-    private var triedOnceMore = false
-
-    mutating func note(_ results: [RotationResults.Result], of sent: [RotationWorkNode]) {
-        for result in results where result.status == "unsupported" {
-            guard let node = sent.first(where: { $0.node.id.lowercased() == result.id.lowercased() })?.node else { continue }
-            at[node.id.lowercased()] = node.changeSeq ?? 0
-            // The next page may begin with what is in it.
-            inside.insert(node.id.lowercased())
-        }
+func updateFinishes(_ left: [LeftItem], unsupported: [String: Int]) -> Bool {
+    var waits: Set<String> = []
+    for item in left {
+        guard unsupported[item.id] == item.changeSeq || item.parentId.map(waits.contains) ?? false else { return false }
+        waits.insert(item.id)
     }
-
-    /* Those of `nodes` (parents first, as the work lists them) to go without. */
-    mutating func among(_ nodes: [RotationWorkNode]) -> Set<String> {
-        var without: Set<String> = []
-        for node in nodes.map(\.node) {
-            let id = node.id.lowercased()
-            if at[id] == (node.changeSeq ?? 0) || node.parentId.map({ inside.contains($0.lowercased()) }) ?? false {
-                inside.insert(id)
-                without.insert(id)
-            } else { inside.remove(id) }
-        }
-        return without
-    }
-
-    /* Whether they are to be tried again: once in a walk, with nothing else left to do. */
-    mutating func onceMore() -> Bool {
-        guard !triedOnceMore, !at.isEmpty else { return false }
-        (triedOnceMore, at, inside) = (true, [:], [])
-        return true
-    }
-
-    /* Whether they alone are why the walk can't finish. */
-    func explain(_ left: Set<String>) -> Bool { !left.isEmpty && left.allSatisfy { at[$0] != nil } }
+    return !left.isEmpty
 }
 
 /*
@@ -757,13 +726,12 @@ extension Vault {
             if work.nodes.isEmpty {
                 if !cursor.next(applied: 0, of: work) {
                     // Nothing more can take new keys: the change's own item set aside where a folder above it is why, else the walk can't finish.
-                    guard try await goesOn(&look) else { throw look.untaken.explain(cursor.left) ? RotationError.outdated : .stuck }
+                    guard try await setOwnItemAside(&look) else { throw try await updateFinishes(look) ? RotationError.outdated : .stuck }
                     cursor = WorkCursor()
                 }
                 continue
             }
-            let without = look.untaken.among(work.nodes)
-            let ready = deferChildren(work.nodes).filter { !without.contains($0.node.id.lowercased()) }
+            let ready = deferChildren(work.nodes)
             for parentId in Set(ready.compactMap(\.node.parentId)) where opened[ref(parentId)] == nil && epochs[parentId] == nil {
                 for row in (try? await openWalkChain(parentId, in: ws)) ?? [] {
                     let id = row.id.lowercased()
@@ -995,7 +963,7 @@ extension Vault {
                 for part in try rotationParts(workspaceId: ws, nodes: batch, limit: rotationPartBytes) {
                     let ids = part.compactMap { $0["id"] as? String }
                     let results = try await api.rotateNodes(workspaceId: ws, nodeId: rootId, nodes: part)
-                    look.untaken.note(results, of: ready)
+                    look.answered(results, of: ready)
                     let kept = Set(results.filter { $0.status == "ok" || $0.status == "already" }.map(\.id))
                     applied += kept.count
                     outcome.rotated += kept.count
@@ -1040,7 +1008,7 @@ extension Vault {
             // for a page still to be read: the others have their keys, and the walk goes on from here once it is.
             if look.walk.wanted() || spares.wanted { return false }
             if !cursor.next(applied: applied, of: work) {
-                guard try await goesOn(&look) else { throw look.untaken.explain(cursor.left) ? RotationError.outdated : .stuck }
+                guard try await setOwnItemAside(&look) else { throw try await updateFinishes(look) ? RotationError.outdated : .stuck }
                 cursor = WorkCursor()
             }
             // What landed is committed, and the key before each is kept (`rotatedKeys`): others go, then the walk starts where it is.

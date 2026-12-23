@@ -117,7 +117,8 @@ extension OnFakeDrive {
 
         /*
          * A folder the server takes only from a newer version of the app: everything beside it gets its new key, nothing in it goes
-         * out before it, it is sent twice and no more, never set aside, and the walk says that an update finishes it.
+         * out before it, it is never set aside, and the walk says that an update finishes it. This version then leaves the run alone
+         * until something in the folder changed. Fails if every pass walks it again, or if nothing ever does.
          */
         @Test(arguments: [nil, 1]) func aWalkGoesOnPastWhatOnlyANewerAppCanSend(batch: Int?) async throws {
             let (family, server, deep) = try await Self.walkable()
@@ -130,11 +131,19 @@ extension OnFakeDrive {
             server.lock.withLock { server.rotations.untaken = [family.docs.id]; server.rotations.rotationBatch = batch }
             await #expect(throws: WalkStopped.outdated) { _ = try await phone.sync.walk(family.groupId, target) }
             for id in [family.rootId, family.fileId, family.photo.id] { #expect(server.node(id)?.keyEpoch == 100, "\(id) wasn't re-keyed") }
-            #expect(server.rotationBatches.filter { $0.contains(family.docs.id) }.count == 2)
             #expect(!server.rotationBatches.contains { $0.contains(deep.id) })
             #expect(server.lock.withLock { server.rotations.freezes }.isEmpty && server.running(family.rootId))
 
+            // Its own batches moved the folder's number: one more walk, which moves nothing.
+            _ = await phone.sync.backgroundPass(current: { true }, checkStop: {})
+            let sent = server.rotationBatches.count
+            _ = await phone.sync.backgroundPass(current: { true }, checkStop: {})
+            #expect(server.rotationBatches.count == sent)
+
             server.lock.withLock { server.rotations.untaken = [] }
+            var changed = target
+            changed.changeSeq = .max
+            #expect(await !phone.sync.leftForUpdate(changed))
             _ = try await phone.sync.walk(family.groupId, target)
             #expect(server.node(deep.id)?.keyEpoch == 100 && !server.running(family.rootId))
         }

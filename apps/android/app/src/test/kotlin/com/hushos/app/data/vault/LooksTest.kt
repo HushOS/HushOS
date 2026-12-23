@@ -95,18 +95,16 @@ class LooksTest {
 
     /*
      * A folder the server takes only from a newer version of the app: what is inside it isn't sent, though it comes right after the
-     * refusal, the folder is sent twice in the walk and no more, and it isn't looked at as one that doesn't open. Fails if what is
-     * inside it, on a page of its own, has the folder said not to open here.
+     * refusal, and the folder isn't set aside. Fails if what is inside it, on a page of its own, has the folder said not to open here.
      */
     @Test
-    fun aFolderOnlyANewerAppCanSendIsNotLookedAt() {
+    fun aFolderOnlyANewerAppCanSendIsNotSetAside() {
         for (batch in listOf(1, 100)) {
             server.rotationBatch = batch
             server.rotationBatches.clear()
             server.untaken[a] = Int.MAX_VALUE
             assertThrows(RotationOutdated::class.java) { changeKeys() }
-            assertEquals(listOf(listOf(a), listOf(a)), server.rotationBatches)
-            assertEquals(emptyList<List<String>>(), server.looks)
+            assertEquals(setOf(listOf(a)), server.rotationBatches.toSet())
             assertEquals(emptyList<List<String>>(), server.freezes)
         }
         server.untaken[a] = 1
@@ -447,6 +445,14 @@ class LooksTest {
         if (keyKept) server.movedBy(carol, f, a, Wrapped.Garbage) else server.node(f).keyEnvelope = noise(72)
         server.node(f).frozen = true
         server.touch(f)
+    }
+
+    /* It opens by now, and only a newer version of the app gives it new keys. Fails if it is said still not to open. */
+    @Test
+    fun oneThatOpensAndTakesAnUpdateIsSaidSo() {
+        setAside(keyKept = true)
+        server.untaken[f] = Int.MAX_VALUE
+        assertEquals(TriedAgain.OUTDATED, vault.tryAgain(row(f)))
     }
 
     /* A key opens it by now: it gets new keys, by a change begun for a set-aside item. Fails if an ordinary one is begun, which ends with nothing done. */

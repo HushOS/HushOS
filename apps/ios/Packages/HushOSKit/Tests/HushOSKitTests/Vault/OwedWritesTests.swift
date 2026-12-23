@@ -457,6 +457,17 @@ extension OnFakeDrive {
         // The next launch may be of a newer version: this one is left alone till then.
         let outdated = await tries(RotationError.outdated)
         #expect(outdated.at == [0] && outdated.said == ["A share or link of “A” was stopped, but some keys haven’t changed yet. Update HushOS to finish it."])
+        // Said also where another try was promised when it was stopped, and once.
+        let promised = await OwedKeyChanges(), later = HookLog<String>()
+        let item = try #require(await vault.item(server.a))
+        await #expect(throws: KeysStillToChange.self) {
+            try await promised.stop(.link, of: item, now: start, end: {}, walk: { _ in .stopped(DriveAPIError.transport("offline"), sent: false, kept: true) })
+        }
+        for second in [60.0, 2000, 4000] {
+            await promised.finish(vault, now: start.addingTimeInterval(second), walk: { _ in .stopped(RotationError.outdated, sent: true, kept: true) },
+                                  say: { later.add($0.localizedDescription) })
+        }
+        #expect(later.all == outdated.said)
         let blocked = await tries(RotationError.blocked)
         #expect(blocked.at == [0, 600] && blocked.said.count == 1)
 
@@ -573,6 +584,10 @@ extension OnFakeDrive {
         }
         #expect(words(.person("Maya"), CatchingUp()).hasPrefix("Maya can’t open “Trip” any more"))
         for reason in [RotationError.stuck, .blocked, .outdated] { #expect(!words(.link, reason).contains("tries again")) }
+        // Not written down on this phone: that stays said, whatever else waits.
+        for name in ["Trip", nil] {
+            #expect(KeysStillToChange(stopped: .link, item: "a", name: name, reason: RotationError.outdated, kept: false).localizedDescription.contains("couldn’t be saved"))
+        }
         // The server takes no key change from this version: only an update brings it.
         #expect(words(.earlier, DriveAPIError.server(426, AppUpdate.words)) == "A share or link of “Trip” was stopped, but its keys haven’t changed yet. Update HushOS to finish it.")
         #expect(StopUnanswered(stopped: .person("Maya"), item: "a", name: "Trip").localizedDescription.contains("Maya may still be able to open “Trip”"))

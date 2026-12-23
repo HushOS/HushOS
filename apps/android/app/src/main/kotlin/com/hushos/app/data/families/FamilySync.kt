@@ -220,6 +220,8 @@ class FamilySync(
     private val turns = ConcurrentHashMap<String, ReentrantLock>()
     /* Key changes waiting for a folder's list of shares, each left alone for two minutes (FamilyWalks.kt). */
     internal val listWaits = ListWaits()
+    /* By run: the folder's change number when only a newer version of the app could finish it (leftForUpdate). */
+    internal val outdatedWalks = java.util.concurrent.ConcurrentHashMap<String, Long>()
     /* Families accepted in this process (and not refused, forked or wiped since): whose proven folders' copies may stay. */
     private val accepted: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val details = ConcurrentHashMap<String, GroupDetail>()

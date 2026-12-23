@@ -3746,6 +3746,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 TriedAgain.OPENED -> "It opens again"
                 TriedAgain.BUSY -> "HushOS is busy with this drive. Try again in a moment."
                 TriedAgain.SHUT, TriedAgain.UNSURE -> "It still doesn’t open"
+                TriedAgain.OUTDATED -> com.hushos.app.data.families.WALK_OUTDATED
             })
             if (outcome == TriedAgain.OPENED) afterRotation() else settle(setOfNotNull(node.parentId))
         } finally { tryingAgain.remove(node.id) }

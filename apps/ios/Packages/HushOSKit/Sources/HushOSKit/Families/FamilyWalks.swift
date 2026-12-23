@@ -28,6 +28,8 @@ public struct WalkTarget: Sendable, Equatable, Hashable {
     public let rotationId: String?
     public let nodeId: String
     public let targetEpoch: UInt64
+    /* The folder's change number when it was named. */
+    public var changeSeq: Int?
 
     /* The run's identity: its id, or its top folder and target when the server gave none. */
     public var key: String { "\(workspaceId.lowercased()):" + (rotationId ?? "\(nodeId.lowercased())@\(targetEpoch)") }
@@ -49,7 +51,10 @@ public struct WalkStopped: Error, LocalizedError, Equatable, Sendable {
     public static let couldNotSign = WalkStopped(message: "The rotation could not sign what it sealed. Try again.")
     public static let shared = WalkStopped(message: "An item in this family folder has a share or link this device couldn’t check, so its keys weren’t changed. End it in Shared outside the family, then the key change finishes.")
     public static let notCarried = WalkStopped(message: "One item in this folder can’t take the new keys. A manager can move it to Trash and delete it forever, then the key change finishes.")
-    /* Everything else has its new keys: what is left the server takes only from a newer version of the app. */
+    /*
+     * Everything else has its new keys: what is left the server takes only from a newer version of the app. Not walked again by itself
+     * until that runs, or something in the folder changed (`leftForUpdate`).
+     */
     public static let outdated = WalkStopped(message: "Some keys haven’t changed yet. \(AppUpdate.toFinish)")
     /*
      * Everything got its new keys but items with a share or link, which wait for the folder's list of shares to be written
@@ -157,9 +162,17 @@ extension FamilySync {
                 // "No rotation is running here": finished meanwhile, unless route 25 still names it.
                 if !Self.stillRunning(try await api.spaces(), groupId: groupId, target: target) { return .endedElsewhere }
                 throw DriveAPIError.notFound(words)
+            } catch let stopped as WalkStopped where stopped == .outdated {
+                leave(target)
+                throw stopped
             }
         }
     }
+
+    /* Whether only a newer version of the app finishes `target`: a walk here ended so, and nothing in the folder changed since. */
+    func leftForUpdate(_ target: WalkTarget) -> Bool { target.changeSeq != nil && outdatedWalks[target.key] == target.changeSeq }
+
+    func leave(_ target: WalkTarget) { outdatedWalks[target.key] = target.changeSeq }
 
     /* Whether route 25 still names the run in the family's folder. */
     static func stillRunning(_ spaces: [SpaceList.Entry], groupId: String, target: WalkTarget) -> Bool {
@@ -258,7 +271,7 @@ extension Vault {
                         continue
                     }
                     if !cursor.next(applied: 0, of: work) {
-                        guard try await goesOn(&look) else { throw look.untaken.explain(cursor.left) ? .outdated : Self.stuck(shared: shared, notCarried: notCarried, waits: waits) }
+                        guard try await setOwnItemAside(&look) else { throw try await updateFinishes(look) ? .outdated : Self.stuck(shared: shared, notCarried: notCarried, waits: waits) }
                         cursor = WorkCursor()
                     }
                     continue
@@ -271,10 +284,9 @@ extension Vault {
                     for entry in work.nodes where entry.node.parentId.map({ waiting.contains($0.lowercased()) }) ?? false { waiting.insert(entry.node.id.lowercased()) }
                 }
                 waitBelow()
-                let without = look.untaken.among(work.nodes)
                 // Each parent the batch is wrapped under, at the target, before any of its children is re-keyed.
                 let inWork = Set(work.nodes.map { $0.node.id.lowercased() })
-                for parent in Set(work.nodes.filter { !without.contains($0.node.id.lowercased()) }.compactMap { $0.node.parentId?.lowercased() }).sorted()
+                for parent in Set(work.nodes.compactMap { $0.node.parentId?.lowercased() }).sorted()
                     where !inWork.contains(parent) && !waiting.contains(parent) && areaLedger.nodeKey(workspaceId: workspaceId, nodeId: parent).map({ $0.epoch < epoch }) ?? true {
                     try await openWalkParent(parent, in: workspaceId, checkStop: checkStop)
                     // Its folder is what doesn't open, though this phone may still hold the key it had before. The top's own folder has its old key all along.
@@ -310,7 +322,7 @@ extension Vault {
                         shared = true
                     }
                 }
-                let sending = deferChildren(candidates.filter { !waiting.contains($0.node.id.lowercased()) && !without.contains($0.node.id.lowercased()) })
+                let sending = deferChildren(candidates.filter { !waiting.contains($0.node.id.lowercased()) })
                 let walker = try await identityKeys()
                 var judged = false
                 let kept = try await FamilyLocks.keys.holding(workspaceId) {
@@ -354,7 +366,7 @@ extension Vault {
                     continue
                 }
                 if !cursor.next(applied: kept.count, of: work) {
-                    guard try await goesOn(&look) else { throw look.untaken.explain(cursor.left) ? .outdated : Self.stuck(shared: shared, notCarried: notCarried, waits: waits) }
+                    guard try await setOwnItemAside(&look) else { throw try await updateFinishes(look) ? .outdated : Self.stuck(shared: shared, notCarried: notCarried, waits: waits) }
                     cursor = WorkCursor()
                 }
             }
@@ -593,7 +605,7 @@ extension Vault {
         for part in try rotationParts(workspaceId: workspaceId, nodes: batch, limit: rotationPartBytes) {
             let results = try await api.rotateNodes(workspaceId: workspaceId, nodeId: rootId, nodes: part)
             // One that something was to go back of is sent again without that first.
-            look.untaken.note(results.filter { result in !goingBack.contains { $0.id.lowercased() == result.id.lowercased() } }, of: sending)
+            look.answered(results.filter { result in !goingBack.contains { $0.id.lowercased() == result.id.lowercased() } }, of: sending)
             kept.formUnion(results.filter { $0.status == "ok" || $0.status == "already" }.map { $0.id.lowercased() })
             refused.formUnion(results.map { $0.id.lowercased() }.filter { !kept.contains($0) })
         }

@@ -60,12 +60,12 @@ public struct FamilyArea: Sendable, Equatable, Identifiable {
      */
     public var itemWalkTarget: WalkTarget? {
         guard let rotation, let root, opened, rotation.nodeId.lowercased() != root.id.lowercased() else { return nil }
-        return WalkTarget(workspaceId: workspaceId, rotationId: rotation.id, nodeId: rotation.nodeId, targetEpoch: rotation.targetEpoch)
+        return WalkTarget(workspaceId: workspaceId, rotationId: rotation.id, nodeId: rotation.nodeId, targetEpoch: rotation.targetEpoch, changeSeq: changeSeq)
     }
 
     public var walkTarget: WalkTarget? {
         guard ownReasonToWalk, let rotation else { return nil }
-        return WalkTarget(workspaceId: workspaceId, rotationId: rotation.id, nodeId: rotation.nodeId, targetEpoch: rotation.targetEpoch)
+        return WalkTarget(workspaceId: workspaceId, rotationId: rotation.id, nodeId: rotation.nodeId, targetEpoch: rotation.targetEpoch, changeSeq: changeSeq)
     }
 
     /* What its row says under its name, in the web's words (s/$groupId/index.tsx, areaLine): only something out of the ordinary. */
@@ -332,6 +332,8 @@ public actor FamilySync: FamilyJudge {
     }
     /* Chain calls this sync saw land: each makes a pass's folder listing from before it stale. */
     var landings: UInt64 = 0
+    /* By run: the folder's change number when only a newer version of the app could finish it (`leftForUpdate`). */
+    var outdatedWalks: [String: Int] = [:]
     /* Families accepted in this process and not refused, forked or wiped since (lowercase): whose proven folders' copies may stay. */
     private var acceptedFamilies: Set<String> = []
     /* Families whose latest check ended accepted (lowercase): not one that got no answer since, which leaves what is open open. */

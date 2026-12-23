@@ -33,5 +33,8 @@ class StopWordsTest {
     fun whatIsLeftForAnUpdateSaysSo() {
         val said = StopWords.keysWait("Sam", "Lisbon", RotationOutdated(), kept = true)
         assertTrue(said, said.endsWith("but some keys haven’t changed yet. Update HushOS to finish it."))
+        // Not on this phone for after the update: that stays said.
+        val lost = StopWords.keysWait("Sam", "Lisbon", RotationOutdated(), kept = false)
+        assertTrue(lost, lost.endsWith("this phone has no room to remember it."))
     }
 }

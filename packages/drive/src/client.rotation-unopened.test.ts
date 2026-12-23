@@ -522,25 +522,23 @@ describe('an item the server doesn’t take from this version of the app', () =>
                     return { ...node, rotated: { ...rotated, metadataRekey } } as typeof node;
                 }),
             );
-        return { sent, batches };
+        return { batches };
     }
 
-    test('is sent twice in a walk, and said to wait for an update, not to be shut', async () => {
+    test('is said to wait for an update, not to be shut, and holds up nothing beside it', async () => {
         const refused = await folder(shared, 'Refused');
         const inside = await folder(refused, 'Inside');
         const deep = await folder(inside, 'Deep');
         const others = await Promise.all(['A', 'B', 'C'].map((name) => folder(shared, name)));
         const here = await browser(await unlocked(), { look: true });
-        const { sent, batches } = outdated(here, [refused.id]);
+        const { batches } = outdated(here, [refused.id]);
 
         const stopped = await changeKeys(here.client);
 
         expect(stopped).toBeInstanceOf(RotationOutdatedError);
         expect(await rekeyed(shared, ...others)).toEqual(['Project', 'A', 'B', 'C']);
-        expect(sent).toEqual([refused.id, refused.id]);
-        // Nothing in it goes out either, and no batch is made of nothing but what was refused till the last one.
+        // Nothing in it goes out before it does.
         expect(batches.flat()).not.toContain(inside.id);
-        expect(batches.at(-1)).toEqual([refused.id]);
         // Set aside by nobody: it opens.
         expect(here.requests.map(({ what }) => what)).not.toContain('freeze');
         // It is all still there to be opened, on a device that saw nothing of this.
@@ -556,40 +554,47 @@ describe('an item the server doesn’t take from this version of the app', () =>
         }
     });
 
-    test('taken at the last try, the change finishes with everything in it', async () => {
+    test('taken at a later try, the change finishes with everything in it', async () => {
         const refused = await folder(shared, 'Refused');
         const inside = await folder(refused, 'Inside');
         const here = await browser(await unlocked(), { look: true });
-        const { sent } = outdated(here, [refused.id], 1);
+        outdated(here, [refused.id], 1);
         expect(await changeKeys(here.client)).toMatchObject({ rotated: 3 });
-        expect(sent).toHaveLength(2);
         expect(await rekeyed(shared, refused, inside)).toEqual(['Project', 'Refused', 'Inside']);
     });
 
-    test('changed meanwhile, it is tried as any other', async () => {
+    test('changed after its last answer, it isn’t said to wait for an update', async () => {
         const refused = await folder(shared, 'Refused');
         const here = await browser(await unlocked(), { look: true });
-        const { sent } = outdated(here, [refused.id], 1);
-        const work = here.api.rotationWork.bind(here.api);
-        let renamed = false;
-        here.api.rotationWork = async (...args) => {
-            if (sent.length === 1 && !renamed) {
-                renamed = true;
-                await db.$client.query(
-                    `with next as (
-                         update workspaces set change_seq = change_seq + 1
-                         where id = (select workspace_id from drive_nodes where id = $1)
-                         returning change_seq
-                     )
-                     update drive_nodes set change_seq = next.change_seq from next where id = $1`,
-                    [refused.id],
-                );
-            }
-            return work(...args);
+        outdated(here, [refused.id]);
+        const send = here.api.rotateNodes.bind(here.api);
+        // It changes as each of its answers is on the way.
+        here.api.rotateNodes = async (...args) => {
+            const answer = await send(...args);
+            await db.$client.query(
+                `with next as (
+                     update workspaces set change_seq = change_seq + 1
+                     where id = (select workspace_id from drive_nodes where id = $1)
+                     returning change_seq
+                 )
+                 update drive_nodes set change_seq = next.change_seq from next where id = $1`,
+                [refused.id],
+            );
+            return answer;
         };
-        expect(await changeKeys(here.client)).toMatchObject({ rotated: 2 });
-        // Not after idle rounds: in the very next one.
-        expect(here.requests.filter(({ what }) => what === 'work').length).toBeLessThanOrEqual(5);
+        const stopped = await changeKeys(here.client);
+        expect(stopped).toBeInstanceOf(Error);
+        expect(stopped).not.toBeInstanceOf(RotationOutdatedError);
+    });
+
+    test('beside one that doesn’t open, an update alone isn’t said to finish it', async () => {
+        await plant(shared, 1);
+        const refused = await folder(shared, 'Refused');
+        const here = await browser();
+        outdated(here, [refused.id]);
+        const stopped = await changeKeys(here.client);
+        expect(stopped).toBeInstanceOf(Error);
+        expect(stopped).not.toBeInstanceOf(RotationOutdatedError);
     });
 
     test('beside one that nothing here can seal, the walk isn’t said to wait for an update', async () => {

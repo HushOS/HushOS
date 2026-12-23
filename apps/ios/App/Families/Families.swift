@@ -909,7 +909,8 @@ extension DriveStore {
             shown.waiting = shown.waiting.filter { rotating.contains($0.key) }
             familyWalks[groupId] = rotating.isEmpty && shown.carried.isEmpty ? nil : shown
         }
-        let due = view.areas.compactMap(\.walkTarget)
+        // One only an update finishes is left alone, until something in its folder changed.
+        let due = view.areas.compactMap(\.walkTarget).filter { walkOutdated[$0.key] == nil || walkOutdated[$0.key] != $0.changeSeq }
         if !due.isEmpty { FamilyWalkTasks.soon(session: vault.api.session) }
         for target in due {
             let workspace = target.workspaceId.lowercased()
@@ -948,6 +949,10 @@ extension DriveStore {
                     let attempts = (walkEnded[target.key]?.attempts ?? 0) + 1
                     walkEnded[target.key] = (attempts, Date().addingTimeInterval(min(600, 30 * pow(2, Double(attempts - 1)))))
                     familyWalks[groupId, default: FamilyWalkShown()].stopped[workspace] = Self.walkWords(error)
+                    if error as? WalkStopped == .outdated {
+                        walkOutdated[target.key] = target.changeSeq
+                        return
+                    }
                     FamilyWalkTasks.soon(session: vault.api.session)
                 }
             }
@@ -1435,7 +1440,7 @@ struct FamilyPage: View {
             }
         }
         ForEach((walks?.stopped ?? [:]).sorted { $0.key < $1.key }, id: \.key) { workspace, words in
-            notice(title: "Replacing keys in \(nameOf(workspace)) stopped", message: "\(words) HushOS tries again the next time it checks \(name).",
+            notice(title: "Replacing keys in \(nameOf(workspace)) stopped", message: words == WalkStopped.outdated.message ? words : "\(words) HushOS tries again the next time it checks \(name).",
                    danger: false) { EmptyView() }
         }
     }

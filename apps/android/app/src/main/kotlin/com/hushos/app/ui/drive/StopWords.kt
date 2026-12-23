@@ -20,8 +20,8 @@ object StopWords {
     fun keysWait(who: String?, name: String, why: Throwable?, kept: Boolean): String = over(who, name) + when {
         // Nothing is promised that another try can't bring.
         why is RotationStuck || why is NewerFormat -> ", but some of its keys couldn’t change: not all of it opens here."
+        !kept -> ", but ${if (why is RotationOutdated) "some" else "its"} keys haven’t changed yet, and this phone has no room to remember it."
         why is RotationOutdated -> ", but some keys haven’t changed yet. ${Problems.UPDATE_TO_FINISH}"
-        !kept -> ", but its keys haven’t changed yet, and this phone has no room to remember it."
         Problems.refusedAsOld(why) -> ", but its keys haven’t changed yet. ${Problems.UPDATE_TO_FINISH}"
         why is ApiError && why.code == "rotating" -> ", but its keys wait for another key change to finish."
         else -> ", but its keys haven’t changed yet. HushOS finishes it the next time you open it."

@@ -484,9 +484,10 @@ export type FamilyWalk = {
     waiting?: boolean;
     /*
      * When it is tried again, once it stopped: a time (ms since the epoch), once this device is
-     * back online, or null when this tab has no try of its own lined up (the next sync walks it).
+     * back online, by a newer version of the app, or null when this tab has no try of its own lined
+     * up (the next sync walks it).
      */
-    retry: number | 'online' | null;
+    retry: number | 'online' | 'update' | null;
 };
 const walkState = new Map<string, FamilyWalk>();
 let walkSnapshot: FamilyWalk[] = [];

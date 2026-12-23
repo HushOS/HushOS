@@ -199,18 +199,19 @@ public struct KeysStillToChange: WholeSentence {
     public var trueUntil: TrueUntil? { TrueUntil(stopped, item: item, name: name ?? "") }
 
     public var errorDescription: String? {
-        guard let name else { return "Some keys haven’t changed yet. \(AppUpdate.toFinish)" }
+        guard let name else { return "Some keys haven’t changed yet. \(kept ? AppUpdate.toFinish : notSaved)" }
         let over = stopped.over(name)
         // Nothing is promised that another try can't bring.
         switch reason {
         case RotationError.stuck: return "\(over), but some of its keys couldn’t change: not all of it opens here."
-        case RotationError.outdated: return "\(over), but some keys haven’t changed yet. \(AppUpdate.toFinish)"
+        case RotationError.outdated where kept: return "\(over), but some keys haven’t changed yet. \(AppUpdate.toFinish)"
         case RotationError.blocked: return "\(over), but its keys wait for another key change to finish."
         case let old where kept && AppUpdate.isServerTooOld(old): return "\(over), but its keys haven’t changed yet. This HushOS server needs an update first."
         case let refused where kept && AppUpdate.needed(refused): return "\(over), but its keys haven’t changed yet. \(AppUpdate.toFinish)"
         default: break
         }
-        return "\(over), but its keys haven’t changed yet. " + (kept ? "HushOS tries again shortly." : notSaved)
+        let some = if case RotationError.outdated = reason { "some" } else { "its" }
+        return "\(over), but \(some) keys haven’t changed yet. " + (kept ? "HushOS tries again shortly." : notSaved)
     }
 }
 
@@ -253,6 +254,8 @@ public enum KeyChange: Sendable {
     @ObservationIgnored private var retries: [String: OwedRetry] = [:]
     /* Said once each time the app runs. */
     @ObservationIgnored private var told: Set<String> = []
+    /* Those of which it was said that an update finishes it: said once too, also after another try was promised. */
+    @ObservationIgnored private var toldToUpdate: Set<String> = []
     /* Told of an item that owes nothing any more: what was said of it until then (`TrueUntil`) isn't true now. */
     @ObservationIgnored public var settled: (_ item: String) -> Void = { _ in }
 
@@ -264,7 +267,7 @@ public enum KeyChange: Sendable {
     }
 
     /* Another session took over the same screens: everything owed is due, and said, afresh. */
-    public func reset() { (retries, told) = ([:], []) }
+    public func reset() { (retries, told, toldToUpdate) = ([:], [], []) }
 
     /* `work` that ends the share or link `id`, unless it is being ended already: that one says how it went, so this is cancelled. */
     public func once(_ id: String, _ work: () async throws -> Void) async throws {
@@ -289,7 +292,12 @@ public enum KeyChange: Sendable {
         }
         retries[root.id, default: OwedRetry()].failed(why, now)
         told.insert(root.id)
+        if Self.needsUpdate(why, kept) { toldToUpdate.insert(root.id) }
         throw KeysStillToChange(stopped: stopped, item: root.id, name: item.name, reason: why, kept: kept)
+    }
+
+    private static func needsUpdate(_ why: Error, _ kept: Bool) -> Bool {
+        why as? RotationError == .outdated || kept && AppUpdate.needed(why) && !AppUpdate.isServerTooOld(why)
     }
 
     /* Whom to trust loaded after it couldn't be: what waited for that goes next. */
@@ -308,8 +316,10 @@ public enum KeyChange: Sendable {
             }
             retries[root.id, default: OwedRetry()].failed(why, now)
             // Out of reach: said when it was stopped, and another answer from the server tries it again.
-            let tooOld = why as? RotationError == .outdated || kept && AppUpdate.needed(why) && !AppUpdate.isServerTooOld(why)
-            guard !OwedRetry.passes(why), root.name != nil || tooOld, await vault.owedForAStop(root), told.insert(root.id).inserted else { continue }
+            let tooOld = Self.needsUpdate(why, kept)
+            guard !OwedRetry.passes(why), root.name != nil || tooOld, await vault.owedForAStop(root) else { continue }
+            let (first, update) = (told.insert(root.id).inserted, tooOld && toldToUpdate.insert(root.id).inserted)
+            guard first || update else { continue }
             say(KeysStillToChange(stopped: .earlier, item: root.id, name: root.name, reason: why, kept: kept))
         }
     }

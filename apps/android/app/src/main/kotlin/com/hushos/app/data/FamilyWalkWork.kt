@@ -147,6 +147,8 @@ object FamilyWalkWork {
                         // The shared items wait for the folder's list to be written again: no failure, and nothing a retry
                         // would find changed. The hourly check asks again (the app, while it is open, sooner), and what is
                         // due in the family's other folders goes on.
+                    } catch (_: com.hushos.app.data.families.WalkOutdated) {
+                        // Only an update finishes it: no failure a retry would mend, and the other folders go on.
                     } catch (_: Exception) {
                         again = true
                         rekeys = false

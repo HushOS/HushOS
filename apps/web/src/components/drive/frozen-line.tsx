@@ -67,7 +67,14 @@ export function FrozenNote({ node }: { node: DriveNode }) {
             if (outcome === 'opened') {
                 cue('success');
                 toast.add({ type: 'success', title: 'It opens again' });
-            } else
+            } else if (outcome === 'outdated')
+                // It opens, and only its new keys are missing.
+                toast.add({
+                    type: 'error',
+                    title: 'Some keys haven’t changed yet',
+                    description: 'Reload the page to update HushOS.',
+                });
+            else
                 toast.add({
                     type: 'error',
                     title:

@@ -49,8 +49,10 @@ import java.util.concurrent.locks.ReentrantLock
  * shows the family, and as WorkManager work (FamilyWalkWork) so it finishes with the app closed.
  */
 
-/* A run of a family folder's key change, as a walk is given it (the web's WalkTarget). */
-data class WalkTarget(val workspaceId: String, val rotationId: String?, val nodeId: String, val targetEpoch: ULong)
+/* A run of a family folder's key change, as a walk is given it (the web's WalkTarget). `changeSeq`: the folder's change number then. */
+data class WalkTarget(val workspaceId: String, val rotationId: String?, val nodeId: String, val targetEpoch: ULong, val changeSeq: Long? = null) {
+    internal val run get() = "$workspaceId:$nodeId@$targetEpoch".lowercase()
+}
 
 /*
  * Whether this phone has its own reason to walk the run route 25 names in a folder (the web's ownReasonToWalk): a roster
@@ -66,7 +68,7 @@ fun ownReasonToWalk(area: FamilyArea): Boolean {
 
 /* The run this phone walks in `area`, or null when it has no reason of its own to. */
 fun FamilyArea.walkTarget(): WalkTarget? =
-    rotation?.takeIf { ownReasonToWalk(this) }?.let { WalkTarget(workspaceId, it.id, it.nodeId, it.targetEpoch) }
+    rotation?.takeIf { ownReasonToWalk(this) }?.let { WalkTarget(workspaceId, it.id, it.nodeId, it.targetEpoch, changeSeq) }
 
 /*
  * What a walk did with the shares and links it met (docs/family-sharing-design.md 3, "What the walker reports"): carried
@@ -111,7 +113,10 @@ const val LIST_UNREADABLE_WORDS = "This folder’s sharing couldn’t be checked
 /* A walk that stopped short of its end, in the web's words for why. */
 open class WalkStopped(message: String) : Exception(message)
 
-/* A walk that gave new keys to everything but what the server takes only from a newer version of the app. */
+/*
+ * A walk that gave new keys to everything but what the server takes only from a newer version of the app: not walked again by itself
+ * until that runs, or something in the folder changed (`leftForUpdate`).
+ */
 class WalkOutdated : WalkStopped(WALK_OUTDATED)
 const val WALK_OUTDATED = "Some keys haven’t changed yet. ${Problems.UPDATE_TO_FINISH}"
 
@@ -188,11 +193,13 @@ fun stillRunning(spaces: Map<String, List<SpaceArea>>, groupId: String, run: Wal
  */
 internal class ListWaits(var now: () -> Long = android.os.SystemClock::elapsedRealtime) {
     private val until = ConcurrentHashMap<String, Pair<Long, Boolean>>()
-    private fun key(target: WalkTarget) = "${target.workspaceId}:${target.nodeId}@${target.targetEpoch}".lowercase()
-    fun waited(target: WalkTarget, wait: WalkWaits) { until[key(target)] = now() + LIST_WAIT_MS to wait.here }
+    fun waited(target: WalkTarget, wait: WalkWaits) { until[target.run] = now() + LIST_WAIT_MS to wait.here }
     /* The wait still running, or null: it is over, or there was none. */
-    fun of(target: WalkTarget): WalkWaits? = until[key(target)]?.takeIf { now() < it.first }?.let { WalkWaits(it.second) }
+    fun of(target: WalkTarget): WalkWaits? = until[target.run]?.takeIf { now() < it.first }?.let { WalkWaits(it.second) }
 }
+
+/* Whether only a newer version of the app finishes `target`: a walk here ended so, and nothing in the folder changed since. */
+fun FamilySync.leftForUpdate(target: WalkTarget): Boolean = target.changeSeq != null && outdatedWalks[target.run] == target.changeSeq
 
 /* How long a walk whose shared items wait for a family folder's list of shares is left before it is walked again by itself. */
 const val LIST_WAIT_MS = 2 * 60_000L
@@ -201,13 +208,14 @@ const val LIST_WAIT_MS = 2 * 60_000L
  * Walks a run to its end (the web's walkToEnd), one walk of the folder at a time: a run route 25 no longer names (another
  * device finished it while this one waited, or a 404 from its work) is ended elsewhere, never failed; a 404 while it still
  * runs is the walk failing. `byItself`: nobody asked for this one, so one that just ended waiting for the folder's list still
- * waits, with nothing asked of the server (ListWaits).
+ * waits, and one left for an update is left, with nothing asked of the server (ListWaits, leftForUpdate).
  */
 fun FamilySync.walk(groupId: String, target: WalkTarget, progress: (Int) -> Unit = {}, checkStop: () -> Unit = {},
     carried: (CarryTally) -> Unit = {}, endUnvouched: Boolean = false, byItself: Boolean = false): WalkEnd = try {
     FamilyWalkLocks.hold(target.workspaceId) {
         checkStop()
         if (byItself) listWaits.of(target)?.let { throw it }
+        if (byItself && leftForUpdate(target)) throw WalkOutdated()
         if (!stillRunning(api.spaces(), groupId, target)) return@hold WalkEnd.ENDED_ELSEWHERE
         try {
             vault.walkFamilyFolder(target, progress, checkStop, carried, endUnvouched)
@@ -215,6 +223,9 @@ fun FamilySync.walk(groupId: String, target: WalkTarget, progress: (Int) -> Unit
         } catch (waits: WalkWaits) {
             listWaits.waited(target, waits)
             throw waits
+        } catch (outdated: WalkOutdated) {
+            target.changeSeq?.let { outdatedWalks[target.run] = it }
+            throw outdated
         } catch (error: NotFound) {
             if (!stillRunning(api.spaces(), groupId, target)) WalkEnd.ENDED_ELSEWHERE else throw error
         }
@@ -295,7 +306,7 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
     val refusedNow = HashSet<String>()
     var newer = false
     fun stop(): Nothing =
-        throw if (look.untaken.explain(cursor.left)) WalkOutdated() else listWait.stop(shared || notCarried) ?: if (newer && !shared && !notCarried) NewerFormat() else WalkStopped(
+        throw listWait.stop(shared || notCarried) ?: if (updateFinishes(look)) WalkOutdated() else if (newer && !shared && !notCarried) NewerFormat() else WalkStopped(
             when {
                 shared -> "An item in this family folder has shares or links the key change can’t judge, so its keys weren’t changed. The key change can finish once they’re ended."
                 notCarried -> "One item in this folder can’t take the new keys. A manager can move it to Trash and delete it forever, then the key change finishes."
@@ -303,7 +314,7 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
             },
         )
     // Nothing more can take new keys: the change's own item set aside where a folder above it is why, else the walk can't finish.
-    fun passed() { if (setOwnItemAside(look) || look.untaken.onceMore()) cursor = WorkCursor() else stop() }
+    fun passed() { if (setOwnItemAside(look)) cursor = WorkCursor() else stop() }
     while (true) {
         checkStop()
         requireFamilyEpoch(ws, began)
@@ -331,7 +342,6 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
         }
         if (work.nodes.any { !it.node.workspaceId.equals(ws, ignoreCase = true) }) throw ApiError(502, "HushOS answered with nodes of another drive.")
         for (entry in work.nodes) if (entry.node.envelopeSuite != ENVELOPE_SUITE) { refusedNow.add(entry.node.id); newer = true }
-        refusedNow.addAll(look.untaken.among(work.nodes))
         // Parents not opened at the target here (a resumed walk, a deep folder): listing a parent opens it through the
         // ledger, and mid-rotation its previous key too.
         val inBatch = work.nodes.map { it.node.id }.toSet()
@@ -445,7 +455,7 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
                     // One that was to go back goes on without: sent so again, it would be refused again.
                     val without = look.walk.backRefused(outcomes.filter { it.second != "ok" && it.second != "already" }.mapNotNull { goingBack[it.first] }).toSet()
                     if (outcomes.any { it.second == "bad-signature" && it.first !in without }) throw ApiError(400, "This wasn’t signed by your keys. Sign in again and retry.")
-                    look.untaken.note(outcomes.filter { it.first !in without }, sending)
+                    look.answered(outcomes.filter { it.first !in without }, sending)
                     outcomes.filter { it.second == "ok" || it.second == "already" }.forEach { kept.add(it.first) }
                 }
                 look.walk.landed(kept.toList())

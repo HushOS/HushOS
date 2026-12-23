@@ -522,6 +522,8 @@ final class DriveStore {
     var dueRunning: Set<String> = []
     @ObservationIgnored var dueSaid: Set<String> = []
     @ObservationIgnored var walkEnded: [String: (attempts: Int, until: Date)] = [:]
+    /* Runs only an update finishes, each at the folder's change number it was walked at. */
+    @ObservationIgnored var walkOutdated: [String: Int] = [:]
     /* Moved as every showing of a family's check finishes (its folders listed again), whatever it found: what a family page reads its labels again on. */
     var familyRefreshed: [String: Int] = [:]
     /* Moved by every trust reload (refreshSigners): pins saved or changed on another device are read again on it. */
@@ -2584,8 +2586,8 @@ final class DriveStore {
             }
             await afterRotation(stale)
         case .nothing, .stopped(_, sent: false, _): break
-        case .stopped(RotationError.stuck, _, _):
-            // Everything that opens here has its new keys; what doesn't keeps the change open, and hides no folder.
+        case .stopped(RotationError.stuck, _, _), .stopped(RotationError.outdated, _, _):
+            // Everything else has its new keys, and what is left still opens as it did: it keeps the change open, and hides no folder.
             await afterRotation(stale)
         case .stopped:
             // Half-rotated: what is on screen may not open any more, so those folders say so with Try again. Behind someone
@@ -2700,6 +2702,7 @@ final class DriveStore {
             case .opened: notify("It opens again")
             case .busy: notify("HushOS is busy with this drive. Try again in a moment.")
             case .shut, .unsure: notify("It still doesn’t open")
+            case .outdated: notify(WalkStopped.outdated.message)
             }
         } catch {
             guard asked === vault else { return }

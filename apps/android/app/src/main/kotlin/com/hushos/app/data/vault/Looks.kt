@@ -39,7 +39,8 @@ internal class WalkLook(workspaceId: String, rootId: String, val targetEpoch: UL
     val extra = ArrayList<RotationWorkNode>()
     /* The change's own item was set aside. */
     var ownAside = false
-    val untaken = UntakenItems()
+    /* What the server last answered `unsupported`, at the change number it was sent at (`updateFinishes`). */
+    val unsupported = HashMap<String, Int>()
 
     /* The walk couldn't re-key it. Whether a look at it is still to come. */
     fun failed(node: NodeView): Boolean = walk.failed(node.id, (node.changeSeq ?: 0).toULong())
@@ -49,6 +50,12 @@ internal class WalkLook(workspaceId: String, rootId: String, val targetEpoch: UL
 
     /* The same for a folder in a family's change: owed a key before the change may end. */
     fun owes(folderId: String) { walk.shut(folderId) }
+
+    fun answered(outcomes: List<Pair<String, String>>, sent: List<RotationWorkNode>) {
+        for ((id, status) in outcomes) {
+            if (status == "unsupported") sent.firstOrNull { it.node.id == id }?.let { unsupported[id] = it.node.changeSeq ?: 0 } else unsupported.remove(id)
+        }
+    }
 
     fun parts(node: NodeView): LookedParts? = walk.parts(node.id, (node.changeSeq ?: 0).toULong())
 
@@ -277,8 +284,8 @@ fun Vault.deleteForever(node: NodeView): DeletedForever {
     throw left(inTrash)
 }
 
-/* What a set-aside item's Try again came to: it opens, and has new keys; nothing opens it, for certain; something was out of reach, or isn't this app's to read; or another key change is in the way. */
-enum class TriedAgain { OPENED, SHUT, UNSURE, BUSY }
+/* What a set-aside item's Try again came to: it opens, and has new keys; nothing opens it, for certain; something was out of reach, or isn't this app's to read; another key change is in the way; or it opens, and its new keys take a newer version of the app. */
+enum class TriedAgain { OPENED, SHUT, UNSURE, BUSY, OUTDATED }
 
 /* Try again, for an item set aside: a look first, and new keys only if it opens now. */
 fun Vault.tryAgain(node: NodeView): TriedAgain {
@@ -298,7 +305,9 @@ fun Vault.tryAgain(node: NodeView): TriedAgain {
     } catch (_: RotationStuck) {
         TriedAgain.UNSURE
     } catch (_: RotationOutdated) {
-        TriedAgain.UNSURE
+        TriedAgain.OUTDATED
+    } catch (_: com.hushos.app.data.families.WalkOutdated) {
+        TriedAgain.OUTDATED
     } catch (_: com.hushos.app.data.families.WalkStopped) {
         TriedAgain.UNSURE
     }

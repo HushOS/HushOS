@@ -607,17 +607,16 @@ class DamagedItemTest {
 
     /*
      * A folder the server takes only from a newer version of the app, among more than fill a page: everything else gets its new
-     * keys, nothing in it goes out before it, and it is sent twice in the walk and no more. It stays owed, and once it is taken
-     * the change ends. Fails if it is sent round after round, or if it is said not to open here, also where the work brings what is
-     * inside it on a page of its own.
+     * keys, and nothing in it goes out before it. It stays owed, and once it is taken the change ends. Fails if it is said not to
+     * open here, also where the work brings what is inside it on a page of its own.
      */
     @Test
-    fun aFolderOnlyANewerAppCanSendIsTriedOnceMore() = triedOnceMore(batch = 2)
+    fun aFolderOnlyANewerAppCanSendWaitsForTheUpdate() = waitsForTheUpdate(batch = 2)
 
     @Test
-    fun aFolderOnlyANewerAppCanSendIsTriedOnceMoreOneByOne() = triedOnceMore(batch = 1)
+    fun aFolderOnlyANewerAppCanSendWaitsForTheUpdateOneByOne() = waitsForTheUpdate(batch = 1)
 
-    private fun triedOnceMore(batch: Int) {
+    private fun waitsForTheUpdate(batch: Int) {
         val folder = server.folder(server.root, "Plans")
         val refused = server.folder(folder, "Refused")
         val inside = server.file(refused, "inside.txt", text("inside"))
@@ -631,7 +630,6 @@ class DamagedItemTest {
         val target = server.node(folder).keyEpoch
         for (id in good) assertEquals(target, server.node(id).keyEpoch)
         for ((id, epoch) in old) assertEquals(epoch, server.node(id).keyEpoch)
-        assertEquals(2, server.rotationBatches.count { refused in it })
         assertFalse(server.rotationBatches.any { inside in it })
         assertTrue(server.freezes.isEmpty())
         assertEquals(listOf(server.workspace to folder), PendingRotations.of(app).all())
@@ -646,7 +644,22 @@ class DamagedItemTest {
         assertTrue(PendingRotations.of(app).all().isEmpty())
     }
 
-    /* The same in a family's folder. */
+    /* Beside an item that waits for another reason, an update alone doesn't finish it. Fails if it is said to. */
+    @Test
+    fun besideWhatWaitsForAnotherReasonNoUpdateIsAskedFor() {
+        val folder = server.folder(server.root, "Plans")
+        val outdated = server.folder(folder, "Refused")
+        val busy = server.file(folder, "busy.txt", text("busy"))
+        vault.listChildren(server.root)
+        server.untaken[outdated] = Int.MAX_VALUE
+        server.refuses = setOf(busy)
+        assertThrows(RotationStuck::class.java) { vault.rotate(vault.resolve(folder)) }
+    }
+
+    /*
+     * The same in a family's folder, which this version then leaves alone until something in the folder changed. Fails if every check
+     * walks it again, or if nothing ever does.
+     */
     @Test
     fun aFamilysWalkGoesPastWhatOnlyANewerAppCanSend() {
         val family = FamilyFixture(server)
@@ -663,13 +676,16 @@ class DamagedItemTest {
         val epoch = server.node(family.rootId).keyEpoch
         assertEquals(epoch, server.node(family.fileId).keyEpoch)
         for (id in listOf(refused, inside)) assertTrue(server.node(id).keyEpoch < epoch)
-        assertEquals(2, server.rotationBatches.count { refused in it })
         assertFalse(server.rotationBatches.any { inside in it })
         assertTrue(server.freezes.isEmpty())
         assertTrue(server.running(family.rootId))
 
+        val sent = server.rotationBatches.size
+        assertThrows(WalkOutdated::class.java) { phone.sync.walk(family.groupId, target, byItself = true) }
+        assertEquals(sent, server.rotationBatches.size)
+
         server.untaken.clear()
-        phone.sync.walk(family.groupId, target)
+        phone.sync.walk(family.groupId, target.copy(changeSeq = target.changeSeq!! + 1), byItself = true)
         for (id in listOf(refused, inside)) assertEquals(epoch, server.node(id).keyEpoch)
     }
 
