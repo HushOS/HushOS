@@ -5,6 +5,7 @@
     "userId": "6b1a3f0e-2c4d-4e5f-8a9b-0c1d2e3f4a5b",
     "contentKey": "AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dw",
     "accountKey": "BRAbJjE8R1JdaHN-iZSfqrXAy9bh7PcCDRgjLjlET1o",
+    "tagKey": "gf-Wq6V0oAHrTbbVPeKdIeys5E0JZ-wnZG-FSO6TlWc",
     "nonce": "AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90",
     "written": [
         {
@@ -899,6 +900,32 @@
             "name": "a tag with one bit changed",
             "body": "010200010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285b9969a95c45e3054384e9cd374f4191400000000000000000000000000000000000000000000000000000000000000000000000000",
             "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDBl6cT2G1PM4_MjTfgM1nrr-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QnTe3HWh9x3EnoS5UzS54Cr",
+            "details": {
+                "kind": "picture",
+                "edited": true,
+                "taken": {
+                    "state": "local",
+                    "at": 1718390520000,
+                    "offsetMinutes": 60
+                },
+                "place": {
+                    "state": "at",
+                    "latitudeE6": 38711900,
+                    "longitudeE6": -9130400
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "live-still",
+                    "id": "00112233445566778899aabbccddeeff"
+                },
+                "fingerprint": "1OJNdJpP4vFhry3pE8BAKwTjrih9r9D52_pKXFbGkoU"
+            },
+            "own": false
+        },
+        {
+            "name": "a tag made under another key",
+            "body": "010200010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285383e9ff812085bfbe38f84264f94d70200000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDh_aZIrfjV2Hk8ywqu62puL-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68Qk5MQhzO-re0Xaf4G45fJ74",
             "details": {
                 "kind": "picture",
                 "edited": true,

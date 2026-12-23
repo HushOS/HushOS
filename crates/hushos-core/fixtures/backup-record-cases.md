@@ -34,11 +34,17 @@ One sealed document of the person's own drive, kind `backup` (`docs/drive-design
             ]
         }
     ],
-    "families": [{ "id": "<group>", "told": ["<account>"] }]
+    "families": [{ "id": "<group>", "told": ["<account>"] }],
+    "keys": ["<an earlier key of photo tags>"]
 }
 ```
 
 - Ids are lowercase UUIDs. `who` is spelled as the server's audience is, so the digest an upload names comes straight from it.
+- `keys` are what this account's `photo` tags were made with before (`photo_tag_key`), oldest first: 32 bytes each in base64url, derived from an account key and never one itself. A record without the field has none.
+    - **The key in use is never among them.** A new account key keeps the workspace key this record is sealed under, so whoever had the old one can still open the record. `old-key` names the key in use beside the one it adds, and is refused if they are the same.
+    - It adds the key at the end if it isn't there yet, and past eight the first goes. Only the last eight are read, however many another app kept.
+    - Where a tag under one counts is in `docs/photos-design.md` 5.2.
+    - They are secrets: no app prints the record or what it writes, and in a browser they stay in the crypto worker.
 - A field an app doesn't know is kept when it writes. So is a yes to a `who` it doesn't know, which counts for nothing. Anything an older app would get wrong raises `version`.
 - The limit is the document's own, 1 MiB. A write that would pass it changes nothing and says `full`.
 
@@ -86,4 +92,4 @@ The library can't see these to it by itself.
 
 ## The file
 
-Each case has `me` (the reading device, the phone `11111111-…-01` where it isn't said), `row` (`"no-answer"`, null for none, or `{ version, document }`, `document` null if it didn't open, and `age` in seconds), `mark`, and the expected `reading`. Some have `checks` (a folder, who can `open` it, the `verdict`), `news` (who in a family the person hasn't been told of) and a `change` with the `write` that follows. `document` is compared as JSON, not letter by letter. `digests` are what an upload sends for an audience (`audienceDigest` in `packages/db/src/drive.ts`).
+Each case has `me` (the reading device, the phone `11111111-…-01` where it isn't said), `row` (`"no-answer"`, null for none, or `{ version, document }`, `document` null if it didn't open, and `age` in seconds), `mark`, and the expected `reading`. Some have `checks` (a folder, who can `open` it, the `verdict`), `news` (who in a family the person hasn't been told of), `keys` (what the reading gives) and a `change` with the `write` that follows. `document` is compared as JSON, not letter by letter. `digests` are what an upload sends for an audience (`audienceDigest` in `packages/db/src/drive.ts`).
