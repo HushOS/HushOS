@@ -225,20 +225,25 @@ final class DriveStore {
      * Whether the editor's held work may stay, and be saved (EditAccess), asked of the work's own file, never of a
      * viewer's page. A family folder's file: its family removed is a loss; otherwise the folder's write verdict now,
      * the one that offers Edit (not writable here right now: the text stays, saves stop). A file in another's
-     * workspace: the share that let this person edit it, as the last listing that answered has it. Only a confirmed
-     * loss empties the text; a refresh that couldn't tell keeps it.
+     * workspace: the share that let this person edit it, as the last listing that answered has it; once that ended,
+     * what is unsaved stays and saves stop. Only a loss empties the text; a refresh that couldn't tell keeps it.
      */
-    func editAccess(_ work: EditorWork) -> EditAccess { editAccess(file: work.file, grant: work.grant) }
+    func editAccess(_ work: EditorWork) -> EditAccess {
+        // A draft still offered is unsaved text too.
+        editAccess(file: work.file, grant: work.grant, unsaved: work.state.map { $0.edited || $0.draft != nil } ?? false)
+    }
 
     /* The same for the image editor's held work. */
-    func imageAccess(_ work: ImageEditorWork) -> EditAccess { editAccess(file: work.file, grant: work.grant) }
+    func imageAccess(_ work: ImageEditorWork) -> EditAccess {
+        editAccess(file: work.file, grant: work.grant, unsaved: work.state?.unsaved ?? false)
+    }
 
-    func editAccess(file: Opened, grant: String?) -> EditAccess {
+    private func editAccess(file: Opened, grant: String?, unsaved: Bool) -> EditAccess {
         if isFamily(file) { return .family(removed: familyRemoved(file), writable: familyWritable(file)) }
         guard let own = myWorkspace else { return .uncertain }
         if own.lowercased() == file.node.workspaceId.lowercased() { return .allowed }
         let listing = sharesListed ? mounts.map { EditAccess.Grant(id: $0.share.id, role: $0.share.role, opened: $0.root != nil) } : nil
-        return .share(grant: grant, listing: listing)
+        return .share(grant: grant, listing: listing, unsaved: unsaved)
     }
 
     /*
@@ -272,8 +277,8 @@ final class DriveStore {
     var imageEditorAccessEnded = 0
 
     /*
-     * A family's removal or a share revoked: the held work goes now, on screen or parked, and an editor on screen ends.
-     * Checked against the editing target itself, whichever page a viewer shows. A refresh that couldn't tell keeps it.
+     * A family's removal, or a share that ended with nothing unsaved: the held work goes now, on screen or parked, and an
+     * editor on screen ends. Checked against the editing target itself, whichever page a viewer shows.
      */
     private func checkEditorWork() {
         if let (image, presented) = imageWork.check(access: { [unowned self] _, work in imageAccess(work) }) {
@@ -295,16 +300,17 @@ final class DriveStore {
      * the editor goes on instead of waiting for one that no longer exists.
      */
     func parkedEditorDropped(_ work: EditorWork) {
-        // Access confirmed lost: its draft goes too, as nothing may offer that text in the file again. Let go for any other
-        // reason (another session), the draft stays: it may be the only copy of the text.
-        if editAccess(work) == .lost { dropDraft(of: work.state?.target ?? work.file) }
+        // Its family removed: its draft goes too, as nothing may offer that text in the file again. Let go for any other
+        // reason (a share that ended, another session), the draft stays: it may be the only copy of the text.
+        if editAccess(work) == .lost { dropFamilyDraft(of: work.state?.target ?? work.file) }
         work.box.forget()
         holdForEditor(nil)
         editorClosed()
     }
 
-    /* The editor's draft of `file` (Editing 1c), deleted on this phone: access to it confirmed lost. */
-    func dropDraft(of file: Opened) {
+    /* The editor's draft of `file` (Editing 1c), deleted on this phone with the family it is in; any other file's stays. */
+    func dropFamilyDraft(of file: Opened) {
+        guard isFamily(file) else { return }
         let vault = vault
         // In order after the editor's writes asked before it: none of them lands after this.
         DraftLane.enqueue { await vault.removeDraft(of: file) }

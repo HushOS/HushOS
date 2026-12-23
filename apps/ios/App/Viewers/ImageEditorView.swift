@@ -156,7 +156,7 @@ struct ImageEditorScreen: View {
             guard failure == nil, stale == nil else { return onStay() }
             closeStep()
         }
-        // Taken out of reach while on screen (a family removed, the share revoked): the editor ends, its work gone.
+        // Its family removed, or its share ended with nothing unsaved: the editor ends, its work gone.
         .onChange(of: store.imageEditorAccessEnded) { _, _ in end() }
         // What the editor holds, kept current in the store (DriveStore.imageWork), so a rebuild of the screens (an
         // unfold, a resize) loses none of it.
@@ -295,7 +295,7 @@ struct ImageEditorScreen: View {
                 Button { save() } label: {
                     if busy { ProgressView() } else { HeaderWord(text: EditorWords.save) }
                 }
-                .disabled(!edited || busy || cropping)
+                .disabled(!edited || busy || cropping || accessEnded != nil)
                 .accessibilityLabel(busy ? EditorWords.saving : EditorWords.save)
             }
             ToolbarItemGroup(placement: .bottomBar) {
@@ -356,6 +356,7 @@ struct ImageEditorScreen: View {
                 if let line = closing ? EditorWords.finishing : failure ?? (saving ? EditorWords.saving : status) {
                     note(line, failed: !closing && failure != nil)
                 }
+                if let accessEnded { note(accessEnded) }
                 Group {
                     if let crop { ImageCropStage(crop: crop, preview: preview, name: shown.name) } else {
                         ImageStage(marking: marking, preview: preview, previewed: previewed, layers: layers, name: shown.name, disabled: saving || frozen)
@@ -594,7 +595,7 @@ struct ImageEditorScreen: View {
     }
 
     private func save() {
-        guard phase == .editing, !saving, let target, let token = session.take(store.vault) else { return }
+        guard phase == .editing, !saving, accessEnded == nil, let target, let token = session.take(store.vault) else { return }
         failure = nil
         decisions.save(over: startedFrom, ask: ask(target, token), go: { step in if stillOn(token) { go(step) } })
     }
@@ -627,6 +628,11 @@ struct ImageEditorScreen: View {
         work = Task { await job() }
     }
 
+    /* Why nothing saves any more: the share ended, or lets this person only view (DriveStore.imageAccess). */
+    private var accessEnded: String? {
+        heldWork().flatMap { EditorWords.ended(store.imageAccess($0), name: shown.name) }
+    }
+
     private func stillOn(_ token: EditSession<Vault>.Token) -> Bool { session.live(token, current: store.vault) }
 
     private func sessionRefused(_ error: Error) -> Bool {
@@ -648,7 +654,7 @@ struct ImageEditorScreen: View {
      * opened; a save asked for without one freezes the edit now). Nothing changes the list until `settled`.
      */
     private func starting() -> (EditSession<Vault>.Token, Data, ImageEdit, Opened)? {
-        guard !saving, let token = session.take(store.vault), let bytes, let target else {
+        guard !saving, accessEnded == nil, let token = session.take(store.vault), let bytes, let target else {
             settled()
             return nil
         }
@@ -865,7 +871,7 @@ struct ImageEditorScreen: View {
         guard !ending, phase == .editing, let source, let target, let destination else { return }
         let state = ImageEditorState(source: source, marks: marking.saved, saveState: saveState, target: target,
                                      startedFrom: startedFrom, saveSession: saveSession, destination: destination, read: read,
-                                     status: status, askingLeave: confirmLeave)
+                                     status: status, askingLeave: confirmLeave, unsaved: edited)
         let work = heldWork() ?? ImageEditorWork(file: item, box: held, grant: store.editGrant(for: item))
         work.remember(state)
         store.imageWork.hold(work, key: item.ref, owner: store.vault)
@@ -953,6 +959,8 @@ struct ImageEditorState {
     let read: Opened?
     let status: String?
     let askingLeave: Bool
+    /* An edit no save has yet. */
+    let unsaved: Bool
 }
 
 typealias ImageEditorWork = ParkedEdit<ImageHeld, ImageEditorState>
