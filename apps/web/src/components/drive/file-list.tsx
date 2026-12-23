@@ -46,29 +46,59 @@ export function useCoarsePointer() {
 }
 
 export type Modifiers = { metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean };
-export type Marquee = { left: number; top: number; width: number; height: number };
+/* A box on the screen, as getBoundingClientRect measures. */
+export type Box = { left: number; top: number; right: number; bottom: number };
+/* The items a box touches, by a list that draws only some of them (virtual-list.tsx). */
+export type ItemsIn = (box: Box) => readonly string[];
+/* One row of an item: Home draws an item in both its lists twice, and `nth` says which row (0 first). */
+type Place = { id: string; nth: number };
+const placeIn = (ids: readonly string[], place: Place) => {
+    const first = ids.indexOf(place.id);
+    const second = place.nth > 0 ? ids.indexOf(place.id, first + 1) : -1;
+    return second === -1 ? first : second;
+};
+
+const rowsOf = (root: HTMLElement, id: string) =>
+    root.querySelectorAll<HTMLElement>(`[data-node-id="${CSS.escape(id)}"]`);
+const placeOf = (root: HTMLElement, row: HTMLElement): Place => {
+    const id = row.dataset.nodeId!;
+    return { id, nth: Math.max(0, [...rowsOf(root, id)].indexOf(row)) };
+};
 
 /* Presses that start on these belong to the control under them, never to the list. */
 const OWN_PRESS =
-    'button, a, input, summary, thead, [data-crumb-drag], [role=menu], [role=dialog], [data-selection-bar], [data-details], section[aria-label=Transfers]';
+    'button, a, input, summary, [data-crumb-drag], [role=menu], [role=dialog], [data-selection-bar], [data-details], section[aria-label=Transfers]';
 
 /*
  * Desktop selection over items marked `data-node-id` inside `root`: a click picks one,
  * Mod-click adds or removes, Shift-click stretches from where the last pick began,
- * a drag on empty space draws a box and picks what it touches, a click on empty
- * space lets go. On a touch screen every tap adds or removes, as there is no
- * modifier to hold. Arrows move the one picked item; with Shift they stretch.
+ * a drag draws a box and picks what it touches, unless it began on a control or on a
+ * row that drags to move (My files'), a click on empty space lets go. On a touch
+ * screen every tap adds or removes, as there is no modifier to hold. Arrows move the
+ * one picked item; with Shift they stretch. A list that draws only the items near the
+ * screen says which a box touches (`itemsIn`); otherwise they are read from the page.
+ * `ids` is every row in the order it stands: an item drawn twice is in it twice, selected
+ * as one, while a range and the arrows go by the row that was clicked.
  */
-export function useListSelection(ids: string[], root: RefObject<HTMLElement | null>) {
+export function useListSelection(
+    ids: string[],
+    root: RefObject<HTMLElement | null>,
+    itemsIn?: RefObject<ItemsIn | null>,
+) {
     const coarse = useCoarsePointer();
     const [selected, setSelected] = useState<Set<string>>(new Set());
-    const [anchor, setAnchor] = useState<string | null>(null);
-    const [focused, setFocused] = useState<string | null>(null);
+    const [anchor, setAnchor] = useState<Place | null>(null);
+    const [focused, setFocused] = useState<Place | null>(null);
     /* Whether the arrows put the focus where it is, rather than a click. */
     const [keyed, setKeyed] = useState(false);
-    const [marquee, setMarquee] = useState<Marquee | null>(null);
+    /*
+     * Whether a box is being drawn, and its element (MarqueeBox), placed directly: the page
+     * renders as the selection changes, not at every move of the pointer.
+     */
+    const [marquee, setMarquee] = useState(false);
+    const marqueeRef = useRef<HTMLDivElement>(null);
     /* The row the arrows just moved to, to scroll to (and focus) once it is drawn. */
-    const reveal = useRef<{ id: string; takeKeys: boolean } | null>(null);
+    const reveal = useRef<(Place & { takeKeys: boolean }) | null>(null);
     /*
      * The row holding the page's real keyboard focus (its name, its thumbnail, its ⋯ button),
      * whatever the selection says: a long list keeps it drawn, so a scroll never takes the
@@ -76,20 +106,20 @@ export function useListSelection(ids: string[], root: RefObject<HTMLElement | nu
      */
     const [holding, setHolding] = useState<string | null>(null);
 
-    function select(id: string, event?: Modifiers) {
+    function select(id: string, event?: Modifiers, nth = 0) {
         const toggle = coarse || Boolean(event?.metaKey || event?.ctrlKey);
-        setFocused(id);
+        setFocused({ id, nth });
         setKeyed(false);
         if (event?.shiftKey && anchor !== null) {
-            const from = ids.indexOf(anchor);
-            const to = ids.indexOf(id);
+            const from = placeIn(ids, anchor);
+            const to = placeIn(ids, { id, nth });
             if (from !== -1 && to !== -1) {
                 const [start, end] = from < to ? [from, to] : [to, from];
                 setSelected(new Set(ids.slice(start, end + 1)));
                 return;
             }
         }
-        setAnchor(id);
+        setAnchor({ id, nth });
         if (toggle)
             setSelected((current) => {
                 const next = new Set(current);
@@ -100,10 +130,10 @@ export function useListSelection(ids: string[], root: RefObject<HTMLElement | nu
         else setSelected(new Set([id]));
     }
     /* The corner badge's toggle: always adds or removes, whatever the pointer or modifier. */
-    function toggle(id: string) {
-        setFocused(id);
+    function toggle(id: string, nth = 0) {
+        setFocused({ id, nth });
         setKeyed(false);
-        setAnchor(id);
+        setAnchor({ id, nth });
         setSelected((current) => {
             const next = new Set(current);
             if (next.has(id)) next.delete(id);
@@ -120,9 +150,10 @@ export function useListSelection(ids: string[], root: RefObject<HTMLElement | nu
     }
     function moveFocus(delta: number, extend = false) {
         if (!ids.length) return;
-        const index = focused ? ids.indexOf(focused) : -1;
-        const next = ids[Math.min(ids.length - 1, Math.max(0, index + delta))]!;
-        select(next, extend ? { shiftKey: true } : undefined);
+        const index = focused ? placeIn(ids, focused) : -1;
+        const at = Math.min(ids.length - 1, Math.max(0, index + delta));
+        const next = { id: ids[at]!, nth: ids.indexOf(ids[at]!) === at ? 0 : 1 };
+        select(next.id, extend ? { shiftKey: true } : undefined, next.nth);
         setKeyed(true);
         // The keys are on a row's name (Tab) or its thumbnail (a click, in Chromium): they move
         // along with the arrows to the next row's name, so one row has focus and Enter acts there.
@@ -133,15 +164,13 @@ export function useListSelection(ids: string[], root: RefObject<HTMLElement | nu
         // A long list draws only what is near the screen, so the next row may not be drawn
         // yet: it is once the focus is on it (the list keeps the focused row), and is
         // scrolled to after that render.
-        reveal.current = { id: next, takeKeys };
+        reveal.current = { ...next, takeKeys };
     }
     useLayoutEffect(() => {
         const pending = reveal.current;
         if (!pending) return;
         reveal.current = null;
-        const item = root.current?.querySelector<HTMLElement>(
-            `[data-node-id="${CSS.escape(pending.id)}"]`,
-        );
+        const item = root.current && rowsOf(root.current, pending.id)[pending.nth];
         item?.scrollIntoView({ block: 'nearest' });
         if (pending.takeKeys)
             item?.querySelector<HTMLElement>('[data-row-name]')?.focus({ preventScroll: true });
@@ -151,8 +180,8 @@ export function useListSelection(ids: string[], root: RefObject<HTMLElement | nu
      * tint alone says selected, not here; after a click only on an item the click left
      * unselected, so a plain click shows the tint and nothing more.
      */
-    function focusShown(id: string) {
-        return focused === id && (keyed || !selected.has(id));
+    function focusShown(id: string, nth = 0) {
+        return focused?.id === id && focused.nth === nth && (keyed || !selected.has(id));
     }
 
     /*
@@ -169,11 +198,11 @@ export function useListSelection(ids: string[], root: RefObject<HTMLElement | nu
         const follow = (event: FocusEvent) => {
             const name =
                 event.target instanceof Element ? event.target.closest('[data-row-name]') : null;
-            const id =
+            const row =
                 name && root.current?.contains(name)
-                    ? name.closest<HTMLElement>('[data-node-id]')?.dataset.nodeId
-                    : undefined;
-            if (id) setFocused(id);
+                    ? name.closest<HTMLElement>('[data-node-id]')
+                    : null;
+            if (row) setFocused(placeOf(root.current!, row));
             setKeyed(false);
             const holder = rowOf(event.target);
             if (holder) setHolding(holder);
@@ -202,16 +231,25 @@ export function useListSelection(ids: string[], root: RefObject<HTMLElement | nu
         const element = root.current;
         if (!element) return;
         let start: {
+            /* On the screen, and in the list, which scrolls under the pointer. */
             x: number;
             y: number;
+            left: number;
+            top: number;
             additive: boolean;
             base: Set<string>;
-            row: string | null;
+            row: Place | null;
+            /* A drag from here moves the row. */
+            moves: boolean;
+            /* Only a drag counts: a click is the thumbnail's, or falls between the column names. */
+            dragOnly: boolean;
             /* The second press of a double click: it opens, it never lets go. */
             second: boolean;
             modifiers: Modifiers;
         } | null = null;
         let dragging = false;
+        /* Where the pointer is while a box is drawn. */
+        let pointer: { x: number; y: number } | null = null;
         let lastClick: { row: string; at: number } | null = null;
         const DOUBLE_CLICK_MS = 400;
         // What was selected before the first press of what may become a double click,
@@ -221,20 +259,29 @@ export function useListSelection(ids: string[], root: RefObject<HTMLElement | nu
         const onDown = (event: globalThis.MouseEvent) => {
             if (event.button !== 0) return;
             const target = event.target as HTMLElement;
-            const pressed = target.closest<HTMLElement>('[data-node-id]')?.dataset.nodeId ?? null;
+            const row = target.closest<HTMLElement>('[data-node-id]');
+            const pressed = row?.dataset.nodeId ?? null;
             const repeat =
                 lastDown !== null &&
                 lastDown.row === pressed &&
                 event.timeStamp - lastDown.at < 700;
             if (!repeat) beforeDouble = new Set(latest.current.selected);
             lastDown = { row: pressed, at: event.timeStamp };
-            if (target.closest(OWN_PRESS)) return;
+            const control = target.closest(OWN_PRESS);
+            // The padding round a thumbnail is part of its button, but looks like empty space.
+            const padding = target === control && target.matches('[data-row-thumb]');
+            if (control && !padding) return;
+            const bounds = element.getBoundingClientRect();
             start = {
                 x: event.clientX,
                 y: event.clientY,
+                left: event.clientX - bounds.left,
+                top: event.clientY - bounds.top,
                 additive: event.metaKey || event.ctrlKey || event.shiftKey,
                 base: new Set(latest.current.selected),
-                row: pressed,
+                row: row && placeOf(element, row),
+                moves: row?.draggable ?? false,
+                dragOnly: padding || target.closest('thead') !== null,
                 second:
                     pressed !== null &&
                     lastClick?.row === pressed &&
@@ -247,42 +294,67 @@ export function useListSelection(ids: string[], root: RefObject<HTMLElement | nu
             };
             dragging = false;
         };
+        const drawn: ItemsIn = (box) =>
+            [...element.querySelectorAll<HTMLElement>('[data-node-id]')].flatMap((row) => {
+                const rect = row.getBoundingClientRect();
+                return rect.left < box.right &&
+                    rect.right > box.left &&
+                    rect.top < box.bottom &&
+                    rect.bottom > box.top
+                    ? [row.dataset.nodeId!]
+                    : [];
+            });
+        /* The box from where the press was, wherever that has scrolled to, to the pointer. */
+        const draw = () => {
+            if (!start || !pointer) return;
+            const bounds = element.getBoundingClientRect();
+            const from = { x: bounds.left + start.left, y: bounds.top + start.top };
+            const box = {
+                left: Math.min(from.x, pointer.x),
+                top: Math.min(from.y, pointer.y),
+                right: Math.max(from.x, pointer.x),
+                bottom: Math.max(from.y, pointer.y),
+            };
+            setMarquee(true);
+            element.setAttribute('data-boxing', '');
+            if (marqueeRef.current) {
+                marqueeRef.current.hidden = false;
+                // Drawn inside the list only: past its foot the box would make the page longer.
+                Object.assign(marqueeRef.current.style, {
+                    left: `${Math.max(0, box.left - bounds.left)}px`,
+                    top: `${Math.max(0, box.top - bounds.top)}px`,
+                    right: `${Math.max(0, bounds.right - box.right)}px`,
+                    bottom: `${Math.max(0, bounds.bottom - box.bottom)}px`,
+                });
+            }
+            const hit = new Set(start.additive ? start.base : []);
+            for (const id of (itemsIn?.current ?? drawn)(box))
+                if (latest.current.selectable.has(id)) hit.add(id);
+            // Most moves cross no further item: the same selection draws nothing again.
+            setSelected((current) =>
+                current.size === hit.size && [...hit].every((id) => current.has(id))
+                    ? current
+                    : hit,
+            );
+        };
         const onMove = (event: PointerEvent) => {
-            if (!start || start.row) return;
+            if (!start || start.moves) return;
             if (!dragging && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 4)
                 return;
             dragging = true;
-            const bounds = element.getBoundingClientRect();
-            const left = Math.min(start.x, event.clientX);
-            const top = Math.min(start.y, event.clientY);
-            const right = Math.max(start.x, event.clientX);
-            const bottom = Math.max(start.y, event.clientY);
-            setMarquee({
-                left: left - bounds.left,
-                top: top - bounds.top + element.scrollTop,
-                width: right - left,
-                height: bottom - top,
-            });
-            const hit = new Set(start.additive ? start.base : []);
-            for (const row of element.querySelectorAll<HTMLElement>('[data-node-id]')) {
-                const id = row.dataset.nodeId!;
-                if (!latest.current.selectable.has(id)) continue;
-                const rect = row.getBoundingClientRect();
-                const inside =
-                    rect.left < right &&
-                    rect.right > left &&
-                    rect.top < bottom &&
-                    rect.bottom > top;
-                if (inside) hit.add(id);
-            }
-            setSelected(hit);
+            // A finger scrolls.
+            if (event.pointerType === 'touch') return;
+            pointer = { x: event.clientX, y: event.clientY };
+            draw();
             event.preventDefault();
         };
         const onUp = (event: PointerEvent) => {
             if (!start) return;
-            if (!dragging && event.type !== 'pointercancel') {
+            if (!dragging && !start.dragOnly && event.type !== 'pointercancel') {
                 const id =
-                    start.row && latest.current.ids.includes(start.row) ? start.row : undefined;
+                    start.row && latest.current.selectable.has(start.row.id)
+                        ? start.row.id
+                        : undefined;
                 const { metaKey, ctrlKey, shiftKey } = start.modifiers;
                 const plain = !metaKey && !ctrlKey && !shiftKey;
                 // The blank part of a row: a plain click there on the one selected row lets
@@ -298,11 +370,14 @@ export function useListSelection(ids: string[], root: RefObject<HTMLElement | nu
                 if (letGo || id === undefined) {
                     setSelected(new Set());
                     setFocused(null);
-                } else latest.current.select(id, start.modifiers);
+                } else latest.current.select(id, start.modifiers, start.row!.nth);
             }
             start = null;
             dragging = false;
-            setMarquee(null);
+            pointer = null;
+            setMarquee(false);
+            element.removeAttribute('data-boxing');
+            if (marqueeRef.current) marqueeRef.current.hidden = true;
         };
         // The browser decides what a double click is, on the system's own interval:
         // when it says so, the selection goes back to what the first press found.
@@ -338,6 +413,8 @@ export function useListSelection(ids: string[], root: RefObject<HTMLElement | nu
         window.addEventListener('pointermove', onMove);
         window.addEventListener('pointerup', onPointerUp);
         window.addEventListener('pointercancel', onPointerUp);
+        // Whatever scrolls the list: the page on a phone, the app's sheet on a desk.
+        window.addEventListener('scroll', draw, { capture: true, passive: true });
         return () => {
             element.removeEventListener('pointerdown', onPointerDown);
             element.removeEventListener('mousedown', onMouseDown);
@@ -345,16 +422,18 @@ export function useListSelection(ids: string[], root: RefObject<HTMLElement | nu
             window.removeEventListener('pointermove', onMove);
             window.removeEventListener('pointerup', onPointerUp);
             window.removeEventListener('pointercancel', onPointerUp);
+            window.removeEventListener('scroll', draw, { capture: true });
         };
-    }, [root]);
+    }, [root, itemsIn]);
 
     return {
         coarse,
         selected,
         setSelected,
-        focused,
+        focused: focused?.id ?? null,
         setFocused,
         marquee,
+        marqueeRef,
         select,
         toggle,
         clear,
@@ -379,14 +458,15 @@ export const TILE_FOCUS = 'outline-2 outline-solid outline-offset-2 outline-ring
 export const TILE_FOCUS_WITHIN =
     'has-[[data-row-name]:focus-visible]:outline-2 has-[[data-row-name]:focus-visible]:outline-solid has-[[data-row-name]:focus-visible]:outline-offset-2 has-[[data-row-name]:focus-visible]:outline-ring';
 
-/* The box a drag on empty space draws. */
-export function MarqueeBox({ marquee }: { marquee: Marquee | null }) {
-    if (!marquee) return null;
+/* The box a drag over the list draws. */
+export function MarqueeBox({ ref }: { ref: RefObject<HTMLDivElement | null> }) {
     return (
         <div
+            ref={ref}
+            hidden
             aria-hidden="true"
+            data-marquee=""
             className="pointer-events-none absolute z-10 rounded-sm border border-primary bg-primary/10"
-            style={marquee}
         />
     );
 }
