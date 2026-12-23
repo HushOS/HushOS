@@ -143,8 +143,15 @@ data class GroupSummary(val id: String, val kind: String, val name: String, val 
  * Route 3: the family's members as the server names them (rosters carry no names), and the head's revision a roster call
  * is built against (0 when the server sent none).
  */
-data class GroupDetail(val members: List<Member>, val revision: Long? = null, val headVersion: Long? = null, val due: Due? = null) {
+data class GroupDetail(val members: List<Member>, val revision: Long? = null, val headVersion: Long? = null, val due: Due? = null, val seats: Seats? = null) {
     data class Member(val userId: String, val name: String, val email: String?, val state: String, val roles: List<String>)
+
+    /* The family's places: taken, and how many it has. */
+    data class Seats(val used: Int, val limit: Int) {
+        companion object {
+            fun from(json: JSONObject?): Seats? = json?.takeIf { it.opt("used") is Int && it.opt("limit") is Int }?.let { Seats(it.getInt("used"), it.getInt("limit")) }
+        }
+    }
 
     /*
      * What route 3 says is due, as a manager's device does it (the web's runDue): the departed to mark left, the family
@@ -174,7 +181,7 @@ data class GroupDetail(val members: List<Member>, val revision: Long? = null, va
                         val user = owed.optString("userId").lowercase().takeIf(FamilyRecords::valid) ?: return@mapNotNull null
                         Due.Owed(workspace, user)
                     })
-            })
+            }, Seats.from(json.optJSONObject("seats")))
     }
 }
 
@@ -287,7 +294,7 @@ data class SpaceRotation(val id: String?, val nodeId: String, val targetEpoch: U
 /* Route 25: one family's areas (the personal space is never read from here). */
 class SpaceArea(
     val workspaceId: String, val idSeed: String?, val workspaceKeyVersion: ULong, val root: NodeView?, val rotation: SpaceRotation?,
-    val grant: AreaGrantRow?, val selfGrant: WorkspaceGrant?, val changeSeq: Long = 0,
+    val grant: AreaGrantRow?, val selfGrant: WorkspaceGrant?, val changeSeq: Long? = null,
 ) {
     val rotating: Boolean get() = rotation != null
 
@@ -303,7 +310,7 @@ class SpaceArea(
                 it.getString("granterUserId"), it.getLong("rosterVersion").toULong(), it.getString("rosterDigest"), it.getString("envelope")) },
             // One that doesn't decode is none: the ledger ignores a bad self-grant anyway, and it must not stop the list loading.
             json.optJSONObject("selfGrant")?.let { runCatching { GrantView(it).grant }.getOrNull() },
-            json.optLong("changeSeq"),
+            json.optLong("changeSeq").takeIf { json.has("changeSeq") && !json.isNull("changeSeq") },
         )
     }
 }

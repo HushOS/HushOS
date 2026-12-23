@@ -117,14 +117,21 @@ public enum PlanStanding: Sendable, Equatable {
     }
 }
 
+/* The web's planTierName: "Family Pro (monthly)" is "Family Pro". */
+func planTier(_ productName: String) -> String {
+    productName.replacingOccurrences(of: #"\s*\((monthly|yearly|annual)\)\s*$"#, with: "", options: [.regularExpression, .caseInsensitive])
+}
+
 /* A personal plan Polar still holds that gives nothing: its payment failed, or it is paused. */
 public struct LapsedPlan: Sendable, Equatable {
     /* "Pro", without an interval the product's name may end in ("Pro (monthly)"). */
     public let name: String
     public let paused: Bool
 
-    init(_ subscription: BillingSubscription, paused: Bool) {
-        let short = subscription.productName.replacingOccurrences(of: #"\s*\((monthly|yearly|annual)\)\s*$"#, with: "", options: [.regularExpression, .caseInsensitive])
+    init(_ subscription: BillingSubscription, paused: Bool) { self.init(productName: subscription.productName, paused: paused) }
+
+    init(productName: String, paused: Bool) {
+        let short = planTier(productName)
         name = short.isEmpty ? "Your plan" : short
         self.paused = paused
     }

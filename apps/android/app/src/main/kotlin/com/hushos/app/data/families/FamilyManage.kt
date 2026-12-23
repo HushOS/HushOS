@@ -548,7 +548,7 @@ internal fun callWords(answer: CallAnswer, first: String?, family: String = "thi
         else "You’re in a family already. Leave it before you create another."
     // No figure: managers learn only that the newcomer's files are more than what's free. Without the web's
     // "or move to a bigger plan": a phone's billing is read only (owner, 2026-11-03).
-    "pool-full" -> "Their files don’t fit in the family’s free space. Free up space, then let them in."
+    "pool-full" -> "Their files don’t fit in the family’s space. Make room, then let them in."
     "unsupported" -> "Update HushOS to do this."
     "forbidden" -> "Only someone who manages the family can do that."
     "not-member" -> FamilyWords.NOT_IN_FAMILY

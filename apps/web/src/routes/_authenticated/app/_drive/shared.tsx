@@ -78,6 +78,7 @@ import {
 import { downloadNodes } from '@/lib/drive/transfers/downloads';
 import { afterTrustChanged } from '@/lib/trust/integrity';
 import { rotateAfterRevoke } from '@/lib/drive/rotation';
+import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
 import { useClosesWithShare } from '@/lib/drive/share-ended';
 import { cue } from '@/lib/platform/sounds';
 import { folderTarget } from '@/lib/drive/everywhere';
@@ -523,6 +524,18 @@ function ByMe() {
     // Switched off meanwhile, a question about a link to add files goes with it.
     const stopping = asked?.kind === 'add-link' && !offered ? null : asked;
     const [busy, setBusy] = useState<string | null>(null);
+    useClosesWithFolder(
+        [
+            previewing,
+            sharing,
+            stopping?.kind === 'share' ? stopping.share.node : stopping?.link.node,
+        ].filter((node) => node != null),
+        () => {
+            setPreviewing(null);
+            setSharing(null);
+            setStopping(null);
+        },
+    );
 
     /* Its sheet, for the item as its own folder's client opens it: a family's folder may have opened since the list was read. */
     async function openSharing(node: DriveNode) {
@@ -532,7 +545,9 @@ function ByMe() {
     async function stopAdding({ node, id }: OutgoingAddLink) {
         setBusy(id);
         try {
-            await clientFor(node.workspaceId).stopAddLink(node.workspaceId, id);
+            const client = clientFor(node.workspaceId);
+            await client.awaitFeed(node.workspaceId);
+            await client.stopAddLink(node.workspaceId, id);
             cue('close');
             toast.add({ type: 'success', title: 'Link turned off' });
         } catch (cause) {
@@ -555,6 +570,7 @@ function ByMe() {
         try {
             // Through the item's own folder's client: a family folder's keeps its list of shares.
             const client = clientFor(node.workspaceId);
+            await client.awaitFeed(node.workspaceId);
             const ended =
                 target.kind === 'share'
                     ? await client.revokeShare(node, target.share)

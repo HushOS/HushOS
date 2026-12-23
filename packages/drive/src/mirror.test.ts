@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { deleteDB, openDB } from 'idb';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import type { NodeChange, NodeView, WorkspaceView } from './api';
 import { createIndexedDbMirror, createMemoryMirror, MirrorWiped, type TreeMirror } from './mirror';
 
@@ -240,6 +240,62 @@ describe.each([
         expect(await mirror.photoIndex!(WS, true)).toBeNull();
         expect(await mirror.photoIndex!(WS)).not.toBeNull();
     });
+});
+
+test('a page whose write the browser ends partway leaves none of its rows and its cursor where it was', async () => {
+    const mirror = createIndexedDbMirror(`mirror-${Math.random()}`);
+    await mirror.apply(WS, 0, [put('root', null, 1, 'folder')], 1);
+    const page = [put('a', 'root', 2), put('b', 'root', 3), put('c', 'root', 4)];
+    // A full disk: rows already taken, the transaction is ended under the rest.
+    const write = Reflect.get(IDBObjectStore.prototype, 'put') as (
+        this: IDBObjectStore,
+        ...args: Parameters<IDBObjectStore['put']>
+    ) => IDBRequest<IDBValidKey>;
+    const full = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+        this: IDBObjectStore,
+        ...args
+    ) {
+        const request = write.apply(this, args);
+        if ((args[0] as NodeView).id === 'b')
+            request.addEventListener('success', () => request.transaction!.abort());
+        return request;
+    });
+    try {
+        await expect(mirror.apply(WS, 1, page, 4)).rejects.toThrow();
+    } finally {
+        full.mockRestore();
+    }
+    expect(await mirror.cursor(WS)).toBe(1);
+    expect(await held(mirror)).toEqual({ root: [null, 1] });
+
+    expect(await mirror.apply(WS, 1, page, 4)).toBe(true);
+    expect(Object.keys(await held(mirror)).sort()).toEqual(['a', 'b', 'c', 'root']);
+});
+
+test('a page says what its first failed row failed of, not only that the write ended', async () => {
+    const mirror = createIndexedDbMirror(`mirror-${Math.random()}`);
+    await mirror.apply(WS, 0, [put('root', null, 1, 'folder'), put('b', 'root', 2)], 2);
+    const write = Reflect.get(IDBObjectStore.prototype, 'put') as (
+        this: IDBObjectStore,
+        ...args: Parameters<IDBObjectStore['put']>
+    ) => IDBRequest<IDBValidKey>;
+    const full = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+        this: IDBObjectStore,
+        ...args
+    ) {
+        // Taken, then refused by the store, as a full disk refuses it: it holds a b already.
+        if ((args[0] as NodeView).id === 'b') return this.add(args[0]);
+        return write.apply(this, args);
+    });
+    try {
+        const page = [put('a', 'root', 3), put('b', 'root', 4), put('c', 'root', 5)];
+        await expect(mirror.apply(WS, 2, page, 5)).rejects.toMatchObject({
+            name: 'ConstraintError',
+        });
+    } finally {
+        full.mockRestore();
+    }
+    expect(await mirror.cursor(WS)).toBe(2);
 });
 
 test('a family’s photo index is no more to be drawn than its rows, after an older app wrote there', async () => {

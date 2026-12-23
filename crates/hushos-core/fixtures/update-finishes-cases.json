@@ -1,0 +1,57 @@
+{
+    "about": "Whether only a newer version of the app can finish a key change that stopped: `left` is everything still in its work, parents first, and `unsupported` what the server last answered so, at the change number it was sent at. Read by the web (packages/drive/src/walk-pages.ts updateFinishes), the iPhone and Android.",
+    "cases": [
+        {
+            "name": "one that waits, with what is inside it however deep",
+            "left": [
+                { "id": "a", "parentId": "root", "changeSeq": 4 },
+                { "id": "b", "parentId": "a", "changeSeq": 2 },
+                { "id": "c", "parentId": "b", "changeSeq": 9 }
+            ],
+            "unsupported": { "a": 4 },
+            "update": true
+        },
+        {
+            "name": "two that wait",
+            "left": [
+                { "id": "a", "parentId": "root", "changeSeq": 4 },
+                { "id": "b", "parentId": "root", "changeSeq": 5 }
+            ],
+            "unsupported": { "a": 4, "b": 5 },
+            "update": true
+        },
+        {
+            "name": "the change’s own item, in no folder",
+            "left": [{ "id": "a", "parentId": null, "changeSeq": 0 }],
+            "unsupported": { "a": 0 },
+            "update": true
+        },
+        {
+            "name": "beside one left for another reason",
+            "left": [
+                { "id": "a", "parentId": "root", "changeSeq": 4 },
+                { "id": "b", "parentId": "root", "changeSeq": 5 }
+            ],
+            "unsupported": { "a": 4 },
+            "update": false
+        },
+        {
+            "name": "changed since it was answered",
+            "left": [{ "id": "a", "parentId": "root", "changeSeq": 6 }],
+            "unsupported": { "a": 4 },
+            "update": false
+        },
+        {
+            "name": "in a folder another device gave its new keys meanwhile",
+            "left": [{ "id": "b", "parentId": "a", "changeSeq": 2 }],
+            "unsupported": { "a": 4 },
+            "update": false
+        },
+        {
+            "name": "nothing left",
+            "left": [],
+            "unsupported": { "a": 4 },
+            "update": false
+        }
+    ]
+}

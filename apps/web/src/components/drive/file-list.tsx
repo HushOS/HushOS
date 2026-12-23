@@ -19,7 +19,9 @@ import {
 import type { DriveNode } from '@hushos/drive/client';
 import { FirstPaintContext, useHoldFirstPaint } from '@/components/drive/first-paint';
 import { FrozenLine, useFrozen } from '@/components/drive/frozen-line';
-import { RestoredLineWith, useRestoredLine } from '@/components/drive/restored-line';
+import { LineWithTags, RestoredLine, useRestoredLine } from '@/components/drive/restored-line';
+import { SentLine } from '@/components/drive/sent-line';
+import { sentOf } from '@/lib/drive/sent-by';
 import { UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
 import { Spinner } from '@/components/shared/motion';
 import { Button } from '@/components/ui/button';
@@ -494,7 +496,7 @@ export function RowName({
     onSelect,
 }: {
     node: Pick<DriveNode, 'id' | 'name' | 'metadataSigner' | 'currentVersion' | 'integrity'> &
-        Partial<Pick<DriveNode, 'frozen' | 'openError'>>;
+        Partial<Pick<DriveNode, 'frozen' | 'openError' | 'metadata'>>;
     thumbnail: ReactNode;
     name: ReactNode;
     tags?: ReactNode;
@@ -503,7 +505,10 @@ export function RowName({
 }) {
     const { restored, id: restoredId } = useRestoredLine(node);
     const frozen = useFrozen(node);
-    const lineId = frozen ? `frozen-${node.id}` : restoredId;
+    const sent = sentOf(node);
+    const lineId = frozen
+        ? `frozen-${node.id}`
+        : (restoredId ?? (sent ? `sent-${node.id}` : undefined));
     return (
         <span className="inline-flex max-w-full min-w-0 items-stretch">
             <button
@@ -518,7 +523,7 @@ export function RowName({
             <span
                 className={cn(
                     'flex min-w-0 flex-col justify-center gap-0.5 py-1 pr-3',
-                    !frozen && !restored && tagsClass,
+                    !frozen && !restored && !sent && tagsClass,
                 )}
             >
                 <span className="flex max-w-full min-w-0 items-center gap-0.5">
@@ -536,7 +541,13 @@ export function RowName({
                 {frozen ? (
                     <FrozenLine id={lineId} />
                 ) : restored ? (
-                    <RestoredLineWith restored={restored} id={restoredId} tags={tags} />
+                    <LineWithTags tags={tags}>
+                        <RestoredLine restored={restored} id={restoredId} />
+                    </LineWithTags>
+                ) : sent ? (
+                    <LineWithTags tags={tags}>
+                        <SentLine sent={sent} id={lineId} />
+                    </LineWithTags>
                 ) : (
                     tags
                 )}
@@ -597,7 +608,7 @@ export function CornerCheck({
     name: string;
     checked: boolean;
     revealed: boolean;
-    onToggle: () => void;
+    onToggle: (event: MouseEvent) => void;
     className: string;
     iconClassName: string;
 }) {
@@ -623,7 +634,7 @@ export function CornerCheck({
                 onClick={(event) => {
                     event.stopPropagation();
                     if (event.detail > 1) return;
-                    onToggle();
+                    onToggle(event);
                 }}
                 onDoubleClick={(event) => event.stopPropagation()}
                 className="absolute -inset-2 cursor-pointer appearance-none rounded-full outline-none"

@@ -1,5 +1,7 @@
 import { DriveApiError } from '@hushos/drive/api';
 import type { DriveNode, TrashItem } from '@hushos/drive/client';
+import { MAX_TRASH_BATCH } from '@hushos/drive/protocol';
+import { ROW_UNSETTLED, STILL_CATCHING_UP, WriteRefused } from '@hushos/drive/write-gate';
 import { describe, expect, test } from 'vitest';
 import { createSpaceRegistry, FAMILY_NOT_ACCEPTED, FOLDER_GONE } from './space-registry';
 import {
@@ -82,6 +84,11 @@ function setup(groupId: string | null) {
          * at the dispatch boundary (`beforeSend`) and the request itself.
          */
         gateWait: async () => {},
+        /* The wait for the feed before a run starts, and what another device changed by the end of it. */
+        feed: async (_at: string) => {},
+        elsewhere: new Set<string>(),
+        /* How often it was asked for. */
+        asked: 0,
     };
     const fake = (name: string) => {
         const record = (what: string) => {
@@ -91,6 +98,14 @@ function setup(groupId: string | null) {
         return {
             close() {},
             knows: () => false,
+            awaitFeed: async (at: string) => {
+                await state.feed(at);
+                return true;
+            },
+            changedSince: (_at: string, shown: { id: string }[]) => {
+                state.asked++;
+                return new Set(shown.map(({ id }) => id).filter((id) => state.elsewhere.has(id)));
+            },
             // As packages/drive client.ts restore: asked again after the wrap, right before the request.
             restore: async (at: DriveNode, top?: DriveNode, beforeSend?: () => void) => {
                 beforeSend?.();
@@ -166,6 +181,87 @@ function setup(groupId: string | null) {
     };
     return { sent, state, spaces, run, place, pauses };
 }
+
+describe('a run that starts while the feed is on its way', () => {
+    test('what another device changed since it was listed stays, inside a picked folder too; the rest goes', async () => {
+        const { sent, state, run } = setup(GROUP);
+        // Both put back and trashed again elsewhere meanwhile.
+        state.elsewhere = new Set(['b', 'folder']);
+        const picked = [
+            row('a'),
+            row('b'),
+            row('folder', { kind: 'folder' }),
+            row('in it', {}, ['folder']),
+        ];
+        const { gone, error } = await run.purge([...picked, row('c', { workspaceId: PHOTOS })]);
+        expect(gone).toEqual([key('a'), key('c', PHOTOS)]);
+        expect((error as Error).message).toBe(ROW_UNSETTLED);
+        expect(sent).toEqual([`family purgeMany ${FAMILY} a`, `photos purgeMany ${PHOTOS} c`]);
+    });
+
+    test('it waits once for all it was picked for, before the first request', async () => {
+        const { sent, state, run } = setup(GROUP);
+        let arrive = () => {};
+        state.feed = () => new Promise((resolve) => (arrive = resolve));
+        const many = Array.from({ length: MAX_TRASH_BATCH + 1 }, (_, n) => row(`f${n}`));
+        const purged = run.purge(many);
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(sent).toEqual([]);
+        // The last of them, which goes in the second request, changed elsewhere.
+        state.elsewhere = new Set([`f${MAX_TRASH_BATCH}`]);
+        arrive();
+        expect((await purged).gone).toHaveLength(MAX_TRASH_BATCH);
+        expect(state.asked).toBe(1);
+        expect(sent).toHaveLength(1);
+    });
+
+    test('put back: those changed elsewhere are named, and the top folder is read after the wait', async () => {
+        const { sent, state, run, place } = setup(GROUP);
+        state.elsewhere = new Set(['b']);
+        state.feed = async () => void sent.push('feed in');
+        const picked = [row('a'), row('b'), row('homeless', {}, ['gone'])];
+        const { failed } = await restoreAll(picked, place, run);
+        expect(failed.map(({ item, error }) => [item.node.id, (error as Error).message])).toEqual([
+            ['b', ROW_UNSETTLED],
+        ]);
+        expect(sent).toEqual([
+            'feed in',
+            `family restoreMany ${FAMILY} a`,
+            `family list root-${FAMILY}`,
+            `family restore homeless to root-${FAMILY}`,
+        ]);
+    });
+
+    test('a folder whose feed doesn’t come in time stays, all of it, though it catches up while the rest goes', async () => {
+        const { sent, state, run, place } = setup(GROUP);
+        state.feed = async (at) => {
+            if (at === PHOTOS) throw new WriteRefused(STILL_CATCHING_UP);
+        };
+        const picked = () => [row('a'), row('c', { workspaceId: PHOTOS })];
+        const { gone, error } = await run.purge(picked());
+        expect(gone).toEqual([key('a')]);
+        expect((error as Error).message).toBe(STILL_CATCHING_UP);
+        const { failed } = await restoreAll(picked(), place, run);
+        expect(
+            failed.map(({ item, error: why }) => [item.node.id, (why as Error).message]),
+        ).toEqual([['c', STILL_CATCHING_UP]]);
+        expect(sent).toEqual([`family purgeMany ${FAMILY} a`, `family restoreMany ${FAMILY} a`]);
+    });
+
+    test('signed out, or the family refused, while it waits: nothing is sent', async () => {
+        for (const ends of [
+            (world: ReturnType<typeof setup>) => void (world.state.signedIn = false),
+            (world: ReturnType<typeof setup>) => void (world.state.refusal[FAMILY] = 'Read only.'),
+        ]) {
+            const world = setup(GROUP);
+            world.state.feed = async () => ends(world);
+            const { gone, error } = await world.run.purge([row('a')]);
+            expect(gone).toEqual([]);
+            expect(error).not.toBeNull();
+            expect(world.sent).toEqual([]);
+        }
+    });
+});
 
 describe('which client a Trash row’s request goes through', () => {
     test('each family folder’s rows go to its own client, never this person’s own', async () => {

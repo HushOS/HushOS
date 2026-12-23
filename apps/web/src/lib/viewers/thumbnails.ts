@@ -1,8 +1,10 @@
 import { versionEnvelopeOf, type DriveNode } from '@hushos/drive/client';
 import { THUMBNAIL_BATCH, THUMBNAIL_MAX_BYTES } from '@hushos/drive/protocol';
+import type { Rendered } from '@hushos/drive/transfers';
 import { useSyncExternalStore } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
 import { driveApi } from '@/lib/drive/drive-api';
+import { kindOf } from '@/lib/images/photo-value';
 import { previewKind } from '@/lib/viewers/previews';
 
 /*
@@ -34,17 +36,22 @@ const RENDER_CONCURRENCY = 2;
  */
 let worker: Worker | null = null;
 let nextJob = 1;
-const jobs = new Map<number, { resolve: (blob: Blob | null) => void }>();
+type Told = { id: number } & ({ length: number | null } | { blob: Blob | null });
+const jobs = new Map<
+    number,
+    { lengthMs: number | null; resolve: (picture: Blob | null) => void }
+>();
 function renderer() {
     if (worker) return worker;
     worker = new Worker(new URL('./thumbnail.worker.ts', import.meta.url), { type: 'module' });
-    worker.onmessage = (event: MessageEvent<{ id: number; blob: Blob | null }>) => {
-        jobs.get(event.data.id)?.resolve(event.data.blob);
-        jobs.delete(event.data.id);
+    worker.onmessage = ({ data }: MessageEvent<Told>) => {
+        const job = jobs.get(data.id);
+        if (!job) return;
+        if ('length' in data) job.lengthMs = lengthOf(data.length);
+        else job.resolve(data.blob);
     };
     worker.onerror = () => {
         for (const job of jobs.values()) job.resolve(null);
-        jobs.clear();
         worker?.terminate();
         worker = null;
     };
@@ -56,17 +63,26 @@ export function preloadThumbnailer() {
     renderer().postMessage({ kind: 'preload' });
 }
 
-function renderInWorker(kind: 'image' | 'pdf' | 'video', file: Blob) {
-    return new Promise<Blob | null>((resolve) => {
+/* As a photo's value holds it (packages/crypto/src/drive/photo.ts), from seconds; one that isn't known, or never ends, is null. */
+function lengthOf(seconds: number | null) {
+    const ms = Math.round((seconds ?? 0) * 1000);
+    return ms > 0 && ms <= 0xffffffff ? ms : null;
+}
+
+function renderInWorker(kind: 'image' | 'pdf' | 'video' | 'length', file: Blob) {
+    return new Promise<Rendered>((resolve) => {
         const id = nextJob++;
         const timer = setTimeout(() => {
-            jobs.delete(id);
-            resolve(null);
+            // Out of time: the length if it was read, and nothing more is.
+            worker?.postMessage({ kind: 'stop', id });
+            jobs.get(id)?.resolve(null);
         }, RENDER_TIMEOUT_MS);
         jobs.set(id, {
-            resolve: (blob) => {
+            lengthMs: null,
+            resolve(picture) {
                 clearTimeout(timer);
-                resolve(blob);
+                jobs.delete(id);
+                resolve({ picture, lengthMs: this.lengthMs });
             },
         });
         renderer().postMessage({
@@ -130,27 +146,30 @@ async function fromImageElement(file: File) {
     }
 }
 
-async function fromVideo(file: File) {
+async function fromVideo(file: File): Promise<Rendered> {
     const url = URL.createObjectURL(file);
     const video = document.createElement('video');
     video.muted = true;
     video.playsInline = true;
     video.preload = 'auto';
     video.src = url;
+    let lengthMs: number | null = null;
     try {
         await new Promise<void>((resolve, reject) => {
             video.onloadedmetadata = () => resolve();
             video.onerror = () => reject(new Error('This video cannot be decoded here.'));
         });
+        lengthMs = lengthOf(video.duration);
         const at = Math.min(1, (video.duration || 0) / 2);
         await new Promise<void>((resolve, reject) => {
             video.onseeked = () => resolve();
             video.onerror = () => reject(new Error('Seek failed.'));
             video.currentTime = Number.isFinite(at) ? at : 0;
         });
-        return await encode(video, video.videoWidth, video.videoHeight);
+        const picture = await encode(video, video.videoWidth, video.videoHeight);
+        return { picture, lengthMs };
     } catch {
-        return null;
+        return { picture: null, lengthMs };
     } finally {
         video.removeAttribute('src');
         video.load();
@@ -158,8 +177,8 @@ async function fromVideo(file: File) {
     }
 }
 
-/* A thumbnail for a file about to be uploaded, or null when its type has none. */
-export async function renderThumbnail(file: File, mime: string | null): Promise<Blob | null> {
+/* A thumbnail for a file about to be uploaded, and a video's length; null when its type has neither. */
+export async function renderThumbnail(file: File, mime: string | null): Promise<Rendered | null> {
     if (typeof OffscreenCanvas === 'undefined' || typeof Worker === 'undefined') return null;
     const stand = {
         kind: 'file',
@@ -170,11 +189,17 @@ export async function renderThumbnail(file: File, mime: string | null): Promise<
     } as unknown as DriveNode;
     switch (previewKind(stand)) {
         case 'image':
-            return limited(
-                async () => (await renderInWorker('image', file)) ?? fromImageElement(file),
-            );
+            return limited(async () => {
+                const made = await renderInWorker('image', file);
+                return made.picture ? made : { ...made, picture: await fromImageElement(file) };
+            });
         case 'video':
-            return limited(async () => (await renderInWorker('video', file)) ?? fromVideo(file));
+            return limited(async () => {
+                const made = await renderInWorker('video', file);
+                if (made.picture) return made;
+                const shown = await fromVideo(file);
+                return { ...shown, lengthMs: made.lengthMs ?? shown.lengthMs };
+            });
         case 'pdf':
             if (file.size > 64 * 1024 * 1024) return null;
             return limited(async () => {
@@ -183,7 +208,10 @@ export async function renderThumbnail(file: File, mime: string | null): Promise<
                 return renderInWorker('pdf', file);
             });
         default:
-            return null;
+            // A video Photos shows and the viewer doesn't (MKV, MTS) has no picture, only a length.
+            return kindOf(file.name, mime ?? '') === 'video'
+                ? limited(() => renderInWorker('length', file))
+                : null;
     }
 }
 
@@ -344,11 +372,18 @@ export function useThumbnail(node: DriveNode | null) {
     return url;
 }
 
+/* What else holds decoded thumbnails (lib/photos/photos.ts, loaded with its page), told to let go with these. */
+const alsoForget = new Set<(only?: string) => void>();
+export function forgetWithThumbnails(forget: (only?: string) => void) {
+    alsoForget.add(forget);
+}
+
 /*
  * After a lock, the keys and every decoded image go; with `only`, one family folder's, once it is
  * let go of here.
  */
 export function forgetThumbnails(only?: string) {
+    for (const forget of alsoForget) forget(only);
     forgotten++;
     if (only === undefined) allGone = forgotten;
     else gone.set(only, forgotten);

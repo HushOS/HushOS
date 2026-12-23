@@ -65,7 +65,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -126,8 +125,8 @@ private fun direction(key: String, ascending: Boolean) = when (key) {
 }
 
 /*
- * Files: this person's own folders, with their family above them at the top (FamilyPlaceRow), and the family's folders and
- * settings in the same tab. Back from each goes to the one that opened it.
+ * Files: this person's own folders, with their family above them at the top (FamilyPlaceRow), and the family's page and
+ * folders in the same tab. Back from each goes to the one that opened it.
  */
 @Composable
 fun FilesScreen(model: DriveViewModel, state: DriveState) {
@@ -137,13 +136,13 @@ fun FilesScreen(model: DriveViewModel, state: DriveState) {
         // A family to open (an invitation joined, or "Open Lindqvist family"): its folders, as its row opens them.
         if (request.startsWith("family:")) { familyRoute = FamilyRoute.Folders(request.removePrefix("family:")).save(); model.clearRequest() }
         // A folder of this person's own: BrowseScreen takes the request once it is back on screen.
-        else if (request.startsWith("files:")) familyRoute = null
+        else if (request.startsWith("files:") || request.startsWith("node:")) familyRoute = null
     }
     when (val route = FamilyRoute.of(familyRoute)) {
         is FamilyRoute.Folders -> FamilyPage(model, route.groupId, FamilyPart.FOLDERS, onLeft = { familyRoute = null },
-            openFolder = { familyRoute = FamilyRoute.Folder(route.groupId, it.id, it.workspaceId).save() },
-            openSettings = { familyRoute = FamilyRoute.Settings(route.groupId).save() }) { familyRoute = null }
-        is FamilyRoute.Settings -> FamilyPage(model, route.groupId, FamilyPart.SETTINGS, onLeft = { familyRoute = null }) { familyRoute = FamilyRoute.Folders(route.groupId).save() }
+            openFolder = { familyRoute = FamilyRoute.Folder(route.groupId, it.id, it.workspaceId).save() }) { familyRoute = null }
+        is FamilyRoute.People -> FamilyPage(model, route.groupId, FamilyPart.PEOPLE, onLeft = { familyRoute = null },
+            openFolder = { familyRoute = FamilyRoute.Folder(route.groupId, it.id, it.workspaceId).save() }) { familyRoute = null }
         is FamilyRoute.Folder -> FamilyFolderScreen(model, state, route.groupId, route.rootId, route.workspaceId) { familyRoute = FamilyRoute.Folders(route.groupId).save() }
         null -> BrowseScreen(model, state, takesLinks = true, openFamily = { familyRoute = FamilyRoute.Folders(it).save() })
     }
@@ -157,42 +156,22 @@ fun FilesScreen(model: DriveViewModel, state: DriveState) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null, onLeave: (() -> Unit)? = null, takesLinks: Boolean = false, openFamily: ((String) -> Unit)? = null) {
-    val alpine = Alpine.colors
     // With `start` the screen opens on that folder (a shared one, or one from Home's Recent) and Back leaves through `onLeave`.
-    // The folders opened, saved as ids only (never names or keys), so a rotation, a theme or font change,
-    // or the system stopping the app in the background brings you back to the same folder. After a restart
-    // the ids are found again from the catalogue; until then the screen shows that it is opening.
-    var savedStack by rememberSaveable(start?.id) { mutableStateOf<List<String>>(emptyList()) }
-    // A family folder's rows a removal or a refusal took away are found again from what the families hold in memory, so a
-    // fold or a rotation keeps the nested folder on screen, still saying so.
-    // A family's folders are found again in that family's workspace only (the start's), never by id alone.
-    val familySpace = start?.takeIf { model.families.isFamilyItem(it) }?.node?.workspaceId
-    fun found(id: String): Opened? =
-        if (familySpace != null) model.currentVault?.item(familySpace, id) ?: model.families.heldFolder(familySpace, id) else model.item(id)
-    val stack = remember(start?.id) {
-        mutableStateListOf<Opened>().apply {
-            start?.let { add(it) }
-            for (id in savedStack.drop(size)) add(found(id) ?: break)
-        }
-    }
-    var restoring by remember(start?.id) { mutableStateOf(stack.size < savedStack.size) }
-    LaunchedEffect(start?.id) {
-        if (restoring) {
-            for (id in savedStack.drop(stack.size)) stack.add((if (familySpace != null) found(id) else model.find(id)) ?: break)
-            restoring = false
-        }
-        androidx.compose.runtime.snapshotFlow { stack.map { it.id } }.collect {
-            if (restoring) return@collect
-            savedStack = it
-            // A family folder's way down, kept beside the drive (in memory, never saved) for a fold after a removal.
-            if (stack.firstOrNull()?.let(model.families::isFamilyItem) == true) model.families.holdStack(stack.toList())
-        }
-    }
-    if (restoring) {
+    // Null while its folders are found again after a restart: until then the screen shows that it is opening.
+    val stack = rememberFolders(model, state, start, onLeave)
+    if (stack == null) {
         OpeningScreen()
         return
     }
-    val current = stack.lastOrNull()
+    // A folder that closed with its share takes what was open over it along: its menus, pickers and selection.
+    key(stack.closed) { BrowsedFolder(model, state, stack, start, onLeave, takesLinks, openFamily) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: FolderStack, start: Opened?, onLeave: (() -> Unit)?, takesLinks: Boolean, openFamily: ((String) -> Unit)?) {
+    val alpine = Alpine.colors
+    val current = stack.top?.item
     val folderId = current?.id ?: state.rootId
     val isTop = current == null
     val floor = if (start != null) 1 else 0
@@ -208,7 +187,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     var fabOpen by rememberSaveable { mutableStateOf(false) }
     // An open item sheet, saved as the item's id and which sheet, and found again after a restore.
     var savedSheet by rememberSaveable { mutableStateOf<String?>(null) }
-    var sheetFor by remember { mutableStateOf(savedSheet?.split('|')?.let { (id, sheet) -> found(id)?.let { it to ItemSheet.valueOf(sheet) } }) }
+    var sheetFor by remember { mutableStateOf(savedSheet?.split('|')?.let { (id, sheet) -> foundFolder(model, familySpaceOf(model, start), id)?.let { it to ItemSheet.valueOf(sheet) } }) }
     LaunchedEffect(sheetFor) { savedSheet = sheetFor?.let { (item, sheet) -> "${item.id}|${sheet.name}" } }
     // Opened by a long press on a tile: the sheet then starts with Select, the grid's only way into selecting from an item.
     var sheetSelects by rememberSaveable { mutableStateOf(false) }
@@ -220,28 +199,23 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     val add = addInto(model, state, folderId, folderName)
 
     LaunchedEffect(Unit) { model.loadRoot(); model.refreshTags(); model.refreshAccess(); model.refreshOffline() }
-    suspend fun openLinked(request: String) {
-        val (folder, preview) = request.removePrefix("files:").split(":").let { it[0] to it.getOrElse(1) { "" } }
-        val target = if (folder.isEmpty()) null else model.find(folder)
-        if (folder.isNotEmpty() && (target == null || !target.isFolder)) { model.notify("This isn’t available any more."); return }
-        val chain = ArrayList<Opened>()
-        var cursor = target
-        while (cursor != null && cursor.node.parentId != null && chain.size < 256) { chain.add(0, cursor); cursor = cursor.node.parentId?.let { model.find(it) } }
-        stack.clear(); stack.addAll(chain)
-        if (preview.isNotEmpty()) {
-            val file = model.find(preview)
-            if (file == null || file.isFolder) model.notify("This isn’t available any more.")
-            else if (!model.showArchive(file) && !model.showViewer(file, emptyList())) model.downloadOpened(file)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) }
-        }
-    }
 
-    // A link to a folder (and maybe a file in it): the folders down to it go on the stack, then the file opens.
+    // A link to a folder or a file, or a notice's folder: the folders down to it go on the stack, then the file opens. Until
+    // it is known where that is, its own place waits here, so what it lands on is never another list with a wrong notice.
     if (takesLinks) LaunchedEffect(state.request) {
-        val request = state.request?.takeIf { it.startsWith("files:") } ?: return@LaunchedEffect
-        // Cleared first, then worked on in the screen's scope: clearing restarts this effect, which would cancel it.
+        val request = state.request?.takeIf { it.startsWith("files:") || it.startsWith("node:") } ?: return@LaunchedEffect
+        model.follow(request)
         model.clearRequest()
+    }
+    val following = state.following?.takeIf { takesLinks }
+    LaunchedEffect(following?.request, following?.asked) {
+        val place = model.linkedPlace(following ?: return@LaunchedEffect) ?: return@LaunchedEffect
+        stack.show(place.folders)
+        // In the screen's scope: this effect ends with the link it followed.
         scope.launch {
-            openLinked(request)
+            place.file?.let { file ->
+                if (!model.showArchive(file) && !model.showViewer(file, emptyList())) model.downloadOpened(file)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) }
+            }
             // A launcher shortcut's action, in the folder just opened: the + menu's own.
             when (model.takeShortcut()) {
                 "UPLOAD_FILES" -> add.pickFiles()
@@ -249,6 +223,14 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                 "NEW_FOLDER" -> add.newFolder()
             }
         }
+    }
+    if (following != null && (following.looking || following.failed)) {
+        BackHandler { model.unfollow() }
+        if (!following.failed) OpeningScreen() else Column(Modifier.fillMaxSize()) {
+            DestinationBar("Files", onBack = { model.unfollow() })
+            EmptyState("This couldn’t be opened", following.words, Modifier.padding(top = 96.dp)) { Button(onClick = { model.followAgain() }, enabled = !following.looking) { Text("Try again") } }
+        }
+        return
     }
     LaunchedEffect(state.unreachable) { if (!state.unreachable) model.refreshAccess() }
     // Whenever the folder on screen has no rows and nobody is fetching them (opened, or dropped by
@@ -295,7 +277,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     var colouringMany by retain { mutableStateOf<List<Opened>?>(null) }
     var unreadFor by retain { mutableStateOf<com.hushos.app.data.drive.NodeView?>(null) }
     var folderMenu by remember { mutableStateOf(false) }
-    BackHandler(enabled = stack.size > floor || onLeave != null) { if (stack.size > floor) stack.removeAt(stack.lastIndex) else onLeave?.invoke() }
+    BackHandler(enabled = stack.size > floor || onLeave != null) { if (stack.size > floor) stack.back() else onLeave?.invoke() }
     BackHandler(enabled = selecting) { clearSelection() }
     // Declared last so it wins: Back closes the add menu before it leaves a folder or the app.
 
@@ -421,7 +403,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                 // One row: back (inside a folder), the title, and the folder's ⋮ menu.
                 DestinationBar(
                     if (isTop) "Files" else folderName,
-                    onBack = if (isTop) null else ({ if (stack.size > floor) stack.removeAt(stack.lastIndex) else onLeave?.invoke() }),
+                    onBack = if (isTop) null else ({ if (stack.size > floor) stack.back() else onLeave?.invoke() }),
                     scrollBehavior = scroll,
                 ) {
                     // A folder whose items can't be copied or changed here takes no selection (the menu's only item), so no menu.
@@ -513,7 +495,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                         // Never over a family's words (removed, refused, couldn't open): what was written there isn't drawn.
                         if (!loaded && words.isEmpty() && folderId !in state.failedFolders && !removed && familyProblem == null) {
                             items(ahead, key = { "ahead:" + it.id }) { made ->
-                                NodeRow(model, state, made, onClick = { if (made.isFolder) { query = ""; stack.add(made) } }, onLongClick = {})
+                                NodeRow(model, state, made, onClick = { if (made.isFolder) { query = ""; stack.open(made) } }, onLongClick = {})
                             }
                             items(pending, key = { "pending:" + it.key }) { PendingNodeRow(it) }
                         }
@@ -555,7 +537,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                             }
                         }
                         fun open(item: Opened) {
-                            if (item.isFolder) { query = ""; stack.add(item) }
+                            if (item.isFolder) { query = ""; stack.open(item) }
                             // An image or a PDF pages through the list as it shows: its sort, its filter, its search.
                             else if (!model.showArchive(item) && !model.showViewer(item, items)) scope.launch { model.downloadOpened(item)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) } }
                         }

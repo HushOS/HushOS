@@ -1,25 +1,25 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import type { GroupContext } from './context';
 import type * as Outbox from './outbox';
-import type * as Sync from './sync';
 
 const staged: string[][] = [];
 let answer: 'landed' | 'kept' = 'landed';
 
-vi.mock('./sync', async (original) => ({
-    ...(await original<typeof Sync>()),
-    fetchIdentities: async (_ctx: unknown, _groupId: string) =>
-        new Map(
-            Array.from({ length: 6 }, (_, at) => [
-                `user-${at}`,
-                { identity: { userId: `user-${at}` }, links: [] },
-            ]),
-        ),
-}));
+const identities = new Map(
+    Array.from({ length: 6 }, (_, at) => [
+        `user-${at}`,
+        { identity: { userId: `user-${at}` }, links: [] },
+    ]),
+);
 vi.mock('./outbox', async (original) => ({
     ...(await original<typeof Outbox>()),
-    stageChange: async (_ctx: unknown, _groupId: string, op: { members: { userId: string }[] }) => {
-        staged.push(op.members.map((member) => member.userId));
+    stageChange: async (
+        _ctx: unknown,
+        _groupId: string,
+        build: (view: null, served: unknown) => Promise<{ members: { userId: string }[] }>,
+    ) => {
+        const { members } = await build(null, identities);
+        staged.push(members.map((member) => member.userId));
         return answer === 'landed'
             ? { status: 'sent', needsCheck: [], outcome: { status: 'landed', sync: null } }
             : { status: 'sent', needsCheck: [], outcome: { status: 'pending' } };
@@ -27,7 +27,8 @@ vi.mock('./outbox', async (original) => ({
 }));
 
 const { foldIn, FOLD_IN_PER_CALL } = await import('./removal');
-const ctx = { userId: 'someone-else' } as unknown as GroupContext;
+const store = { removals: async () => [] };
+const ctx = { userId: 'someone-else', store } as unknown as GroupContext;
 
 /*
  * A fold-in owes each person every live folder's key under their new identity, and route 3 never
@@ -63,7 +64,9 @@ describe('folding in many people', () => {
         const ids = Array.from({ length: 6 }, (_, at) => `user-${at}`);
         const signer = {
             userId: 'user-5',
+            store,
             identities: async () => ({ history: [] }),
+            openIdentity: async () => ({}),
         } as unknown as GroupContext;
         await foldIn(signer, 'group', ids);
         expect(staged[0]![0]).toBe('user-5');

@@ -80,12 +80,15 @@ describe('space registry', () => {
             refuseChange: () => refusal,
         });
         expect(spaces.refuseChange('ws-a')).toBeNull();
+        expect(spaces.refuseUnlessTold('ws-a')).toBeNull();
         refusal = 'keys changed';
         expect(spaces.refuseChange('ws-a')).toBe('keys changed');
+        expect(spaces.refuseUnlessTold('ws-a')).toBe('keys changed');
         spaces.forget('ws-a');
         expect(spaces.refuseChange('ws-a')).toBe(FOLDER_GONE);
         // Never registered: the caller decides (one's own Drive, a share, or a family not open yet).
         expect(spaces.refuseChange('ws-own')).toBeUndefined();
+        expect(spaces.refuseUnlessTold('ws-own')).toBe(FAMILY_BEING_CHECKED);
     });
 
     test('a family whose latest sync was not accepted here changes nothing, whatever its folder’s last write state', () => {

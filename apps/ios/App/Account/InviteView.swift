@@ -9,12 +9,13 @@ import UIKit
  */
 struct InviteView: View {
     @Environment(DriveStore.self) private var store
-    @State private var failed = false
+    @State private var read = PageRead<Void>()
 
     private var invite: Invite? { if case .served(let invite) = store.accountInvite { invite } else { nil } }
 
     var body: some View {
         List {
+            if let problem = read.problem { NotRead(words: problem) { await load() } }
             if let invite {
                 let sells = store.accountBilling?.enabled == true
                 Section {
@@ -32,12 +33,7 @@ struct InviteView: View {
                 } header: {
                     if invite.earns(sells: sells) { SectionTitle("Space you earn") }
                 }
-            } else if failed {
-                Section {
-                    Text("Your invite didn’t load.").foregroundStyle(Alpine.ink).alpineRow()
-                    Button("Try again") { Task { await load() } }.foregroundStyle(Alpine.primary).alpineRow()
-                }
-            } else {
+            } else if read.reading {
                 ProgressView().frame(maxWidth: .infinity).bareRow()
             }
         }
@@ -50,9 +46,12 @@ struct InviteView: View {
     }
 
     private func load() async {
-        failed = false
-        await store.loadInvite()
-        failed = invite == nil
+        let question = read.ask()
+        // In a task of its own: a pull that ends doesn't make a failure of it.
+        let whole = await Task { await store.loadInvite() }.value
+        if whole, invite != nil { read.answer((), to: question) }
+        // The link still works; what it brings may have changed since.
+        else { read.fail(invite == nil ? "Your invite didn’t load." : "This page couldn’t be updated.", to: question) }
     }
 
     private func copied(_ title: String, _ value: String, copies: String, as label: String, said: String) -> some View {
@@ -122,7 +121,8 @@ private struct InviteSeatsRow: View {
                         Circle().strokeBorder(Alpine.edge, style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
                     }
                 }
-                .frame(width: 26, height: 26).clipShape(Circle())
+                // Ten don't fit a small iPhone at their size: they share its width then, a little smaller.
+                .aspectRatio(1, contentMode: .fit).frame(minWidth: 0, idealWidth: 26, maxWidth: 26).clipShape(Circle())
             }
         }
         .accessibilityElement(children: .ignore).accessibilityLabel("\(seats.taken) of \(seats.total) seats taken")

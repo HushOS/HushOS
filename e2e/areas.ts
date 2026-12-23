@@ -107,6 +107,21 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
         specs: IMAGES,
     },
     { paths: [`${DRIVE}/photo-details`], specs: ['photo-info'] },
+    {
+        paths: [
+            'apps/web/src/components/photos/',
+            'crates/hushos-core/fixtures/photo-index-cases',
+            'e2e/fixtures/photos/',
+            'e2e/photo-files.ts',
+            'packages/crypto/src/drive/photo-index',
+            'packages/drive/src/photos',
+            `${APP}/_drive/photos`,
+            `${DRIVE}/virtual-list`,
+            `${LIB}/photos/`,
+            `${LIB}/viewers/thumbnails`,
+        ],
+        specs: ['photos'],
+    },
     { paths: [`${DRIVE}/dialogs/convert-images-dialog`], specs: ['images-convert'] },
     { paths: [`${DRIVE}/dialogs/images-pdf-dialog`, `${LIB}/images-pdf/`], specs: ['images-pdf'] },
     {
@@ -134,8 +149,6 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
     { paths: [`${DRIVE}/viewers/`, `${LIB}/viewers/`], specs: VIEWERS },
     { paths: ['e2e/fixtures/documents/', 'vendor/xlsx'], specs: ['office'] },
     { paths: ['e2e/fixtures/media/'], specs: ['media-preview'] },
-    // Only the screenshots'.
-    { paths: ['e2e/fixtures/photos/'], specs: [] },
     // The pages' words, which no spec reads.
     { paths: ['apps/web/src/content/'], specs: [] },
     {

@@ -498,6 +498,102 @@ class DriveViewModelTest {
     }
 
     /*
+     * Turning two-step on removes the other devices unless the box is unticked. A list the server didn't give is no list of
+     * none: the box stays, without a number. Fails if an unreadable answer reads as "no other devices", which hid it.
+     */
+    @Test
+    fun devicesThatCouldNotBeReadStillOfferToBeKept() {
+        server.extraRoutes = { _, segments, _, _ -> if (segments == listOf("auth", "devices")) 200 to org.json.JSONObject() else null }
+        val others = kotlinx.coroutines.runBlocking { model.otherDevices() }
+        assertEquals(null, others)
+        assertTrue(com.hushos.app.data.account.OthersOffer(others).shown)
+        server.extraRoutes = { _, segments, _, _ -> if (segments == listOf("auth", "devices")) 200 to org.json.JSONObject().put("devices", org.json.JSONArray()) else null }
+        assertEquals(0, kotlinx.coroutines.runBlocking { model.otherDevices() })
+        server.extraRoutes = null
+    }
+
+    /*
+     * The backup codes are shown once. Fails if the page takes the share sheet opening for the codes being saved: its last
+     * button says Done then, to someone who closed the sheet and has them nowhere.
+     */
+    @Test
+    fun codesAreSavedOnceAnAppTookThem() {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        activity.setContent { com.hushos.app.ui.HushOSTheme { com.hushos.app.ui.account.CodesScreen(model, com.hushos.app.data.account.TwoStepFlow(), listOf("abcd-efgh"), "me@example.org") {} } }
+        fun nodes(): List<androidx.compose.ui.semantics.SemanticsNode> {
+            var root: androidx.compose.ui.node.RootForTest? = null
+            fun look(view: android.view.View) {
+                if (view is androidx.compose.ui.node.RootForTest) root = view
+                if (view is android.view.ViewGroup) repeat(view.childCount) { look(view.getChildAt(it)) }
+            }
+            look(activity.window.decorView)
+            fun all(node: androidx.compose.ui.semantics.SemanticsNode): List<androidx.compose.ui.semantics.SemanticsNode> = listOf(node) + node.children.flatMap(::all)
+            return root?.semanticsOwner?.rootSemanticsNode?.let(::all).orEmpty()
+        }
+        fun named(text: String) = nodes().firstOrNull { node -> node.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.Text) { null }?.any { it.text == text } == true }
+        eventually("the codes are shown") { named("Save the codes") != null }
+        named("Save the codes")!!.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!.invoke()
+        settle()
+        assertEquals(android.content.Intent.ACTION_CHOOSER, shadowOf(activity).nextStartedActivity?.action)
+        assertTrue("the sheet only opened", named("Done") == null && named("I wrote them down") != null)
+        val taken = android.content.Intent().putExtra(android.content.Intent.EXTRA_CHOSEN_COMPONENT, android.content.ComponentName("com.example.passwords", "com.example.passwords.Save"))
+        com.hushos.app.ui.account.KitPicked.sender(activity).sendIntent(activity, 0, taken, null, null)
+        eventually("an app took them") { named("Done") != null }
+    }
+
+    /*
+     * Uploads that didn't fit go again as soon as the Trash is empty, while the plan, the devices and the invite are still
+     * being read. Fails if room made waits for any of them: a server slow to answer about the invite held the uploads back.
+     */
+    @Test
+    fun roomMadeWaitsForNoFigures() {
+        val answers = java.util.concurrent.CountDownLatch(1)
+        val asked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        server.beforeAnswer = { _, path -> if (path.startsWith("billing") || path == "auth/devices") { asked.add(path); answers.await(60, java.util.concurrent.TimeUnit.SECONDS) } }
+        val room = model.viewModelScope.launch { model.makeRoom(versions = false) }
+        eventually("the invite is being read") { asked.any { it.endsWith("/referrals") } }
+        eventually("there is room") { room.isCompleted }
+        answers.countDown()
+    }
+
+    /* Something of another account's in a field of `type`: never the field's default. */
+    private fun anothers(type: Class<*>): Any = when {
+        type == Boolean::class.java || type == java.lang.Boolean::class.java -> true
+        type == Int::class.java || type == Integer::class.java -> 7777
+        type == Long::class.java || type == java.lang.Long::class.java -> 7777L
+        type == String::class.java -> "another account's"
+        type == Map::class.java -> mapOf("another account's" to Any())
+        type == List::class.java -> listOf(Any())
+        type == Set::class.java -> setOf("another account's")
+        type == com.hushos.app.data.trust.TrustState::class.java -> com.hushos.app.data.trust.TrustState.Failed
+        type == com.hushos.app.data.account.InviteAnswer::class.java -> com.hushos.app.data.account.InviteAnswer.None
+        type.isInterface || java.lang.reflect.Modifier.isAbstract(type.modifiers) -> throw AssertionError("Say here what another account's $type is")
+        // Never read, only looked for: made without its constructor.
+        else -> Class.forName("sun.misc.Unsafe").let { unsafe ->
+            unsafe.getMethod("allocateInstance", Class::class.java).invoke(unsafe.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null), type)
+        }
+    }
+
+    /* A changed account starts from nothing: no field of the state carries over, a new one neither, and its own drive opens. */
+    @Test
+    fun aChangedAccountStartsFromNothing() {
+        val fields = DriveState::class.java.declaredFields.filterNot { java.lang.reflect.Modifier.isStatic(it.modifiers) }.onEach { it.isAccessible = true }
+        // The server's address is the phone's; who is signed in is what changes.
+        val kept = setOf("origin", "gate", "user")
+        val theirs = DriveState(gate = Gate.SIGNED_IN, user = SessionUser("somebody-else", "Grace", "grace@example.org", 1uL), origin = server.origin)
+        val filled = fields.filter { it.name !in kept }.associateWith { anothers(it.type) }
+        filled.forEach { (field, value) -> field.set(theirs, value) }
+        @Suppress("UNCHECKED_CAST")
+        (DriveViewModel::class.java.getDeclaredField("_state").apply { isAccessible = true }.get(model) as kotlinx.coroutines.flow.MutableStateFlow<DriveState>).value = theirs
+        DriveViewModel::class.java.getDeclaredMethod("signedIn", SessionUser::class.java).apply { isAccessible = true }.invoke(model, SessionUser(server.userId, "", "", 0uL))
+        val now = model.state.value
+        assertEquals(server.userId, now.user?.id)
+        assertEquals(emptyList<String>(), filled.filter { (field, value) -> field.get(now) == value }.map { it.key.name })
+        model.loadRoot()
+        eventually("their own drive opens") { model.state.value.rootId == server.root }
+    }
+
+    /*
      * The recovery words are being picked back out of the kit when a file picker's sign-in replaces the session. They are
      * recorded as saved for the account they were read from; the other's words, which nobody saved, never are, and the end
      * of the words' own session ends nothing of the other's. Fails if the record goes out under whichever session is stored.
@@ -696,6 +792,120 @@ class DriveViewModelTest {
             server.dropReply = null
         }
         assertEquals("rows kept through a lost network", listOf("t.txt"), model.state.value.folders[s]?.map { it.name })
+    }
+
+    /* Grace's folder S, opened as the screens open it; `closed` says how often it asked to be closed. */
+    private class OnScreen(var closed: Int = 0)
+    private fun opened(folder: String): OnScreen {
+        model.refresh(folder)
+        eventually("the folder is listed") { model.state.value.folders[folder]?.isNotEmpty() == true }
+        val row = model.itemIn(server.graceWorkspace, folder)!!
+        val screen = OnScreen()
+        val stack = FolderStack(model::openedThrough).apply { open(row) }
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().get().setContent {
+            val state by androidx.compose.runtime.produceState(model.state.value) { model.state.collect { value = it } }
+            ClosesWithShare(model, state, stack) { screen.closed++ }
+        }
+        eventually("it is on screen") { model.foldersOnScreen === stack }
+        return screen
+    }
+
+    /* The look at what is shared, as the app makes it every half a minute, waited for until the server was asked and answered. */
+    private fun look() {
+        val before = synchronized(server.requests) { server.requests.count { it.endsWith("drive/shares") } }
+        repeat(3) {
+            val round = model.viewModelScope.launch { model.liveSync() }
+            eventually("a round is over") { round.isCompleted }
+        }
+        eventually("the shares were asked for") { synchronized(server.requests) { server.requests.count { it.endsWith("drive/shares") } } > before }
+        repeat(20) { main(); Thread.sleep(10) }
+    }
+
+    /*
+     * The connection drops, the server fails, or a folder above is let go for a moment while its owner's keys change: none of
+     * it says the share ended, and the folder stays. Fails if it closes on anything but the server's list without its share.
+     */
+    @Test
+    fun aSharedFolderStaysUntilTheServerSaysItsShareEnded() {
+        val s = server.folder(server.graceRoot, "S")
+        val inner = server.folder(s, "Inner")
+        server.file(inner, "t.txt", "theirs".toByteArray())
+        server.shareWithMe(s)
+        server.pinGrace()
+        model.refreshShares()
+        eventually("the share is mounted") { model.state.value.shares?.isNotEmpty() == true }
+        model.refresh(s)
+        eventually("the share is listed") { model.state.value.folders[s]?.size == 1 }
+        val screen = opened(inner)
+        fun shares(answer: Pair<Int, org.json.JSONObject>?) {
+            server.extraRoutes = { method, segments, _, _ -> answer.takeIf { method == "GET" && segments == listOf("drive", "shares") } }
+        }
+
+        server.dropReply = { _, path -> path.endsWith("drive/shares") }
+        look()
+        assertEquals("a lost connection", 0, screen.closed)
+        server.dropReply = null
+        for (status in listOf(500, 503, 404)) {
+            shares(status to org.json.JSONObject().put("message", "No"))
+            look()
+            assertEquals("a $status", 0, screen.closed)
+        }
+        shares(null)
+        model.currentVault!!.forget(server.graceWorkspace, inner)
+        look()
+        assertEquals("a folder not held here", 0, screen.closed)
+
+        shares(200 to org.json.JSONObject().put("shares", org.json.JSONArray()))
+        look()
+        eventually("the folder closed") { screen.closed == 1 }
+    }
+
+    /*
+     * Grace shares a folder by itself and the folder it is in, which was never opened here, and ends only the first share: the
+     * folder stays, as the second still lets this person in. Its file open in the viewer stays too. Both close once the server
+     * says no, though something else of Grace's is still shared; a server that can't answer closes nothing. Fails if the end of
+     * one share is taken for the end of access, or if a folder really ended stays open.
+     */
+    @Test
+    fun whatIsSharedTwiceStaysUntilTheServerSaysNo() {
+        val outer = server.folder(server.graceRoot, "Outer")
+        val between = server.folder(outer, "Between")
+        val s = server.folder(between, "S")
+        val file = server.file(s, "t.txt", "theirs".toByteArray())
+        val other = server.folder(server.graceRoot, "Other")
+        server.shareWithMe(s)
+        server.pinGrace()
+        model.refreshShares()
+        eventually("the share is mounted") { model.state.value.shares?.isNotEmpty() == true }
+        val screen = opened(s)
+        val row = model.state.value.folders.getValue(s).single()
+        model.showViewer(row, listOf(row))
+        eventually("the file is open") { model.state.value.viewing != null }
+
+        server.shareWithMe(outer)
+        server.shareWithMe(other)
+        server.stopSharingWithMe(s)
+        look()
+        assertEquals("shared further up", 0, screen.closed)
+        assertTrue("its file too", model.state.value.viewing != null)
+
+        server.stopSharingWithMe(outer)
+        var answer = 503
+        server.extraRoutes = { method, segments, _, _ ->
+            if (method == "GET" && segments.size == 4 && segments[2] in listOf(s, file))
+                answer to org.json.JSONObject().put("code", if (answer == 404) "not-found" else "unavailable").put("message", "No")
+            else null
+        }
+        look()
+        assertEquals("the server can't say", 0, screen.closed)
+        assertTrue(model.state.value.viewing != null)
+        assertEquals(null, model.state.value.notice?.text)
+
+        answer = 404
+        look()
+        eventually("the file closed") { model.state.value.viewing == null }
+        assertEquals("“t.txt” is no longer shared with you.", model.state.value.notice?.text)
+        eventually("the folder closed") { screen.closed == 1 }
     }
 
     /*
@@ -1236,6 +1446,28 @@ class DriveViewModelTest {
         assertTrue("it is tried again", asked.get() > before)
         assertEquals(null, model.state.value.notice)
         server.extraRoutes = null
+    }
+
+    /*
+     * The server refuses the drive as a folder is owed new keys, and serves it again. The app stays open: its syncs change
+     * the keys, with nothing opened. Fails if whoever was stopped keeps a key until the app is started another time.
+     */
+    @Test
+    fun owedKeysChangeWithASyncOnceTheDriveIsBack() {
+        val owed = com.hushos.app.data.vault.PendingRotations.of(RuntimeEnvironment.getApplication())
+        fun sync() {
+            val job = model.viewModelScope.launch { model.liveSync() }
+            eventually("a sync is over") { job.isCompleted }
+        }
+        refuseDrive()
+        hearRefusal()
+        owed.add(server.workspace, trips)
+        sync()
+        assertEquals(listOf(server.workspace to trips), owed.all())
+        val before = server.node(trips).keyEpoch
+        server.extraRoutes = null
+        eventually("the keys changed") { sync(); owed.all().isEmpty() }
+        assertTrue("new keys", server.node(trips).keyEpoch > before)
     }
 
     /*

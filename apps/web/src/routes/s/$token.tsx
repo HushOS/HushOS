@@ -36,7 +36,7 @@ import { saveCopy } from '@/lib/drive/save-copy';
 import { guardUnloadWhileUploading } from '@/lib/drive/transfers/transfers';
 import { fetchSessionUser } from '@/lib/auth/session';
 import type { OpenedLink } from '@hushos/drive/api';
-import { contentSize, type DriveNode } from '@hushos/drive/client';
+import { lastChanged, contentSize, type DriveNode } from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, Link, useRouteContext, useRouter } from '@tanstack/react-router';
 import { cardMeta, publicOrigin } from '@/lib/site/social';
@@ -531,9 +531,7 @@ function LinkContents({ opened }: { opened: Opened }) {
                                                 </span>
                                             </button>
                                             <span className="text-[13px] text-muted-foreground tabular-nums max-sm:hidden">
-                                                {formatWhen(
-                                                    node.metadata?.modified ?? node.updatedAt,
-                                                )}
+                                                {formatWhen(lastChanged(node))}
                                             </span>
                                             <span className="text-right text-[13px] text-muted-foreground tabular-nums">
                                                 {node.kind === 'folder'

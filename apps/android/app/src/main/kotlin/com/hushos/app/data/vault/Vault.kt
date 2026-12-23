@@ -23,6 +23,7 @@ import com.hushos.app.data.drive.ENVELOPE_SUITE
 import com.hushos.app.data.drive.EmptyTrashResult
 import com.hushos.app.data.drive.FamilyCopies
 import com.hushos.app.data.drive.FilesRoots
+import com.hushos.app.data.drive.FolderGone
 import com.hushos.app.data.drive.IdField
 import com.hushos.app.data.drive.ItemUnreadable
 import com.hushos.app.data.drive.KeepRules
@@ -648,6 +649,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
     companion object {
         fun fromShared(context: Context): Vault? = Shared.session(context)?.let { of(context, it) }
 
+        /* Asks for what is shared with an account (listShares), one after another in this process. */
+        private val sharesAsked = java.util.concurrent.atomic.AtomicInteger()
+
         /* The vault of `session`, or null when the account was wiped since that snapshot was read. */
         fun of(context: Context, session: Shared.Session): Vault? = try {
             Vault(context, DriveApi(session))
@@ -1100,6 +1104,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val owed = (item.node.workspaceId to item.id) in pending.all()
         // Kept if the phone can: one too full for it still stops the access.
         val entry = runCatching { pending.add(item.node.workspaceId, item.id) }.onFailure { unnotedStops.add(item.node.workspaceId to item.id) }.getOrNull()
+        // A new stop waits for none of an earlier one's pauses.
+        retries.remove(item.id)
         try {
             try { end() } catch (_: AlreadyEnded) {}
             // Again now it has landed: a key change that ran while it was on its way cleared none of what it owes.
@@ -1699,15 +1705,31 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /*
      * Rotations that stopped before they finished, tried again; one whose item is gone is forgotten. Returns how many finished.
      * Throws `KeysNeedUpdate`, once all were tried, when the server refused some because this version of the app is too old.
+     * `again`: only those due for another try since they last didn't finish (`OwedRetry`). One run at a time, whoever asks: a
+     * second finds nothing to do.
      */
-    fun finishRotations(): Int {
+    fun finishRotations(again: Boolean = false): Int {
+        if (!finishing.compareAndSet(false, true)) return 0
+        try { return finishOwed(again) } finally { finishing.set(false) }
+    }
+
+    /* Whether `finishRotations(again = true)` has anything to try now. Read on this phone: the server isn't asked. */
+    fun rotationsDue(): Boolean = PendingRotations.of(context).all().any { (_, nodeId) -> retries[nodeId]?.due(owedClock()) != false }
+
+    private val finishing = java.util.concurrent.atomic.AtomicBoolean()
+    private val retries = ConcurrentHashMap<String, OwedRetry>()
+    internal var owedClock: () -> Long = { android.os.SystemClock.elapsedRealtime() }
+
+    private fun finishOwed(again: Boolean): Int {
         val pending = PendingRotations.of(context)
+        fun failed(nodeId: String, error: Throwable) = retries.getOrPut(nodeId) { OwedRetry() }.failed(error, owedClock())
         var finished = 0
         var stuck: Exception? = null
         val refused = ArrayList<String?>()
         var refusal: Exception? = null
         for ((ws, nodeId) in pending.all()) {
             if (ws != workspaceId) { pending.remove(ws, nodeId); continue }
+            if (again && retries[nodeId]?.due(owedClock()) == false) continue
             var name: String? = null
             try {
                 val item = try {
@@ -1718,16 +1740,30 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 } catch (error: NotFound) {
                     // In the Trash it is left out of its folder's listing as a deleted item is; restored, it would still open
                     // with the keys the stopped share had, so the rotation stays owed. Only a deletion lets it go.
-                    if (nodeId !in trashedIds()) pending.remove(ws, nodeId)
+                    val gone = try {
+                        deletedForGood(nodeId)
+                    } catch (said: Exception) {
+                        // The server's answer about this item, or none, holds up no other. This version refused is every item's, of one
+                        // in the Trash there is nothing to say, and anything else (a refused drive, a sign-out) ends the run.
+                        val unclear = said is Unreachable || (said is ApiError && said.code != "trashed" && !Problems.refusedAsOld(said))
+                        if (!unclear) throw said
+                        stuck = stuck ?: said
+                        failed(nodeId, said)
+                        false
+                    }
+                    if (gone) pending.remove(ws, nodeId)
                     continue
                 }
                 if (rotateInTurn(item, {}, owedOnly = true) != null) finished++
+                retries.remove(nodeId)
             } catch (error: Exception) {
+                failed(nodeId, error)
                 // In a folder in the Trash, which the server doesn't list (409 `trashed`): owed until it opens again. Or another
                 // item's key change is under way (409 `rotating`), which may be owed here too: it goes first, this one next time.
                 if (error is ApiError && (error.code == "trashed" || error.code == "rotating")) continue
                 // By the refusal, whether or not the item's name opens here: only an update helps, and nothing else says so.
-                if (Problems.refusedAsOld(error)) { refused.add(name); refusal = refusal ?: error; continue }
+                if (error is RotationOutdated) name = null // Some of its keys did change: said without its name.
+                if (Problems.refusedAsOld(error) || error is RotationOutdated) { refused.add(name); refusal = refusal ?: error; continue }
                 // One that can't finish (its item, or one below it, doesn't open here) stays owed and never holds up the rest.
                 if (error !is ItemUnreadable && error !is RotationStuck && error !is NewerFormat) throw error
                 stuck = stuck ?: error
@@ -2066,6 +2102,40 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return answersGone(workspaceId, id, folder)
     }
 
+    /*
+     * Whether the server says that this drive's item is deleted for good, asked as `saidGone` asks: refusing the drive, it says so
+     * of everything in it, so the feed is asked for and the item once more. One in the Trash answers, or throws 409 `trashed`.
+     */
+    private fun deletedForGood(id: String): Boolean {
+        fun missing(ask: () -> Unit) = try { answer(ask); false } catch (_: NotFound) { true }
+        // Not known here is whether it was a file, and each of the two answers 404 for one of the other kind.
+        fun gone() = missing { api.children(id, workspaceId, null) } && missing { api.versions(id, workspaceId) }
+        if (!gone()) return false
+        askingDrive(workspaceId) { answer { api.changes(workspaceId, 0, 1) } }
+        return gone()
+    }
+
+    /*
+     * What stopped a new file on its way into `folder`: `error`, or that the folder is gone or in the Trash, by the server's own
+     * answers now, never by a row held here. A family's is asked about beside `root`, its drive's top folder as its check just
+     * found it: a drive refused as a whole answers 404 for everything in it. No certain answer: `error`, which may be tried again.
+     * Told meanwhile that this version is no longer served (426): that, and nothing more is asked.
+     */
+    fun intoFolder(error: Exception, workspaceId: String, folder: String, root: String? = null): Exception {
+        val asked = error is NotFound || error is ApiError && (error.status == 500 || error.code == "trashed" || error.code == "parent-trashed")
+        var tooOld: ApiError? = null
+        val gone = asked && said {
+            try {
+                if (root == null) saidGone(workspaceId, folder, folder = true)
+                else answersGone(workspaceId, folder, folder = true) && !answersGone(workspaceId, root, folder = true) && answersGone(workspaceId, folder, folder = true)
+            } catch (refused: ApiError) {
+                if (refused.status == 426) tooOld = refused
+                throw refused
+            }
+        }
+        return tooOld ?: if (gone) FolderGone() else error
+    }
+
     /* The server's own answer. A 404 that isn't, or one that doesn't read, is none, as when nothing came: asked again later. */
     private fun <T> answer(ask: () -> T): T = try {
         ask()
@@ -2087,17 +2157,19 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /*
-     * Whether the server says a file kept out of a share can't be reached any more, asked as `keptGone` asks. A row held here
-     * is only as the share was last listed, so it doesn't decide.
+     * How a file kept out of a share, or something open out of one, stopped being shared, asked as `keptGone` asks; null while
+     * the server doesn't say so. A row held here is only as the share was last listed, so it doesn't decide: it may be shared by
+     * itself and with a folder above it. In its owner's Trash no share opens it either, but a file's versions are served from
+     * there: with `trash`, asked what is in it, the server says so.
      */
-    fun sharedFileGone(entry: Offline.Entry): Boolean = entry.workspaceId?.let { said { saidGone(it, entry.id, folder = false) } } == true
+    fun sharedItemEnd(workspaceId: String, id: String, folder: Boolean, trash: Boolean = true): SharedEnd? = when {
+        said { saidGone(workspaceId, id, folder) } -> SharedEnd.GONE
+        trash && !folder && said { inTrash(workspaceId, id) } -> SharedEnd.TRASHED
+        else -> null
+    }
 
-    /*
-     * The same for something open out of a share, which may be shared by itself and with a folder above it. In its owner's
-     * Trash no share opens it either, but a file's versions are served from there: asked what is in it, the server says so.
-     */
-    fun sharedItemGone(workspaceId: String, id: String, folder: Boolean): Boolean =
-        said { saidGone(workspaceId, id, folder) } || !folder && said { inTrash(workspaceId, id) }
+    /* How an item stopped being shared: `TRASHED`, its owner may bring it back, and what is kept of it stays. */
+    enum class SharedEnd { GONE, TRASHED }
 
     /* Only the server's own 409: a file that is there is answered 404, as no folder. */
     private fun inTrash(workspaceId: String, id: String): Boolean = try {
@@ -2405,9 +2477,44 @@ class Vault(internal val context: Context, val api: DriveApi) {
     data class ShareMount(val share: ShareView, val root: Opened?, val error: String?, val trust: GranterTrust? = null, val explained: Boolean = false,
         val familyVerified: Boolean? = null)
 
-    fun mountShares(): List<ShareMount> {
+    /* What is shared with this account, by when it was asked for: `number` counts every ask of this process, whichever session's. */
+    class ShareList(val number: Int, val mounts: List<ShareMount>)
+
+    /* A list being taken in, or taken in: whoever has an older one waits for it, never the other way round. */
+    private class Taking(val number: Int) { val list = java.util.concurrent.CompletableFuture<ShareList>() }
+    private class Overtaken : Exception()
+    private val sharesLock = Any()
+    /* The newest list answered. Guarded by `sharesLock`. */
+    private var sharesTaken: Taking? = null
+
+    fun mountShares(): List<ShareMount> = listShares().mounts
+
+    /*
+     * The shares, asked for now and taken in, in the order they were asked for. One that a later one overtook, on its way or
+     * while its people are looked up, puts none of its rows or keys here from then on: whoever asked for it gets the later list,
+     * which says more than it asked. The later one waits for nothing of it.
+     */
+    fun listShares(): ShareList {
+        val mine = Taking(sharesAsked.incrementAndGet())
         val shares = api.sharedWithMe()
-        if (shares.isEmpty()) return emptyList<ShareMount>().also { shareRoles = emptyList() }
+        synchronized(sharesLock) { if ((sharesTaken?.number ?: 0) < mine.number) sharesTaken = mine }
+        val list = runCatching {
+            try {
+                ShareList(mine.number, takeIn(shares, mine))
+            } catch (_: Overtaken) {
+                val newer = synchronized(sharesLock) { sharesTaken!! }
+                try { newer.list.get() } catch (error: java.util.concurrent.ExecutionException) { throw error.cause ?: error }
+            }
+        }
+        list.fold(mine.list::complete, mine.list::completeExceptionally)
+        return list.getOrThrow()
+    }
+
+    /* `change` to what this vault holds of the shares, while no later list than `mine` is here. */
+    private fun <T> asNewest(mine: Taking, change: () -> T): T = synchronized(sharesLock) { if (sharesTaken !== mine) throw Overtaken() else change() }
+
+    private fun takeIn(shares: List<ShareView>, mine: Taking): List<ShareMount> {
+        if (shares.isEmpty()) return emptyList<ShareMount>().also { asNewest(mine) { shareRoles = emptyList() } }
         val own = workspaceId
         val identities = identities()
         // The settings read once for the whole list, and one verdict per granter and the full identity served (MountPass).
@@ -2451,7 +2558,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 val kept = synchronized(familyCopiesLock) {
                     if (closed) throw SessionEnded()
                     if (shareIntoFamily(target)) throw ShareRefused("This share could not be checked.")
-                    nodes.adoptShare(share, own, row, key, before)
+                    asNewest(mine) { nodes.adoptShare(share, own, row, key, before) }
                 }
                 // A family's share: its maker's record checked against them as this phone trusts them (never the key it carries).
                 val verified = share.family?.let { family ->
@@ -2464,13 +2571,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 }
                 ShareMount(share, kept, null, familyVerified = verified)
             }.getOrElse {
-                if (it is NotAuthenticated || it is Unreachable) throw it
+                if (it is NotAuthenticated || it is Unreachable || it is Overtaken) throw it
                 ShareMount(share, null, it.message ?: "This share could not be opened.", it as? GranterTrust, explained = it is Refused)
             }
-        }.also { mounts -> shareRoles = mounts.mapNotNull { mount -> mount.root?.let { it to mount.share.role } }.sortedBy { it.second != "viewer" } }
+        }.also { mounts -> asNewest(mine) { shareRoles = mounts.mapNotNull { mount -> mount.root?.let { it to mount.share.role } }.sortedBy { it.second != "viewer" } } }
     }
 
     fun item(id: String): Opened? = nodes.find(id)
+
+    /* Whether a row of this drive by this id is here, not in the trash, and doesn't open: it is somewhere, and this phone can't show it. */
+    fun holdsClosed(id: String): Boolean = ownWorkspaceId?.let { nodes.unread(it, id) }?.let { it.trashedAt == null } == true
 
     /* A row by its workspace and id: never another workspace's row that has the same id (a personal file, a share). */
     fun item(workspaceId: String, id: String): Opened? =

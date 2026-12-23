@@ -213,6 +213,26 @@ extension OnFakeDrive {
         #expect(try server.record(server.f) == "f.txt")
     }
 
+    /*
+     * A file the server takes only from a newer version of the app, first in the work: the other file gets its new key, and what is
+     * said is that an update finishes it. Once it is taken, the change ends. Fails if it is said not to open here.
+     */
+    @Test(arguments: [nil, 1]) func aFileOnlyANewerAppCanSendWaitsForTheUpdate(batch: Int?) async throws {
+        let server = try FakeDrive(sibling: true)
+        let vault = try await vault(server)
+        let (refused, good) = pair(server)
+        server.batchSize = batch
+        server.untaken[refused] = .max
+        await #expect(throws: RotationError.outdated) { _ = try await vault.rotate(try #require(await vault.item(server.a))) }
+        #expect(server.nodes[server.a]?.keyEpoch == 2 && server.nodes[good]?.keyEpoch == 2 && server.nodes[refused]?.keyEpoch == 1)
+        #expect(server.freezes.isEmpty)
+        #expect(try await vault.contents(of: server.a).items.map(\.id).sorted() == [refused, good].sorted())
+
+        server.untaken[refused] = 1
+        _ = try await vault.rotate(try #require(await vault.item(server.a)))
+        #expect(server.nodes[refused]?.keyEpoch == 2)
+    }
+
     /* A row in a later format waits for a newer app, though its bytes would open. Fails if it is sealed again as this app's format. */
     @Test func aLaterFormatIsNeverSealedAgain() async throws {
         let server = try FakeDrive(sibling: true)
@@ -474,8 +494,14 @@ extension OnFakeDrive {
         }
     }
 
+    private static func keptFolder(_ id: String, in drive: String) -> Opened {
+        let node = NodeView(id: id, workspaceId: drive, parentId: "p", kind: "folder", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "", metadataVersion: 1, metadataEnvelope: "",
+                            currentVersion: nil, trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil)
+        return Opened(node: node, metadata: NodeMetadata(name: id, mime: nil, size: nil, modified: nil, attributes: [:]), nodeKey: nil)
+    }
+
     /*
-     * Files kept on their own from someone who still shares something. Fails if a copy outlives its own share, if no answer
+     * Files, and folders, kept on their own from someone who still shares something. Fails if a copy outlives its own share, if no answer
      * or a refusal of the whole drive takes one, or if a file the server just listed, one of this drive's or a kept folder's
      * is judged here.
      */
@@ -493,7 +519,7 @@ extension OnFakeDrive {
             switch parts.last {
             case "workspace": return served ? (200, workspace) : (404, ["code": "not-found", "message": "x"])
             case "shares": return (200, ["shares": [row]])
-            case "versions":
+            case "versions", "children":
                 asked.append(parts[parts.count - 2])
                 return (status, ["code": status == 404 ? "not-found" : "busy", "message": "x"])
             default: return nil
@@ -506,8 +532,19 @@ extension OnFakeDrive {
                 return made
             }
             Offline.write([entry(listed, sam), entry(inside, sam), entry(withFolder, sam, folder: "k"), entry(mine, server.workspace)])
-            let ended = await vault.endedShareFiles(roots: [listed], shared: [sam])
-            #expect(ended == (status == 404 && served ? [Offline.KeptID(id: inside, workspaceId: sam)] : []))
+            func ended() async -> [Offline.KeptID] {
+                var ended: [Offline.KeptID] = []
+                for one in await vault.keptInDoubt(own: server.workspace, roots: [NodeRef(workspaceId: sam, nodeId: listed)])
+                where await vault.keptGone(one.ref, isFolder: one.isFolder) { ended.append(one.kept) }
+                return ended
+            }
+            #expect(await ended() == (status == 404 && served ? [Offline.KeptID(id: inside, workspaceId: sam)] : []))
+            #expect(Set(asked) == [inside])
+            // The same for folders, asked what is in them.
+            asked = []
+            Offline.write([])
+            for (id, drive) in [(listed, sam), (inside, sam), (mine, server.workspace)] { Offline.rememberFolder(Self.keptFolder(id, in: drive)) }
+            #expect(await ended() == (status == 404 && served ? [Offline.KeptID(id: inside, workspaceId: sam)] : []))
             #expect(Set(asked) == [inside])
         }
     }

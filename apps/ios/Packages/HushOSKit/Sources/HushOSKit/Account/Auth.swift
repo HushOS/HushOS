@@ -320,7 +320,7 @@ public enum Auth {
         let reply = try await send(pending.origin, "/api/auth/login/two-step", body)
         switch signInReplyRead(status: UInt16(clamping: reply.status), body: reply.text) {
         case .done:
-            guard reply.cookie != nil else { throw StepError.lost(StepWords.lostStep) }
+            guard reply.cookie != nil else { throw StepError.lost(StepWords.lostAnswer(proof)) }
             return try await openSession(
                 origin: pending.origin, email: pending.email, exportKey: pending.exportKey, reply: reply, by: by, advertised: pending.advertised, made: pending.deviceKey?.made
             )
@@ -328,7 +328,7 @@ public enum Auth {
             throw StepError.refused(refusal, message)
         case .step, .lost:
             // Another step in place of the session is not this route's answer either.
-            throw StepError.lost(StepWords.lostStep)
+            throw StepError.lost(StepWords.lostAnswer(proof))
         }
     }
 

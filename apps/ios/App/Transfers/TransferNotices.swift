@@ -181,7 +181,7 @@ final class TransferNotices: NSObject, UNUserNotificationCenterDelegate {
         let retry = (info["retry"] as? [String] ?? []).compactMap(UUID.init(uuidString:))
         Task { @MainActor in
             if action == Self.retryAction {
-                for id in retry { BackgroundTransfers.shared.retry(id) }
+                for id in retry { BackgroundTransfers.shared.retryFromNotice(id) }
             } else if action == UNNotificationDefaultActionIdentifier {
                 opening = Self.decode(target)
             }

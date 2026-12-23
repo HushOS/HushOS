@@ -10,6 +10,7 @@ import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.drive.ShareView
 import com.hushos.app.data.drive.ShareFamily
 import com.hushos.app.data.trust.GranterKey
+import com.hushos.app.data.trust.lineName
 import com.hushos.app.data.trust.MountPass
 import com.hushos.app.data.trust.trustGranter
 import com.hushos.core.IdentityKeys
@@ -925,7 +926,7 @@ internal fun shareRole(role: String): com.hushos.core.ShareRole = if (role == "e
 
 /* "Off", "Managers", "Everyone": what family settings show and offer. */
 fun SharingPolicy.label(): String = when (this) {
-    SharingPolicy.OFF -> "Off"
+    SharingPolicy.OFF -> "No one"
     SharingPolicy.MANAGERS -> "Managers"
     SharingPolicy.EVERYONE -> "Everyone"
 }
@@ -997,22 +998,25 @@ data class OutsideShare(
     /* Null for a link. */
     val grantee: String?,
     val link: Boolean,
+    /* A link's only: it asks for a password too. */
+    val hasPassword: Boolean = false,
     /* Its maker's record, as served, and whom it is for (a share's grantee id; a link's is `link:<id>`). */
     val record: SignedShareRecord? = null,
     val granteeId: String? = null,
 )
 
 internal fun outsideSharesOf(json: JSONObject): List<OutsideShare> {
-    fun name(person: JSONObject?) = person?.let { it.optString("name").ifEmpty { it.optString("email") }.ifEmpty { null } }
+    // As a sentence says them (the core's shown_name).
+    fun name(person: JSONObject?) = person?.let { lineName(it.optString("name"), it.optString("email")) }
     fun JSONArray?.objects() = this?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }.orEmpty()
     val shares = json.optJSONArray("shares").objects().map {
         OutsideShare(it.getString("id"), it.getString("workspaceId"), it.getString("nodeId"), it.optString("createdAt"),
-            name(it.optJSONObject("sharedBy")), name(it.optJSONObject("grantee")) ?: "Someone", link = false, record = shareRecordOf(it.optJSONObject("record")),
+            name(it.optJSONObject("sharedBy")), name(it.optJSONObject("grantee")) ?: "someone", link = false, record = shareRecordOf(it.optJSONObject("record")),
             granteeId = it.optJSONObject("grantee")?.optString("id")?.ifEmpty { null })
     }
     val links = json.optJSONArray("links").objects().map {
         OutsideShare(it.getString("id"), it.getString("workspaceId"), it.getString("nodeId"), it.optString("createdAt"),
-            name(it.optJSONObject("sharedBy")), null, link = true, record = shareRecordOf(it.optJSONObject("record")))
+            name(it.optJSONObject("sharedBy")), null, link = true, hasPassword = it.optBoolean("hasPassword"), record = shareRecordOf(it.optJSONObject("record")))
     }
     return (shares + links).sortedByDescending { it.createdAt }
 }
@@ -1114,7 +1118,7 @@ fun FamilySync.rekeyDue(summary: GroupSummary, view: FamilyView, checkStop: () -
             if (area.root?.id?.equals(run.nodeId, ignoreCase = true) != false) continue
             val mine = "${run.nodeId.lowercase()}@${run.targetEpoch}" in store.read(userId, area.workspaceId).runs
             if (!manages && !mine) continue
-            walk(summary.id, WalkTarget(area.workspaceId, run.id, run.nodeId, run.targetEpoch), checkStop = checkStop, byItself = true)
+            walk(summary.id, WalkTarget(area.workspaceId, run.id, run.nodeId, run.targetEpoch, area.changeSeq), checkStop = checkStop, byItself = true)
             store.walked(userId, area.workspaceId, "${run.nodeId.lowercase()}@${run.targetEpoch}")
             out.add(run.nodeId to Rekey.REKEYED)
         }
@@ -1134,6 +1138,8 @@ fun FamilySync.rekeyDue(summary: GroupSummary, view: FamilyView, checkStop: () -
             area.rotation?.let { out.add(it.nodeId to Rekey.WAITS) }
             continue
         }
+        // Nothing more is to be had of this folder before an update.
+        if (stuck is WalkOutdated) continue
         // An item in this folder can't take the new keys, or doesn't open here: the other folders' are due all the same.
         if (stuck !is WalkStopped && stuck !is NewerFormat && stuck !is com.hushos.core.CoreException) throw stuck
         stopped = stopped ?: stuck

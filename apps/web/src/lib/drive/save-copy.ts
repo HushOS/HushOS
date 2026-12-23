@@ -1,4 +1,4 @@
-import { contentSize, type DriveNode } from '@hushos/drive/client';
+import { lastChanged, contentSize, type DriveNode } from '@hushos/drive/client';
 import { copySignatureForms } from '@hushos/drive/trust';
 import type { QueryClient } from '@tanstack/react-query';
 import { authClient } from '@/lib/auth/auth-client';
@@ -112,9 +112,7 @@ export async function saveCopy(
                 name,
                 size: bytes.byteLength,
                 type: node.metadata?.mime ?? '',
-                lastModified: node.metadata?.modified
-                    ? new Date(node.metadata.modified).getTime()
-                    : Date.now(),
+                lastModified: Date.parse(lastChanged(node)) || Date.now(),
                 parts: [bytes],
                 thumbnail: await thumbnailBytes(node),
             };
