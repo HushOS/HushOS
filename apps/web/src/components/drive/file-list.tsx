@@ -19,6 +19,7 @@ import {
 import type { DriveNode } from '@hushos/drive/client';
 import { FirstPaintContext, useHoldFirstPaint } from '@/components/drive/first-paint';
 import { FrozenLine, useFrozen } from '@/components/drive/frozen-line';
+import { useRangeDrag } from '@/components/drive/range-drag';
 import { LineWithTags, RestoredLine, useRestoredLine } from '@/components/drive/restored-line';
 import { SentLine } from '@/components/drive/sent-line';
 import { sentOf } from '@/lib/drive/sent-by';
@@ -75,7 +76,8 @@ const OWN_PRESS =
  * Desktop selection over items marked `data-node-id` inside `root`: a click picks one,
  * Mod-click adds or removes, Shift-click stretches from where the last pick began,
  * a drag draws a box and picks what it touches, unless it began on a control or on a
- * row that drags to move (My files'), a click on empty space lets go. On a touch
+ * row that drags to move (My files'), a click on empty space lets go. A drag that begins on
+ * an item's check picks every item up to the pointer, beside what was selected. On a touch
  * screen every tap adds or removes, as there is no modifier to hold. Arrows move the
  * one picked item; with Shift they stretch. A list that draws only the items near the
  * screen says which a box touches (`itemsIn`); otherwise they are read from the page.
@@ -225,6 +227,54 @@ export function useListSelection(
 
     /* What may be picked as it is now: a row drawn but not in `ids` (Home's, not yet settled) is not. */
     const selectable = useMemo(() => new Set(ids), [ids]);
+
+    /*
+     * The items from the check pressed up to the pointer, beside what was selected then, going back
+     * with it. The places are the rows', as an item drawn twice has two.
+     */
+    const range = useRef<{ from: Place; base: Set<string> } | null>(null);
+    useRangeDrag(root, {
+        checks: '[data-node-id] input[type=checkbox]',
+        itemAt: (x, y) => {
+            // A list scrolled far at once hasn't drawn what is under the pointer yet: it says.
+            const [under] = itemsIn?.current?.({ left: x, top: y, right: x, bottom: y }) ?? [];
+            if (under !== undefined && selectable.has(under))
+                return JSON.stringify({ id: under, nth: 0 } satisfies Place);
+            let nearest: HTMLElement | null = null;
+            let least = Infinity;
+            for (const row of root.current?.querySelectorAll<HTMLElement>('[data-node-id]') ?? []) {
+                if (!selectable.has(row.dataset.nodeId!)) continue;
+                const { left, right, top, bottom } = row.getBoundingClientRect();
+                const away = Math.hypot(
+                    Math.max(left - x, 0, x - right),
+                    Math.max(top - y, 0, y - bottom),
+                );
+                if (away < least) [nearest, least] = [row, away];
+            }
+            return nearest && JSON.stringify(placeOf(root.current!, nearest));
+        },
+        onBegin(item) {
+            const from = JSON.parse(item) as Place;
+            range.current = { from, base: selected };
+            setAnchor(from);
+            // Kept drawn while it scrolls away: a finger's drag is its check's.
+            setFocused(from);
+            setKeyed(false);
+        },
+        onReach(item) {
+            const { from, base } = range.current!;
+            const first = placeIn(ids, from);
+            const last = placeIn(ids, JSON.parse(item) as Place);
+            // One of them left the list meanwhile: what is picked stays.
+            if (first === -1 || last === -1) return;
+            const [start, end] = first < last ? [first, last] : [last, first];
+            setSelected(new Set([...base, ...ids.slice(start, end + 1)]));
+        },
+        onEnd() {
+            range.current = null;
+        },
+    });
+
     const latest = useRef({ ids, selectable, selected, select });
     useEffect(() => {
         latest.current = { ids, selectable, selected, select };
@@ -637,7 +687,7 @@ export function CornerCheck({
                     onToggle(event);
                 }}
                 onDoubleClick={(event) => event.stopPropagation()}
-                className="absolute -inset-2 cursor-pointer appearance-none rounded-full outline-none"
+                className="absolute -inset-2 cursor-pointer touch-none appearance-none rounded-full outline-none"
             />
             {checked && (
                 <CheckIcon

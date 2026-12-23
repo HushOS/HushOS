@@ -16,7 +16,7 @@ import {
 import { CornerCheck, type Modifiers } from '@/components/drive/file-list';
 import { useHoldFirstPaint, useMarkFirstRows } from '@/components/drive/first-paint';
 import { NodeContextMenuItems, type MenuEntry } from '@/components/drive/node-actions';
-import { selectionRoom, useRangeDrag } from '@/components/drive/range-drag';
+import { remNow, selectionRoom, TOP_BAR_REM, useRangeDrag } from '@/components/drive/range-drag';
 import {
     offsetOf,
     scrollerOf,
@@ -63,9 +63,6 @@ const ASK_MS = 120;
 
 /* What of the list the screen shows, in the list's own heights. */
 type Seen = { top: number; height: number };
-/* A phone's top bar lies over the page it scrolls with (routes/_authenticated/app/route.tsx). */
-const TOP_BAR_REM = 3.5;
-const remNow = () => Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
 function seenOf(list: HTMLElement, scroller: Scroller, rem: number): Seen {
     const cover = scroller === window ? TOP_BAR_REM * rem : 0;
     return {
@@ -415,7 +412,6 @@ export function PhotoGrid({
             selection.setDragging(false);
             if (photos.indexOf(id) >= 0) focusOn(id);
         },
-        cover: () => TOP_BAR_REM * (layout?.rem ?? 16),
     });
 
     // As they are now, without a tile being drawn again for each.
