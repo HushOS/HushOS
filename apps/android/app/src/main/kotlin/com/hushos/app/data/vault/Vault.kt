@@ -99,6 +99,7 @@ import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.families.catchUpFamily
 import com.hushos.app.data.families.GuardDebt
 import com.hushos.app.data.families.pending
+import com.hushos.app.data.photos.forgetPhotos
 import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.Resumable
 import com.hushos.app.data.transfers.UploadFinish
@@ -218,6 +219,8 @@ data class Opened(
     val contentSize: Long? = null,
     /* In Recent: when it sorts there (`collapseRecents`), which a folder takes from the newest of what it stands in for. */
     val recentMillis: Long? = null,
+    /* Whether the current version carries a small picture, by its envelope. */
+    val hasPicture: Boolean = false,
 ) {
     /* Where its name sorts in the phone's language, made once for the row (NameOrder). */
     @Volatile internal var nameKey: com.hushos.app.data.drive.NameOrder.Key? = null
@@ -309,15 +312,18 @@ class Recents(items: List<Opened>, limit: Int, keep: (Opened) -> Boolean, parent
  * still describes the newer upload; the envelope is what the file is now.
  */
 /* Its place among names is worked out here, off the main thread, so a list or a search of thousands sorts as it is drawn. */
-internal fun openedRow(node: NodeView, metadata: NodeMetadata, key: ByteArray) = Opened(node, metadata, sealedSize(node, key)).also(com.hushos.app.data.drive.NameOrder::place)
+internal fun openedRow(node: NodeView, metadata: NodeMetadata, key: ByteArray) =
+    sealedVersion(node, key).let { Opened(node, metadata, it?.plaintextSize?.toLong(), hasPicture = (it?.thumbnailBytes ?: 0u) > 0u) }.also(com.hushos.app.data.drive.NameOrder::place)
 
 /* The current version's size from its own envelope, or null when it doesn't open with this key. */
-internal fun sealedSize(node: NodeView, key: ByteArray): Long? {
+internal fun sealedSize(node: NodeView, key: ByteArray): Long? = sealedVersion(node, key)?.plaintextSize?.toLong()
+
+private fun sealedVersion(node: NodeView, key: ByteArray): ContentKey? {
     val version = node.currentVersion ?: return null
     if (node.isFolder) return null
     return runCatching {
         versionOpen(VersionContext(node.workspaceId, node.id, version.id, version.objectId), version.contentSuite, key,
-            base64urlDecode(version.contentKeyEnvelope), version.plaintextSize?.toULongOrNull()).plaintextSize.toLong()
+            base64urlDecode(version.contentKeyEnvelope), version.plaintextSize?.toULongOrNull())
     }.getOrNull()
 }
 
@@ -413,6 +419,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* The tree mirror on disk and the catalogue built from it (see Catalogue.kt); nothing is written once the account left (Mirror.write). */
     internal val mirror = Mirror.forAccount(context, api.session.generation)
     @Volatile internal var catalogueState: CatalogueState = CatalogueState.IDLE
+        set(value) {
+            val was = field
+            field = value
+            // What changed while it couldn't be asked is known to nobody.
+            if (value == CatalogueState.READY && was != value) photos.news.everything()
+        }
+    /* The catalogue holds the whole drive as of its cursor: not one built from a mirror cut off mid-refill. */
+    @Volatile internal var catalogueWhole = false
+    /* What this vault holds for Photos (data/photos). */
+    internal val photos = com.hushos.app.data.photos.PhotosHere()
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
     internal var rotationPartBytes = ROTATION_REQUEST_BYTES
     /* The catalogue holds what the server sent this session, not only what the phone had: a node missing from it is gone. */
@@ -905,6 +921,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 }
             }
         }
+        forgetPhotos()
         // Refused again with nothing of it left here (each sync asks): nobody has anything to let go of.
         if (!held && items.isEmpty()) return
         FilesRoots.foldersChanged(context, folders, top)

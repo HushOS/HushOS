@@ -511,6 +511,7 @@ extension Vault {
             let ref = NodeRef(workspaceId: workspaceId, nodeId: change.id)
             guard let now = change.now, now.standing.isShown else {
                 opened[ref] = nil
+                photoNews.gone(ref.nodeId)
                 catalogueClosed[ref] = nil
                 // Deleted, or under a folder deleted for good: Info closes on it (`removedRows`). One only waiting may come back.
                 if change.now?.standing != .waiting { removedRows.insert(ref) }
@@ -518,6 +519,7 @@ extension Vault {
                 if change.now == nil { feedDeleted.insert(ref.nodeId) }
                 continue
             }
+            photoNews.file(ref.nodeId)
             if !now.opened, let have = opened[ref]?.node.changeSeq, have < 0 || UInt64(have) <= now.changeSeq { opened[ref] = nil }
         }
         return touched
@@ -540,6 +542,7 @@ extension Vault {
         for id in refused {
             let ref = NodeRef(workspaceId: node.workspaceId, nodeId: id)
             opened[ref] = nil
+            photoNews.gone(id.lowercased())
             removedRows.insert(ref)
         }
     }
@@ -550,6 +553,7 @@ extension Vault {
      */
     func hideWrite(_ ref: NodeRef, as hiding: Hiding) {
         guard let feed = feedClient, ref.workspaceId == feedClientWorkspace?.lowercased() else { return }
+        defer { photoMoved(ref) }
         switch hiding {
         case .trashed: feed.trash(ids: [ref.nodeId])
         case .gone: feed.hide(ids: [ref.nodeId])
@@ -561,6 +565,7 @@ extension Vault {
     func unhideWrite(_ ref: NodeRef) {
         guard let feed = feedClient, ref.workspaceId == feedClientWorkspace?.lowercased() else { return }
         feed.unhide(ids: [ref.nodeId])
+        photoMoved(ref)
     }
 
     /*

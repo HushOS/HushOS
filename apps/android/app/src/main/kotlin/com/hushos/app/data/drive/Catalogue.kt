@@ -455,6 +455,7 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
                         mirror.refusalSince(refusals)?.let { throw it }
                         for ((parent, children) in filed) catalogueChildren[parent] = children
                         catalogueChildren.keys.retainAll(filed.keys)
+                        catalogueWhole = !at.refilling
                         catalogueState = CatalogueState.READY
                         // Every row filed from a mirror the feed was read to the head of: writes need not wait any more.
                         if (pulled && !at.refilling) earlyAtHead = true
@@ -679,7 +680,7 @@ fun Vault.catalogueAll(): List<Opened> {
 }
 
 /* catalogueAll's rule for one row, its answers remembered for as long as the rule is kept. */
-private fun Vault.liveRule(ws: String): (Opened) -> Boolean {
+internal fun Vault.liveRule(ws: String): (Opened) -> Boolean {
     val live = HashMap<String, Boolean>()
     fun isLive(item: Opened): Boolean = live[item.id] ?: run {
         var value = item.node.trashedAt == null

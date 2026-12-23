@@ -76,7 +76,7 @@ Toolchain on this Mac:
 
 Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folders.
 
-- `data/` by feature: `account` (sign-in, two-step, identity, settings marks), `vault`, `trust` (contacts, pins, the guard), `families`, `drive` (API, mirror, catalogue, links, offline), `transfers` (uploads, saves, file tools, archives), `editor`, `platform` (app links, notifications, problems).
+- `data/` by feature: `account` (sign-in, two-step, identity, settings marks), `vault`, `trust` (contacts, pins, the guard), `families`, `drive` (API, mirror, catalogue, links, offline), `transfers` (uploads, saves, file tools, archives), `editor`, `photos` (the photos' index), `platform` (app links, notifications, problems).
 - `ui/` by surface: `account`, `drive`, `sharing`, `viewers`, `families`; shared pieces (`Components`, `Theme`, `Adaptive`, `Screens`, `HushOSApp`) stay in `ui/`.
 - `TransferQueue.kt`, `FamilyWalkWork.kt`, `PushTokens.kt` and `TransferNotices.kt` stay in `data/` (package `com.hushos.app.data`): the manifest names `RetryReceiver` and `PushService` by class, and WorkManager stores its workers' class names on the phone, so moving them would drop queued work on update.
 - Tests mirror the packages under `app/src/test/kotlin/com/hushos/app/`.
@@ -580,6 +580,15 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - the pass runs through the family session gate (`FamiliesModel.index`): a pass of an ended session drops its answer and its 401;
     - a family's clear takes its rows out of `recents` and `latest` in the same update, and every Recent read publishes through `stillShown`, so a read begun before the clear never puts them back.
     - Tests: `AreaIndexTest`, `FamiliesModelRacesTest` (marks, removal), `FamiliesModelSessionTest` (ended session's 401).
+
+### The photos' index
+
+- `PhotoKeeper` (`data/photos/`) keeps this account's photos in step with the tree for Photos to draw from: the core's `PhotoIndex`, one for a space (docs/photos-design.md 4.2). The iPhone's twin is HushOSKit's `Photos/PhotoKeeper.swift`, the web's `packages/drive/src/photos.ts`. What a photo is, its order and its sections are the core's; never decide them here.
+- `PhotosHolder` (`ui/photos/`, held by `DriveViewModel`) starts it with a vault and stops it with it, and only where the server has Photos switched on (`/capabilities`, remembered in the mirror's documents for a start without a network). Switched off, nothing of it is kept.
+- The catalogue's rows tell it what changed (`NodeCache.onOwnRow`, `PhotoNews`), and it asks a few hundred at a time (`VaultPhotos.kt`). A folder that moved, was trashed or went is news of the whole tree, since no row below it changes; a folder read anew where it was is none.
+- A walk of the whole tree ends (`walkEnds`, which drops what it didn't name) only if the catalogue could answer all through it.
+- It is kept sealed in `noBackupFilesDir/photo-index/<space>` (`PhotoFile`), at most every ten seconds and as the app leaves the screen: what was read before a walk ended counts too, since every start walks the whole tree again. A file that can't be read just now is tried again, never replaced: only a missing one begins an empty index. `PhotoFile.letGo` (a wipe, a refused drive, Photos switched off) deletes it, and whatever read it before writes nothing behind that.
+- Nothing is done with a photo on the index's word: an action asks the vault for the row.
 
 ### Feed cursors
 

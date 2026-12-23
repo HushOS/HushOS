@@ -130,6 +130,7 @@ struct MainView: View {
                     // Another device may be asking this one to confirm it's you: looked for whenever the app comes to the front.
                     if scenePhase == .active { await ApprovalInbox.shared.load() }
                     if scenePhase == .active { await store.liveSync() }
+                    if scenePhase == .background { await store.photos.keepNow() }
                 }
                 // A family's folders open in Files (the invitation sheet's), its settings in Settings.
                 .onChange(of: store.familyToOpen) { _, route in

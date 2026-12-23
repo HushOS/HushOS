@@ -169,7 +169,7 @@ private fun Vault.file(rows: List<NodeView>, plan: Plan, outcomes: List<BatchOut
     }
 
 private fun Vault.keepOpened(row: NodeView, outcome: BatchOutcome.Opened): Opened? {
-    val result = Opened(row, outcome.metadata, outcome.contentSize?.toLong()).also(NameOrder::place)
+    val result = Opened(row, outcome.metadata, outcome.contentSize?.toLong(), hasPicture = outcome.thumbnail).also(NameOrder::place)
     val before = (outcome.previous as? PreviousAfter.Set)?.let { it.previousEpoch to it.key }
     beforeKept?.invoke(row.workspaceId)
     // Under the lock a family's proof takes: a folder proven a family's since keeps nothing opened under this account's keys.

@@ -133,6 +133,8 @@ data class VersionView(
     val signer: Signer? = null, val signature: String? = null,
     /* Whether the store holds the version's bytes: `missing` when the server found them gone. */
     val objectStatus: String? = null,
+    /* When it was begun, and when it was whole; absent from an older server. */
+    val createdAt: String? = null, val readyAt: String? = null,
 ) {
     companion object {
         fun from(json: JSONObject) = VersionView(
@@ -140,6 +142,7 @@ data class VersionView(
             json.getInt("contentSuite").toUInt(), json.getInt("chunkCount"), json.getString("contentNonce"),
             json.optString("plaintextSize").takeIf { !json.isNull("plaintextSize") },
             Signer.from(json.optJSONObject("signer")), json.nullableString("signature"), json.nullableString("objectStatus"),
+            json.nullableString("createdAt"), json.nullableString("readyAt"),
         )
     }
 }
@@ -474,6 +477,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
     fun storage(workspaceId: String): StorageBreakdown = get("/workspaces/$workspaceId/storage").let {
         StorageBreakdown(it.getString("trashBytes").toLong(), it.getInt("trashItems"), it.getString("supersededBytes").toLong(), it.getInt("supersededVersions"))
     }
+
+    /* Whether the server has Photos switched on. */
+    internal fun photosOn(): Boolean = get("/capabilities").optBoolean("photos")
 
     fun changes(workspaceId: String, since: Int, limit: Int = 500): ChangeFeed =
         get("/workspaces/$workspaceId/changes" + q("since" to since.toString(), "limit" to limit.toString())).let {

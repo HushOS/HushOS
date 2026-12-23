@@ -386,11 +386,12 @@ class FakeDrive : AutoCloseable {
     }
 
     /* Its workspace's owner renames `id`, as another member's device would: the name sealed one metadata version up and signed. */
-    fun renameAs(id: String, name: String, attributes: Map<String, String> = emptyMap()) = synchronized(lock) {
+    fun renameAs(id: String, name: String, attributes: Map<String, String> = emptyMap(), mime: String? = "text/plain",
+                 modified: String? = "2026-10-31T12:00:00Z") = synchronized(lock) {
         val node = node(id)
         val ws = node.workspaceId
         val version = node.metadataVersion + 1
-        val sealed = metadataSeal(MetadataContext(ws, id, version.toULong()), keyOf(id), NodeMetadata(name, "text/plain", null, "2026-10-31T12:00:00Z", attributes))
+        val sealed = metadataSeal(MetadataContext(ws, id, version.toULong()), keyOf(id), NodeMetadata(name, mime, null, modified, attributes))
         node.metadataEnvelope = base64urlEncode(sealed)
         node.signature = base64urlEncode(metadataSign(owners.getValue(ws).keys.signingSeed, MetadataStatement(ws, id, NodeKind.FILE, version.toULong()), sealed))
         node.signer = owners.getValue(ws).id
@@ -939,6 +940,8 @@ class FakeDrive : AutoCloseable {
         return when {
             // An account in no family (route 2), as the Files app's provider asks on every poll; FamilyFixture serves its own.
             get && at("groups") -> ok(JSONObject().put("groups", JSONArray()))
+            // A server with Photos switched off.
+            get && at("capabilities") -> ok(JSONObject())
             // The account's own routes (Auth.call).
             get && at("auth", "identity") -> ok(JSONObject().put("identity", Auth.json(me.envelope)))
             get && at("auth", "identity", "history") -> ok(JSONObject().put("identities", JSONArray()))
