@@ -176,8 +176,12 @@ struct FolderView: View {
 
     @Environment(\.scenePhase) private var scenePhase
 
+    /* Nothing to show while the server refuses this account's drive. */
+    private var waitsForDrive: Bool { store.folders[folderId] == nil && store.waitsForDrive(folderId) }
+
     /* A problem stands in for the rows: always when there are none, and in a family folder whenever it has one (never "Nothing here yet"). */
     private var problemShown: Bool {
+        if waitsForDrive { return true }
         guard let problem = store.folderProblems[folderId] else { return false }
         if store.folders[folderId] == nil { return true }
         if case .family = problem { return children.isEmpty }
@@ -501,7 +505,7 @@ struct FolderView: View {
 
     @ViewBuilder private var problemState: some View {
         switch store.folderProblems[folderId] {
-        case .failed where store.waitsForDrive(folderId):
+        case _ where waitsForDrive:
             UnloadedView()
         case .failed:
             // No reason given: without a connection it is `.notOnPhone`, and this may be a folder deleted, or access ended.

@@ -400,6 +400,21 @@ import Testing
         #expect(elsewhere)
     }
 
+    /*
+     * The Trash is being read as the server refuses the drive, and what was shown of it goes. The read lands after: it shows
+     * nothing, and the one asked for once the drive is served again does. Fails if the refused drive's rows come back.
+     */
+    @Test func aListingOutAsItsListWasTakenAwayShowsNothing() {
+        var order = ListingOrder()
+        let out = order.begin()
+        order.close("trash")
+        let late = order.admits(out, of: "trash")
+        #expect(!late)
+        let again = order.begin()
+        let shows = order.admits(again, of: "trash")
+        #expect(shows)
+    }
+
     @Test func aTrustChangeDropsEveryFamilysVerdictsAndHoldsBackWhatBeganBefore() {
         var book = FamilyVerdictBook()
         let ref = NodeRef(workspaceId: ws, nodeId: node.id)

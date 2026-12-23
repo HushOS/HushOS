@@ -113,6 +113,34 @@ extension OnFakeDrive {
     }
 
     /*
+     * The server refuses the drive while A and B are open, and A is trashed on another device before it serves the drive again.
+     * The listings the refusal stopped are owed, and the pull that answers puts B back and finds A gone, though the catalogue
+     * lists what A holds. Fails if either stays unlisted, or if a folder in the trash is shown, to be moved into again.
+     */
+    @Test func aRefusedDrivesFoldersComeBackOnlyWhereTheyStillLive() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await CatalogueFeedTests().vault(feed)
+        #expect(await vault.buildCatalogue())
+        feed.refusal = 404
+        let refused = await #expect(throws: DriveAPIError.self) { try await vault.sync() }
+        #expect(DriveAPIError.refusesDrive(try #require(refused)))
+        var owed = OwedListings()
+        var order = ListingOrder()
+        for id in [server.a, server.b] { owed.interrupted(id, shown: false) }
+        feed.trash(server.a, at: 7)
+        feed.refusal = nil
+        _ = try #require(try await vault.sync())
+        #expect(try await vault.contents(of: server.a).items.map(\.id) == [server.f])
+        var shown: [String: [String]] = [:]
+        for folder in FolderRelist.after([], shown: [:], owed: owed, drive: { _ in server.workspace }) {
+            shown[folder.id] = owed.answered(folder, await vault.relist(folder), ticket: order.begin(), in: &order)?.items.map(\.id)
+        }
+        #expect(shown == [server.b: [server.g]])
+        #expect(owed.ids == [server.b])
+    }
+
+    /*
      * A folder inside a share, whose row no screen has, is owed its first listing. The screens can't say its drive; the vault,
      * which opened it through the share, can: listed there, and shown. Out of reach it stays owed. Fails if it is looked for
      * in one's own drive, where it never is, and listed at every pull for good.
