@@ -6739,13 +6739,16 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     }
     /*
      * This item's key change, taken up again as the server names it now. Null when it runs no more:
-     * another tab or device finished it, and starting over would re-key everything once more.
+     * another tab or device finished it, and starting over would re-key everything once more. For
+     * this account's own drive alone: an item of another, a family folder's say, is refused, since
+     * the own drive's answer would call its change finished.
      */
-    async function resumeRotationOf(nodeId: string) {
+    async function resumeRotationOf(workspaceId: string, nodeId: string) {
         // A drive the server refused meanwhile is confirmed first.
         await ready();
         const served = await api.workspace();
-        if (workspace?.workspaceId !== served.workspaceId) throw new Error('Open Drive first.');
+        if (workspace?.workspaceId !== workspaceId || served.workspaceId !== workspaceId)
+            throw new Error('Open Drive first.');
         workspace = { ...workspace, rotation: served.rotation };
         return served.rotation?.nodeId === nodeId ? resumeRotation() : null;
     }

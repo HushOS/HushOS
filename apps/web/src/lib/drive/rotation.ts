@@ -84,7 +84,9 @@ function again(change: KeyChange) {
     return folderWalkLock(change.workspaceId, async () => {
         // Locked, or someone else's by now, while another tab was walking.
         if (!change.stands()) throw new Error('Unlock your account first.');
-        return change.held() ? driveClient.resumeRotationOf(change.nodeId) : change.work();
+        return change.held()
+            ? driveClient.resumeRotationOf(change.workspaceId, change.nodeId)
+            : change.work();
     });
 }
 

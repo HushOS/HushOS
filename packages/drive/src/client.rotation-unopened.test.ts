@@ -994,7 +994,9 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         await (await browser(await unlocked())).client.resumeRotation();
         const target = await lastTarget();
         requests.length = 0;
-        expect(await client.resumeRotationOf(shared.id)).toBeNull();
+        // An item of another drive isn't called finished on the word of this one.
+        await expect(client.resumeRotationOf(editor.workspaceId, shared.id)).rejects.toThrow();
+        expect(await client.resumeRotationOf(owner.workspaceId, shared.id)).toBeNull();
         expect(requests).toEqual([]);
         expect(await lastTarget()).toBe(target);
     });
@@ -1010,10 +1012,12 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         api.workspace = async () => (served ? ask() : refuse());
         api.changes = refuse;
         await client.buildCatalogue(owner.workspaceId).catch(() => {});
-        await expect(client.resumeRotationOf(shared.id)).rejects.toThrow('Not found.');
+        await expect(client.resumeRotationOf(owner.workspaceId, shared.id)).rejects.toThrow(
+            'Not found.',
+        );
         expect(await running()).not.toBeNull();
         served = true;
-        await client.resumeRotationOf(shared.id);
+        await client.resumeRotationOf(owner.workspaceId, shared.id);
         expect(await running()).toBeNull();
         expect(await rekeyed(shared, plans)).toEqual(['Project', 'Plans']);
     });

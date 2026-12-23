@@ -33,7 +33,7 @@ const clients = vi.hoisted(() => ({
         pendingRotation: (): { nodeId: string } | null => null,
         resumeRotation: async (): Promise<unknown> => null,
         /* As the client's: what the server names now, or nothing when it runs no more. */
-        resumeRotationOf: async (id: string): Promise<unknown> =>
+        resumeRotationOf: async (_workspaceId: string, id: string): Promise<unknown> =>
             clients.personal.pendingRotation()?.nodeId === id
                 ? clients.personal.resumeRotation()
                 : null,
