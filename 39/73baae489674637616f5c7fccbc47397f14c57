@@ -1,0 +1,19 @@
+packages/db/src/record-signatures.test.ts
+  s_ea1dbd32e65730::t_849524cd75712b 1-181
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3973baae489674637616f5c7fccbc47397f14c57",
+  "prompts": {},
+  "sessions": {
+    "s_ea1dbd32e65730": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a16b-3b97-7c41-9d96-8023aea34b30",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
