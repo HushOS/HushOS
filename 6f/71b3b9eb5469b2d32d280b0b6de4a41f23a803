@@ -1,0 +1,97 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/FamilyWalkWork.kt
+  s_4677cab5ae2f49::t_40fdcaae8c7f32 150-151
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyShares.kt
+  s_4677cab5ae2f49::t_1afecc2312d94d 1117,1137-1138
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_568a2f76304f87 223-224
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyWalks.kt
+  s_4677cab5ae2f49::t_0abb8613aca4b8 52-55,71,116-119,196,198,201-203,211,218,226-228,309,317,458
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Looks.kt
+  s_4677cab5ae2f49::t_f169713dfaf90d 42-43,54-59,287-288,308-310
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Rotation.kt
+  s_4677cab5ae2f49::t_b8742c6bff5f19 187,203-205,207-209,211-215,217-228,473,490,674,719
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_524264f463902f 3749
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/StopWords.kt
+  s_4677cab5ae2f49::t_86b11dd7175708 23
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_4677cab5ae2f49::t_f7af01030dcce7 388-389
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_fa10dd602abb4b 1973-1976,2009
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/DamagedItemTest.kt
+  s_4677cab5ae2f49::t_b9b3f33a29a58d 610-611,614,617,619,647-662,683-686,688
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/LooksTest.kt
+  s_4677cab5ae2f49::t_4bc9ee5d532fa5 98,101,107,450-457
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/UpdateFinishesTest.kt
+  s_4677cab5ae2f49::t_3ea9452c71b36b 1-23
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/StopWordsTest.kt
+  s_4677cab5ae2f49::t_3d3d112d1f6123 36-38
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_265e273f395233 525-526,2589-2590,2705
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_c50cb9ea9c3146 912-913,952-955,1443
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyPolicies.swift
+  s_4677cab5ae2f49::t_fe23ba797f6af2 221,238-241
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_ff00640c5e8d8d 63,68,335-336
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyWalkWork.swift
+  s_4677cab5ae2f49::t_e07b9390fb0280 139,152-153
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyWalks.swift
+  s_4677cab5ae2f49::t_f580febe7e4c38 31-32,54-57,165-167,172-176,274,289,325,369,608
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/RotationsOwed.swift
+  s_4677cab5ae2f49::t_bc89a2022c0fac 202,207,213-214,257-258,270,295,299-302,319-322
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Looks.swift
+  s_4677cab5ae2f49::t_8a4d8d72e95d07 21-22,42-48,102-103,171-182,358-360,371
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Rotation.swift
+  s_4677cab5ae2f49::t_195cafda1ab176 164-170,172-174,176-180,182,729,734,966,1011
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/DamagedItemTests.swift
+  s_4677cab5ae2f49::t_37144e12b06753 217-218,220
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyWalkTests.swift
+  s_4677cab5ae2f49::t_32cae762707a85 120-121,137-142,144-146
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/LooksTests.swift
+  s_4677cab5ae2f49::t_0f86c8192a502a 59-70,72-73,75,83,91,97-98,464-471
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/OwedWritesTests.swift
+  s_4677cab5ae2f49::t_bc042044aa732d 460-470,587-590
+apps/web/src/components/drive/frozen-line.test.tsx
+  s_4677cab5ae2f49::t_b2baef606197e5 114-117
+apps/web/src/components/drive/frozen-line.tsx
+  s_4677cab5ae2f49::t_a8270d5cb12e6b 70-77
+apps/web/src/components/families/key-changes.tsx
+  s_4677cab5ae2f49::t_0d2951b8a100a7 13,41-48,95-97
+apps/web/src/lib/families/spaces.ts
+  s_4677cab5ae2f49::t_15571f55f372f4 487-488,490
+apps/web/src/lib/groups/walks.test.ts
+  s_4677cab5ae2f49::t_91283a0b6e3922 2,411,450-476,654
+apps/web/src/lib/groups/walks.ts
+  s_4677cab5ae2f49::t_7f5097f7206244 148-150,152,233,243,357-360,418-419,465-467,487-488,518-524,561
+crates/hushos-core/fixtures/update-finishes-cases.json
+  s_4677cab5ae2f49::t_23ecb60e9b6c02 1-57
+docs/drive-design.md
+  s_4677cab5ae2f49::t_0d4c74049201f9 1642
+packages/drive/src/client.rotation-unopened.test.ts
+  s_4677cab5ae2f49::t_4872541948dd66 525,528,534,540,557,561,566,569-583,585-597
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_529243bb193135 95,3907,3918,3945,4046-4048,4054-4055,5594-5595,6030-6040,6081,6137,6431-6432,6517,6522-6528
+packages/drive/src/kept.ts
+  s_4677cab5ae2f49::t_fa093f46128203 71-73
+packages/drive/src/walk-pages.test.ts
+  s_4677cab5ae2f49::t_cc06c304f7a620 1-21
+packages/drive/src/walk-pages.ts
+  s_4677cab5ae2f49::t_d0778397884a15 33-49,136,141,147,149
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6f71b3b9eb5469b2d32d280b0b6de4a41f23a803",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
