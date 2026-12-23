@@ -32,7 +32,6 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.ReportProblem
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -86,6 +85,7 @@ import com.hushos.app.data.account.TwoStepFlow
 import com.hushos.app.data.account.TwoStepStatus
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.BrandQr
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.NoKeyboardLearning
 import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.drive.SheetRow

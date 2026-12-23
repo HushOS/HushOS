@@ -44,7 +44,6 @@ import androidx.compose.material.icons.outlined.PhotoSizeSelectLarge
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -106,6 +105,7 @@ import com.hushos.app.data.transfers.VaultSaveWriter
 import com.hushos.app.data.transfers.toolReader
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.sharing.sharingNow
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.DestinationBar

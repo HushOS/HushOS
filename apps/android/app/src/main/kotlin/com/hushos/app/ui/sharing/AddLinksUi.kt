@@ -31,7 +31,6 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -74,6 +73,7 @@ import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.TitledAddLink
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.AlpineChip
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.FieldLabel
 import com.hushos.app.ui.SensitiveClipboard
 import com.hushos.app.ui.Sheet

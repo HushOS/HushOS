@@ -1116,7 +1116,7 @@ fun TextEditorScreen(edit: TextEdit, close: () -> Unit, marks: @Composable (Open
                         CircularProgressIndicator(color = alpine.primary)
                     }
                     TextEdit.Phase.Failed -> EmptyState(EditorWords.FAILED, modifier = Modifier.padding(top = 96.dp)) {
-                        androidx.compose.material3.Button(onClick = { edit.load() }) { Text(EditorWords.TRY_AGAIN) }
+                        com.hushos.app.ui.Button(onClick = { edit.load() }) { Text(EditorWords.TRY_AGAIN) }
                     }
                     is TextEdit.Phase.ReadOnly -> {
                         if (edit.previewTooLong && !side) Note(EditorWords.PREVIEW_TOO_LONG)

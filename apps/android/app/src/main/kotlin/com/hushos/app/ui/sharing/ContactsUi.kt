@@ -22,7 +22,6 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +60,7 @@ import com.hushos.app.data.trust.Lookup
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.data.trust.firstNameOf
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.SecondButton
 import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.drive.DriveViewModel
