@@ -200,7 +200,7 @@ struct NodeMenu: View {
                 }
             } else {
                 if can.open {
-                    Button("Open in…", systemImage: "arrow.up.forward.app") { OpenIn.present(item, store: store) }
+                    Button("Open in another app", systemImage: "arrow.up.forward.app") { OpenIn.present(item, store: store) }
                     Button("Send a copy", systemImage: "square.and.arrow.up") { action = .sendCopy(item) }
                 }
                 if can.keepOffline { KeepItems(item: item, store: store) }
@@ -544,9 +544,9 @@ enum TagColour {
 }
 
 /*
- * Open in…: the decrypted copy handed to an app that opens its type (Excel, Numbers, Pages,
+ * Open in another app: the decrypted copy handed to an app that opens its type (Excel, Numbers, Pages,
  * a PDF reader), from the system's own list, so a file can be edited where it belongs.
- * QuickLook stays the tap; this is the way out when previewing isn't enough.
+ * The viewer stays the tap; this is the way out when previewing isn't enough.
  */
 @MainActor
 enum OpenIn {
@@ -559,7 +559,7 @@ enum OpenIn {
             // The row the copy is of: a newer version may have come down instead (a replacement can rename or retype it).
             var item = item
             do { file = try await store.fetch(item, adopted: { item = $0 }) } catch {
-                store.notify("Couldn’t open “\(item.name)”. Check your connection and try again.")
+                if let words = ErrorWords.say(error, otherwise: "Try again.") { store.notify("Couldn’t open “\(item.name)”. " + words) }
                 return
             }
             let interaction = UIDocumentInteractionController(url: file)

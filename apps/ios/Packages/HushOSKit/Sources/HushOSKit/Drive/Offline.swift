@@ -706,6 +706,11 @@ extension Vault {
         await goneByItself(NodeRef(workspaceId: folder.workspaceId, nodeId: folder.id), isFolder: true)
     }
 
+    /* Whether the server says that no share reaches this item any more: it is shared further up as well, or was, and only it knows. */
+    public func sharedItemGone(_ ref: NodeRef, isFolder: Bool) async -> Bool {
+        await goneByItself(ref, isFolder: isFolder)
+    }
+
     /*
      * The files kept on their own out of a share that ended while its owner still shares something else: their workspace
      * alone doesn't tell. One shared by itself stands while `roots`, the shares the server just listed, names it; one from

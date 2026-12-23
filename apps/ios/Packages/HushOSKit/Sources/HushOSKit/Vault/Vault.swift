@@ -1281,6 +1281,22 @@ public actor Vault {
         return .live(row)
     }
 
+    /*
+     * Which of `items` are one of `roots` (what the server just listed as shared with this account) or in one, by the rows
+     * held here. One whose folders aren't known here isn't among them.
+     */
+    public func within(_ roots: Set<NodeRef>, _ items: Set<NodeRef>) -> Set<NodeRef> {
+        items.filter { item in
+            var cursor = item
+            for _ in 0 ..< 256 {
+                if roots.contains(cursor) { return true }
+                guard let above = opened[cursor]?.node.parentId else { return false }
+                cursor = NodeRef(workspaceId: item.workspaceId, nodeId: above)
+            }
+            return false
+        }
+    }
+
     enum NearestFolder { case held(Opened), trashed, gone, unknown }
 
     /*

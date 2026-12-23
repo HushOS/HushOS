@@ -1335,13 +1335,14 @@ function TextPreview({
         readAll(reader, limit, (value) => active && setProgress(value))
             .then(({ bytes, truncated }) => {
                 if (!active) return;
-                if (unsure && !looksLikeText(bytes)) {
+                // UTF-16 with a byte order mark reads as itself; anything else as UTF-8.
+                const text = viewText(bytes);
+                // A zero character is never text, whatever the name says.
+                if (text.includes('\0') || (unsure && !looksLikeText(bytes))) {
                     setState({ binary: true });
                     setError(null);
                     return;
                 }
-                // UTF-16 with a byte order mark reads as itself; anything else as UTF-8.
-                const text = viewText(bytes);
                 if (versionId)
                     rememberPreview(versionId, {
                         kind: 'text',

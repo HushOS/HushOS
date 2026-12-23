@@ -78,27 +78,31 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /*
- * A Markdown file opened in the app: its name, the decrypted copy, its type for Open with, and the item and workspace
+ * A Markdown file opened in the app: its name, the decrypted copy, its type for another app, and the item and workspace
  * it came from, so a family's clear-out (FamiliesModel.clear) closes it with the rest of what the family showed.
  */
 data class Reading(val name: String, val uri: Uri, val mime: String?, val node: String? = null, val workspace: String? = null, val older: Boolean = false)
 
 /*
- * A Markdown file, drawn as a document rather than handed to whichever app claims text: the
+ * A file read from a copy already here: text, code or a table (Reader) as the viewer shows them, one that turns out not
+ * to be text on to another app by itself; and Markdown, drawn as a document rather than handed to whichever app claims text: the
  * blocks MarkdownDocument reads (the web's rules: raw HTML dropped, links to http, https or mailto
  * only and only on a tap, images named and never fetched) in HushOS's type and colours. Text can
- * be selected; Open with hands the file to another app as before. iOS's MarkdownView draws the same.
+ * be selected; Open in another app hands the file on as before. iOS's MarkdownView draws the same.
  */
 @Composable
 fun MarkdownViewer(reading: Reading, close: () -> Unit, openElsewhere: () -> Unit) {
     val alpine = Alpine.colors
     val context = LocalContext.current
     var blocks by remember(reading.uri) { mutableStateOf<List<MdBlock>?>(null) }
+    var read by remember(reading.uri) { mutableStateOf<Reader.Shown?>(null) }
     LaunchedEffect(reading.uri) {
         // Read and parsed off the main thread: a long file shouldn't hold up the bar.
-        blocks = withContext(Dispatchers.IO) {
-            val text = runCatching { context.contentResolver.openInputStream(reading.uri)?.use { it.readBytes().decodeToString() } }.getOrNull()
-            MarkdownDocument.parse(text.orEmpty())
+        fun bytes() = runCatching { context.contentResolver.openInputStream(reading.uri)?.use { it.readBytes() } }.getOrNull()
+        if (MarkdownDocument.handles(reading.name, reading.mime)) blocks = withContext(Dispatchers.IO) { MarkdownDocument.parse(bytes()?.decodeToString().orEmpty()) }
+        else {
+            read = withContext(Dispatchers.IO) { bytes()?.let { Reader.read(reading.name, reading.mime, it) } }
+            if (read == null) openElsewhere()
         }
     }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
@@ -106,12 +110,12 @@ fun MarkdownViewer(reading: Reading, close: () -> Unit, openElsewhere: () -> Uni
             containerColor = alpine.ground,
             topBar = {
                 DestinationBar(reading.name, onBack = close) {
-                    IconButton(onClick = openElsewhere) { Icon(Icons.AutoMirrored.Outlined.OpenInNew, "Open with") }
+                    IconButton(onClick = openElsewhere) { Icon(Icons.AutoMirrored.Outlined.OpenInNew, com.hushos.app.ui.drive.OPEN_ELSEWHERE) }
                 }
             },
         ) { padding ->
             val shown = blocks
-            if (shown == null) {
+            read?.let { Box(Modifier.fillMaxSize().padding(padding)) { ReaderShown(it) } } ?: if (shown == null) {
                 Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
                     CircularProgressIndicator(color = alpine.primary, modifier = Modifier.padding(top = 48.dp))
                 }

@@ -50,6 +50,24 @@ object ShareCopies {
     /* A received share's copies, one folder per workspace (none for a workspace id that isn't a UUID). */
     fun folder(cache: File, workspaceId: String): File? =
         if (FamilyRecords.valid(workspaceId.lowercase())) File(cache, "opened/share/${workspaceId.lowercase()}") else null
+
+    /* An item in the workspace it is in. */
+    class Place private constructor(val workspaceId: String, val nodeId: String, private val key: String) {
+        constructor(workspaceId: String, nodeId: String) : this(workspaceId, nodeId, "${workspaceId.lowercase()}|${nodeId.lowercase()}")
+        override fun equals(other: Any?) = other is Place && other.key == key
+        override fun hashCode() = key.hashCode()
+    }
+
+    /* The received shares' items with an opened copy here: opened/share/<workspace>/<item>. */
+    fun opened(cache: File): Set<Place> = folders(cache).keys
+
+    /* Every opened copy of these items, gone (their share ended); of nothing else in their workspaces. */
+    fun forget(cache: File, items: Set<Place>) {
+        for ((item, folder) in folders(cache)) if (item in items) folder.deleteRecursively()
+    }
+
+    private fun folders(cache: File): Map<Place, File> =
+        File(cache, "opened/share").listFiles().orEmpty().flatMap { workspace -> workspace.listFiles().orEmpty().map { Place(workspace.name, it.name) to it } }.toMap()
 }
 
 object FamilyCopies {
