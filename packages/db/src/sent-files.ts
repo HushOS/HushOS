@@ -281,6 +281,19 @@ export async function finishReceiving(at: SentFileRow, storedSize: bigint | null
             return refuse('full');
         }
         const now = new Date();
+        /*
+         * Its moment is the link's last use, and later than the use before, whatever a clock says: an
+         * undo deletes what came by the moment its person was told of (undo-link.ts). The link keeps
+         * it when the files are gone from here. To the millisecond, as that moment is sent.
+         */
+        const [use] = await tx
+            .update(driveAddLinks)
+            .set({
+                lastUsedAt: sql`greatest(date_trunc('milliseconds', clock_timestamp()),
+                    ${driveAddLinks.lastUsedAt} + interval '1 millisecond')`,
+            })
+            .where(eq(driveAddLinks.id, link.id))
+            .returning({ at: driveAddLinks.lastUsedAt });
         await tx
             .update(driveObjects)
             .set({ status: 'ready', readyAt: now })
@@ -290,7 +303,7 @@ export async function finishReceiving(at: SentFileRow, storedSize: bigint | null
             .update(driveSentFiles)
             .set({
                 status: 'waiting',
-                receivedAt: now,
+                receivedAt: use!.at,
                 multipartId: null,
                 expiresAt: null,
                 completingAt: null,

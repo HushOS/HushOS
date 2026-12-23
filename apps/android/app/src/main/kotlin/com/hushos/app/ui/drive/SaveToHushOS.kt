@@ -367,7 +367,12 @@ private fun FolderPicker(model: SaveViewModel, onPick: (Places.Folder) -> Unit, 
             }
         }
         HorizontalDivider(color = alpine.divider)
-        Button(onClick = { onPick(here) }, modifier = Modifier.fillMaxWidth().padding(AlpineSpace.S6).height(56.dp)) { Text("Save here") }
+        Button(
+            // Not into a folder that couldn't be loaded; without a connection the save waits for one.
+            enabled = folders?.exceptionOrNull()?.let(Problems::offline) != false,
+            onClick = { onPick(here) },
+            modifier = Modifier.fillMaxWidth().padding(AlpineSpace.S6).height(56.dp),
+        ) { Text("Save here") }
     }
 }
 

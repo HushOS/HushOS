@@ -118,12 +118,12 @@ export function createMakersLinks(drive: {
     const addLinks = (folder: Pick<DriveNode, 'id' | 'workspaceId'>) =>
         api.addLinks(folder.workspaceId, folder.id);
     /* The titles of one's own links, in their order: '' for none, null for a link that doesn't open here. */
-    async function addLinkTitles(workspaceId: string, links: AddLinkView[]) {
+    async function addLinkTitles(links: { workspaceId: string; link: AddLinkView }[]) {
         if (!links.length) return [];
         const userId = await drive.keyholder(false);
         const { titles } = await rpc('driveAddLinkTitles', {
             userId,
-            links: links.map((link) => {
+            links: links.map(({ workspaceId, link }) => {
                 const { at, title } = makers(workspaceId, link);
                 return { ...at, title };
             }),
@@ -188,8 +188,8 @@ export function createMakersLinks(drive: {
     const stopAddLink = (workspaceId: string, linkId: string) =>
         drive.send(workspaceId, (server) => server.stopAddLink(workspaceId, linkId));
     /* Turns it off, deletes what waits and moves what is still the link's alone to the Trash. */
-    const undoAddLink = (workspaceId: string, linkId: string) =>
-        drive.send(workspaceId, (server) => server.undoAddLink(workspaceId, linkId));
+    const undoAddLink = (workspaceId: string, linkId: string, waitingUntil: string | null) =>
+        drive.send(workspaceId, (server) => server.undoAddLink(workspaceId, linkId, waitingUntil));
 
     /* A page of what waits in every drive, opened in the worker, which holds it until it is let go. */
     async function waitingFiles(after?: string) {

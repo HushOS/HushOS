@@ -49,6 +49,43 @@ export function describeLink(link: LinkView) {
         .join(' · ');
 }
 
+/* A few choices side by side, under their name. */
+export function Segments<T extends string>({
+    legend,
+    options,
+    value,
+    onChange,
+}: {
+    legend: string;
+    options: readonly { value: T; label: string }[];
+    value: T;
+    onChange: (value: T) => void;
+}) {
+    return (
+        <fieldset className="m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0">
+            <legend className="mb-1.5 text-[13px] font-semibold">{legend}</legend>
+            <div className="flex rounded-md border border-input bg-card p-0.5 max-sm:flex-wrap">
+                {options.map((option) => (
+                    <button
+                        key={option.value}
+                        type="button"
+                        aria-pressed={value === option.value}
+                        onClick={() => onChange(option.value)}
+                        className={cn(
+                            'flex h-9 min-w-0 flex-1 cursor-pointer items-center justify-center rounded-sm px-2 text-sm whitespace-nowrap outline-none max-sm:flex-auto max-sm:px-1.5 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring',
+                            value === option.value
+                                ? 'bg-accent font-semibold text-accent-foreground'
+                                : 'text-muted-foreground hover:text-foreground',
+                        )}
+                    >
+                        {option.label}
+                    </button>
+                ))}
+            </div>
+        </fieldset>
+    );
+}
+
 /*
  * Password and end date for one link. The password is typed into the link on this
  * device by whoever opens it; it never reaches the server. The end date keeps what
@@ -150,27 +187,7 @@ export function LinkOptionsForm({
                     </label>
                 )}
             </div>
-            <fieldset className="m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0">
-                <legend className="mb-1.5 text-[13px] font-semibold">Ends</legend>
-                <div className="flex rounded-md border border-input bg-card p-0.5">
-                    {options.map((option) => (
-                        <button
-                            key={option.value}
-                            type="button"
-                            aria-pressed={ends === option.value}
-                            onClick={() => setEnds(option.value)}
-                            className={cn(
-                                'flex h-9 min-w-0 flex-1 cursor-pointer items-center justify-center rounded-sm px-2 text-sm whitespace-nowrap outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring',
-                                ends === option.value
-                                    ? 'bg-accent font-semibold text-accent-foreground'
-                                    : 'text-muted-foreground hover:text-foreground',
-                            )}
-                        >
-                            {option.label}
-                        </button>
-                    ))}
-                </div>
-            </fieldset>
+            <Segments legend="Ends" options={options} value={ends} onChange={setEnds} />
             {error && (
                 <p role="alert" className="text-[13px] text-destructive">
                     {error}

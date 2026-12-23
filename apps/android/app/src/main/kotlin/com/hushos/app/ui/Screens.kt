@@ -292,7 +292,8 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
             // Clear of the control above it, as on iOS.
             val whole = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = AlpineSpace.S12)
             val problem = shown.problem
-            if (rows.isEmpty() && problem != null) EmptyState("The Trash couldn’t be opened", "$problem Nothing in it has been deleted.", modifier = whole) {
+            if (rows.isEmpty() && !shown.loaded && state.unloaded && place == TrashPlace.Mine) com.hushos.app.ui.UnloadedState(whole, again = model::loadAgain)
+            else if (rows.isEmpty() && problem != null) EmptyState("The Trash couldn’t be opened", "$problem Nothing in it has been deleted.", modifier = whole) {
                 androidx.compose.material3.FilledTonalButton(onClick = { model.refreshTrash(place, pulled = true) }) { Text("Try again") }
             } else if (rows.isEmpty() && shown.loaded && shown.list.isEmpty) EmptyState("Trash is empty", TrashWords.EMPTY, modifier = whole)
             else if (!shown.loaded) SkeletonRows(3)

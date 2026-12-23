@@ -15,7 +15,7 @@ import { FileMark } from '@/components/drive/file-mark';
 import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
 import { Brand } from '@/components/marks/brand';
 import { Cover } from '@/components/site/cover';
-import { SiteFooter } from '@/components/site/site-header';
+import { ShortFooter } from '@/components/site/site-header';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { toast } from '@/components/ui/toast';
@@ -153,7 +153,7 @@ function LinkPage() {
                         />
                     )}
                 </main>
-                <SiteFooter />
+                <ShortFooter />
             </div>
             {!opened && meta.data?.link.hasPassword && secret && <LinkPanel word="OPEN" />}
         </div>

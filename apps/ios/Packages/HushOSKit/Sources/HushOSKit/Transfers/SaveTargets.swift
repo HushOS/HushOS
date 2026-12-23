@@ -66,8 +66,14 @@ public struct SaveTargets: Sendable {
 
     /* `target`'s folders, for the picker: none in the trash, by name; a family folder's once its family is checked again. */
     public func folders(in target: Places.Folder) async throws -> [Opened] {
-        try await open(target).filter { $0.isFolder && $0.node.trashedAt == nil }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        do {
+            return try await open(target).filter { $0.isFolder && $0.node.trashedAt == nil }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        } catch let missing as DriveAPIError where target.family == nil {
+            // Your own folder not found: gone, or the server refuses the whole drive, which the drive itself says.
+            if case .notFound = missing { _ = try await vault.api.workspace() }
+            throw missing
+        }
     }
 
     /*

@@ -1023,6 +1023,7 @@ const READS: ReadonlySet<string> = new Set([
     'nodeLinks',
     'nodeShares',
     'kept',
+    'myAddLinks',
     'rekeysDue',
     'reportOperators',
     'shareChanges',
@@ -1314,9 +1315,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * against the keys this person trusts. Rows asked for through a link never
      * come here (`decorate`). Checking fails closed: without signers, or when
      * loading them or the check fails, every record is `unchecked`, never left
-     * unmarked. `sure`: throws instead where the check couldn't run, for a
-     * record signed again by what it says. `unchecked` is then what the check
-     * itself found, and would find again.
+     * unmarked. `sure`: throws instead where the check couldn't run or left a
+     * record out, for one signed again by what it says. `unchecked` is then
+     * what the check itself found, and would find again.
      */
     async function verify(nodes: NodeView[], sure = false) {
         const out = new Map<string, NodeIntegrity>();
@@ -1335,6 +1336,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 const version = node.currentVersion
                     ? result?.versions.find((v) => v.id === node.currentVersion!.id)
                     : undefined;
+                if (sure && (!result || (node.currentVersion && !version)))
+                    throw new Error(RECORD_UNSURE);
                 const rekeyed = {
                     metadata: rekeyNoteOf(
                         node.metadataRekey,
@@ -6803,9 +6806,22 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /* What this person shares out, nodes named, for managing in one place. */
     async function mySharing() {
         const mine = await sharedByMe();
+        const named = await nameShared([...mine.shares, ...mine.links].map(({ node }) => node));
+        return {
+            shares: mine.shares.map((share) => ({ ...share, node: named.get(share.node.id)! })),
+            links: mine.links.map((link) => ({ ...link, node: named.get(link.node.id)! })),
+        };
+    }
+    /* The live links this person made that let people add files, their folders named. They open nothing. */
+    async function myAddLinks() {
+        const { links } = await api.myAddLinks();
+        const named = await nameShared(links.map(({ node }) => node));
+        return links.map((link) => ({ ...link, node: named.get(link.node.id)! }));
+    }
+    async function nameShared(listed: NodeView[]) {
         const own = ownWorkspaceId();
         const nodes = new Map<string, NodeView>();
-        for (const entry of [...mine.shares, ...mine.links]) nodes.set(entry.node.id, entry.node);
+        for (const node of listed) nodes.set(node.id, node);
         // By the folder each is in: the first of a folder opens it, and the rest go by its keys.
         const folders = new Map<string, NodeView[]>();
         for (const node of nodes.values()) {
@@ -6840,10 +6856,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     for (const node of folder) await nameOf(node);
             }),
         );
-        return {
-            shares: mine.shares.map((share) => ({ ...share, node: named.get(share.node.id)! })),
-            links: mine.links.map((link) => ({ ...link, node: named.get(link.node.id)! })),
-        };
+        return named;
     }
 
     /* `trustGranters` for the shares of one listing: each answer gives its keys, or throws why not. */
@@ -7373,6 +7386,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         mountShares,
         openShare,
         mySharing,
+        myAddLinks,
         sharingNow,
         whoCanOpen,
         versionsNow,

@@ -258,11 +258,19 @@ class MemberIdentity(val userId: String, val identity: ServedKeys?, val links: L
     }
 
     companion object {
-        fun from(json: JSONObject) = MemberIdentity(
+        /*
+         * Null where the server didn't answer for them. Only an explicit null says the account is gone; a field left out
+         * or of another type is no answer.
+         */
+        fun from(json: JSONObject): MemberIdentity? =
+            if (json.has("identity") && json.isNull("identity")) MemberIdentity(json.getString("userId"), null, emptyList())
+            else try { served(json) } catch (_: org.json.JSONException) { null }
+
+        private fun served(json: JSONObject) = MemberIdentity(
             json.getString("userId"),
-            json.optJSONObject("identity")?.let { ServedKeys(it.getLong("keyVersion").toULong(), it.getString("encryptionPublicKey"), it.getString("signingPublicKey"),
+            json.getJSONObject("identity").let { ServedKeys(it.getLong("keyVersion").toULong(), it.getString("encryptionPublicKey"), it.getString("signingPublicKey"),
                 it.getString("mlDsaPublicKey"), it.getString("kemPublicKey")) },
-            json.optJSONArray("links").objects().map {
+            json.getJSONArray("links").let { links -> (0 until links.length()).map(links::getJSONObject) }.map {
                 SuccessionLink(it.getLong("oldKeyVersion").toULong(), it.getLong("newKeyVersion").toULong(), it.getString("oldEncryptionPublicKey"),
                     it.getString("oldSigningPublicKey"), it.getString("oldMlDsaPublicKey"), it.getString("newEncryptionPublicKey"), it.getString("newSigningPublicKey"),
                     it.getString("newMlDsaPublicKey"), it.getString("newKemPublicKey"), it.getString("signature"), if (it.isNull("consent")) null else it.optString("consent").ifEmpty { null })
@@ -388,7 +396,7 @@ class GroupsApi(private val session: Shared.Session) {
     /* 6, one page. */
     fun identities(groupId: String, after: String?): Pair<List<MemberIdentity>, String?> {
         val page = call("/groups/${id(groupId)}/identities" + (after?.let { "?after=" + URLEncoder.encode(it, "UTF-8") } ?: ""))
-        return page.getJSONArray("identities").objects().map(MemberIdentity::from) to (if (page.isNull("next")) null else page.optString("next").ifEmpty { null })
+        return page.getJSONArray("identities").objects().mapNotNull(MemberIdentity::from) to (if (page.isNull("next")) null else page.optString("next").ifEmpty { null })
     }
 
     /* 25: the areas of every family this account can open, by lowercase family id. */

@@ -729,6 +729,26 @@ describe('signatures', () => {
             }
     });
 
+    test('nothing is signed by a check that left a record out, and a listing shows it unchecked', async () => {
+        const version = { id: 'v1' } as NonNullable<NodeView['currentVersion']>;
+        const row = { ...node(A, ROOT), kind: 'file' as const, currentVersion: version };
+        const answers = {
+            nothing: [],
+            'another row': [{ id: ROOT, metadata: 'verified' as const, via: null, versions: [] }],
+            'no version': [{ id: A, metadata: 'verified' as const, via: null, versions: [] }],
+        };
+        for (const [what, answer] of Object.entries(answers)) {
+            const h = harness();
+            const client = createDriveClient(h.rpc, h.api, { verify: async () => answer });
+            await expect(client.checkNow([row]), what).rejects.toThrow('couldn’t check who wrote');
+            const [listed] = await client.openRows([row]);
+            expect(listed!.integrity, what).toMatchObject({
+                metadata: what === 'no version' ? 'verified' : 'unchecked',
+                version: 'unchecked',
+            });
+        }
+    });
+
     test('a rename re-signs as one’s own only metadata that verified', async () => {
         const h = harness();
         const client = createDriveClient(h.rpc, h.api, { signers: async () => ({}) });

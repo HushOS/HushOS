@@ -52,8 +52,8 @@ struct SignInView: View {
                 VStack(alignment: .leading, spacing: Alpine.Space.s6) {
                     VStack(alignment: .leading, spacing: 18) {
                         HStack {
-                            Image("BrandMark").resizable().frame(width: 60, height: 60)
-                                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous)).accessibilityHidden(true)
+                            Image("BrandMark").resizable().frame(width: 44, height: 44)
+                                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous)).accessibilityHidden(true)
                             Spacer()
                             gear
                         }

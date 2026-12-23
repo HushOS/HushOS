@@ -211,8 +211,25 @@ public struct MemberIdentity: Codable, Sendable {
         }
     }
     public let userId: String
+    /* Nil once their account is gone, which only an explicit null says. */
     public let identity: Identity?
     public let links: [Link]
+    /* Whether the server answered for them: their identity and its links, or that null. Anything else is no answer (`fetchIdentities`). */
+    let answered: Bool
+
+    private enum CodingKeys: String, CodingKey { case userId, identity, links }
+
+    public init(from decoder: Decoder) throws {
+        let row = try decoder.container(keyedBy: CodingKeys.self)
+        userId = try row.decode(String.self, forKey: .userId)
+        if row.contains(.identity), try row.decodeNil(forKey: .identity) {
+            (identity, links, answered) = (nil, [], true)
+        } else if let identity = try? row.decode(Identity.self, forKey: .identity), let links = try? row.decode([Link].self, forKey: .links) {
+            (self.identity, self.links, answered) = (identity, links, true)
+        } else {
+            (identity, links, answered) = (nil, [], false)
+        }
+    }
 
     /* As the core takes them into the member list; nil for an account that is gone, or keys served without their signature. */
     var memberKeys: MemberKeys? {

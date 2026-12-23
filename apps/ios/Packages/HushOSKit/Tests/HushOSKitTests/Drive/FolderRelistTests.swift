@@ -113,6 +113,77 @@ extension OnFakeDrive {
     }
 
     /*
+     * The server refuses the drive while A and B are open, and A is trashed on another device before it serves the drive again.
+     * The listings the refusal stopped are owed, and the pull that answers puts B back and finds A gone, though the catalogue
+     * lists what A holds. Fails if either stays unlisted, or if a folder in the trash is shown, to be moved into again.
+     */
+    @Test func aRefusedDrivesFoldersComeBackOnlyWhereTheyStillLive() async throws {
+        let suite = CatalogueFeedTests()
+        let drive = try await suite.openable()
+        let (feed, server) = (drive.feed, drive.feed.drive)
+        suite.answers(drive, refusedBy: nil)
+        let vault = try await suite.launched(drive)
+        #expect(await vault.buildCatalogue())
+        suite.answers(drive, refusedBy: "feed")
+        let refused = await #expect(throws: DriveAPIError.self) { try await vault.sync() }
+        #expect(DriveAPIError.refusesDrive(try #require(refused)))
+        var owed = OwedListings()
+        var order = ListingOrder()
+        for id in [server.a, server.b] { owed.interrupted(id, shown: false) }
+        feed.trash(server.a, at: 7)
+        suite.answers(drive, refusedBy: nil)
+        _ = try #require(try await vault.sync())
+        #expect(try await vault.contents(of: server.a).items.map(\.id) == [server.f])
+        var shown: [String: [String]] = [:]
+        for folder in FolderRelist.after([], shown: [:], owed: owed, drive: { _ in server.workspace }) {
+            shown[folder.id] = owed.answered(folder, await vault.relist(folder), ticket: order.begin(), in: &order)?.items.map(\.id)
+        }
+        #expect(shown == [server.b: [server.g]])
+        #expect(owed.ids == [server.b])
+    }
+
+    /*
+     * The drive goes between a pull and the read of its tags, which hears the refusal first. Fails if it is passed on as the
+     * server's own sentence, which the screens put in an alert, rather than as the drive's.
+     */
+    @Test func aRefusalTheTagsHearFirstIsTheDrives() async throws {
+        let suite = CatalogueFeedTests()
+        let drive = try await suite.openable()
+        let server = drive.feed.drive
+        suite.answers(drive, refusedBy: nil)
+        let vault = try await suite.launched(drive)
+        #expect(await vault.buildCatalogue())
+        let served = server.intercept
+        server.intercept = { method, parts, body in
+            if parts.contains("documents") { return (404, ["message": "This workspace does not exist.", "code": "not-found"]) }
+            return try served?(method, parts, body)
+        }
+        let refused = await #expect(throws: DriveAPIError.self) { try await vault.tags() }
+        #expect(DriveAPIError.refusesDrive(try #require(refused)))
+    }
+
+    /*
+     * Something in front of the server answers for the tags with a 404 of its own. Fails if that is taken for the server
+     * refusing the drive, which empties the Trash and takes every list off the screens.
+     */
+    @Test func aProxysPageIsNoRefusalOfTheDrive() async throws {
+        let suite = CatalogueFeedTests()
+        let drive = try await suite.openable()
+        let server = drive.feed.drive
+        suite.answers(drive, refusedBy: nil)
+        let vault = try await suite.launched(drive)
+        #expect(await vault.buildCatalogue())
+        let served = server.intercept
+        var asked = false
+        server.intercept = { method, parts, body in
+            if parts.contains("documents") { asked = true; return (404, ["message": "Not Found"]) }
+            return try served?(method, parts, body)
+        }
+        do { _ = try await vault.tags() } catch { #expect(!DriveAPIError.refusesDrive(error)) }
+        #expect(asked)
+    }
+
+    /*
      * A folder inside a share, whose row no screen has, is owed its first listing. The screens can't say its drive; the vault,
      * which opened it through the share, can: listed there, and shown. Out of reach it stays owed. Fails if it is looked for
      * in one's own drive, where it never is, and listed at every pull for good.
