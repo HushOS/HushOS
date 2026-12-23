@@ -1,0 +1,70 @@
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_05feb7e764f169 4049,4050-4051,4054,4059-4062
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_06d37e1937d290 1068-1070
+docs/drive-design.md
+  s_4677cab5ae2f49::t_5076b884be1359 1642,1643,1645-1648
+  s_4677cab5ae2f49::t_56ff2f76549a6b 1638
+apps/web/src/lib/api/key-change-refused.db.test.ts
+  s_4677cab5ae2f49::t_204e9646f5aff9 1-287,296-309,311-320,339-359,373-385
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/RotationTests.swift
+  s_4677cab5ae2f49::t_6515895b531d8e 438-439,1195-1199
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Looks.kt
+  s_4677cab5ae2f49::t_d9a335f4140cd3 42,300-301
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_52624803067bd3 885-895,5577-5582,6016-6023,6063-6065,6121,6412-6415,6500,6505-6506
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Rotation.swift
+  s_4677cab5ae2f49::t_5bec12d42f5e08 146-148,153-159,174-213,329-330,336,758,763-764,996,1041
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/DamagedItemTest.kt
+  s_4677cab5ae2f49::t_23f8a07d44f0f9 27,608-669
+apps/web/src/lib/drive/rotation.test.ts
+  s_4677cab5ae2f49::t_80e55743da1508 1-6,197-222
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyRotationStub.swift
+  s_4677cab5ae2f49::t_025de5b0537d22 50-51,446-449
+packages/drive/src/client.rotation-unopened.test.ts
+  s_4677cab5ae2f49::t_b3abf59d909b47 24,498-616
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/RotationsOwed.swift
+  s_4677cab5ae2f49::t_a888949bb807be 120-121,143-144,207,311
+apps/web/src/lib/drive/rotation.ts
+  s_4677cab5ae2f49::t_b7fda0fadecd82 2,122-124,131-137
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/DamagedItemTests.swift
+  s_4677cab5ae2f49::t_134737ae341dfc 216-237
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/StopWordsTest.kt
+  s_4677cab5ae2f49::t_bb3b11dfffac68 5,30-36
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyWalks.swift
+  s_4677cab5ae2f49::t_8ae50c63d1264f 52-53,261,274,277,313,357,595-596
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_587b165ea286f5 1719-1720
+packages/drive/src/walk-pages.ts
+  s_4677cab5ae2f49::t_99074e946aa309 39-42,60-61,82-83,127,132,138-141,143
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyWalkTests.swift
+  s_4677cab5ae2f49::t_068bda362a4500 118-141
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_9fe8a31d616fae 754-755,1324-1325
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Rotation.kt
+  s_4677cab5ae2f49::t_8c5d7f261af1c6 73-75,184-186,190-194,205-206,210-240,483-484,501-502,686,731
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Looks.swift
+  s_4677cab5ae2f49::t_6fab90f56b54a7 21,161-166
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/OwedWritesTests.swift
+  s_4677cab5ae2f49::t_0069b8f35e5e11 457-459,470,570,575
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyWalks.kt
+  s_4677cab5ae2f49::t_e42d6b23f2545a 10,114-117,298,306,334,448
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/StopWords.kt
+  s_4677cab5ae2f49::t_72b4970488ce80 6,23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "603dcd5933568b160883b5bd17b0895b86a5527e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
