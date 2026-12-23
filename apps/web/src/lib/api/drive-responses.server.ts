@@ -174,6 +174,8 @@ const linkFields = {
     useCount: t.Integer(),
     lastUsedAt: t.Nullable(t.String()),
     createdAt: t.String(),
+    /* The maker's private note, sealed, or null for none; served to its maker alone. */
+    noteEnvelope: t.Optional(t.Nullable(t.String())),
     sharedById: t.Optional(t.Nullable(t.String())),
     recordDigest: t.Optional(t.Nullable(t.String())),
     record: t.Optional(t.Nullable(shareRecord)),
@@ -693,6 +695,7 @@ export const capabilitiesResponse = t.Object({
     // Absent while off, so that an app from before them is told nothing new.
     identityV3: t.Optional(t.Literal(true)),
     filesV4: t.Optional(t.Literal(true)),
+    addLinks: t.Optional(t.Literal(true)),
 });
 
 /* POST /drive/workspaces/:id/epochs: the epochs reserved, both ends included. */
@@ -941,7 +944,7 @@ export const linkResponse = t.Object({
 });
 
 /* A link that lets people add files, as a member of the drive sees it (AddLinkView in api.ts). */
-const addLink = t.Object({
+const addLinkFields = {
     id: t.String(),
     nodeId: t.String(),
     madeById: t.String(),
@@ -963,7 +966,8 @@ const addLink = t.Object({
             bytes: t.String(),
         }),
     ),
-});
+};
+const addLink = t.Object(addLinkFields);
 /* POST /drive/nodes/:id/add-links and PATCH /drive/add-links/:id. */
 export const addLinkResponse = t.Object({ link: addLink });
 /* GET /drive/nodes/:id/add-links. */
@@ -977,8 +981,13 @@ export const addLinksResponse = t.Object({
             files: t.Integer(),
             changed: t.Integer(),
             waiting: t.Integer(),
+            waitingUntil: t.Nullable(t.String()),
         }),
     ),
+});
+/* GET /drive/add-links/mine: the caller's own, each with its folder. */
+export const myAddLinksResponse = t.Object({
+    links: t.Array(t.Object({ ...addLinkFields, node })),
 });
 /* POST /drive/add-links/:id/undo. */
 export const undoneResponse = t.Object({ trashed: t.Integer(), deleted: t.Integer() });
@@ -1065,8 +1074,9 @@ export const putDocumentResponse = t.Object({
 export const startRotationResponse = t.Object({ rotation });
 
 /*
- * POST /drive/nodes/:id/rotation/nodes: each node's outcome, in order. A reply holding
- * `bad-signature`, `unsupported` or `repair` is refused as an error instead; the type keeps them.
+ * POST /drive/nodes/:id/rotation/nodes: each node's outcome, in order. An `unsupported` one keeps
+ * the key it had and the others go on, but for one sent another new key (`againAt`). That,
+ * `bad-signature` and `repair` are an error for the whole request, whose data has the same list.
  */
 export const rotateNodesResponse = t.Object({
     results: t.Array(

@@ -163,7 +163,8 @@ class PasskeysTest {
         val appFirst = read(step(listOf("totp", "webauthn", "backup", "phrase")))
         assertEquals(listOf(StepMethod.TOTP, StepMethod.WEBAUTHN, StepMethod.BACKUP, StepMethod.PHRASE), appFirst.methods)
         assertEquals(StepMethod.TOTP, SignInStep(appFirst).shown)
-        assertEquals("Continue", SignInStep(appFirst).button(busy = false))
+        // The app's code has no button to press: its sixth digit sends it.
+        assertFalse(SignInStep(appFirst).pressable(busy = false))
         assertEquals(appFirst.methods, SignInStep(appFirst).methods)
         assertEquals(StepMethod.TOTP, StepUp(StepPurpose.PASSWORD).take(appFirst).shown)
         assertEquals(appFirst.methods, StepUp(StepPurpose.PASSWORD).take(appFirst).methods)
@@ -299,6 +300,33 @@ class PasskeysTest {
         assertEquals(challenge.methods, wrong.methods)
         assertEquals(StepMethod.WEBAUTHN, wrong.shown)
         assertNull(wrong.lost)
+    }
+
+    @Test
+    fun backGoesToTheListTheWayWasPickedInAlsoWhenItIsTheOneTheStepOpenedOn() {
+        fun SignInStep.pick(method: StepMethod) = typed(draft.copy(method = method))
+        val opened = SignInStep(read(step(listOf("totp", "backup", "phrase"))))
+        // Opened on the app: Back leaves the sign-in, and a code typed there changes nothing of that.
+        assertFalse(opened.typed(opened.draft.copy(totp = "123")).picked)
+        // A backup code, then the app again, each picked in the list: Back is the list, never the password.
+        val again = opened.pick(StepMethod.BACKUP).pick(StepMethod.TOTP)
+        assertEquals(StepMethod.TOTP, again.shown)
+        assertTrue(again.picked)
+        // The list is as it was then: opened over the backup code, with the app among the others.
+        val list = again.unpicked()
+        assertEquals(StepMethod.BACKUP, list.shown)
+        assertEquals(listOf(StepMethod.TOTP, StepMethod.PHRASE), list.others)
+        // A third way is picked over the second, and its list is the second's.
+        val third = list.pick(StepMethod.PHRASE)
+        assertEquals(StepMethod.BACKUP, third.unpicked().shown)
+        val first = third.unpicked().unpicked()
+        assertEquals(StepMethod.TOTP, first.shown)
+        assertFalse(first.picked)
+        // A way no longer offered is passed over: the server can't check backup codes, then the budget of both codes is spent.
+        val gone = third.after(StepOutcome.Again("Unavailable.", false, listOf(StepMethod.TOTP, StepMethod.PHRASE)), null)
+        assertEquals(StepMethod.TOTP, gone.unpicked().shown)
+        assertFalse(gone.unpicked().picked)
+        assertFalse(third.after(StepOutcome.Again("Too many wrong codes.", false, listOf(StepMethod.PHRASE)), null).picked)
     }
 
     @Test
@@ -641,55 +669,57 @@ class PasskeysTest {
         val day: (String?) -> String? = { iso -> iso?.let { "${it.substring(8, 10)} Nov" } }
         assertEquals("Added 14 Nov · Last used 14 Nov", read.keys[0].detail(day))
         assertEquals("Saved in a password manager · Added 14 Nov", read.keys[1].detail(day))
-        // The app's row says one fact: last used, or added when it never was, or nothing without a date.
-        assertEquals("Last used 14 Nov", read.keys[0].latest(day))
-        assertEquals("Added 14 Nov", read.keys[1].latest(day))
-        assertEquals("", older.app!!.latest(day))
         assertEquals("Saved in a password manager · Added 14 Nov · Last used 15 Nov", key("k", synced = true, used = "2026-11-15T08:00:00.000Z").detail(day))
         assertEquals("Security key", key("k", name = null).shownName)
     }
 
     @Test
-    fun theDefaultBadgeFollowsTheServersDefaultKindAndIsAChoiceOnlyWithBothKinds() {
+    fun whatIsAskedFirstFollowsTheServerAndIsOfferedOnlyWhileThereIsAChoice() {
         val keyDefault = status(key("k"), app, default = "webauthn")
-        assertTrue(keyDefault.isDefault("webauthn"))
-        assertFalse(keyDefault.isDefault("totp"))
-        assertTrue(keyDefault.canMakeDefault("totp"))
-        assertFalse(keyDefault.canMakeDefault("webauthn"))
+        assertTrue(keyDefault.asksFirst("webauthn"))
+        assertFalse(keyDefault.asksFirst("totp"))
+        assertTrue(keyDefault.canAskFirst("totp"))
+        assertFalse(keyDefault.canAskFirst("webauthn"))
         val appDefault = status(key("k"), app, default = "totp")
-        assertTrue(appDefault.isDefault("totp"))
-        assertFalse(appDefault.isDefault("webauthn"))
-        assertTrue(appDefault.canMakeDefault("webauthn"))
-        assertFalse(appDefault.canMakeDefault("totp"))
-        // One kind only: nothing to choose between, so neither a badge nor a button, whatever the default says.
-        for (one in listOf(status(key("k"), key("l"), default = "webauthn"), status(app, default = "totp"), status(default = null)))
-            for (kind in listOf("webauthn", "totp")) {
-                assertFalse(one.isDefault(kind))
-                assertFalse(one.canMakeDefault(kind))
-            }
+        assertTrue(appDefault.asksFirst("totp"))
+        assertFalse(appDefault.asksFirst("webauthn"))
+        assertTrue(appDefault.canAskFirst("webauthn"))
+        assertFalse(appDefault.canAskFirst("totp"))
+        assertEquals(listOf("Asked first", "Added"), listOf("webauthn", "totp").map(keyDefault::value))
+        // One kind: it is what is asked, whatever the server names, and there is nothing to choose.
+        for ((one, kind, other) in listOf(Triple(status(key("k"), key("l")), "webauthn", "totp"), Triple(status(app, default = "webauthn"), "totp", "webauthn"))) {
+            assertFalse(one.choosing)
+            assertEquals(listOf("Asked first", "Not added"), listOf(kind, other).map(one::value))
+            assertFalse(one.canAskFirst(kind) || one.canAskFirst(other))
+        }
+        // A default the account has no method of here (another device): neither is said to be first, and either can be.
+        val elsewhere = status(key("k"), app, default = "device")
+        for (kind in listOf("webauthn", "totp")) {
+            assertFalse(elsewhere.asksFirst(kind))
+            assertTrue(elsewhere.canAskFirst(kind))
+        }
+        // An app the server has paused says so, whatever is asked first.
+        assertEquals("Paused", appDefault.copy(totpFrozen = true).value("totp"))
         // What changing it says, by the kind it moved to.
-        assertEquals("Passkey or security key is now the default.", TwoStepStatus.defaultSaid("webauthn"))
-        assertEquals("Authenticator app is now the default.", TwoStepStatus.defaultSaid("totp"))
+        assertEquals("Passkey is now asked first", TwoStepStatus.firstSaid("webauthn"))
+        assertEquals("Authenticator app is now asked first", TwoStepStatus.firstSaid("totp"))
     }
 
     @Test
-    fun theLastMethodSaysTurnOffAndAnyOtherSaysRemove() {
+    fun onlyTheAccountsOneMethodIsTheLast() {
         val both = status(key("k"), app)
-        assertEquals("Remove", both.removeWords(both.keys.single()))
-        assertEquals("Remove", both.removeWords(app))
-        assertFalse(both.last(app))
+        assertFalse(both.last(app) || both.last(both.keys.single()))
         val two = status(key("k"), key("l"))
-        assertEquals(listOf("Remove", "Remove"), two.keys.map(two::removeWords))
+        assertFalse(two.keys.any(two::last))
         // The account's only method is not removed: turning it off is turning the step off, whichever kind it is.
         val onlyKey = status(key("k"))
-        assertEquals("Turn off", onlyKey.removeWords(onlyKey.keys.single()))
         assertTrue(onlyKey.last(onlyKey.keys.single()))
-        assertEquals("Turn off", status(app).removeWords(app))
+        assertTrue(status(app).last(app))
     }
 
     @Test
     fun theOnlyNotesUnderTheKeysSayWhyAddIsNotThere() {
-        val ten = "You have ten, the most an account can have."
+        val ten = "10, the most an account can have."
         // Add is there: nothing is said, with one key or several, synced or not, beside an app or not.
         assertEquals(emptyList<String>(), status().keyNotes(true))
         assertEquals(emptyList<String>(), status(app).keyNotes(true))
@@ -699,11 +729,6 @@ class PasskeysTest {
         val full = status(*(1..10).map { key("k$it") }.toTypedArray())
         assertEquals(listOf(ten), full.keyNotes(true))
         assertEquals(listOf(ten, StepWords.KEYS_IN_BROWSER), full.keyNotes(false))
-        // The Add row adds another once there is a key: it is never read as acting on the key above it.
-        assertEquals("Add", status().addKeyWords)
-        assertEquals("Add", status(app).addKeyWords)
-        assertEquals("Add another", status(key("k")).addKeyWords)
-        assertEquals("Add another", status(key("k"), key("l"), app).addKeyWords)
         // Ten is the limit: no Add from there, on any server; nine still has one.
         assertFalse(full.canAddKey(passkeys = true))
         assertTrue(status(*(1..9).map { key("k$it") }.toTypedArray()).canAddKey(passkeys = true))

@@ -52,8 +52,14 @@ export function ReportDialog({
                 {node && (
                     <ReportForm
                         key={node.id}
-                        node={node}
-                        via={via}
+                        title={`Report “${node.name}”`}
+                        opens={`If you report it, the people who run this HushOS can open ${
+                            node.kind === 'folder'
+                                ? 'this folder, everything in it and anything added later'
+                                : 'this file and its earlier versions'
+                        }.`}
+                        example="What you saw, and where inside it"
+                        send={(said) => fileReport(node, { ...said, via })}
                         signedIn={signedIn}
                         onDone={() => onOpenChange(false)}
                     />
@@ -63,14 +69,49 @@ export function ReportDialog({
     );
 }
 
+/* The page of a link that takes files: only its title goes with the report (docs/editable-links-design.md 7). */
+export function ReportPageDialog({
+    send,
+    signedIn,
+    open,
+    onOpenChange,
+}: {
+    send: (said: Said) => Promise<{ duplicate: boolean }>;
+    signedIn: boolean;
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+}) {
+    return (
+        <Dialog open={open} onOpenChange={onOpenChange}>
+            <DialogContent className="sm:max-w-[520px]">
+                <ReportForm
+                    title="Report this page"
+                    opens="If you report it, the people who run this HushOS can read the page’s title. They can’t open any files."
+                    example="What you saw"
+                    send={send}
+                    signedIn={signedIn}
+                    onDone={() => onOpenChange(false)}
+                />
+            </DialogContent>
+        </Dialog>
+    );
+}
+
+type Said = { category: ReportCategory; reason: string; reporterEmail: string | null };
+
 function ReportForm({
-    node,
-    via,
+    title,
+    opens,
+    example,
+    send,
     signedIn,
     onDone,
 }: {
-    node: DriveNode;
-    via: { link: string } | { share: true };
+    title: string;
+    /* What a report lets its readers open. */
+    opens: string;
+    example: string;
+    send: (said: Said) => Promise<{ duplicate: boolean }>;
     signedIn: boolean;
     onDone: () => void;
 }) {
@@ -86,10 +127,9 @@ function ReportForm({
         setPending(true);
         setError('');
         try {
-            const result = await fileReport(node, {
+            const result = await send({
                 category,
                 reason: reason.trim(),
-                via,
                 reporterEmail: signedIn ? null : email.trim() || null,
             });
             cue('success');
@@ -119,14 +159,8 @@ function ReportForm({
             className="contents"
         >
             <DialogHeader>
-                <DialogTitle>Report “{node.name}”</DialogTitle>
-                <DialogDescription>
-                    If you report it, the people who run this HushOS can open{' '}
-                    {node.kind === 'folder'
-                        ? 'this folder, everything in it and anything added later'
-                        : 'this file and its earlier versions'}
-                    .
-                </DialogDescription>
+                <DialogTitle>{title}</DialogTitle>
+                <DialogDescription>{opens}</DialogDescription>
             </DialogHeader>
             <div className="flex flex-col gap-1.5">
                 <label htmlFor={`${id}-category`} className="text-[13px] font-semibold">
@@ -162,7 +196,7 @@ function ReportForm({
                     value={reason}
                     maxLength={2000}
                     onChange={(event) => setReason(event.target.value)}
-                    placeholder="What you saw, and where inside it"
+                    placeholder={example}
                     className="min-h-24 text-[15px]"
                 />
             </div>

@@ -81,6 +81,17 @@ final class Mirror {
         try gate.perform { try writing { run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [key, json]) } }
     }
 
+    /* The same with `change` made to what is there, in one transaction: another process writes here too. */
+    func changeDocument(_ key: String, gate: FamilyCopyGate, _ change: (Data?) -> Data?) throws {
+        try gate.perform {
+            try writing {
+                let old = document(key)
+                guard let new = change(old), new != old else { return true }
+                return run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [key, new])
+            }
+        }
+    }
+
     /*
      * The workspace that opens the drive's rows. Not kept once the drive was refused, whichever process heard it, since the
      * answer was asked for: `asked` is `driveRefusals` from before that.

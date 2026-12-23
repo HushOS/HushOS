@@ -172,7 +172,7 @@ private fun words(error: Throwable): String = when (error) {
 }
 
 @Composable
-private fun SwitchRow(title: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(title: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     val alpine = Alpine.colors
     Row(
         Modifier.settingsRow(Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)),

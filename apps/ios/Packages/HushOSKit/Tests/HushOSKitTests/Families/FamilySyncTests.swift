@@ -1323,6 +1323,8 @@ final class FamilyServer: @unchecked Sendable {
     var members: [[String: Any]] = []
     /* Route 6 without the creator's identity: their account is gone (the folder's granter). */
     var granterGone = false
+    /* Route 6's row for the creator as a test changes it. */
+    var creatorRow: (@Sendable (inout [String: Any]) -> Void)?
     /* The member's self-grant as route 23 stored it, served back on route 25. */
     var selfGrant: [String: Any]?
     /* Route 25's grant envelope and route 6's granter key as something that doesn't decode. */
@@ -1689,6 +1691,7 @@ final class FamilyServer: @unchecked Sendable {
         case ("GET", "/api/groups/\(f.groupId)/identities"):
             var creator = identity(f.creator)
             if lock.withLock({ granterGone }) { creator["identity"] = NSNull() }
+            lock.withLock { creatorRow }?(&creator)
             if lock.withLock({ malformedGrant }), var keys = creator["identity"] as? [String: Any] {
                 keys["mlDsaPublicKey"] = "not base64url!"
                 creator["identity"] = keys
@@ -1753,6 +1756,21 @@ final class FamilyServer: @unchecked Sendable {
             let folders = (sent["folders"] as? [[String: Any]] ?? []).map { made($0, workspaceId: workspaceId, kind: "folder") }
             lock.withLock { for folder in folders { tree[folder.id] = folder } }
             return (200, ["nodes": folders.map(json)])
+        case ("POST", let rest) where rest.count == 3 && rest[0] == "nodes" && rest[2] == "copy":
+            // As the server's copyNode: a new file over the source's stored object, under the key it was sent.
+            return lock.withLock {
+                guard let source = tree[rest[1]]?.currentVersion, source.id == sent["sourceVersionId"] as? String, let node = sent["node"] as? [String: Any] else {
+                    return (409, ["code": "stale", "message": "This item changed."])
+                }
+                var version = VersionView(id: sent["versionId"] as? String ?? "", objectId: source.objectId, contentKeyEnvelope: sent["contentKeyEnvelope"] as? String ?? "",
+                                          status: "ready", contentSuite: source.contentSuite, chunkCount: source.chunkCount, contentNonce: source.contentNonce,
+                                          plaintextSize: nil, ciphertextSize: source.ciphertextSize, readyAt: "2026-10-19T10:00:00.000Z")
+                version.signer = Signer(id: family.member.userId)
+                version.signature = sent["versionSignature"] as? String
+                let copied = made(node, workspaceId: workspaceId, kind: "file", version: version)
+                tree[copied.id] = copied
+                return (200, ["node": json(copied)])
+            }
         case ("POST", let rest) where rest.count == 3 && rest[0] == "nodes":
             return lock.withLock {
                 guard let node = tree[rest[1]] else { return (404, ["message": "This item no longer exists."]) }
@@ -1760,8 +1778,10 @@ final class FamilyServer: @unchecked Sendable {
                 if rest[2] == "metadata", !metadataAnswers.isEmpty { return metadataAnswers.removeFirst() }
                 switch rest[2] {
                 case "metadata":
-                    changed = node.with(metadataVersion: node.metadataVersion + 1, metadataEnvelope: sent["metadataEnvelope"] as? String ?? "",
-                                        signature: sent["metadataSignature"] as? String)
+                    var written = node.with(metadataVersion: node.metadataVersion + 1, metadataEnvelope: sent["metadataEnvelope"] as? String ?? "",
+                                            signature: sent["metadataSignature"] as? String)
+                    written.metadataSigner = Signer(id: family.member.userId)
+                    changed = written
                 case "parent":
                     // As packages/db moveNode: a key of another epoch than the item's or the folder's now is refused.
                     if let named = (sent["keyEpoch"] as? NSNumber)?.uint64Value, named != node.keyEpoch || (sent["parentKeyEpoch"] as? NSNumber)?.uint64Value != tree[sent["parentId"] as? String ?? ""]?.keyEpoch {
@@ -1989,7 +2009,8 @@ extension NodeView {
         node.envelopeSuite = envelopeSuite
         node.metadataSigner = metadataSigner
         node.metadataSignature = signature ?? metadataSignature
-        node.metadataRekey = metadataRekey
+        // As packages/db renameNode: written anew, it keeps nothing of who wrote it before a key change.
+        node.metadataRekey = metadataEnvelope == nil ? metadataRekey : nil
         node.metadataUnopened = metadataEnvelope == nil ? metadataUnopened : nil
         // Set aside at its key's epoch: new keys end it.
         node.frozen = keyEpoch == nil ? frozen : nil

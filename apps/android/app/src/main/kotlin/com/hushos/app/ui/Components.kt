@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -249,6 +250,12 @@ fun PasteBar(text: String, reason: String?, onPaste: () -> Unit, onClear: () -> 
     }
 }
 
+/* In a list's place while the server refuses this account's drive (DriveState.unloaded), as in Home's when Recent couldn't be read. */
+@Composable
+fun UnloadedState(modifier: Modifier = Modifier, again: () -> Unit) = EmptyState("Couldn’t load your files", modifier = modifier) {
+    Button(onClick = again) { Text("Try again") }
+}
+
 /* An empty, failed or offline state: a short title, one line, and what to do. */
 @Composable
 fun EmptyState(title: String, body: String? = null, modifier: Modifier = Modifier, actions: (@Composable () -> Unit)? = null) {
@@ -358,18 +365,22 @@ fun DestinationBar(
     scrollBehavior: androidx.compose.material3.TopAppBarScrollBehavior? = null,
     /* A small mark before the title: a tag's dot. */
     leading: (@Composable () -> Unit)? = null,
+    /* What the page's thing is now, beside its title ("On"). */
+    badge: String? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val alpine = Alpine.colors
     androidx.compose.material3.TopAppBar(
         title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
                 leading?.let { Box(Modifier.padding(end = AlpineSpace.S2)) { it() } }
                 Text(
                     title, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     // Bold on a pushed page too, so it holds its own beside a tab's large title.
                     style = if (onBack == null) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                badge?.let { WordBadge(it, good = true, modifier = Modifier.padding(start = AlpineSpace.S2)) }
             }
         },
         navigationIcon = { onBack?.let { IconButton(onClick = it) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") } } },
@@ -381,6 +392,14 @@ fun DestinationBar(
         // Scrolling (or pulling to refresh) must not tint the bar: the screen stays one colour.
         colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = alpine.ground, scrolledContainerColor = alpine.ground),
     )
+}
+
+/* A word on its soft fill beside a name: "Easiest", or "On" in green (`good`). */
+@Composable
+fun WordBadge(text: String, modifier: Modifier = Modifier, good: Boolean = false) {
+    val alpine = Alpine.colors
+    Text(text, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = if (good) alpine.success else alpine.onTint, maxLines = 1,
+        modifier = modifier.background(if (good) alpine.successSoft else alpine.tint, androidx.compose.foundation.shape.RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
 }
 
 /* A plain meter, as the board draws storage: a rounded track and its filled part, no stop dot, no gap. */

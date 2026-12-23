@@ -385,7 +385,7 @@ Each covers the web, iPhone and Android, with the server, the core and the Mac w
 6. **Compare two versions:** images and text.
 7. **A manager's look at past keys a member's walk made** (section 4, "Not closed").
 
-**With the editable links note (#686).** PR 4 here brings the version rule, and PR 3 the batch restore that "Turn off and undo" uses. So its step 6, "Can edit", waits for both; "Can add files" waits for nothing here. `before_link_version`, undo itself and removing a single version after a report are its own. Its decision 8 and decision 5 here are one decision.
+**With the editable links note (#686).** PR 4 here brings the version rule, and PR 3 the batch restore that "Turn off and undo" uses. So "Can edit" (E1 to E6 there) waits for both; "Can add files" waits for nothing here. `before_link_version`, undo itself and removing a single version after a report are its own. Its decision 8 and decision 5 here are one decision.
 
 ## 12. Decided, 22 December 2026
 

@@ -590,6 +590,14 @@ public struct SaveRefused: Error, Equatable, WordedError {
 }
 
 /*
+ * A new version that takes something out of the file's record (a photo's place), while whom to trust with that record can't be
+ * asked. Refused before anything is sent: the record would go on saying it.
+ */
+public struct SaveUnchecked: Error, WordedError {
+    public var errorDescription: String? { SaveRuns.unchecked }
+}
+
+/*
  * Why a run stopped after it started, what its clean-up did, how many new versions had landed and were
  * kept, and how many may have (no answer to their abort, or still finishing: they may land yet).
  */
@@ -644,6 +652,7 @@ public enum SaveRuns {
     public static let noRoomShared = "\(sharedFull) Nothing was saved."
     public static let cancelled = "Cancelled. Nothing was saved."
     public static let failed = "This couldn’t be saved, so nothing was kept."
+    public static let unchecked = "Nothing was saved. Check your connection and try again."
     public static let unrecorded = "This device couldn’t keep a record of this save."
     /* A re-look (after a key change) or a begin that named another folder or workspace than the run's (the web's DESTINATION_CHANGED). */
     public static let destinationChanged = "This was going to a different folder than HushOS answered with, so nothing was uploaded."
@@ -703,6 +712,11 @@ public enum SaveRuns {
             : remains == .keptInTrash ? " \(changedInTrash)"
             : remains == .uncheckedInTrash ? " \(uncheckedInTrash)"
             : remains == .putBack ? " Some of it was put back from the Trash." : ""
+        let nothing = kept == 0 && uncertain == 0 && left.isEmpty
+        if failure == unchecked {
+            return nothing ? unchecked : words(reason, shared: shared, failure: "This couldn’t be saved. Check your connection and try again.",
+                                               kept: kept, uncertain: uncertain, remains: remains, held: held)
+        }
         let opening: String
         switch reason {
         case .cancelled: opening = "Cancelled."
@@ -710,7 +724,7 @@ public enum SaveRuns {
         case .signedOut: opening = "You signed out before this was saved."
         case .failed: opening = sentence(failure ?? "This couldn’t be saved.")
         }
-        if kept == 0, uncertain == 0, left.isEmpty { return reason == .failed && failure == nil ? failed : "\(opening) Nothing was saved." }
+        if nothing { return reason == .failed && failure == nil ? failed : "\(opening) Nothing was saved." }
         let versions = kept == 0 ? "" : kept == 1 ? " The new version saved before that was kept." : " The \(kept) new versions saved before that were kept."
         let maybe = uncertain == 0 ? ""
             : uncertain == 1 ? " \(kept == 0 ? "A" : "Another") new version may have been saved."
@@ -1190,7 +1204,7 @@ public enum SaveRuns {
     static func noAnswer(_ error: Error) -> Bool {
         switch error {
         // Refused before anything was sent (Vault.catchUpBeforeWriting): it can't have landed.
-        case is CatchingUp: return false
+        case is CatchingUp, is SaveUnchecked: return false
         case DriveAPIError.server(let status, _): return status == 0 || status >= 500 || status == 409
         case DriveAPIError.notAuthenticated, DriveAPIError.notFound, DriveAPIError.trashed, DriveAPIError.rotating, DriveAPIError.stale,
              DriveAPIError.conflicted, DriveAPIError.forbidden, DriveAPIError.held: return false

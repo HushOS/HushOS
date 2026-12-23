@@ -137,6 +137,9 @@ public struct ListingOrder: Sendable {
         shown[folder] = ticket
         return true
     }
+
+    /* What was shown of `folder` was taken away: no listing begun until now shows, only one begun after. */
+    public mutating func close(_ folder: String) { shown[folder] = begin() }
 }
 
 public struct FamilyVerdictBook: Sendable {

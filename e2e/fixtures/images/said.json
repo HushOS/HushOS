@@ -1,0 +1,74 @@
+{
+    "kinds": [
+        ["IMG_1.HEIC", "", "picture"],
+        ["IMG_1.heic", "image/heic", "picture"],
+        ["DSC_1.NEF", "", "picture"],
+        ["scan", "image/png", "picture"],
+        ["shot.dng", "application/octet-stream", "picture"],
+        ["icon.svg", "image/svg+xml", "picture"],
+        ["IMG_1.MOV", "video/quicktime", "video"],
+        ["clip.mp4", "", "video"],
+        ["CLIP.MTS", "video/mp2t", "video"],
+        ["film.mkv", "video/x-matroska", "video"],
+        ["notes.pdf", "application/pdf", "other"],
+        ["song.m4a", "audio/mp4", "other"],
+        ["notes.md", "text/markdown", "other"],
+        ["backup", "", "unknown"],
+        [".heic", "", "unknown"],
+        ["00001.ts", "video/mp2t", "unknown"]
+    ],
+    "files": [
+        {
+            "file": "edit/details/camera.jpg",
+            "taken": { "state": "local", "at": 1796055605000, "offsetMinutes": 60 },
+            "place": { "state": "at", "latitudeE6": 51507361, "longitudeE6": -127500 }
+        },
+        {
+            "file": "edit/details/camera.webp",
+            "taken": { "state": "local", "at": 1796055605000, "offsetMinutes": 60 },
+            "place": { "state": "at", "latitudeE6": 51507361, "longitudeE6": -127500 }
+        },
+        {
+            "file": "edit/photo.heic",
+            "taken": { "state": "unknown" },
+            "place": { "state": "at", "latitudeE6": 51507361, "longitudeE6": -127500 }
+        },
+        {
+            "file": "edit/location/plain.webp",
+            "taken": { "state": "unknown" },
+            "place": { "state": "none" }
+        },
+        {
+            "file": "edit/location/xmp-gps.jpg",
+            "taken": { "state": "unknown" },
+            "place": { "state": "unknown" }
+        }
+    ],
+    "blocks": [
+        {
+            "name": "a date alone",
+            "taken": { "state": "local-no-offset", "at": 1796055605000 },
+            "place": { "state": "none" }
+        },
+        {
+            "name": "only the digitized date",
+            "taken": { "state": "local", "at": 1796055605000, "offsetMinutes": -210 },
+            "place": { "state": "none" }
+        },
+        {
+            "name": "UTC written Z",
+            "taken": { "state": "local", "at": 1796055605000, "offsetMinutes": 0 },
+            "place": { "state": "none" }
+        },
+        {
+            "name": "a leap day",
+            "taken": { "state": "local-no-offset", "at": 1709164800000 },
+            "place": { "state": "none" }
+        },
+        {
+            "name": "coordinates in Tokyo's datum",
+            "taken": { "state": "unknown" },
+            "place": { "state": "unknown" }
+        }
+    ]
+}

@@ -1129,41 +1129,41 @@ class DeviceApprovalTest {
         // Off, and it can be turned on: only on a phone with a device key of its own to ask with.
         val off = status("", on = false, other = "true", approvers = laptop)
         assertTrue(off.showsDevice)
-        assertEquals("Off", off.deviceValue)
+        assertEquals("Off", off.value(TwoStepStatus.DEVICE))
+        assertNull(off.deviceNote)
         assertTrue(off.canTurnOnDevice(ownKey = true))
         assertFalse(off.canTurnOnDevice(ownKey = false))
-        // No other device could approve it: said, and nothing offered.
+        // No other device could approve it: what to do first is said, and nothing offered.
         val alone = status(appRow, other = "false")
-        assertEquals("Needs another device", alone.deviceValue)
+        assertEquals("Sign in again on another device first", alone.deviceNote)
         assertFalse(alone.canTurnOnDevice(ownKey = true))
         // A 1 is not a yes.
         assertNull(status("", on = false, other = "1").otherDevice)
-        // On: its only action is Turn off, whether or not it is the last method.
         val on = status("$appRow,$deviceRow", default = "totp", other = "true", approvers = laptop)
-        assertEquals("On", on.deviceValue)
+        assertEquals("On", on.value(TwoStepStatus.DEVICE))
+        assertNull(on.deviceNote)
         assertFalse(on.canTurnOnDevice(ownKey = true))
-        assertEquals("Turn off", on.removeWords(on.device!!))
-        assertEquals("Remove", on.removeWords(on.app!!))
         assertFalse(on.last(on.device!!))
         assertTrue(status(deviceRow, default = "device").let { it.last(it.device!!) })
     }
 
     @Test
-    fun theDefaultIsOfferedAmongWhateverKindsTheAccountHas() {
-        // One kind: nothing to choose.
+    fun askFirstIsOfferedAmongWhateverKindsTheAccountHas() {
+        // One kind: it is what is asked, and there is nothing to choose.
         val only = status(deviceRow, default = "device")
-        assertFalse(only.isDefault(TwoStepStatus.DEVICE))
-        assertFalse(only.canMakeDefault(TwoStepStatus.DEVICE))
-        // The app and another device: the badge on the default, Make default on the other, and never on a kind the account has none of.
+        assertTrue(only.asksFirst(TwoStepStatus.DEVICE))
+        assertFalse(only.choosing)
+        assertFalse(only.canAskFirst(TwoStepStatus.DEVICE))
+        // The app and another device: one is asked first and the other can be, and never a kind the account has none of.
         val two = status("$appRow,$deviceRow", default = "totp")
-        assertTrue(two.isDefault(TwoStepStatus.TOTP))
-        assertTrue(two.canMakeDefault(TwoStepStatus.DEVICE))
-        assertFalse(two.canMakeDefault(TwoStepStatus.TOTP))
-        assertFalse(two.canMakeDefault(TwoStepStatus.WEBAUTHN))
+        assertTrue(two.asksFirst(TwoStepStatus.TOTP))
+        assertTrue(two.canAskFirst(TwoStepStatus.DEVICE))
+        assertFalse(two.canAskFirst(TwoStepStatus.TOTP))
+        assertFalse(two.canAskFirst(TwoStepStatus.WEBAUTHN))
         val three = status("$keyRow,$appRow,$deviceRow", default = "device")
-        assertTrue(three.isDefault(TwoStepStatus.DEVICE))
-        assertTrue(three.canMakeDefault(TwoStepStatus.WEBAUTHN) && three.canMakeDefault(TwoStepStatus.TOTP))
-        assertEquals("Approve on another device is now the default.", TwoStepStatus.defaultSaid(TwoStepStatus.DEVICE))
+        assertTrue(three.asksFirst(TwoStepStatus.DEVICE))
+        assertTrue(three.canAskFirst(TwoStepStatus.WEBAUTHN) && three.canAskFirst(TwoStepStatus.TOTP))
+        assertEquals("Another device is now asked first", TwoStepStatus.firstSaid(TwoStepStatus.DEVICE))
         // The default is changed with the kind's own name, and no password.
         val session = serving { _, _, _ -> 200 to """{"defaultKind":"device"}""" }
         assertEquals("device", TwoStep.makeDefault(session, TwoStepStatus.DEVICE))
@@ -1294,7 +1294,6 @@ class DeviceApprovalTest {
         assertEquals("Approve on Unknown device", StepWords.approveOn(unnamed.shownName))
         assertEquals("Code on Maya’s Laptop", StepWords.codeOn(first.shownName))
         assertEquals("Code for your other device", StepWords.ASK_CODE)
-        assertEquals("All but this one and the one that approves. They’ll need to sign in again.", StepWords.OTHERS_BUT_APPROVER)
     }
 
     @Test

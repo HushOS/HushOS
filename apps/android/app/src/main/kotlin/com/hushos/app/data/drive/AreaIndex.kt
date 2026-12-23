@@ -1,5 +1,6 @@
 package com.hushos.app.data.drive
 
+import com.hushos.app.data.platform.FamilyMarks
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.familyEpoch
@@ -89,7 +90,10 @@ internal fun Vault.areaNow(workspaceId: String, groupId: String): AreaIndex = sy
  * longer names, last changed at or before where the feed now stands, was deleted for good and goes, marked gone, as its
  * tombstone would have had it (the catalogue's rule); one changed later can't be judged yet and stays.
  */
-private fun Vault.buildArea(workspaceId: String, groupId: String, previous: AreaIndex? = null): AreaIndex {
+private fun Vault.buildArea(workspaceId: String, groupId: String, previous: AreaIndex? = null): AreaIndex =
+    FamilyMarks.timed(FamilyMarks.INDEX, { index: AreaIndex -> "${index.ids.size} rows, ${index.pending.size} waiting" }) { readArea(workspaceId, groupId, previous) }
+
+private fun Vault.readArea(workspaceId: String, groupId: String, previous: AreaIndex?): AreaIndex {
     val index = AreaIndex(workspaceId, groupId, familyEpoch(workspaceId))
     val check = familyState.acceptedCheck(groupId)
     val latest = LinkedHashMap<String, NodeView>()

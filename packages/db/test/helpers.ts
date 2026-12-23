@@ -378,6 +378,41 @@ export async function storeTestIdentity(
     });
 }
 
+/* The person's keys replaced by `next`, vouched for by `link`'s signatures, as POST /identity/succession leaves it. */
+export async function replaceTestIdentity(
+    userId: string,
+    next: Parameters<typeof storeTestIdentity>[1],
+    link: { signature: string; consent?: string },
+) {
+    const b = (value: string) => Buffer.from(value, 'base64url');
+    const [current] = await db
+        .select()
+        .from(accountIdentities)
+        .where(eq(accountIdentities.userId, userId));
+    await db.insert(accountIdentityHistory).values({
+        ...current!,
+        replacedByKeyVersion: next.keyVersion,
+        newEncryptionPublicKey: b(next.encryptionPublicKey),
+        newSigningPublicKey: b(next.signingPublicKey),
+        newKemPublicKey: b(next.kemPublicKey),
+        newMlDsaPublicKey: b(next.mlDsaPublicKey),
+        successionSignature: b(link.signature),
+        ...(link.consent ? { successionConsent: b(link.consent) } : {}),
+    });
+    await db.delete(accountIdentities).where(eq(accountIdentities.userId, userId));
+    await storeTestIdentity(userId, next);
+}
+
+/* The person's keys made anew after a reset, with nothing kept of the ones before. */
+export async function resetTestIdentity(
+    userId: string,
+    next: Parameters<typeof storeTestIdentity>[1],
+) {
+    await db.delete(accountIdentityHistory).where(eq(accountIdentityHistory.userId, userId));
+    await db.delete(accountIdentities).where(eq(accountIdentities.userId, userId));
+    await storeTestIdentity(userId, next);
+}
+
 /*
  * A family's rows as the group domain leaves them, written directly: the group
  * (no rosters: nothing here reads them), its organizer and members as active

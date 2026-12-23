@@ -77,7 +77,9 @@ describe('family folder writers', () => {
     test('a pin from this person’s own words check reaches the worker with its origin as null, never missing', async () => {
         // Comparing words deletes the field (pinContact): the pin has no `trustedVia` at all.
         const pin = await v3Pin(SAM);
-        const [sam] = await groupWriters(context([{ userId: SAM, identity: true }]), GROUP, {
+        const {
+            writers: [sam],
+        } = await groupWriters(context([{ userId: SAM, identity: true }]), GROUP, {
             [SAM]: pin,
         });
         expect(sam!.pinned).not.toBeNull();
@@ -100,7 +102,7 @@ describe('family folder writers', () => {
                 served === SAM
                     ? { [SAM.toUpperCase()]: { ...pin, userId: SAM.toUpperCase() } }
                     : { [SAM]: pin };
-            const writers = await groupWriters(
+            const { writers } = await groupWriters(
                 context([{ userId: served, identity: true }]),
                 GROUP,
                 contacts,
@@ -120,7 +122,7 @@ describe('family folder writers', () => {
             { [SAM]: own, [SAM.toUpperCase()]: { ...word, userId: SAM.toUpperCase() } },
             { [SAM.toUpperCase()]: { ...word, userId: SAM.toUpperCase() }, [SAM]: own },
         ]) {
-            const writers = await groupWriters(
+            const { writers } = await groupWriters(
                 context([{ userId: SAM, identity: true }]),
                 GROUP,
                 contacts,
@@ -135,7 +137,9 @@ describe('family folder writers', () => {
     });
 
     test('a pin taken on a family’s word keeps that family as its origin', async () => {
-        const [sam] = await groupWriters(context([{ userId: SAM, identity: true }]), GROUP, {
+        const {
+            writers: [sam],
+        } = await groupWriters(context([{ userId: SAM, identity: true }]), GROUP, {
             [SAM]: await v3Pin(SAM, { trustedVia: GROUP }),
         });
         expect(sam!.pinned!.trustedVia).toBe(GROUP);
@@ -143,7 +147,9 @@ describe('family folder writers', () => {
 
     test('a first-seen pin (let in without words) reaches the worker as the family’s word, so other keys in their entry are a key conflict', async () => {
         const seen = { ...(await v3Pin(SAM)), fingerprint: '' };
-        const [sam] = await groupWriters(context([{ userId: SAM, identity: true }]), GROUP, {
+        const {
+            writers: [sam],
+        } = await groupWriters(context([{ userId: SAM, identity: true }]), GROUP, {
             [SAM]: seen,
         });
         expect(sam!.pinned).toEqual({
@@ -164,7 +170,7 @@ describe('family folder writers', () => {
             fingerprint: 'an older fingerprint',
         };
         const forged = await v3Pin(ANA, { fingerprint: v3.fingerprint });
-        const writers = await groupWriters(
+        const { writers } = await groupWriters(
             context([
                 { userId: SAM, identity: true },
                 { userId: ANA, identity: true },
@@ -180,19 +186,76 @@ describe('family folder writers', () => {
 
     test('what route 6 did not serve reads as not loaded, and contacts outside the family keep their personal keys', async () => {
         const outsider = await v3Pin(OUTSIDER);
-        const gone = await groupWriters(context([{ userId: ANA, identity: false }]), GROUP, {
-            [OUTSIDER]: outsider,
-        });
+        const { writers: gone, loaded } = await groupWriters(
+            context([{ userId: ANA, identity: false }]),
+            GROUP,
+            {
+                [OUTSIDER]: outsider,
+            },
+        );
+        // An answer, though it names no keys: they are gone, and asking again brings nothing.
+        expect(loaded).toBe(true);
         const ana = gone.find((writer) => writer.userId === ANA)!;
         expect(ana.served).toBeNull();
         expect(ana.links).toBeNull();
+        expect(ana.gone).toBe(true);
         const other = gone.find((writer) => writer.userId === OUTSIDER)!;
         expect(other).toMatchObject({ served: null, links: null });
+        // Only a member the server answered for is gone: someone outside the family, or one it left out, isn't.
+        expect(other.gone).toBeFalsy();
         expect(other.pinned!.trustedVia).toBeNull();
         expect(other.personal).toEqual({ current: outsider.signingPublicKey, retired: [] });
         // Route 6 down: no member is served, so none of their keys can be vouched for or retired.
-        const down = await groupWriters(context([], true), GROUP, { [SAM]: await v3Pin(SAM) });
+        const { writers: down, loaded: answered } = await groupWriters(context([], true), GROUP, {
+            [SAM]: await v3Pin(SAM),
+        });
+        expect(answered).toBe(false);
         expect(down).toHaveLength(1);
         expect(down[0]).toMatchObject({ userId: SAM, served: null, links: null });
+        expect(down[0]!.gone).toBeFalsy();
+        // Said wrongly once, it is right with the next answer.
+        const { writers: back } = await groupWriters(
+            context([{ userId: ANA, identity: true }]),
+            GROUP,
+            {},
+        );
+        expect(back[0]).toMatchObject({ userId: ANA, gone: false });
+        expect(back[0]!.served).not.toBeNull();
+    });
+
+    test('only an explicit null says an account is gone: anything else that is no identity waits', async () => {
+        const answer = async (change: (row: Record<string, unknown>) => void) => {
+            const ctx = context([
+                { userId: SAM, identity: true },
+                { userId: ANA, identity: true },
+            ]);
+            const { identities } = await ctx.api.identities(GROUP, null);
+            change(identities[1] as never);
+            ctx.api.identities = async () => ({ identities, next: null });
+            return groupWriters(ctx, GROUP, { [ANA]: await v3Pin(ANA) });
+        };
+        const nulled = await answer((row) => (row.identity = null));
+        expect(nulled.loaded).toBe(true);
+        expect(nulled.writers.find(({ userId }) => userId === ANA)!.gone).toBe(true);
+        const malformed: Record<string, (row: Record<string, unknown>) => void> = {
+            'left out': (row) => delete row.identity,
+            'a word': (row) => (row.identity = 'none'),
+            false: (row) => (row.identity = false),
+            'an empty object': (row) => (row.identity = {}),
+            'a key left out': (row) =>
+                delete (row.identity as Record<string, unknown>).mlDsaPublicKey,
+            'links left out': (row) => delete row.links,
+        };
+        for (const [what, change] of Object.entries(malformed)) {
+            const { writers, loaded } = await answer(change);
+            // Nothing is signed by it, and what they wrote waits as for someone never asked for.
+            expect(loaded, what).toBe(false);
+            const ana = writers.find(({ userId }) => userId === ANA)!;
+            expect(ana, what).toMatchObject({ served: null, links: null });
+            expect(ana.gone, what).toBeFalsy();
+            expect(ana.pinned, what).not.toBeNull();
+            // The others were answered for.
+            expect(writers.find(({ userId }) => userId === SAM)!.served, what).not.toBeNull();
+        }
     });
 });

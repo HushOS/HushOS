@@ -53,6 +53,19 @@ open class NotFound(message: String, val said: Boolean = false) : Exception(mess
  * answer, a proxy's page, an error of the server's and an app too old for it say nothing of the drive either.
  */
 fun refusesDrive(error: Throwable): Boolean = error is NotFound && error.said
+/* That refusal, thrown on (Vault.askingWorkspace, askingDrive): said as this account's files that didn't load, never as an item that is gone. */
+class DriveRefused : NotFound(SENTENCE, said = true) {
+    companion object { const val SENTENCE = "Couldn’t load your files. Try again." }
+}
+/*
+ * What `ask` reads of this account's drive itself (the workspace, its tags, its figures): a not-found there is the drive's,
+ * never an item's. Only the workspace and the feed let go of the copy kept here (`Vault.askingDrive`).
+ */
+internal fun <T> ofDrive(ask: () -> T): T = try {
+    ask()
+} catch (error: NotFound) {
+    throw if (refusesDrive(error)) DriveRefused() else error
+}
 /* A share or link this person may end that is ended already (404 `ended`): an earlier end landed and its answer was lost. */
 class AlreadyEnded(message: String) : NotFound(message)
 /* An old share whose person has a newer one for the same item (409 `conflict`): nothing ended, said in the server's words. */
@@ -952,8 +965,17 @@ class DriveApi(val session: Shared.Session) : RootApi {
         get("/uploads/$uploadId/parts" + q("workspaceId" to workspaceId, "from" to from.toString(), "count" to "64"))
             .getJSONArray("parts").objects().map { PartUrl(it.getInt("partNumber"), it.getString("url")) }
 
-    fun completeUpload(uploadId: String, workspaceId: String, parts: JSONArray): NodeView? =
-        write(workspaceId, "/uploads/$uploadId/complete", JSONObject().put("workspaceId", workspaceId).put("parts", parts)).optJSONObject("node")?.let(NodeView::from)
+    /* `name`: the file's record, put in with its version in one step (docs/drive-design.md, "Complete"). */
+    fun completeUpload(uploadId: String, workspaceId: String, parts: JSONArray, name: CompletedName? = null): NodeView? =
+        write(workspaceId, "/uploads/$uploadId/complete", JSONObject().put("workspaceId", workspaceId).put("parts", parts)
+            .apply { if (name != null) put("name", name.wire()) }).optJSONObject("node")?.let(NodeView::from)
+
+    /* A file's name record as it is put in with a new version: as a rename's (`rename`), over the one it was read at. */
+    data class CompletedName(val metadataVersion: ULong, val keyEpoch: ULong, val metadataEnvelope: String, val metadataSignature: String, val changeSeq: Int?) {
+        fun wire(): JSONObject = JSONObject().put("metadataVersion", metadataVersion.toLong()).put("keyEpoch", keyEpoch.toLong())
+            .put("metadataEnvelope", metadataEnvelope).put("metadataSignature", metadataSignature)
+            .apply { if (changeSeq != null) put("changeSeq", changeSeq) }
+    }
 
     /*
      * Releases an upload's reservation, saying exactly what the server's answer means (packages/drive/src/server.ts

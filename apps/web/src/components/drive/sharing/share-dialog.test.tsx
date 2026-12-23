@@ -1,7 +1,8 @@
 import { DriveApiError } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider, queryOptions } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { Pin } from '@/lib/trust/contacts';
@@ -55,6 +56,12 @@ const links = vi.fn(async (_node?: DriveNode): Promise<unknown[]> => []);
 const nodeShares = vi.fn(async (_node: DriveNode): Promise<unknown[]> => []);
 /* A family folder's item, and what this device may do there. */
 const FAMILY_WS = 'w-family';
+/* Whether that folder's family is known here yet, and who hears when it is. */
+const known = vi.hoisted(() => ({ family: true, watchers: new Set<() => void>() }));
+const familyKnown = () => {
+    known.family = true;
+    for (const heard of known.watchers) heard();
+};
 /* What the server says of the photo's versions: whether each is this person's to delete. */
 const versionsNow = vi.fn(async () => [{ mayDelete: true }]);
 const familyAccess = vi.fn((): { writable: boolean; waiting: boolean } | null => ({
@@ -85,6 +92,19 @@ const cleanForSharing = vi.fn(
         ...cleaned,
     }),
 );
+/* What the server can do, and links that let people add files (add-link.tsx). */
+const capabilities = vi.fn(async (): Promise<{ addLinks: boolean }> => ({ addLinks: false }));
+const storage = vi.fn(async (): Promise<unknown> => null);
+const family = vi.fn(async (): Promise<unknown> => null);
+const addLinks = vi.fn(async (): Promise<unknown> => ({ links: [], undo: [] }));
+const createAddLink = vi.fn(async (..._args: unknown[]) => ({
+    link: { id: 'made' },
+    token: 't',
+    secret: 's',
+}));
+const updateAddLink = vi.fn(async (..._args: unknown[]) => ({}));
+const stopAddLink = vi.fn(async (..._args: unknown[]) => {});
+const undoAddLink = vi.fn(async (..._args: unknown[]) => ({ trashed: 0, deleted: 1 }));
 vi.mock('@/lib/images/clean-copy', () => ({
     cleanForSharing: (...args: unknown[]) => cleanForSharing(...(args as [never, never])),
 }));
@@ -138,7 +158,9 @@ vi.mock('@/lib/drive/backup-here', () => ({
     calledBy: ({ contact, email }: { contact: string | null; email: string }) =>
         contact?.split(' ')[0] ?? email,
 }));
-vi.mock('@/components/drive/drive-shell', () => ({ useDrive: () => ({ userId: 'me' }) }));
+vi.mock('@/components/drive/drive-shell', () => ({
+    useDrive: () => ({ userId: 'me', workspaceId: 'w1' }),
+}));
 vi.mock('@/lib/trust/contacts', () => {
     class AccountChangedError extends Error {
         constructor(
@@ -190,12 +212,29 @@ vi.mock('@/lib/drive/drive', () => {
         createLink: (...args: unknown[]) => createLink(...(args as [DriveNode, unknown, Bound])),
         upgradeShares: async () => ({ resealed: 0, refused: 0 }),
         versionsNow: async () => versionsNow(),
+        addLinks: () => addLinks(),
+        addLinkTitles: async (own: unknown[]) => own.map(() => 'Photos from the lake'),
+        createAddLink: (...args: unknown[]) => createAddLink(...args),
+        updateAddLink: (...args: unknown[]) => updateAddLink(...args),
+        undoAddLink: (...args: unknown[]) => undoAddLink(...args),
+        stopAddLink: (...args: unknown[]) => stopAddLink(...args),
     };
     return {
         driveClient,
         // My files' own client: the sheet asks for the item's folder's (a family folder has its own).
         clientFor: () => driveClient,
-        groupOfSpace: (workspaceId: string) => (workspaceId === FAMILY_WS ? 'family-1' : null),
+        refuseChange: (workspaceId: string) =>
+            workspaceId === FAMILY_WS && known.family ? null : undefined,
+        onSpacesChanged: (heard: () => void) => {
+            known.watchers.add(heard);
+            return () => known.watchers.delete(heard);
+        },
+        myAddLinksQueryOptions: queryOptions({
+            queryKey: ['drive', 'mine', 'add'],
+            queryFn: async () => (await addLinks()) as never,
+        }),
+        groupOfSpace: (workspaceId: string) =>
+            workspaceId === FAMILY_WS && known.family ? 'family-1' : null,
         familyAccessOf: () => familyAccess(),
         mayShareNow: (node: unknown) => mayShareNow(node),
         familySpaceOf: () => ({ family: 'Okafor family', folder: 'Photos' }),
@@ -223,6 +262,7 @@ vi.mock('@/lib/drive/drive', () => {
         },
         formatDay: () => '3 Nov',
         formatWhen: () => 'today',
+        formatTime: () => '14:08',
     };
 });
 vi.mock('@/lib/drive/rotation', () => ({
@@ -236,17 +276,30 @@ vi.mock('@/lib/auth/session', () => ({
     }),
 }));
 vi.mock('@/lib/trust/integrity', () => ({ afterTrustChanged: vi.fn() }));
+vi.mock('@/lib/families/families-shell', () => ({
+    capabilitiesQueryOptions: queryOptions({
+        queryKey: ['capabilities'],
+        queryFn: () => capabilities(),
+    }),
+    canManage: (roles: string[]) => roles.includes('members'),
+    familyQueryOptions: (_userId: string, groupId: string) =>
+        queryOptions({ queryKey: ['family', groupId], queryFn: () => family() }),
+}));
+vi.mock('@/lib/billing/queries', () => ({
+    storageQueryOptions: queryOptions({ queryKey: ['storage'], queryFn: () => storage() }),
+}));
 vi.mock('@/lib/platform/sounds', () => ({ cue: vi.fn() }));
 const { alreadyOpened, ShareDialog } = await import('./share-dialog');
+const { useFolderAddLinks, useMyAddLinks } = await import('./add-link');
 
 function open(node: DriveNode = item, onOpenChange = vi.fn()) {
-    return render(
-        <QueryClientProvider
-            client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-        >
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const sheet = render(
+        <QueryClientProvider client={client}>
             <ShareDialog node={node} open onOpenChange={onOpenChange} />
         </QueryClientProvider>,
     );
+    return { ...sheet, client };
 }
 const dialogs = () => document.querySelectorAll('[role="dialog"], [role="alertdialog"]');
 
@@ -1396,6 +1449,309 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
                 'Everyone in Okafor family and Priya Nair could already have opened or kept it.',
             ),
         );
+    });
+});
+
+/* Links that let people add files (docs/editable-links-design.md 7 and 8), on a server that has them. */
+describe('links that let people add files', () => {
+    const inbox = {
+        ...item,
+        id: 'inbox',
+        name: 'Holiday',
+        kind: 'folder',
+        workspaceId: 'w1',
+        currentVersion: null,
+    } as unknown as DriveNode;
+    const theirs = { ...inbox, workspaceId: FAMILY_WS } as DriveNode;
+    const GB = 1024n ** 3n;
+    const entry = (generation = 1, more = {}) => ({
+        id: 'add-1',
+        nodeId: 'inbox',
+        madeById: 'me',
+        hasPassword: false,
+        spaceLimit: GB.toString(),
+        expiresAt: '2027-01-22T00:00:00.000Z',
+        useCount: 0,
+        lastUsedAt: null,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        maker: { generation, salt: '', title: '', record: '', waiting: 0, files: 0, bytes: '0' },
+        ...more,
+    });
+    const told = (waiting: number, waitingUntil: string) => ({
+        linkId: 'add-1',
+        madeById: 'me',
+        endedAt: null,
+        files: 0,
+        changed: 0,
+        waiting,
+        waitingUntil,
+    });
+    const newLink = () => screen.findByRole('button', { name: 'New link' });
+    const menu = async (user: ReturnType<typeof userEvent.setup>, choice: string) => {
+        await user.click(await screen.findByRole('button', { name: 'More for this link' }));
+        await user.click(await screen.findByRole('menuitem', { name: choice }));
+    };
+    beforeEach(() => {
+        said.mockReset().mockResolvedValue(null);
+        links.mockReset().mockResolvedValue([]);
+        capabilities.mockReset().mockResolvedValue({ addLinks: true });
+        storage.mockReset().mockResolvedValue({ quotaBytes: (50n * GB).toString(), pool: null });
+        addLinks.mockReset().mockResolvedValue({ links: [], undo: [] });
+        for (const call of [createLink, createAddLink, updateAddLink, undoAddLink, stopAddLink])
+            call.mockClear();
+    });
+    afterEach(() => {
+        known.family = true;
+        capabilities.mockReset().mockResolvedValue({ addLinks: false });
+    });
+
+    test('no link is made until the server has said which it has: it would be one to view', async () => {
+        let answer!: (at: { addLinks: boolean }) => void;
+        capabilities
+            .mockRejectedValueOnce(new Error('offline'))
+            .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+        const user = userEvent.setup();
+        open(inbox);
+        const failed = await screen.findByText('Couldn’t check which links this folder can have.');
+        const button = await newLink();
+        expect(button).toBeDisabled();
+        fireEvent.click(button);
+        // Asked again, and still on its way.
+        await user.click(within(failed.parentElement!).getByRole('button', { name: 'Try again' }));
+        await vi.waitFor(() => expect(capabilities).toHaveBeenCalledTimes(2));
+        expect(await newLink()).toBeDisabled();
+        fireEvent.click(await newLink());
+        expect(createLink).not.toHaveBeenCalled();
+        await act(async () => answer({ addLinks: true }));
+        await vi.waitFor(async () => expect(await newLink()).toBeEnabled());
+        await user.click(await newLink());
+        expect(await screen.findByRole('radio', { name: 'Can add files' })).toBeVisible();
+        expect(createLink).not.toHaveBeenCalled();
+    });
+
+    test('undoing is asked with what waits at that moment, and sent as what was told', async () => {
+        // Nothing had come as the sheet opened.
+        addLinks.mockResolvedValue({ links: [entry()], undo: [] });
+        const user = userEvent.setup();
+        open(inbox);
+        await screen.findByRole('button', { name: 'More for this link' });
+        let answer!: (at: unknown) => void;
+        addLinks.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+        await menu(user, 'Turn off link');
+        const both = await screen.findByRole('button', { name: 'Turn off and undo' });
+        expect(both).toBeDisabled();
+        await act(async () =>
+            answer({ links: [entry()], undo: [told(2, '2026-12-23T10:00:00Z')] }),
+        );
+        expect(await screen.findByText(/Undo deletes 2 files not added yet\./)).toBeVisible();
+        await user.click(await screen.findByRole('button', { name: 'Turn off and undo' }));
+        expect(undoAddLink).toHaveBeenCalledWith('w1', 'add-1', '2026-12-23T10:00:00Z');
+    });
+
+    test('a change refused as out of date is sent again against the link as it is now', async () => {
+        addLinks.mockResolvedValue({ links: [entry()], undo: [] });
+        const user = userEvent.setup();
+        open(inbox);
+        await menu(user, 'Change link');
+        // Nothing changed, nothing to send.
+        expect(await screen.findByRole('button', { name: 'Save' })).toBeDisabled();
+        const title = screen.getByRole('textbox', { name: 'Title (optional)' });
+        await user.clear(title);
+        await user.type(title, 'Lake');
+        // Another device gave it a password meanwhile.
+        const now = entry(2, { hasPassword: true });
+        addLinks.mockResolvedValue({ links: [now], undo: [] });
+        updateAddLink.mockRejectedValueOnce(new Error('It changed on another device.'));
+        await user.click(screen.getByRole('button', { name: 'Save' }));
+        expect(await screen.findByRole('checkbox', { name: 'Remove the password' })).toBeVisible();
+        expect(title).toHaveValue('Lake');
+        await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+        await user.click(screen.getByRole('button', { name: 'Save' }));
+        await vi.waitFor(() => expect(updateAddLink).toHaveBeenCalledTimes(2));
+        expect(updateAddLink.mock.calls[1]!.slice(1)).toEqual([
+            now,
+            expect.objectContaining({ title: 'Lake', password: undefined }),
+        ]);
+    });
+
+    test('a request that ends late closes only its own step', async () => {
+        const user = userEvent.setup();
+        addLinks.mockResolvedValue({ links: [entry()], undo: [] });
+        open(inbox);
+        await vi.waitFor(async () => expect(await newLink()).toBeEnabled());
+        await user.click(await newLink());
+        await user.click(await screen.findByRole('radio', { name: 'Can add files' }));
+        let answer!: (at: { link: { id: string }; token: string; secret: string }) => void;
+        createAddLink.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+        await user.click(screen.getByRole('button', { name: 'Make link' }));
+        // Closed while it is being made, and another step opened.
+        await user.keyboard('{Escape}');
+        await menu(user, 'Change link');
+        const title = await screen.findByRole('textbox', { name: 'Title (optional)' });
+        await user.type(title, '!');
+        await act(async () => answer({ link: { id: 'made' }, token: 't', secret: 's' }));
+        expect(screen.getByRole('textbox', { name: 'Title (optional)' })).toHaveValue(
+            'Photos from the lake!',
+        );
+
+        // So does a change that ends late, under the question it was closed for.
+        let saved!: (at: object) => void;
+        updateAddLink.mockReturnValueOnce(new Promise((resolve) => (saved = resolve)));
+        await user.click(screen.getByRole('button', { name: 'Save' }));
+        await user.keyboard('{Escape}');
+        await menu(user, 'Turn off link');
+        await screen.findByText('Turn off this link?');
+        await act(async () => saved({}));
+        expect(screen.getByText('Turn off this link?')).toBeVisible();
+    });
+
+    test('two that read the same, made in one minute too, have a number each, in the row and in the question', async () => {
+        const at = (id: string, createdAt: string) => entry(1, { id, createdAt });
+        addLinks.mockResolvedValue({
+            links: [
+                at('add-2', '2026-12-01T14:08:40.000Z'),
+                at('add-1', '2026-12-01T14:08:20.000Z'),
+            ],
+            undo: [],
+        });
+        const user = userEvent.setup();
+        open(inbox);
+        // The first made is the first, in whatever order the server lists them.
+        const rows = await screen.findAllByText(/can add files · made today, 14:08/);
+        expect(rows.map((row) => /^Link \d/.exec(row.textContent ?? '')?.[0])).toEqual([
+            'Link 2',
+            'Link 1',
+        ]);
+        await user.click(
+            (await screen.findAllByRole('button', { name: 'More for this link' }))[0]!,
+        );
+        await user.click(await screen.findByRole('menuitem', { name: 'Turn off link' }));
+        expect(
+            await screen.findByText(
+                /with “Photos from the lake”, link 2, made today, 14:08, any more/,
+            ),
+        ).toBeVisible();
+        await user.click(await screen.findByRole('button', { name: 'Turn off link' }));
+        await vi.waitFor(() => expect(stopAddLink).toHaveBeenCalledWith('w1', 'add-2'));
+    });
+
+    test('opened where no family is shown around it, a manager is told whose a link is and may turn it off', async () => {
+        addLinks.mockResolvedValue({
+            links: [entry(1, { madeById: 'ana', maker: null })],
+            undo: [],
+        });
+        const member = (roles: string[]) => ({
+            members: [
+                { userId: 'me', name: 'Maya', state: 'active', roles },
+                { userId: 'ana', name: 'Ana Ruiz', state: 'active', roles: [] },
+            ],
+        });
+        family.mockResolvedValue(member([]));
+        const { unmount } = open(theirs);
+        expect(await screen.findByText(/made by Ana Ruiz/i)).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'More for this link' })).toBeNull();
+        unmount();
+        family.mockResolvedValue(member(['members']));
+        open(theirs);
+        await menu(userEvent.setup(), 'Turn off link');
+        expect(await screen.findByText(/with the link made by Ana Ruiz any more/)).toBeVisible();
+    });
+
+    test('opened before the family is known here, it says whose a link is and offers the rest once it is', async () => {
+        known.family = false;
+        addLinks.mockResolvedValue({
+            links: [entry(1, { madeById: 'ana', maker: null })],
+            undo: [],
+        });
+        family.mockResolvedValue({
+            members: [
+                { userId: 'me', name: 'Maya', state: 'active', roles: ['members'] },
+                { userId: 'ana', name: 'Ana Ruiz', state: 'active', roles: [] },
+            ],
+        });
+        open(theirs);
+        expect(await screen.findByText(/made by someone else/i)).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'More for this link' })).toBeNull();
+        act(familyKnown);
+        expect(await screen.findByText(/made by Ana Ruiz/i)).toBeVisible();
+        await menu(userEvent.setup(), 'Turn off link');
+        expect(await screen.findByText('Turn off this link?')).toBeVisible();
+    });
+
+    test('nothing is undone in a family’s folder before the family is known here', async () => {
+        known.family = false;
+        addLinks.mockResolvedValue({ links: [entry()], undo: [told(2, '2026-12-23T10:00:00Z')] });
+        const user = userEvent.setup();
+        open(theirs);
+        await menu(user, 'Turn off link');
+        expect(await screen.findByText(/HushOS is still checking this family\./)).toBeVisible();
+        const both = screen.getByRole('button', { name: 'Turn off and undo' });
+        expect(both).toBeDisabled();
+        act(familyKnown);
+        expect(both).toBeEnabled();
+        expect(screen.queryByText(/still checking this family/)).toBeNull();
+        await user.click(both);
+        expect(undoAddLink).toHaveBeenCalledTimes(1);
+    });
+
+    test.each(['New link', 'Change link', 'Turn off link'])(
+        'switched off meanwhile, an open “%s” gives way to the sheet',
+        async (step) => {
+            addLinks.mockResolvedValue({ links: [entry()], undo: [] });
+            const user = userEvent.setup();
+            const { client } = open(inbox);
+            await vi.waitFor(async () => expect(await newLink()).toBeEnabled());
+            if (step === 'New link') await user.click(await newLink());
+            else await menu(user, step);
+            await vi.waitFor(() =>
+                expect(screen.queryByRole('button', { name: 'New link' })).toBeNull(),
+            );
+            capabilities.mockResolvedValue({ addLinks: false });
+            await act(() => client.refetchQueries({ queryKey: ['capabilities'] }));
+            expect(await newLink()).toBeVisible();
+            expect(screen.queryByText('Photos from the lake')).toBeNull();
+        },
+    );
+
+    test('switched off, what was read of them before is neither shown nor in the way', async () => {
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const wrapper = ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        );
+        addLinks.mockResolvedValue({ links: [entry()], undo: [] });
+        const both = (offered: boolean) => ({
+            // Spread, so that every part of them is watched.
+            here: { ...useFolderAddLinks(inbox, offered) },
+            mine: { ...useMyAddLinks(offered) },
+        });
+        const { result, rerender } = renderHook(({ offered }) => both(offered), {
+            wrapper,
+            initialProps: { offered: true },
+        });
+        await vi.waitFor(() => expect(result.current.here.data).toBeDefined());
+        addLinks.mockRejectedValue(new Error('gone'));
+        await act(() => client.refetchQueries());
+        await vi.waitFor(() => expect(result.current.mine.isError).toBe(true));
+        rerender({ offered: false });
+        for (const list of [result.current.here, result.current.mine])
+            expect(list).toMatchObject({ data: undefined, isError: false, isLoading: false });
+    });
+
+    test('with the storage not known yet it starts at the small amount, and stays there', async () => {
+        let answer!: (at: unknown) => void;
+        storage.mockReset().mockReturnValue(new Promise((resolve) => (answer = resolve)));
+        const user = userEvent.setup();
+        open(inbox);
+        await vi.waitFor(async () => expect(await newLink()).toBeEnabled());
+        await user.click(await newLink());
+        await user.click(await screen.findByRole('radio', { name: 'Can add files' }));
+        const space = await screen.findByRole('combobox', { name: 'Space it may use' });
+        expect(space).toHaveTextContent('1 GB');
+        await act(async () => answer({ quotaBytes: (500n * GB).toString(), pool: null }));
+        expect(space).toHaveTextContent('1 GB');
+        await user.click(screen.getByRole('button', { name: 'Make link' }));
+        await vi.waitFor(() => expect(createAddLink).toHaveBeenCalledTimes(1));
+        expect(createAddLink.mock.calls[0]![1]).toMatchObject({ spaceLimit: GB });
     });
 });
 

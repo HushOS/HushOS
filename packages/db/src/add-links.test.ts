@@ -114,6 +114,36 @@ describe('making one', () => {
         });
     });
 
+    test('its maker finds it from one list, until it ends or its folder is in the Trash', async () => {
+        const outer = await folder();
+        const inner = await folder(outer);
+        const [first, second, ended, stopped] = [
+            await made(outer),
+            await made(inner),
+            await made(inner),
+            await made(inner),
+        ];
+        await past(ended);
+        await links.stopAddLink(owner.workspaceId, stopped.id, owner.userId);
+        const mine = async (userId = owner.userId) =>
+            (await links.listAddLinksByMaker(userId)).map(({ id, node, maker }) => [
+                id,
+                node.id,
+                maker.generation,
+            ]);
+        // Newest first.
+        const both = [
+            [second.id, inner.id, 1],
+            [first.id, outer.id, 1],
+        ];
+        expect(await mine()).toEqual(both);
+        expect(await mine((await createTestAccount()).userId)).toEqual([]);
+        await drive.trashNode({ workspaceId: owner.workspaceId, nodeId: outer.id });
+        expect(await mine()).toEqual([]);
+        await drive.restoreNode({ workspaceId: owner.workspaceId, nodeId: outer.id });
+        expect(await mine()).toEqual(both);
+    });
+
     test('is refused in the Trash, or in something in it, and in someone else’s drive', async () => {
         const outer = await folder();
         const inner = await folder(outer);
@@ -212,6 +242,15 @@ describe('changing one', () => {
         });
         // A title another device sealed under the old password would open for nobody.
         expect(await change(link, { title: randomBytes(442) })).toEqual({ status: 'stale' });
+    });
+
+    test('a new password that would put an older title back is refused, and one with the present title isn’t', async () => {
+        const link = await made(await folder());
+        const [title, seal] = [randomBytes(442), addLinkSeal()];
+        await change(link, { title });
+        expect(await change(link, { seal, titleWas: link.title })).toEqual({ status: 'stale' });
+        expect(await links.resolveAddLink(link.tokenHash)).toMatchObject({ generation: 1, title });
+        expect(await change(link, { seal, titleWas: title })).toMatchObject({ status: 'ok' });
     });
 
     test('a title, an end date and the space change alone, with no new generation', async () => {

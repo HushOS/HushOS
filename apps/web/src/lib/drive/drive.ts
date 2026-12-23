@@ -13,6 +13,7 @@ import { queryOptions, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useSyncExternalStore } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
 import {
+    marksKeyReady,
     openIdentity,
     resealAll,
     resealedAll,
@@ -25,10 +26,16 @@ import {
     onGuardMovedElsewhere,
 } from '@/lib/trust/contacts';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
-import { driveApi, linkApi, reportApi, writeGate } from '@/lib/drive/drive-api';
+import { driveApi, linkApi, reportApi, viaLink, writeGate } from '@/lib/drive/drive-api';
 import { keyChangeWords } from '@/lib/families/key-change-words';
 import { asSaved } from '@/lib/drive/saved-here';
-import { heldToSession, restoreBatch, trashBatch, type TrashParts } from '@/lib/drive/trash-batch';
+import {
+    heldToSession,
+    outermostOf,
+    restoreBatch,
+    trashBatch,
+    type TrashParts,
+} from '@/lib/drive/trash-batch';
 import { trashRun, type TrashPlace } from '@/lib/drive/trash-place';
 import { sharedRefusal } from '@/lib/drive/shared-folder';
 import { folderKey, forgetConfirmed, listingAsked, withConfirmed } from '@/lib/drive/listing-cache';
@@ -44,6 +51,7 @@ import {
     searchAcross,
 } from '@/lib/drive/everywhere';
 import { sayWaiting } from '@/lib/drive/wait-notice';
+import { isNetworkFailure, OFFLINE_WORDS } from '@/lib/platform/network';
 
 /*
  * The browser's Drive client and its query layer. Folder listings live in the
@@ -97,7 +105,9 @@ export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     resealAll: async () => resealAll(unlockedUser()),
     resealedAll: async () => resealedAll(unlockedUser()),
     linkApi,
+    viaLink,
     reportApi,
+    openSettingsKey: (userId, create) => marksKeyReady(userId, create, null),
     ledger: sharingLedger(() => authClient.store.getState().unlockedUserId),
 });
 // A lock, an unlock or a sign-out: no write's rows are held over from the session before.
@@ -352,6 +362,31 @@ export const mySharingQueryOptions = queryOptions({
     staleTime: 5 * 60_000,
 });
 
+/*
+ * The links this person made that let people add files, each with its folder and title ('' for none,
+ * null where it doesn't open): kept apart, since nobody can open anything with one. Under `mine`, so
+ * that whatever refreshes that refreshes these.
+ */
+export const myAddLinksQueryOptions = queryOptions({
+    queryKey: [...driveKeys.mine, 'add'],
+    queryFn: async () => {
+        const links = await driveClient.myAddLinks();
+        const nodes = new Map<string, DriveNode>();
+        for (const { node } of links)
+            if (!nodes.has(node.id))
+                nodes.set(node.id, node.openError ? await openOutgoing(node) : node);
+        const titles = await driveClient
+            .addLinkTitles(links.map((link) => ({ workspaceId: link.node.workspaceId, link })))
+            .catch(() => links.map(() => null));
+        return links.map((link, at) => ({
+            ...link,
+            node: nodes.get(link.node.id)!,
+            title: titles[at] ?? null,
+        }));
+    },
+    staleTime: 5 * 60_000,
+});
+
 /* My files' Trash, as the one Trash view reads a place's (lib/drive/trash-place.ts). */
 export const trashQueryOptions: TrashPlace['query'] = {
     queryKey: driveKeys.trash,
@@ -447,6 +482,20 @@ export function restoreNodes(
     return restoreBatch(nodes, heldToSession(trashParts, stands), onBack);
 }
 
+/*
+ * A selection without what its own folders already bring: Home lists a folder and a file inside it
+ * side by side, and moving both would take the file out of the folder again.
+ */
+export const outermost = (nodes: DriveNode[]) =>
+    outermostOf(nodes, (node) => {
+        try {
+            return clientFor(node.workspaceId).ancestorsOf(node.id);
+        } catch {
+            // A family folder forgotten here: the action itself says so.
+            return [];
+        }
+    });
+
 /* The name a copy takes among `taken`: the original, else "name (copy)", "name (copy 2)", and so on. */
 export function copyName(name: string, taken: Set<string>) {
     const lower = new Set(Array.from(taken, (entry) => entry.toLowerCase()));
@@ -529,6 +578,7 @@ export function sortNodes(nodes: DriveNode[]) {
 
 // Lives in lib/platform/format, which public pages load without the drive client; re-exported here.
 export { formatBytes } from '@/lib/platform/format';
+export { isNetworkFailure, OFFLINE_WORDS };
 
 /*
  * Dates as the phones say them: "Today, 14:08", "Yesterday", "29 Sept", and the year
@@ -657,16 +707,6 @@ export function displayName(node: Pick<DriveNode, 'name' | 'parentId'> & { works
 export function nodeSize(node: DriveNode) {
     if (node.kind !== 'file') return null;
     return contentSize(node) ?? node.metadata?.size ?? NaN;
-}
-
-/*
- * A request that never reached the server fails with the browser's own words:
- * "Failed to fetch" (Chromium), "Load failed" (Safari), "NetworkError when
- * attempting to fetch resource." (Firefox). Said instead as what to do.
- */
-export const OFFLINE_WORDS = 'Couldn’t reach HushOS. Check your connection and try again.';
-export function isNetworkFailure(message: string | null | undefined) {
-    return Boolean(message && /^(failed to fetch|load failed|networkerror\b)/i.test(message));
 }
 
 export function driveError(error: unknown) {

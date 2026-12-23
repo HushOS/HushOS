@@ -9,7 +9,14 @@ import {
     undoLinkRepository,
     visitOfTicket,
 } from '@hushos/db';
-import type { AddLinksView, AddLinkView, OpenAddLinkView } from './api';
+import type {
+    AddLinkChange,
+    AddLinkInput,
+    AddLinkSealInput,
+    AddLinksView,
+    AddLinkView,
+    OpenAddLinkView,
+} from './api';
 import {
     b64,
     decodeEnvelope,
@@ -21,6 +28,7 @@ import {
     limitReports,
     linkExpiry,
     linkGone,
+    nodeView,
     notFound,
     notYours,
     reportFiled,
@@ -31,6 +39,7 @@ import {
     requireMember,
     stale,
     TOKEN_PATTERN,
+    type Unproven,
     tooDeep,
     trashed,
 } from './server';
@@ -60,15 +69,6 @@ function space(value: string | null) {
     return bytes;
 }
 
-/* What a password goes into, sealed on the maker's device; `passHash` is SHA-256 of the pass. */
-export type AddLinkSealInput = {
-    salt: string;
-    box: string;
-    title: string;
-    makerRecord: string;
-    passHash: string;
-    hasPassword: boolean;
-};
 const sealed = (input: AddLinkSealInput) => ({
     salt: decodeEnvelope(input.salt, 16),
     box: decodeEnvelope(input.box, SIZES.addFiles.box),
@@ -111,14 +111,7 @@ export async function createAddLink(
     userId: string,
     workspaceId: string,
     nodeId: string,
-    input: AddLinkSealInput & {
-        linkId: string;
-        linkIdSeed?: string;
-        token: string;
-        /* Bytes, as a decimal string; null for no limit of its own. */
-        spaceLimit: string | null;
-        expiresAt: string;
-    },
+    input: Unproven<AddLinkInput, 'linkIdSeed'>,
 ) {
     requireMadeFor(workspaceId, [{ kind: 'link', id: input.linkId, seed: input.linkIdSeed }]);
     await requireMember(userId, workspaceId);
@@ -169,27 +162,26 @@ export async function listAddLinks(
     const undo = await undoLinkRepository.listUndo(workspaceId, nodeId, userId);
     return {
         links: links.map(addLinkView),
-        undo: undo.map(({ makerUserId, endedAt, ...counts }) => ({
+        undo: undo.map(({ makerUserId, endedAt, waitingUntil, ...counts }) => ({
             ...counts,
             madeById: makerUserId,
             endedAt: endedAt?.toISOString() ?? null,
+            waitingUntil: waitingUntil?.toISOString() ?? null,
         })),
     };
+}
+
+/* Every live link the caller made, with its folder, for the Shared page's "by me" view. */
+export async function listMyAddLinks(userId: string) {
+    const rows = await addLinksRepository.listAddLinksByMaker(userId);
+    return { links: rows.map((row) => ({ ...addLinkView(row), node: nodeView(row.node) })) };
 }
 
 export async function updateAddLink(
     userId: string,
     workspaceId: string,
     linkId: string,
-    input: {
-        /* The link's as the maker's device last saw it. */
-        generation: number;
-        /* A new password: everything it goes into, the title with it. */
-        seal?: AddLinkSealInput;
-        title?: string;
-        expiresAt?: string;
-        spaceLimit?: string | null;
-    },
+    input: AddLinkChange,
 ) {
     await requireMember(userId, workspaceId);
     // The title goes with the seal: beside one, it would have been sealed under the old password.
@@ -205,6 +197,10 @@ export async function updateAddLink(
             input.title === undefined
                 ? undefined
                 : decodeEnvelope(input.title, SIZES.addFiles.title),
+        titleWas:
+            input.titleWas === undefined
+                ? undefined
+                : decodeEnvelope(input.titleWas, SIZES.addFiles.title),
         expiresAt: input.expiresAt === undefined ? undefined : endDate(input.expiresAt),
         spaceLimit: input.spaceLimit === undefined ? undefined : space(input.spaceLimit),
     });
@@ -238,13 +234,20 @@ export async function stopAddLink(userId: string, workspaceId: string, linkId: s
 
 /*
  * Turns a link off, or takes one that is off already, and undoes what it did, in batches. If this is
- * cut off, the link is off and asking again goes on.
+ * cut off, the link is off and asking again goes on. Of what waits, only what came by `waitingUntil` is
+ * deleted, which is what the list told the person of.
  */
-export async function undoAddLink(userId: string, workspaceId: string, linkId: string) {
+export async function undoAddLink(
+    userId: string,
+    workspaceId: string,
+    linkId: string,
+    waitingUntil: string | null,
+) {
     await requireMember(userId, workspaceId);
+    const until = waitingUntil === null ? null : new Date(waitingUntil);
     const done = { trashed: 0, deleted: 0 };
     for (;;) {
-        const batch = await undoLinkRepository.undoLink(workspaceId, linkId, userId);
+        const batch = await undoLinkRepository.undoLink(workspaceId, linkId, userId, until);
         if (batch.status === 'not-found') throw linkEnded();
         if (batch.status === 'forbidden') throw notYours();
         done.trashed += batch.trashed;

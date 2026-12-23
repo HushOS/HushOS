@@ -305,6 +305,62 @@ class DeviceApprovalUiTest {
         model.stop()
     }
 
+    /* As the step's page goes: another device's way left for the list and another way, then picked again. */
+    @Test
+    fun anApprovalOutlivesALookAtTheOtherWaysButNeitherItsRefusalNorItsSignIn(): Unit = runBlocking {
+        fun SignInStep.pick(method: StepMethod) = typed(draft.copy(method = method))
+        val server = ApprovalServer()
+        val model = DeviceAskModel(this, { "Pixel 9" }, every = 5)
+        val outcomes = mutableListOf<StepOutcome?>()
+        val lost: suspend (StepAnswer) -> Unit = { throw LostReply(StepWords.LOST_STEP) }
+        // Left before anybody answered: that request is let go, and looked at no more.
+        model.begin(request(server), approved = lost, failed = { outcomes += model.answerFailed(it, methods) })
+        waitFor("the QR code") { model.phase is AskPhase.Waiting }
+        model.leave()
+        assertTrue(model.idle)
+        delay(20)
+        val looked = server.calls.size
+        delay(40)
+        assertEquals(looked, server.calls.size)
+        // Approved, and the reply to its answer lost.
+        model.begin(request(server), approved = lost, failed = { outcomes += model.answerFailed(it, methods) })
+        waitFor("the QR code") { model.phase is AskPhase.Waiting }
+        server.open()
+        server.set("approved")
+        waitFor("the lost reply") { outcomes.isNotEmpty() }
+        val held = StepAnswer(ApprovalServer.TOKEN, StepProof.Device(server.requestId))
+        val step = SignInStep(challenge).after(outcomes.single(), model.approved)
+        assertEquals(held, step.lost)
+        // Another way is picked, and nothing of the approval goes with it; back on another device's page the same answer goes again.
+        model.leave()
+        val other = step.pick(StepMethod.TOTP)
+        assertNull(other.holding(model.approved).lost)
+        for (back in listOf(other.pick(StepMethod.DEVICE), other.unpicked())) {
+            val again = back.holding(model.approved)
+            assertEquals("Try again", again.button(busy = false, ask = model.phase))
+            assertEquals(held, (again.pressed(noSheet) as SignInStep.Pressed.Send).answer)
+        }
+        assertEquals(2, made(server))
+        // Never in another sign-in, another account's say, even while it stands.
+        val another = SignInStep(challenge.copy(token = "x".repeat(ApprovalServer.TOKEN.length)))
+        assertNull(another.holding(model.approved).lost)
+        // The step refuses it after all: over for good, here too.
+        model.answerFailed(StepRefused(StepRefusal.WRONG, "That didn’t work.", 401), methods)
+        assertNull(model.approved)
+        assertNull(other.pick(StepMethod.DEVICE).holding(model.approved).lost)
+        // The step itself is over (`dropStep`), with an approval standing: that goes with it.
+        outcomes.clear()
+        model.begin(request(server), approved = lost, failed = { outcomes += model.answerFailed(it, methods) })
+        waitFor("the QR code") { model.phase is AskPhase.Waiting }
+        server.open()
+        server.set("approved")
+        waitFor("the lost reply") { outcomes.isNotEmpty() }
+        model.leave()
+        assertNotNull(model.approved)
+        model.stop()
+        assertNull(model.approved)
+    }
+
     // Answering.
 
     private class Sheet(val answer: ApprovalAnswer, val closes: MutableList<Pair<String, Boolean>>, val shown: MutableList<String>)

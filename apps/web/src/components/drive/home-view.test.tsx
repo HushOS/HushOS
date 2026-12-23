@@ -1,6 +1,6 @@
 import { recentAcross, type DriveNode } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider, queryOptions, useQuery } from '@tanstack/react-query';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 /*
@@ -27,9 +27,12 @@ const world = vi.hoisted(() => ({
     asked: undefined as string | undefined,
     /* Tells Home that something of From others' is open over it. */
     layer: (_open: boolean) => {},
+    /* What From others lists that may be selected. */
+    others: [] as object[],
     /* What the transfers panel holds. */
     uploads: [] as object[],
 }));
+const NONE = vi.hoisted(() => [] as object[]);
 vi.mock('@/lib/drive/transfers/transfers', () => ({
     useUploadsInto: () => world.uploads,
 }));
@@ -107,9 +110,27 @@ vi.mock('@/components/drive/add-menu', () => ({
     DROP_HINT: '',
 }));
 vi.mock('@/components/drive/from-others', () => ({
-    FromOthers: ({ onLayer }: { onLayer: (open: boolean) => void }) => {
+    useFromOthers: (enabled: boolean) => ({
+        nodes: enabled ? world.others : NONE,
+        isShare: (node: { workspaceId: string }) => node.workspaceId === 'sam',
+        isEditor: () => false,
+        setPreviewing: () => {},
+    }),
+    FromOthers: ({
+        others,
+        onLayer,
+        onSelect,
+    }: {
+        others: { nodes: { id: string }[] };
+        onLayer: (open: boolean) => void;
+        onSelect: (id: string, event?: object) => void;
+    }) => {
         world.layer = onLayer;
-        return null;
+        return others.nodes.map(({ id }) => (
+            <button key={id} data-other={id} onClick={(event) => onSelect(id, event)}>
+                {id}
+            </button>
+        ));
     },
 }));
 vi.mock('@/components/drive/restored-line', () => ({
@@ -206,6 +227,7 @@ beforeEach(() => {
         previewing: null,
         asked: undefined,
         uploads: [],
+        others: [],
     });
     forgetFamilyIndex();
 });
@@ -515,4 +537,51 @@ test('nothing on Home acts on the picked tile while something of From others is 
     act(() => world.layer(false));
     await press('Delete');
     expect(world.acted).toEqual(['trash mine']);
+});
+
+/* A family folder's new file is in Recent and in From others: one item, trashed once. */
+test('Home’s two lists are one selection: an item in both counts once, an unsettled one never', async () => {
+    world.families = [];
+    world.rows = [recentRow('mine', 'mine'), recentRow('unsettled', 'family')];
+    world.others = [
+        recentRow('mine', 'mine'),
+        recentRow('unsettled', 'family'),
+        recentRow('minutes', 'sam'),
+    ];
+    await show();
+    await press('a', { ctrlKey: true, metaKey: false });
+    await press('a', { metaKey: true });
+    await press('Delete');
+    expect(world.acted).toEqual(['trash mine,minutes']);
+});
+
+test('all recent files selects nothing of From others, which isn’t there', async () => {
+    world.families = [];
+    world.rows = [recentRow('mine', 'mine')];
+    world.others = [recentRow('minutes', 'sam')];
+    await show(RecentFilesView);
+    await press('a', { ctrlKey: true, metaKey: false });
+    await press('a', { metaKey: true });
+    await press('Delete');
+    expect(world.acted).toEqual(['trash mine']);
+});
+
+/* The rows between are Recent's, which nobody clicked: they would go to the Trash with the two. */
+test('a range between two rows of From others takes those two, though the first is in Recent as well', async () => {
+    world.families = [];
+    world.rows = [recentRow('rules', 'mine'), recentRow('mine', 'mine'), recentRow('todo', 'mine')];
+    world.others = [recentRow('rules', 'mine'), recentRow('minutes', 'sam')];
+    await show();
+    const other = (id: string) => document.querySelector(`[data-other="${id}"]`)!;
+    fireEvent.click(other('rules'));
+    fireEvent.click(other('minutes'), { shiftKey: true });
+    await press('Delete');
+    expect(world.acted).toEqual(['trash rules,minutes']);
+
+    // The same by the keys: down from the lower row, not from Recent's.
+    world.acted = [];
+    fireEvent.click(other('rules'));
+    await press('ArrowDown', { shiftKey: true });
+    await press('Delete');
+    expect(world.acted).toEqual(['trash rules,minutes']);
 });

@@ -26,10 +26,13 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.TransferQueue
+import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.signOutEnded
 import com.hushos.app.data.transfers.JobNames
+import com.hushos.app.data.vault.OwedPhoto
+import com.hushos.app.data.vault.Vault
 import com.hushos.app.ui.freshCompose
 import com.hushos.app.ui.HushOSTheme
 import com.hushos.app.ui.drive.DriveViewModel.Conflict
@@ -180,7 +183,7 @@ class PickedNamesTest {
     @Test
     fun aPickIsQueuedWhenItsFolderCantCatchUp() {
         val held = CountDownLatch(1)
-        server.beforeAnswer = { _, _ -> held.await(60, TimeUnit.SECONDS) }
+        server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) held.await(60, TimeUnit.SECONDS) }
         try {
             val slow = model.upload(listOf(Outgoing(picked("Later.txt"), "Later.txt")), trips)
             assertEquals(listOf("Later.txt" to true), model.state.value.transfers.map { it.name to it.waiting })
@@ -189,9 +192,12 @@ class PickedNamesTest {
             eventually("queued with the feed still held") { slow.isCompleted }
             assertEquals(1L, held.count)
             assertTrue("its wait is over", model.state.value.transfers.isEmpty())
+            server.file(trips, "Late.txt", "theirs".toByteArray())
         } finally {
             held.countDown()
         }
+        // The late answer is taken in before the network goes: landing after it, it would say that the server is reachable again.
+        eventually("the late answer is in") { model.state.value.folders.getValue(trips).any { it.name == "Late.txt" } }
         server.beforeAnswer = { _, _ -> throw IOException("no network") }
         val offline = model.upload(listOf(Outgoing(picked("Notes.txt"), "Notes.txt")), trips)
         eventually("queued offline") { offline.isCompleted && model.state.value.unreachable }
@@ -202,6 +208,34 @@ class PickedNamesTest {
         assertEquals(0, asked.get())
         assertEquals(listOf("Later.txt", "Notes.txt", "Route.txt"), queued())
         assertEquals(emptyList<String>(), notices)
+    }
+
+    /*
+     * A sync ends well with a record still to pay, whose answer takes its time; meanwhile a pick finds no network. Then the
+     * record is paid. Fails if that sync only then says the server is within reach: its answer is older than the lost network.
+     */
+    @Test
+    fun aRecordPaidLateLeavesALaterOfflineLine() {
+        val menu = model.state.value.folders.getValue(trips).single()
+        val owed = Vault(app, DriveApi(Shared.session(app)!!)).owedPhotos
+        owed.add(OwedPhoto(menu.node.workspaceId, menu.id, menu.node.currentVersion!!.id, "sealed", System.currentTimeMillis()))
+        val (asked, held) = CountDownLatch(1) to CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path.endsWith("/metadata")) { asked.countDown(); held.await(60, TimeUnit.SECONDS) } }
+        try {
+            model.refresh(trips, pulled = true)
+            eventually("the record is being paid") { asked.count == 0L }
+            server.beforeAnswer = { _, _ -> throw IOException("no network") }
+            val offline = model.upload(listOf(Outgoing(picked("Notes.txt"), "Notes.txt")), trips)
+            eventually("queued offline") { offline.isCompleted && model.state.value.unreachable }
+        } finally {
+            held.countDown()
+        }
+        eventually("paid") { owed.all().isEmpty() }
+        repeat(25) {
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue("the offline line is gone, though nothing answered since", model.state.value.unreachable)
+            Thread.sleep(20)
+        }
     }
 
     /* A pick into a folder not on screen (Files' top, from Home). Fails if its names go unchecked, or the folder is drawn by it. */

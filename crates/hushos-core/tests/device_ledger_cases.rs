@@ -10,6 +10,7 @@ mod device_ledger;
 use common::groups::*;
 use device_ledger::*;
 use hushos_core::*;
+use std::collections::BTreeMap;
 
 #[test]
 fn both_languages_open_the_same_families_and_read_the_same_items() {
@@ -18,7 +19,8 @@ fn both_languages_open_the_same_families_and_read_the_same_items() {
     assert!(list.len() > 30);
     for case in list {
         let name = s(case, "name");
-        let ledger = launched(&shared);
+        let group = s(&shared, "groupId");
+        let (ledger, at_once) = (launched(&shared), launched(&shared));
         let areas: Vec<KeptArea> = case["areas"]
             .as_array()
             .unwrap()
@@ -28,11 +30,18 @@ fn both_languages_open_the_same_families_and_read_the_same_items() {
         let guard = guard_of(&shared["guards"][s(case, "guard")]);
         for served in case["serves"].as_array().into_iter().flatten() {
             let list = served["list"].as_u64().unwrap() as usize;
-            assert_eq!(serve(&ledger, &shared, list, &guard).is_ok(), served["accepted"], "{name}: {list}");
+            for ledger in [&ledger, &at_once] {
+                assert_eq!(
+                    serve(ledger, &shared, list, &guard).is_ok(),
+                    served["accepted"],
+                    "{name}: {list}"
+                );
+            }
         }
         let guard = FamilyGuard::Held { pin: guard };
         let record = s(&shared["records"], &s(case, "record"));
-        let opened = ledger.open_device(s(&shared, "groupId"), record, guard, areas);
+        let _ = at_once.open_device(group.clone(), record.clone(), guard.clone(), areas.clone());
+        let opened = ledger.open_device(group, record, guard, areas);
         match case["opens"].as_array() {
             Some(folders) => {
                 let opened = opened.unwrap_or_else(|error| panic!("{name}: {error}"));
@@ -46,6 +55,17 @@ fn both_languages_open_the_same_families_and_read_the_same_items() {
         for read_at in case["reads"].as_array().into_iter().flatten() {
             let row = read_at[0].as_str().unwrap();
             assert_eq!(read(&ledger, &shared, row).ok().as_deref(), read_at[1].as_str(), "{name}: {row}");
+        }
+        // Read in one call, folder by folder: the same names.
+        let mut folders: BTreeMap<String, (Vec<&str>, Vec<Option<String>>)> = BTreeMap::new();
+        for read_at in case["reads"].as_array().into_iter().flatten() {
+            let row = read_at[0].as_str().unwrap();
+            let (rows, names) = folders.entry(s(&shared["rows"][row], "workspaceId")).or_default();
+            rows.push(row);
+            names.push(read_at[1].as_str().map(str::to_string));
+        }
+        for (folder, (rows, names)) in folders {
+            assert_eq!(read_batch(&at_once, &shared, &folder, &rows), names, "{name}: {rows:?} at once");
         }
     }
 }

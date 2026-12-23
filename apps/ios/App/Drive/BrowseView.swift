@@ -8,6 +8,8 @@ import UniformTypeIdentifiers
 struct BrowseView: View {
     @Environment(DriveStore.self) private var store
     @State private var rootId: String?
+    /* The top folder couldn't be read and isn't asked for again by itself (`rootMayLoad`): said, with Try again. */
+    @State private var unloaded = false
     /* Folders of this person's own (`Opened`), or the family's pages and its folders (FamilyRoute), which Files' top pushes too. */
     @State private var path = NavigationPath()
     /*
@@ -30,7 +32,7 @@ struct BrowseView: View {
                     // This person's own files aren't here (yet, or they couldn't be read): their family opens all the same.
                     List {
                         FamilyPlacesSection(families: families, disabled: false) { EmptyView() }
-                        Section { ProgressView().frame(maxWidth: .infinity).bareRow(top: Alpine.Space.s12) }
+                        Section { if unloaded { UnloadedView().bareRow() } else { ProgressView().frame(maxWidth: .infinity).bareRow(top: Alpine.Space.s12) } }
                     }
                     .listStyle(.insetGrouped)
                     .environment(\.defaultMinListRowHeight, 1)
@@ -39,7 +41,8 @@ struct BrowseView: View {
                     .screenChrome(title: "Files", root: true)
                     .onFinishedAppearing { ready = true }
                 } else {
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Alpine.ground)
+                    Group { if unloaded { UnloadedView() } else { ProgressView() } }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity).background(Alpine.ground)
                         .onFinishedAppearing { ready = true }
                 }
             }
@@ -50,7 +53,7 @@ struct BrowseView: View {
             // Cancelled, another session's load (or this tab's next visit) answers for the top folder: this one sets nothing over it.
             let first = await store.loadRoot()
             guard !Task.isCancelled else { return }
-            rootId = first
+            (rootId, unloaded) = (first, false)
             // It couldn't be read (the server, or no connection yet): asked again while Files waits for it, saying nothing more.
             while rootId == nil, store.rootMayLoad {
                 try? await Task.sleep(for: .seconds(10))
@@ -61,7 +64,10 @@ struct BrowseView: View {
                 guard !Task.isCancelled else { return }
                 rootId = root
             }
+            unloaded = rootId == nil
         }
+        // Read after all, by a Try again here or on another tab.
+        .onChange(of: store.rootId) { _, id in if rootId == nil, let id { (rootId, unloaded) = (id, false) } }
         .onChange(of: store.route, initial: true) { _, link in
             guard shown, let link else { return }
             Task { await route(link) }
@@ -170,8 +176,12 @@ struct FolderView: View {
 
     @Environment(\.scenePhase) private var scenePhase
 
+    /* Nothing to show while the server refuses this account's drive. */
+    private var waitsForDrive: Bool { store.folders[folderId] == nil && store.waitsForDrive(folderId) }
+
     /* A problem stands in for the rows: always when there are none, and in a family folder whenever it has one (never "Nothing here yet"). */
     private var problemShown: Bool {
+        if waitsForDrive { return true }
         guard let problem = store.folderProblems[folderId] else { return false }
         if store.folders[folderId] == nil { return true }
         if case .family = problem { return children.isEmpty }
@@ -263,6 +273,11 @@ struct FolderView: View {
         .onChange(of: folderId == store.rootId && !children.isEmpty, initial: true) { _, shown in
             if shown { FirstRows.shown("Files") }
         }
+        // A family folder's own time to its rows; on the screen again after another, it opens again.
+        .onAppear { if family { FamilyMarks.opened(folderId, rows: store.folders[folderId]?.count) } }
+        .onChange(of: family) { _, now in if now { FamilyMarks.opened(folderId, rows: store.folders[folderId]?.count) } }
+        .onChange(of: store.folders[folderId]?.count) { _, rows in if let rows { FamilyMarks.shown(folderId, rows: rows) } }
+        .onDisappear { FamilyMarks.left(folderId) }
         .alpineGrouped()
         .screenChrome(title: headerTitle, root: isRoot) { headerActions }
         // "Search in Lisbon 2026": this folder and the ones inside it, in the system's field under the bar as in
@@ -490,6 +505,8 @@ struct FolderView: View {
 
     @ViewBuilder private var problemState: some View {
         switch store.folderProblems[folderId] {
+        case _ where waitsForDrive:
+            UnloadedView()
         case .failed:
             // No reason given: without a connection it is `.notOnPhone`, and this may be a folder deleted, or access ended.
             EmptyStateView(title: "This folder couldn’t be opened") {

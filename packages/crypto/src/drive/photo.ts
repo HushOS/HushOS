@@ -64,7 +64,7 @@ export * from './photo-details';
  * account sealed every byte of this for this object": a fingerprint counts as a match only with it, and
  * so does a time or a place where it matters who says so. Anybody else's change ends the tag, an honest
  * one too, and the file is then compared again. The key comes from the account's root, so new account
- * keys end every tag.
+ * keys end every tag. The `backup` record keeps the keys before (photoTaggedBefore), which count for less.
  */
 
 export const PHOTO_VALUE_VERSION = 1;
@@ -203,11 +203,18 @@ function read(body: Uint8Array): PhotoDetails {
     };
 }
 
-async function tagOf(body: Uint8Array, owner: PhotoOwner, ctx: PhotoContext) {
+/*
+ * The key `owner`'s tags are made with, which leads back to nothing: not to the account key it comes from.
+ * A new account key ends every tag, so the sealed `backup` record keeps the ones before (`old-key`).
+ */
+export function photoTagKey(owner: PhotoOwner) {
     const userId = owner.userId.toLowerCase();
     if (!UUID.test(userId) || owner.accountKey.length !== 32)
         throw new CryptoError('Invalid account key.');
-    const key = await deriveStoreKey(owner.accountKey, JSON.stringify([TAG_LABEL, userId]));
+    return deriveStoreKey(owner.accountKey, JSON.stringify([TAG_LABEL, userId]));
+}
+function tagOf(body: Uint8Array, key: Uint8Array, ctx: PhotoContext) {
+    if (key.length !== 32) throw new CryptoError('Invalid photo tag key.');
     const whole = body.slice().fill(0, TAG_AT, TAG_AT + TAG_BYTES);
     try {
         const said = [
@@ -219,12 +226,27 @@ async function tagOf(body: Uint8Array, owner: PhotoOwner, ctx: PhotoContext) {
         ];
         return hmac(sha256, key, ascii(said)).slice(0, TAG_BYTES);
     } finally {
-        key.fill(0);
         whole.fill(0);
     }
 }
+async function putTag(body: Uint8Array, owner: PhotoOwner, ctx: PhotoContext) {
+    const key = await photoTagKey(owner);
+    try {
+        body.set(tagOf(body, key, ctx), TAG_AT);
+    } finally {
+        key.fill(0);
+    }
+}
 async function own(body: Uint8Array, owner: PhotoOwner, ctx: PhotoContext) {
-    const tag = await tagOf(body, owner, ctx);
+    const key = await photoTagKey(owner);
+    try {
+        return isTagged(body, key, ctx);
+    } finally {
+        key.fill(0);
+    }
+}
+function isTagged(body: Uint8Array, key: Uint8Array, ctx: PhotoContext) {
+    const tag = tagOf(body, key, ctx);
     // Every byte looked at, whichever differs.
     return tag.reduce((differs, byte, at) => differs | (byte ^ body[TAG_AT + at]!), 0) === 0;
 }
@@ -255,6 +277,8 @@ async function sealBody(
 }
 /* The body, `later` for one a later app sealed, or null for one that isn't this object's. */
 async function openBody(value: string, contentKey: Uint8Array, ctx: PhotoContext) {
+    // Before the value is looked at, as in the core: a wrong key is a mistake whatever it says.
+    if (contentKey.length !== 32) throw new CryptoError('Invalid content key.');
     if (/^[1-9]\d*\./.test(value) && !value.startsWith(PREFIX)) return 'later' as const;
     if (value.length !== PREFIX.length + base64urlLength(SEALED_BYTES) || !value.startsWith(PREFIX))
         return null;
@@ -289,7 +313,7 @@ export async function sealPhoto(
     const body = new Uint8Array(PHOTO_BODY_BYTES);
     body[0] = LAYOUT;
     write(body, details);
-    if (owner) body.set(await tagOf(body, owner, ctx), TAG_AT);
+    if (owner) await putTag(body, owner, ctx);
     return sealBody(body, contentKey, ctx, nonce);
 }
 
@@ -316,6 +340,28 @@ export async function openPhoto(
 }
 
 /*
+ * Whether one of `keys`, the ones the account had before (backupPhotoKeys), made this value's tag. That is
+ * less than `own`: whoever has had one of those account keys can make its tags for good, and somebody may
+ * have, or it wouldn't have been replaced. So it counts only where nobody but this person can change the
+ * file, or where the signature on its version is this person's own.
+ */
+export async function photoTaggedBefore(
+    value: string,
+    contentKey: Uint8Array,
+    ctx: PhotoContext,
+    keys: readonly Uint8Array[],
+) {
+    checkContext(ctx);
+    const body = await openBody(value, contentKey, ctx);
+    if (body === 'later' || !body) return false;
+    try {
+        return keys.some((key) => isTagged(body, key, ctx));
+    } finally {
+        body.fill(0);
+    }
+}
+
+/*
  * `value` with what `known` knows filled in and everything else in it as it was, what a later app
  * wrote included. Null when nothing may be written over it (a later app's) or it isn't this object's:
  * the second is sealed anew instead (sealPhoto). Only what was `owner`'s own before is after: filling in
@@ -335,7 +381,7 @@ export async function refillPhoto(
     const mine = owner !== null && (await own(body, owner, ctx));
     const before = encode(body);
     write(body, known);
-    if (mine) body.set(await tagOf(body, owner, ctx), TAG_AT);
+    if (mine) await putTag(body, owner, ctx);
     else if (encode(body) !== before) body.fill(0, TAG_AT, TAG_AT + TAG_BYTES);
     return sealBody(body, contentKey, ctx, crypto.getRandomValues(new Uint8Array(NONCE_BYTES)));
 }

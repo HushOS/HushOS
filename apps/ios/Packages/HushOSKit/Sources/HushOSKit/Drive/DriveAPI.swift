@@ -81,6 +81,21 @@ public enum DriveAPIError: Error, LocalizedError, Sendable {
     static let uploadExpired = "This upload expired. Start it again."
     /* A refusal with no message of its own (a proxy's error page, an empty body). */
     public static let noReply = "Something went wrong. Try again in a moment."
+    /*
+     * The server refused this account's drive, whatever its own words. A screen that waits for the drive says it in its list's
+     * place (DriveStore.unloaded); what a person did says what didn't happen (ErrorWords.say's `otherwise`).
+     */
+    public static let unloaded = "Couldn’t load your files. Try again."
+
+    public static func refusesDrive(_ error: Error) -> Bool {
+        if case DriveAPIError.notFound(unloaded) = error { return true }
+        return false
+    }
+
+    /* What `ask` asks of this account's drive itself: a not-found there is the drive's, never an item's. */
+    static func ofDrive<T: Sendable>(_ ask: @Sendable () async throws -> T) async throws -> T {
+        do { return try await ask() } catch DriveAPIError.notFound { throw DriveAPIError.notFound(unloaded) }
+    }
 }
 
 /*
@@ -295,8 +310,8 @@ public final class DriveAPI: Sendable {
     func requestPublic(_ path: String, query: [URLQueryItem] = []) throws -> URLRequest { try request(path, query: query) }
     func mutationPublic(_ path: String, method: String = "POST", body: [String: Any]) throws -> URLRequest { try mutation(path, method: method, body: body) }
     func performDataPublic(_ request: URLRequest, certain: Bool = false) async throws -> Data { try await performData(request, certain: certain) }
-    func performPublic<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil) async throws -> T {
-        try await perform(request, as: type, kept: kept)
+    func performPublic<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil, certain: Bool = false) async throws -> T {
+        try await perform(request, as: type, kept: kept, certain: certain)
     }
 
     /* A route outside `/api/drive` (the group routes), with the same cookie and headers. */
@@ -319,7 +334,7 @@ public final class DriveAPI: Sendable {
 
     /* No grant is the server's own `null`. An answer without the field, or that doesn't read as a workspace, is none. */
     public func workspace() async throws -> WorkspaceView {
-        let data = try await performData(try request("/workspace"), certain: true)
+        let data = try await DriveAPIError.ofDrive { try await performData(try request("/workspace"), certain: true) }
         guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any], body["grant"] != nil,
               let view = try? JSONDecoder().decode(WorkspaceView.self, from: data) else { throw DriveAPIError.transport(DriveAPIError.noReply) }
         return view
@@ -362,10 +377,12 @@ public final class DriveAPI: Sendable {
 
     /* A page of the own drive's change feed as the server sent it, for the shared crate to read (it keeps each row byte for byte). */
     func changesBody(workspaceId: String, since: UInt64, limit: UInt32) async throws -> String {
-        let data = try await performData(try request("/workspaces/\(workspaceId)/changes", query: [
-            URLQueryItem(name: "since", value: String(since)),
-            URLQueryItem(name: "limit", value: String(limit)),
-        ]), certain: true)
+        let data = try await DriveAPIError.ofDrive {
+            try await performData(try request("/workspaces/\(workspaceId)/changes", query: [
+                URLQueryItem(name: "since", value: String(since)),
+                URLQueryItem(name: "limit", value: String(limit)),
+            ]), certain: true)
+        }
         return String(decoding: data, as: UTF8.self)
     }
 
@@ -454,6 +471,22 @@ public final class DriveAPI: Sendable {
                                    "metadataSignature": metadataSignature]
         if let changeSeq { body["changeSeq"] = changeSeq }
         return try await perform(try mutation("/nodes/\(nodeId)/metadata", body: body), as: NodeResponse.self).node
+    }
+
+    /* A file's name record as it is put in with a new version: as a rename's (`rename`), over the one it was read at. */
+    struct CompletedName: Sendable, Equatable {
+        let metadataVersion: UInt64
+        let keyEpoch: UInt64
+        let metadataEnvelope: String
+        let metadataSignature: String
+        let changeSeq: Int?
+
+        var wire: [String: Any] {
+            var wire: [String: Any] = ["metadataVersion": metadataVersion, "keyEpoch": keyEpoch, "metadataEnvelope": metadataEnvelope,
+                                       "metadataSignature": metadataSignature]
+            if let changeSeq { wire["changeSeq"] = changeSeq }
+            return wire
+        }
     }
 
     /* A node's key wrapped under a new parent's, and the epochs of both keys: the server refuses either that isn't current (409 `stale`). */
@@ -595,8 +628,11 @@ public final class DriveAPI: Sendable {
         ])), as: PartUrls.self)
     }
 
-    public func completeUpload(uploadId: String, workspaceId: String, parts: [[String: Any]]) async throws -> UploadCompleted {
-        try await perform(try mutation("/uploads/\(uploadId)/complete", body: ["workspaceId": workspaceId, "parts": parts]), as: UploadCompleted.self)
+    /* `name`: the file's record, put in with its version in one step (docs/drive-design.md, "Complete"). */
+    func completeUpload(uploadId: String, workspaceId: String, parts: [[String: Any]], name: CompletedName? = nil) async throws -> UploadCompleted {
+        var body: [String: Any] = ["workspaceId": workspaceId, "parts": parts]
+        if let name { body["name"] = name.wire }
+        return try await perform(try mutation("/uploads/\(uploadId)/complete", body: body), as: UploadCompleted.self)
     }
 
     public func abortUpload(uploadId: String, workspaceId: String) async {

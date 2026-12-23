@@ -147,6 +147,8 @@ public struct StepAnswer: Sendable, Equatable {
 
 /* What HushOS says itself about a step; everything else on these screens is the server's own sentence. */
 public enum StepWords {
+    /* The step's title when no way is left to answer it. */
+    public static let oneMore = "One more step"
     /* The password's reply was not the server's answer: the person tries again from the password. */
     public static let lostSignIn = "We couldn’t tell whether you were signed in. Try again."
     /* The step's reply was not the server's answer: the same answer can be sent again, or the sign-in started over. */
@@ -263,11 +265,14 @@ public enum StepWords {
     public static func codeOn(_ device: String) -> String { "Code on \(device)" }
     public static let turnOn = "Turn on"
     public static let add = "Add"
+    /* The ways to turn the step on, above them. */
+    public static let turnOnIntro = "After your password, HushOS asks for one more thing only you have."
+    /* Above the backup codes as they are shown, the once. */
+    public static let codesIntro = "Use one if you can’t confirm another way. Each works once, and they aren’t shown again."
+    public static let newCodesIntro = "Each works once, and they aren’t shown again."
     /* On the device that approved such a request, under the code it then shows. */
     public static let done = "Done"
     public static func approveOn(_ device: String) -> String { "Approve on \(device)" }
-    /* Under "Remove my other devices" here: the device that approves stays signed in, because it is the method. */
-    public static let othersButApprover = "All but this one and the one that approves. They’ll need to sign in again."
 }
 
 /* A step that did not pass: the server's refusal in its own words, or a reply that was not the server's answer. */
@@ -391,6 +396,28 @@ public enum StepOutcome: Sendable, Equatable {
     }
 }
 
+/*
+ * What the set-up of an authenticator app does after its code did not pass. Only a wrong code is of no more use: the cells
+ * are emptied and the next one is typed. An address asked to wait, or a server that cannot check codes now, never looked
+ * at it: it stays, to be sent again, and why is the form's own error.
+ */
+public enum AppCodeOutcome: Sendable, Equatable {
+    case wrong(String)
+    case failed(String)
+    /* The set-up ran out (ten minutes): back to the start, with why. */
+    case over(String)
+
+    /* Nil for a cancellation: nothing failed, and nothing is said. */
+    public static func after(_ error: Error) -> AppCodeOutcome? {
+        guard let words = ErrorWords.say(error) else { return nil }
+        switch error {
+        case is TwoStep.SetupTimedOut: return .over(words)
+        case StepError.refused(.wrong, _): return .wrong(words)
+        default: return .failed(words)
+        }
+    }
+}
+
 /* Where a step is asked: the words above its fields differ. */
 public enum StepFlow: Sendable, Equatable {
     case signIn, change
@@ -486,6 +513,9 @@ public struct StepDraft: Sendable, Equatable {
     /* 0 to 9 only: `isNumber` also takes digits of other scripts, which no authenticator shows. */
     public static func digit(_ character: Character) -> Bool { character.isASCII && character.isNumber }
 
+    /* The app's code out of what was typed or pasted ("123 456"): its first six digits. */
+    public static func code(_ text: String) -> String { String(text.filter(digit).prefix(6)) }
+
     /* The method shown: the chosen one while it is still offered, else the first that is; nil when none is. */
     public func shown(among methods: [StepMethod]) -> StepMethod? { methods.contains(method) ? method : methods.first }
 
@@ -574,6 +604,8 @@ public struct SignInStep: Sendable, Equatable {
     }
     /* What the server, or a lost reply, said: above the field. */
     public private(set) var notice = ""
+    /* How many answers the field's own way was refused: its cells shake and take the cursor back. */
+    public private(set) var refusals = 0
     /* The last reply was lost: the same answer goes again. Another device's approval that got no verdict is kept in the draft (`deviceApproved`). */
     public private(set) var lost: StepAnswer?
 
@@ -602,9 +634,39 @@ public struct SignInStep: Sendable, Equatable {
     /* Why nothing can answer: nothing this build knows was offered (update), or the ways ran out after refusals (updating would not help). */
     public var nothingLeft: String { offered.isEmpty ? StepWords.cannotAnswer : StepWords.noWayLeft }
 
+    /* The ways the list was opened over, one for each pick in it, the last one last. */
+    private var through: [StepMethod] = []
+    /* Those that can still be gone back to: a way that is no longer offered is passed over. */
+    private var behind: [StepMethod] {
+        var left = through.filter(methods.contains)
+        while let last = left.last, last == shown { left.removeLast() }
+        return left
+    }
+
+    /* Another way, picked in the list opened over the one on screen. */
     public mutating func choose(_ method: StepMethod) {
-        guard methods.contains(method) else { return }
+        guard methods.contains(method), let shown, method != shown else { return }
+        through.append(shown)
         draft.method = method
+    }
+
+    /* The way on screen was picked in the list, whichever way it is: Back goes to that list. */
+    public var picked: Bool { !behind.isEmpty }
+
+    /* Back to the list, as it was: opened over the way before this one. Nothing is asked again by it. */
+    public mutating func unpick() {
+        var left = behind
+        guard let before = left.popLast() else { return }
+        through = left
+        draft.method = before
+    }
+
+    /* The app's code as its field holds it now. True when its sixth digit just came: nothing but signing in hangs on it, so it sends itself. */
+    public mutating func typed(code text: String) -> Bool {
+        let code = StepDraft.code(text)
+        guard code != draft.totp else { return false }
+        draft.totp = code
+        return code.count == 6
     }
 
     /*
@@ -663,7 +725,15 @@ public struct SignInStep: Sendable, Equatable {
         switch StepOutcome.after(error, methods: methods, tried: tried) {
         case .again(let message, let field, let left)?:
             methods = left
-            if field { fieldError = message } else { notice = message }
+            if field {
+                // A wrong code is of no more use, and the next one is typed from the first cell. Only the one that was
+                // sent: the Mac's field takes a newer one while the answer is on its way.
+                if case .totp(draft.totp)? = answer?.proof { draft.totp = "" }
+                fieldError = message
+                refusals += 1
+            } else {
+                notice = message
+            }
         case .retry(let message)?:
             notice = message
             lost = answer
@@ -746,20 +816,74 @@ public enum StepPurpose: String, Sendable {
     case password, masterKey = "master-key", recoveryKey = "recovery-key", delete, twoStep = "two-step"
 }
 
-/* A kind of method an account can make its default: what the step asks for first. */
+/* Each way to answer the step, in the web's words (two-step-answer.tsx). */
+extension StepMethod {
+    /* The page's title while it is the way on screen. */
+    public var title: String {
+        switch self {
+        case .webauthn: "Use your passkey"
+        case .totp: "Enter your app’s code"
+        case .device: "Approve on another device"
+        case .backup: "Enter a backup code"
+        case .phrase: "Enter your recovery phrase"
+        }
+    }
+
+    /* Under the title. The request to another device has a panel that says what to do. */
+    public var detail: String? {
+        switch self {
+        case .webauthn: "Your phone asks for your fingerprint, face or security key."
+        case .totp: "It changes every 30 seconds."
+        case .backup: "Each one works once."
+        case .device, .phrase: nil
+        }
+    }
+
+    /* Its name, and what it needs, in the list behind Use another way. */
+    public var name: String {
+        switch self {
+        case .webauthn: "Passkey"
+        case .totp: "Authenticator app"
+        case .device: "Another device"
+        case .backup: "Backup code"
+        case .phrase: "Recovery phrase"
+        }
+    }
+
+    public var needs: String {
+        switch self {
+        case .webauthn: "Your fingerprint, face or a security key"
+        case .totp: "A six-digit code"
+        case .device: "Approve it where you’re signed in"
+        case .backup: "One you saved"
+        case .phrase: "Your 24 words"
+        }
+    }
+}
+
+/* A kind of method an account can have: one of them is what the step asks for first. */
 public enum StepKind: String, Sendable, Equatable {
     case webauthn, totp, device
 
     public var words: String {
         switch self {
-        case .webauthn: "Passkey or security key"
+        case .webauthn: "Passkey"
         case .totp: "Authenticator app"
         case .device: "Approve on another device"
         }
     }
 
-    /* Said once the default moved to this kind. */
-    public var nowFirst: String { "\(words) is now the default." }
+    /* What it takes, under its name where the ways to turn the step on are offered. */
+    public var needs: String {
+        switch self {
+        case .webauthn: "Your fingerprint, face or a security key"
+        case .totp: "A six-digit code from your phone"
+        case .device: "A phone or browser you’re signed in on"
+        }
+    }
+
+    /* Said once this kind became the one asked for first. */
+    public var nowFirst: String { "\(self == .device ? "Another device" : words) is now asked first" }
 }
 
 /*
@@ -794,11 +918,6 @@ public struct TwoStepStatus: Sendable, Equatable {
         public func line(day: (Date) -> String) -> String {
             [synced ? "Saved in a password manager" : nil, createdAt.map { "Added \(day($0))" }, lastUsedAt.map { "Last used \(day(RoundedHour.latest($0)))" }]
                 .compactMap { $0 }.joined(separator: " · ")
-        }
-
-        /* The authenticator app's one fact: when it was last used, or when it was added if it never was. Empty when the server gave no date. */
-        public func latest(day: (Date) -> String) -> String {
-            lastUsedAt.map { "Last used \(day(RoundedHour.latest($0)))" } ?? createdAt.map { "Added \(day($0))" } ?? ""
         }
     }
 
@@ -880,33 +999,36 @@ public struct TwoStepStatus: Sendable, Equatable {
     /* The kinds of method the account has now. */
     private var kinds: Int { (keys.isEmpty ? 0 : 1) + (app == nil ? 0 : 1) + (device == nil ? 0 : 1) }
 
-    /* The Default row is there only while the account has more than one kind: with one, there is nothing to choose. */
+    /* Ask first is offered only while the account has more than one kind: with one, there is nothing to choose. */
     public var choosing: Bool { on && kinds > 1 }
 
     /* Whether Approve on another device has a row here: where the server knows the method. */
     public var showsDevice: Bool { device != nil || otherDevice != nil }
-    /* The row's value: On, Off, or that it needs a device this account does not have signed in. */
-    public var deviceValue: String {
-        if device != nil { return "On" }
-        return otherDevice == false ? "Needs another device" : "Off"
-    }
+    /* Why Approve on another device can't be turned on: this account has no other device signed in that could approve it. */
+    public var deviceNote: String? { device == nil && otherDevice == false ? "Sign in again on another device first" : nil }
     /* Turn on is offered only while there is a device to choose to approve it, on a phone with a device key of its own to ask with. */
     public func canTurnOnDevice(ownKey: Bool) -> Bool { device == nil && otherDevice == true && !approvers.isEmpty && ownKey }
-    /* Whether `kind` carries the Default badge. */
-    public func isDefault(_ kind: StepKind) -> Bool { choosing && defaultKind == kind.rawValue }
+    /* Whether `kind` is what the step asks for first: the one the server names, or the only one there is. */
+    public func asksFirst(_ kind: StepKind) -> Bool { on && has(kind) && (kinds == 1 || defaultKind == kind.rawValue) }
+    /* What a kind's row says it is now. */
+    public func value(_ kind: StepKind) -> String {
+        if kind == .totp && has(kind) && totpFrozen { return "Paused" }
+        if asksFirst(kind) { return "Asked first" }
+        if kind == .device { return has(kind) ? "On" : "Off" }
+        return has(kind) ? "Added" : "Not added"
+    }
     /* Whether the account has a method of `kind`. */
-    private func has(_ kind: StepKind) -> Bool {
+    public func has(_ kind: StepKind) -> Bool {
         switch kind {
         case .webauthn: !keys.isEmpty
         case .totp: app != nil
         case .device: device != nil
         }
     }
-    /* Whether `kind` offers Make default: a kind the account has, and is not offered first already. */
-    public func canMakeDefault(_ kind: StepKind) -> Bool { choosing && has(kind) && defaultKind != kind.rawValue }
+    /* Whether Ask first can be turned on for `kind`: a kind the account has, and is not asked for first already. */
+    public func canAskFirst(_ kind: StepKind) -> Bool { choosing && has(kind) && defaultKind != kind.rawValue }
 
     /* The last method is not removed: turning it off is turning the step off. */
-    public var removeWords: String { methods.count == 1 ? "Turn off" : "Remove" }
     public var removesLast: Bool { methods.count == 1 }
 
     /* Add is offered only where this phone can make a key for this server, and below the limit. */
@@ -918,17 +1040,14 @@ public struct TwoStepStatus: Sendable, Equatable {
      */
     public func keyNotes(passkeys: Bool) -> [String] {
         [
-            keys.count >= Passkeys.limit ? "You have ten, the most an account can have." : nil,
+            keys.count >= Passkeys.limit ? "10, the most an account can have." : nil,
             passkeys ? nil : StepWords.keysInBrowser,
         ]
         .compactMap { $0 }
     }
 
-    /* The Add row's words: it adds another once there is one, so it is never read as acting on the key above it. */
-    public var addKeyWords: String { keys.isEmpty ? "Add" : "Add another" }
-
-    /* "7 of 10 left", or "None left": the value, and New codes is beside it. */
-    public var codesLeft: String { backupCodesLeft == 0 ? "None left" : "\(backupCodesLeft) of 10 left" }
+    /* "7 left", or "None left". */
+    public var codesLeft: String { backupCodesLeft == 0 ? "None left" : "\(backupCodesLeft) left" }
     /* Two or fewer: the count is shown as a warning, in the same words, so it is time for a new set without a sentence saying so. */
     public var codesLow: Bool { backupCodesLeft <= 2 }
 }
@@ -950,14 +1069,33 @@ public struct TotpEnrolment: Sendable, Equatable {
 
     /* The address an authenticator app opens, only when it is one: nothing else the server sent is ever opened. */
     public var link: URL? { uri.hasPrefix("otpauth://totp/") ? URL(string: uri) : nil }
+}
 
-    /*
-     * The line under "Remove my other devices". The count is only for the words: unknown (the list
-     * didn't load) or zero, the line says what ticking does without one, and the box is there all the same.
-     */
-    public static func othersLine(_ others: Int?) -> String {
-        guard let others, others > 0 else { return "They’ll need to sign in again." }
-        return "\(others == 1 ? "One other device" : "\(others) other devices") will need to sign in again."
+/*
+ * The offer made whenever the step is being turned on: the other devices never passed it. The list of
+ * devices only words it: how many, no number when it could not be read, and no box when it was read and
+ * shows none. What is removed is the server's to say, and it is asked all the same: a device may have
+ * signed in since the list was read.
+ */
+public struct OthersOffer: Sendable, Equatable {
+    /* How many other devices are signed in, less the one that approves; nil until the list answers, or when it doesn't. */
+    public let others: Int?
+    /* Approve on another device: the device that approves stays signed in, because it is the method. */
+    public let keepsApprover: Bool
+
+    /* `listed`: every other device. One that could approve is always among them, whichever is chosen. */
+    public init(listed: Int?, keepsApprover: Bool = false) {
+        others = listed.map { max(0, keepsApprover ? $0 - 1 : $0) }
+        self.keepsApprover = keepsApprover
+    }
+
+    public var shown: Bool { others != 0 }
+    public var title: String {
+        guard let others, others > 1 else { return others == 1 ? "Remove my other device" : "Remove my other devices" }
+        return "Remove my \(others) other devices"
+    }
+    public var note: String {
+        (others == 1 ? "It signs in once more, with the new step." : "They sign in once more, with the new step.") + (keepsApprover ? " The one that approves stays signed in." : "")
     }
 }
 
@@ -1324,6 +1462,8 @@ public struct StepUp: Sendable, Equatable {
     public private(set) var error = ""
     /* Set once the person has tried to send it: the field's own complaint shows from then. */
     public private(set) var tried = false
+    /* How many codes were refused: the cells shake and take the cursor back. */
+    public private(set) var refusals = 0
 
     public init(purpose: StepPurpose) { self.purpose = purpose }
 
@@ -1439,6 +1579,9 @@ public struct StepUp: Sendable, Equatable {
         case .wrong:
             error = message
             tried = false
+            refusals += 1
+            // A wrong code is of no more use, and the next one is typed from the first cell.
+            if carried == .totp { draft.totp = "" }
             // An approval the step refused is not offered to it again: the other device is asked afresh, or another way used.
             if carried == .device { draft.approved = nil }
             return .again

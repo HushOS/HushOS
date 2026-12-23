@@ -3,6 +3,7 @@ import { THUMBNAIL_MAX_BYTES } from '@hushos/drive/protocol';
 import { endRun, type SaveRun } from '@hushos/drive/save-runs';
 import type { QueryClient } from '@tanstack/react-query';
 import { sessionNow } from '@/lib/account/device-session';
+import { checkedNodes } from '@/lib/drive/checked';
 import { clientFor, folderQueryOptions, nodeSize } from '@/lib/drive/drive';
 import { placeTakesWrites } from '@/lib/drive/queued-writes';
 import { startSaveRun } from '@/lib/drive/runs/save-runs';
@@ -135,7 +136,8 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
         if (!mayReplaceOriginal(await clientFor(node.workspaceId).versionsNow(node)))
             throw new Error(NOT_YOURS_TO_REPLACE(listed.name));
     }
-    const source = { ...node, name: listed.name, metadata: listed.metadata };
+    const [checked] = await checkedNodes([node]);
+    const source = { ...checked!, name: listed.name, metadata: listed.metadata };
     stopped();
     let save: SaveRun | null = null;
     let tool: ToolRun<ConvertSummary> | null = null;

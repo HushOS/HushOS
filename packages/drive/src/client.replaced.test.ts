@@ -24,6 +24,7 @@ import type { CryptoResults } from '../../crypto/src/session';
 import { family, type Family } from '../test/family';
 import { DriveApiError, type NodeView } from './api';
 import { looksOfAtMost } from './client';
+import { RECORD_UNSURE } from './trust';
 import { REPAIRS, type ReplacedOptions, type ReplacedPass } from './replaced';
 import type { RestoredItem } from './kept';
 import * as server from './server';
@@ -150,6 +151,32 @@ describe('a key change a member’s device walked', () => {
         });
         expect(await partsOf(file.id)).toHaveLength(0);
         expect(await passOf(browser)).toEqual(settled({ confirmed: 0, restored: 0 }));
+    });
+
+    test('decides nothing while the members’ keys don’t load: put back by such a check, it would keep a mark', async () => {
+        const file = await f.file(plans, 'Will');
+        await start(plans);
+        await f.theirs.rotates(plans.id, {
+            key: generateKey(),
+            under: await topKey(),
+            name: 'Plans',
+        });
+        await f.theirs.rotates(file.id);
+        await endsWithoutManager();
+
+        const browser = await opened();
+        browser.hooks.membersKeys = false;
+        const without = await passOf(browser);
+        // Left to be looked at again, not remembered as one that can't be helped.
+        expect([without.confirmed, without.restored, without.leftAt.size]).toEqual([0, 0, 0]);
+        // And with no word from the drive: nothing there changes when the keys load.
+        expect(without.retry).toBe(true);
+        expect(without.left).toBeGreaterThan(0);
+        expect(asked(browser, 'start')).toEqual([]);
+        browser.hooks.membersKeys = true;
+        expect(await passOf(browser)).toEqual(settled({ restored: 1 }));
+        const [row] = (await browser.client.listFolder(plans.id)).children;
+        expect(row).toMatchObject({ name: 'Will', integrity: { metadata: 'verified' } });
     });
 
     test('that left a folder and all in it unreadable: one key change puts all of it back', async () => {
@@ -480,6 +507,7 @@ describe('a repair', () => {
             new DriveApiError('The server is away.', 'unavailable', 503),
             new Error(GUARD_NOT_KEPT),
             new Error(GUARD_LATE),
+            new Error(RECORD_UNSURE),
         ];
         for (const outage of [...outages, ...outages]) {
             browser.hooks.beforeBatch = () => {
@@ -707,6 +735,23 @@ describe('a manager’s device that walks the change itself', () => {
         await server.restoreNode(f.manager.userId, f.ws, made.id);
         await passOf(browser);
         expect(await f.reads(plans, made, file)).toEqual(['Plans', 'Made by her', 'Will']);
+    });
+
+    test('waits while the members’ keys don’t load, and is put back by the walk that has them', async () => {
+        const file = await f.file(plans, 'Will');
+        await start(plans);
+        await f.theirs.rotates(plans.id);
+        const browser = await f.browser(await f.device());
+        browser.hooks.membersKeys = false;
+        await expect(browser.client.walkRotation((await f.running())!)).rejects.toThrow(
+            RECORD_UNSURE,
+        );
+        expect(await f.running()).not.toBeNull();
+        browser.hooks.membersKeys = true;
+        await browser.client.walkRotation((await f.running())!);
+        expect(await f.running()).toBeNull();
+        expect(await f.reads(plans, file)).toEqual(['Plans', 'Will']);
+        expect(await opensFile(file)).toBe(true);
     });
 
     test('and can’t be compared here holds no change up, and is still kept', async () => {

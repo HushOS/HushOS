@@ -152,7 +152,12 @@ struct SearchView: View {
     }
 
     /* What search covers, honestly: every folder once the catalogue is built, otherwise the ones opened here. */
-    private var noResults: some View {
+    @ViewBuilder private var noResults: some View {
+        // Nothing was searched, so nothing is said to be missing.
+        if store.unloaded { UnloadedView() } else { nothingFound }
+    }
+
+    private var nothingFound: some View {
         EmptyStateView(
             title: "No results for “\(query.trimmingCharacters(in: .whitespaces))”",
             message: store.catalogueReady ? nil : "Only folders you’ve opened on this phone were searched."

@@ -27,12 +27,14 @@ use crate::primitives::signatures::{
 };
 use std::collections::HashMap;
 use std::sync::Arc;
+use zeroize::Zeroizing;
 
 /// A writer as a family verdict takes them: the reader's pin of them (with
 /// its origin), their identity and links as served (`None` when they did not
 /// load), and the personal keys the reader trusts for them, used where the
-/// roster does not speak.
-#[derive(Debug, Clone)]
+/// roster does not speak. `gone` when the server answered and has no identity
+/// for them, as after the account was deleted ([`group_writer_trust`]).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct GroupWriter {
     pub user_id: String,
@@ -40,11 +42,15 @@ pub struct GroupWriter {
     pub served: Option<ServedKeys>,
     pub links: Option<Vec<SuccessionLink>>,
     pub personal: Option<TrustedKeys>,
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    /* Left out of what a device keeps (device_people.rs): only the server's latest answer says it. */
+    #[serde(skip)]
+    pub gone: bool,
 }
 
 /// The account reading: its user id and its own signing keys (the current
 /// one, and its earlier ones as retired), as its open identity proves them.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RecordReader {
     pub user_id: String,
@@ -130,6 +136,16 @@ impl Judge {
         }
     }
 
+    /* Whether the family's list names them, as a member or as somebody who left. */
+    pub(crate) fn names(&self, user_id: Option<&str>) -> bool {
+        let Some(id) = user_id.map(str::to_lowercase) else { return false };
+        let chain = match &self.reading {
+            GroupReading::Accepted { chain } => Some(chain),
+            _ => None,
+        };
+        chain.is_some_and(|chain| chain.roster.entry(&id).is_some())
+    }
+
     /* The roster's trust in a writer, once per writer per judge. */
     fn trust_of(&self, user_id: &str) -> GroupWriterTrust {
         if let Some(held) = self.trust.borrow().get(user_id) {
@@ -145,6 +161,7 @@ impl Judge {
             writer.and_then(|w| w.pinned.clone()),
             writer.and_then(|w| w.served.clone()),
             writer.and_then(|w| w.links.clone()),
+            writer.is_some_and(|w| w.gone),
             self.cache.clone(),
         );
         self.trust.borrow_mut().insert(user_id.to_string(), trust.clone());
@@ -212,6 +229,34 @@ impl Judge {
                 };
                 GroupIntegrity { verdict: integrity.into(), via: None }
             }
+        }
+    }
+
+    /* One record's verdict; `node_key` is its item's at `key_epoch`, where that is held. */
+    pub(crate) fn record(
+        &self,
+        record: &ServedRecord,
+        node_key: Option<Zeroizing<Vec<u8>>>,
+    ) -> RecordVerdict {
+        match &record.rekey {
+            Some(rekey) => RecordVerdict::Rekeyed {
+                verdict: self.rekeyed(
+                    &record.statement,
+                    record.key_epoch.unwrap_or(0),
+                    &record.envelope,
+                    rekey,
+                    record.signer.as_deref(),
+                    node_key.as_ref().map(|key| key.to_vec()),
+                ),
+            },
+            None => RecordVerdict::Signed {
+                verdict: self.signed(
+                    &record.statement,
+                    &record.envelope,
+                    record.signer.as_deref(),
+                    record.signature.as_deref(),
+                ),
+            },
         }
     }
 

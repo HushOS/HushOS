@@ -106,15 +106,17 @@ PLACES = ["unknown", "none", "at"]
 PAIRS = ["unknown", "none", "live-still", "live-video", "raw", "raw-jpeg"]
 
 
-def tag(raw):
+TAG_KEY = hkdf32(ACCOUNT_KEY, compact(["hushos/photo-tag/v1", USER]))
+
+
+def tag(raw, key=TAG_KEY):
     """Over the whole body, its own 16 bytes as zeros."""
-    key = hkdf32(ACCOUNT_KEY, compact(["hushos/photo-tag/v1", USER]))
     said = compact(["hushos/drive/photo-tag", 1, WORKSPACE, OBJECT, b64(raw[:78] + bytes(16) + raw[94:])])
     return hmac.new(key, said, hashlib.sha256).digest()[:16]
 
 
-def signed(raw):
-    return raw[:78] + tag(raw) + raw[94:]
+def signed(raw, key=TAG_KEY):
+    return raw[:78] + tag(raw, key) + raw[94:]
 
 
 def body(details, tagged):
@@ -271,6 +273,8 @@ read = [
     ("a later app's field under this account's tag", tampered(94, b"\x01"), FULL, False),
     ("the last byte under this account's tag", tampered(130, b"\x01"), FULL, False),
     ("a tag with one bit changed", tampered(93, bytes([body(FULL, True)[93] ^ 1])), FULL, False),
+    # The key the `photo` fuzz target passes beside this account's.
+    ("a tag made under another key", signed(body(FULL, False), bytes([7]) * 32), FULL, False),
     ("fields of a later app's after the last one", later(94, b"\x01" * 37), FULL, True),
 ]
 out = {
@@ -280,6 +284,7 @@ out = {
     "userId": USER,
     "contentKey": b64(CONTENT_KEY),
     "accountKey": b64(ACCOUNT_KEY),
+    "tagKey": b64(TAG_KEY),
     "nonce": b64(NONCE),
     "written": cases,
     "read": [

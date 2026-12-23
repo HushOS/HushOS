@@ -96,7 +96,7 @@ pub enum Integrity {
 /// before, which can only make it `RetiredKey`. `seen`: the keys are a
 /// first-seen pin's, which nobody checked, so a record that would verify
 /// under them is `Seen` instead.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TrustedKeys {
     pub current: Vec<u8>,
