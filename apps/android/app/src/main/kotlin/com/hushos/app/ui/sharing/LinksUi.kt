@@ -68,7 +68,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -141,6 +140,7 @@ import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.EmptyState
 import com.hushos.app.ui.FieldLabel
 import com.hushos.app.ui.NoKeyboardLearning
+import com.hushos.app.ui.SecondButton
 import com.hushos.app.ui.SecureWindow
 import com.hushos.app.ui.SensitiveClipboard
 import com.hushos.app.ui.Sheet
@@ -860,9 +860,8 @@ private fun PersonSheet(model: DriveViewModel, item: Opened, share: OwnedShare, 
                 Text("Review", style = MaterialTheme.typography.bodyLarge, color = alpine.primary, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = AlpineSpace.S2))
             }
             if (pin != null) SheetRow("Check it’s $first", Icons.Outlined.VerifiedUser, action = true) { step = ContactStep.Check(share.granteeEmail, share.granteeName) }
-            if (mayStop) OutlinedButton(
-                enabled = !busy, onClick = { stopping = true },
-                border = androidx.compose.foundation.BorderStroke(1.dp, alpine.danger), colors = ButtonDefaults.outlinedButtonColors(contentColor = alpine.danger),
+            if (mayStop) SecondButton(
+                enabled = !busy, onClick = { stopping = true }, danger = true,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S4).height(48.dp),
             ) { Text(if (busy) "Stopping…" else "Stop sharing with $first") }
         }
@@ -896,7 +895,7 @@ private fun LinksSection(model: DriveViewModel, item: Opened, links: List<Pair<L
     val alpine = Alpine.colors
     Row(Modifier.fillMaxWidth().padding(start = AlpineSpace.S4, end = AlpineSpace.S4, top = AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
         Text("Links", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = alpine.ink, modifier = Modifier.weight(1f).semantics { heading() })
-        OutlinedButton(enabled = !making && !busy && links != null, onClick = onNew) {
+        SecondButton(enabled = !making && !busy && links != null, onClick = onNew) {
             Icon(Icons.Outlined.Link, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.size(AlpineSpace.S2)); Text(if (making) "Making…" else "New link")
         }
     }

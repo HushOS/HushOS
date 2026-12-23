@@ -575,13 +575,13 @@ private fun Waiting(model: DriveViewModel, groupId: String) {
                 if (row.keptOther) Column(Modifier.fillMaxWidth().background(alpine.warningSoft, RoundedCornerShape(12.dp)).padding(AlpineSpace.S3), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
                     Text("$first’s account changed before this was sent. Drop it and let $first in again.",
                         style = MaterialTheme.typography.bodyMedium, color = alpine.ink)
-                    androidx.compose.material3.OutlinedButton(onClick = { families.dropAndLetIn(groupId, person) }, enabled = row.busy == null, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)) {
+                    com.hushos.app.ui.SecondButton(onClick = { families.dropAndLetIn(groupId, person) }, enabled = row.busy == null, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)) {
                         Text("Drop it and let them in")
                     }
                 }
                 if (!person.inFamily) {
                     val notNow = @Composable { wide: Modifier ->
-                        androidx.compose.material3.OutlinedButton(onClick = { families.askTurnDown(groupId, person) }, enabled = row.busy == null, modifier = wide.heightIn(min = 44.dp)) {
+                        com.hushos.app.ui.SecondButton(onClick = { families.askTurnDown(groupId, person) }, enabled = row.busy == null, modifier = wide.heightIn(min = 44.dp)) {
                             Text(if (row.busy == "decline") "Turning down" else "Not now", textAlign = TextAlign.Center)
                         }
                     }

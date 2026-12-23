@@ -32,7 +32,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -94,6 +93,7 @@ import com.hushos.app.ui.sharing.FamilyWho
 import com.hushos.app.ui.sharing.WHO_INCOMPLETE
 import com.hushos.app.ui.sharing.familyWho
 import com.hushos.app.ui.sharing.whoCanOpen
+import com.hushos.app.ui.SecondButton
 import com.hushos.app.ui.openElsewhere
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.Dispatchers
@@ -609,7 +609,7 @@ private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, th
         is PageShown.Read -> ReaderShown(now.shown)
         is PageShown.TooLarge -> Notice(ArchiveWords.tooLarge(now.size)) { Button(onClick = openWith) { Text(OPEN_ELSEWHERE) } }
         PageShown.Undecodable -> Notice(ArchiveWords.CANT_SHOW) { Button(onClick = openWith) { Text(OPEN_ELSEWHERE) } }
-        is PageShown.Failed -> Notice(ArchiveWords.CANT_SHOW, now.message) { OutlinedButton(onClick = { attempt++ }) { Text(ArchiveWords.TRY_AGAIN) } }
+        is PageShown.Failed -> Notice(ArchiveWords.CANT_SHOW, now.message) { SecondButton(onClick = { attempt++ }) { Text(ArchiveWords.TRY_AGAIN) } }
     }
 }
 
