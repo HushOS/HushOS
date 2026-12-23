@@ -156,6 +156,11 @@ struct FileViewer: View {
                     content
                     if waiting { standIn.allowsHitTesting(false) }
                 }
+                // The swipe moves the page and fades nothing in it: a picture ready while it moved cross-faded with its
+                // thumbnail, both half gone over the ground, and the page turned pale. Grouped, or what is in it would
+                // take the move itself, without its animation, and jump.
+                .transaction(value: dragX) { $0.animation = nil }
+                .geometryGroup()
                 .offset(x: dragX)
                 // Not over an archive's list or a table: rows and cells run to the edges, and a tap there must open them.
                 if version == nil, items.count > 1, !toEdges { edges }
