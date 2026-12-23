@@ -291,12 +291,9 @@ class FamilySync(
      */
     fun listReconciling(): Pair<List<GroupSummary>, List<Revised>> {
         val listed = list()
-        val shown = listed.map { it.id.lowercase() }.toSet()
-        settledUnlisted.removeAll(shown)
-        // And every family something is kept from on this phone: its copies never outlive the family's record here.
-        val held = (records.groups(userId) + groupsOf.values.map { it.lowercase() } + Offline.families(vault.context)).toSet() - settledUnlisted - shown
+        settledUnlisted.removeAll(listed.map { it.id.lowercase() }.toSet())
         // Each removal with the revision it took inside the family's turn: an answer from before it never shows after it.
-        val wiped = held.sorted().filter(FamilyRecords::valid).mapNotNull { id ->
+        val wiped = unlisted(listed).sorted().mapNotNull { id ->
             exclusive(id) { askUnlisted(id)?.let { Revised(it, revise(), id) } }
         }
         // Kept for whoever draws the families (FamiliesModel), whichever caller found them: the background work using
@@ -353,6 +350,14 @@ class FamilySync(
         val shown = listed.map { it.id.lowercase() }.toSet()
         return (records.groups(userId) + Offline.families(vault.context)).distinct().filter { it !in shown }
     }
+
+    /*
+     * The families this phone knows that `listed` doesn't name, but for those the server said this account isn't in. Any left
+     * once they were asked about (listReconciling) may still hold what is looked for.
+     */
+    fun unlisted(listed: List<GroupSummary>): Set<String> =
+        // And every family something is kept from on this phone: its copies never outlive the family's record here.
+        (records.groups(userId) + groupsOf.values.map { it.lowercase() } + Offline.families(vault.context)).filter(FamilyRecords::valid).toSet() - settledUnlisted - listed.map { it.id.lowercase() }.toSet()
 
     private fun askUnlisted(groupId: String): FamilyState? {
         // Whatever comes of it, it is no accepted check of the family.
@@ -976,7 +981,9 @@ class FamilySync(
         }
         fun personal(id: String): TrustedKeys? = if (id.lowercase() == me) null else trust.keysFor(id)
         val out = HashMap<String, GroupWriter>()
-        for ((id, member) in served) out[id] = GroupWriter(member.userId, pinned(id), member.identity, member.identity?.let { member.links }, personal(id))
+        // `gone` from this answer alone, kept nowhere: said wrongly once, it is right next time.
+        for ((id, member) in served)
+            out[id] = GroupWriter(member.userId, pinned(id), member.identity, member.identity?.let { member.links }, personal(id), gone = member.identity == null)
         for (id in pins.keys) if (out[id] == null && id != me) out[id] = GroupWriter(id, pinned(id), null, null, personal(id))
         return out.values.toList()
     }

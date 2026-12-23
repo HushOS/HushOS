@@ -76,6 +76,9 @@ const columns = {
     objectKey: driveObjects.objectKey,
     chunkCount: driveObjects.chunkCount,
     ciphertextSize: driveObjects.ciphertextSize,
+    contentNonce: driveObjects.contentNonce,
+    keyEnvelope: driveSentFiles.keyEnvelope,
+    body: driveSentFiles.body,
 };
 export type SentFileRow = Awaited<ReturnType<typeof read>>[number];
 function read(tx: Tx | typeof db, which: SQL) {
@@ -148,6 +151,7 @@ export type BeginSentFile = {
 /*
  * Begins one: its bytes reserved, its rows there. `full` is one answer for the link's own limit, its
  * number of files and the drive's room, since how full somebody's drive is isn't a sender's to know.
+ * `begun`: the visit began it already, and is counted in all of that.
  */
 export async function beginSentFile(input: BeginSentFile) {
     return settlingPool(() =>
@@ -156,6 +160,8 @@ export async function beginSentFile(input: BeginSentFile) {
             const found = await visitedLocked(tx, visit);
             if (found.status !== 'ok') return found;
             const { link } = found;
+            const [own] = await read(tx, ofVisit(visit, input.id));
+            if (own) return { status: 'begun' as const, row: own };
             const size = object.ciphertextSize;
             const has = await held(tx, link.id, visit.visitId);
             const full = async () => {
@@ -236,6 +242,19 @@ export async function startReceiving(visit: Visit, id: string) {
 }
 
 /*
+ * Whether what was sent as this object through the visit's link is a file of the drive by now. Its row
+ * went as it was taken in, and the visit with it, so it is known by an id that whoever sent it made up.
+ */
+export async function wasTakenIn(visit: Visit, objectId: string) {
+    const [version] = await db
+        .select({ id: fileVersions.id })
+        .from(fileVersions)
+        .where(and(eq(fileVersions.writerLink, visit.linkId), eq(fileVersions.objectId, objectId)))
+        .limit(1);
+    return !!version;
+}
+
+/*
  * The last step, by the request or by the clean-up when that was cut off: whole at the store at the
  * size it was begun with, the file waits for the maker. The link is asked all over again, by its id:
  * stopped, under another password or with less space since, it takes nothing and the bytes go.
@@ -262,6 +281,19 @@ export async function finishReceiving(at: SentFileRow, storedSize: bigint | null
             return refuse('full');
         }
         const now = new Date();
+        /*
+         * Its moment is the link's last use, and later than the use before, whatever a clock says: an
+         * undo deletes what came by the moment its person was told of (undo-link.ts). The link keeps
+         * it when the files are gone from here. To the millisecond, as that moment is sent.
+         */
+        const [use] = await tx
+            .update(driveAddLinks)
+            .set({
+                lastUsedAt: sql`greatest(date_trunc('milliseconds', clock_timestamp()),
+                    ${driveAddLinks.lastUsedAt} + interval '1 millisecond')`,
+            })
+            .where(eq(driveAddLinks.id, link.id))
+            .returning({ at: driveAddLinks.lastUsedAt });
         await tx
             .update(driveObjects)
             .set({ status: 'ready', readyAt: now })
@@ -271,7 +303,7 @@ export async function finishReceiving(at: SentFileRow, storedSize: bigint | null
             .update(driveSentFiles)
             .set({
                 status: 'waiting',
-                receivedAt: now,
+                receivedAt: use!.at,
                 multipartId: null,
                 expiresAt: null,
                 completingAt: null,

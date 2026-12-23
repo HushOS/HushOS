@@ -1,3 +1,5 @@
+import { CryptoError } from '../primitives/errors';
+
 /*
  * A line somebody types beside a link: its title, a sender's name (docs/editable-links-design.md
  * 17). The Rust core takes and refuses the same (drive/short_text.rs), held to
@@ -67,4 +69,24 @@ export function unpackShortText(packed: Uint8Array) {
     } catch {
         return null;
     }
+}
+
+/* A link's title as it is kept; '' is none. Refused if it can't be one. */
+export function cleanLinkTitle(typed: string) {
+    const { text, wrong } = tidyShortText(typed, LINK_TEXT_MAX_CHARACTERS);
+    if (wrong === 'characters')
+        throw new CryptoError('This title has characters that can’t be saved.');
+    if (wrong)
+        throw new CryptoError(`A title can have at most ${LINK_TEXT_MAX_CHARACTERS} characters.`);
+    return text;
+}
+
+/* The name a sender typed as it is sent; null for none. Refused if it can't be one, for the page to say so. */
+export function cleanSenderName(typed: string) {
+    const { text, wrong } = tidyShortText(typed, SENDER_NAME_MAX_CHARACTERS);
+    if (wrong === 'characters' || (text && !showsSomething(text)))
+        throw new CryptoError('This name has characters that can’t be sent.');
+    if (wrong)
+        throw new CryptoError(`A name can have at most ${SENDER_NAME_MAX_CHARACTERS} characters.`);
+    return text || null;
 }

@@ -4362,6 +4362,7 @@ pub(crate) mod tests {
                         }),
                         links: Some(vec![]),
                         personal: Some(self.keys(n)),
+                        gone: false,
                     }
                 })
                 .collect()
@@ -5474,6 +5475,18 @@ pub(crate) mod tests {
             trusted_via: Some(String::new()),
         });
         assert!(form(&records[1], unsure).is_err());
+        // A key nobody can place: refused while their links may still come, re-sealed once the server
+        // says the account is gone, and refused again if it said so wrongly and only fails to answer now.
+        let writers = |gone: bool| {
+            let mut writers = f.writers();
+            writers[1] = GroupWriter { served: None, links: None, gone, ..writers[1].clone() };
+            writers
+        };
+        let replaced = plain(&f, 7, Some(2), Some(3));
+        assert!(form(&replaced, writers(false)).is_err());
+        assert_eq!(form(&replaced, writers(true)), Ok(Integrity::Resealed));
+        assert!(form(&replaced, writers(false)).is_err());
+        assert_eq!(form(&records[1], writers(true)), Ok(Integrity::Verified), "the listed keys");
         // Only out of a folder this family's chain lists and this device opened under it.
         assert_eq!(
             message(reading.copy_form(

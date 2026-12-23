@@ -41,6 +41,8 @@ public enum ErrorWords {
     /* The words for `error`, or nil when it is a cancellation and nothing should be said. */
     public static func say(_ error: Error, otherwise fallback: String = generic) -> String? {
         if isCancellation(error) { return nil }
+        // The drive refused: what was being done didn't happen, in that action's words.
+        if DriveAPIError.refusesDrive(error) { return fallback }
         switch error {
         case let error as CoreError:
             // The core's sentence, without its type around it; a family folder's key change said as the web says it.

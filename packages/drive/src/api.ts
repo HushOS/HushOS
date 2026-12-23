@@ -1,6 +1,7 @@
 import type { WorkspaceKeyEnvelope } from '@hushos/crypto';
 import type { UpgradeLink } from '@hushos/crypto/identity-v3';
 import type { Made } from '@hushos/crypto/made';
+import type { Ring } from '@hushos/crypto/ring';
 import type { Capabilities, DriveErrorCode } from './protocol';
 
 /*
@@ -446,11 +447,17 @@ export type ReplacedPage = Omit<KeptPage, 'items'> & {
 };
 /*
  * POST /drive/workspaces/:id/replaced/confirm: compared at `changeSeq`, and nothing of the item is lost.
- * `yours`: this account's own batch replaced some of it, and somebody else is to look.
+ * `yours`: this account's own batch replaced some of it, and somebody else is to look. `unnamed`: an
+ * earlier version's key isn't known since, and what was replaced may open it. `past-keys`: what was
+ * replaced of a file's past keys is still to be compared, which this app didn't do.
  */
 export type ReplacedConfirmResult =
     | { id: string; status: 'confirmed' }
-    | { id: string; status: 'refused'; reason: 'not-found' | 'stale' | 'yours' };
+    | {
+          id: string;
+          status: 'refused';
+          reason: 'not-found' | 'stale' | 'yours' | 'unnamed' | 'past-keys';
+      };
 /*
  * A share's feed, as a grantee sees it: only changes inside the share (a
  * tombstone only for what was inside when it was purged), in order, with no
@@ -497,6 +504,15 @@ export type RotationWorkNode = NodeView & {
         unopened?: true;
     }[];
     /*
+     * A file's past, in a change that leaves its earlier versions as they are and carries its past keys: of every
+     * file then, and `versions` has the present one and the ones whose key isn't named. Absent, all are sealed again.
+     */
+    history?: PastWork & {
+        unnamed: string[];
+        /* Of a file this change gave a key already: what it had before, and the epoch its key had. */
+        before?: PastWork & { keyEpoch: number };
+    };
+    /*
      * Each live share with the grantee's served identity, for the owner's pin check before
      * re-sealing; in a family folder, with the record its maker signed (null for none), which
      * the walk checks instead (docs/family-sharing-design.md 3).
@@ -514,6 +530,24 @@ export type RotationWorkNode = NodeView & {
         kdfVersion: number;
         record?: ShareRecordView | null;
     }[];
+};
+/* A file's past keys in a key change (`history`), and those that no list closes yet. */
+type PastWork = {
+    /* `keyEpoch`: of the key it is sealed under; `ofEpoch`: the past key's own, where a version says it. */
+    entries: {
+        keyId: string;
+        keyEnvelope: string | null;
+        keyEpoch: number;
+        ofEpoch: number | null;
+        /* Without an envelope: the list that closes it, which the key is sealed with. */
+        closed: {
+            listed: string;
+            signerId: string;
+            signerKeyVersion: number;
+            signature: string;
+        } | null;
+    }[];
+    open: { keyId: string; count: number; digest: string; listed: string | null }[];
 };
 /* A family share's or link's record as stored beside it: the statement, its signature and the maker's ML-DSA key, Base64url. */
 /* Who can open each item of a workspace beyond its members (GET /drive/workspaces/:id/grants). */
@@ -570,6 +604,8 @@ export type RotateNodeWire = {
          * nobody: sealed again from its previous envelope. In a family folder, by a manager.
          */
         againAt?: number | null;
+        /* A file's past keys, where the work gives its `history`. */
+        ring?: Ring | null;
     } | null;
 };
 /*
@@ -750,14 +786,15 @@ export type CompletedNameInput = {
     changeSeq?: number;
 };
 /* Either way a fresh envelope, signed over the version where it lands (the sibling's id, if so). */
-export type UploadAttachInput =
+export type UploadAttachInput = { keyId?: string } & (
     | { mode: 'same-node'; keyEpoch: number; contentKeyEnvelope: string; versionSignature: string }
     | {
           mode: 'sibling';
           node: { id: string; idSeed: string; parentId: string } & NodeEnvelopes;
           contentKeyEnvelope: string;
           versionSignature: string;
-      };
+      }
+);
 
 /*
  * Who may open a folder as the person agreed to it, for uploads in a batch: 32 bytes, Base64url, the
@@ -822,12 +859,62 @@ export type VersionListView = VersionView & {
     mayDelete: boolean;
 };
 
+/* A page of a file's versions, newest first, and the past keys they are under. */
+export type HistoryPage = {
+    versions: (VersionListView & {
+        /* Which of the file's keys its record is under, as the server has it: the key that opens it decides. */
+        keyId: string | null;
+        keyEpoch: number | null;
+    })[];
+    pastKeys: {
+        keyId: string;
+        keyEnvelope: string | null;
+        keyEpoch: number;
+        /* The digests of the versions there were when the key ended, and who signed for them. */
+        listed: string;
+        signer: Signer;
+        signature: string;
+    }[];
+    nextCursor: string | null;
+};
+/* An earlier version restored as a new one on top: its content key under the file's present key, signed. */
+export type RestoreVersionInput = {
+    nodeId: string;
+    changeSeq: number;
+    fromVersionId: string;
+    expectedVersionId: string;
+    versionId: string;
+    versionIdSeed: string;
+    contentKeyEnvelope: string;
+    keyId?: string;
+    versionSignature: string;
+};
+export type RestoreVersionRefusal =
+    | 'not-found'
+    | 'gone'
+    | 'forbidden'
+    | 'held'
+    | 'trashed'
+    | 'frozen'
+    | 'rotating'
+    | 'stale'
+    | 'not-superseded'
+    | 'unavailable'
+    | 'invalid'
+    | 'bad-signature'
+    | 'conflict';
+export type RestoreVersionResult =
+    | { id: string; status: 'restored'; node: NodeView }
+    | { id: string; status: 'refused'; reason: RestoreVersionRefusal; message: string };
+
 export type CopyInput = {
     sourceVersionId: string;
     node: { id: string; idSeed: string; parentId: string } & NodeEnvelopes;
     versionId: string;
     versionIdSeed: string;
     contentKeyEnvelope: string;
+    /* The name of the copy's key (@hushos/crypto/history). */
+    keyId?: string;
     /* Over the copy's node and version, the source version's object and its content suite. */
     versionSignature: string;
 };
@@ -960,14 +1047,16 @@ export type AddLinksView = {
     undo: {
         linkId: string;
         madeById: string;
-        /* Null while it is live. */
+        /* Null while it is live, and past its date until the server has ended it. */
         endedAt: string | null;
         /* Files that would go to the Trash, */
         files: number;
         /* that somebody has changed since, which stay (a tag is no change here: the server can't read it), */
         changed: number;
-        /* and that wait to be taken in, which are deleted. */
+        /* and that wait to be taken in, which are deleted: */
         waiting: number;
+        /* when the last of those came. Sent back with an undo, it deletes none that came after. */
+        waitingUntil: string | null;
     }[];
 };
 
@@ -1010,10 +1099,9 @@ export type TakeInInput = {
     linkId: string;
     id: string;
     audience: AudienceDigest;
-    /* The seeds are needed: the ids are derived from them. */
-    node: { id: string; idSeed?: string; parentId: string } & NodeEnvelopes;
+    node: { id: string; idSeed: string; parentId: string } & NodeEnvelopes;
     versionId: string;
-    versionIdSeed?: string;
+    versionIdSeed: string;
     contentKeyEnvelope: string;
     versionSignature: string;
 };
@@ -1037,6 +1125,87 @@ export type OpenAddLinkView = {
         title: string;
     };
 };
+
+/*
+ * What everything a link's password goes into is, sealed on its maker's device (@hushos/crypto,
+ * session-add-links.ts). `passHash` is SHA-256 of what a visitor's page shows for a ticket.
+ */
+export type AddLinkSealInput = {
+    salt: string;
+    box: string;
+    title: string;
+    makerRecord: string;
+    passHash: string;
+    hasPassword: boolean;
+};
+export type AddLinkInput = AddLinkSealInput & {
+    linkId: string;
+    linkIdSeed: string;
+    token: string;
+    /* Bytes, as a decimal string; null for no limit of its own. */
+    spaceLimit: string | null;
+    expiresAt: string;
+};
+export type AddLinkChange = {
+    /* The link's as this device last had it: `stale` when its password was changed since. */
+    generation: number;
+    /* A new password, with the title sealed under it; `title` alone otherwise. */
+    seal?: AddLinkSealInput;
+    title?: string;
+    /*
+     * With `seal`, when its title is only the one the link had: that one, as it was sealed. `stale`
+     * when the title was changed since, which the seal would put back.
+     */
+    titleWas?: string;
+    spaceLimit?: string | null;
+    expiresAt?: string;
+};
+/* One file as a visitor's page begins it. */
+export type SendFileInput = {
+    ticket: string;
+    /* Made by the page, and bound into what it sealed. */
+    id: string;
+    objectId: string;
+    objectIdSeed: string;
+    keyEnvelope: string;
+    body: string;
+    contentSuite: number;
+    chunkCount: number;
+    contentNonce: string;
+    ciphertextSize: string;
+};
+/*
+ * What a visitor's page asks of a link that lets people add files. No session is sent but with a
+ * report, which is somebody's where they are signed in; the token goes in a header, the ticket in the
+ * body, and neither in a path.
+ */
+export interface AddPageApi {
+    open(token: string): Promise<OpenAddLinkView>;
+    /* `ticket`: the last one of a page open longer than one lasts, whose uploads go on. */
+    visit(
+        token: string,
+        input: { pass: string; ticket?: string },
+    ): Promise<{ ticket: string; endsAt: string }>;
+    begin(token: string, input: SendFileInput): Promise<SentFileBegun>;
+    partUrls(
+        token: string,
+        id: string,
+        input: { ticket: string; from: number; count: number },
+    ): Promise<PartUrls>;
+    complete(
+        token: string,
+        id: string,
+        input: { ticket: string; objectId: string; parts: { partNumber: number; etag: string }[] },
+    ): Promise<{ received: boolean }>;
+    cancel(token: string, id: string, input: { ticket: string }): Promise<{ cancelled: boolean }>;
+    report(
+        token: string,
+        input: Omit<ReportInput, 'workspaceId' | 'nodeId' | 'keyEpoch' | 'via'> & {
+            ticket: string;
+            title: string;
+        },
+    ): Promise<{ report: { id: string }; duplicate: boolean }>;
+}
 
 /* What a visitor holding the token receives; the fragment secret opens the envelope on their device. */
 export type OpenedLink = {
@@ -1113,6 +1282,8 @@ export interface DriveApi {
             objectId: string;
             objectIdSeed: string;
             contentKeyEnvelope: string;
+            /* The name of the key it is sealed under (@hushos/crypto/history). */
+            keyId?: string;
             /* The writer's signature over the version statement; the suite in it is 3. */
             versionSignature: string;
             contentNonce: string;
@@ -1216,7 +1387,16 @@ export interface DriveApi {
         workspaceId: string,
         input: { id: string; idSeed: string } & NodeEnvelopes,
     ): Promise<{ created: boolean; root: NodeView }>;
-    children(workspaceId: string, parentId: string, after?: string): Promise<Listing>;
+    /*
+     * `link`: the link this listing is read through, or null for none, as it was when the listing
+     * began, whatever has been opened or left since; left out, whichever is open now.
+     */
+    children(
+        workspaceId: string,
+        parentId: string,
+        after?: string,
+        link?: string | null,
+    ): Promise<Listing>;
     createFolders(
         workspaceId: string,
         folders: ({ id: string; idSeed: string; parentId: string } & NodeEnvelopes)[],
@@ -1278,6 +1458,12 @@ export interface DriveApi {
     copy(workspaceId: string, sourceNodeId: string, input: CopyInput): Promise<{ node: NodeView }>;
     versions(workspaceId: string, nodeId: string): Promise<{ versions: VersionListView[] }>;
     restoreVersion(workspaceId: string, versionId: string): Promise<{ node: NodeView }>;
+    history(workspaceId: string, nodeId: string, after?: string | null): Promise<HistoryPage>;
+    /* Up to 200 files, each answered for itself; a file at most once. */
+    restoreVersions(
+        workspaceId: string,
+        files: RestoreVersionInput[],
+    ): Promise<{ results: RestoreVersionResult[] }>;
     /*
      * Removes a copy this device made and didn't share, only while `versionId`, the version it
      * saved, is the copy's only one, nobody has a share or link on it, and it is still in the folder
@@ -1471,6 +1657,31 @@ export interface DriveApi {
     lookAt(workspaceId: string, ask: { items: string[]; had: HadPath[] }): Promise<LookPage>;
     nodeLinks(workspaceId: string, nodeId: string): Promise<{ links: LinkView[] }>;
     revokeLink(workspaceId: string, linkId: string): Promise<{ revoked: boolean }>;
+    /* Links that let people add files to a folder (AddLinkView), where `capabilities` says `addLinks`. */
+    createAddLink(
+        workspaceId: string,
+        nodeId: string,
+        input: AddLinkInput,
+    ): Promise<{ link: AddLinkView }>;
+    addLinks(workspaceId: string, nodeId: string): Promise<AddLinksView>;
+    /* Every one the caller made that is live, with its folder to name it. */
+    myAddLinks(): Promise<{ links: (AddLinkView & { node: NodeView })[] }>;
+    updateAddLink(
+        workspaceId: string,
+        linkId: string,
+        input: AddLinkChange,
+    ): Promise<{ link: AddLinkView }>;
+    stopAddLink(workspaceId: string, linkId: string): Promise<{ revoked: boolean }>;
+    /* Turns it off too, if it is on. Cut off part way, asking again goes on. `waitingUntil` is AddLinksView's. */
+    undoAddLink(
+        workspaceId: string,
+        linkId: string,
+        waitingUntil: string | null,
+    ): Promise<{ trashed: number; deleted: number }>;
+    /* What waits for this account in every drive, and taking it in, up to MAX_UPLOAD_BATCH at once. */
+    waitingFiles(after?: string): Promise<WaitingFilesView>;
+    takeIn(workspaceId: string, files: TakeInInput[]): Promise<{ results: TakenInView[] }>;
+    deleteWaiting(workspaceId: string, linkId: string, id: string): Promise<{ deleted: boolean }>;
     /* Everything the caller shares out, by account and by link, with the nodes to name them. */
     sharedByMe(): Promise<{
         shares: (ShareView & { node: NodeView; granteeIdentity: ServedIdentity })[];

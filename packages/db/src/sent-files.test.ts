@@ -166,10 +166,8 @@ describe('a file sent', () => {
     test('under an id already used reserves nothing, and leaves the first as it was', async () => {
         const on = await link();
         const first = await begun(on);
-        const again = sentFileInput(on);
-        expect(await sent.beginSentFile({ ...again, id: first.id })).toEqual({
-            status: 'conflict',
-        });
+        const again = { ...sentFileInput(on), id: first.id };
+        expect(await sent.beginSentFile(again)).toEqual({ status: 'conflict' });
         expect(await sent.beginSentFile({ ...again, object: first.object })).toEqual({
             status: 'conflict',
         });
@@ -177,6 +175,18 @@ describe('a file sent', () => {
         expect(await db.select().from(driveObjects)).toHaveLength(1);
         // Another link's may be the same: it says nothing of this one.
         await begun(await link(), { id: first.id });
+    });
+
+    test('asked for again by its own visit is the one that began, also when it was the last that fits', async () => {
+        const on = await link({ spaceLimit: MB });
+        const first = await begun(on);
+        const lost = { ...first, multipartId: 'another' };
+        expect(await sent.beginSentFile(lost)).toMatchObject({
+            status: 'begun',
+            row: { objectId: first.object.id, multipartId: first.multipartId, status: 'open' },
+        });
+        expect(await storage()).toEqual({ used: 0n, reserved: MB });
+        expect(await tries(on)).toBe('full');
     });
 });
 

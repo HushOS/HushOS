@@ -33,6 +33,7 @@ import {
 import { madeWith, nothingMade, type Made } from '@hushos/crypto/made';
 import { SIZES } from '@hushos/crypto/sizes';
 import { mayDelete } from './deletes';
+import { dropHistory, dropUnusedKeys, hasPastKeys, isPastKey, pastKeysOf } from './history';
 import {
     dropKept,
     dropReplaced,
@@ -1042,7 +1043,7 @@ export async function currentSigningKey(tx: Tx, userId: string) {
  * would have everyone in the folder read it as written by whoever copied, moved or renamed it. The
  * name is the link's in a file that a link brought, whatever was saved into it since.
  */
-async function overclaims(
+export async function overclaims(
     tx: Tx,
     userId: string,
     sent: { name?: SignedStatement; version?: SignedStatement },
@@ -1231,7 +1232,7 @@ function metadataSigned(
         envelopes.metadataSignature,
     );
 }
-function versionSigned(input: {
+export function versionSigned(input: {
     workspaceId: string;
     nodeId: string;
     versionId: string;
@@ -1359,6 +1360,7 @@ export async function listChildren(input: {
         const chain = await walk(tx, input.parentId);
         if (!chain || chain.node.workspace_id !== input.workspaceId || chain.purged)
             return { status: 'not-found' as const };
+        // Before the kind: the phones ask this of a file, to learn that it is in the Trash.
         if (chain.trashed) return { status: 'trashed' as const };
         if (chain.node.kind !== 'folder') return { status: 'not-found' as const };
         const limit = Math.min(input.limit ?? PAGE_SIZE, PAGE_SIZE);
@@ -2387,6 +2389,31 @@ export function envelopeLengthFor(contentSuite: number) {
  * When a version's last reference to an object goes, the object row is replaced
  * by an outbox row in the same transaction; the worker takes it from there.
  */
+/*
+ * The bytes of a version just purged: back only once no other version of the file has them, since a restored
+ * version shares them with the one it came from and a file is charged once for them (restore.ts).
+ */
+async function giveBack(
+    tx: Tx,
+    workspaceId: string,
+    purged: { nodeId: string; objectId: string; size: bigint },
+) {
+    await tx
+        .update(workspaceStorage)
+        .set({
+            usedBytes: sql`${workspaceStorage.usedBytes} - ${purged.size}`,
+            updatedAt: new Date(),
+        })
+        .where(
+            and(
+                eq(workspaceStorage.workspaceId, workspaceId),
+                sql`not exists (select 1 from file_versions v
+                                where v.node_id = ${purged.nodeId} and v.object_id = ${purged.objectId}
+                                  and v.status = 'ready')`,
+            ),
+        );
+}
+
 async function retireObjectIfUnreferenced(tx: Tx, objectId: string) {
     const [live] = await tx
         .select({ id: fileVersions.id })
@@ -2419,6 +2446,15 @@ export const KEPT_UPLOAD_HOURS = 72;
 /* The most one account may have waiting so, over every drive: past it the oldest go (dropOldestKept). */
 export const MAX_KEPT_UPLOAD_BYTES = 10n * 1024n * 1024n * 1024n;
 
+/* A new version's record: `keyId`, the name of the file's key it is sealed under, from an app that gives one. */
+type VersionInput = {
+    id: string;
+    contentKeyEnvelope: Buffer;
+    signature: Buffer;
+    keyId?: Buffer | null;
+};
+const nameOfKey = (keyId: Buffer | null | undefined, keyEpoch: number) =>
+    keyId ? { keyId, keyEpoch } : { keyId: null, keyEpoch: null };
 export type UploadBegin = {
     workspaceId: string;
     userId: string;
@@ -2443,7 +2479,7 @@ export type UploadBegin = {
               editSession?: { id: string; amends: string | null } | null;
           };
     /* The content-key envelope and the writer's signature over the version statement. */
-    version: { id: string; contentKeyEnvelope: Buffer; signature: Buffer };
+    version: VersionInput;
     /* Suites 2 and 3: the sizes are in the envelope, so the row carries only the declared object size. */
     object: {
         id: string;
@@ -2702,7 +2738,10 @@ async function beginUploadOnce(input: UploadBegin) {
             // Every `stale` below names the version current now (docs/editing-design.md section 6):
             // one that is still the version the save started from is a key that moved, or an amend
             // refused (which says so), never someone else's save.
-            if (chain.node.key_epoch !== input.node.keyEpoch)
+            if (
+                chain.node.key_epoch !== input.node.keyEpoch ||
+                (await isPastKey(tx, input.node.id, input.version.keyId))
+            )
                 return { status: 'stale' as const, currentVersionId };
             expectedVersionId = currentVersionId;
             if (expectedVersionId !== input.node.expectedVersionId)
@@ -2840,6 +2879,7 @@ async function beginUploadOnce(input: UploadBegin) {
                 workspaceId: input.workspaceId,
                 objectId: input.object.id,
                 contentKeyEnvelope: input.version.contentKeyEnvelope,
+                ...nameOfKey(input.version.keyId, keyEpoch),
                 signerId: input.userId,
                 signature: input.version.signature,
                 // A move's copy may lose it again as it lands (settleMove).
@@ -3642,10 +3682,62 @@ async function stillAmendable(tx: Tx, row: UploadRow, signer: string | null) {
 }
 
 /*
+ * `versionId` takes the present version's place: that one becomes the earlier version, and the ones before
+ * it are purged, but one whose record a manager's device has yet to compare.
+ */
+export async function supersede(
+    tx: Tx,
+    input: {
+        workspaceId: string;
+        nodeId: string;
+        displacedId: string;
+        versionId: string;
+        at: Date;
+    },
+) {
+    const { workspaceId, nodeId, displacedId, versionId, at } = input;
+    const older = await tx
+        .select({
+            id: fileVersions.id,
+            objectId: fileVersions.objectId,
+            size: driveObjects.ciphertextSize,
+        })
+        .from(fileVersions)
+        .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
+        .where(
+            and(
+                eq(fileVersions.nodeId, nodeId),
+                eq(fileVersions.status, 'ready'),
+                ne(fileVersions.id, displacedId),
+                ne(fileVersions.id, versionId),
+                // Its record waits for a manager's device: the clean-up takes it once confirmed.
+                sql`not ${toCompare(sql`${fileVersions}`)}`,
+            ),
+        );
+    for (const version of older) {
+        await tx
+            .update(fileVersions)
+            .set({
+                status: 'purged',
+                contentKeyEnvelope: null,
+                signerId: null,
+                signature: null,
+                ...PURGED_VERSION_ORIGIN,
+                purgedAt: at,
+            })
+            .where(eq(fileVersions.id, version.id));
+        if (!version.objectId) continue;
+        await giveBack(tx, workspaceId, { nodeId, objectId: version.objectId, size: version.size });
+        await retireObjectIfUnreferenced(tx, version.objectId);
+    }
+    if (older.length) await dropUnusedKeys(tx, [nodeId]);
+    await tx.update(fileVersions).set({ supersededAt: at }).where(eq(fileVersions.id, displacedId));
+}
+
+/*
  * The publish step shared by complete and attach, under the workspace lock the
  * caller took: bytes move from reserved to used, the version becomes current, the
- * displaced version is superseded, and the ones before it are purged, but one whose
- * record a manager's device has yet to compare.
+ * displaced version is superseded (`supersede`).
  */
 async function publishUpload(
     tx: Tx,
@@ -3682,45 +3774,14 @@ async function publishUpload(
             .where(eq(fileVersions.id, displacedId))
             .for('update', { of: fileVersions })) as PurgedVersion[];
         if (amended) await purgeVersion(tx, row.workspaceId, amended);
-    } else if (displacedId) {
-        const older = await tx
-            .select({
-                id: fileVersions.id,
-                objectId: fileVersions.objectId,
-                size: driveObjects.ciphertextSize,
-            })
-            .from(fileVersions)
-            .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
-            .where(
-                and(
-                    eq(fileVersions.nodeId, row.nodeId),
-                    eq(fileVersions.status, 'ready'),
-                    ne(fileVersions.id, displacedId),
-                    ne(fileVersions.id, row.versionId),
-                    // Its record waits for a manager's device: the clean-up takes it once confirmed.
-                    sql`not ${toCompare(sql`${fileVersions}`)}`,
-                ),
-            );
-        for (const version of older) {
-            await tx
-                .update(fileVersions)
-                .set({
-                    status: 'purged',
-                    contentKeyEnvelope: null,
-                    signerId: null,
-                    signature: null,
-                    ...PURGED_VERSION_ORIGIN,
-                    purgedAt: now,
-                })
-                .where(eq(fileVersions.id, version.id));
-            await adjustStorage(tx, row.workspaceId, -version.size, 0n);
-            if (version.objectId) await retireObjectIfUnreferenced(tx, version.objectId);
-        }
-        await tx
-            .update(fileVersions)
-            .set({ supersededAt: now })
-            .where(eq(fileVersions.id, displacedId));
-    }
+    } else if (displacedId)
+        await supersede(tx, {
+            workspaceId: row.workspaceId,
+            nodeId: row.nodeId,
+            displacedId,
+            versionId: row.versionId,
+            at: now,
+        });
     await tx
         .update(driveNodes)
         .set({ currentVersionId: row.versionId, changeSeq, updatedAt: now, ...name })
@@ -3743,6 +3804,7 @@ export type AttachInput = {
     userId: string;
     contentKeyEnvelope: Buffer;
     versionSignature: Buffer;
+    keyId?: Buffer | null;
     /* Who may open the folder it lands in, as UploadBegin's: needed for an upload begun with one. */
     audience?: Buffer;
 } & (
@@ -3881,7 +3943,11 @@ async function attachUploadOnce(
                 await releaseUpload(tx, row, 'aborted');
                 return { status: 'frozen' as const };
             }
-            if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
+            if (
+                chain.node.key_epoch !== input.keyEpoch ||
+                (await isPastKey(tx, row.nodeId, input.keyId))
+            )
+                return { status: 'stale' as const };
             const [node] = await tx
                 .select({
                     currentVersionId: driveNodes.currentVersionId,
@@ -3909,7 +3975,11 @@ async function attachUploadOnce(
             if (opened) return opened;
             await tx
                 .update(fileVersions)
-                .set({ contentKeyEnvelope: input.contentKeyEnvelope, ...signed })
+                .set({
+                    contentKeyEnvelope: input.contentKeyEnvelope,
+                    ...nameOfKey(input.keyId, input.keyEpoch),
+                    ...signed,
+                })
                 .where(eq(fileVersions.id, row.versionId));
             await tx
                 .update(driveUploads)
@@ -3981,7 +4051,12 @@ async function attachUploadOnce(
         // created for this upload, which nobody has seen, goes with the old plan.
         await tx
             .update(fileVersions)
-            .set({ nodeId: input.node.id, contentKeyEnvelope: input.contentKeyEnvelope, ...signed })
+            .set({
+                nodeId: input.node.id,
+                contentKeyEnvelope: input.contentKeyEnvelope,
+                ...nameOfKey(input.keyId, input.node.keyEpoch),
+                ...signed,
+            })
             .where(eq(fileVersions.id, row.versionId));
         await tx
             .update(driveUploads)
@@ -4408,7 +4483,7 @@ export type NewFile = {
     workspaceId: string;
     userId: string;
     node: { id: string; parentId: string; envelopes: NodeEnvelopes };
-    version: { id: string; contentKeyEnvelope: Buffer; signature: Buffer };
+    version: VersionInput;
 };
 
 /* The folder it goes into, or why that can't take it as it was sealed. Under the workspace's lock. */
@@ -4495,6 +4570,7 @@ export async function publishNewFile(
             workspaceId,
             objectId: at.objectId,
             contentKeyEnvelope: version.contentKeyEnvelope,
+            ...nameOfKey(version.keyId, node.envelopes.keyEpoch),
             signerId: userId,
             signature: version.signature,
             writtenBy: userId,
@@ -4637,6 +4713,82 @@ export async function listVersions(workspaceId: string, nodeId: string, asking?:
     });
 }
 
+/* How many versions a page of a file's history has. */
+export const HISTORY_PAGE = 50;
+/*
+ * A page of a file's versions, newest first, with the past keys those are under; `after` is the last version of
+ * the page before. Someone who may only view the file is given its present version alone.
+ */
+export async function listHistory(input: {
+    workspaceId: string;
+    nodeId: string;
+    userId: string;
+    after: string | null;
+}) {
+    const { workspaceId, nodeId, userId, after } = input;
+    return db.transaction(async (tx) => {
+        const chain = await walk(tx, nodeId);
+        if (
+            !chain ||
+            chain.node.workspace_id !== workspaceId ||
+            chain.purged ||
+            chain.node.kind !== 'file'
+        )
+            return null;
+        const holder = await isHolder(tx, workspaceId, userId);
+        const access = await accessFor(tx, userId, chain);
+        if (!holder && !access) return null;
+        const writes = holder || (access !== null && atLeast(access.role, 'editor'));
+        const rows = await tx
+            .select({
+                version: versionColumns,
+                supersededAt: fileVersions.supersededAt,
+                createdAt: fileVersions.createdAt,
+                writtenBy: fileVersions.writtenBy,
+                keyId: fileVersions.keyId,
+                keyEpoch: fileVersions.keyEpoch,
+            })
+            .from(fileVersions)
+            .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
+            .where(
+                and(
+                    eq(fileVersions.nodeId, nodeId),
+                    eq(fileVersions.status, 'ready'),
+                    writes ? undefined : isNull(fileVersions.supersededAt),
+                    after
+                        ? sql`(${fileVersions.readyAt}, ${fileVersions.id}) < (
+                              select l.ready_at, l.id from file_versions l
+                              where l.id = ${after} and l.node_id = ${nodeId})`
+                        : undefined,
+                ),
+            )
+            .orderBy(desc(fileVersions.readyAt), desc(fileVersions.id))
+            .limit(HISTORY_PAGE + 1);
+        const page = rows.slice(0, HISTORY_PAGE);
+        const [node] = await tx
+            .select({ currentVersionId: driveNodes.currentVersionId })
+            .from(driveNodes)
+            .where(eq(driveNodes.id, nodeId));
+        return {
+            currentVersionId: node?.currentVersionId ?? null,
+            versions: page.map((row) => ({
+                ...withVersionSigner(row.version as RawVersionRow),
+                supersededAt: row.supersededAt,
+                createdAt: row.createdAt,
+                keyId: row.keyId,
+                keyEpoch: row.keyEpoch,
+                mayDelete: holder || (writes && row.writtenBy === userId),
+            })),
+            pastKeys: await pastKeysOf(
+                tx,
+                nodeId,
+                page.flatMap((row) => (row.keyId ? [row.keyId] : [])),
+            ),
+            nextCursor: rows.length > HISTORY_PAGE ? page.at(-1)!.version.id : null,
+        };
+    });
+}
+
 /*
  * Restoring an earlier version is one swap under the workspace lock: the
  * superseded version becomes current and the displaced one takes its place as
@@ -4670,6 +4822,9 @@ export async function restoreVersion(workspaceId: string, versionId: string, wri
             return { status: 'not-superseded' as const };
         if (row.objectStatus !== 'ready')
             return { status: 'unavailable' as const, objectStatus: row.objectStatus };
+        // The swap seals nothing: once the file has past keys, it could make a record the present one that
+        // opens for nobody who has the file's key (restoreAsNew seals it again).
+        if (await hasPastKeys(tx, row.nodeId)) return { status: 'outdated' as const };
         const now = new Date();
         await tx
             .update(fileVersions)
@@ -4807,9 +4962,16 @@ async function purgeVersion(
         })
         .where(eq(fileVersions.id, version.id))
         .returning({ nodeId: fileVersions.nodeId });
-    if (row && !withItem) await dropReplaced(tx, workspaceId, [row.nodeId], version.id);
-    if (version.status === 'ready' && version.size !== null)
-        await adjustStorage(tx, workspaceId, -version.size, 0n);
+    if (row && !withItem) {
+        await dropReplaced(tx, workspaceId, [row.nodeId], version.id);
+        await dropUnusedKeys(tx, [row.nodeId]);
+    }
+    if (row && version.status === 'ready' && version.objectId && version.size !== null)
+        await giveBack(tx, workspaceId, {
+            nodeId: row.nodeId,
+            objectId: version.objectId,
+            size: version.size,
+        });
     if (version.objectId) await retireObjectIfUnreferenced(tx, version.objectId);
 }
 
@@ -4884,6 +5046,7 @@ async function purgeOne(
     }
     await dropKept(tx, workspaceId, [nodeId]);
     await dropReplaced(tx, workspaceId, [nodeId]);
+    if (node.kind === 'file') await dropHistory(tx, nodeId);
     return true;
 }
 
@@ -5504,8 +5667,9 @@ export async function deleteExpiredTombstones(tombstoneDays: number, limit = 100
  * versions of files. Both count against quota until purged.
  */
 export async function getStorageBreakdown(workspaceId: string) {
-    const [row] = (
-        await db.execute<{
+    const [row] = await db.transaction(async (tx) => {
+        await tx.execute(NO_JIT);
+        const { rows } = await tx.execute<{
             trash_bytes: string;
             trash_items: number;
             superseded_bytes: string;
@@ -5519,13 +5683,17 @@ export async function getStorageBreakdown(workspaceId: string) {
                 where n.purged_at is null
             ),
             trash_versions as (
-                select v.id, o.ciphertext_size as bytes
+                select distinct v.node_id, o.id, o.ciphertext_size as bytes
                 from file_versions v
                 join drive_objects o on o.id = v.object_id
                 where v.node_id in (select id from trashed) and v.status = 'ready'
             ),
             superseded as (
-                select v.id, o.ciphertext_size as bytes
+                select v.id, v.node_id, v.object_id,
+                       -- Freed by deleting them all: not what the present version was restored from.
+                       case when exists (select 1 from file_versions p
+                                         where p.id = n.current_version_id and p.object_id = v.object_id)
+                            then 0 else o.ciphertext_size end as bytes
                 from file_versions v
                 join drive_nodes n on n.id = v.node_id
                 join drive_objects o on o.id = v.object_id
@@ -5539,10 +5707,12 @@ export async function getStorageBreakdown(workspaceId: string) {
             select
                 (select coalesce(sum(bytes), 0) from trash_versions)::text as trash_bytes,
                 (select count(*) from trashed)::int as trash_items,
-                (select coalesce(sum(bytes), 0) from superseded)::text as superseded_bytes,
+                (select coalesce(sum(bytes), 0) from (select distinct node_id, object_id, bytes from superseded) once)::text
+                    as superseded_bytes,
                 (select count(*) from superseded)::int as superseded_versions
-        `)
-    ).rows;
+        `);
+        return rows;
+    });
     return {
         trashBytes: BigInt(row?.trash_bytes ?? '0'),
         trashItems: row?.trash_items ?? 0,
@@ -5666,9 +5836,10 @@ export async function auditUsage(sample = 50) {
         content as (
             select workspace_id, sum(ciphertext_size) as bytes
             from (
-                select v.workspace_id, o.ciphertext_size
-                from file_versions v join drive_objects o on o.id = v.object_id
-                where v.status = 'ready' and v.workspace_id in (select workspace_id from sampled)
+                -- Once for a file whose versions share them (restore.ts); a copy is a file of its own.
+                (select distinct on (v.node_id, v.object_id) v.workspace_id, o.ciphertext_size
+                 from file_versions v join drive_objects o on o.id = v.object_id
+                 where v.status = 'ready' and v.workspace_id in (select workspace_id from sampled))
                 union all
                 select f.workspace_id, o.ciphertext_size
                 from drive_sent_files f join drive_objects o on o.id = f.object_id
@@ -6397,7 +6568,7 @@ export async function listSharesForGrantee(userId: string) {
  * by themselves or by an ancestor. A share or link on anything else is hidden
  * from its owner's list exactly as it is from the other side, until a restore.
  */
-async function reachableNodes(tx: Tx, ids: string[]) {
+export async function reachableNodes(tx: Tx, ids: string[]) {
     const out = new Map<string, NodeRow & { currentVersion: VersionRow | null }>();
     for (const node of await selectNodes(tx, ids)) {
         const chain = await walk(tx, node.id);

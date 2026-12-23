@@ -1047,8 +1047,9 @@ describe('a check another device saves while this one rewrites the pin', () => {
                 },
             ],
         });
+        // As below: her keys statement is over key version 1 in this fixture.
         auth.rpc.mockImplementation(async (operation, input) =>
-            operation === 'identityVerifyChain'
+            operation === 'identityVerifyChain' || operation === 'identityVerifyKeys'
                 ? { valid: true, replaced: true }
                 : w.device.call(operation, input),
         );
@@ -1339,8 +1340,9 @@ describe('a signed succession', () => {
             oldMlDsaPublicKey: w.maya.mlDsaPublicKey!,
         };
         auth.contactSuccession.mockResolvedValue({ links: [link] });
+        // Her keys statement is over key version 1 in this fixture; the chain is what is tested.
         auth.rpc.mockImplementation(async (operation, input) =>
-            operation === 'identityVerifyChain'
+            operation === 'identityVerifyChain' || operation === 'identityVerifyKeys'
                 ? { valid: true, replaced: true }
                 : w.device.call(operation, input),
         );
@@ -1357,12 +1359,6 @@ describe('a signed succession', () => {
         // still says so, so They match runs that reseal (check-contact.tsx).
         expect(await resealPending(ME)).toEqual([MAYA]);
         w.server.served.set(MAYA_EMAIL, next);
-        // Her keys statement is over key version 1 in this fixture; the chain is what is tested.
-        auth.rpc.mockImplementation(async (operation, input) =>
-            operation === 'identityVerifyChain' || operation === 'identityVerifyKeys'
-                ? { valid: true, replaced: true }
-                : w.device.call(operation, input),
-        );
         const looked = await lookupContact(query, ME, MAYA_EMAIL);
         expect(looked).toMatchObject({ changed: false });
         expect((await pinContact(query, ME, looked)).resealShares).toBe(true);

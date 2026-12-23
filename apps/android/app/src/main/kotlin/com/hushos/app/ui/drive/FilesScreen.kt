@@ -89,6 +89,7 @@ import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.AlpineChip
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.EmptyState
+import com.hushos.app.ui.UnloadedState
 import com.hushos.app.ui.LocalFootBars
 import com.hushos.app.ui.OfflineCapsule
 import com.hushos.app.ui.OpeningScreen
@@ -136,7 +137,7 @@ fun FilesScreen(model: DriveViewModel, state: DriveState) {
         // A family to open (an invitation joined, or "Open Lindqvist family"): its folders, as its row opens them.
         if (request.startsWith("family:")) { familyRoute = FamilyRoute.Folders(request.removePrefix("family:")).save(); model.clearRequest() }
         // A folder of this person's own: BrowseScreen takes the request once it is back on screen.
-        else if (request.startsWith("files:")) familyRoute = null
+        else if (request.startsWith("files:") || request.startsWith("node:")) familyRoute = null
     }
     when (val route = FamilyRoute.of(familyRoute)) {
         is FamilyRoute.Folders -> FamilyPage(model, route.groupId, FamilyPart.FOLDERS, onLeft = { familyRoute = null },
@@ -219,28 +220,23 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     val add = addInto(model, state, folderId, folderName)
 
     LaunchedEffect(Unit) { model.loadRoot(); model.refreshTags(); model.refreshAccess(); model.refreshOffline() }
-    suspend fun openLinked(request: String) {
-        val (folder, preview) = request.removePrefix("files:").split(":").let { it[0] to it.getOrElse(1) { "" } }
-        val target = if (folder.isEmpty()) null else model.find(folder)
-        if (folder.isNotEmpty() && (target == null || !target.isFolder)) { model.notify("This isn’t available any more."); return }
-        val chain = ArrayList<Opened>()
-        var cursor = target
-        while (cursor != null && cursor.node.parentId != null && chain.size < 256) { chain.add(0, cursor); cursor = cursor.node.parentId?.let { model.find(it) } }
-        stack.clear(); stack.addAll(chain)
-        if (preview.isNotEmpty()) {
-            val file = model.find(preview)
-            if (file == null || file.isFolder) model.notify("This isn’t available any more.")
-            else if (!model.showArchive(file) && !model.showViewer(file, emptyList())) model.downloadOpened(file)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) }
-        }
-    }
 
-    // A link to a folder (and maybe a file in it): the folders down to it go on the stack, then the file opens.
+    // A link to a folder or a file, or a notice's folder: the folders down to it go on the stack, then the file opens. Until
+    // it is known where that is, its own place waits here, so what it lands on is never another list with a wrong notice.
     if (takesLinks) LaunchedEffect(state.request) {
-        val request = state.request?.takeIf { it.startsWith("files:") } ?: return@LaunchedEffect
-        // Cleared first, then worked on in the screen's scope: clearing restarts this effect, which would cancel it.
+        val request = state.request?.takeIf { it.startsWith("files:") || it.startsWith("node:") } ?: return@LaunchedEffect
+        model.follow(request)
         model.clearRequest()
+    }
+    val following = state.following?.takeIf { takesLinks }
+    LaunchedEffect(following?.request, following?.asked) {
+        val place = model.linkedPlace(following ?: return@LaunchedEffect) ?: return@LaunchedEffect
+        stack.clear(); stack.addAll(place.folders)
+        // In the screen's scope: this effect ends with the link it followed.
         scope.launch {
-            openLinked(request)
+            place.file?.let { file ->
+                if (!model.showArchive(file) && !model.showViewer(file, emptyList())) model.downloadOpened(file)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) }
+            }
             // A launcher shortcut's action, in the folder just opened: the + menu's own.
             when (model.takeShortcut()) {
                 "UPLOAD_FILES" -> add.pickFiles()
@@ -248,6 +244,14 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                 "NEW_FOLDER" -> add.newFolder()
             }
         }
+    }
+    if (following != null && (following.looking || following.failed)) {
+        BackHandler { model.unfollow() }
+        if (!following.failed) OpeningScreen() else Column(Modifier.fillMaxSize()) {
+            DestinationBar("Files", onBack = { model.unfollow() })
+            EmptyState("This couldn’t be opened", following.words, Modifier.padding(top = 96.dp)) { Button(onClick = { model.followAgain() }, enabled = !following.looking) { Text("Try again") } }
+        }
+        return
     }
     LaunchedEffect(state.unreachable) { if (!state.unreachable) model.refreshAccess() }
     // Whenever the folder on screen has no rows and nobody is fetching them (opened, or dropped by
@@ -525,6 +529,12 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                 EmptyState("This folder couldn’t be opened", familyProblem.words, modifier = Modifier.padding(top = 96.dp)) {
                                     Button(onClick = { model.families.reopen(folderId!!) }) { Text("Try again") }
                                 }
+                            }
+                            // The drive itself, which this folder waits for, or whose top folder was never read here; and no search
+                            // of it finds nothing while it can't be read.
+                            !loaded && !state.unreachable && if (folderId == null) (state.unloaded || state.recentsRead == false) && "recents" !in state.loading
+                                else state.unloaded && folderId in state.failedFolders && (current == null || current.node.workspaceId.equals(state.ownWorkspace, ignoreCase = true)) -> item(key = "unloaded") {
+                                UnloadedState(Modifier.padding(top = 96.dp), again = model::loadAgain)
                             }
                             words.isNotEmpty() && items.isEmpty() -> item(key = "none") {
                                 EmptyState("No results for “${query.trim()}”", modifier = Modifier.padding(top = 48.dp))

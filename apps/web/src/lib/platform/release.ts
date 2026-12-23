@@ -1,5 +1,6 @@
 import { createServerFn } from '@tanstack/react-start';
 import { useSyncExternalStore } from 'react';
+import { routePath } from '@/lib/site/analytics-paths';
 
 /*
  * Which release rendered this page, and whether the server has moved on. The
@@ -60,15 +61,18 @@ export function useReleaseStale() {
  * Whether a public page may reload itself after a deploy. Never once this tab
  * has been in the app: it may hold an open vault a reload would lock, and
  * uploads a reload would drop. A sign-in, sign-up or recovery form waits for
- * the next navigation so what was typed is not lost.
+ * the next navigation so what was typed is not lost, and the page that takes
+ * files (/add) so that what was chosen there isn't.
  */
 export function mayReloadPublicPage(page: {
     pathname: string;
     moved: boolean;
     visitedApp: boolean;
 }) {
-    if (page.visitedApp || page.pathname.startsWith('/app')) return false;
-    const form = ['/login', '/register', '/recover'].some((p) => page.pathname.startsWith(p));
+    // As the router matches it: `/Add/x` is a link's page too.
+    const path = routePath(page.pathname) ?? page.pathname;
+    if (page.visitedApp || path.startsWith('/app')) return false;
+    const form = ['/login', '/register', '/recover', '/add/'].some((p) => path.startsWith(p));
     return !form || page.moved;
 }
 

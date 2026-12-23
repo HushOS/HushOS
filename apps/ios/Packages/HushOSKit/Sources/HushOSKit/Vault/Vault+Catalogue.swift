@@ -268,8 +268,10 @@ extension Vault {
      */
     func ownChanges(_ workspaceId: String, since cursor: Int, limit: Int = 500) async throws -> ChangeFeed {
         do { return try await api.changes(workspaceId: workspaceId, since: cursor, limit: limit, certain: true) } catch {
-            if Self.failure(error) == .refused { withdrawCatalogue(because: error, of: workspaceId) }
-            throw error
+            guard Self.failure(error) == .refused else { throw error }
+            let refused = DriveAPIError.notFound(DriveAPIError.unloaded)
+            withdrawCatalogue(because: refused, of: workspaceId)
+            throw refused
         }
     }
 
@@ -874,6 +876,9 @@ extension Vault {
 
     /* One opened item by id, when this device knows it (the catalogue opens the whole drive). */
     public func openedItem(_ id: String) -> Opened? { opened.ref(for: id).flatMap(trustedRow) }
+
+    /* Whether a row by this id is here, not in the trash, and doesn't open: it is somewhere, and this phone can't show it. */
+    public func holdsClosed(_ id: String) -> Bool { catalogueClosed.contains { $0.key.nodeId == id.lowercased() && $0.value.trashedAt == nil } }
 
     /* Everything live in this workspace, for Recent, search and tags: the crate's answer, the top folder included. */
     public func catalogueAll() -> [Opened] {

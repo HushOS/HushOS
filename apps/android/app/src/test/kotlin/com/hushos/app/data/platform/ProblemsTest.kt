@@ -44,6 +44,21 @@ class ProblemsTest {
             Problems.say(com.hushos.app.data.drive.NotCaughtUp(ApiError(503, "Service unavailable")), "This didn’t finish."))
     }
 
+    /*
+     * The first write on a workspace saved here asks the server for it, and the server refuses the drive. Fails if the person
+     * is told HushOS is catching up, which it isn't, or that an item is gone, rather than what wasn't done.
+     */
+    @Test
+    fun aRefusedDriveSaysWhatWasNotDoneHoweverItWasMet() {
+        val words = "Couldn’t create the folder. Try again."
+        val refused = com.hushos.app.data.drive.DriveRefused()
+        for (met in listOf(refused, com.hushos.app.data.drive.NotCaughtUp(refused))) {
+            assertEquals("$met", words, Problems.say(met, words))
+            assertEquals("$met", Problems.refused("Try again in a moment."), Problems.of(met))
+        }
+        assertFalse(Problems.refusedDrive(com.hushos.app.data.drive.NotFound("Not found.")))
+    }
+
     /* Fails if a version the server no longer serves is told to sign out and back in. */
     @Test
     fun aVersionNoLongerServedIsToldWhatHelps() {

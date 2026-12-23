@@ -41,7 +41,9 @@ import {
     requestAddress,
     requestIp,
     requireClient,
+    keyNameSchema,
     linkRolesQuery,
+    pastKeysQuery,
     rotatedNodeSchema,
     shareEnvelopeSchema,
     shareRecordSchema,
@@ -110,6 +112,7 @@ import {
     trashResponse,
     uploadStateResponse,
     versionsResponse,
+    historyResponse,
     workspaceResponse,
 } from '@/lib/api/drive-responses.server';
 
@@ -706,6 +709,7 @@ export const driveApi = new Elysia()
                         versionId: uuidSchema,
                         versionIdSeed: idSeedSchema,
                         contentKeyEnvelope: anyVersionEnvelopeSchema,
+                        keyId: t.Optional(keyNameSchema),
                         versionSignature: signatureSchema,
                     }),
                     response: { 200: nodeResponse },
@@ -722,6 +726,16 @@ export const driveApi = new Elysia()
                 },
                 async ({ user, params, query }) =>
                     drive.listVersions(user.id, query.workspaceId, params.id),
+            )
+            .get(
+                '/drive/nodes/:id/history',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    query: t.Object({ workspaceId: uuidSchema, after: t.Optional(uuidSchema) }),
+                    response: { 200: historyResponse },
+                },
+                async ({ user, params, query }) =>
+                    drive.listHistory(user.id, query.workspaceId, params.id, query.after),
             )
             .post(
                 '/drive/versions/:id/restore',
@@ -1104,6 +1118,7 @@ export const driveApi = new Elysia()
                         workspaceId: uuidSchema,
                         after: t.Optional(t.String({ minLength: 38, maxLength: 40 })),
                         linkRoles: linkRolesQuery,
+                        pastKeys: pastKeysQuery,
                     }),
                     response: { 200: rotationWorkResponse },
                 },
@@ -1114,33 +1129,48 @@ export const driveApi = new Elysia()
                         params.id,
                         query.after ?? null,
                         query.linkRoles?.split(','),
+                        query.pastKeys === '1',
                     ),
             )
             .post(
                 '/drive/nodes/:id/rotation/nodes',
                 {
                     params: t.Object({ id: uuidSchema }),
+                    query: t.Object({ pastKeys: pastKeysQuery }),
                     body: t.Object({
                         workspaceId: uuidSchema,
                         nodes: t.Array(rotatedNodeSchema, { minItems: 1, maxItems: 200 }),
                     }),
                     response: { 200: rotateNodesResponse },
                 },
-                async ({ user, params, body }) =>
-                    drive.rotateNodes(user.id, body.workspaceId, params.id, body.nodes),
+                async ({ user, params, query, body }) =>
+                    drive.rotateNodes(
+                        user.id,
+                        body.workspaceId,
+                        params.id,
+                        body.nodes,
+                        query.pastKeys === '1',
+                    ),
             )
             .post(
                 '/drive/nodes/:id/rotation/items',
                 {
                     params: t.Object({ id: uuidSchema }),
+                    query: t.Object({ pastKeys: pastKeysQuery }),
                     body: t.Object({
                         workspaceId: uuidSchema,
                         items: t.Array(uuidSchema, { minItems: 1, maxItems: 200 }),
                     }),
                     response: { 200: rotationItemsResponse },
                 },
-                async ({ user, params, body }) =>
-                    drive.rotationItems(user.id, body.workspaceId, params.id, body.items),
+                async ({ user, params, query, body }) =>
+                    drive.rotationItems(
+                        user.id,
+                        body.workspaceId,
+                        params.id,
+                        body.items,
+                        query.pastKeys === '1',
+                    ),
             )
             .post(
                 '/drive/nodes/:id/rotation/freeze',

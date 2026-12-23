@@ -299,6 +299,8 @@ class FakeDrive : AutoCloseable {
     private val nodes = LinkedHashMap<String, Node>()
     private val objects = HashMap<String, ByteArray>()
     private val workspaceKeys = HashMap<String, ByteArray>()
+    /* What the account's own documents are sealed under. */
+    val workspaceKey: ByteArray get() = synchronized(lock) { workspaceKeys.getValue(workspace) }
     private val owners = HashMap<String, Person>()
     private var nextEpoch = 10L
     /* Epochs are drawn past `epoch` from now, as they are once a change ran to it. */
@@ -1138,6 +1140,8 @@ class FakeDrive : AutoCloseable {
                 node.signature = body.getString("metadataSignature")
                 node.signer = userId
                 node.metadataVersion++
+                // Signed whole by whoever sent it: nothing is kept of who wrote it before a key change.
+                node.metadataRekey = null
                 bump(node)
                 // As packages/db renameNode answers: the node's own columns, no current version joined.
                 ok(JSONObject().put("node", node.json().put("currentVersion", JSONObject.NULL)))

@@ -7,8 +7,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,22 +29,19 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Block
-import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Devices
-import androidx.compose.material.icons.outlined.Pin
-import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,17 +56,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -86,8 +85,7 @@ import com.hushos.app.data.account.AskPhase
 import com.hushos.app.data.account.KeyName
 import com.hushos.app.data.account.KeySetup
 import com.hushos.app.data.account.KeySheet
-import com.hushos.app.data.platform.Problems
-import com.hushos.app.data.account.SecurityEvent
+import com.hushos.app.data.account.OthersOffer
 import com.hushos.app.data.account.SignInStep
 import com.hushos.app.data.account.StepAnswer
 import com.hushos.app.data.account.StepDraft
@@ -95,27 +93,28 @@ import com.hushos.app.data.account.StepNote
 import com.hushos.app.data.account.StepPurpose
 import com.hushos.app.data.account.StepUp
 import com.hushos.app.data.account.StepWords
-import com.hushos.app.data.account.TotpEnrolment
 import com.hushos.app.data.account.TwoStep
 import com.hushos.app.data.account.TwoStepStatus
 import com.hushos.app.data.account.TypedPhrase
+import com.hushos.app.data.account.detail
+import com.hushos.app.data.account.needs
+import com.hushos.app.data.account.shortName
+import com.hushos.app.data.account.title
+import com.hushos.app.data.platform.Problems
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.FieldLabel
 import com.hushos.app.ui.NoKeyboardLearning
 import com.hushos.app.ui.SecureWindow
 import com.hushos.app.ui.SensitiveClipboard
-import com.hushos.app.ui.Subheader
-import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.sensitiveClip
 import com.hushos.app.ui.shareChooser
 import com.hushos.core.StepMethod
+import com.hushos.tokens.AlpineRadius
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 /*
  * Two-step sign-in (docs/two-step-design.md 4 to 7), as the web has it: the step a sign-in stops at,
@@ -136,12 +135,12 @@ private val StepMethod.label: String get() = when (this) {
     StepMethod.DEVICE -> "Another device"
 }
 
-private val StepMethod.other: String get() = when (this) {
-    StepMethod.WEBAUTHN -> "Use your passkey or security key"
-    StepMethod.TOTP -> "Use your authenticator app"
-    StepMethod.BACKUP -> "Use a backup code"
-    StepMethod.PHRASE -> "Use your recovery phrase"
-    StepMethod.DEVICE -> "Use another device"
+private val StepMethod.icon: ImageVector get() = when (this) {
+    StepMethod.WEBAUTHN -> Icons.Outlined.Fingerprint
+    StepMethod.TOTP -> Icons.Outlined.Smartphone
+    StepMethod.BACKUP -> Icons.Outlined.Key
+    StepMethod.PHRASE -> Icons.Outlined.Description
+    StepMethod.DEVICE -> Icons.Outlined.Devices
 }
 
 /*
@@ -162,13 +161,13 @@ private val mono @Composable get() = MaterialTheme.typography.bodyLarge.copy(fon
  * then the code to type there. `onAsk` makes the request, and is only ever called from a press;
  * `inlineAsk` puts that press in the panel, for a form whose own button sends the change.
  * `note`: the one line above the fields when the server left something out (StepNote). `bare`: the sign-in
- * screen, whose button says Use your passkey and whose request panel says what to do: neither has a label there.
+ * screen, whose title says what to do: no way has a label there. `refusals`: how many answers were refused (CodeCells).
  */
 @Composable
 internal fun StepFields(
     methods: List<StepMethod>, draft: StepDraft, onDraft: (StepDraft) -> Unit, problem: String, enabled: Boolean,
     focus: Boolean = false, offered: Boolean = true, onGo: (() -> Unit)? = null, note: String = "",
-    ask: AskPhase = AskPhase.Idle, onAsk: () -> Unit = {}, inlineAsk: Boolean = false, bare: Boolean = false,
+    ask: AskPhase = AskPhase.Idle, onAsk: () -> Unit = {}, inlineAsk: Boolean = false, bare: Boolean = false, refusals: Int = 0,
 ) {
     val alpine = Alpine.colors
     val method = draft.shown(methods)
@@ -178,7 +177,7 @@ internal fun StepFields(
     // recordings and the recents preview, as the phrase is everywhere else it is typed or shown.
     if (method.secret) SecureWindow()
     val focusRequester = remember { FocusRequester() }
-    if (focus && method != StepMethod.WEBAUTHN && method != StepMethod.DEVICE) LaunchedEffect(method) { runCatching { focusRequester.requestFocus() } }
+    if (focus && (method == StepMethod.BACKUP || method == StepMethod.PHRASE)) LaunchedEffect(method) { runCatching { focusRequester.requestFocus() } }
     val go = KeyboardActions(onGo = { onGo?.invoke() })
     val phrase = remember(method, draft.phrase) { if (method == StepMethod.PHRASE) TypedPhrase(draft.phrase) else null }
     // The box's own cursor, in memory only as the draft is. Another text than it reported (another step's) starts at its end.
@@ -196,6 +195,9 @@ internal fun StepFields(
             if (wrong.isNotEmpty()) Text(wrong)
         }
     }
+    // Under a title that says it, a field's label is a screen reader's.
+    val label: (@Composable () -> Unit)? = if (bare) null else { { Text(method.label) } }
+    val named = if (bare) Modifier.semantics { contentDescription = method.label } else Modifier
     if (note.isNotEmpty()) Text(note, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
     // What is typed here opens an account: the keyboard is asked not to learn it.
     NoKeyboardLearning {
@@ -208,55 +210,70 @@ internal fun StepFields(
                     problem, style = MaterialTheme.typography.bodyMedium, color = alpine.danger, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
-            StepMethod.TOTP -> OutlinedTextField(
-                value = draft.totp, onValueChange = { typed -> onDraft(draft.copy(method = method, totp = typed.filter { it in '0'..'9' || it == ' ' }.take(7))) },
-                label = { Text(method.label) }, placeholder = { Text("000000") }, singleLine = true, enabled = enabled, isError = problem.isNotEmpty(), supportingText = if (problem.isNotEmpty() || method == StepMethod.PHRASE) fieldNote else null,
-                textStyle = mono.copy(letterSpacing = 3.sp),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Go, autoCorrectEnabled = false), keyboardActions = go,
-                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).semantics { contentType = ContentType.SmsOtpCode },
-            )
+            StepMethod.TOTP -> Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+                if (!bare) FieldLabel(method.label)
+                CodeCells(
+                    method.label, draft.totp, onType = { typed -> StepDraft.code(typed).let { if (enabled && it != draft.totp) onDraft(draft.copy(method = method, totp = it)) } },
+                    onGo = { onGo?.invoke() }, wrong = problem, refusals = refusals, checking = !enabled, focus = focus,
+                )
+                if (problem.isNotEmpty()) Text(problem, style = MaterialTheme.typography.bodyMedium, color = alpine.danger)
+            }
             StepMethod.BACKUP -> OutlinedTextField(
                 value = draft.backup, onValueChange = { typed -> onDraft(draft.copy(method = method, backup = typed.take(16))) },
-                label = { Text(method.label) }, placeholder = { Text("XXXXX-XXXXX") }, singleLine = true, enabled = enabled, isError = problem.isNotEmpty(), supportingText = if (problem.isNotEmpty() || method == StepMethod.PHRASE) fieldNote else null,
+                label = label, placeholder = { Text("XXXXX-XXXXX") }, singleLine = true, enabled = enabled, isError = problem.isNotEmpty(), supportingText = if (problem.isNotEmpty()) fieldNote else null,
                 textStyle = mono.copy(letterSpacing = 1.sp),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, capitalization = KeyboardCapitalization.Characters, imeAction = ImeAction.Go, autoCorrectEnabled = false),
-                keyboardActions = go, modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                keyboardActions = go, modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).then(named),
             )
             StepMethod.PHRASE -> OutlinedTextField(
                 value = shownWords, onValueChange = { typed -> words = typed; if (typed.text != draft.phrase) onDraft(draft.copy(method = method, phrase = typed.text)) },
-                label = { Text(method.label) }, minLines = 4, enabled = enabled, isError = wrong.isNotEmpty(), supportingText = fieldNote, textStyle = mono,
+                label = label, minLines = 4, enabled = enabled, isError = wrong.isNotEmpty(), supportingText = fieldNote, textStyle = mono,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
-                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).onFocusChanged { inWords = it.isFocused },
+                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).onFocusChanged { inWords = it.isFocused }.then(named),
             )
             // No field either: the other device's QR code, then the code to type there, and only what the server said beneath.
             StepMethod.DEVICE -> Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
                 if (!bare) FieldLabel(method.label)
                 // In a form the other device is asked from here, on this press; the form's own button sends the change once it approved.
-                if (inlineAsk && ask is AskPhase.Idle) TextButton(onClick = onAsk, enabled = enabled) { Text(method.other) }
+                if (inlineAsk && ask is AskPhase.Idle) TextButton(onClick = onAsk, enabled = enabled) { Text("Use another device") }
                 else DeviceAskPanel(ask, inlineAgain = inlineAsk, enabled = enabled, again = onAsk)
                 if (problem.isNotEmpty()) Text(problem, style = MaterialTheme.typography.bodyMedium, color = alpine.danger, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
         }
     }
-    // The sign-in screen puts the other ways in its own row, beside Start again.
+    // The sign-in screen has a page for the other ways.
     if (!bare) OtherWays(methods, draft, onDraft, enabled)
 }
 
-/* The other ways, in the server's order, behind one control: a menu, as the platform offers a choice. Flush with the field's edge. */
+/* The other ways, in the server's order, each with what it needs. */
 @Composable
-internal fun OtherWays(methods: List<StepMethod>, draft: StepDraft, onDraft: (StepDraft) -> Unit, enabled: Boolean) {
+private fun WayRows(others: List<StepMethod>, enabled: Boolean, onChoose: (StepMethod) -> Unit) {
+    val alpine = Alpine.colors
+    val shape = RoundedCornerShape(AlpineRadius.Sheet)
+    Column(
+        Modifier.fillMaxWidth().clip(shape).then(if (alpine.high) Modifier.border(1.dp, alpine.edge, shape) else Modifier),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        for (other in others) WayRow(other.icon, other.shortName, other.needs, onClick = if (enabled) { { onChoose(other) } } else null)
+    }
+}
+
+/* The same inside a form, behind one control. Flush with the field's edge. */
+@Composable
+private fun OtherWays(methods: List<StepMethod>, draft: StepDraft, onDraft: (StepDraft) -> Unit, enabled: Boolean) {
     val method = draft.shown(methods) ?: return
     val others = methods.filter { it != method }
     if (others.isEmpty()) return
-    Box {
-        var choosing by remember { mutableStateOf(false) }
-        TextButton(enabled = enabled, onClick = { choosing = true }, contentPadding = PaddingValues(0.dp)) {
-            Text("Use another way", color = Alpine.colors.ink, fontWeight = FontWeight.SemiBold)
-        }
-        DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
-            for (other in others) DropdownMenuItem(text = { Text(other.other) }, onClick = { choosing = false; onDraft(draft.copy(method = other)) })
-        }
-    }
+    // Another way on screen, chosen or because this one was taken away: the list is put away.
+    var choosing by remember(method) { mutableStateOf(false) }
+    if (choosing) WayRows(others, enabled) { onDraft(draft.copy(method = it)) }
+    StepLink(if (choosing) "Back" else "Use another way", enabled) { choosing = !choosing }
+}
+
+/* A quiet action under the step, or under sign-up's code: flush with the field's edge. */
+@Composable
+internal fun StepLink(text: String, enabled: Boolean, onClick: () -> Unit) {
+    TextButton(enabled = enabled, onClick = onClick, contentPadding = PaddingValues(0.dp)) { Text(text, fontWeight = FontWeight.SemiBold) }
 }
 
 /*
@@ -379,7 +396,7 @@ internal fun StepUpFields(holder: StepUpHolder, enabled: Boolean) {
     Text("This needs your second step too.", style = MaterialTheme.typography.bodyMedium, color = Alpine.colors.inkMuted)
     StepFields(
         step.methods, step.draft, holder::typed, step.problem, enabled && !holder.asking, offered = step.challenge?.methods?.isNotEmpty() == true, note = holder.note,
-        ask = holder.ask.phase, onAsk = holder::askDevice, inlineAsk = true,
+        ask = holder.ask.phase, onAsk = holder::askDevice, inlineAsk = true, refusals = step.refusals,
     )
 }
 
@@ -432,13 +449,23 @@ fun SignInStepScreen(model: DriveViewModel, challenge: com.hushos.core.StepChall
         model.askStepDevice(step.methods) { outcome, answer -> step = step.after(outcome, answer) }
     }
 
-    /* What was typed, or a way chosen under Use another way. Choosing another device is the press that asks it; choosing anything else lets a request go. */
+    /*
+     * What was typed, or a way chosen under Use another way. Choosing another device is the press that asks it, unless it already
+     * approved a request the step never judged: that one goes again. Choosing anything else lets go of one nobody answered.
+     */
     fun typed(next: StepDraft) {
         val chose = next.method != step.shown
         step = step.typed(next)
         if (!chose) return
-        if (next.method == StepMethod.DEVICE) askDevice() else model.stepAsk.stop()
+        if (next.method != StepMethod.DEVICE) return model.stepAsk.leave()
+        step = step.holding(model.stepAsk.approved)
+        if (step.lost == null) askDevice()
     }
+
+    /* Use another way: the list of the others is the page. A refusal, or a way taken away, puts it away: the field it shows is the news. Kept as the step is: past a rotation, never past the sign-in it belongs to. */
+    var choosing by retain(challenge.token, step.methods, step.refusals) { mutableStateOf(false) }
+    // With one way left there is nothing to choose: never a list with no way back out of it.
+    val listing = choosing && step.others.isNotEmpty()
 
     /* `quiet`: the sheet the step opened by itself. Closed, it says nothing: the button asks again. */
     fun submit(quiet: Boolean = false) {
@@ -473,290 +500,64 @@ fun SignInStepScreen(model: DriveViewModel, challenge: com.hushos.core.StepChall
         }
     }
 
-    BackHandler(enabled = !busy) { model.cancelStep() }
-    Column(
-        Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(AlpineSpace.S6),
-        verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3),
-    ) {
-        Text("One more step", style = MaterialTheme.typography.headlineLarge)
-        Spacer(Modifier.height(AlpineSpace.S2))
-        if (step.notice.isNotEmpty()) Text(
-            step.notice, color = alpine.warning, style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.fillMaxWidth().background(alpine.warningSoft, RoundedCornerShape(16.dp)).padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S3),
-        )
-        StepFields(
-            step.methods, step.draft, ::typed, step.fieldError, enabled = !busy && !asking, focus = true, offered = challenge.methods.isNotEmpty(), onGo = ::submit,
-            note = StepNote.of(challenge, model.passkeys, change = false), ask = ask, onAsk = ::askDevice, bare = true,
-        )
-        // Another device has no button while it is asked: its approval signs in. Ask again, or a lost reply's Try again, has one.
-        if (method != null && (method != StepMethod.DEVICE || step.pressable(busy, ask))) Button(onClick = ::submit, enabled = !asking && step.pressable(busy, ask), modifier = Modifier.fillMaxWidth().padding(top = AlpineSpace.S2).height(48.dp)) {
-            Text(step.button(busy, ask))
+    /* Back from a way picked in the list is that list; from the list, the way it was opened over; from the way the step opened on, the password. */
+    fun back() = when {
+        listing -> choosing = false
+        step.picked -> {
+            // The way is left, so a request nobody answered goes too; coming back to that way asks nothing by itself.
+            model.stepAsk.leave()
+            step = step.unpicked().holding(model.stepAsk.approved)
+            choosing = true
         }
-        // One row under the button, flush with its edges: the other ways at the start, Start again at the end.
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            OtherWays(step.methods, step.draft, ::typed, enabled = !busy && !asking)
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = { model.cancelStep() }, enabled = !busy, contentPadding = PaddingValues(0.dp)) { Text("Start again", color = alpine.inkMuted) }
-        }
+        else -> model.cancelStep()
     }
-}
-
-/* MARK: Settings › Two-step sign-in */
-
-private enum class TwoStepPage { MAIN, ON, REPLACE, ADD_APP, KEY, DEVICE, REMOVE, CODES }
-
-/* "13 Nov", and the minute as the emails carry it: "13 Nov, 14:08". */
-private fun day(iso: String?): String? = iso?.let {
-    runCatching {
-        DateTimeFormatter.ofPattern(android.text.format.DateFormat.getBestDateTimePattern(java.util.Locale.UK, "dMMM"), java.util.Locale.UK)
-            .format(Instant.parse(it).atZone(ZoneId.systemDefault()))
-    }.getOrNull()
-}
-
-private fun minute(context: android.content.Context, iso: String?): String? = iso?.let {
-    runCatching {
-        val at = Instant.parse(it).atZone(ZoneId.systemDefault())
-        val clock = if (android.text.format.DateFormat.is24HourFormat(context)) "HH:mm" else "h:mm a"
-        "${day(iso)}, ${DateTimeFormatter.ofPattern(clock).format(at)}"
-    }.getOrNull()
-}
-
-/* The kind asked for first, in a word on a quiet fill beside its heading. */
-@Composable
-private fun DefaultBadge() {
-    val alpine = Alpine.colors
-    Text("Default", style = MaterialTheme.typography.labelSmall, color = alpine.ink, maxLines = 1,
-        modifier = Modifier.padding(end = AlpineSpace.S3).background(alpine.fill, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
-}
-
-/* A label and what it is now, on one row: the label at the start, the value at the end. */
-@Composable
-private fun SettingValue(label: String, value: String) {
-    val alpine = Alpine.colors
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2).semantics(mergeDescendants = true) {},
-        verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.bodyLarge, color = alpine.ink, modifier = Modifier.weight(1f))
-        Text(value, style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted)
-    }
-}
-
-/* A line of the settings: what is so, said plainly under its heading. */
-@Composable
-private fun SettingLine(text: String, danger: Boolean = false, strong: Boolean = false, warning: Boolean = false) {
-    val alpine = Alpine.colors
-    Text(text, style = MaterialTheme.typography.bodyLarge, fontWeight = if (strong || warning) FontWeight.SemiBold else null,
-        color = if (danger) alpine.danger else if (warning) alpine.warning else if (strong) alpine.ink else alpine.inkMuted,
-        modifier = Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2))
-}
-
-/* One key: its name, where it lives and when it was added and last used, and its two actions, as a device's row has them. */
-@Composable
-private fun KeyRow(method: TwoStepStatus.Method, removeWords: String, onRename: () -> Unit, onRemove: () -> Unit) {
-    val alpine = Alpine.colors
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = AlpineSpace.S4, end = AlpineSpace.S2, top = AlpineSpace.S2, bottom = AlpineSpace.S2),
-        verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(method.shownName, style = MaterialTheme.typography.bodyLarge, color = alpine.ink)
-            val detail = method.detail(::day)
-            if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
-        }
-        TextButton(onClick = onRename) { Text("Rename") }
-        TextButton(onClick = onRemove) { Text(removeWords, color = alpine.danger) }
-    }
-}
-
-@Composable
-fun TwoStepScreen(model: DriveViewModel, state: DriveState, onBack: () -> Unit) {
-    val alpine = Alpine.colors
-    val context = LocalContext.current
-    var page by rememberSaveable { mutableStateOf(TwoStepPage.MAIN) }
-    var status by remember { mutableStateOf<TwoStepStatus?>(null) }
-    var loaded by remember { mutableStateOf(false) }
-    var problem by remember { mutableStateOf<String?>(null) }
-    var events by remember { mutableStateOf<List<SecurityEvent>>(emptyList()) }
-    var allEvents by rememberSaveable { mutableStateOf(false) }
-    var attempt by remember { mutableStateOf(0) }
-    /*
-     * The method a removal page was opened for, and whether it was the account's only one (then it is Turn off).
-     * Retained, as the page's password is: a rotation or a fold keeps the page; a process put away does not.
-     */
-    var removing by retain { mutableStateOf<Pair<TwoStepStatus.Method, Boolean>?>(null) }
-    /* Whether the key being added is the account's first method: it turns the step on. Decided when its page opens. */
-    var keyFirst by rememberSaveable { mutableStateOf(false) }
-    /* The same for Approve on another device. */
-    var deviceFirst by rememberSaveable { mutableStateOf(false) }
-    /* Whether this phone holds the account's device key: it asks another device with it. Read with the settings. */
-    var ownKey by remember { mutableStateOf(false) }
-    var renaming by retain { mutableStateOf<TwoStepStatus.Method?>(null) }
-    /* Changing which kind is asked first: under way, and what the server said if it refused. */
-    var moving by remember { mutableStateOf(false) }
-    var moveProblem by remember { mutableStateOf<String?>(null) }
-    val email = state.user?.email.orEmpty()
-    // Whether this phone can use a passkey or security key for this server: only then is there an Add.
-    val passkeys = model.passkeys
-
-    val flow = model.twoStepFlow
-    // Read again after every change, and whenever a reply was lost: nothing else says what the account now is.
-    LaunchedEffect(attempt, flow.reread) {
-        model.twoStep { TwoStep.status(it) }.fold(
-            { next ->
-                ownKey = model.ownsDeviceKey()
-                status = next; problem = null; loaded = true
-                // The log is beside the settings, never instead of them: a failure there leaves it out.
-                if (next != null) model.twoStep { TwoStep.securityEvents(it) }.getOrNull()?.let { events = it }
-            },
-            { failure -> if (failure !is com.hushos.app.data.drive.NotAuthenticated) problem = Problems.say(failure, "Two-step sign-in couldn’t be loaded.") },
-        )
-    }
-    fun open(next: TwoStepPage) { model.twoStepReset(); moveProblem = null; page = next }
-    fun leave() { model.twoStepReset(); page = TwoStepPage.MAIN; removing = null; attempt++ }
-    fun finish(said: String) { if (said.isNotEmpty()) model.notify(said); leave() }
-    // A change that has nothing more to show (the app replaced, a method added or removed) closes its page and says so.
-    LaunchedEffect(flow.finished) { flow.finished?.let(::finish) }
-    // A removal page with nothing left to remove. Its reply was lost and the settings, read again, say the step is off
-    // or the method is gone; or the page came back from saved state without the method it was opened for.
-    LaunchedEffect(page, status, flow.pending, removing) {
-        if (page != TwoStepPage.REMOVE || flow.pending) return@LaunchedEffect
-        val target = removing?.first
-        when {
-            target == null -> leave()
-            !loaded -> {}
-            status?.on == false -> finish("Two-step sign-in is off.")
-            status?.methods?.none { it.id == target.id } == true -> finish(TwoStepStatus.removedWords(target.kind, on = true))
-        }
-    }
-
-    // Backup codes nobody has seen yet come before everything else here, whichever page asked for them and wherever
-    // the person went while the request was out: the server has made them, and they are shown nowhere else.
-    flow.codes?.let { made ->
-        // The codes' screen no longer says the step is on: closing it does, once.
-        CodesScreen(model, flow, made, email) {
-            val turnedOn = !flow.codesReplace
-            model.twoStepCodesSeen()
-            if (turnedOn) model.notify("Two-step sign-in is on.")
-            page = TwoStepPage.MAIN
-        }
-        return
-    }
-    when (page) {
-        TwoStepPage.ON -> { AuthenticatorScreen(model, AppSetup.ON, onBack = ::leave); return }
-        TwoStepPage.REPLACE -> { AuthenticatorScreen(model, AppSetup.REPLACE, onBack = ::leave); return }
-        TwoStepPage.ADD_APP -> { AuthenticatorScreen(model, AppSetup.ADD, onBack = ::leave); return }
-        TwoStepPage.KEY -> { KeyScreen(model, first = keyFirst, onBack = ::leave); return }
-        TwoStepPage.DEVICE -> { DeviceMethodScreen(model, first = deviceFirst, status = status, onBack = ::leave); return }
-        TwoStepPage.REMOVE -> removing?.let { (method, last) -> RemoveScreen(model, method, last, onBack = ::leave); return }
-        TwoStepPage.CODES -> { NewCodesScreen(model, onBack = ::leave); return }
-        TwoStepPage.MAIN -> {}
-    }
-    AccountPage("Two-step sign-in", onBack) {
-        val current = status
-        when {
-            problem != null -> Column(Modifier.padding(AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                Text(problem.orEmpty(), color = alpine.danger)
-                OutlinedButton(onClick = { attempt++ }) { Text("Try again") }
+    BackHandler(enabled = !busy, onBack = ::back)
+    val free = !busy && !asking
+    Column(Modifier.fillMaxSize().background(alpine.ground).safeDrawingPadding().imePadding()) {
+        DestinationBar("", onBack = if (busy) null else ::back)
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = AlpineSpace.S6).padding(bottom = AlpineSpace.S8),
+            verticalArrangement = Arrangement.spacedBy(AlpineSpace.S4),
+        ) {
+            SignupHeader(null, if (listing) "Use another way" else method?.title ?: StepWords.ONE_MORE, method?.detail?.takeIf { !listing }?.let(::AnnotatedString))
+            if (step.notice.isNotEmpty()) Text(
+                step.notice, color = alpine.warning, style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.fillMaxWidth().background(alpine.warningSoft, RoundedCornerShape(16.dp)).padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S3)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            if (listing) WayRows(step.others, free) { choosing = false; typed(step.draft.copy(method = it)) }
+            else {
+                StepFields(
+                    step.methods, step.draft, { next ->
+                        val code = next.totp.takeIf { it != step.draft.totp }
+                        typed(next)
+                        // Nothing but signing in hangs on the app's code: its sixth digit sends it.
+                        if (code?.length == StepDraft.CODE_DIGITS) submit()
+                    },
+                    step.fieldError, enabled = free, focus = true, offered = challenge.methods.isNotEmpty(), onGo = ::submit,
+                    note = StepNote.of(challenge, model.passkeys, change = false), ask = ask, onAsk = ::askDevice, bare = true, refusals = step.refusals,
+                )
+                // Another device has no button while it is asked: its approval signs in. Nor has the app's code, but to send one again that got no verdict.
+                if (method != null && (step.pressable(busy, ask) || method != StepMethod.DEVICE && method != StepMethod.TOTP))
+                    Button(onClick = ::submit, enabled = !asking && step.pressable(busy, ask), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(step.button(busy, ask)) }
             }
-            !loaded -> Box(Modifier.fillMaxWidth().padding(AlpineSpace.S8), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            current == null -> {}
-            else -> {
-                fun remove(method: TwoStepStatus.Method) { removing = method to current.last(method); open(TwoStepPage.REMOVE) }
-                fun makeDefault(kind: String) {
-                    if (moving) return
-                    moving = true
-                    moveProblem = null
-                    model.makeTwoStepDefault(kind) { failure ->
-                        moving = false
-                        moveProblem = failure
-                        if (failure == null) model.notify(TwoStepStatus.defaultSaid(kind))
-                    }
-                }
-                // The state, once: one row, its value at the end.
-                SettingValue("Status", if (current.on) "On" else "Off")
-                moveProblem?.let { SettingLine(it, danger = true) }
-
-                Subheader(TwoStepStatus.kindWords(TwoStepStatus.WEBAUTHN)) { if (current.isDefault(TwoStepStatus.WEBAUTHN)) DefaultBadge() }
-                val keys = current.keys
-                if (keys.isEmpty()) SettingLine("Not added")
-                for (key in keys) KeyRow(key, current.removeWords(key), onRename = { renaming = key }, onRemove = { remove(key) })
-                // Only where this phone can use one for this server; elsewhere the note below says where they are added.
-                // "Add another" once there is a key: the row adds to the list, and is not an action on the key above it.
-                if (current.canAddKey(passkeys))
-                    AccountRow(current.addKeyWords, null, Icons.Outlined.Add, label = if (keys.isEmpty()) "Add passkey or security key" else "Add another passkey or security key") {
-                        keyFirst = !current.on; open(TwoStepPage.KEY)
-                    }
-                if (current.canMakeDefault(TwoStepStatus.WEBAUTHN))
-                    AccountRow("Make default", null, Icons.Outlined.CheckCircle, label = "Make passkey or security key the default") { makeDefault(TwoStepStatus.WEBAUTHN) }
-                for (line in current.keyNotes(passkeys))
-                    Text(line, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S1))
-
-                Subheader(TwoStepStatus.kindWords(TwoStepStatus.TOTP)) { if (current.isDefault(TwoStepStatus.TOTP)) DefaultBadge() }
-                val app = current.app
-                if (app == null) {
-                    SettingLine("Not added")
-                    // The account's first method turns the step on; beside keys it is one more way to pass it.
-                    AccountRow("Add", null, Icons.Outlined.Add, label = "Add authenticator app") { open(if (current.on) TwoStepPage.ADD_APP else TwoStepPage.ON) }
-                } else {
-                    Column(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), verticalArrangement = Arrangement.Center) {
-                        if (current.totpFrozen) Text("Paused", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, color = alpine.warning)
-                        val used = app.latest(::day)
-                        if (used.isNotEmpty()) Text(used, style = if (current.totpFrozen) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge, color = alpine.inkMuted)
-                    }
-                    if (current.totpFrozen) Text(
-                        "A backup code or your recovery phrase lifts the pause.",
-                        style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2),
-                    )
-                    AccountRow("Replace", null, Icons.Outlined.Sync, label = "Replace authenticator app") { open(TwoStepPage.REPLACE) }
-                    if (current.canMakeDefault(TwoStepStatus.TOTP))
-                        AccountRow("Make default", null, Icons.Outlined.CheckCircle, label = "Make authenticator app the default") { makeDefault(TwoStepStatus.TOTP) }
-                    AccountRow(current.removeWords(app), null, Icons.Outlined.Block, danger = true, label = "${current.removeWords(app)} authenticator app") { remove(app) }
-                }
-
-                // Approve on another device, only on a server that knows the method: what it is now (On, Off, or that it needs
-                // a device this account has none of signed in), then Turn on or Turn off, and Make default. Turning it off is
-                // removing it, as for any other method.
-                if (current.showsDevice) {
-                    val kind = TwoStepStatus.kindWords(TwoStepStatus.DEVICE)
-                    Subheader(kind) { if (current.isDefault(TwoStepStatus.DEVICE)) DefaultBadge() }
-                    SettingLine(current.deviceValue)
-                    val device = current.device
-                    if (device == null) {
-                        if (current.canTurnOnDevice(ownKey)) AccountRow("Turn on", null, Icons.Outlined.Devices, label = "Turn on $kind") { deviceFirst = !current.on; open(TwoStepPage.DEVICE) }
-                    } else {
-                        if (current.canMakeDefault(TwoStepStatus.DEVICE))
-                            AccountRow("Make default", null, Icons.Outlined.CheckCircle, label = "Make $kind the default") { makeDefault(TwoStepStatus.DEVICE) }
-                        AccountRow("Turn off", null, Icons.Outlined.Block, danger = true, label = "Turn off $kind") { remove(device) }
-                    }
-                }
-                if (current.on) {
-                    Subheader("Backup codes")
-                    SettingLine(current.codesLeft, warning = current.codesLow)
-                    AccountRow("New codes", null, Icons.Outlined.Pin) { open(TwoStepPage.CODES) }
-                }
-            }
-        }
-        if (current != null && problem == null && events.isNotEmpty()) {
-            Subheader("Recent security activity")
-            for (event in if (allEvents) events else events.take(5)) {
-                Column(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), verticalArrangement = Arrangement.Center) {
-                    Text(event.words, style = MaterialTheme.typography.bodyLarge)
-                    val detail = listOfNotNull(event.device, minute(context, event.createdAt)).joinToString(" · ")
-                    if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
-                }
-            }
-            if (events.size > 5) TextButton(onClick = { allEvents = !allEvents }, modifier = Modifier.padding(horizontal = AlpineSpace.S2)) {
-                Text(if (allEvents) "Show fewer" else "Show all ${events.size}")
+            // One row under it: the other ways at the start, Start again at the end. One under the other when the text is too large for that.
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                if (step.others.isNotEmpty() && !listing) StepLink("Use another way", free) { choosing = true }
+                StepLink("Start again", !busy) { model.cancelStep() }
             }
         }
     }
-
-    renaming?.let { key -> RenameKeyDialog(model, key) { renaming = null } }
 }
+
+/* MARK: The pages that change Settings › Two-step sign-in (what it shows is in TwoStepPages.kt) */
 
 /*
  * A key's name: shown in this list only. No password: any session of the account may change it, and the server
  * checks the name again, in its own words.
  */
 @Composable
-private fun RenameKeyDialog(model: DriveViewModel, key: TwoStepStatus.Method, onClose: () -> Unit) {
+internal fun RenameKeyDialog(model: DriveViewModel, key: TwoStepStatus.Method, onClose: () -> Unit) {
     var name by remember(key.id) { mutableStateOf(key.name.orEmpty()) }
     var error by remember(key.id) { mutableStateOf<String?>(null) }
     var saving by remember(key.id) { mutableStateOf(false) }
@@ -794,9 +595,9 @@ private fun FormBody(content: @Composable androidx.compose.foundation.layout.Col
     Column(Modifier.padding(horizontal = AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3), content = content)
 }
 
-/* The ten codes, shown once: to copy, or to share to wherever the person keeps such things. */
+/* The ten codes, shown once: to save wherever the person keeps such things, to copy, or to write down. */
 @Composable
-private fun BackupCodes(model: DriveViewModel, codes: List<String>, email: String) {
+private fun BackupCodes(model: DriveViewModel, codes: List<String>, email: String, onKept: () -> Unit) {
     val alpine = Alpine.colors
     val context = LocalContext.current
     // Out of screenshots, recordings and the recents preview, as the recovery phrase is.
@@ -814,15 +615,8 @@ private fun BackupCodes(model: DriveViewModel, codes: List<String>, email: Strin
             }
         }
     }
-    Text("Each code works once. They aren’t shown again.",
-        style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted)
-    Row(horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-        OutlinedButton(onClick = {
-            // Marked sensitive and cleared two minutes later, as the recovery phrase's copy is (SensitiveClipboard).
-            SensitiveClipboard.copy(context, "Backup codes", codes.joinToString("\n"))
-            model.notify("Backup codes copied. Cleared from the clipboard in two minutes.")
-        }) { Text("Copy") }
-        OutlinedButton(onClick = {
+    Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+        Button(onClick = {
             // Best effort, as a link's Send is: the clip marks the note sensitive for a share sheet that copies it, and a
             // copy of it left on the clipboard is cleared like our own. What the receiving app does with it is its own.
             val note = TwoStep.codesNote(codes, email)
@@ -830,22 +624,27 @@ private fun BackupCodes(model: DriveViewModel, codes: List<String>, email: Strin
                 .apply { clipData = sensitiveClip("HushOS backup codes", note) }
             SensitiveClipboard.watch(context, note)
             context.startActivity(shareChooser(context, send, "Save your backup codes"))
-        }) { Text("Share") }
+            onKept()
+        }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Save the codes") }
+        OutlinedButton(onClick = {
+            // Marked sensitive and cleared two minutes later, as the recovery phrase's copy is (SensitiveClipboard).
+            SensitiveClipboard.copy(context, "Backup codes", codes.joinToString("\n"))
+            onKept()
+            model.notify("Backup codes copied. Cleared from the clipboard in two minutes.")
+        }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Copy") }
     }
 }
 
-/*
- * "Remove my other devices", offered (ticked) whenever a method turns the step on: those devices signed in without it.
- * `line`: what ticking it does; another device that is the method itself stays, and the line says so.
- */
+/* "Remove my 2 other devices", offered (ticked) whenever a method turns the step on: those devices signed in without it. */
 @Composable
-private fun OthersOffer(checked: Boolean, onChange: (Boolean) -> Unit, others: Int?, enabled: Boolean, line: String = TotpEnrolment.othersLine(others)) {
-    Row(Modifier.fillMaxWidth().toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text("Remove my other devices", style = MaterialTheme.typography.bodyLarge)
-            Text(line, style = MaterialTheme.typography.bodyMedium, color = Alpine.colors.inkMuted)
+private fun RemoveOthers(checked: Boolean, onChange: (Boolean) -> Unit, offer: OthersOffer, enabled: Boolean) {
+    if (!offer.shown) return
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onChange), verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
+        Column(Modifier.weight(1f).padding(start = AlpineSpace.S3)) {
+            Text(offer.title, style = MaterialTheme.typography.bodyLarge)
+            Text(offer.note, style = MaterialTheme.typography.bodyMedium, color = Alpine.colors.inkMuted)
         }
-        Switch(checked = checked, onCheckedChange = null, modifier = Modifier.padding(start = AlpineSpace.S3))
     }
 }
 
@@ -858,7 +657,7 @@ private fun OthersOffer(checked: Boolean, onChange: (Boolean) -> Unit, others: I
  * losing the key or the codes.
  */
 @Composable
-private fun AuthenticatorScreen(model: DriveViewModel, setup: AppSetup, onBack: () -> Unit) {
+internal fun AuthenticatorScreen(model: DriveViewModel, setup: AppSetup, onBack: () -> Unit) {
     val alpine = Alpine.colors
     val context = LocalContext.current
     val holder = retain { StepUpHolder(model, StepPurpose.TWO_STEP) }
@@ -878,12 +677,15 @@ private fun AuthenticatorScreen(model: DriveViewModel, setup: AppSetup, onBack: 
     // How many other devices are signed in, for the words only: null until the list answers, or when it doesn't.
     var others by remember { mutableStateOf<Int?>(null) }
     var signOutOthers by rememberSaveable { mutableStateOf(true) }
-    val codeReady = code.filterNot { it.isWhitespace() }.let { it.length == 6 && it.all { digit -> digit in '0'..'9' } }
+    val codeReady = code.length == StepDraft.CODE_DIGITS
 
     // Once the step is on, a change to it needs the step from the start: its fields are there when the page opens.
     LaunchedEffect(Unit) { if (first) others = model.otherDevices() else holder.prepare() }
     // The setup ran out and went back to the start: the code typed for the old key goes with it.
     LaunchedEffect(flow.enrolment == null) { if (flow.enrolment == null) { code = ""; tried = false } }
+    // A refused code is of no more use, and the next one is typed from the first cell. Once for each: not again when the page is rebuilt.
+    var answered by retain { mutableStateOf(flow.refusals) }
+    LaunchedEffect(flow.refusals) { if (flow.refusals != answered) { answered = flow.refusals; code = ""; tried = false } }
 
     val enrolment = flow.enrolment
     // Back is held while a request is out, not let through to the page behind: its answer (the key, the codes) is shown once.
@@ -914,18 +716,17 @@ private fun AuthenticatorScreen(model: DriveViewModel, setup: AppSetup, onBack: 
                         }) { Text("Copy key") }
                     }
                     NoKeyboardLearning {
-                        OutlinedTextField(
-                            value = code, onValueChange = { typed -> code = typed.filter { it in '0'..'9' || it == ' ' }.take(7); local = null },
-                            label = { Text("Code from your authenticator app") }, placeholder = { Text("000000") }, singleLine = true, enabled = !pending,
-                            isError = tried && !codeReady, supportingText = if (tried && !codeReady) { { Text("Enter the 6-digit code the app shows.") } } else null,
-                            textStyle = mono.copy(letterSpacing = 3.sp),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false),
-                            modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.SmsOtpCode },
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+                            val wrong = when {
+                                tried && !codeReady && flow.refusals == answered -> "Enter the 6-digit code the app shows."
+                                code.isEmpty() -> flow.refused.orEmpty()
+                                else -> ""
+                            }
+                            FieldLabel("Code from your authenticator app")
+                            CodeCells("Code from your authenticator app", code, onType = { typed -> StepDraft.code(typed).let { if (!pending && it != code) { code = it; local = null } } }, wrong = wrong, refusals = flow.refusals, checking = pending)
+                            if (wrong.isNotEmpty()) Text(wrong, style = MaterialTheme.typography.bodyMedium, color = alpine.danger)
+                        }
                     }
-                    // Offered whenever the step is being turned on, whatever the device list said or didn't. Never when
-                    // replacing the app or adding one beside a key: those devices have passed the step already.
-                    if (first) OthersOffer(signOutOthers, { signOutOthers = it }, others, enabled = !pending)
                     error?.let { Text(it, color = alpine.danger, style = MaterialTheme.typography.bodyMedium) }
                     Button(enabled = !pending, onClick = {
                         tried = true
@@ -941,11 +742,13 @@ private fun AuthenticatorScreen(model: DriveViewModel, setup: AppSetup, onBack: 
             }
         }
         else -> {
-            val title = when (setup) { AppSetup.ON -> "Turn on two-step sign-in?"; AppSetup.REPLACE -> "Replace your authenticator app?"; AppSetup.ADD -> "Add an authenticator app?" }
-            AccountPage(title, onBack = if (pending) null else onBack) {
+            AccountPage(if (replacing) "Replace your authenticator app?" else "Add an authenticator app", onBack = if (pending) null else onBack) {
                 FormBody {
                     ConfirmPassword(password, { password = it; local = null }, tried, enabled = !pending)
                     StepUpFields(holder, enabled = !pending)
+                    // Offered whenever the step is being turned on. Never when replacing the app or adding one beside a key:
+                    // those devices have passed the step already.
+                    if (first) RemoveOthers(signOutOthers, { signOutOthers = it }, OthersOffer(others), enabled = !pending)
                     error?.let { Text(it, color = alpine.danger, style = MaterialTheme.typography.bodyMedium) }
                     Button(enabled = !pending, onClick = {
                         tried = true
@@ -972,7 +775,7 @@ private fun AuthenticatorScreen(model: DriveViewModel, setup: AppSetup, onBack: 
  * the backup codes and the offer to remove the other devices, exactly as the authenticator app does.
  */
 @Composable
-private fun KeyScreen(model: DriveViewModel, first: Boolean, onBack: () -> Unit) {
+internal fun KeyScreen(model: DriveViewModel, first: Boolean, onBack: () -> Unit) {
     val alpine = Alpine.colors
     val holder = retain { StepUpHolder(model, StepPurpose.TWO_STEP) }
     val sheet = rememberKeySheet()
@@ -997,14 +800,14 @@ private fun KeyScreen(model: DriveViewModel, first: Boolean, onBack: () -> Unit)
     // Back is held while a request is out or the sheet is up, not let through to the page behind.
     BackHandler { if (!pending) onBack() }
     if (creation != null) {
-        AccountPage("Add your passkey or security key", onBack = if (pending) null else onBack) {
+        AccountPage("Add your passkey", onBack = if (pending) null else onBack) {
             FormBody {
+                Text("Your phone asks for your fingerprint, face or security key next.", style = MaterialTheme.typography.bodyLarge)
                 OutlinedTextField(
                     value = name, onValueChange = { name = it; local = null }, label = { Text("Name") }, placeholder = { Text("Security key") }, singleLine = true, enabled = !pending,
                     supportingText = { Text("Optional.") },
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences), modifier = Modifier.fillMaxWidth(),
                 )
-                if (first) OthersOffer(signOutOthers, { signOutOthers = it }, others, enabled = !pending)
                 error?.let { Text(it, color = alpine.danger, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
                 Button(enabled = !pending, onClick = {
                     local = null
@@ -1025,10 +828,11 @@ private fun KeyScreen(model: DriveViewModel, first: Boolean, onBack: () -> Unit)
         }
         return
     }
-    AccountPage(if (first) "Turn on two-step sign-in?" else "Add a passkey or security key?", onBack = if (pending) null else onBack) {
+    AccountPage("Add a passkey", onBack = if (pending) null else onBack) {
         FormBody {
             ConfirmPassword(password, { password = it; local = null }, tried, enabled = !pending)
             StepUpFields(holder, enabled = !pending)
+            if (first) RemoveOthers(signOutOthers, { signOutOthers = it }, OthersOffer(others), enabled = !pending)
             error?.let { Text(it, color = alpine.danger, style = MaterialTheme.typography.bodyMedium) }
             Button(enabled = !pending, onClick = {
                 tried = true
@@ -1065,7 +869,7 @@ private fun KeyScreen(model: DriveViewModel, first: Boolean, onBack: () -> Unit)
  * (DriveViewModel.startDevice, askDeviceSetup; DeviceSetupModel): this page only shows them.
  */
 @Composable
-private fun DeviceMethodScreen(model: DriveViewModel, first: Boolean, status: TwoStepStatus?, onBack: () -> Unit) {
+internal fun DeviceMethodScreen(model: DriveViewModel, first: Boolean, status: TwoStepStatus?, onBack: () -> Unit) {
     val alpine = Alpine.colors
     val holder = retain { StepUpHolder(model, StepPurpose.TWO_STEP) }
     val sheet = rememberKeySheet()
@@ -1080,13 +884,15 @@ private fun DeviceMethodScreen(model: DriveViewModel, first: Boolean, status: Tw
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
     val chosen = status?.approver(picked)
     var signOutOthers by rememberSaveable { mutableStateOf(true) }
+    // How many other devices are signed in, for the words only: null until the list answers, or when it doesn't.
+    var others by remember { mutableStateOf<Int?>(null) }
 
     // Once the step is on it is needed from the start: its fields are there when the page opens.
-    LaunchedEffect(Unit) { if (!first) holder.prepare() }
+    LaunchedEffect(Unit) { if (first) others = model.otherDevices() else holder.prepare() }
     // Back is held while a request is out, not let through to the page behind: the confirmation may make the backup codes.
     BackHandler { if (!pending) onBack() }
     val asked = flow.approver?.takeIf { flow.device != null }
-    AccountPage(asked?.let { StepWords.approveOn(it.shownName) } ?: "Turn on ${TwoStepStatus.kindWords(TwoStepStatus.DEVICE)}?", onBack = if (pending) null else onBack) {
+    AccountPage(asked?.let { StepWords.approveOn(it.shownName) } ?: TwoStepStatus.kindWords(TwoStepStatus.DEVICE).let { if (first) it else "Turn on $it?" }, onBack = if (pending) null else onBack) {
         FormBody {
             val setup = model.deviceSetup
             if (asked != null && setup.ready) {
@@ -1106,7 +912,7 @@ private fun DeviceMethodScreen(model: DriveViewModel, first: Boolean, status: Tw
                 ApproverChoice(approvers, chosen, enabled = !pending, missing = tried && chosen == null) { picked = it.id }
                 ConfirmPassword(password, { password = it }, tried, enabled = !pending)
                 StepUpFields(holder, enabled = !pending)
-                if (first) OthersOffer(signOutOthers, { signOutOthers = it }, others = null, enabled = !pending, line = StepWords.OTHERS_BUT_APPROVER)
+                if (first) RemoveOthers(signOutOthers, { signOutOthers = it }, OthersOffer(others, keepsApprover = true), enabled = !pending)
                 flow.error?.let { Text(it, color = alpine.danger, style = MaterialTheme.typography.bodyMedium) }
                 Button(enabled = !pending, onClick = {
                     tried = true
@@ -1140,7 +946,7 @@ private fun ApproverChoice(approvers: List<TwoStepStatus.Approver>, chosen: TwoS
                 RadioButton(selected = device.id == chosen?.id, onClick = null, enabled = enabled)
                 Column(Modifier.weight(1f).padding(start = AlpineSpace.S3)) {
                     Text(device.shownName, style = MaterialTheme.typography.bodyLarge, color = alpine.ink)
-                    val detail = device.detail(::day)
+                    val detail = device.detail(::twoStepDay)
                     if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
                 }
             }
@@ -1155,7 +961,7 @@ private fun ApproverChoice(approvers: List<TwoStepStatus.Approver>, chosen: TwoS
  * model's answer (TwoStepFlow.finished).
  */
 @Composable
-private fun RemoveScreen(model: DriveViewModel, method: TwoStepStatus.Method, only: Boolean, onBack: () -> Unit) {
+internal fun RemoveScreen(model: DriveViewModel, method: TwoStepStatus.Method, only: Boolean, onBack: () -> Unit) {
     val alpine = Alpine.colors
     val holder = retain { StepUpHolder(model, StepPurpose.TWO_STEP) }
     val sheet = rememberKeySheet()
@@ -1181,11 +987,10 @@ private fun RemoveScreen(model: DriveViewModel, method: TwoStepStatus.Method, on
         FormBody {
             when {
                 last -> "Your password alone will sign you in. Your backup codes stop working."
-                // The title says it all.
-                device -> null
+                device -> "Your other devices will no longer approve your sign-ins."
                 method.isApp -> "Its codes will stop working for sign-in."
                 else -> "${method.name ?: "This key"} will stop working for sign-in."
-            }?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
+            }.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
             ConfirmPassword(password, { password = it }, tried, enabled = !pending)
             StepUpFields(holder, enabled = !pending)
             flow.error?.let { Text(it, color = alpine.danger, style = MaterialTheme.typography.bodyMedium) }
@@ -1204,7 +1009,7 @@ private fun RemoveScreen(model: DriveViewModel, method: TwoStepStatus.Method, on
 
 /* A new set of ten, which replaces the old one: the password and the step. The codes themselves are shown by `CodesScreen`, from the view model. */
 @Composable
-private fun NewCodesScreen(model: DriveViewModel, onBack: () -> Unit) {
+internal fun NewCodesScreen(model: DriveViewModel, onBack: () -> Unit) {
     val alpine = Alpine.colors
     val holder = retain { StepUpHolder(model, StepPurpose.TWO_STEP) }
     val sheet = rememberKeySheet()
@@ -1234,18 +1039,21 @@ private fun NewCodesScreen(model: DriveViewModel, onBack: () -> Unit) {
 /*
  * The backup codes, once: after turning the step on, or a new set. Drawn from the view model's flow by
  * `TwoStepScreen` itself, so they are found by whoever opens Two-step sign-in next if the page that
- * asked for them was left while the request was out. No way out but Done.
+ * asked for them was left while the request was out. No way out but its last button.
  */
 @Composable
-private fun CodesScreen(model: DriveViewModel, flow: com.hushos.app.data.account.TwoStepFlow, codes: List<String>, email: String, onDone: () -> Unit) {
+internal fun CodesScreen(model: DriveViewModel, flow: com.hushos.app.data.account.TwoStepFlow, codes: List<String>, email: String, onDone: () -> Unit) {
     val alpine = Alpine.colors
     BackHandler {}
     AccountPage(if (flow.codesReplace) "Save your new backup codes" else "Save your backup codes", onBack = null) {
         FormBody {
-            BackupCodes(model, codes, email)
+            /* Saved or copied: nobody has to say they wrote them down. */
+            var kept by rememberSaveable { mutableStateOf(false) }
+            Text(if (flow.codesReplace) StepWords.NEW_CODES_INTRO else StepWords.CODES_INTRO, style = MaterialTheme.typography.bodyLarge)
+            BackupCodes(model, codes, email) { kept = true }
+            TextButton(onClick = onDone, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(if (kept) "Done" else "I wrote them down") }
             if (flow.removing) Text("Removing your other devices", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
             if (flow.notRemoved) Text(StepWords.OTHERS_NOT_REMOVED, style = MaterialTheme.typography.bodyMedium, color = alpine.danger)
-            Button(onClick = onDone, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Done") }
         }
     }
 }

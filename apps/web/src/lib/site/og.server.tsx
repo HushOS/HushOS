@@ -125,6 +125,15 @@ const fixed: Record<string, Card> = {
         ground: '#ffffff',
         art: { word: 'OPEN', tone: 'mint' },
     },
+    // The same for every link that takes files: its own title is locked, and never in a preview.
+    add: {
+        title: 'Add files\nwith a link.',
+        description:
+            'Choose them in your browser. They’re locked on your device before they’re sent.',
+        label: 'HushOS · Add files',
+        ground: '#ffffff',
+        art: { word: 'SEND', tone: 'blue' },
+    },
     // The share links for the phone apps (/apps, /ios, /android): ours, not the stores' cards.
     apps: {
         title: 'HushOS on\nyour phone.',

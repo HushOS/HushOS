@@ -2612,6 +2612,141 @@
             ]
         },
         {
+            "name": "not a record: keys that are no list",
+            "row": {
+                "version": 5,
+                "age": 5,
+                "document": "{\"version\":1,\"id\":\"22222222-0000-4000-8000-000000000001\",\"by\":\"11111111-0000-4000-8000-000000000001\",\"replaces\":[],\"undone\":0,\"devices\":[{\"id\":\"11111111-0000-4000-8000-000000000001\",\"name\":\"Maya’s iPhone\",\"to\":[{\"space\":\"77777777-0000-4000-8000-000000000001\",\"folder\":\"88888888-0000-4000-8000-000000000001\"}]}],\"folders\":[],\"families\":[],\"keys\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\"}"
+            },
+            "mark": {
+                "version": 4,
+                "id": "22222222-0000-4000-8000-000000000001",
+                "agreed": true,
+                "past": [],
+                "unread": 5
+            },
+            "reading": {
+                "state": "broken",
+                "mark": {
+                    "version": 4,
+                    "id": "22222222-0000-4000-8000-000000000001",
+                    "agreed": true,
+                    "past": [],
+                    "unread": 5
+                },
+                "restarted": false,
+                "startedBy": null
+            },
+            "checks": [
+                {
+                    "place": {
+                        "space": "77777777-0000-4000-8000-000000000001",
+                        "folder": "88888888-0000-4000-8000-000000000001"
+                    },
+                    "open": [
+                        {
+                            "who": "person:33333333-0000-4000-8000-000000000001",
+                            "shares": ["44444444-0000-4000-8000-000000000001"]
+                        }
+                    ],
+                    "verdict": {
+                        "do": "wait",
+                        "why": "broken"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "not a record: a key too short",
+            "row": {
+                "version": 5,
+                "age": 5,
+                "document": "{\"version\":1,\"id\":\"22222222-0000-4000-8000-000000000001\",\"by\":\"11111111-0000-4000-8000-000000000001\",\"replaces\":[],\"undone\":0,\"devices\":[{\"id\":\"11111111-0000-4000-8000-000000000001\",\"name\":\"Maya’s iPhone\",\"to\":[{\"space\":\"77777777-0000-4000-8000-000000000001\",\"folder\":\"88888888-0000-4000-8000-000000000001\"}]}],\"folders\":[],\"families\":[],\"keys\":[\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"]}"
+            },
+            "mark": {
+                "version": 4,
+                "id": "22222222-0000-4000-8000-000000000001",
+                "agreed": true,
+                "past": [],
+                "unread": 5
+            },
+            "reading": {
+                "state": "broken",
+                "mark": {
+                    "version": 4,
+                    "id": "22222222-0000-4000-8000-000000000001",
+                    "agreed": true,
+                    "past": [],
+                    "unread": 5
+                },
+                "restarted": false,
+                "startedBy": null
+            },
+            "checks": [
+                {
+                    "place": {
+                        "space": "77777777-0000-4000-8000-000000000001",
+                        "folder": "88888888-0000-4000-8000-000000000001"
+                    },
+                    "open": [
+                        {
+                            "who": "person:33333333-0000-4000-8000-000000000001",
+                            "shares": ["44444444-0000-4000-8000-000000000001"]
+                        }
+                    ],
+                    "verdict": {
+                        "do": "wait",
+                        "why": "broken"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "not a record: a key spelled another way",
+            "row": {
+                "version": 5,
+                "age": 5,
+                "document": "{\"version\":1,\"id\":\"22222222-0000-4000-8000-000000000001\",\"by\":\"11111111-0000-4000-8000-000000000001\",\"replaces\":[],\"undone\":0,\"devices\":[{\"id\":\"11111111-0000-4000-8000-000000000001\",\"name\":\"Maya’s iPhone\",\"to\":[{\"space\":\"77777777-0000-4000-8000-000000000001\",\"folder\":\"88888888-0000-4000-8000-000000000001\"}]}],\"folders\":[],\"families\":[],\"keys\":[\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQF\"]}"
+            },
+            "mark": {
+                "version": 4,
+                "id": "22222222-0000-4000-8000-000000000001",
+                "agreed": true,
+                "past": [],
+                "unread": 5
+            },
+            "reading": {
+                "state": "broken",
+                "mark": {
+                    "version": 4,
+                    "id": "22222222-0000-4000-8000-000000000001",
+                    "agreed": true,
+                    "past": [],
+                    "unread": 5
+                },
+                "restarted": false,
+                "startedBy": null
+            },
+            "checks": [
+                {
+                    "place": {
+                        "space": "77777777-0000-4000-8000-000000000001",
+                        "folder": "88888888-0000-4000-8000-000000000001"
+                    },
+                    "open": [
+                        {
+                            "who": "person:33333333-0000-4000-8000-000000000001",
+                            "shares": ["44444444-0000-4000-8000-000000000001"]
+                        }
+                    ],
+                    "verdict": {
+                        "do": "wait",
+                        "why": "broken"
+                    }
+                }
+            ]
+        },
+        {
             "name": "not a record: half a character",
             "row": {
                 "version": 5,
@@ -6297,6 +6432,457 @@
                     }
                 }
             }
+        },
+        {
+            "name": "the first key of photo tags that was replaced",
+            "row": {
+                "version": 5,
+                "age": 5,
+                "document": "{\"version\":1,\"id\":\"22222222-0000-4000-8000-000000000001\",\"by\":\"11111111-0000-4000-8000-000000000001\",\"replaces\":[],\"undone\":0,\"devices\":[{\"id\":\"11111111-0000-4000-8000-000000000001\",\"name\":\"Maya’s iPhone\",\"to\":[{\"space\":\"77777777-0000-4000-8000-000000000001\",\"folder\":\"88888888-0000-4000-8000-000000000001\"}]}],\"folders\":[],\"families\":[]}"
+            },
+            "mark": {
+                "version": 5,
+                "id": "22222222-0000-4000-8000-000000000001",
+                "agreed": true,
+                "past": [],
+                "unread": null
+            },
+            "reading": {
+                "state": "ready",
+                "mark": {
+                    "version": 5,
+                    "id": "22222222-0000-4000-8000-000000000001",
+                    "agreed": true,
+                    "past": [],
+                    "unread": null
+                },
+                "restarted": false,
+                "startedBy": null
+            },
+            "change": {
+                "changes": [
+                    {
+                        "do": "old-key",
+                        "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                        "now": "Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M"
+                    }
+                ],
+                "write": {
+                    "document": {
+                        "version": 1,
+                        "id": "22222222-0000-4000-8000-000000000001",
+                        "by": "11111111-0000-4000-8000-000000000001",
+                        "replaces": [],
+                        "undone": 0,
+                        "devices": [
+                            {
+                                "id": "11111111-0000-4000-8000-000000000001",
+                                "name": "Maya’s iPhone",
+                                "to": [
+                                    {
+                                        "space": "77777777-0000-4000-8000-000000000001",
+                                        "folder": "88888888-0000-4000-8000-000000000001"
+                                    }
+                                ]
+                            }
+                        ],
+                        "folders": [],
+                        "families": [],
+                        "keys": ["AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"]
+                    },
+                    "over": 5,
+                    "applied": [true],
+                    "full": false,
+                    "mark": {
+                        "version": 6,
+                        "id": "22222222-0000-4000-8000-000000000001",
+                        "agreed": true,
+                        "past": [],
+                        "unread": null
+                    }
+                }
+            }
+        },
+        {
+            "name": "another was replaced, and the one before stays",
+            "row": {
+                "version": 5,
+                "age": 5,
+                "document": "{\"version\":1,\"id\":\"22222222-0000-4000-8000-000000000001\",\"by\":\"11111111-0000-4000-8000-000000000001\",\"replaces\":[],\"undone\":0,\"devices\":[{\"id\":\"11111111-0000-4000-8000-000000000001\",\"name\":\"Maya’s iPhone\",\"to\":[{\"space\":\"77777777-0000-4000-8000-000000000001\",\"folder\":\"88888888-0000-4000-8000-000000000001\"}]}],\"folders\":[],\"families\":[],\"keys\":[\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\"]}"
+            },
+            "mark": {
+                "version": 5,
+                "id": "22222222-0000-4000-8000-000000000001",
+                "agreed": true,
+                "past": [],
+                "unread": null
+            },
+            "reading": {
+                "state": "ready",
+                "mark": {
+                    "version": 5,
+                    "id": "22222222-0000-4000-8000-000000000001",
+                    "agreed": true,
+                    "past": [],
+                    "unread": null
+                },
+                "restarted": false,
+                "startedBy": null
+            },
+            "change": {
+                "changes": [
+                    {
+                        "do": "old-key",
+                        "key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                        "now": "Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M"
+                    }
+                ],
+                "write": {
+                    "document": {
+                        "version": 1,
+                        "id": "22222222-0000-4000-8000-000000000001",
+                        "by": "11111111-0000-4000-8000-000000000001",
+                        "replaces": [],
+                        "undone": 0,
+                        "devices": [
+                            {
+                                "id": "11111111-0000-4000-8000-000000000001",
+                                "name": "Maya’s iPhone",
+                                "to": [
+                                    {
+                                        "space": "77777777-0000-4000-8000-000000000001",
+                                        "folder": "88888888-0000-4000-8000-000000000001"
+                                    }
+                                ]
+                            }
+                        ],
+                        "folders": [],
+                        "families": [],
+                        "keys": [
+                            "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                            "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI"
+                        ]
+                    },
+                    "over": 5,
+                    "applied": [true],
+                    "full": false,
+                    "mark": {
+                        "version": 6,
+                        "id": "22222222-0000-4000-8000-000000000001",
+                        "agreed": true,
+                        "past": [],
+                        "unread": null
+                    }
+                }
+            }
+        },
+        {
+            "name": "a key another device added already changes nothing",
+            "row": {
+                "version": 5,
+                "age": 5,
+                "document": "{\"version\":1,\"id\":\"22222222-0000-4000-8000-000000000001\",\"by\":\"11111111-0000-4000-8000-000000000001\",\"replaces\":[],\"undone\":0,\"devices\":[{\"id\":\"11111111-0000-4000-8000-000000000001\",\"name\":\"Maya’s iPhone\",\"to\":[{\"space\":\"77777777-0000-4000-8000-000000000001\",\"folder\":\"88888888-0000-4000-8000-000000000001\"}]}],\"folders\":[],\"families\":[],\"keys\":[\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"]}"
+            },
+            "mark": {
+                "version": 5,
+                "id": "22222222-0000-4000-8000-000000000001",
+                "agreed": true,
+                "past": [],
+                "unread": null
+            },
+            "reading": {
+                "state": "ready",
+                "mark": {
+                    "version": 5,
+                    "id": "22222222-0000-4000-8000-000000000001",
+                    "agreed": true,
+                    "past": [],
+                    "unread": null
+                },
+                "restarted": false,
+                "startedBy": null
+            },
+            "change": {
+                "changes": [
+                    {
+                        "do": "old-key",
+                        "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                        "now": "Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M"
+                    }
+                ],
+                "write": {
+                    "document": null,
+                    "over": 5,
+                    "applied": [true],
+                    "full": false,
+                    "mark": {
+                        "version": 5,
+                        "id": "22222222-0000-4000-8000-000000000001",
+                        "agreed": true,
+                        "past": [],
+                        "unread": null
+                    }
+                }
+            }
+        },
+        {
+            "name": "eight are kept, and the oldest goes",
+            "row": {
+                "version": 5,
+                "age": 5,
+                "document": "{\"version\":1,\"id\":\"22222222-0000-4000-8000-000000000001\",\"by\":\"11111111-0000-4000-8000-000000000001\",\"replaces\":[],\"undone\":0,\"devices\":[{\"id\":\"11111111-0000-4000-8000-000000000001\",\"name\":\"Maya’s iPhone\",\"to\":[{\"space\":\"77777777-0000-4000-8000-000000000001\",\"folder\":\"88888888-0000-4000-8000-000000000001\"}]}],\"folders\":[],\"families\":[],\"keys\":[\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\",\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\",\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\"]}"
+            },
+            "mark": {
+                "version": 5,
+                "id": "22222222-0000-4000-8000-000000000001",
+                "agreed": true,
+                "past": [],
+                "unread": null
+            },
+            "reading": {
+                "state": "ready",
+                "mark": {
+                    "version": 5,
+                    "id": "22222222-0000-4000-8000-000000000001",
+                    "agreed": true,
+                    "past": [],
+                    "unread": null
+                },
+                "restarted": false,
+                "startedBy": null
+            },
+            "change": {
+                "changes": [
+                    {
+                        "do": "old-key",
+                        "key": "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg",
+                        "now": "Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M"
+                    },
+                    {
+                        "do": "old-key",
+                        "key": "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk",
+                        "now": "Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M"
+                    }
+                ],
+                "write": {
+                    "document": {
+                        "version": 1,
+                        "id": "22222222-0000-4000-8000-000000000001",
+                        "by": "11111111-0000-4000-8000-000000000001",
+                        "replaces": [],
+                        "undone": 0,
+                        "devices": [
+                            {
+                                "id": "11111111-0000-4000-8000-000000000001",
+                                "name": "Maya’s iPhone",
+                                "to": [
+                                    {
+                                        "space": "77777777-0000-4000-8000-000000000001",
+                                        "folder": "88888888-0000-4000-8000-000000000001"
+                                    }
+                                ]
+                            }
+                        ],
+                        "folders": [],
+                        "families": [],
+                        "keys": [
+                            "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                            "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                            "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ",
+                            "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU",
+                            "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY",
+                            "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+                            "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg",
+                            "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk"
+                        ]
+                    },
+                    "over": 5,
+                    "applied": [true, true],
+                    "full": false,
+                    "mark": {
+                        "version": 6,
+                        "id": "22222222-0000-4000-8000-000000000001",
+                        "agreed": true,
+                        "past": [],
+                        "unread": null
+                    }
+                }
+            }
+        },
+        {
+            "name": "a record of an app that keeps more loses the oldest, never the one just added",
+            "row": {
+                "version": 5,
+                "age": 5,
+                "document": "{\"version\":1,\"id\":\"22222222-0000-4000-8000-000000000001\",\"by\":\"11111111-0000-4000-8000-000000000001\",\"replaces\":[],\"undone\":0,\"devices\":[{\"id\":\"11111111-0000-4000-8000-000000000001\",\"name\":\"Maya’s iPhone\",\"to\":[{\"space\":\"77777777-0000-4000-8000-000000000001\",\"folder\":\"88888888-0000-4000-8000-000000000001\"}]}],\"folders\":[],\"families\":[],\"keys\":[\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\",\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\",\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\",\"CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg\",\"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk\",\"CgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo\"]}"
+            },
+            "mark": {
+                "version": 5,
+                "id": "22222222-0000-4000-8000-000000000001",
+                "agreed": true,
+                "past": [],
+                "unread": null
+            },
+            "reading": {
+                "state": "ready",
+                "mark": {
+                    "version": 5,
+                    "id": "22222222-0000-4000-8000-000000000001",
+                    "agreed": true,
+                    "past": [],
+                    "unread": null
+                },
+                "restarted": false,
+                "startedBy": null
+            },
+            "change": {
+                "changes": [
+                    {
+                        "do": "old-key",
+                        "key": "CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws",
+                        "now": "Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M"
+                    }
+                ],
+                "write": {
+                    "document": {
+                        "version": 1,
+                        "id": "22222222-0000-4000-8000-000000000001",
+                        "by": "11111111-0000-4000-8000-000000000001",
+                        "replaces": [],
+                        "undone": 0,
+                        "devices": [
+                            {
+                                "id": "11111111-0000-4000-8000-000000000001",
+                                "name": "Maya’s iPhone",
+                                "to": [
+                                    {
+                                        "space": "77777777-0000-4000-8000-000000000001",
+                                        "folder": "88888888-0000-4000-8000-000000000001"
+                                    }
+                                ]
+                            }
+                        ],
+                        "folders": [],
+                        "families": [],
+                        "keys": [
+                            "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ",
+                            "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU",
+                            "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY",
+                            "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+                            "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg",
+                            "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk",
+                            "CgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo",
+                            "CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws"
+                        ]
+                    },
+                    "over": 5,
+                    "applied": [true],
+                    "full": false,
+                    "mark": {
+                        "version": 6,
+                        "id": "22222222-0000-4000-8000-000000000001",
+                        "agreed": true,
+                        "past": [],
+                        "unread": null
+                    }
+                }
+            }
+        },
+        {
+            "name": "the keys, to know one’s own photos by",
+            "row": {
+                "version": 5,
+                "age": 5,
+                "document": "{\"version\":1,\"id\":\"22222222-0000-4000-8000-000000000001\",\"by\":\"11111111-0000-4000-8000-000000000001\",\"replaces\":[],\"undone\":0,\"devices\":[{\"id\":\"11111111-0000-4000-8000-000000000001\",\"name\":\"Maya’s iPhone\",\"to\":[{\"space\":\"77777777-0000-4000-8000-000000000001\",\"folder\":\"88888888-0000-4000-8000-000000000001\"}]}],\"folders\":[],\"families\":[],\"keys\":[\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"]}"
+            },
+            "mark": {
+                "version": 5,
+                "id": "22222222-0000-4000-8000-000000000001",
+                "agreed": true,
+                "past": [],
+                "unread": null
+            },
+            "reading": {
+                "state": "ready",
+                "mark": {
+                    "version": 5,
+                    "id": "22222222-0000-4000-8000-000000000001",
+                    "agreed": true,
+                    "past": [],
+                    "unread": null
+                },
+                "restarted": false,
+                "startedBy": null
+            },
+            "keys": [
+                "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI"
+            ]
+        },
+        {
+            "name": "the newest eight of a record of an app that keeps more",
+            "row": {
+                "version": 5,
+                "age": 5,
+                "document": "{\"version\":1,\"id\":\"22222222-0000-4000-8000-000000000001\",\"by\":\"11111111-0000-4000-8000-000000000001\",\"replaces\":[],\"undone\":0,\"devices\":[{\"id\":\"11111111-0000-4000-8000-000000000001\",\"name\":\"Maya’s iPhone\",\"to\":[{\"space\":\"77777777-0000-4000-8000-000000000001\",\"folder\":\"88888888-0000-4000-8000-000000000001\"}]}],\"folders\":[],\"families\":[],\"keys\":[\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\",\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\",\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\",\"CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg\",\"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk\",\"CgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo\"]}"
+            },
+            "mark": {
+                "version": 5,
+                "id": "22222222-0000-4000-8000-000000000001",
+                "agreed": true,
+                "past": [],
+                "unread": null
+            },
+            "reading": {
+                "state": "ready",
+                "mark": {
+                    "version": 5,
+                    "id": "22222222-0000-4000-8000-000000000001",
+                    "agreed": true,
+                    "past": [],
+                    "unread": null
+                },
+                "restarted": false,
+                "startedBy": null
+            },
+            "keys": [
+                "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ",
+                "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU",
+                "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY",
+                "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+                "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg",
+                "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk",
+                "CgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo"
+            ]
+        },
+        {
+            "name": "no keys from a record that can’t be gone by",
+            "row": {
+                "version": 4,
+                "age": 5,
+                "document": "{\"version\":1,\"id\":\"22222222-0000-4000-8000-000000000001\",\"by\":\"11111111-0000-4000-8000-000000000001\",\"replaces\":[],\"undone\":0,\"devices\":[{\"id\":\"11111111-0000-4000-8000-000000000001\",\"name\":\"Maya’s iPhone\",\"to\":[{\"space\":\"77777777-0000-4000-8000-000000000001\",\"folder\":\"88888888-0000-4000-8000-000000000001\"}]}],\"folders\":[],\"families\":[],\"keys\":[\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\"]}"
+            },
+            "mark": {
+                "version": 5,
+                "id": "22222222-0000-4000-8000-000000000001",
+                "agreed": true,
+                "past": [],
+                "unread": null
+            },
+            "reading": {
+                "state": "again",
+                "mark": {
+                    "version": 5,
+                    "id": "22222222-0000-4000-8000-000000000001",
+                    "agreed": true,
+                    "past": [],
+                    "unread": 4
+                },
+                "restarted": false,
+                "startedBy": null
+            },
+            "keys": []
         }
     ]
 }

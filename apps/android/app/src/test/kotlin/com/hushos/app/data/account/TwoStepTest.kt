@@ -698,6 +698,15 @@ class TwoStepTest {
         val app = TotpEnrolment("factor", "JBSWY3DPEHPK3PXP", "otpauth://totp/HushOS")
         val timedOut = out.enrolled(app).started().confirmed(Result.failure(SetupTimedOut("This setup timed out. Start again.")), AppSetup.ON)
         assertEquals(TwoStepFlow(error = "This setup timed out. Start again."), timedOut)
+        // Only a wrong code is said beside the cells, which it empties (`refusals`). An address asked to wait, or a server that
+        // cannot check codes now, never looked at it: the code stays, and the page says why.
+        val typed = out.enrolled(app).started()
+        val wrong = typed.confirmed(Result.failure(StepRefused(StepRefusal.WRONG, "That code didn’t work.")), AppSetup.ON)
+        assertEquals(TwoStepFlow(enrolment = app, refused = "That code didn’t work.", refusals = 1), wrong)
+        for (refusal in listOf(StepRefusal.BUSY, StepRefusal.UNAVAILABLE)) {
+            val unjudged = typed.confirmed(Result.failure(StepRefused(refusal, "Said by the server.")), AppSetup.ON)
+            assertEquals(TwoStepFlow(enrolment = app, error = "Said by the server."), unjudged)
+        }
         // A wrong code keeps the key on screen for another try.
         assertEquals(app, out.enrolled(app).started().confirmed(Result.failure(StepRefused(StepRefusal.WRONG, "That code didn’t work.")), AppSetup.ON).enrolment)
 
@@ -868,7 +877,9 @@ class TwoStepTest {
         val (again, wrong) = typed.failed(StepRefused(StepRefusal.WRONG, "That code didn’t work. Codes change every 30 seconds."))
         assertEquals(StepUp.Next.AGAIN, again)
         assertEquals("That code didn’t work. Codes change every 30 seconds.", wrong.problem)
-        val (renew, ended) = wrong.failed(StepRefused(StepRefusal.EXPIRED, "This confirmation timed out. Start again."))
+        // The code is spent: the next one is typed from the first cell.
+        assertEquals("", wrong.draft.totp)
+        val (renew, ended) = wrong.typed(wrong.draft.copy(totp = "123456")).failed(StepRefused(StepRefusal.EXPIRED, "This confirmation timed out. Start again."))
         assertEquals(StepUp.Next.RENEW, renew)
         assertEquals("This confirmation timed out. Start again.", ended.error)
         val fresh = ended.take(challenge(token = "n".repeat(43)), keep = true)
@@ -906,10 +917,10 @@ class TwoStepTest {
     @Test
     fun theCodesLeftSayWhenToMakeMoreAndTheLogStillListsAKindItDoesNotKnow() {
         fun status(left: Int) = TwoStepStatus(true, emptyList(), left, false).codesLeft
-        assertEquals("10 of 10 left", status(10))
-        assertEquals("3 of 10 left", status(3))
-        assertEquals("2 of 10 left", status(2))
-        assertEquals("1 of 10 left", status(1))
+        assertEquals("10 left", status(10))
+        assertEquals("3 left", status(3))
+        assertEquals("2 left", status(2))
+        assertEquals("1 left", status(1))
         assertEquals("None left", status(0))
         // Two or fewer are a warning; three are not.
         fun low(left: Int) = TwoStepStatus(true, emptyList(), left, false).codesLow
@@ -964,13 +975,22 @@ class TwoStepTest {
     }
 
     @Test
-    fun theLineUnderRemoveMyOtherDevicesNeverNeedsACount() {
-        // The box is there whatever the device list said: unknown or none, the line still says what ticking does.
-        val general = "They’ll need to sign in again."
-        assertEquals(general, TotpEnrolment.othersLine(null))
-        assertEquals(general, TotpEnrolment.othersLine(0))
-        assertEquals("One other device will need to sign in again.", TotpEnrolment.othersLine(1))
-        assertEquals("3 other devices will need to sign in again.", TotpEnrolment.othersLine(3))
+    fun theOfferToRemoveOtherDevicesCountsThemAndGoesOnlyWhenThereAreNone() {
+        // The list didn't load: the offer stays, without a number.
+        val unread = OthersOffer(null)
+        assertTrue(unread.shown)
+        assertEquals("Remove my other devices", unread.title)
+        assertEquals("They sign in once more, with the new step.", unread.note)
+        assertFalse(OthersOffer(0).shown)
+        assertEquals("Remove my other device", OthersOffer(1).title)
+        assertEquals("It signs in once more, with the new step.", OthersOffer(1).note)
+        assertEquals("Remove my 3 other devices", OthersOffer(3).title)
+        // The one that approves stays: it is never counted, and with nothing but it there is no offer.
+        val kept = OthersOffer(3, keepsApprover = true)
+        assertEquals("Remove my 2 other devices", kept.title)
+        assertEquals("They sign in once more, with the new step. The one that approves stays signed in.", kept.note)
+        assertFalse(OthersOffer(1, keepsApprover = true).shown)
+        assertTrue(OthersOffer(null, keepsApprover = true).shown)
     }
 
     // The requests themselves, against a server that answers as the real one does, or as something in the way does.

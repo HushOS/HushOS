@@ -23,6 +23,8 @@ struct AreaIndex: Sendable {
     var waiting: [String: NodeView] = [:]
     /* What pulls changed and no `indexFamilyAreas` returned yet: a kept copy's look pulls this feed too. */
     var untold: Set<String> = []
+    /* When the last pull that read it whole, to its head, began asking: what the folder held before then is in here. */
+    var asked: ContinuousClock.Instant?
 }
 
 /* What a session of a family folder's feed came to: its report, the rows it handed to open in order, what it heard deleted, and where the copy stands. */
@@ -54,6 +56,17 @@ extension Vault {
     }
 
     /*
+     * Whether each of these family folders was read to its feed's head by a pass that asked after `since`, and none of them
+     * holds `id` as a row that didn't open: an item not found then isn't in them.
+     */
+    public func areasRead(_ workspaceIds: [String], since: ContinuousClock.Instant, for id: String) -> Bool {
+        workspaceIds.map { $0.lowercased() }.allSatisfy { workspaceId in
+            guard isFamilyWorkspace(workspaceId), let index = areaIndexes[workspaceId], let asked = index.asked else { return false }
+            return asked >= since && index.waiting[id.lowercased()] == nil
+        }
+    }
+
+    /*
      * One family folder's feed pulled to its head and filed into its index, one pull of it at a time. A first one goes through
      * this phone's copy before the server is asked: nothing of it is opened then, since a row kept from an earlier launch may
      * be a renamed, moved or deleted one, under a key replaced since. All of them are opened after the head, in an order made then.
@@ -68,6 +81,7 @@ extension Vault {
         guard isFamilyWorkspace(workspaceId) else { return [] }
         if areaIndexes[workspaceId] == nil { areaIndexes[workspaceId] = AreaIndex(feed: HushOSClient.Feed(workspaceId: workspaceId)) }
         guard let start = areaIndexes[workspaceId] else { return [] }
+        let asked = ContinuousClock.now
         let (token, feed) = (start.token, start.feed)
         // Before anything is asked: the rows are marked for the next launch only under the very check they were read after.
         let check = acceptedCheck(of: workspaceId)
@@ -86,9 +100,11 @@ extension Vault {
                 continue
             }
             if building != nil { FamilyMarks.marks.emitEvent("Family feed read", "\(read.handed.count) rows to open") }
-            touched.formUnion(try openArea(read.handed, of: workspaceId, from: feed, mirror))
+            let opened = try openArea(read.handed, of: workspaceId, from: feed, mirror)
+            touched.formUnion(opened.touched)
             guard let index = areaIndexes[workspaceId] else { return [] }
             areaIndexes[workspaceId]?.pulled = true
+            if opened.whole { areaIndexes[workspaceId]?.asked = asked }
             built = "\(index.ids.count) rows, \(index.waiting.count) waiting"
             // What the next launch may draw from this copy before it asks: only under a top folder that opened.
             if let check, check == acceptedCheck(of: workspaceId), index.ids.contains(where: { id in
@@ -201,20 +217,22 @@ extension Vault {
     /*
      * The rows a session handed, each after its folder, opened through the ledger from this phone's copy: one that won't open
      * (no key for its folder yet) waits. Every id that changed by it: a row that didn't open is one too, as the row it
-     * replaces is no longer answered (`familyIndexed`).
+     * replaces is no longer answered (`familyIndexed`). `whole`: the copy still had each as it was handed.
      */
-    private func openArea(_ rows: [OpenRow], of workspaceId: String, from feed: HushOSClient.Feed, _ mirror: Mirror) throws -> Set<String> {
-        guard var index = areaIndexes[workspaceId] else { return [] }
+    private func openArea(_ rows: [OpenRow], of workspaceId: String, from feed: HushOSClient.Feed, _ mirror: Mirror) throws -> (touched: Set<String>, whole: Bool) {
+        guard var index = areaIndexes[workspaceId] else { return ([], false) }
         guard let bodies = rows.isEmpty ? [:] : mirror.bodies(workspaceId, rows.map(\.id)) else {
             feed.reopen(ids: rows.map(\.id))
             throw DriveAPIError.transport("HushOS couldn't read this phone's copy of your drive. Try again.")
         }
         let decoder = JSONDecoder()
         var touched: Set<String> = []
+        var whole = true
         for row in rows {
             guard let kept = bodies[row.id], kept.changeSeq == row.changeSeq, let body = kept.body, let node = try? decoder.decode(NodeView.self, from: body) else {
                 // Another process has moved it on: this one's next pull brings it as it is then.
                 feed.reopen(ids: [row.id])
+                whole = false
                 continue
             }
             let id = row.id.lowercased()
@@ -231,7 +249,7 @@ extension Vault {
         }
         index.untold.formUnion(touched)
         areaIndexes[workspaceId] = index
-        return touched
+        return (touched, whole)
     }
 
     /* The mirror the family folders are kept in; with none on this phone (its disk refused it), one in memory for the run. */

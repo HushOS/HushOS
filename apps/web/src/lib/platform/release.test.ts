@@ -74,5 +74,11 @@ describe('release', () => {
         expect(mayReloadPublicPage({ pathname: '/login', moved: true, visitedApp: false })).toBe(
             true,
         );
+        // So do the files somebody chose on a link's page, however its address is written.
+        for (const pathname of ['/add/token', '/Add/token', '/%61dd/token', '//add/token'])
+            expect(
+                mayReloadPublicPage({ pathname, moved: false, visitedApp: false }),
+                pathname,
+            ).toBe(false);
     });
 });

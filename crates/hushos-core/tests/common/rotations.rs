@@ -1105,6 +1105,7 @@ pub fn read_back(
             }),
             links: Some(vec![]),
             personal: Some(keys_of(p)),
+            gone: false,
         })
         .collect();
     let verdicts = served

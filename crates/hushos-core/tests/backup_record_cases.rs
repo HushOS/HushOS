@@ -106,6 +106,10 @@ fn change(value: &Value) -> BackupChange {
             add: texts(&value["add"]),
             gone: texts(&value["gone"]),
         },
+        "old-key" => {
+            let key = |name| SecretBytes::new(base64url_decode(text(value, name)).expect("a key"));
+            BackupChange::OldKey { key: key("key"), now: key("now") }
+        }
         "tidy" => {
             BackupChange::Tidy { devices: (!value["devices"].is_null()).then(|| texts(&value["devices"])) }
         }
@@ -143,6 +147,11 @@ fn every_case_has_the_answer_stated_for_it() {
             let told = reading.family_news(text(news, "family"), texts(&news["members"]));
             assert_eq!(json!(told), news["news"], "{name}");
         }
+        if !case["keys"].is_null() {
+            let keys: Vec<String> =
+                reading.photo_keys().iter().map(|key| base64url_encode(key.to_vec())).collect();
+            assert_eq!(json!(keys), case["keys"], "{name}");
+        }
         if case["change"].is_null() {
             continue;
         }
@@ -172,6 +181,25 @@ fn the_audience_s_digest_is_the_server_s() {
 const PHONE: &str = "11111111-0000-4000-8000-000000000001";
 const SPACE: &str = "77777777-0000-4000-8000-000000000001";
 const FOLDER: &str = "88888888-0000-4000-8000-000000000001";
+
+/// A device follows its entry here when another one moved the folder. One that
+/// can't be gone by names nobody: a phone that took its folders from it would
+/// follow a record that was replaced.
+#[test]
+fn the_devices_are_those_of_a_record_that_can_be_gone_by() {
+    let to = vec![BackupPlace { space: SPACE.into(), folder: FOLDER.into() }];
+    let start = BackupChange::Start { id: FOLDER.into() };
+    let device = BackupChange::Device { name: "Maya’s phone".into(), to: to.clone() };
+    let first = backup_record_read(BackupRow::Missing, None, PHONE.into());
+    assert_eq!((first.devices(), first.asked().record), (vec![], None));
+    let document = first.change(vec![start, device]).expect("a write").document;
+    let served = BackupRow::Served { version: 1, document, age: None };
+    let read = backup_record_read(served.clone(), None, SPACE.into());
+    let entry = BackupDevice { id: PHONE.into(), name: "Maya’s phone".into(), to };
+    assert_eq!((read.devices(), read.asked().record), (vec![entry], Some(FOLDER.into())));
+    let seen = BackupMark { version: 9, id: Some(FOLDER.into()), agreed: true, past: vec![], unread: None };
+    assert_eq!(backup_record_read(served, Some(seen), PHONE.into()).devices(), vec![]);
+}
 
 /// In bytes, not letters: an ä is two.
 #[test]
@@ -205,6 +233,10 @@ fn a_change_that_names_nobody_is_a_mistake_of_the_app_s() {
         yes(&sam(), vec!["share".into()]),
         BackupChange::TakeBack { place: BackupPlace { folder: "Summer".into(), ..summer() }, who: sam() },
         BackupChange::DropDevice { id: "phone".into() },
+        BackupChange::OldKey { key: SecretBytes::new(vec![0; 31]), now: SecretBytes::new(vec![1; 32]) },
+        BackupChange::OldKey { key: SecretBytes::new(vec![0; 32]), now: SecretBytes::new(vec![1; 31]) },
+        // The one in use.
+        BackupChange::OldKey { key: SecretBytes::new(vec![1; 32]), now: SecretBytes::new(vec![1; 32]) },
         BackupChange::Moved { from: summer(), to: BackupPlace { folder: "Summer".into(), ..summer() } },
         BackupChange::Moved { from: BackupPlace { space: String::new(), ..summer() }, to: summer() },
         BackupChange::Told { family: PHONE.into(), add: vec!["Nora".into()], gone: vec![] },

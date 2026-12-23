@@ -184,14 +184,17 @@ file_versions.key_epoch      that key's epoch. A re-keyed family record's origin
 
 drive_history_keys           one row per file and past key that an earlier version still needs
   node_id, key_id       PK
-  key_envelope               136 bytes: 24 || 112, sealed under the file's PRESENT key,
-                             past key || sha256(its list's statement) || sha256(the file's upgrade list's statement),
-                             zeros for a list there is none of,
+  key_envelope               168 bytes: 24 || 144, sealed under the file's PRESENT key,
+                             past key || sha256(its list's statement) || sha256(the file's upgrade list's statement)
+                             || 32 reserved bytes, zeros for a list there is none of,
                              aad ["hushos/drive/history-key", 1, workspaceId, nodeId, key_id, present epoch]
   prev_key_envelope          as before a key change that is running, as the file's own key has it
   listed                     one 32-byte digest per earlier version under this key when it was closed
-  signer, signature          over ["hushos/drive/sig/history", 2, "written", writer, workspaceId, nodeId,
-                             ["key", key_id], count, sha256(listed)]
+  signer, signature          over ["hushos/drive/sig/history", 1, "written", ["account", userId, keyVersion],
+                             workspaceId, nodeId, ["key", key_id], count, sha256(listed)]
+  prev_listed, prev_signer,
+  prev_signature             the list before a key change that is running, where that change signed another. An entry
+                             names its list, so the two go back together
 ```
 
 A digest covers a version's id, object, suite, record, signer and signature.
@@ -214,13 +217,15 @@ A version from an older app, or from before this, has no `key_id`. The key chang
 
 **Why the ring holds the list as well.** Whoever left could also sign a second list for a key they still know, with a planted version on it. So each entry seals the digest of its list's statement beside the key. The rules are those of the identity upgrade note (#690, section 4, "A list for each past key"), and this note has no others:
 
-- **A key change copies both digests as it finds them,** zeros included, whatever lists the server shows. It works out new ones only for an entry it makes itself: the key it ends, or a past key that wasn't in the ring yet.
+- **A key change copies both digests as it finds them,** zeros included, whatever lists the server shows. It refuses a file whose past key is served twice, or whose present key is served as a past one. It works out new ones only for an entry it makes itself: the key it ends, or a past key that wasn't in the ring yet.
 - **The key that opened a version decides which list it must be on,** never the `key_id` the server sent. A version under a past key must be on the list its entry names. Zeros, no entry or another list: "HushOS couldn't confirm this version".
 - **Who may sign a key's list:** the owner, or in a family anybody who is or was a member, since any member may run a key change. **An `upgrade` list** (section 9): only the owner, or somebody who is or was a manager.
-- **The entry has its full size from the first day,** also if history ships before the identity upgrade. The third part is then zeros, and no format changes later.
+- **The entry has its full size from the first day,** also if history ships before the identity upgrade. The third part is then zeros, and no format changes later. So are the 32 reserved bytes, which every app copies as it finds them when it seals an entry again.
 - **A device that has the present key never looks at `prev_key_envelope`.**
 
-**What that doesn't stop.** Until the key change reaches the file, whoever left knows its present key and could swap the entry and its list together. That is as long as the server likes, since it hands out the work and can hold one file back. Anyone else with the present key (a viewer, somebody with a link) could seal an entry again for them, with the server's help, and so could a member who runs the key change. What they gain is a wrong date on their own work, since each version still carries its writer's signature. There is one exception: once Ed25519 is broken, a forged `upgrade` list by a former manager could put a version under another name. It needs one of the two ways above as well.
+**What that doesn't stop.** Until the key change reaches the file, whoever left knows its present key and could swap the entry and its list together. That is as long as the server likes, since it hands out the work and can hold one file back. Anyone else with the present key (a viewer, somebody with a link) could seal an entry again for them, with the server's help, and so could a member who runs the key change. What they gain is a wrong date on their own work, since each version still carries its writer's signature. There is one exception: once Ed25519 is broken, a forged `upgrade` list by a former manager could put a version under another name. It needs one of the two ways above as well. A past key that comes back without its entry (section 4, "In #679") rests on the list the server shows and on the member who signed it, who has to be one still. A list says what the server showed that member when they signed it, also where they weren't ending the file's present key.
+
+**Later, not built:** an entry could name in its reserved bytes the keys the file had closed when it was made, sealed with them. An entry that is left out would then be noticed for as long as another is there. An app that doesn't know this carries the bytes along, so what they say stays true of the moment they were written, and zeros say nothing.
 
 What it costs a key change: one signature per file, and one seal per past key. From the table I estimate 0.5 ms on the web, beside 1.1 ms for a file with one version. **10,000 files take about 16 s of processor time whether they have 2 versions or 200**, and a page of work is about 350 KB.
 
@@ -230,7 +235,8 @@ Better besides: an old version keeps its writer's signature. Today a key change 
 
 - **The work and the batch carry the present version only.** `versions` in both becomes that one, and the batch gains the ring: `historyKeys: [{ keyId, keyEnvelope }]`, and `closes: [{ keyId, signature }]` for each key whose versions have no list yet, nearly always only the one it ends. Its digest goes into that key's entry. The check "exactly the ready versions" becomes "the present one, any that have no `key_id`, and exactly the keys the others name".
 - **An earlier version that doesn't open no longer matters to a key change.** It isn't touched, carried or marked. "Its parts" in the rule are its name and its present version. The list says "Doesn't open" beside it. This takes away one way to make work for a walk, and the note's "The version before the broken one … there to restore" still holds.
-- **A file given a key again** (`againAt`, after a member's batch gave it a dead one) gets its ring sealed under the fresh key, from `prev_key_envelope` where the dead one took its place.
+- **A past key the device can't open** goes along as it is, and a version nothing opens has no key named. From somebody who doesn't manage the family the server takes that only where the owner's or a manager's device did it before (`unsupported`), as with a version carried unopened: their app leaves the file to a manager's. From the owner or a manager it takes it, and all that is kept of the file stays for as long as that is so. A key nobody had when it was closed is put in its entry by the first device of the owner's or a manager's that has it, with the digest of the list made then, which that device works out itself, once the list's signature holds and its signer is on the family's member list now (in a drive of one's own: is the owner). Otherwise the key goes in without a list, and the versions under it read "HushOS couldn't confirm this version". A key has one list, and a version that isn't on it stays off it.
+- **A file given a key again** (`againAt`, after a member's batch gave it a dead one) gets its ring sealed under the fresh key, from `prev_key_envelope` where the dead one took its place: the work gives the entries from before the change beside the present ones, and the key the dead one ended is ended again, with a new list.
 - **A frozen file** keeps its key, so its history stays as it is. Restoring in it is refused `frozen`, as #679 has it.
 - **A child put right by relabelling** counts when its name and its present version open.
 - **Not closed:** a hostile member who walks a family's change can send ring rows that open for nobody. The server can't tell, any other device can, and once the change is finished `prev_key_envelope` goes and that file's past is lost. What a member's batch replaces of a file's name and versions is kept until a manager's device has compared it, and goes back if it isn't the same (`docs/drive-design.md`, "What a member's batch replaced"). The ring has to be kept the same way, with the past keys themselves.
@@ -276,8 +282,10 @@ Checked in the code: the phones list every earlier version the server sends. The
 
 - **Saving** works unchanged until more versions are kept (PR 4). From then on a new version of a file has to name its key, and an app from before PR 3 is told to update. New files are taken from any app.
 - **The old list route keeps answering with every version**, up to the ceiling. It must not hide the ones an old app can't open: "Replace and delete the original" lists the versions, deletes those, and says the original is gone. If some were left out, that would be false.
-- **The old restore route ends with the release that brings past keys** (PR 3): "Update HushOS to restore this version." It swaps two versions without sealing anything, so it could make present a version whose record is under a past key, which then opens for nobody who looks at the file. A swapped version was also the file twice, and a row has room for one time. An old app can't make a new version instead, because its record names the version it is for.
-- **A key change by an old app** is taken as before while every version of the file is under its present key, and is refused with "Update HushOS" for a file with a past key. The web or any updated device finishes it.
+- **The new restore route is there only while the server is set to carry past keys** (`DRIVE_PAST_KEYS_ENABLED`). Otherwise it answers as any route the server doesn't have, so no two versions of a file share their bytes on a server that never turned it on. What counts and deletes versions knows of such pairs either way.
+- **The old restore route ends for a file once it has a past key**: "Update HushOS to restore this version." It swaps two versions without sealing anything, so it could make present a version whose record is under a past key, which then opens for nobody who looks at the file. Until a file has one, released apps restore as they do now. A swapped version was also the file twice, and a row has room for one time. An old app can't make a new version instead, because its record names the version it is for.
+- **A key change by an old app** is refused with "Update HushOS" once the server is set to carry past keys (`DRIVE_PAST_KEYS_ENABLED`, `docs/self-hosting.md`). An app says with its requests that it knows them, since no version number tells an open web tab from a reloaded one. While the setting is off, an old app is refused only at a file that has a past key. The web or any updated device finishes it.
+- **A release from before past keys** can run on the same database, and change no key of a file that has some: the database refuses it.
 - **"Waits here for 30 days"** in an old app is roughly right for the newest and wrong for the rest. Accepted.
 
 So reading and restoring ship one release before the server keeps more than one (section 11).
@@ -385,7 +393,7 @@ Each covers the web, iPhone and Android, with the server, the core and the Mac w
 6. **Compare two versions:** images and text.
 7. **A manager's look at past keys a member's walk made** (section 4, "Not closed").
 
-**With the editable links note (#686).** PR 4 here brings the version rule, and PR 3 the batch restore that "Turn off and undo" uses. So its step 6, "Can edit", waits for both; "Can add files" waits for nothing here. `before_link_version`, undo itself and removing a single version after a report are its own. Its decision 8 and decision 5 here are one decision.
+**With the editable links note (#686).** PR 4 here brings the version rule, and PR 3 the batch restore that "Turn off and undo" uses. So "Can edit" (E1 to E6 there) waits for both; "Can add files" waits for nothing here. `before_link_version`, undo itself and removing a single version after a report are its own. Its decision 8 and decision 5 here are one decision.
 
 ## 12. Decided, 22 December 2026
 

@@ -24,6 +24,7 @@ import {
     checkClient,
     legacyMinimums,
     parseMinimums,
+    UPDATE_WORDS,
 } from '@hushos/drive/protocol';
 import { REPORT_CATEGORIES } from '@hushos/drive/api';
 import * as drive from '@hushos/drive/server';
@@ -35,6 +36,8 @@ import {
     MAX_SEALS_PER_CALL,
 } from '@hushos/groups/protocol';
 import { followsGroupWrites, groupWriteMinimums } from '@/lib/groups/group-write-floor';
+import { servedMinimums } from './client-floors';
+import { HUSHOS_VERSION } from '@/lib/platform/version';
 import { storageEnv } from '@hushos/env/storage';
 import { CANCELLATION_REASONS } from '@hushos/billing/protocol';
 import { appEnv } from '@hushos/env/app';
@@ -310,11 +313,17 @@ export function requestCountry(request: Request) {
 }
 
 /*
- * Every Drive request names its client; one below the operator's minimum for
- * that client is refused with 426 and told how to update, before any work.
+ * Every Drive request names its client; one below the minimum for that client (the
+ * operator's, or what is turned on needs: client-floors.ts) is refused with 426 and
+ * told how to update, before any work.
  */
-export const clientMinimums = parseMinimums(storageEnv.DRIVE_CLIENT_MINIMUMS);
-export const legacyClientMinimums = legacyMinimums(clientMinimums);
+const configuredMinimums = parseMinimums(storageEnv.DRIVE_CLIENT_MINIMUMS);
+export const clientMinimums = servedMinimums(
+    configuredMinimums,
+    { pastKeys: storageEnv.DRIVE_PAST_KEYS_ENABLED },
+    HUSHOS_VERSION,
+);
+export const legacyClientMinimums = legacyMinimums(configuredMinimums);
 if (legacyClientMinimums.length > 0)
     serverLog.warn({
         message:
@@ -333,6 +342,28 @@ export function requireClient(
             check.status,
         );
     return check.client;
+}
+
+/*
+ * The same for the account's routes that hand out or take keys: signing in or up, recovery, a new password,
+ * this account's identity, its contacts' and the settings that keep those. An app too old for the keys served
+ * here would say that a contact's account changed, or that its own keys don't work, so it is told to update
+ * instead. Asked only where there is a minimum, the operator's or that of something turned on: without one these
+ * routes serve a request that names no client, as they always did.
+ *
+ * Never on a route somebody on an old app needs to get out or stay safe: the session check, signing out,
+ * devices, approving a sign-in elsewhere, deleting the account.
+ */
+export function requireCurrentClient(
+    request: Request,
+    minimums: ReadonlyMap<string, string> = clientMinimums,
+) {
+    if (minimums.size === 0) return;
+    const check = checkClient(request.headers.get(CLIENT_HEADER), minimums);
+    if (check.ok) return;
+    throw new auth.AuthError(check.status === 426 ? check.message : UPDATE_WORDS, 426, {
+        code: 'unsupported',
+    });
 }
 
 export const uuidSchema = t.String({
@@ -526,6 +557,20 @@ export const uploadNodeSchema = t.Union([
         amends: t.Optional(t.Nullable(uuidSchema)),
     }),
 ]);
+/* The name of a file's key (@hushos/crypto/history): which one a record is sealed under. */
+export const keyNameSchema = bytesSchema(16);
+/* An earlier version restored as a new one: its record under the file's present key, in the suite its bytes have. */
+export const restoredVersionSchema = t.Object({
+    nodeId: uuidSchema,
+    changeSeq: t.Integer({ minimum: 1 }),
+    fromVersionId: uuidSchema,
+    expectedVersionId: uuidSchema,
+    versionId: uuidSchema,
+    versionIdSeed: idSeedSchema,
+    contentKeyEnvelope: anyVersionEnvelopeSchema,
+    keyId: t.Optional(keyNameSchema),
+    versionSignature: signatureSchema,
+});
 /* What every begun upload says of its version and its object. */
 export const uploadFieldsSchema = {
     versionId: uuidSchema,
@@ -533,6 +578,7 @@ export const uploadFieldsSchema = {
     objectId: uuidSchema,
     objectIdSeed: idSeedSchema,
     contentKeyEnvelope: versionEnvelopeSchema,
+    keyId: t.Optional(keyNameSchema),
     versionSignature: signatureSchema,
     contentNonce: t.String({
         minLength: 22,
@@ -574,6 +620,7 @@ export const uploadAttachSchema = t.Union([
         mode: t.Literal('same-node'),
         keyEpoch: epochSchema,
         contentKeyEnvelope: versionEnvelopeSchema,
+        keyId: t.Optional(keyNameSchema),
         versionSignature: signatureSchema,
     }),
     t.Object({
@@ -585,6 +632,7 @@ export const uploadAttachSchema = t.Union([
             ...nodeEnvelopesSchema,
         }),
         contentKeyEnvelope: versionEnvelopeSchema,
+        keyId: t.Optional(keyNameSchema),
         versionSignature: signatureSchema,
     }),
 ]);
@@ -737,6 +785,28 @@ export const rekeySchema = t.Object({
  * links only, and a kind this server doesn't know is no error (packages/db rotations.ts).
  */
 export const linkRolesQuery = t.Optional(t.String({ maxLength: 128 }));
+/* That the asking app carries files' past keys through a key change (packages/drive server.ts, pastKeysFor). */
+export const pastKeysQuery = t.Optional(t.Literal('1'));
+/* As many past keys as a file may come with: one for each key change its versions cover. */
+const pastKeys = { maxItems: 1000 };
+const ringSchema = t.Object({
+    keyId: keyNameSchema,
+    entries: t.Array(
+        t.Object({
+            keyId: keyNameSchema,
+            keyEnvelope: t.Nullable(bytesSchema(SIZES.historyEntry)),
+        }),
+        pastKeys,
+    ),
+    closes: t.Array(t.Object({ keyId: keyNameSchema, signature: signatureSchema }), pastKeys),
+    named: t.Array(
+        t.Object({
+            versionId: uuidSchema,
+            key: t.Nullable(t.Object({ id: keyNameSchema, epoch: epochSchema })),
+        }),
+        { maxItems: 1000 },
+    ),
+});
 /* A node of a rotation batch, and a group area root's rotation. */
 export const rotatedNodeSchema = t.Object({
     id: uuidSchema,
@@ -792,6 +862,8 @@ export const rotatedNodeSchema = t.Object({
             }),
             // The kinds of link the device knows, as `linkRolesQuery`: it ends no other.
             linkRoles: t.Optional(t.Array(t.String({ maxLength: 16 }), { maxItems: 8 })),
+            // A file's past keys, in a change that carries them.
+            ring: t.Optional(t.Nullable(ringSchema)),
         }),
     ),
 });
@@ -961,6 +1033,7 @@ const SIGN_IN = {
  * - groups: the server offers groups (GROUPS_ENABLED), or 501.
  * - mutation: a write (POST, PUT, PATCH, DELETE) carries this app's Origin and JSON, or 403/400.
  * - client: a named client at or above the server's minimums, or 426.
+ * - currentClient: on the account's routes that hand out or take keys, what `client` asks, once a minimum is set.
  * - groupWrite: a client at or above the family-change floor (docs/optional-verification.md 7.3),
  *   or 426, before the handler reads or stores anything.
  * - session: a signed-in account, as `user`, or 401 in the feature's words.
@@ -982,6 +1055,12 @@ export const guards = new Elysia({ name: 'hushos-api-guards' }).use(requestConte
     client: {
         derive: function namedClient({ request }) {
             return { client: requireClient(request) };
+        },
+    },
+    currentClient: {
+        derive: function servedClient({ request }) {
+            requireCurrentClient(request);
+            return {};
         },
     },
     groupWrite: {

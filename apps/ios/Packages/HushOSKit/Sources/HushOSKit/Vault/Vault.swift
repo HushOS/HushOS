@@ -242,6 +242,12 @@ public actor Vault {
     var keptSaid: [String: KeptSaid] = [:]
     /* Items set aside that a look here found nothing opens, at the change number each had then (Vault+Looks). */
     var shutHere: [NodeRef: UInt64] = [:]
+    /* What this phone keeps of the backup record, as last read or written here (Vault+Backup). */
+    var backupHeld: BackupKept?
+    /* This device's id in the account, in place of the keychain's: a test's own. */
+    var backupDeviceId: String?
+    /* A yes is written right after the share it is for, so a look in between finds the share alone: the rest before the second. */
+    var backupRest: Duration = .seconds(5)
     /* How long a walk rests when the server has had too many looks from this account (429). */
     var lookRest: Duration = .seconds(10)
     var keptWalks: [String: KeptWalk] = [:]
@@ -638,7 +644,7 @@ public actor Vault {
             throw ended
         }
         guard let grant = view.grant else {
-            let refused = DriveAPIError.server(404, "No workspace grant")
+            let refused = DriveAPIError.notFound(DriveAPIError.unloaded)
             if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: refused) } else { letGoOfRefused(nil, because: refused) }
             throw refused
         }
@@ -1296,19 +1302,22 @@ public actor Vault {
 
     /*
      * Which of `items` are one of `roots` (what the server just listed as shared with this account) or in one, by the rows
-     * held here. One whose folders aren't known here isn't among them.
+     * held here, and which root that is. One whose folders aren't known here isn't among them.
      */
-    public func within(_ roots: Set<NodeRef>, _ items: Set<NodeRef>) -> Set<NodeRef> {
-        items.filter { item in
+    public func holders(_ roots: Set<NodeRef>, of items: Set<NodeRef>) -> [NodeRef: NodeRef] {
+        var found: [NodeRef: NodeRef] = [:]
+        for item in items {
             var cursor = item
             for _ in 0 ..< 256 {
-                if roots.contains(cursor) { return true }
-                guard let above = opened[cursor]?.node.parentId else { return false }
+                if roots.contains(cursor) { found[item] = cursor; break }
+                guard let above = opened[cursor]?.node.parentId else { break }
                 cursor = NodeRef(workspaceId: item.workspaceId, nodeId: above)
             }
-            return false
         }
+        return found
     }
+
+    public func within(_ roots: Set<NodeRef>, _ items: Set<NodeRef>) -> Set<NodeRef> { Set(holders(roots, of: items).keys) }
 
     enum NearestFolder { case held(Opened), trashed, gone, unknown }
 

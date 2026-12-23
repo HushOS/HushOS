@@ -345,6 +345,33 @@ export const versionsResponse = t.Object({
     ),
 });
 
+/* GET /drive/nodes/:id/history: a page of versions, and the past keys they are under. */
+export const historyResponse = t.Object({
+    versions: t.Array(
+        t.Object({
+            ...versionFields,
+            current: t.Boolean(),
+            supersededAt: t.Nullable(t.String()),
+            createdAt: t.String(),
+            mayDelete: t.Boolean(),
+            keyId: t.Nullable(t.String()),
+            keyEpoch: t.Nullable(t.Integer()),
+        }),
+    ),
+    pastKeys: t.Array(
+        t.Object({
+            keyId: t.String(),
+            keyEnvelope: t.Nullable(t.String()),
+            keyEpoch: t.Integer(),
+            listed: t.String(),
+            // The list's signature covers which of their keys it was made with.
+            signer: t.Object({ id: t.String(), keyVersion: t.Integer() }),
+            signature: t.String(),
+        }),
+    ),
+    nextCursor: t.Nullable(t.String()),
+});
+
 /* GET /drive/nodes/:id/shares. */
 export const nodeSharesResponse = t.Object({ shares: t.Array(t.Object(shareFields)) });
 
@@ -569,7 +596,13 @@ export const replacedConfirmedResponse = t.Object({
             t.Object({
                 id: t.String(),
                 status: t.Literal('refused'),
-                reason: t.Union([t.Literal('not-found'), t.Literal('stale'), t.Literal('yours')]),
+                reason: t.Union([
+                    t.Literal('not-found'),
+                    t.Literal('stale'),
+                    t.Literal('yours'),
+                    t.Literal('unnamed'),
+                    t.Literal('past-keys'),
+                ]),
             }),
         ]),
     ),
@@ -593,6 +626,33 @@ export const shareChangesResponse = t.Object({
     resync: t.Boolean(),
 });
 
+/* A file's past keys in a key change, and those that no list closes yet. */
+const pastWork = {
+    entries: t.Array(
+        t.Object({
+            keyId: t.String(),
+            keyEnvelope: t.Nullable(t.String()),
+            keyEpoch: t.Integer(),
+            ofEpoch: t.Nullable(t.Integer()),
+            closed: t.Nullable(
+                t.Object({
+                    listed: t.String(),
+                    signerId: t.String(),
+                    signerKeyVersion: t.Integer(),
+                    signature: t.String(),
+                }),
+            ),
+        }),
+    ),
+    open: t.Array(
+        t.Object({
+            keyId: t.String(),
+            count: t.Integer(),
+            digest: t.String(),
+            listed: t.Nullable(t.String()),
+        }),
+    ),
+};
 /*
  * A node of a rotation's work (rotationWorkView): the node, its versions, its live shares with
  * their grantees' identities and its live links. Also what a family folder's root is served as
@@ -613,6 +673,14 @@ export const rotationWorkNode = t.Object({
             signature: t.Nullable(t.String()),
             rekey,
             unopened: t.Optional(t.Literal(true)),
+        }),
+    ),
+    // A file's past keys, in a change that carries them.
+    history: t.Optional(
+        t.Object({
+            ...pastWork,
+            unnamed: t.Array(t.String()),
+            before: t.Optional(t.Object({ ...pastWork, keyEpoch: t.Integer() })),
         }),
     ),
     // In a family folder each carries the record its maker signed, null for none.
@@ -648,7 +716,9 @@ export const rotationWorkResponse = t.Object({
 });
 
 /* POST /drive/nodes/:id/rotation/items: items of the running change, as its work has them. */
-export const rotationItemsResponse = t.Object({ nodes: t.Array(rotationWorkNode) });
+export const rotationItemsResponse = t.Object({
+    nodes: t.Array(rotationWorkNode),
+});
 
 /* GET /drive/links/open: the link a visitor's token names, and its node as a visitor sees it. */
 export const openLinkResponse = t.Object({
@@ -695,6 +765,7 @@ export const capabilitiesResponse = t.Object({
     // Absent while off, so that an app from before them is told nothing new.
     identityV3: t.Optional(t.Literal(true)),
     filesV4: t.Optional(t.Literal(true)),
+    addLinks: t.Optional(t.Literal(true)),
 });
 
 /* POST /drive/workspaces/:id/epochs: the epochs reserved, both ends included. */
@@ -781,6 +852,32 @@ export const restoreBatchResponse = t.Object({
         t.Union([
             t.Object({ id: t.String(), status: t.Literal('restored'), changeSeq: t.Integer() }),
             t.Object({ ...refusedFields, reason: restoreRefusal }),
+        ]),
+    ),
+});
+/* POST /drive/workspaces/:id/versions/restore. */
+export const restoreVersionsResponse = t.Object({
+    results: t.Array(
+        t.Union([
+            t.Object({ id: t.String(), status: t.Literal('restored'), node }),
+            t.Object({
+                ...refusedFields,
+                reason: t.Union([
+                    t.Literal('not-found'),
+                    t.Literal('gone'),
+                    t.Literal('forbidden'),
+                    t.Literal('held'),
+                    t.Literal('trashed'),
+                    t.Literal('frozen'),
+                    t.Literal('rotating'),
+                    t.Literal('stale'),
+                    t.Literal('not-superseded'),
+                    t.Literal('unavailable'),
+                    t.Literal('invalid'),
+                    t.Literal('bad-signature'),
+                    t.Literal('conflict'),
+                ]),
+            }),
         ]),
     ),
 });
@@ -943,7 +1040,7 @@ export const linkResponse = t.Object({
 });
 
 /* A link that lets people add files, as a member of the drive sees it (AddLinkView in api.ts). */
-const addLink = t.Object({
+const addLinkFields = {
     id: t.String(),
     nodeId: t.String(),
     madeById: t.String(),
@@ -965,7 +1062,8 @@ const addLink = t.Object({
             bytes: t.String(),
         }),
     ),
-});
+};
+const addLink = t.Object(addLinkFields);
 /* POST /drive/nodes/:id/add-links and PATCH /drive/add-links/:id. */
 export const addLinkResponse = t.Object({ link: addLink });
 /* GET /drive/nodes/:id/add-links. */
@@ -979,8 +1077,13 @@ export const addLinksResponse = t.Object({
             files: t.Integer(),
             changed: t.Integer(),
             waiting: t.Integer(),
+            waitingUntil: t.Nullable(t.String()),
         }),
     ),
+});
+/* GET /drive/add-links/mine: the caller's own, each with its folder. */
+export const myAddLinksResponse = t.Object({
+    links: t.Array(t.Object({ ...addLinkFields, node })),
 });
 /* POST /drive/add-links/:id/undo. */
 export const undoneResponse = t.Object({ trashed: t.Integer(), deleted: t.Integer() });

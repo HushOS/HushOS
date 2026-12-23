@@ -322,21 +322,11 @@ private fun Main(model: DriveViewModel, state: DriveState) {
             request == "transfers" -> { transfersOpen = true; model.clearRequest() }
             // These are taken (and cleared) by the screen they open: the link browser, a folder, By me, Trash.
             request.startsWith("link:") || request.startsWith("shared:") -> tab = Tab.SHARED
-            // A folder, or the family's folders (an invitation joined).
-            request.startsWith("files:") || request.startsWith("family:") -> tab = Tab.FILES
+            // A folder or a file, waited for there while it is looked for, or the family's folders (an invitation joined).
+            request.startsWith("files:") || request.startsWith("node:") || request.startsWith("family:") -> tab = Tab.FILES
             request == "trash" || request == "words" || request.startsWith("letin:") || request == "devices" -> tab = Tab.SETTINGS
             // A tapped families or two-step notice: Settings, where the families and sign-in settings are.
             request == "families" || request == "account" -> { tab = Tab.SETTINGS; model.clearRequest() }
-            request.startsWith("node:") -> scope.launch {
-                // A file or a folder, whichever it is: a folder opens, a file opens in its folder.
-                model.clearRequest()
-                val item = model.find(request.removePrefix("node:"))
-                when {
-                    item == null -> model.notify("This isn’t available any more.")
-                    item.isFolder -> model.openRequest("files:${item.id}:")
-                    else -> model.openRequest("files:${item.node.parentId.orEmpty()}:${item.id}")
-                }
-            }
             else -> model.clearRequest()
         }
     }

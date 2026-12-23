@@ -1,4 +1,4 @@
-import type { DriveApi } from './api';
+import { DriveApiError, type DriveApi } from './api';
 
 /*
  * Fast-open rule 9 on the web (docs/fast-open-design.md): rows drawn from the device are for
@@ -47,6 +47,21 @@ export function isBehind(error: unknown) {
 export function isUnsent(error: unknown) {
     return error instanceof WriteRefused || (error instanceof Object && unsentErrors.has(error));
 }
+/*
+ * Whether a write whose request went out was definitely not made: the server answered that it refused
+ * it. Anything else (no answer, a server error, a timeout, an answer that can't be read) may have made
+ * it.
+ */
+export function grantRefused(error: unknown) {
+    // Kept back by the write gate: it never left the browser.
+    if (isUnsent(error)) return true;
+    return (
+        error instanceof DriveApiError &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 408
+    );
+}
 /* `error`, read as unsent from now on (`isUnsent`); itself, so callers keep what they caught. */
 export function markUnsent<E>(error: E) {
     if (error instanceof Object) unsentErrors.add(error);
@@ -56,7 +71,7 @@ export function markUnsent<E>(error: E) {
 /*
  * Writes the gate brings no news in for before they resolve: none changes an item (an upload begun
  * changes nothing until it completes; documents, a rotation started, an earlier version discarded, a
- * share or link ended, a report), or the caller does it once its own work settles (a rotation's batch
+ * share or link ended, a link for adding files made, changed or stopped, what waits deleted, a report), or the caller does it once its own work settles (a rotation's batch
  * its keys, a new share or link its ledger entry: DriveClient `fileOwn`).
  */
 const UNFILED: ReadonlySet<string> = new Set<keyof DriveApi>([
@@ -72,6 +87,10 @@ const UNFILED: ReadonlySet<string> = new Set<keyof DriveApi>([
     'createVersionLink',
     'revokeShare',
     'revokeLink',
+    'createAddLink',
+    'updateAddLink',
+    'stopAddLink',
+    'deleteWaiting',
     'report',
 ]);
 
@@ -94,6 +113,7 @@ const NAMES_ITS_CHANGES: ReadonlySet<string> = new Set<keyof DriveApi>([
     'purgeFrozen',
     'copy',
     'restoreVersion',
+    'restoreVersions',
     'completeUpload',
     'attachUpload',
     'share',
@@ -153,8 +173,12 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     trashListing: read,
     storageBreakdown: read,
     versions: read,
+    history: read,
     nodeShares: read,
     nodeLinks: read,
+    addLinks: read,
+    myAddLinks: read,
+    waitingFiles: read,
     sharedWithMe: read,
     sharedByMe: read,
     changes: read,
@@ -198,6 +222,7 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     discardSupersededVersions: whole,
     copy: whole,
     restoreVersion: whole,
+    restoreVersions: naming((_, files) => files.map((file) => file.nodeId)),
     removeUnsharedCopy: naming((_, nodeId) => [nodeId]),
     discardVersion: whole,
     share: whole,
@@ -208,6 +233,12 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     createVersionLink: whole,
     updateLink: whole,
     revokeLink: whole,
+    createAddLink: whole,
+    updateAddLink: whole,
+    stopAddLink: whole,
+    undoAddLink: whole,
+    takeIn: whole,
+    deleteWaiting: whole,
     putDocument: whole,
     startRotation: whole,
     rotateNodes: whole,

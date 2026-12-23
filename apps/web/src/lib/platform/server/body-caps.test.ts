@@ -1,9 +1,11 @@
 import { MAX_BATCH_PARTS, MAX_TRASH_BATCH, MAX_UPLOAD_BATCH } from '@hushos/drive/protocol';
 import { describe, expect, test } from 'vitest';
 import {
+    bodyCaps,
     boundBody,
     DEFAULT_BODY_BYTES,
     ROTATION_BODY_BYTES,
+    SENT_FILE_BODY_BYTES,
     TRASH_BATCH_BODY_BYTES,
 } from '@/lib/platform/server/body-caps';
 
@@ -119,6 +121,52 @@ describe('every other write', () => {
         );
         expect(answer).toBeInstanceOf(Request);
         expect(await (answer as Request).text()).toBe(body);
+
+        // As many through a link, from somebody without an account, and no more than that.
+        const path = `/api/drive/add-links/files/${ID}/complete`;
+        // Each ETag as long as partSchema lets one be: how a store makes them is its own business.
+        const longest = parts.map(({ partNumber }) => ({
+            partNumber,
+            etag: `"${'e'.repeat(254)}"`,
+        }));
+        const sent = JSON.stringify({ ticket: 'A'.repeat(96), parts: longest });
+        const through = await boundBody(send('POST', path, sent), signedOut);
+        expect(through).toBeInstanceOf(Request);
+        expect(await (through as Request).text()).toBe(sent);
+        const huge = 'x'.repeat(SENT_FILE_BODY_BYTES + 1);
+        await refused(await boundBody(send('POST', path, huge), signedOut), 413);
+    });
+
+    test('the most files taken in from links at once fit, each at its longest', async () => {
+        // As add-links.server.ts bounds them.
+        const of = (length: number) => 'A'.repeat(length);
+        const file = {
+            linkId: ID,
+            id: ID,
+            audience: of(43),
+            node: {
+                id: ID,
+                idSeed: of(64),
+                parentId: ID,
+                keyEpoch: 2_147_483_646,
+                parentKeyEpoch: 2_147_483_646,
+                keyEnvelope: of(96),
+                metadataVersion: 2_147_483_646,
+                metadataEnvelope: of(5515),
+                metadataSignature: of(86),
+            },
+            versionId: ID,
+            versionIdSeed: of(64),
+            contentKeyEnvelope: of(112),
+            versionSignature: of(86),
+        };
+        const files = Array.from({ length: MAX_UPLOAD_BATCH }, () => file);
+        const body = JSON.stringify({ workspaceId: ID, files });
+        const path = '/api/drive/add-links/waiting/take-in';
+        const answer = await boundBody(send('POST', path, body), signedIn);
+        expect(answer).toBeInstanceOf(Request);
+        expect(await (answer as Request).text()).toBe(body);
+        await refused(await boundBody(send('POST', path, body), signedOut), 401);
     });
 
     test.each(['begin', 'attach', 'complete'])(
@@ -181,6 +229,30 @@ describe('every other write', () => {
             await refused(await boundBody(send('POST', path, body), signedOut), 401);
         },
     );
+
+    test('a restore of versions of as many files as it takes fits', async () => {
+        const of = (length: number) => 'A'.repeat(length);
+        const file = {
+            nodeId: ID,
+            changeSeq: Number.MAX_SAFE_INTEGER,
+            fromVersionId: ID,
+            expectedVersionId: ID,
+            versionId: ID,
+            versionIdSeed: of(64),
+            contentKeyEnvelope: of(112),
+            keyId: of(22),
+            versionSignature: of(86),
+        };
+        const body = JSON.stringify({ files: Array.from({ length: 200 }, () => file) });
+        expect(body.length).toBeGreaterThan(DEFAULT_BODY_BYTES);
+        const path = `/api/drive/workspaces/${ID}/versions/restore`;
+        expect(await boundBody(send('POST', path, body), signedIn)).toBeInstanceOf(Request);
+        await refused(await boundBody(send('POST', path, body), signedOut), 401);
+        // On a server that doesn't restore this way yet, no more than for a route it doesn't have.
+        const off = bodyCaps({ addLinks: true, pastKeys: false });
+        for (const session of [signedIn, signedOut])
+            await refused(await boundBody(send('POST', path, body), session, off), 413);
+    });
 
     test('a read goes on untouched', async () => {
         const request = new Request(`${ORIGIN}/api/drive/workspace`);

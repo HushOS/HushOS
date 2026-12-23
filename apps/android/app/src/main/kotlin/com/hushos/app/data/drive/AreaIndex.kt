@@ -47,6 +47,11 @@ internal class AreaIndex(val workspaceId: String, val groupId: String, val epoch
     @Volatile var check: Long? = null
     /* A pull changed something and no `indexAreas` said so yet: one that failed after it, or a keep's own. */
     @Volatile var untold = false
+    /*
+     * When the last pull that read it whole, to its head, after an accepted check began asking (System.nanoTime): what the folder
+     * held before then is in here. The next pass under way, or one without an answer, takes nothing of that back.
+     */
+    @Volatile var asked: Long? = null
 }
 
 /* Whether an index still speaks for its folder: the session open, the folder a family's, and no forget since it was built. */
@@ -116,6 +121,7 @@ private class AreaReading(val report: SyncReport, val handed: Map<String, ULong>
  */
 private fun Vault.pullArea(index: AreaIndex) {
     if (!stands(index)) throw FamilyIndexStale()
+    val asked = System.nanoTime()
     // Nothing is judged by it while it changes, nor once this pull got no answer.
     val check = familyState.acceptedCheck(index.groupId)
     index.check = null
@@ -130,9 +136,10 @@ private fun Vault.pullArea(index: AreaIndex) {
             read.report.failure?.let { throw FamilyFeedFailed(it) }
             continue
         }
-        openArea(index, read.handed)
+        val whole = openArea(index, read.handed)
         index.cursor = read.at.cursor.toInt()
         index.check = check
+        if (whole && check != null) index.asked = asked
         // What the next launch may draw from this copy before it asks: only what this very check vouches for, under a top folder that opened.
         if (check != null && check == familyState.acceptedCheck(index.groupId) && stands(index) && topOpen(index)) familyMirror.confirm(index.workspaceId, read.at, letGoes)
         return
@@ -212,9 +219,10 @@ private fun Vault.drop(index: AreaIndex, read: AreaReading) {
 
 /*
  * The rows a session handed, each after its folder, opened through the ledger from this phone's copy; one that won't open (no
- * key for its folder yet) stays out until it does.
+ * key for its folder yet) stays out until it does. False when the copy no longer had one as it was handed: not read whole.
  */
-private fun Vault.openArea(index: AreaIndex, handed: Map<String, ULong>) {
+private fun Vault.openArea(index: AreaIndex, handed: Map<String, ULong>): Boolean {
+    var whole = true
     for (part in handed.entries.chunked(500)) {
         if (!stands(index)) throw FamilyIndexStale()
         val kept = familyMirror.bodies(index.workspaceId, part.map { it.key })
@@ -223,6 +231,7 @@ private fun Vault.openArea(index: AreaIndex, handed: Map<String, ULong>) {
             if (body == null) {
                 // Another vault's pull has moved it on: this one's next pull brings it as it is then.
                 index.feed.reopen(listOf(id))
+                whole = false
                 continue
             }
             val row = NodeView.from(JSONObject(body))
@@ -234,6 +243,7 @@ private fun Vault.openArea(index: AreaIndex, handed: Map<String, ULong>) {
                 .onFailure { index.pending[row.id] = row }
         }
     }
+    return whole
 }
 
 /* The feed answered something this app can't go on from: a page that isn't one, or a server older than this app. */
@@ -267,6 +277,16 @@ fun Vault.areaAll(): List<Opened> {
 
 /* The family folders (lowercase workspaces) an index answers for now: what their rows are is the index's word. */
 fun Vault.indexedAreas(): Set<String> = areaIndexes.filterValues { stands(it) }.keys.toSet()
+
+/*
+ * Whether each of these family folders was read to its feed's head after an accepted check, by a pass that asked after
+ * `since`, and none of them holds `id` as a row that didn't open: an item not found then isn't in them.
+ */
+fun Vault.areasRead(workspaces: Collection<String>, id: String, since: Long): Boolean = workspaces.all { ws ->
+    areaIndexes[ws.lowercase()]?.let { index ->
+        stands(index) && index.asked?.let { it - since >= 0 } == true && !index.pending.containsKey(id)
+    } == true
+}
 
 /* A family folder row's parent, as its index holds it. */
 internal fun Vault.areaParent(id: String): String? {

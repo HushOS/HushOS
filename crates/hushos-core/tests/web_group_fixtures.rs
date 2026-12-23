@@ -266,6 +266,7 @@ fn records_in_the_area_read_here_as_the_web_read_them() {
             None,
             None,
             Some(vec![]),
+            false,
             None,
         );
         let verdict = group_metadata_integrity(

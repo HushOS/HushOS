@@ -250,6 +250,16 @@ internal class DeviceAskModel(private val scope: CoroutineScope, private val nam
         phase = AskPhase.Idle
     }
 
+    /*
+     * Its page was left for another way to answer. A request nobody answered yet goes. One that was approved stands until the
+     * step refuses it (`approved`): each new one is one of the day's few, so coming back sends this one again.
+     */
+    fun leave() {
+        if (approved == null) return stop()
+        job?.cancel()
+        job = null
+    }
+
     /* The request is over, and the panel says why (the server's words for a code it refused), with Ask again: let go as by `stop`, with nothing sent. */
     fun drop(line: String) {
         stop()

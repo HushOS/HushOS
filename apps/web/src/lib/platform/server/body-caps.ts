@@ -30,7 +30,21 @@ export const TRASH_BATCH_BODY_BYTES = 56 * KiB;
  */
 export const ROTATION_BODY_BYTES = 20 * MiB;
 
-type Cap = { method: string; path: RegExp; bytes: number; signedInFirst?: boolean };
+/*
+ * Every part of a file sent through a link that lets people add files, listed by a visitor with no
+ * session: 10,000 parts at most, each with the longest ETag the schema takes, about 2.9 MB. An S3
+ * store's are 32 to 45 characters, but nothing holds every store to that.
+ */
+export const SENT_FILE_BODY_BYTES = 3 * MiB;
+
+type Cap = {
+    method: string;
+    path: RegExp;
+    bytes: number;
+    signedInFirst?: boolean;
+    /* Its routes are there only while this is on (add-links.server.ts, restore-versions.server.ts). */
+    only?: 'addLinks' | 'pastKeys';
+};
 
 /* One key envelope per operator, up to 500, to version 3 keys all of them: about 1.2 MiB. */
 const REPORT_KEYS_BODY_BYTES = 1.5 * MiB;
@@ -45,7 +59,13 @@ export const BODY_CAPS: readonly Cap[] = [
     // 64 folders of a folder upload, about 1.2 KB each; the schema allows about 404 KB.
     { method: 'POST', path: /^\/drive\/folders$/, bytes: 512 * KiB, signedInFirst: true },
     // A few KB in practice. Filing a report needs no session (a link holder may), so its cap stays open to anyone.
-    { method: 'POST', path: /^\/drive\/(add-links\/)?reports$/, bytes: REPORT_KEYS_BODY_BYTES },
+    { method: 'POST', path: /^\/drive\/reports$/, bytes: REPORT_KEYS_BODY_BYTES },
+    {
+        method: 'POST',
+        path: /^\/drive\/add-links\/reports$/,
+        bytes: REPORT_KEYS_BODY_BYTES,
+        only: 'addLinks',
+    },
     {
         method: 'POST',
         path: /^\/admin\/reports\/[^/]+\/keys$/,
@@ -59,12 +79,34 @@ export const BODY_CAPS: readonly Cap[] = [
         bytes: 2 * MiB,
         signedInFirst: true,
     },
+    {
+        method: 'POST',
+        path: /^\/drive\/add-links\/files\/[^/]+\/complete$/,
+        bytes: SENT_FILE_BODY_BYTES,
+        only: 'addLinks',
+    },
+    // 50 files taken in: about 6.7 KB each at the most, as they are in a backup's batch.
+    {
+        method: 'POST',
+        path: /^\/drive\/add-links\/waiting\/take-in$/,
+        bytes: 512 * KiB,
+        signedInFirst: true,
+        only: 'addLinks',
+    },
     // 50 files of a backup: about 6.6 KB each at the most, 330 KB in all; new keys for 50, the same.
     {
         method: 'POST',
         path: /^\/drive\/uploads\/(begin|attach)-batch$/,
         bytes: 512 * KiB,
         signedInFirst: true,
+    },
+    // 200 files to restore a version of, about 0.7 KB each.
+    {
+        method: 'POST',
+        path: /^\/drive\/workspaces\/[^/]+\/versions\/restore$/,
+        bytes: 256 * KiB,
+        signedInFirst: true,
+        only: 'pastKeys',
     },
     // 10,000 parts' ETags over 50 files, as for one, and 50 name records of 5.7 KB.
     {
@@ -91,11 +133,18 @@ export const BODY_CAPS: readonly Cap[] = [
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
+/*
+ * Those of a server with `on`: a request for a route of something it has off gets what any route it doesn't
+ * have gets, not a word about signing in.
+ */
+export const bodyCaps = (on: Record<NonNullable<Cap['only']>, boolean>) =>
+    BODY_CAPS.filter(({ only }) => !only || on[only]);
+
 /* The cap for a request, by method and path (with or without /api, trailing slashes ignored). */
-export function bodyCap(method: string, pathname: string) {
+export function bodyCap(method: string, pathname: string, caps = BODY_CAPS): Cap {
     const path = pathname.replace(/^\/api(?=\/)/, '').replace(/\/+$/, '') || '/';
     return (
-        BODY_CAPS.find((cap) => cap.method === method && cap.path.test(path)) ?? {
+        caps.find((cap) => cap.method === method && cap.path.test(path)) ?? {
             method,
             path: /.*/,
             bytes: DEFAULT_BODY_BYTES,
@@ -115,9 +164,10 @@ const tooLarge = () =>
 export async function boundBody(
     request: Request,
     signedIn: () => Promise<Response | null>,
+    caps = BODY_CAPS,
 ): Promise<Request | Response> {
     if (SAFE_METHODS.has(request.method)) return request;
-    const cap = bodyCap(request.method, new URL(request.url).pathname);
+    const cap = bodyCap(request.method, new URL(request.url).pathname, caps);
     const declared = Number(request.headers.get('content-length'));
     if (Number.isFinite(declared) && declared > cap.bytes) {
         await request.body?.cancel();

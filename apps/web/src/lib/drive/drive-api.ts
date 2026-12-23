@@ -1,10 +1,18 @@
-import { DriveApiError, type DriveApi, type LinkApi, type ReportApi } from '@hushos/drive/api';
+import {
+    DriveApiError,
+    type AddPageApi,
+    type DriveApi,
+    type LinkApi,
+    type ReportApi,
+} from '@hushos/drive/api';
 import { givenShares, receivedShares } from '@hushos/drive/people';
 import { LINK_TOKEN_HEADER } from '@hushos/drive/protocol';
 import { createWriteGate } from '@hushos/drive/write-gate';
 import { anonymousApiClient, apiClient } from '@/lib/platform/api-client';
 
 const api = () => apiClient().drive;
+/* Said with every part of a key change: this app carries a file's past keys, where the server has them on. */
+const KNOWS = { pastKeys: '1' } as const;
 
 /*
  * A visitor holding a link has no session. While the link page is open, reads
@@ -15,7 +23,7 @@ let activeLink: { token: string; workspaceId: string } | null = null;
 export function setActiveLink(link: { token: string; workspaceId: string } | null) {
     activeLink = link;
 }
-function viaLink(workspaceId: string) {
+export function viaLink(workspaceId: string) {
     return activeLink && activeLink.workspaceId === workspaceId ? activeLink.token : null;
 }
 /* Likewise for an operator reviewing a report: reads in the reported workspace come from the snapshot. */
@@ -82,8 +90,7 @@ const serverApi: DriveApi = {
         unwrapDrive(api().workspaces({ id: workspaceId }).epochs.post({ count })),
     createRoot: (workspaceId, input) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).root.post(input)),
-    children: (workspaceId, parentId, after) => {
-        const token = viaLink(workspaceId);
+    children: (workspaceId, parentId, after, token = viaLink(workspaceId)) => {
         if (token) return linkApi.children(token, parentId, after);
         const reportId = viaReport(workspaceId);
         if (reportId) return reportApi.children(reportId, parentId);
@@ -203,6 +210,14 @@ const serverApi: DriveApi = {
         unwrapDrive(api().nodes({ id: nodeId }).versions.get({ query: { workspaceId } })),
     restoreVersion: (workspaceId, versionId) =>
         unwrapDrive(api().versions({ id: versionId }).restore.post({ workspaceId })),
+    history: (workspaceId, nodeId, after) =>
+        unwrapDrive(
+            api()
+                .nodes({ id: nodeId })
+                .history.get({ query: after ? { workspaceId, after } : { workspaceId } }),
+        ),
+    restoreVersions: (workspaceId, files) =>
+        unwrapDrive(api().workspaces({ id: workspaceId }).versions.restore.post({ files })),
     removeUnsharedCopy: (workspaceId, nodeId, versionId, created) =>
         unwrapDrive(
             api()
@@ -267,6 +282,40 @@ const serverApi: DriveApi = {
         ),
     revokeLink: (workspaceId, linkId) =>
         unwrapDrive(api().links({ id: linkId }).delete({ workspaceId })),
+    createAddLink: (workspaceId, nodeId, input) =>
+        unwrapDrive(
+            api()
+                .nodes({ id: nodeId })
+                ['add-links'].post({ workspaceId, ...input }),
+        ),
+    addLinks: (workspaceId, nodeId) =>
+        unwrapDrive(api().nodes({ id: nodeId })['add-links'].get({ query: { workspaceId } })),
+    myAddLinks: () => unwrapDrive(api()['add-links'].mine.get()),
+    updateAddLink: (workspaceId, linkId, input) =>
+        unwrapDrive(
+            api()
+                ['add-links']({ id: linkId })
+                .patch({ workspaceId, ...input }),
+        ),
+    stopAddLink: (workspaceId, linkId) =>
+        unwrapDrive(api()['add-links']({ id: linkId }).delete({ workspaceId })),
+    undoAddLink: (workspaceId, linkId, waitingUntil) =>
+        unwrapDrive(api()['add-links']({ id: linkId }).undo.post({ workspaceId, waitingUntil })),
+    waitingFiles: (after) =>
+        unwrapDrive(api()['add-links'].waiting.get({ query: after ? { after } : {} })),
+    takeIn: async (workspaceId, files) => {
+        const said = await unwrapDrive(
+            api()['add-links'].waiting['take-in'].post({ workspaceId, files }),
+        );
+        // Each file is answered for itself, in an answer that is none of a refusal's.
+        if (said.results.some((file) => file.status === 'refused' && file.code === 'bad-signature'))
+            staleIdentity?.();
+        return said;
+    },
+    deleteWaiting: (workspaceId, linkId, id) =>
+        unwrapDrive(
+            api()['add-links']({ id: linkId }).waiting({ fileId: id }).delete({ workspaceId }),
+        ),
     trashListing: (workspaceId, after) =>
         unwrapDrive(
             api()
@@ -314,12 +363,22 @@ const serverApi: DriveApi = {
         unwrapDrive(
             api()
                 .nodes({ id: nodeId })
-                .rotation.work.get({ query: after ? { workspaceId, after } : { workspaceId } }),
+                .rotation.work.get({
+                    query: { workspaceId, ...(after ? { after } : {}), ...KNOWS },
+                }),
         ),
     rotateNodes: (workspaceId, nodeId, nodes) =>
-        unwrapDrive(api().nodes({ id: nodeId }).rotation.nodes.post({ workspaceId, nodes })),
+        unwrapDrive(
+            api()
+                .nodes({ id: nodeId })
+                .rotation.nodes.post({ workspaceId, nodes }, { query: KNOWS }),
+        ),
     rotationItems: (workspaceId, nodeId, items) =>
-        unwrapDrive(api().nodes({ id: nodeId }).rotation.items.post({ workspaceId, items })),
+        unwrapDrive(
+            api()
+                .nodes({ id: nodeId })
+                .rotation.items.post({ workspaceId, items }, { query: KNOWS }),
+        ),
     freezeNodes: (workspaceId, nodeId, nodes) =>
         unwrapDrive(api().nodes({ id: nodeId }).rotation.freeze.post({ workspaceId, nodes })),
     lookAt: (workspaceId, ask) =>
@@ -359,6 +418,23 @@ export const linkApi: LinkApi = {
                 query: { versions: versionIds.join(',') },
             }),
         ),
+};
+
+/* The page of a link that lets people add files: no session either, and the token in the same header. */
+const addPage = () => anonymousApiClient().drive['add-links'];
+export const addPageApi: AddPageApi = {
+    open: (token) => unwrapDrive(addPage().open.get(linkHeaders(token))),
+    visit: (token, input) => unwrapDrive(addPage().visits.post(input, linkHeaders(token))),
+    begin: (token, input) => unwrapDrive(addPage().files.post(input, linkHeaders(token))),
+    partUrls: (token, id, input) =>
+        unwrapDrive(addPage().files({ id }).parts.post(input, linkHeaders(token))),
+    complete: (token, id, input) =>
+        unwrapDrive(addPage().files({ id }).complete.post(input, linkHeaders(token))),
+    cancel: (token, id, input) =>
+        unwrapDrive(addPage().files({ id }).delete(input, linkHeaders(token))),
+    // With the session where there is one: the report is then theirs, as one of an item is.
+    report: (token, input) =>
+        unwrapDrive(apiClient().drive['add-links'].reports.post(input, linkHeaders(token))),
 };
 
 const admin = () => apiClient().admin;

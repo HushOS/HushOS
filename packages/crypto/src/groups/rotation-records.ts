@@ -19,6 +19,8 @@ import {
     wrapOriginKey,
 } from '../drive/drive';
 import { readName } from '../drive/kept';
+import type { ListSigner } from '../drive/history';
+import { rekeyRing, type Ring, type ServedHistory } from '../drive/ring';
 import { decode, encode } from '../primitives/keys';
 import { LINK_KDF_VERSION, openLinkSecret, sealLinkKeyWith, sealLinkSecret } from '../drive/links';
 import { decodeKemPublicKey } from '../primitives/identity-signatures';
@@ -115,6 +117,13 @@ export type RotateNodeInput = {
         signature: string | null;
         rekey?: ServedRekey | null;
     })[];
+    /*
+     * A file's past, in a change that carries past keys (drive/ring.ts; null where it has none):
+     * `versions` is then the present one alone. Absent in any other change, and of a folder.
+     */
+    history?: ServedHistory | null;
+    /* With `againAt`: its envelope, epoch and parent's epoch above are those from before the change. */
+    fromBefore?: boolean;
     shares: {
         id: string;
         granteeUserId: string;
@@ -270,6 +279,8 @@ export type RotatedNode =
           metadataDropOrigin?: true;
           /* Each re-sealed version and how this account signed it. */
           versions: RotatedVersion[];
+          /* Its past keys, where the work served its past. */
+          ring?: Ring;
           shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
           links: (
               | { id: string; linkEnvelope: string; secretEnvelope: string }
@@ -284,8 +295,9 @@ export type RotatedNode =
 
 /*
  * The open identity a rotation signs with, as the session holds it at each
- * signature: its user id, its Ed25519 secret key (libsodium's 64 bytes), and
- * its hybrid keys and their version, which seal shares. Throws when no identity is open.
+ * signature: its user id, its Ed25519 secret key (libsodium's 64 bytes), its
+ * key version, which a list of versions names, and its hybrid keys, which seal
+ * shares. Throws when no identity is open.
  */
 export type RotationSigner = () => {
     userId: string;
@@ -640,6 +652,7 @@ export type RekeyedNode = {
     metadataRekey?: RekeyOut | null;
     metadataDropOrigin?: true;
     versions: RotatedVersion[];
+    ring?: Ring;
     shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
     links: Extract<RotatedNode, { links: unknown }>['links'];
 };
@@ -665,6 +678,8 @@ export async function rekeyNode(input: {
      * this under it. Each envelope is opened with the first that opens it, `old` before them.
      */
     others?: readonly Uint8Array[];
+    /* And at epochs before, for a file's past keys alone. */
+    earlier?: readonly { key: Uint8Array; epoch: number }[];
     /* What may go along as it is, and what goes in a name's place: from a look at the item as it is. */
     parts?: CarriedParts | null;
     /* What goes back of what a member's batch replaced: tried before anything the item has now. */
@@ -673,6 +688,10 @@ export async function rekeyNode(input: {
     parentKey: Uint8Array;
     ownerKind: 'group' | 'personal';
     signer: RotationSigner;
+    /* Whose signature may close a past key here (ring.ts). */
+    closer: (userId: string) => ListSigner | Promise<ListSigner>;
+    /* `old` is a key it had before the one it has now, going back in this change. */
+    goesBack?: boolean;
     /*
      * In a family folder, the shares and links a key change carries
      * (family-shares.ts, carryShares): each one's record verified and its
@@ -922,6 +941,28 @@ export async function rekeyNode(input: {
             ...(kept ? { fromReplaced: true as const } : {}),
         });
     }
+    // A key from before the running change goes with what the file had then: whatever a batch made since was undone.
+    const undone = node.fromBefore || input.goesBack ? node.history?.before : undefined;
+    const hadEpoch = undone?.keyEpoch ?? node.keyEpoch;
+    const ring =
+        node.history === undefined
+            ? null
+            : await rekeyRing({
+                  workspaceId,
+                  nodeId,
+                  history: node.history && { ...node.history, ...undone },
+                  keys: [
+                      { key: old, epoch: hadEpoch },
+                      ...(input.others ?? []).map((key) => ({ key, epoch: node.keyEpoch })),
+                      ...(input.earlier ?? []),
+                  ],
+                  keyEpoch: hadEpoch,
+                  fresh,
+                  targetEpoch,
+                  signer: by(),
+                  closer: input.closer,
+                  goesBack: input.goesBack,
+              });
     const shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[] = [];
     for (const share of node.shares) {
         if (!granterUserId || by().userId !== granterUserId)
@@ -1015,6 +1056,7 @@ export async function rekeyNode(input: {
         ...(parts?.hold ? { hold: true as const } : {}),
         metadataSignature: metadata.signature,
         metadataRekey: metadata.rekey,
+        ...(ring ? { ring } : {}),
         ...(metadata.dropOrigin ? { metadataDropOrigin: true as const } : {}),
         versions,
         shares,

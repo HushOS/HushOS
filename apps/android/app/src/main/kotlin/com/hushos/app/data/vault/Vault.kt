@@ -57,7 +57,9 @@ import com.hushos.app.data.drive.catalogueRecents
 import com.hushos.app.data.drive.catalogueTrash
 import com.hushos.app.data.drive.catalogueUnread
 import com.hushos.app.data.drive.catalogueUnreadTrash
+import com.hushos.app.data.drive.ofDrive
 import com.hushos.app.data.drive.refusesDrive
+import com.hushos.app.data.drive.DriveRefused
 import com.hushos.app.data.drive.requireAtHead
 import com.hushos.app.data.drive.wellFormed
 import com.hushos.app.data.drive.NotCaughtUp
@@ -611,6 +613,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     @Volatile internal var familyJudge: FamilySync? = null
     /* This session's family sync: one per vault, so one per session in this process. */
     val families: FamilySync by lazy { FamilySync(this) }
+    /* The `backup` record: where this account's devices back photos up to, and who may see them there. */
+    val backup: Backup by lazy { Backup(this) }
     /*
      * A transfer job's own family sync (FamilyUploads): it accepts the family into this vault's ledger as the app's does,
      * but never sweeps family copies (the app's are not its to judge). Only a job's vault takes this one.
@@ -808,16 +812,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* The server's workspace. One served without a key for this account isn't this account's: refused, and never kept. */
-    private fun askingWorkspace(): JSONObject = api.workspaceJson().also {
-        if (it.isNull("grant")) throw NotFound("No workspace grant", said = true)
-    }
+    internal fun askingWorkspace(): JSONObject = ofDrive { api.workspaceJson().also { if (it.isNull("grant")) throw DriveRefused() } }
 
     /* What `ask` asks of this account's drive (`workspaceId`, null for whichever it has): a refusal lets go of the drive here, then throws. */
     internal fun <T> askingDrive(workspaceId: String?, ask: () -> T): T = try {
         ask()
     } catch (error: Exception) {
-        if (refusesDrive(error)) letGoOfRefused(workspaceId, error)
-        throw error
+        if (!refusesDrive(error)) throw error
+        throw DriveRefused().also { letGoOfRefused(workspaceId, it) }
     }
 
     /*
@@ -2088,13 +2090,28 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * Whether the server says a file kept out of a share can't be reached any more, asked as `keptGone` asks. A row held here
-     * is only as the share was last listed, so it doesn't decide. No answer says nothing.
+     * is only as the share was last listed, so it doesn't decide.
      */
-    fun sharedFileGone(entry: Offline.Entry): Boolean = entry.workspaceId?.let { sharedItemGone(it, entry.id, folder = false) } == true
+    fun sharedFileGone(entry: Offline.Entry): Boolean = entry.workspaceId?.let { said { saidGone(it, entry.id, folder = false) } } == true
 
-    /* The same for something open out of a share: it may be shared by itself and with a folder above it. */
-    fun sharedItemGone(workspaceId: String, id: String, folder: Boolean): Boolean = try {
-        saidGone(workspaceId, id, folder)
+    /*
+     * The same for something open out of a share, which may be shared by itself and with a folder above it. In its owner's
+     * Trash no share opens it either, but a file's versions are served from there: asked what is in it, the server says so.
+     */
+    fun sharedItemGone(workspaceId: String, id: String, folder: Boolean): Boolean =
+        said { saidGone(workspaceId, id, folder) } || !folder && said { inTrash(workspaceId, id) }
+
+    /* Only the server's own 409: a file that is there is answered 404, as no folder. */
+    private fun inTrash(workspaceId: String, id: String): Boolean = try {
+        answer { api.children(id, workspaceId, null) }
+        false
+    } catch (error: ApiError) {
+        if (error.status == 409 && error.code == "trashed") true else throw error
+    }
+
+    /* No answer says nothing. */
+    private fun said(ask: () -> Boolean): Boolean = try {
+        ask()
     } catch (_: NotFound) {
         false
     } catch (_: ApiError) {
@@ -2457,6 +2474,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     fun item(id: String): Opened? = nodes.find(id)
 
+    /* Whether a row of this drive by this id is here, not in the trash, and doesn't open: it is somewhere, and this phone can't show it. */
+    fun holdsClosed(id: String): Boolean = ownWorkspaceId?.let { nodes.unread(it, id) }?.let { it.trashedAt == null } == true
+
     /* A row by its workspace and id: never another workspace's row that has the same id (a personal file, a share). */
     fun item(workspaceId: String, id: String): Opened? =
         nodes.row(workspaceId, id)?.takeIf { !isFamilyWorkspace(workspaceId) || nodes.viaLedger(workspaceId, id) }
@@ -2742,7 +2762,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * included), so the children open under the keys their new envelopes are wrapped in. Parents first. Above a share's root
      * the keys are the granter's: those stay closed, and a row the page can't open keeps the one held.
      */
-    private fun openFolder(page: com.hushos.app.data.drive.Listing, ws: String) {
+    internal fun openFolder(page: com.hushos.app.data.drive.Listing, ws: String) {
         var pending = page.ancestors.filter { it.workspaceId == ws }
         repeat(pending.size) { pending = pending.filter { runCatching { open(it, replace = true) }.isFailure } }
         runCatching { open(page.folder, replace = true) }.onFailure {
@@ -3144,7 +3164,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * Whether this account's word on a file's photo goes into its record, as the server takes one that comes with a new version
      * (nameToPublish in packages/db/src/drive.ts) and as the web asks: it owns the drive, manages the family, or sealed the name
      * there now. Decided by who saves and who sealed the name, so it says nothing of what the file is. Null while the family's
-     * member list isn't known here.
+     * member list isn't known here. Which drive is one's own always is: a save and what is owed run inside a write, which has asked
+     * the server for it first.
      */
     private fun saysPhoto(node: NodeView): Boolean? {
         if (node.metadataSigner?.id.equals(api.session.userId, ignoreCase = true)) return true

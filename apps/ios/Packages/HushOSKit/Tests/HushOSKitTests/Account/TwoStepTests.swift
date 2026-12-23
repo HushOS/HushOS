@@ -198,6 +198,71 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         #expect(draft.problem(for: .phrase) == "One word is wrong or out of order. Check them against your kit.")
     }
 
+    @Test func backGoesToTheListTheWayWasPickedInAlsoWhenItIsTheOneTheStepOpenedOn() {
+        var step = SignInStep(challenge: challenge(), passkeys: false)
+        // Opened on the app: Back leaves the sign-in, and picking nothing changes that.
+        #expect(!step.picked)
+        step.choose(.totp)
+        #expect(!step.picked)
+        // A backup code, then the app again, each picked in the list: Back is the list, never the password.
+        step.choose(.backup)
+        step.choose(.totp)
+        #expect(step.shown == .totp && step.picked)
+        // The list is as it was then: opened over the backup code, with the app among the others.
+        step.unpick()
+        #expect(step.shown == .backup && step.others == [.totp, .phrase] && step.picked)
+        // A third way is picked over the second, and its list is the second's.
+        step.choose(.phrase)
+        step.unpick()
+        #expect(step.shown == .backup)
+        step.unpick()
+        #expect(step.shown == .totp && !step.picked)
+    }
+
+    @Test func backPassesOverAWayThatIsNoLongerOffered() {
+        // The app, a backup code, the phrase; then the budget the two codes share is spent: there is no list to go back to.
+        var step = SignInStep(challenge: challenge(), passkeys: false)
+        step.choose(.backup)
+        step.choose(.phrase)
+        #expect(step.failed(StepError.refused(.limited, "Too many wrong codes."), tried: .backup, answer: nil) == nil)
+        #expect(step.shown == .phrase && !step.picked)
+        // Only the server's check of backup codes is gone: Back passes them over, to the list over the app.
+        var other = SignInStep(challenge: challenge(), passkeys: false)
+        other.choose(.backup)
+        other.choose(.phrase)
+        #expect(other.failed(StepError.refused(.unavailable, "Unavailable."), tried: .backup, answer: nil) == nil)
+        #expect(other.shown == .phrase && other.picked)
+        other.unpick()
+        #expect(other.shown == .totp && !other.picked)
+    }
+
+    @Test func aSlowRefusalEmptiesOnlyTheCodeThatWasSent() throws {
+        let said = "That code didn’t work. Codes change every 30 seconds."
+        var step = SignInStep(challenge: challenge(), passkeys: false)
+        let whole = step.typed(code: "123456")
+        #expect(whole)
+        guard case .ready(let sent)? = step.press() else { Issue.record("nothing was sent"); return }
+        // Still in its field: of no more use.
+        var still = step
+        #expect(still.failed(StepError.refused(.wrong, said), tried: .totp, answer: sent) == nil)
+        #expect(still.draft.totp == "" && still.fieldError == said && still.refusals == 1)
+        // The Mac's field takes the next code while the answer is on its way: that one was not refused.
+        step.draft.totp = "654321"
+        #expect(step.failed(StepError.refused(.wrong, said), tried: .totp, answer: sent) == nil)
+        #expect(step.draft.totp == "654321" && step.fieldError == said)
+    }
+
+    @Test func settingUpAnAppOnlyAWrongCodeIsTypedAnew() {
+        #expect(AppCodeOutcome.after(StepError.refused(.wrong, "That code didn’t work.")) == .wrong("That code didn’t work."))
+        // The address asked to wait, or a server that cannot check codes now: the code was never looked at.
+        #expect(AppCodeOutcome.after(StepError.refused(.busy, "Too many attempts.")) == .failed("Too many attempts."))
+        #expect(AppCodeOutcome.after(StepError.refused(.unavailable, "Unavailable.")) == .failed("Unavailable."))
+        #expect(AppCodeOutcome.after(StepError.lost(StepWords.lostAppAdded)) == .failed(StepWords.lostAppAdded))
+        // The set-up ran out: its key is over, and the code with it.
+        #expect(AppCodeOutcome.after(TwoStep.SetupTimedOut(message: "This setup timed out.")) == .over("This setup timed out."))
+        #expect(AppCodeOutcome.after(CancellationError()) == nil)
+    }
+
     /* The Mac's box hides the phrase as a password is hidden: what is said beside it must not show a word of it. */
     @Test func besideAHiddenBoxAWrongWordIsSaidByItsPlace() {
         var step = SignInStep(challenge: challenge([.phrase]), passkeys: false)
@@ -293,6 +358,9 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         step.draft.totp = "123456"
         #expect(step.failed(StepError.refused(.wrong, "That code didn’t work. Codes change every 30 seconds.")) == .again)
         #expect(step.problem == "That code didn’t work. Codes change every 30 seconds.")
+        // The code is spent: the next one is typed from the first cell.
+        #expect(step.draft.totp == "")
+        step.draft.totp = "123456"
         #expect(step.failed(StepError.refused(.expired, "This confirmation timed out. Start again.")) == .renew)
         #expect(step.error == "This confirmation timed out. Start again.")
         var next = challenge()
@@ -824,23 +892,27 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         }
     }
 
-    @Test func theLineUnderRemoveMyOtherDevicesNeverNeedsACount() {
-        // The box is there whatever the device list said: unknown or none, the line still says what ticking does.
-        let general = "They’ll need to sign in again."
-        #expect(TotpEnrolment.othersLine(nil) == general)
-        #expect(TotpEnrolment.othersLine(0) == general)
-        #expect(TotpEnrolment.othersLine(1) == "One other device will need to sign in again.")
-        #expect(TotpEnrolment.othersLine(3) == "3 other devices will need to sign in again.")
+    @Test func theOfferToRemoveOtherDevicesCountsThemAndGoesOnlyWhenThereAreNone() {
+        // The list didn't load: the offer stays, without a number.
+        let unread = OthersOffer(listed: nil)
+        #expect(unread.shown && unread.title == "Remove my other devices" && unread.note == "They sign in once more, with the new step.")
+        #expect(!OthersOffer(listed: 0).shown)
+        #expect(OthersOffer(listed: 1).title == "Remove my other device" && OthersOffer(listed: 1).note == "It signs in once more, with the new step.")
+        #expect(OthersOffer(listed: 3).title == "Remove my 3 other devices")
+        // The one that approves stays: it is never counted, and with nothing but it there is no offer.
+        let kept = OthersOffer(listed: 3, keepsApprover: true)
+        #expect(kept.title == "Remove my 2 other devices" && kept.note == "They sign in once more, with the new step. The one that approves stays signed in.")
+        #expect(!OthersOffer(listed: 1, keepsApprover: true).shown && OthersOffer(listed: nil, keepsApprover: true).shown)
     }
 
     @Test func theCodesLeftSayWhenToMakeMore() throws {
         func status(_ left: Int) throws -> TwoStepStatus {
             try #require(TwoStepStatus(["on": true, "methods": [["id": "m", "kind": "totp", "name": NSNull(), "createdAt": "2026-11-12T09:30:00.000Z", "lastUsedAt": NSNull(), "synced": false]], "backupCodesLeft": left, "totpFrozen": false]))
         }
-        #expect(try status(10).codesLeft == "10 of 10 left")
-        #expect(try status(3).codesLeft == "3 of 10 left")
-        #expect(try status(2).codesLeft == "2 of 10 left")
-        #expect(try status(1).codesLeft == "1 of 10 left")
+        #expect(try status(10).codesLeft == "10 left")
+        #expect(try status(3).codesLeft == "3 left")
+        #expect(try status(2).codesLeft == "2 left")
+        #expect(try status(1).codesLeft == "1 left")
         #expect(try status(0).codesLeft == "None left")
         // Two or fewer are a warning; three are not.
         #expect(try !status(10).codesLow && !status(3).codesLow)
