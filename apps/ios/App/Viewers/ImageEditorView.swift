@@ -189,7 +189,7 @@ struct ImageEditorScreen: View {
         }
         .confirmationDialog(asking.map { ImageEditing.askTitle($0.reason) } ?? "", isPresented: $choosingSave, titleVisibility: .visible,
                             presenting: asking) { question in
-            Button(ImageEditing.saveNewFile) { asking = nil; begin { await saveNewFile(mark: ImageEditing.mark(question.reason)) } }
+            Button(ImageEditing.saveNewFile) { asking = nil; begin { await saveNewFile(mark: ImageEditing.mark(question.reason), mine: false) } }
             if question.mayReplace {
                 Button(ImageEditing.replaceAndDelete, role: .destructive) { asking = nil; begin { await replace(question) } }
             }
@@ -285,10 +285,10 @@ struct ImageEditorScreen: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button { save() } label: {
-                    if busy { ProgressView() } else { HeaderWord(text: toMine ? EditorWords.toMine : EditorWords.save) }
+                    if busy { ProgressView() } else { HeaderWord(text: saveWord) }
                 }
                 .disabled(!edited || busy || cropping)
-                .accessibilityLabel(busy ? EditorWords.saving : toMine ? EditorWords.toMine : EditorWords.save)
+                .accessibilityLabel(busy ? EditorWords.saving : saveWord)
             }
             ToolbarItemGroup(placement: .bottomBar) {
                 if let crop {
@@ -647,6 +647,7 @@ struct ImageEditorScreen: View {
 
     /* Save makes a new file at the top of the person's own files, as the text editor's does then. */
     private var toMine: Bool { refused || accessEnded != nil }
+    private var saveWord: String { toMine ? EditorWords.toMine : EditorWords.save }
 
     private func stillOn(_ token: EditSession<Vault>.Token) -> Bool { session.live(token, current: store.vault) }
 
