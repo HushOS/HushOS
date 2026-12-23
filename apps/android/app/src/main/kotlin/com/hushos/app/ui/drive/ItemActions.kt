@@ -498,6 +498,9 @@ private fun MovePickerSheet(model: DriveViewModel, state: DriveState, items: Lis
     val placeCount = (if (inShare) 0 else 1) + families.size + editable.size
     val folders = if (here == null) emptyList() else (folderId?.let { state.folders[it] }?.filter { it.isFolder && it.id !in excluded } ?: emptyList())
     val already = folderId != null && items.all { it.node.parentId == folderId }
+    // The folder shown couldn't be loaded: nothing is moved into it until it is.
+    val waits = state.unloaded && here?.workspaceId.equals(own, ignoreCase = true)
+    val notLoaded = folderId != null && !state.folders.containsKey(folderId) && (waits || folderId in state.failedFolders)
     val destination = here?.workspaceId
     val across = destination != null && !destination.equals(source, ignoreCase = true)
     // Into or out of someone's share nothing moves across drives.
@@ -554,7 +557,7 @@ private fun MovePickerSheet(model: DriveViewModel, state: DriveState, items: Lis
                             trail = listOf(Place(root.id, root.name, root.node.workspaceId))
                         }
                     }
-                } else if (state.unloaded && here.workspaceId.equals(own, ignoreCase = true) && !state.folders.containsKey(here.id)) {
+                } else if (waits && !state.folders.containsKey(here.id)) {
                     UnloadedState(Modifier.padding(vertical = AlpineSpace.S6), again = model::loadAgain)
                 } else if (folderId != null && !state.folders.containsKey(folderId)) {
                     Box(Modifier.fillMaxWidth().padding(AlpineSpace.S8), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -573,7 +576,7 @@ private fun MovePickerSheet(model: DriveViewModel, state: DriveState, items: Lis
                 if (across && !refused) Text("Only the current version of each file moves. Earlier versions are deleted.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
                     textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                 Button(
-                    enabled = folderId != null && !already && !refused && taken,
+                    enabled = folderId != null && !already && !refused && taken && !notLoaded,
                     // Asked again as it is pressed: what went since isn't moved, nor what may no longer be changed here.
                     onClick = {
                         val moving = standing(items, model::isGone) { model.itemIn(it.node.workspaceId, it.id) }.filter { capabilitiesOf(model, state, it).change }

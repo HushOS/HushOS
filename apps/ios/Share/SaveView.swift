@@ -115,6 +115,7 @@ private struct FolderPicker: View {
     let here: Places.Folder
     @Binding var path: [Places.Folder]
     @State private var folders: Result<[Opened], Error>?
+    private var failed: Bool { if case .failure = folders { true } else { false } }
 
     var body: some View {
         List {
@@ -155,6 +156,7 @@ private struct FolderPicker: View {
                 path = []
             } label: { Text("Save here").frame(maxWidth: .infinity) }
                 .buttonStyle(PrimaryCapsuleStyle())
+                .disabled(failed)
                 .padding(Alpine.Space.s6)
                 .background(Alpine.ground)
         }
