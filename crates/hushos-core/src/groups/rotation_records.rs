@@ -476,13 +476,11 @@ pub(crate) fn reseal_grants(
 pub(crate) struct OldKeys<'a> {
     pub(crate) present: Option<&'a [u8]>,
     pub(crate) former: Vec<&'a [u8]>,
-    /* It opened only with its folder's present key: nothing is carried for it, and no other key of it counts. */
-    pub(crate) relabeled: bool,
 }
 
 impl<'a> OldKeys<'a> {
     pub(crate) fn only(present: &'a [u8]) -> Self {
-        OldKeys { present: Some(present), former: vec![], relabeled: false }
+        OldKeys { present: Some(present), former: vec![] }
     }
 
     /* What `open` makes of the first key it takes, or its refusal of the first one tried. */
@@ -825,7 +823,6 @@ pub(crate) fn rekey_past(
     let Some(history) = &node.history else { return Ok(None) };
     // Asked for with nobody to judge it by: the app says who first (use_past_signers).
     let closers = closers.ok_or_else(|| input("Unsupported item."))?;
-    let kept = kept.filter(|_| !old.relabeled);
     let goes_back = due.is_some_and(|due| due.key.is_some());
     let right = kept.filter(|_| !goes_back).and_then(|kept| kept.called_right(&node.node_id));
     let secret = |key: &[u8]| -> Secret { Zeroizing::new(key.to_vec()) };

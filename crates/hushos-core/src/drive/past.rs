@@ -750,3 +750,29 @@ pub fn version_restore(
     let signature = version_reseal_sign(signing_seed.to_vec(), restore_as, statement, envelope.clone())?;
     Ok(RestoredVersion { envelope, signature, key_id: key_id_of(&node_key)? })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::primitives::bytes::encode;
+    use serde_json::json;
+
+    #[test]
+    fn a_page_with_more_past_keys_than_a_change_may_carry_is_refused() {
+        let read = |many: usize| {
+            let entry = |n: usize| {
+                let mut id = [0; KEY_ID_BYTES];
+                id[..8].copy_from_slice(&n.to_be_bytes());
+                json!({
+                    "keyId": encode(&id), "keyEnvelope": null, "keyEpoch": 1, "ofEpoch": null, "waits": true,
+                    "listed": "", "signerId": "", "signerKeyVersion": 1, "signature": encode(&[0; 64]), "rest": "",
+                })
+            };
+            let entries: Vec<_> = (0..many).map(entry).collect();
+            let page = json!({ "entries": entries, "kept": [], "versions": [] });
+            serde_json::from_value::<PastPage>(page).unwrap().read(|_| None).map(|past| past.entries.len())
+        };
+        assert_eq!(read(MOST).unwrap(), MOST);
+        assert!(read(MOST + 1).is_err());
+    }
+}

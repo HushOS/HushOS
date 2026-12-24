@@ -191,9 +191,7 @@ impl Judge {
     pub(crate) fn prior_of(verdict: &RecordVerdict) -> Option<Integrity> {
         let said = match verdict {
             RecordVerdict::Signed { verdict } => verdict.verdict,
-            RecordVerdict::Rekeyed { verdict } if verdict.bound == Some(false) => {
-                return Some(Integrity::Resealed);
-            }
+            // An origin that doesn't bind reads as a bad signature, so nobody is vouched for by it.
             RecordVerdict::Rekeyed { verdict } => verdict.origin.verdict,
         };
         copy_prior(said).ok()

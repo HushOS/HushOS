@@ -722,6 +722,14 @@ await add('an earlier version under a past key, sealed there as it was', async (
         change: page(item, await closed(drive, item, mid), [first]),
     };
 });
+await add('the same, though a key change marked it as opening with nothing', async (drive) => {
+    const { item, first, mid } = await aPast(drive);
+    first.unopened = true;
+    return {
+        expected: [{ item, verdict: confirm }],
+        change: page(item, await closed(drive, item, mid), [first]),
+    };
+});
 await add('another record that opens there, in an earlier version’s place', async (drive) => {
     const { item, first } = await aFile(drive);
     const { key: before } = item;

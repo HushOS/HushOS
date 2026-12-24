@@ -689,6 +689,26 @@ ring(
     },
 );
 ring(
+    'the same for one that came without its entry: not the list served with it',
+    {
+        history: { entries: [past(older, null, { closed: closed(lateList) })] },
+        back: {
+            ...nothing,
+            versions: [],
+            keys: { [old.id]: held(old) },
+            entries: { [older.id]: holds(older, { list: olderList.digest, reserved: RESERVED }) },
+        },
+    },
+    {
+        entries: [
+            {
+                keyId: older.id,
+                holds: holds(older, { list: olderList.digest, reserved: RESERVED }),
+            },
+        ],
+    },
+);
+ring(
     'a list that is made again is signed for this device, and its entry names it',
     {
         history: { entries: [past(older, entry(older, own, { list: b64(seed('another')) }))] },

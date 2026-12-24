@@ -1422,10 +1422,8 @@ impl State {
         // The node's records, re-keyed before anything is held: a failure leaves no pending key.
         let former =
             kept.into_iter().flat_map(|kept| kept.had(&node.node_id, node.key_epoch)).map(|key| &key[..]);
-        let result = rekey(
-            &OldKeys { present: old.as_ref().map(|key| &key[..]), former: former.collect(), relabeled },
-            &fresh,
-        )?;
+        let result =
+            rekey(&OldKeys { present: old.as_ref().map(|key| &key[..]), former: former.collect() }, &fresh)?;
         // As it should have been wrapped, where the folder's key at the epoch it names is held: a device
         // that resumes the walk opens what is still under this key with it.
         let corrected_prev = old.as_ref().filter(|_| relabeled).and_then(|old| {

@@ -4,13 +4,14 @@
 use super::*;
 use crate::drive::history::{
     history_entry_open, history_entry_seal, history_sign_list, HistoryCloses, HistoryEntry,
-    HistoryEntryContext, HistoryList,
+    HistoryEntryContext, HistoryList, ListSigner,
 };
 use crate::drive::past::{Listed, PastKey, VersionRead, VersionToRead};
 use crate::drive::replaced::{ReplacedAnswer, ReplacedVerdict};
 use crate::drive::ring::{
     digest_of, line_of, EndingKey, FileHistory, FileHistoryBefore, PastKeyClosed, PastKeyEntry, PastKeyRing,
 };
+use crate::groups::group_verdicts::Judge;
 use crate::groups::replaced_look::ReplacedLook;
 use crate::history_key_id;
 use crate::primitives::bytes::encode;
@@ -165,6 +166,15 @@ fn what_one_member_s_walk_closes_another_reads_with_its_writer() {
     assert_eq!((found.listed, found.confirmed, found.restore_as), (Some(Listed::Unchecked), false, None));
     assert!(found.content.is_some());
 
+    // Whoever closed it has had new keys since: their own list still counts.
+    let mut renewed = f.reader(1);
+    let current = std::mem::replace(&mut renewed.keys.current, f.keys(2).current);
+    renewed.keys.retired.push(current);
+    let own = reading_ledger(&f, &rotated, 3, 1);
+    own.open_account(f.id(1), renewed.keys.current.clone(), vec![9; 32]).unwrap();
+    let found = own.version_read(GROUP.into(), renewed, f.writers(), served.clone(), 3, None).unwrap();
+    assert_eq!(found.listed, Some(Listed::Listed));
+
     // The present version is under the file's own key: no list is asked for.
     let present = VersionToRead {
         version: RotatingVersion {
@@ -314,6 +324,11 @@ fn a_manager_s_walk_signs_a_list_again_that_leaves_a_version_out() {
     }];
     let history = FileHistory { entries, ..FileHistory::default() };
     let work = RotatingNode { history: Some(history), ..now };
+    // Nor in a change that carries no past keys: nothing of them is said to have gone back.
+    let alone = RotatingNode { history: None, ..work.clone() };
+    let alone = ledger.rotate_node(AREA.into(), alone, 3, f.seed(1)).unwrap();
+    assert!(alone.ring.is_none() && !alone.past_from_replaced);
+    ledger.rotate_drop(AREA.into(), vec![node(FILE)]);
     // Only for the item as it was compared: another change number carries what is there.
     let later = RotatingNode { change_seq: Some(AT + 1), ..work.clone() };
     let as_it_was = ledger.rotate_node(AREA.into(), later, 3, f.seed(1)).unwrap();
@@ -463,6 +478,139 @@ fn a_key_that_goes_back_goes_with_the_past_of_before_the_change() {
         assert_eq!(holds(&rotated, &HAD, &f).unwrap().list, Some(of_had));
         ledger.rotate_drop(AREA.into(), vec![node(FILE)]);
     }
+}
+
+#[test]
+fn a_key_and_what_a_comparison_found_of_the_past_keys_go_back_together() {
+    let f = family();
+    // Person 2's batch left the file a key nobody has, and the entry of its first key under that.
+    let (under_first, digest) = closed(&f, &FIRST, &[], 2);
+    let of_first = entry(&FIRST, &HAD, 1, Some(digest.clone()));
+    let before = file_node(&f, &HAD, 1, 2, Some(2));
+    let mut now = RotatingNode { key_epoch: 2, key_envelope: vec![7; 72], ..before.clone() };
+    now.metadata_envelope = vec![7; before.metadata_envelope.len()];
+    now.change_seq = Some(AT);
+    let page = json!({
+        "entries": [{
+            "keyId": encode(&id_of(&FIRST)), "keyEnvelope": encode(&vec![7; of_first.len()]), "keyEpoch": 2,
+            "ofEpoch": 1, "waits": false, "listed": "", "signerId": f.id(2), "signerKeyVersion": 1,
+            "signature": encode(&under_first.signature), "rest": "",
+        }],
+        "kept": [{
+            "keyId": encode(&id_of(&FIRST)), "keyEnvelope": encode(&of_first), "keyEpoch": 1, "since": false,
+        }],
+        "versions": [],
+    });
+    let name = json!({
+        "metadataVersion": 1, "versionId": null, "keyEpoch": 1,
+        "envelope": encode(&before.metadata_envelope), "replacedBy": [{ "id": f.id(2), "name": "Bob" }],
+        "signer": { "id": f.id(2), "name": "Bob" },
+        "signature": before.metadata_signature.as_deref().map(encode), "rekey": null,
+    });
+    let ledger = ready(&f, 1);
+    let verdict = judged(&f, &ledger, (&now, &before), &[], json!([name]), page);
+    assert!(matches!(verdict.answer, ReplacedAnswer::PutBack { key: true, .. }), "{verdict:?}");
+    assert!(verdict.past);
+
+    let first = |key_envelope: Vec<u8>, key_epoch: u64| PastKeyEntry {
+        key_id: id_of(&FIRST),
+        key_envelope: Some(key_envelope),
+        key_epoch,
+        of_epoch: Some(1),
+        closed: Some(under_first.clone()),
+    };
+    // What was found stands for the entries as they are, so those of before aren't taken as well.
+    let history = FileHistory {
+        entries: vec![first(vec![7; of_first.len()], 2)],
+        before: Some(FileHistoryBefore { entries: vec![first(of_first, 1)], open: vec![], key_epoch: 1 }),
+        ..FileHistory::default()
+    };
+    let work = RotatingNode { history: Some(history), ..now };
+    let rotated = ledger.rotate_node(AREA.into(), work, 3, f.seed(1)).unwrap();
+    assert!(rotated.past_from_replaced && !rotated.ring.as_ref().unwrap().from_before);
+    let of_first = holds(&rotated, &FIRST, &f).unwrap();
+    assert_eq!((of_first.key.to_vec(), of_first.list), (FIRST.to_vec(), Some(digest)));
+}
+
+#[test]
+fn a_list_no_entry_names_is_taken_in_a_comparison_only_from_a_member_of_now() {
+    let f = family();
+    let earlier = version_by(&f, 1, &FIRST, Some(4));
+    let mut now = file(&f);
+    now.change_seq = Some(AT);
+    let was = file_node(&f, &FIRST, 1, 2, Some(2));
+    // The first key was closed by a device that didn't have it, with all there is on the list.
+    let made = |by: usize| {
+        let (closed, digest) = closed(&f, &FIRST, &line(&earlier), by);
+        let page = json!({
+            "entries": [{
+                "keyId": encode(&id_of(&FIRST)), "keyEnvelope": null, "keyEpoch": 2, "ofEpoch": 1,
+                "waits": true, "listed": encode(&closed.listed), "signerId": f.id(by), "signerKeyVersion": 1,
+                "signature": encode(&closed.signature), "rest": "",
+            }],
+            "kept": [],
+            "versions": [{ "id": version_id(1), "keyId": encode(&id_of(&FIRST)) }],
+        });
+        let ledger = ready(&f, 1);
+        let rows = [row(&f, &now.versions[0], false), row(&f, &earlier, true)];
+        assert!(judged(&f, &ledger, (&now, &was), &rows, json!([]), page).past);
+        let entries = vec![PastKeyEntry {
+            key_id: id_of(&FIRST),
+            key_envelope: None,
+            key_epoch: 2,
+            of_epoch: Some(1),
+            closed: Some(closed),
+        }];
+        let history = FileHistory { entries, ..FileHistory::default() };
+        let work = RotatingNode { history: Some(history), ..now.clone() };
+        let rotated = ledger.rotate_node(AREA.into(), work, 3, f.seed(1)).unwrap();
+        let closes = rotated.ring.as_ref().unwrap().closes.len();
+        (closes, holds(&rotated, &FIRST, &f).unwrap().list == Some(digest))
+    };
+    assert_eq!(made(2), (0, true));
+    // Person 3 has left: this device signs what it found under the key itself.
+    assert_eq!(made(3), (1, false));
+}
+
+#[test]
+fn a_file_served_with_a_past_key_as_its_own_ends_the_one_a_look_called_right() {
+    let f = family();
+    let own = file(&f);
+    let swapped =
+        RotatingNode { key_envelope: file_node(&f, &FIRST, 2, 2, Some(2)).key_envelope, ..own.clone() };
+    let ledger = ready(&f, 1);
+    let kept = ledger.judge_kept(AREA.into(), kept_page(&f, &swapped, &[&own]), None).unwrap();
+    let entries = vec![PastKeyEntry {
+        key_id: id_of(&FIRST),
+        key_envelope: Some(entry(&FIRST, &NOW, 2, None)),
+        key_epoch: 2,
+        of_epoch: Some(1),
+        closed: None,
+    }];
+    let unnamed = vec![version_by(&f, 1, &NOW, Some(2))];
+    let history = FileHistory { entries, unnamed, ..FileHistory::default() };
+    let work = RotatingNode { history: Some(history), ..swapped };
+    let walker = f.people[0].keys.clone();
+    let rotated = ledger.rotate_node_with_kept(AREA.into(), work, 3, walker, None, kept).unwrap().node;
+    let ring = rotated.ring.clone().unwrap();
+    assert!(crate::past_keys_whole(ring.clone()));
+    assert_eq!(ring.closes.iter().map(|close| &close.key_id).collect::<Vec<_>>(), [&id_of(&NOW)]);
+    assert_eq!(holds(&rotated, &FIRST, &f).unwrap().key.to_vec(), FIRST);
+}
+
+#[test]
+fn nothing_is_told_of_who_closed_a_key_while_the_family_s_list_can_t_be_read() {
+    let f = family();
+    let judge = |reading: GroupReading| {
+        Judge::new(GROUP.into(), AREA.into(), reading, HashMap::new(), f.reader(1), f.writers(), None)
+    };
+    let of = |judge: Judge, by: usize| judge.list_signer(&f.id(by));
+    // They may be on it: nobody is said to have no say.
+    assert_eq!(of(judge(GroupReading::Unavailable), 2), ListSigner::Unchecked);
+    let stranger = "0f0f0f0f-0000-4000-8000-0000000000ff";
+    assert_eq!(judge(GroupReading::Unavailable).list_signer(stranger), ListSigner::Unchecked);
+    // This account's own keys are known all the same.
+    assert!(matches!(of(judge(GroupReading::Unavailable), 1), ListSigner::Known { links_loaded: true, .. }));
 }
 
 #[test]

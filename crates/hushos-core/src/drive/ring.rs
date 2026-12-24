@@ -876,16 +876,16 @@ mod tests {
         assert!(version_restore(marked, third.into(), id(6), Integrity::Resealed, seed).is_err());
     }
 
-    /* A look at the file, which has `present` at epoch 2, with one more key kept of it. */
-    fn looked(present: &[u8], name: &[u8], (epoch, key): (u64, &[u8])) -> Arc<KeptKeys> {
+    /* A look at the file in `drive`, which has `present` at epoch 2, with one more key kept of it. */
+    fn looked_in(drive: &str, present: &[u8], name: &[u8], (epoch, key): (u64, &[u8])) -> Arc<KeptKeys> {
         use crate::primitives::bytes::encode;
         use serde_json::json;
         let workspace = random(32);
         let wrap = |epoch: u64, key: &[u8]| {
             let context = crate::NodeKeyContext {
-                workspace_id: DRIVE.into(),
+                workspace_id: drive.into(),
                 node_id: FILE.into(),
-                parent_id: DRIVE.into(),
+                parent_id: drive.into(),
                 parent_key_epoch: 1,
                 key_epoch: epoch,
             };
@@ -898,7 +898,7 @@ mod tests {
             "metadataSigner": null, "trashedAt": null, "changeSeq": 7, "envelopeSuite": 1,
         });
         let kept = json!({
-            "keyEpoch": epoch, "keyEnvelope": wrap(epoch, key), "parentId": DRIVE, "parentKeyEpoch": 1,
+            "keyEpoch": epoch, "keyEnvelope": wrap(epoch, key), "parentId": drive, "parentKeyEpoch": 1,
             "replacedBy": null,
         });
         let page = json!({
@@ -906,7 +906,11 @@ mod tests {
             "above": [], "steps": [], "cut": false,
         });
         let held = vec![crate::KeptWorkspaceKey { version: 1, key: workspace.clone().into() }];
-        crate::judge_kept(DRIVE.into(), held, page.to_string(), None).unwrap()
+        crate::judge_kept(drive.into(), held, page.to_string(), None).unwrap()
+    }
+
+    fn looked(present: &[u8], name: &[u8], kept: (u64, &[u8])) -> Arc<KeptKeys> {
+        looked_in(DRIVE, present, name, kept)
     }
 
     #[test]
@@ -951,8 +955,18 @@ mod tests {
             assert_eq!(made.named[0].key, Some(NamedKey { id: key_id_of(&own).unwrap(), epoch: 2 }));
             assert_eq!(made.closes[0].key_id, key_id_of(&own).unwrap());
         }
-        let nothing = PastKeysChange { old_key: None, ..served };
-        assert!(rotate_past_keys(nothing, owner(&keys), walker).is_err());
+        let nothing = PastKeysChange { old_key: None, ..served.clone() };
+        assert!(rotate_past_keys(nothing, owner(&keys), walker.clone()).is_err());
+
+        // Saved since by a device that had the one served, before anything said that it is a past key.
+        let since = version(4, &past, &walker.signing_seed);
+        let history = FileHistory { unnamed: vec![since], ..FileHistory::default() };
+        // Served already when the look came, or only since.
+        for kept in [kept, looked(&random(32), &name, (2, &own))] {
+            let made = PastKeysChange { history: history.clone(), kept: vec![kept], ..served.clone() };
+            let made = rotate_past_keys(made, owner(&keys), walker.clone()).unwrap();
+            assert_eq!(made.named[0].key, Some(NamedKey { id: key_id_of(&past).unwrap(), epoch: 2 }));
+        }
     }
 
     #[test]
@@ -965,12 +979,19 @@ mod tests {
         let alone = change(&second, 2, &third, history);
         let made = rotate_past_keys(alone.clone(), owner(&keys), walker.clone()).unwrap();
         assert!(made.named[0].key.is_none() && !past_keys_whole(made));
-        let with_kept = PastKeysChange { kept: vec![kept], ..alone.clone() };
-        let made = rotate_past_keys(with_kept.clone(), owner(&keys), walker.clone()).unwrap();
+        let with_kept = PastKeysChange { kept: vec![kept.clone()], ..alone.clone() };
+        let made = rotate_past_keys(with_kept, owner(&keys), walker.clone()).unwrap();
         assert!(past_keys_whole(made.clone()));
         assert_eq!(made.named[0].key, Some(NamedKey { id: key_id_of(&first).unwrap(), epoch: 1 }));
+        // No look called another right, and the caller has no key that opens: the one the looks have at its epoch ends.
+        let own = version(2, &second, &walker.signing_seed);
+        let history = FileHistory { unnamed: vec![own], ..FileHistory::default() };
+        let shut = PastKeysChange { old_key: None, kept: vec![kept.clone()], history, ..alone.clone() };
+        let made = rotate_past_keys(shut, owner(&keys), walker.clone()).unwrap();
+        assert_eq!(made.closes[0].key_id, key_id_of(&second).unwrap());
         // The keys of another drive are none of this one's.
-        let other = PastKeysChange { workspace_id: id(8), ..with_kept };
+        let of_another = looked_in(&id(8), &second, &[7; 60], (1, &first));
+        let other = PastKeysChange { kept: vec![of_another], ..alone };
         assert!(rotate_past_keys(other, owner(&keys), walker).unwrap().named[0].key.is_none());
     }
 
