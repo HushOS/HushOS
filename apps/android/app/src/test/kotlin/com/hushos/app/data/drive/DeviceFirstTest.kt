@@ -846,7 +846,7 @@ class DeviceFirstTest {
         val a = server.folder(server.root, "A")
         val file = server.file(a, "old.txt", "1".toByteArray())
         val before = vault().also { it.buildCatalogue() }
-        val older = before.nodes.row(before.workspaceId, file)!!.node
+        val older = before.nodes.row(before.workspaceId, file)!!.node.whole()
         server.renameAs(file, "new.txt")
         lastStart()
         val vault = vault()

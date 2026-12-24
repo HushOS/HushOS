@@ -529,4 +529,29 @@ class AreaIndexTest {
         assertEquals(listOf(family.fileId), search(vault, "recipes").map { it.id })
         assertFalse("told again for nothing", vault.indexAreas(areas))
     }
+
+    /*
+     * A family file whose row can't be read back from this phone's copy is "Couldn't check", beside one that can and stays the
+     * family's. It is still found. Fails if it is judged as a record without a signature, or if it takes the other's verdict with it.
+     */
+    @Test
+    fun aFamilyFileThatCantBeReadBackCouldntBeChecked() {
+        val lease = server.file(family.rootId, "Lease.pdf", "lease".toByteArray())
+        val vault = indexed()
+        val rows = listOf(family.fileId, lease).map { vault.item(family.workspaceId, it)!!.node }
+        assertTrue("only their digests are held", rows.none { it.sealed.atHand })
+        assertTrue(vault.families.sync(family.summary) is FamilyState.Accepted)
+        fun judged() = vault.families.verdicts(rows, family.groupId)
+        assertEquals(listOf(null, null), judged().map { it.mark })
+        fun onDisk(sql: String) = android.database.sqlite.SQLiteDatabase
+            .openDatabase(app.getDatabasePath("mirror.db").path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use { it.execSQL(sql) }
+        onDisk("CREATE TABLE aside AS SELECT id, body FROM feed_rows")
+        onDisk("UPDATE feed_rows SET body = NULL WHERE id = '$lease'")
+        val (recipes, lost) = judged()
+        assertNull(recipes.mark)
+        assertEquals(com.hushos.app.data.families.FamilyVerdict.unchecked, lost)
+        assertEquals(listOf(lease), search(vault, "lease").map { it.id })
+        onDisk("UPDATE feed_rows SET body = (SELECT body FROM aside WHERE aside.id = feed_rows.id)")
+        assertEquals(listOf(null, null), judged().map { it.mark })
+    }
 }

@@ -85,6 +85,7 @@ import com.hushos.app.data.drive.openFromDevice
 import com.hushos.app.data.drive.openRecentFromDevice
 import com.hushos.app.data.drive.tagsFromDevice
 import com.hushos.app.data.drive.notReplaceableIn
+import com.hushos.app.data.drive.atHand
 import com.hushos.app.data.drive.requireAtHead
 import com.hushos.app.data.platform.WriteMarks
 import com.hushos.app.data.UploadOutput
@@ -801,6 +802,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         families.reset()
         addLinks.reset()
         trustJoins.clear()
+        forgetJudged()
         notices.clear()
         saidRemoved.clear()
         looseWaits.clear()
@@ -1188,6 +1190,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         families.reset()
         addLinks.reset()
         trustJoins.clear()
+        forgetJudged()
         notices.clear()
         link = null
         endArchive()
@@ -1541,6 +1544,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         families.reset()
         addLinks.reset()
         trustJoins.clear()
+        forgetJudged()
         notices.clear()
         endArchive()
         endTextEdit()
@@ -1657,6 +1661,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         families.reset()
         addLinks.reset()
         trustJoins.clear()
+        forgetJudged()
         notices.clear()
         link = null
         endArchive()
@@ -3520,9 +3525,27 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private val trustLoads = com.hushos.app.data.trust.TrustLoads()
 
     /* The mark's Try again. */
-    fun retryTrust() = viewModelScope.launch { refreshTrust() }
+    fun retryTrust() = viewModelScope.launch {
+        readBack.retry()
+        integrityTrust = null
+        refreshTrust()
+    }
 
-    private val integrity = java.util.concurrent.ConcurrentHashMap<String, java.util.Optional<com.hushos.app.data.trust.Unverified>>()
+    private val readBack = ReadBack(viewModelScope) { vault?.readRow(it) }
+
+    /* The session is over: nothing that was read back or judged of its rows stays. */
+    private fun forgetJudged() {
+        readBack.forget()
+        integrity = HashMap()
+        integrityBefore = HashMap()
+    }
+
+    /* A row in full, for what Info and the viewers say of who made it: null while its envelopes are read back. */
+    fun inFull(item: Opened): com.hushos.app.data.drive.NodeView? = readBack.of(item.node)
+
+    private var integrity = HashMap<List<Any?>, com.hushos.app.data.trust.Unverified?>()
+    /* As it was judged under the trusted keys before these: what a row shows while it is read back to be judged again. */
+    private var integrityBefore = HashMap<List<Any?>, com.hushos.app.data.trust.Unverified?>()
     private var integrityTrust: com.hushos.app.data.trust.TrustState? = null
 
     /*
@@ -3534,12 +3557,21 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // A family folder's item is judged by its family's member list (families.verdict), never by the personal trust set.
         if (families.isFamilyItem(item)) return null
         val trust = state.trust
-        if (integrityTrust !== trust) { integrity.clear(); integrityTrust = trust }
+        if (integrityTrust !== trust) {
+            if (integrity.isNotEmpty()) integrityBefore = integrity
+            integrity = HashMap()
+            integrityTrust = trust
+        }
         val node = item.node
         val version = node.currentVersion
-        val key = listOf(node.workspaceId, node.id, node.metadataVersion, node.metadataSigner?.id, node.metadataSignature, node.metadataEnvelope.hashCode(),
-            version?.id, version?.signer?.id, version?.signature).joinToString("|")
-        return integrity.getOrPut(key) { java.util.Optional.ofNullable(com.hushos.app.data.trust.markOf(node, trust)) }.orElse(null)
+        val key = listOf(node.workspaceId, node.id, node.metadataVersion, node.metadataSigner?.id, node.sealed.digest, version?.id, version?.signer?.id, version?.sealed?.digest)
+        if (key in integrity) return integrity[key]
+        // Only a check asks for its envelopes; without the trusted keys there is none.
+        val whole = if (trust is com.hushos.app.data.trust.TrustState.Ready) readBack.of(node) ?: return integrityBefore[key] else node
+        return com.hushos.app.data.trust.markOf(whole, trust).also {
+            // Not remembered of one that couldn't be read: a row the server served since says more.
+            if (whole === node || whole.atHand) integrity[key] = it
+        }
     }
 
     /* Whether a row carries a mark: its writer unverified by the personal trust set, or by its family's member list. */
@@ -3757,7 +3789,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun openWaiting(share: ShareView): Result<Unit> = act { it.openWaiting(share) }.also { trustMoved() }
 
     /* Info's "Added by" for an item whose writer was first seen and not checked; null otherwise. */
-    fun seenBy(item: Opened, state: DriveState): com.hushos.app.data.trust.SeenBy? = com.hushos.app.data.trust.seenByOf(item.node, state.trust)
+    fun seenBy(item: Opened, state: DriveState): com.hushos.app.data.trust.SeenBy? = inFull(item)?.let { com.hushos.app.data.trust.seenByOf(it, state.trust) }
 
     suspend fun shares(item: Opened): List<OwnedShare>? = io { it.shares(item) }
 
@@ -4131,6 +4163,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         families.reset()
         addLinks.reset()
         trustJoins.clear()
+        forgetJudged()
         notices.clear()
         endArchive()
         endExtract()

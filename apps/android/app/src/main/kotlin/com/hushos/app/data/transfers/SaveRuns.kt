@@ -1803,7 +1803,8 @@ class VaultSaveWriter(private val vault: Vault, private val epoch: SaveRunJourna
                 folder = TextEditing.held(openServed(folderRow), null, file, at).first
             }
             // Checked again as opened: opening may hand back a newer row this process holds (moved since), never the listing's.
-            row?.let { found = TextEditing.held(folder!!, openServed(it), file, at).second }
+            // In full, for the session it begins: a copy is signed as this row even once the file is at another version.
+            row?.let { found = TextEditing.held(folder!!, openServed(it), file, at).second?.let { item -> vault.inFull(item) } }
             after = if (found == null) page.nextCursor else null
         } while (after != null)
         return folder!! to found

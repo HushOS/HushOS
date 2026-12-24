@@ -1,5 +1,8 @@
 package com.hushos.app.data.vault
 
+import com.hushos.app.data.drive.light
+import com.hushos.app.data.drive.missed
+import com.hushos.app.data.drive.whole
 import android.os.Process
 import com.hushos.app.data.drive.NameOrder
 import com.hushos.app.data.drive.NodeView
@@ -54,7 +57,25 @@ internal fun Vault.openAll(rows: List<NodeView>, replace: Boolean, forget: Boole
     // A few thousand at a time: the lock is held to plan and file each, never for a whole tree. Each in the open turn, which a
     // rotation holds while it stages and commits keys (Vault.rotate): no key changes under a batch but a listing's or a
     // write's, which bring a newer row with it.
-    rows.chunked(BATCH_ROWS).flatMap { synchronized(openTurn) { openBatched(it, replace, forget, parallelism) } }
+    rows.chunked(BATCH_ROWS).flatMap { some -> synchronized(openTurn) { openRead(some, replace, forget, parallelism) } }
+
+/*
+ * With their envelopes read back first, in one go. Of a row that couldn't be, nothing new is known: what is held of it stays as it
+ * is, its key too, one never opened is filed as unread, and the next sync asks for it again (`rowsMissed`). A disk that fails is no
+ * such row, and ends the sync, which is then done again.
+ */
+private fun Vault.openRead(rows: List<NodeView>, replace: Boolean, forget: Boolean, parallelism: Int): List<Opened?> {
+    val whole = rows.whole(orFail = true)
+    val opened = openBatched(whole.filterNotNull(), replace, forget, parallelism).iterator()
+    return rows.zip(whole) { row, read ->
+        if (read != null) opened.next() else synchronized(this) {
+            synchronized(familyCopiesLock) {
+                missed(row)
+                nodes.row(row.workspaceId, row.id) ?: null.also { nodes.putUnread(row) }
+            }
+        }
+    }
+}
 
 /* The most rows a batch opens: as many as the iPhone's feed hands at once. */
 private const val BATCH_ROWS = 2_000
@@ -169,7 +190,7 @@ private fun Vault.file(rows: List<NodeView>, plan: Plan, outcomes: List<BatchOut
     }
 
 private fun Vault.keepOpened(row: NodeView, outcome: BatchOutcome.Opened): Opened? {
-    val result = oneCopy(Opened(row, outcome.metadata, outcome.contentSize?.toLong())).also(NameOrder::place)
+    val result = oneCopy(Opened(row.light(), outcome.metadata, outcome.contentSize?.toLong())).also(NameOrder::place)
     val before = (outcome.previous as? PreviousAfter.Set)?.let { it.previousEpoch to it.key }
     beforeKept?.invoke(row.workspaceId)
     // Under the lock a family's proof takes: a folder proven a family's since keeps nothing opened under this account's keys.

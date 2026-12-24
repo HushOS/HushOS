@@ -165,15 +165,28 @@ internal fun JSONObject.rowId(key: String): String = getString(key).also { if (!
 
 /* The Drive API's views, as the server returns them (packages/drive/src/api.ts). */
 data class VersionView(
-    val id: String, val objectId: String, val contentKeyEnvelope: String, val status: String,
-    val contentSuite: UInt, val chunkCount: Int, val contentNonce: String, val plaintextSize: String?,
-    /* The account that sealed the content-key envelope and its signature; null before signatures (and the signer on link routes). */
-    val signer: Signer? = null, val signature: String? = null,
+    val id: String, val objectId: String, val status: String,
+    val contentSuite: UInt, val chunkCount: Int, val plaintextSize: String?,
+    /* The account that sealed the content-key envelope; null before signatures, and on link routes. */
+    val signer: Signer?,
     /* Whether the store holds the version's bytes: `missing` when the server found them gone. */
-    val objectStatus: String? = null,
+    val objectStatus: String?,
     /* What it holds came through a link that lets people add files, and is still that. */
-    val byLink: Boolean = false,
+    val byLink: Boolean,
+    /* Its envelope, nonce and signature (null before signatures): its row's, when it came with one. */
+    val sealed: Sealed,
 ) {
+    constructor(
+        id: String, objectId: String, contentKeyEnvelope: String, status: String, contentSuite: UInt, chunkCount: Int, contentNonce: String, plaintextSize: String?,
+        signer: Signer? = null, signature: String? = null, objectStatus: String? = null, byLink: Boolean = false,
+    ) : this(id, objectId, status, contentSuite, chunkCount, plaintextSize, signer, objectStatus, byLink,
+        Sealed(SealedParts(contentKeyEnvelope = contentKeyEnvelope, contentNonce = contentNonce, contentSignature = signature)))
+
+    /* Each throws RowUnread where the row is only kept and can't be read back. */
+    val contentKeyEnvelope: String get() = sealed.parts.contentKeyEnvelope
+    val contentNonce: String get() = sealed.parts.contentNonce
+    val signature: String? get() = sealed.parts.contentSignature
+
     companion object {
         fun from(json: JSONObject) = VersionView(
             json.rowId("id"), json.getString("objectId"), json.getString("contentKeyEnvelope"), json.getString("status"),
@@ -212,23 +225,37 @@ data class PreviousKey(val envelope: String, val epoch: ULong, val parentEpoch: 
 }
 data class NodeView(
     val id: String, val workspaceId: String, val parentId: String?, val kind: String,
-    val keyEpoch: ULong, val parentKeyEpoch: ULong, val keyEnvelope: String,
-    val metadataVersion: ULong, val metadataEnvelope: String, val currentVersion: VersionView?,
-    val trashedAt: String?, val createdAt: String?, val updatedAt: String?, val changeSeq: Int? = null,
-    /* The row as the server sent it, for the mirror to keep byte for byte. */
-    val rawJson: String = "",
+    val keyEpoch: ULong, val parentKeyEpoch: ULong, val metadataVersion: ULong, val currentVersion: VersionView?,
+    val trashedAt: String?, val createdAt: String?, val updatedAt: String?, val changeSeq: Int?,
     /* How its key and metadata are sealed; rows from before servers said so are suite 1. */
-    val envelopeSuite: Int = ENVELOPE_SUITE,
-    /* Who wrote the metadata envelope and their signature; null before signatures (and the signer on link routes). */
-    val metadataSigner: Signer? = null, val metadataSignature: String? = null,
-    val previousKey: PreviousKey? = null,
+    val envelopeSuite: Int,
+    /* Who wrote the metadata envelope; null before signatures, and on link routes. */
+    val metadataSigner: Signer?,
     /*
      * A key change took the name along as it was, since nothing opened it; and one went by the item, since nothing opened its
      * key (docs/drive-design.md, "Items that don't open in a key change").
      */
-    val metadataUnopened: Boolean = false, val frozen: Boolean = false,
+    val metadataUnopened: Boolean, val frozen: Boolean,
+    /* Its JSON, envelopes and signatures, its version's too: here, or read back from the mirror when they are asked for. */
+    val sealed: Sealed,
 ) {
+    constructor(
+        id: String, workspaceId: String, parentId: String?, kind: String, keyEpoch: ULong, parentKeyEpoch: ULong, keyEnvelope: String,
+        metadataVersion: ULong, metadataEnvelope: String, currentVersion: VersionView?, trashedAt: String?, createdAt: String?, updatedAt: String?, changeSeq: Int? = null,
+        rawJson: String = "", envelopeSuite: Int = ENVELOPE_SUITE, metadataSigner: Signer? = null, metadataSignature: String? = null, previousKey: PreviousKey? = null,
+        metadataUnopened: Boolean = false, frozen: Boolean = false,
+    ) : this(id, workspaceId, parentId, kind, keyEpoch, parentKeyEpoch, metadataVersion, currentVersion, trashedAt, createdAt, updatedAt, changeSeq, envelopeSuite, metadataSigner,
+        metadataUnopened, frozen,
+        Sealed(SealedParts(rawJson, keyEnvelope, metadataEnvelope, metadataSignature, previousKey, currentVersion?.contentKeyEnvelope.orEmpty(), currentVersion?.contentNonce.orEmpty(), currentVersion?.signature)))
+
     val isFolder get() = kind == "folder"
+    /* Each throws RowUnread where the row is only kept and can't be read back. What asks for several rows' reads them first (`whole`). */
+    val rawJson: String get() = sealed.parts.json
+    val keyEnvelope: String get() = sealed.parts.keyEnvelope
+    val metadataEnvelope: String get() = sealed.parts.metadataEnvelope
+    val metadataSignature: String? get() = sealed.parts.metadataSignature
+    /* Its key from before a key change that reached it, while that change runs. */
+    val previousKey: PreviousKey? get() = sealed.parts.previousKey
 
     companion object {
         fun from(json: JSONObject) = NodeView(
@@ -244,7 +271,7 @@ data class NodeView(
             if (json.isNull("envelopeSuite")) ENVELOPE_SUITE else json.getInt("envelopeSuite"),
             Signer.from(json.optJSONObject("metadataSigner")), json.nullableString("metadataSignature"), PreviousKey.from(json),
             json.optBoolean("metadataUnopened"), json.optBoolean("frozen"),
-        )
+        ).let { row -> row.copy(currentVersion = row.currentVersion?.copy(sealed = row.sealed)) }
     }
 }
 
