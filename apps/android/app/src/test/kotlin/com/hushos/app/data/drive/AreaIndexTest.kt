@@ -1,5 +1,6 @@
 package com.hushos.app.data.drive
 
+import android.database.sqlite.SQLiteDatabase
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.freshMirror
@@ -396,6 +397,24 @@ class AreaIndexTest {
         sql(phone.vault, "DROP TRIGGER stuck")
         phone.sync.wipe(family.groupId)
         assertEquals(emptyList<String>(), phone.vault.familyMirror.workspaces())
+        assertNull(phone.records.read(family.member.id, family.groupId))
+    }
+
+    /* The same for the small pictures, which are in a database of their own. */
+    @Test
+    fun picturesTheDiskKeptAreDeletedByTheNextCheck() {
+        freshMirror()
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        phone.vault.thumbnails.keep("theirs", family.workspaceId, byteArrayOf(1))
+        val file = RuntimeEnvironment.getApplication().getDatabasePath(ThumbnailStore.NAME)
+        fun pictures(statement: String) = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { it.execSQL(statement) }
+        pictures("CREATE TRIGGER stuck BEFORE DELETE ON sealed BEGIN SELECT RAISE(ABORT, 'stuck'); END")
+        assertTrue(runCatching { phone.sync.wipe(family.groupId) }.isFailure)
+        assertEquals(listOf(family.workspaceId), phone.records.read(family.member.id, family.groupId)?.areas)
+        pictures("DROP TRIGGER stuck")
+        phone.sync.wipe(family.groupId)
+        assertNull(phone.vault.thumbnails.sealed("theirs"))
         assertNull(phone.records.read(family.member.id, family.groupId))
     }
 

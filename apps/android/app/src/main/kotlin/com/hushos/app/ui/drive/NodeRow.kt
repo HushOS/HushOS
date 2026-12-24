@@ -133,6 +133,12 @@ fun whenText(millis: Long?, time: Boolean = true): String? {
     }
 }
 
+/* Asks for the small picture `item` is drawn with, and again once some were let go of, maybe this one. */
+@Composable
+fun AskThumbnail(model: DriveViewModel, state: DriveState, item: Opened) {
+    LaunchedEffect(thumbnailKey(item), state.thumbnailsGone) { model.thumbnail(item) }
+}
+
 /*
  * One node in a list, as the board draws it: 56dp, a 36dp mark, the name, and a
  * line saying who can open it and when it changed. Selecting tints the row and
@@ -163,7 +169,7 @@ fun NodeRow(
     recent: Boolean = false,
 ) {
     val alpine = Alpine.colors
-    LaunchedEffect(thumbnailKey(item)) { model.thumbnail(item) }
+    AskThumbnail(model, state, item)
     val thumbnail = state.thumbnails[thumbnailKey(item)]
     val bitmap = remember(thumbnail) { thumbnail?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
     // Who can open it only when that differs from its folder: an item shared on its own. Otherwise the date, and a file's size.

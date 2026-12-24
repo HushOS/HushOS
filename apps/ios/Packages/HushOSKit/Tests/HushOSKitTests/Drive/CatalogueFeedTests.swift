@@ -2257,9 +2257,10 @@ extension OnFakeDrive {
         #expect(await (try launched(drive)).buildCatalogue())
         let disk = try #require(Mirror(url: drive.file))
         let gate = TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch())
-        for (id, whose) in [("own", own), ("family", family)] {
-            try disk.putThumbnail(id, of: whose, Data([1]), gate: gate, asked: disk.thumbnailsGone(of: whose))
-            try disk.putDocument(Mirror.tagsKey(whose), Data([2]), gate: gate)
+        let pictures = try #require(disk.thumbnails)
+        for (id, whose) in [("own", own), ("family", family), ("alone", "a drive with no rows")] {
+            try pictures.keep(id, of: whose, Data([1]), gate: gate, asked: pictures.letGoes)
+            if id != "alone" { try disk.putDocument(Mirror.tagsKey(whose), Data([2]), gate: gate) }
         }
         var other: OpaquePointer?
         #expect(sqlite3_open(drive.file.path, &other) == SQLITE_OK)
@@ -2275,9 +2276,10 @@ extension OnFakeDrive {
         answers(drive, refusedBy: "workspace")
         await #expect(throws: DriveAPIError.self) { _ = try await (try launched(drive)).loadWorkspace() }
         #expect(disk.workspaces() == [family], "the refused drive's rows are still on disk, or the family's went")
-        #expect(disk.thumbnail("own") == nil && disk.document(Mirror.tagsKey(own)) == nil)
+        #expect(pictures.sealed("own") == nil && disk.document(Mirror.tagsKey(own)) == nil)
+        #expect(pictures.sealed("alone") == nil, "only the pictures were kept, and they stayed")
         #expect(disk.shapes(family)?.rows.isEmpty == false)
-        #expect(disk.thumbnail("family") != nil && disk.document(Mirror.tagsKey(family)) != nil)
+        #expect(pictures.sealed("family") != nil && disk.document(Mirror.tagsKey(family)) != nil)
     }
 
     /*
@@ -2311,17 +2313,18 @@ extension OnFakeDrive {
         let (own, user) = (drive.feed.drive.workspace, drive.feed.drive.session.userId)
         let disk = try #require(Mirror(url: drive.file))
         let gate = TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch())
-        let (before, refusals) = (disk.thumbnailsGone(of: own), disk.driveRefusals)
-        try disk.putThumbnail("own", of: own, Data([1]), gate: gate, asked: before)
-        try disk.putThumbnail("family", of: "a family's", Data([2]), gate: gate, asked: disk.thumbnailsGone(of: "a family's"))
+        let pictures = try #require(disk.thumbnails)
+        let (before, refusals) = (pictures.letGoes, disk.driveRefusals)
+        try pictures.keep("own", of: own, Data([1]), gate: gate, asked: before)
+        try pictures.keep("family", of: "a family's", Data([2]), gate: gate, asked: before)
         try disk.putDriveDocument(Mirror.tagsKey(own), Data([3]), gate: gate, asked: refusals)
         try disk.putDocument(Mirror.tagsKey("a family's"), Data([4]), gate: gate)
         #expect(disk.forgetDrive(own, document: "workspace:\(user)"))
-        #expect(disk.thumbnail("own") == nil && disk.document(Mirror.tagsKey(own)) == nil)
-        #expect(disk.thumbnail("family") != nil && disk.document(Mirror.tagsKey("a family's")) != nil)
-        #expect(throws: CancellationError.self, "the picture is still shown") { try disk.putThumbnail("late", of: own, Data([5]), gate: gate, asked: before) }
+        #expect(pictures.sealed("own") == nil && disk.document(Mirror.tagsKey(own)) == nil)
+        #expect(pictures.sealed("family") != nil && disk.document(Mirror.tagsKey("a family's")) != nil)
+        try pictures.keep("late", of: own, Data([5]), gate: gate, asked: before)
         try? disk.putDriveDocument(Mirror.tagsKey(own), Data([6]), gate: gate, asked: refusals)
-        #expect(disk.thumbnail("late") == nil && disk.document(Mirror.tagsKey(own)) == nil)
+        #expect(pictures.sealed("late") == nil && disk.document(Mirror.tagsKey(own)) == nil)
     }
 
     /*

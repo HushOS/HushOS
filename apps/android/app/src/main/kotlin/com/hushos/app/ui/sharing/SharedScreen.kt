@@ -117,6 +117,7 @@ import com.hushos.app.ui.drive.SendCopy
 import com.hushos.app.ui.drive.SheetRow
 import com.hushos.app.ui.drive.mimeOf
 import com.hushos.app.ui.drive.FolderPlace
+import com.hushos.app.ui.drive.AskThumbnail
 import com.hushos.app.ui.drive.thumbnailKey
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.launch
@@ -492,7 +493,7 @@ private fun ReceivedRow(model: DriveViewModel, state: DriveState, mount: Vault.S
         }
         return
     }
-    LaunchedEffect(thumbnailKey(root)) { model.thumbnail(root) }
+    AskThumbnail(model, state, root)
     val thumbnail = state.thumbnails[thumbnailKey(root)]
     val bitmap = remember(thumbnail) { thumbnail?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
     Row(
@@ -527,7 +528,7 @@ private fun ReceivedRow(model: DriveViewModel, state: DriveState, mount: Vault.S
 private fun OutgoingRow(model: DriveViewModel, state: DriveState, row: Outgoing, name: String, onOpen: () -> Unit, onMore: () -> Unit) {
     val alpine = Alpine.colors
     val item = row.item
-    item?.let { LaunchedEffect(thumbnailKey(it)) { model.thumbnail(it) } }
+    item?.let { AskThumbnail(model, state, it) }
     val thumbnail = item?.let { state.thumbnails[thumbnailKey(it)] }
     val bitmap = remember(thumbnail) { thumbnail?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
     Row(

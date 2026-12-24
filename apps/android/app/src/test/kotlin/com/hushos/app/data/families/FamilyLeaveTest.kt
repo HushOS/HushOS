@@ -54,7 +54,7 @@ class FamilyLeaveTest {
         phone.vault.download(file.id, copy, workspaceId = family.workspaceId)
         assertEquals("marker-family", copy.readText())
         val versionId = file.node.currentVersion!!.id
-        phone.vault.mirror.putThumbnail(versionId, family.workspaceId, byteArrayOf(1, 2, 3))
+        phone.vault.thumbnails.keep(versionId, family.workspaceId, byteArrayOf(1, 2, 3))
         return Triple(phone, copy, versionId)
     }
 
@@ -83,7 +83,7 @@ class FamilyLeaveTest {
         assertNull(phone.vault.item(family.workspaceId, family.rootId))
         assertFalse(copy.exists())
         assertFalse(FamilyCopies.folder(app.cacheDir, family.workspaceId)!!.exists())
-        assertNull(phone.vault.mirror.thumbnail(versionId))
+        assertNull(phone.vault.thumbnails.sealed(versionId))
         // The marks stay: the settings pin as it was, and the family guard.
         assertEquals(pinBefore, server.settings().groupPin(family.groupId))
         assertNotNull(phone.vault.familyGuard.family(family.groupId))
@@ -120,7 +120,7 @@ class FamilyLeaveTest {
         val late = runCatching { phone.vault.thumbnail(id, family.workspaceId) }
         assertTrue("the family went while the picture was out: $left", left is FamilySync.Leaving.Left)
         assertTrue("refused: $late", late.exceptionOrNull() is FamilyFailure)
-        assertNull("the family's thumbnail is back on the phone", phone.vault.mirror.thumbnail(versionId))
+        assertNull("the family's thumbnail is back on the phone", phone.vault.thumbnails.sealed(versionId))
     }
 
     /*
@@ -132,11 +132,11 @@ class FamilyLeaveTest {
         val before = family.phone()
         val (id, versionId) = photo(before)
         assertNotNull(before.vault.thumbnail(id, family.workspaceId))
-        assertNotNull(before.vault.mirror.thumbnail(versionId))
+        assertNotNull(before.vault.thumbnails.sealed(versionId))
         family.notMember = true
         val phone = family.phone()
         assertEquals(FamilyState.Wiped, phone.sync.sync(family.summary))
-        assertNull(phone.vault.mirror.thumbnail(versionId))
+        assertNull(phone.vault.thumbnails.sealed(versionId))
     }
 
     /*

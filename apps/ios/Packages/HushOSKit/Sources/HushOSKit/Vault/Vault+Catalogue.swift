@@ -1004,19 +1004,30 @@ extension Vault {
         }
     }
 
-    /* A sealed thumbnail trailer from the mirror, or from the server and then kept. */
-    func sealedThumbnail(for item: Opened, opened version: OpenedVersion) async throws -> Data? {
+    /*
+     * A file's thumbnail: opened from the sealed trailer kept on the phone, or from the server's, which is then kept. One kept
+     * that doesn't open (its bytes damaged) is fetched again.
+     */
+    func thumbnail(of item: Opened, opened version: OpenedVersion) async throws -> Data? {
         guard let current = item.node.currentVersion else { return nil }
-        if let kept = mirror?.thumbnail(current.id) { return kept }
+        let store = mirror?.thumbnails
+        if let kept = store?.sealed(current.id) {
+            if let picture = try? thumbnailDecrypt(content: version.content, fetched: kept) { return picture }
+            store?.forget(current.id)
+        }
         // Before anything is asked: what a sign-out, a let-go of its family or a refusal of the drive overtakes is neither kept nor shown.
-        let (gate, asked, refusals) = (copyGate(familyWorkspace: item.node.workspaceId), mirror?.thumbnailsGone(of: item.node.workspaceId), driveRefusals)
-        let urls = try await api.thumbnails(workspaceId: item.node.workspaceId, versionIds: [current.id])
-        guard let entry = urls.urls.first, let url = URL(string: entry.url) else { return nil }
+        let (gate, asked, refusals) = (copyGate(familyWorkspace: item.node.workspaceId), store?.letGoes, driveRefusals)
+        let gone = mirror?.thumbnailsGone(of: item.node.workspaceId)
+        guard let address = try await thumbnailAddresses.address(of: current.id, in: item.node.workspaceId), let url = URL(string: address) else { return nil }
         // The range is a fixed tail window (so the store never learns the trailer's length); keep only the trailer at its end.
         let window = try await api.range(url, try thumbnailRange(suite: version.content.suite, plaintextSize: version.content.plaintextSize, thumbnailBytes: version.content.thumbnailBytes))
         let trailer = Data(window.suffix(Int(version.content.thumbnailBytes) + 16))
+        let picture = try thumbnailDecrypt(content: version.content, fetched: trailer)
         try refuseRefused(since: refusals)
-        try mirror?.putThumbnail(current.id, of: item.node.workspaceId, trailer, gate: gate, asked: asked)
-        return trailer
+        try store?.keep(current.id, of: item.node.workspaceId, trailer, gate: gate, asked: asked)
+        // With no store to keep it in too, and when it was another process that heard so.
+        try gate.check()
+        if let gone, let now = mirror?.thumbnailsGone(of: item.node.workspaceId), now != gone { throw CancellationError() }
+        return picture
     }
 }
