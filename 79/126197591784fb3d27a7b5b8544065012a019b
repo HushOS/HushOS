@@ -1,0 +1,61 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  s_4677cab5ae2f49::t_0309ebc0849706 985-986,990,1016,1018-1019,1021,1028,1030,1033,1801
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/UploadPlace.kt
+  s_4677cab5ae2f49::t_6992248eb6db61 1-39
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_a89f8b49aa9964 3189-3198,3509,3511-3512
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/AddMenu.kt
+  s_4677cab5ae2f49::t_afbb2e6f6a5f43 60,62,74-85,92-93,96,123-124,127-128,131-132,141-142,150-151,160,182-183,204,271-273
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_7980b95d2f7163 1034,1093-1105,5955-5957,5959,6014,6026,6039,6050,6069-6071,6078-6079,6081,6084,6090,6113,6115-6118,6124,6228-6229,6231-6233,6257,6270,6278-6279,6307,6312,6317-6320,6322-6323,6355,6357,6385,6389,6435
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_4677cab5ae2f49::t_7c1a4b2f9ad2fd 198
+apps/ios/App/Drive/BrowseView.swift
+  s_4677cab5ae2f49::t_76f9db7c5adc73 491
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_e8ead3833ac575 777,787,2441,2443,2449,2463,3771-3773,3775-3792,3794-3800,3803-3804,3808-3818,3821-3843
+apps/ios/App/Transfers/Uploads.swift
+  s_4677cab5ae2f49::t_4b00fa98eefb5d 33-35,42,60-64,68,85,109,145,159,163,181,185,187-188,192-201,205,209,212,257,261,265,278-279,281,289,297,317,348-349,385,401,487-488,491,494,527
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Offline.swift
+  s_4677cab5ae2f49::t_74327b46138bc7 854
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/UploadPlace.swift
+  s_4677cab5ae2f49::t_11727cba0ee43d 1-33
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_bace10581a06cb 26-27,29,1077,1085,1087,1658,1660,1664,1673,1711-1712,1725,1732,1736-1737,1753,1764-1766,1768,1780,1790,1793
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_6edf8ca674182f 1626-1640
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/DamagedItemTests.swift
+  s_4677cab5ae2f49::t_f9ab914f352349 386,392
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SharedUploadTests.swift
+  s_4677cab5ae2f49::t_782fa9e5377d33 108-127,183-227
+apps/android/AGENTS.md
+  s_9d96995f4f0998::t_68e76f2fdb2c2f 241-242
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/PickedNamesTest.kt
+  s_9d96995f4f0998::t_4d88f9bfae97cf 40,305,373,523,737-790,823
+apps/ios/AGENTS.md
+  s_9d96995f4f0998::t_5e6143fad09283 178-179
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "79126197591784fb3d27a7b5b8544065012a019b",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_9d96995f4f0998": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a839763d5aa95b56d",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
