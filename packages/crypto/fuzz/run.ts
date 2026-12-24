@@ -49,6 +49,7 @@ import { TARGETS, type Target } from './verdicts';
  * `image_details` the EXIF an edit keeps (details.ts against the core's `image_edit_exif`, --target
  * details), seeded with the photos that hide a picture of themselves everywhere one can be. `jpeg_cut` is
  * what One PDF keeps of a JPEG (images-pdf/jpeg.ts against the core's `cut_jpeg`, --target jpeg).
+ * `video_info`, what a video's header says, is the core's alone: the web reads videos with a library.
  */
 
 const root = repository();
@@ -71,7 +72,7 @@ if (!Number.isInteger(seconds) || seconds < 1 || seconds > cap)
     throw new Error(`--time is 1 to ${cap} seconds${process.env.CI ? '' : ' locally'}.`);
 const [engine = 'all', which = 'all'] = args;
 if (!['rust', 'js', 'all'].includes(engine)) throw new Error('The engine is rust, js or all.');
-/* Every target: the twins', and `archive`, `tar`, `heif_exif`, `image_location`, `image_details` and `jpeg_cut`, whose other side is a web reader. */
+/* Every target: the twins', and `archive`, `tar`, `heif_exif`, `image_location`, `image_details` and `jpeg_cut`, whose other side is a web reader, and `video_info`, which has none. */
 const WEB_TARGETS = [
     'archive',
     'tar',
@@ -79,6 +80,7 @@ const WEB_TARGETS = [
     'image_location',
     'image_details',
     'jpeg_cut',
+    'video_info',
 ] as const;
 type RunTarget = Target | (typeof WEB_TARGETS)[number];
 const RUN_TARGETS: RunTarget[] = [...TARGETS, ...WEB_TARGETS];
@@ -127,6 +129,8 @@ const MAX_LEN: Record<RunTarget, number> = {
     image_location: 65536,
     image_details: 65536,
     jpeg_cut: 65536,
+    // The fixtures are 10 KB; a header alone is under one.
+    video_info: 32768,
 };
 
 /* Waits (up to two minutes) until at least a fifth of memory is free: a heavy run beside another once took the machine down. */
@@ -287,7 +291,9 @@ function seedArchive(target: (typeof WEB_TARGETS)[number]) {
                   ? 'e2e/fixtures/images/edit/details'
                   : target === 'jpeg_cut'
                     ? 'e2e/fixtures/images'
-                    : 'e2e/fixtures/archives',
+                    : target === 'video_info'
+                      ? 'e2e/fixtures/media'
+                      : 'e2e/fixtures/archives',
     );
     const corpus = join(root, `crates/hushos-core/fuzz/corpus/${target}`);
     const seed = (file: string) =>
@@ -297,7 +303,9 @@ function seedArchive(target: (typeof WEB_TARGETS)[number]) {
               ? file.endsWith('.heic')
               : target === 'image_location' || target === 'image_details'
                 ? /\.(jpg|png|webp|heic)$/.test(file)
-                : file.endsWith(target === 'jpeg_cut' ? '.jpg' : '.zip');
+                : target === 'video_info'
+                  ? /\.(mov|mp4)$/.test(file)
+                  : file.endsWith(target === 'jpeg_cut' ? '.jpg' : '.zip');
     mkdirSync(corpus, { recursive: true });
     for (const name of readdirSync(fixtures).filter(seed)) {
         const seed = readFileSync(join(fixtures, name));
@@ -307,7 +315,7 @@ function seedArchive(target: (typeof WEB_TARGETS)[number]) {
 
 /* The web's zip, tar or HEIF reader against the core's on the same bytes, for `seconds`: the target's other side. */
 function webArchive(target: (typeof WEB_TARGETS)[number]) {
-    if (merge) return 0;
+    if (merge || target === 'video_info') return 0;
     // From the fuzz crate's own folder, so its pinned nightly (rust-toolchain.toml) builds it, as cargo-fuzz does.
     const built = run(
         'cargo',

@@ -550,7 +550,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             )
         },
         // Each opened under the account key, which proves it is this account's own, not one the server added.
-        history = { Auth.identityHistory(context, api.session).mapNotNull { runCatching { identityOpen(api.session.userId, unlockAccount(), it) }.getOrNull() }.reversed() },
+        history = { Auth.identityHistory(context, api.session).map { runCatching { identityOpen(api.session.userId, unlockAccount(), it) } }.reversed() },
     )
     /* Files sent through a link whose sizes were proven, and those the server was asked to take in without saying what came of it, by object (VaultTakingIn.kt). */
     internal val sentProven: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -961,6 +961,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     internal fun identityKeys(): IdentityKeys = ownIdentities.current()
 
+    /* The same as the server has it now: replaced on another device, the one in use is forgotten and the served one opened. */
+    internal fun servedIdentityKeys(): IdentityKeys = ownIdentities.current(Auth.identity(context, api.session))
+
     private fun forgetIdentity() = ownIdentities.forget()
 
     internal fun identities(strict: Boolean = false): List<IdentityKeys> = ownIdentities.all(strict)
@@ -977,14 +980,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* The trust set for a write that re-signs what it copies or rotates: without it nothing is locked again. */
-    internal fun trustForWrite(): Trust = try {
+    internal fun trustForWrite(again: Boolean = false): Trust = try {
         trust()
     } catch (error: NotAuthenticated) {
         throw error
     } catch (error: Unreachable) {
         throw error
     } catch (error: Exception) {
-        throw TrustUnavailable(error)
+        throw TrustUnavailable(error, again)
     }
 
     /*
@@ -1393,7 +1396,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * the words are those of the identity the server serves at this moment, re-derived from its private halves. It
      * needs the server: offline it fails rather than show words it can't confirm are current, and a 401 ends the session.
      */
-    fun currentOwnFingerprint(): String = ownFingerprint(ownIdentities.current(Auth.identity(context, api.session)))
+    fun currentOwnFingerprint(): String = ownFingerprint(servedIdentityKeys())
 
     fun shares(item: Opened): List<OwnedShare> = api.shares(item.id, item.node.workspaceId)
 
@@ -3075,6 +3078,37 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // the forget (or the account's wipe), and whatever is at its paths now is a newer download's.
             if (family && !closed && familyEpoch(ws) != epoch) requireFamilyEpoch(ws, epoch)
             throw error
+        }
+    }
+
+    /*
+     * The contents of a file at the version the caller saw, handed over piece by piece to be looked at. Unlike a download's,
+     * nothing of them is written anywhere, so nothing can be left on the phone. For no longer than a download would go on: until
+     * this vault's session ends or, for a family's file, its folder is let go of.
+     */
+    internal fun readThrough(item: Opened, versionId: String, take: (ByteArray) -> Unit) {
+        val ws = item.node.workspaceId.lowercase()
+        val family = isFamilyWorkspace(ws) || familyEpochs.containsKey(ws)
+        val epoch = familyEpochs[ws]?.first ?: 0L
+        val v = openVersion(item)
+        if (!v.versionId.equals(versionId, ignoreCase = true)) throw Refused("Couldn’t open", "It changed meanwhile. Try again.")
+        var url = api.versionUrl(v.versionId, item.node.workspaceId)
+        for (index in 0uL until v.layout.chunkCount) {
+            val piece = Resumable.run(online = { Resumable.online(context) }, onExpired = { url = api.versionUrl(v.versionId, item.node.workspaceId) }) {
+                val range = chunkRange(v.content.suite, v.content.plaintextSize, v.content.thumbnailBytes, index)
+                val sealed = api.range(url, range)
+                // An answer that was cut short doesn't open either, and would pass for a file whose bytes are broken.
+                if (sealed.size.toULong() != range.end - range.start + 1uL) throw Unreachable()
+                chunkDecrypt(v.content, index, sealed)
+            }
+            // Under the locks `download` writes under, and for its reasons: a forget, a session's end or an account's wipe comes
+            // after this piece, or nothing more is handed over.
+            synchronized(familyCopiesLock) {
+                if (closed) throw SessionEnded()
+                // Not under a key its family let go of, nor under a share's once the folder is proven a family's.
+                if (family) requireFamilyEpoch(ws, epoch) else if (isFamilyWorkspace(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
+                Reservations.whileAccount(ledgerGeneration) { take(piece) } ?: throw SessionEnded()
+            }
         }
     }
 

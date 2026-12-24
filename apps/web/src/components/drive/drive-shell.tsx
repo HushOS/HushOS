@@ -19,6 +19,7 @@ import { UnlockDevice } from '@/components/auth/unlock-device';
 import { authClient } from '@/lib/auth/auth-client';
 import { useAuthView } from '@/lib/auth/auth-view';
 import { ContactFlowHost } from '@/components/drive/sharing/contact-flow';
+import { KeptEdits } from '@/components/drive/viewers/kept-edits';
 import { backfillOwnConsent, bindContactsToQueries, trustedSigners } from '@/lib/trust/contacts';
 import {
     closeSpaces,
@@ -412,6 +413,7 @@ export function DriveShell({ user, children }: { user: SessionUser; children: Re
                     <div className={painted ? 'contents' : 'hidden'}>{children}</div>
                 </FirstPaintContext.Provider>
                 <ContactFlowHost userId={user.id} />
+                <KeptEdits />
             </DriveContext.Provider>
         );
     // The line stays in one place in the tree from the restore to the list, so it is drawn once.

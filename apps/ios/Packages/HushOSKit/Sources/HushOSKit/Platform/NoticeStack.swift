@@ -10,6 +10,9 @@ public struct NoticeStack<Notice: Identifiable> {
     /* Covered, the latest last. */
     private var covered: [Notice] = []
 
+    /* Those that stay until they are read, on screen or covered. */
+    public var unread: [Notice] { covered + (stays ? [current].compactMap { $0 } : []) }
+
     public init() {}
 
     public mutating func show(_ notice: Notice, stays: Bool) {

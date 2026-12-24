@@ -34,6 +34,7 @@ import {
 } from '@/components/drive/viewers/image-tools';
 import { useDrive } from '@/components/drive/drive-shell';
 import { Notice, Opening } from '@/components/drive/viewers/viewer-parts';
+import { toast } from '@/components/ui/toast';
 import { Spinner } from '@/components/shared/motion';
 import {
     AlertDialog,
@@ -61,7 +62,9 @@ import { sessionKeys } from '@/lib/auth/session';
 import { clientFor, invalidateFolders, nodeSize, driveClient } from '@/lib/drive/drive';
 import { placeTakesWrites } from '@/lib/drive/queued-writes';
 import { saveFailure } from '@/lib/editor/save-failure';
-import { checkSources, SAVE_TO_MINE, useSavePlace } from '@/lib/editor/save-place';
+import type { EditorRead } from '@/lib/editor/editor-marks';
+import { keepsDrive, useUnmounted } from '@/lib/editor/leave-guard';
+import { checkSources, notSavedToMine, SAVE_TO_MINE, useSavePlace } from '@/lib/editor/save-place';
 import { SaveRefused, startSaveRun } from '@/lib/drive/runs/save-runs';
 import {
     openedTarget,
@@ -74,6 +77,7 @@ import {
     type StartRun,
 } from '@/lib/editor/text-save';
 import { Deciding, orUnknown } from '@/lib/images/deciding';
+import { handOver, type KeptEdit, type SaveNews, type Stale } from '@/lib/images/edit-hand-over';
 import { IMAGE_EDIT_MAX_BYTES } from '@/lib/images/editable';
 import {
     changeList,
@@ -228,7 +232,8 @@ type Phase =
 
 /* What the editor opened: the version's bytes (held in memory only), what the worker found, the screen's copy. */
 type Opened = {
-    file: DriveNode;
+    /* The photo opened: its name for a new file's, and its id, for whether that is still the file written. */
+    photo: KeptEdit['photo'];
     bytes: Uint8Array;
     summary: EditOpenSummary;
     bitmap: ImageBitmap;
@@ -299,6 +304,8 @@ export function ImageEditor({
     actions,
     guard,
     ended,
+    read,
+    resume = null,
     askDiscard,
     onTarget,
     onDirty,
@@ -308,10 +315,14 @@ export function ImageEditor({
     onEscape,
 }: {
     node: DriveNode;
+    /* Unsaved changes to `node` another editor was taken away with: it goes on from them, unsaved as they were. */
+    resume?: KeptEdit | null;
     actions: HTMLElement | null;
     guard: GuardRef;
     /* The file can't be changed any more (its share ended, or only shows it): Save makes a new file in the person's own files. */
     ended: boolean;
+    /* The version the picture is, as the viewer's marks speak for it (editor-marks.ts). */
+    read: EditorRead;
     askDiscard: () => Promise<boolean>;
     onTarget: (file: DriveNode) => void;
     onDirty: (dirty: boolean) => void;
@@ -339,11 +350,15 @@ export function ImageEditor({
     const [attempt, setAttempt] = useState(0);
     const [opened, setOpened] = useState<Opened | null>(null);
     const opening = useRef(0);
-    const target = useRef<EditTarget>(openedTarget(node));
-    const { toMine, beside, copyFolder, copied, askShares } = useSavePlace(useDrive(), ended);
+    const target = useRef<EditTarget>(resume?.target ?? openedTarget(node));
+    const own = useDrive();
+    const { toMine, beside, copyFolder, copied, askShares } = useSavePlace(own, ended);
+    /* The session this was opened in: a lock or a sign-out ends it for good. */
+    const [stands] = useState(() => resume?.stands ?? sessionNow());
+    const resuming = useRef(resume);
 
     /* The recorded operations with Undo and Redo, and the edit as last saved. */
-    const [history, setHistory] = useState(startHistory);
+    const [history, setHistory] = useState(resume?.history ?? startHistory);
     const historyNow = useRef<EditHistory>(history);
     /* The text being typed on the picture: part of what is shown, saved and guarded, not yet a step. */
     const [typing, setTyping] = useState<Typing | null>(null);
@@ -352,12 +367,16 @@ export function ImageEditor({
     const [selected, setSelected] = useState<number | null>(null);
     const selectedNow = useRef<number | null>(null);
     const ops = useMemo(() => withTyped(history.ops, typing), [history, typing]);
-    const [removeDetails, setRemoveDetails] = useState(false);
-    const [saved, setSaved] = useState(UNEDITED);
+    const [removeDetails, setRemoveDetails] = useState(resume?.removeDetails ?? false);
+    const detailsNow = useRef(removeDetails);
+    useLayoutEffect(() => {
+        detailsNow.current = removeDetails;
+    }, [removeDetails]);
+    const [saved, setSaved] = useState(resume?.saved ?? UNEDITED);
     /* How many saves this session has made: the first of a HEIC or a motion photo makes a new file. */
-    const [saveCount, setSaveCount] = useState(0);
+    const [saveCount, setSaveCount] = useState(resume?.saveCount ?? 0);
     /* The versions of the file being written that this session knows, for what a save leaves behind it. */
-    const known = useRef<Known>(knownOpened(null, UNREAD));
+    const known = useRef<Known>(resume?.known ?? knownOpened(null, UNREAD));
     const dirty = !sameEdit({ ops, removeDetails }, saved);
     const dirtyNow = useRef(false);
     useEffect(() => {
@@ -379,7 +398,9 @@ export function ImageEditor({
     const unit = useRef(1);
     const settleDrag = useRef(() => {});
 
-    const [saving, setSaving] = useState(false);
+    /* A save the editor before this one started, still on its way as this one took over. */
+    const underWay = resume?.saving;
+    const [saving, setSaving] = useState(Boolean(underWay));
     const savingNow = useRef(false);
     const pending = useRef<{ done: Promise<boolean>; settle: (landed: boolean) => void } | null>(
         null,
@@ -400,11 +421,7 @@ export function ImageEditor({
     /* Replace and delete the original, to confirm. */
     const [confirming, setConfirming] = useState<Asked | null>(null);
     /* Someone else's version is current: what was being saved, so Save on top saves the same (`saveOnTop`). */
-    const [stale, setStale] = useState<{
-        currentVersionId: string | null;
-        attempt: StaleAttempt;
-        edit: Edit;
-    } | null>(null);
+    const [stale, setStale] = useState<Stale | null>(null);
     const [confirmTheirs, setConfirmTheirs] = useState(false);
     /*
      * Whether the edit is held: a save of it is asked about or on its way, or someone else's version is being
@@ -416,6 +433,46 @@ export function ImageEditor({
         askingNow.current = asking;
     }, [asking]);
     const closed = useCallback(() => savingNow.current || askingNow.current, []);
+    /*
+     * What a save found out, taken as this editor's own: as it goes, or all at once from the editor that
+     * started it and went with its page meanwhile (`resume`).
+     */
+    const hear = useCallback(
+        (news: SaveNews) => {
+            if (news.target) target.current = news.target;
+            if (news.known) known.current = news.known;
+            if (news.writes) onTarget(news.writes);
+            if (news.read) onRead(news.read.versionId, news.read.row);
+            if (news.saved) {
+                setSaved(news.saved);
+                setSaveCount((count) => count + 1);
+                // Told at once, not with the next drawing: a close that waited for this save asks right after.
+                const ops = withTyped(historyNow.current.ops, typingNow.current);
+                dirtyNow.current = !sameEdit(
+                    { ops, removeDetails: detailsNow.current },
+                    news.saved,
+                );
+                onDirty(dirtyNow.current);
+            }
+            if (news.status !== undefined) setStatus(news.status);
+            if (news.failure !== undefined) setFailure(news.failure);
+            if (news.purgeNote) setPurgeNote(news.purgeNote);
+            if (news.stale) {
+                askingNow.current = true;
+                setStale(news.stale);
+            }
+        },
+        [onTarget, onRead, onDirty],
+    );
+    /* All that the save under way found out so far. */
+    const heard = useRef<SaveNews>({});
+    const tell = useCallback(
+        (news: SaveNews) => {
+            heard.current = { ...heard.current, ...news };
+            hear(news);
+        },
+        [hear],
+    );
     const running = useRef<Running<unknown> | null>(null);
 
     const source: Size | null = useMemo(
@@ -445,6 +502,37 @@ export function ImageEditor({
         let bitmap: ImageBitmap | null = null;
         const account = deviceSession.generation();
         const still = () => active && deviceSession.generation() === account;
+        const show = async (bytes: Uint8Array, name: string) => {
+            const opening = openImage(bytes, name);
+            run = opening;
+            const { summary, preview, mime } = await opening.result;
+            if (!still()) return null;
+            bitmap = await createImageBitmap(new Blob([preview as BlobPart], { type: mime }));
+            if (still()) return { summary, bitmap };
+            bitmap.close();
+            return null;
+        };
+        const failed = (error: unknown) => {
+            if (!still()) return;
+            const message =
+                error instanceof Error && Object.values(IMAGE_EDIT_WORDS).includes(error.message)
+                    ? error.message
+                    : imageEditorWords.failed;
+            setPhase({ kind: 'failed', message, retry: message === imageEditorWords.failed });
+        };
+        const kept = resuming.current;
+        if (kept) {
+            // The picture as it was opened, and all that was done to it is here already (above).
+            void show(kept.bytes, kept.photo.name).then((shown) => {
+                if (!shown || !kept.stands()) return;
+                setOpened({ photo: kept.photo, bytes: kept.bytes, ...shown });
+                setPhase({ kind: 'editing' });
+            }, failed);
+            return () => {
+                active = false;
+                run?.cancel();
+            };
+        }
         void (async () => {
             const listed = await beside(loadFrom).catch(() => null);
             if (!still()) return;
@@ -476,18 +564,12 @@ export function ImageEditor({
                     setPhase({ kind: 'failed', message: imageEditorWords.tooLarge, retry: false });
                     return;
                 }
-                const opening = openImage(bytes, file.name);
-                run = opening;
-                const { summary, preview, mime } = await opening.result;
-                if (!still()) return;
-                bitmap = await createImageBitmap(new Blob([preview as BlobPart], { type: mime }));
-                if (!still()) {
-                    bitmap.close();
-                    return;
-                }
+                const shown = await show(bytes, file.name);
+                if (!shown) return;
+                const { summary } = shown;
                 target.current = openedTarget(file);
                 onRead(file.currentVersion?.id ?? null, file);
-                setOpened({ file, bytes, summary, bitmap });
+                setOpened({ photo: { id: file.id, name: file.name }, bytes, ...shown });
                 startOver();
                 setSaveCount(0);
                 known.current = knownOpened(file.currentVersion?.id ?? null, {
@@ -496,13 +578,7 @@ export function ImageEditor({
                 });
                 setPhase({ kind: 'editing' });
             } catch (error) {
-                if (!still()) return;
-                const message =
-                    error instanceof Error &&
-                    Object.values(IMAGE_EDIT_WORDS).includes(error.message)
-                        ? error.message
-                        : imageEditorWords.failed;
-                setPhase({ kind: 'failed', message, retry: message === imageEditorWords.failed });
+                failed(error);
             }
         })();
         return () => {
@@ -520,14 +596,21 @@ export function ImageEditor({
         (): SessionToken => ({ opening: opening.current, account: deviceSession.generation() }),
         [],
     );
+    /*
+     * A save that goes on though its editor's page is gone: for the editor that took it up (`editor`), or a
+     * copy into the person's own files for nobody (`alone`), which lands quietly and says so if it fails. Only
+     * as long as the session it began in stands. A lock ends that for good, though the same person unlocks
+     * again.
+     */
+    const carriedOn = useRef<'editor' | 'alone' | null>(null);
     const live = useCallback(
         (taken: SessionToken) =>
-            mounted.current &&
+            (mounted.current || (carriedOn.current !== null && stands())) &&
             !guard.current.discarded &&
             !sessionEnding() &&
             deviceSession.generation() === taken.account &&
             opening.current === taken.opening,
-        [guard],
+        [guard, stands],
     );
 
     // Leaving with unsaved changes asks; a save on its way is waited for.
@@ -535,15 +618,25 @@ export function ImageEditor({
         () => holdPageWhile(() => dirtyNow.current && !guard.current.discarded && !sessionEnding()),
         [guard],
     );
-    const beginSaving = useCallback(() => {
+    const holdForSave = useCallback(() => {
         let settle: (landed: boolean) => void = () => {};
         const done = new Promise<boolean>((resolve) => {
             settle = resolve;
         });
         pending.current = { done, settle };
+        heard.current = {};
         savingNow.current = true;
-        setSaving(true);
     }, []);
+    /* The save under way makes a new file in the person's own files. */
+    const intoMine = useRef(false);
+    const beginSaving = useCallback(
+        (mine = false) => {
+            holdForSave();
+            intoMine.current = mine;
+            setSaving(true);
+        },
+        [holdForSave],
+    );
     const endSaving = useCallback((landed: boolean) => {
         const was = pending.current;
         pending.current = null;
@@ -552,6 +645,62 @@ export function ImageEditor({
         if (mounted.current) setSaving(false);
         was?.settle(landed);
     }, []);
+    // This one stands in it until it is settled, then goes on from what came of it.
+    useLayoutEffect(() => {
+        if (!underWay) return;
+        let here = true;
+        holdForSave();
+        void underWay.then(({ landed, news }) => {
+            if (!here || !stands()) return;
+            hear(news);
+            endSaving(landed);
+        });
+        return () => {
+            here = false;
+        };
+    }, [underWay, stands, hear, holdForSave, endSaving]);
+
+    /*
+     * The page gone from under the editor (never a close, which asks): what isn't saved, once it is an edit
+     * of a file of their own, is handed to the shell, which opens the editor again over that file. A first
+     * copy into their own files still on its way goes on without one.
+     */
+    const leftOpen = useRef(() => {});
+    useLayoutEffect(() => {
+        leftOpen.current = () => {
+            // One the shell opened goes with the shell alone: nobody is there to take it then.
+            if (resume) return;
+            // Who can open the file was still being asked: nothing is on its way. A copy into their own files
+            // asks only for its name, and nothing of the person.
+            if (!intoMine.current && deciding.current.letGo()) endSaving(false);
+            const running = pending.current?.done;
+            if (!opened || (!dirtyNow.current && !running)) return;
+            if (guard.current.discarded || sessionEnding()) return;
+            const handed = handOver(
+                {
+                    bytes: opened.bytes,
+                    photo: opened.photo,
+                    target: target.current,
+                    // A text being typed is part of the edit, as it is for a save.
+                    history: changeList(
+                        historyNow.current,
+                        withTyped(historyNow.current.ops, typingNow.current),
+                    ),
+                    removeDetails,
+                    saved,
+                    saveCount,
+                    known: known.current,
+                    read,
+                    saving: running?.then((landed) => ({ landed, news: heard.current })) ?? null,
+                    stands,
+                },
+                own.workspaceId,
+            );
+            if (handed) carriedOn.current = 'editor';
+            else if (running && intoMine.current) carriedOn.current = 'alone';
+        };
+    });
+    useEffect(() => () => leftOpen.current(), []);
     /*
      * What a close waits for: a save on its way. One still asking who can open the file is let go of
      * instead, so nothing lands behind the question about the changes.
@@ -569,10 +718,20 @@ export function ImageEditor({
         onFinishing(waitForSave);
     }, [onFinishing, waitForSave]);
     // Closing mid-render stops the render: nothing it made is kept (the upload path cleans up its own).
-    useEffect(() => () => running.current?.cancel(), []);
+    useEffect(
+        () => () => {
+            if (!carriedOn.current) running.current?.cancel();
+        },
+        [],
+    );
 
+    const unmounted = useUnmounted();
     const blocker = useBlocker({
-        shouldBlockFn: () => {
+        shouldBlockFn: ({ action, next }) => {
+            // Taken up after its page went, it stands over whatever page of Drive comes: one moving on by
+            // itself (REPLACE) neither asks nor ends it. Back does, and so does any page outside Drive.
+            if (unmounted.current || (resume && action === 'REPLACE' && keepsDrive(next)))
+                return false;
             if (
                 (!dirtyNow.current && !savingNow.current) ||
                 guard.current.discarded ||
@@ -760,23 +919,19 @@ export function ImageEditor({
             const stands = sessionNow();
             const { edit } = how;
             const { location } = current.summary;
-            const counted = () => {
-                setSaved(edit);
-                setSaveCount((count) => count + 1);
-            };
             const heic = current.summary.kind === 'heif';
             const kind = current.summary.kind;
             const outFormat: ConvertFormat = kind === 'heif' ? 'jpeg' : kind;
             const { file, startedFrom, session, source } = target.current;
             const newName =
                 how.mode === 'file'
-                    ? newFileName({ name: current.file.name, heic }, file.name, how)
+                    ? newFileName({ name: current.photo.name, heic }, file.name, how)
                     : file.name;
             let landed = false;
             let purgeComplete = true;
-            if (!how.begun) beginSaving();
-            setStatus(null);
-            setFailure(null);
+            const mine = how.mode === 'file' && how.mine === true;
+            if (!how.begun) beginSaving(mine);
+            tell({ status: null, failure: null });
             let rendered: Awaited<ReturnType<typeof renderImage>['result']> | null = null;
             try {
                 const render = renderImage(current.bytes, {
@@ -788,7 +943,6 @@ export function ImageEditor({
                 running.current = render;
                 rendered = await render.result;
                 if (!live(taken)) return;
-                const mine = how.mode === 'file' && how.mine === true;
                 const asFile = how.mode === 'file' ? await copyFolder(file, mine) : null;
                 const listing = how.mode === 'file' ? null : await beside(file);
                 if (!live(taken)) return;
@@ -824,20 +978,21 @@ export function ImageEditor({
                     // the next save asks again rather than writing over the original.
                     if (located) {
                         copied();
-                        target.current = savedTarget(target.current, located, made.versionId);
-                        known.current = knownOpened(made.versionId, shownBy(edit, location));
-                        onTarget(located);
-                        onRead(made.versionId, located);
-                        counted();
+                        tell({
+                            target: savedTarget(target.current, located, made.versionId),
+                            known: knownOpened(made.versionId, shownBy(edit, location)),
+                            writes: located,
+                            read: { versionId: made.versionId, row: located },
+                            saved: edit,
+                        });
                     }
-                    setStatus(imageEditorWords.savedAs(located?.name ?? newName));
+                    tell({ status: imageEditorWords.savedAs(located?.name ?? newName) });
                     void invalidateFolders(queryClient, into.id);
                     return;
                 }
                 const listed = listing?.file;
                 if (!listed || how.mode === 'file') {
-                    askingNow.current = true;
-                    setStale({ currentVersionId: null, attempt: attemptOf(how), edit });
+                    tell({ stale: { currentVersionId: null, attempt: attemptOf(how), edit } });
                     return;
                 }
                 const from = how.onTopOf ?? startedFrom;
@@ -857,27 +1012,25 @@ export function ImageEditor({
                 );
                 if (!live(taken)) return;
                 if (result.status === 'stale') {
-                    askingNow.current = true;
-                    setStale({
-                        currentVersionId: result.currentVersionId,
-                        attempt: attemptOf(how),
-                        edit,
-                    });
+                    const { currentVersionId } = result;
+                    tell({ stale: { currentVersionId, attempt: attemptOf(how), edit } });
                     return;
                 }
                 landed = true;
-                target.current = savedTarget(
-                    target.current,
-                    listed,
-                    result.versionId,
-                    sessionSaved(using, result.versionId, Date.now()),
-                );
-                onRead(result.versionId, listed);
-                known.current = knownSaved(known.current, result.versionId, edit, location);
-                counted();
+                tell({
+                    target: savedTarget(
+                        target.current,
+                        listed,
+                        result.versionId,
+                        sessionSaved(using, result.versionId, Date.now()),
+                    ),
+                    known: knownSaved(known.current, result.versionId, edit, location),
+                    read: { versionId: result.versionId, row: listed },
+                    saved: edit,
+                });
                 void invalidateFolders(queryClient, listed.parentId);
                 if (how.mode !== 'replace') {
-                    setStatus(imageEditorWords.saved);
+                    tell({ status: imageEditorWords.saved });
                     return;
                 }
                 // Replace and delete the original: every earlier version, once this one is current.
@@ -899,7 +1052,7 @@ export function ImageEditor({
                       ).catch(() => null)
                     : null;
                 if (!live(taken)) return;
-                if (purged?.status === 'purged') setStatus(imageEditorWords.purged);
+                if (purged?.status === 'purged') tell({ status: imageEditorWords.purged });
                 else {
                     // Saved, but the original may still be in Versions: the editor stays, and says so,
                     // until the person acknowledges it; a close waiting on this save doesn't go on.
@@ -908,14 +1061,15 @@ export function ImageEditor({
                         purged?.status === 'unsupported'
                             ? imageEditorWords.purgeUnsupported
                             : imageEditorWords.purgeLeft;
-                    setStatus(words);
-                    setPurgeNote(words);
+                    tell({ status: words, purgeNote: words });
                 }
             } catch (error) {
                 if (!live(taken)) return;
+                if (carriedOn.current === 'alone')
+                    return void toast.add({ type: 'error', title: notSavedToMine(newName) });
                 if (error instanceof SaveRefused && error.reason === 'no-room' && error.room)
                     openStorageFull();
-                setFailure(editFailure(error));
+                tell({ failure: editFailure(error) });
                 askShares();
             } finally {
                 rendered?.image.release();
@@ -936,8 +1090,7 @@ export function ImageEditor({
             copied,
             askShares,
             start,
-            onTarget,
-            onRead,
+            tell,
         ],
     );
 
@@ -959,7 +1112,7 @@ export function ImageEditor({
             if (!opened || !source || savingNow.current) return;
             const { file, startedFrom } = target.current;
             // Until there is a new file to write to: never a version of the HEIC or the motion photo.
-            const first = savedApart(opened.summary) && file.id === opened.file.id;
+            const first = savedApart(opened.summary) && file.id === opened.photo.id;
             const apart = first || mine;
             const onTopOf = retry?.onTopOf;
             const go = (decided: SavePlan) =>
@@ -977,7 +1130,7 @@ export function ImageEditor({
                 );
             const plan = (left: readonly Shown[], whoCanOpen: WhoCanOpen | null) =>
                 savePlan({ apart, source, textInk, edit, behind: left, whoCanOpen });
-            beginSaving();
+            beginSaving(mine);
             // Nothing an edit can take away is taken away: nothing to ask, and nobody is waited for.
             const most = plan([UNREAD], null);
             if (most.mark === 'none' && retry?.attempt.mode !== 'replace') return go(most);
@@ -1159,6 +1312,9 @@ export function ImageEditor({
         if (!live(taken)) return;
         if (!listed) return setFailure(imageEditorWords.theirsGone);
         opening.current += 1;
+        // The picture taken up is let go of, in the shell's hands too.
+        if (resuming.current) resuming.current.bytes = new Uint8Array();
+        resuming.current = null;
         onTarget(listed);
         setOpened(null);
         startOver();
@@ -1736,8 +1892,9 @@ export function ImageEditor({
                     </AlertDialogFooter>
                 </AlertDialogContent>
             </AlertDialog>
+            {/* Its answers save the picture: not before there is one (a save taken up may be told first). */}
             <AlertDialog
-                open={stale !== null && !confirmTheirs}
+                open={stale !== null && !confirmTheirs && opened !== null}
                 onOpenChange={(open) => !open && setStale(null)}
             >
                 <AlertDialogContent>

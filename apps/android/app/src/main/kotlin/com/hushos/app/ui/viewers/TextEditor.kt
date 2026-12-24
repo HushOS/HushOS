@@ -802,6 +802,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                     folderGone = false
                     unchangeable = null
                 }
+                source = TextEditing.signedAs(from, made.file, made.versionId, destination)
                 target = made.file
                 startedFrom = if (destination?.holds(made.file) == true) made.versionId else null
                 // The copy's file starts a session of its own: its first save after this is a new version of it.

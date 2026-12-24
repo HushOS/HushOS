@@ -39,6 +39,8 @@ final class NoticeCenter {
 
     func show(_ text: String, undo: (() -> Void)? = nil, actionLabel: String = "Undo", important: Bool = false, untilRead: Bool = false,
               trueUntil: TrueUntil? = nil) {
+        // Uploads that stop at a sign-out each say so, in the same words: one to read says it. What counts something never waits for another.
+        if text == DriveStore.stopped, stack.unread.contains(where: { $0.text == text }) { return }
         let notice = Notice(text: text, undo: undo, actionLabel: actionLabel, important: important, untilRead: untilRead, trueUntil: trueUntil)
         withAnimation(.snappy) { stack.show(notice, stays: untilRead) }
         if untilRead { return }

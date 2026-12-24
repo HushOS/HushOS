@@ -261,6 +261,8 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     private var saveSession = SaveSession()
     /* The row the bytes were read from: a new file is signed as it is. */
     private var source: Opened = item
+    /* The opened photo's name: a new file's is made from it, whatever `source` became since. */
+    private var photo: String = item.name
 
     /* The source's bytes, in memory only, for the whole session (a save renders from them); zeroed at the end. */
     @Volatile private var bytes: ByteArray? = null
@@ -420,6 +422,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
             target = loaded.file
             marked = loaded.file
             source = loaded.file
+            photo = loaded.file.name
             startedFrom = loaded.file.node.currentVersion?.id
             saveSession = SaveSession()
             kind = loaded.kind
@@ -699,6 +702,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         val (using, send) = saveSession.save(from, System.currentTimeMillis())
         val (deviceMemory, heap) = memory
         val signedBy = this.source
+        val photo = this.photo
         saving = true
         // The list this save has been given: nothing changes it until it settles.
         marking?.hold()
@@ -741,7 +745,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                                     else ImageSave.version(rendered.bytes, rendered.thumbnail, mime, listed, folder, from, start, stillOn, session = send)), null, null)
                             is ImageEditing.Plan.NewFile -> {
                                 // Signed as the row read and the row its name comes from (a renamed row a save adopted).
-                                val (name, namer) = ImageEditing.copyName(signedBy, file, kind, plan.mark)
+                                val (name, namer) = ImageEditing.copyName(signedBy, file, kind, plan.mark, photo)
                                 val made = ImageSave.newFile(rendered.bytes, rendered.thumbnail, name, mime, folder,
                                     writer.copySources(signedBy, named = namer), start, stillOn)
                                 Result(ImageSaved(TextSaved.Saved(made.file, made.versionId)), made.file.name, made.file)
@@ -781,6 +785,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                             destination = place
                             folderGone = false
                             unchangeable = null
+                            this@ImageEdit.source = TextEditing.signedAs(signedBy, done.made, saved.versionId, place)
                             target = done.made
                             startedFrom = saved.versionId
                             saveSession = SaveSession()

@@ -341,6 +341,7 @@ fn worded(answer: RosterCall) -> Result<StagedCall, String> {
         RosterCall::OpenKeyFirst => Err("Open the family’s key first.".into()),
         RosterCall::OpenFoldersFirst => Err("Open every family folder first.".into()),
         RosterCall::SyncFirst => Err("Check the family’s member list first.".into()),
+        RosterCall::NeedsCheck { user_ids } => Err(format!("New keys to check: {}", user_ids.join(", "))),
     }
 }
 
@@ -437,6 +438,7 @@ pub fn run_at(
                 RosterCall::OpenKeyFirst => Some("open-key"),
                 RosterCall::OpenFoldersFirst => Some("open-folders"),
                 RosterCall::SyncFirst => Some("sync"),
+                RosterCall::NeedsCheck { .. } => Some("needs-check"),
             };
             worded(answer).map_err(|message| (first, message))
         }

@@ -109,7 +109,7 @@ class FamilyFixture(val server: FakeDrive) {
     val r2Other = next(r1, 2uL, member.entry(listOf(GroupRole.GUARDIAN), 2uL))
     val r4Fork = next(r3Fork, 4uL, member.entry(emptyList(), 4uL))
     /* Every signer's ML-DSA key by digest, as route 5 serves them: Sam's, and Maya's once she signs as a manager. */
-    val signerKeys = mapOf(digest(creator.keys.mlDsaPublicKey!!) to creator.keys.mlDsaPublicKey!!, digest(member.keys.mlDsaPublicKey!!) to member.keys.mlDsaPublicKey!!)
+    val signerKeys get() = listOf(creator, member, server.me).associate { digest(it.keys.mlDsaPublicKey!!) to it.keys.mlDsaPublicKey!! }
     private val grant: ByteArray = run {
         val chain = (acceptRosters(groupId, groupPublicKey(groupSeed), GroupAnchor.CREATED, emptyList(), listOf(r1, r2), emptyList(), signerKeys,
             OwnIdentities(creator.id, listOf(creator.servedKeys())), null) as RosterChain.Accepted).chain
@@ -216,6 +216,10 @@ class FamilyFixture(val server: FakeDrive) {
     /* Route 3's `due.grants`: (workspace id, user id) of members owed a folder's current key. */
     @Volatile var dueGrants: List<Pair<String, String>> = emptyList()
     @Volatile var dueRotations: List<String> = emptyList()
+    /* Route 3's `due.foldIn`: members whose keys aren't the ones the member list names. */
+    @Volatile var dueFoldIn: List<String> = emptyList()
+    /* Route 9: the seals of the family's key each call carried, in order. */
+    val keySealPuts = java.util.Collections.synchronizedList(ArrayList<JSONArray>())
     /* Route 28's calls (the run each names), and its answer: null puts the key again. */
     val previousRoots = java.util.concurrent.CopyOnWriteArrayList<String>()
     @Volatile var previousRootRefusal: Pair<Int, JSONObject>? = null
@@ -276,9 +280,19 @@ class FamilyFixture(val server: FakeDrive) {
         .put("signature", JSONObject().put("ed25519", base64urlEncode(signed.signature.ed25519)).put("mlDsa", base64urlEncode(signed.signature.mlDsa)))
         .put("signerSignature", base64urlEncode(signed.signerSignature))
 
-    private fun identity(person: FakeDrive.Person) = JSONObject().put("userId", person.id.lowercase()).put("links", JSONArray()).put("identity", JSONObject()
-        .put("keyVersion", person.keys.keyVersion.toLong()).put("encryptionPublicKey", person.keys.encryptionPublicKey).put("signingPublicKey", person.keys.signingPublicKey)
-        .put("mlDsaPublicKey", person.keys.mlDsaPublicKey).put("kemPublicKey", person.keys.kemPublicKey))
+    private fun identity(person: FakeDrive.Person) = JSONObject().put("userId", person.id.lowercase()).put("links", server.memberLinks[person.id.lowercase()] ?: JSONArray())
+        .put("identity", person.served.toJson())
+
+    /* Grace or Maya replaced their keys on another device: route 6 serves them, and route 3 tells managers they are due. */
+    fun graceReplacesHerKeys() = keysMoved(server.replaceGraceKeys())
+    fun mayaReplacedHerKeys() = keysMoved(server.replaceMyKeys())
+    fun replacesTheirKeys(email: String) = keysMoved(server.replaceKeysOf(email))
+    /* Grace started her account over: keys no link leads to. */
+    fun graceStartsOver() = run { server.startOverGrace(); keysMoved(server.grace) }
+    private fun keysMoved(person: FakeDrive.Person) {
+        if (joined.removeIf { it.id == person.id }) joined.add(person)
+        dueFoldIn = dueFoldIn + person.id.lowercase()
+    }
 
     private fun notMemberAnswer() = 404 to JSONObject().put("code", "not-member").put("message", "You are not in this group.")
 
@@ -293,7 +307,7 @@ class FamilyFixture(val server: FakeDrive) {
                     .put("roles", JSONArray(listedRoles)).put("state", groupState).put("rosterVersion", chain.size).put("groupKeyVersion", 1)))
             }
             method == "GET" && path == "groups/$groupId" -> if (notMember) notMemberAnswer() else 200 to JSONObject()
-                .put("due", JSONObject().put("grants", JSONArray(dueGrants.map { (workspace, user) -> JSONObject().put("workspaceId", workspace).put("userId", user) })).put("markLeft", JSONArray(dueMarkLeft)).put("rotations", JSONArray(dueRotations))
+                .put("due", JSONObject().put("grants", JSONArray(dueGrants.map { (workspace, user) -> JSONObject().put("workspaceId", workspace).put("userId", user) })).put("markLeft", JSONArray(dueMarkLeft)).put("rotations", JSONArray(dueRotations)).put("foldIn", JSONArray(dueFoldIn))
                     .put("holds", JSONArray(holdRows.toList())))
                 .put("head", JSONObject().put("version", chain.size).put("revision", revision)).put("members", JSONArray()
                 .put(JSONObject().put("userId", creator.id).put("name", "Sam Lindqvist").put("email", "sam@example.org").put("state", "active").put("roles", JSONArray().put("billing").put("members")))
@@ -315,7 +329,7 @@ class FamilyFixture(val server: FakeDrive) {
                 503 to JSONObject().put("message", "Drive is temporarily unavailable. Please try again.")
             method == "GET" && path == "groups/$groupId/identities" -> if (notMember) notMemberAnswer() else {
                 if (identityReadsLeft > 0) identityReadsLeft--
-                200 to JSONObject().put("identities", JSONArray().put(identity(creator)).put(identity(member)).apply { joined.forEach { put(identity(it)) } }).put("next", JSONObject.NULL)
+                200 to JSONObject().put("identities", JSONArray().put(identity(creator)).put(identity(server.me)).apply { joined.forEach { put(identity(it)) } }).put("next", JSONObject.NULL)
             }
             method == "PUT" && path == "groups/$groupId/areas/$workspaceId/self-grant" -> { selfGrant = body.getJSONObject("grant"); 200 to JSONObject() }
             method == "GET" && path == "groups/$groupId/key-seal" -> keySeal?.let { 200 to it }
@@ -366,6 +380,7 @@ class FamilyFixture(val server: FakeDrive) {
                 if (notMember) notMemberAnswer() else 200 to JSONObject().put("plans", previewPlans)
             method == "POST" && segments.size == 5 && path.startsWith("groups/$groupId/members/") && segments[4] == "remove" -> applyRotating("remove", body)
             method == "POST" && path == "groups/$groupId/rosters" -> applyRotating("rosters", body)
+            method == "PUT" && path == "groups/$groupId/key-seals" -> { keySealPuts.add(body.getJSONArray("seals")); 200 to JSONObject() }
             // Route 28: a previous top-folder key put again, by the run it names; refused while `previousRootRefusal` says so.
             method == "PUT" && path == "groups/$groupId/areas/$workspaceId/previous-root" -> {
                 previousRoots.add(body.getString("rotationId"))
@@ -564,6 +579,8 @@ class FamilyFixture(val server: FakeDrive) {
         val gone = after.roster().members.filter { it.status == MemberStatus.LEFT }.map { it.userId.lowercase() }.toSet()
         joined.removeIf { it.id.lowercase() in gone }
         dueMarkLeft = dueMarkLeft.filter { it.lowercase() !in gone }
+        val served = (joined.toList() + server.me).associate { it.id.lowercase() to it.keys.keyVersion }
+        dueFoldIn = dueFoldIn.filter { id -> after.roster().members.any { it.userId == id && it.status == MemberStatus.ACTIVE && it.keyVersion != served[id] } }
         for (wire in wires) {
             val to = wire.getLong("toVersion")
             val target = wire.getLong("targetEpoch")
