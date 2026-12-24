@@ -357,8 +357,9 @@ class KeptRowsTest {
     )
 
     /*
-     * Rows asked for by their ids are found by them. Fails if SQLite goes by the workspace instead: it then reads every row of
-     * the drive for each few hundred, and a drive of 100,000 files opens half a minute later.
+     * Rows asked for by their ids are found by them and read in the order they lie on the disk. Fails if SQLite goes by the
+     * workspace instead: it then reads every row of the drive for each few hundred, and a drive of 100,000 files opens half a
+     * minute later. And if it reads them in the order of their ids, which jumps about the disk.
      */
     @Test
     fun rowsAskedForByIdAreFoundByIt() {
@@ -368,8 +369,9 @@ class KeptRowsTest {
         val plan = mirror.readableDatabase.rawQuery("EXPLAIN QUERY PLAN " + Mirror.named(ids.size), arrayOf(drive) + ids).use { steps ->
             generateSequence { if (steps.moveToNext()) steps.getString(steps.getColumnIndexOrThrow("detail")) else null }.toList()
         }
-        assertEquals(plan.toString(), 1, plan.size)
-        assertTrue(plan.toString(), plan.single().endsWith("(id=?)"))
+        assertTrue(plan.toString(), plan.first().endsWith("(rowid=?)"))
+        assertTrue(plan.toString(), plan.last().endsWith("(id=?)"))
+        assertFalse(plan.toString(), plan.any { it.contains("nodes_workspace") })
         assertEquals(ids.toSet(), mirror.rowsWith(drive, ids).map { it.id }.toSet())
         assertEquals("none of another drive's", emptyList<NodeView>(), mirror.rowsWith(UUID(0, 2).toString(), ids))
     }

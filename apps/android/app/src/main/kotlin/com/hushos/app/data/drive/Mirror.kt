@@ -71,10 +71,13 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         internal const val ROWS = 500
 
         /*
-         * The statement for `count` rows by their ids. The `+` keeps SQLite from going by the workspace: with no figures about the
-         * table it takes that index for the better one, and it holds the whole drive.
+         * The statement for `count` rows by their ids: their places first, then the rows in that order, as they lie on the disk.
+         * In the order of their ids each was a jump elsewhere, ten times as long for a drive not in memory. The `+` keeps SQLite
+         * from going by the workspace: with no figures about the table it takes that index for the better one, and it holds the
+         * whole drive.
          */
-        internal fun named(count: Int) = "SELECT json FROM nodes WHERE +workspace_id = ? AND id IN (${List(count) { "?" }.joinToString(",")})"
+        internal fun named(count: Int) =
+            "SELECT json FROM nodes WHERE +workspace_id = ? AND rowid IN (SELECT rowid FROM nodes WHERE id IN (${List(count) { "?" }.joinToString(",")}))"
 
         fun tagsKey(workspaceId: String) = "tags:$workspaceId"
         fun photoFoldersKey(userId: String) = "photo-folders:$userId"
