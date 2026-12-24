@@ -1,0 +1,23 @@
+docs/drive-design.md
+  s_9ed304099a1ee9::t_60afff2d2955e7 1223
+docs/self-hosting.md
+  s_9ed304099a1ee9::t_9fff6897992839 2203,2206
+packages/drive/src/server.upload-batches.test.ts
+  s_9ed304099a1ee9::t_46c58a8a94a033 413,420,425-509
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1cfb96b535963fd547d0f1789af067573ab7ea53",
+  "prompts": {},
+  "sessions": {
+    "s_9ed304099a1ee9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-af58b8f71d0ee375d",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
