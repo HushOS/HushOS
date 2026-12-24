@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import Synchronization
 import Testing
 @testable import HushOSKit
 
@@ -7,6 +8,14 @@ import Testing
  * The end of a session closes its vault, whoever still holds it: no key and no name stays in it, and every question is refused
  * with an error, never answered as if nothing were there. What waits for the same person goes on in their next session.
  */
+extension Vault {
+    /* What `ask` finds in the very turn the vault closes in: refused already, and nothing let go of yet. */
+    fileprivate func asItCloses<T: Sendable>(_ ask: @Sendable (isolated Vault) async throws -> T) async rethrows -> T {
+        close()
+        return try await ask(self)
+    }
+}
+
 extension OnFakeDrive {
 @Suite struct VaultCloseTests {
     /* The keys and names of `wanted` that can still be reached from `from`. */
@@ -32,6 +41,24 @@ extension OnFakeDrive {
         return found
     }
 
+    /* What the end does by itself, soon after: nothing of `wanted` stays. */
+    static func empties(_ vault: Vault, _ wanted: [String: Any], at line: SourceLocation = #_sourceLocation) async throws {
+        for _ in 0 ..< 500 where !reached(vault, wanted).isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(reached(vault, wanted) == [], sourceLocation: line)
+    }
+
+    /* `body` over in a few seconds, whatever the server does. */
+    static func soon<T: Sendable>(_ body: @escaping @Sendable () async throws -> T, at line: SourceLocation = #_sourceLocation) async throws -> Result<T, any Error> {
+        let ended = Tally()
+        let work = Task { () -> Result<T, any Error> in
+            defer { ended.add() }
+            do { return .success(try await body()) } catch { return .failure(error) }
+        }
+        for _ in 0 ..< 1_000 where ended.count == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        if ended.count == 0 { Issue.record("still waiting for the server", sourceLocation: line); work.cancel() }
+        return await work.value
+    }
+
     private func etags(_ sealed: Vault.SealedUpload) -> [Int: String] {
         Dictionary(uniqueKeysWithValues: (1 ... sealed.partCount).map { ($0, "\"part\"") })
     }
@@ -55,9 +82,11 @@ extension OnFakeDrive {
 
         let taken = try await vault.unlockAccount()
         vault.close()
-        await vault.letGo()
+        try await Self.empties(vault, wanted)
         #expect(taken == root, "a seal still running on it goes on under the real key")
-        #expect(Self.reached(vault, wanted) == [])
+        await vault.adopt(accountKey: root)
+        await vault.adopt(identity: server.identity)
+        #expect(Self.reached(vault, wanted) == [], "what comes in late is kept by nobody")
 
         let asked = Tally()
         server.intercept = { _, _, _ in asked.add(); return nil }
@@ -74,18 +103,151 @@ extension OnFakeDrive {
         #expect(await vault.catalogueRecents() == nil)
     }
 
+    /*
+     * Asked in the moment between the end and what the vault lets go of. Fails if a row or a key it still holds is handed out: the
+     * Files app would go on listing the last person's drive.
+     */
+    @Test func nothingIsHandedOutAsItCloses() async throws {
+        let server = try FakeDrive()
+        let vault = try await KeyChangeElsewhereTests().launched(server)
+        let f = try #require(await vault.item(server.f))
+        await vault.markCatalogueReady()
+        #expect(await vault.catalogueStanding(of: f.ref) != nil, "an open vault says where a file is")
+        #expect(await vault.holdsTrashList, "and what is in the trash")
+        let answered = try await vault.asItCloses { vault -> [String] in
+            #expect(vault.opened[f.ref] != nil, "nothing is let go of yet")
+            // The first two before any list, which would withdraw the catalogue.
+            let given: [(String, Bool)] = [
+                ("where a row is", vault.catalogueStanding(of: f.ref) != nil), ("the trash", vault.holdsTrashList),
+                ("a row", vault.item(f.ref) != nil), ("a row by its id", vault.item(f.id) != nil), ("a drawn row", vault.openedItem(f.id) != nil),
+                ("a key", vault.nodeKey(of: f) != nil), ("a key by its id", vault.nodeKey(f.id) != nil),
+                ("a listed folder", vault.catalogueChildren(of: server.a) != nil), ("Recent", vault.catalogueRecents() != nil),
+            ]
+            var answered = given.filter(\.1).map(\.0)
+            do { _ = try await vault.resolve(f.id); answered.append("a file") } catch is SessionOver {}
+            do { _ = try vault.openVersion(f); answered.append("a version") } catch is SessionOver {}
+            do { _ = try await vault.identityKeys(); answered.append("the identity") } catch is SessionOver {}
+            do { _ = try await vault.contents(of: server.a); answered.append("a folder") } catch is SessionOver {}
+            #expect(vault.opened[f.ref] != nil, "all of it was asked before anything was let go of")
+            return answered
+        }
+        #expect(answered == [])
+    }
+
+    /*
+     * A vault that did everything once: a family checked and indexed, the own drive, settings, what others share, a file added
+     * from a link that never got its answer. Fails if a key, a name or a person of any of it stays, or comes back with an answer
+     * that lands after the end.
+     */
+    @Test func nothingOfWhatItEverDidStays() async throws {
+        let index = FamilyIndexTests(), taking = TakenInOnceTests()
+        let family = try FamilyFixture()
+        let server = try index.server(family)
+        let inbox = try taking.folder("zebra Inbox", family)
+        server.put(inbox, try index.ownFile(family, name: "zebra Lease.pdf", at: "2026-11-01T10:00:00.000Z"), family.photo)
+        let phone = try await index.indexed(family, server)
+        defer { phone.done() }
+        let vault = phone.vault
+        let shared = UUID().uuidString.lowercased(), drive = UUID().uuidString.lowercased()
+        let row = try FamilyFixture.node(id: shared, in: drive, parent: UUID().uuidString.lowercased(), parentKey: try randomBytes(length: 32),
+                                         key: try randomBytes(length: 32), kind: .folder, name: "zebra Shared", writer: family.creator)
+        let share: [String: Any] = ["id": UUID().uuidString, "workspaceId": drive, "role": "viewer", "keyEpoch": 1, "shareEnvelope": "", "createdAt": "2026-11-01T10:00:00.000Z",
+                                    "granter": ["id": family.creator.userId, "name": "zebra Ana", "email": "zebra@example.org", "encryptionPublicKey": ""],
+                                    "node": try JSONSerialization.jsonObject(with: JSONEncoder().encode(row))]
+        let late = Tally()
+        server.keptRoute = { _, rest, _, _ in
+            if rest == ["shares"] { return (200, ["shares": [share]]) }
+            guard rest == ["add-links", "waiting", "take-in"] else { return nil }
+            if late.count > 0 { vault.close() }
+            return (500, ["message": "The answer was lost"])
+        }
+        _ = try? await vault.mountShares()
+        try await vault.readSettings()
+        func take(_ name: String) async throws {
+            let file = try taking.sent(in: family.personal)
+            await vault.proved(file)
+            await #expect(throws: (any Error).self) { _ = try await vault.takeIn([(file, name)], into: inbox, audience: []) {} }
+        }
+        try await take("zebra Taxes.pdf")
+        let wanted: [String: Any] = [
+            "the account's key": family.member.root, "the drive's key": family.personalKey, "its folder's key": family.personalRootKey,
+            "a signing key": family.member.keys.signingSeed, "the family folder's key": family.rootKey, "a family file's key": family.photoKey,
+            "a name": "zebra", "a shared folder": shared, "a family file": try #require(await vault.item(family.photo.ref)).name,
+        ]
+        #expect(Self.reached(vault, wanted) == Set(wanted.keys), "it holds all of it before")
+        #expect(await vault.asksHeld == 2, "the ask, and that its sender was proven")
+
+        let held = await vault.whatItFiled()
+        late.add()
+        try await take("zebra Later.pdf")
+        try await Self.empties(vault, wanted)
+        #expect(await vault.asksHeld == 0, "the ask that was cut off isn't kept either")
+        #expect(await !vault.holdsShares)
+        await vault.file(held)
+        #expect(Self.reached(vault, wanted) == [], "an answer that files it after that leaves nothing")
+        #expect(await vault.asksHeld == 0)
+        #expect(await !vault.holdsShares)
+    }
+
+    /*
+     * The answer is in as the session ends. Fails if it counts: a list would be shown to the next person, and an upload's part taken
+     * for sent by a session that is over.
+     */
+    @Test func anAnswerThatIsInAsItEndsIsNobodys() async throws {
+        let server = try FakeDrive()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AnswersAtOnce.self]
+        let store = URL(string: "https://store.example/part")!
+        for asks in 0 ..< 3 {
+            let api = DriveAPI(session: server.session, configuration: configuration)
+            AnswersAtOnce.answered.withLock { $0 = false }
+            await #expect(throws: SessionOver.self, "\(asks)") {
+                try await withTaskExecutorPreference(EndsBeforeItGoesOn { _ = api.calls.end() }) {
+                    switch asks {
+                    case 0: _ = try await api.workspace()
+                    case 1: _ = try await api.range(store, ByteRange(start: 0, end: 1))
+                    default: _ = try await api.putPart(store, data: Data("ab".utf8))
+                    }
+                }
+            }
+            #expect(api.calls.over)
+        }
+    }
+
+    /*
+     * A part of an upload is on its way as the session ends. Fails if its caller waits for the store, sends it again, or goes
+     * round pausing for a session that never comes back.
+     */
+    @Test func aPartOnItsWayEndsWithItsSession() async throws {
+        let server = try FakeDrive()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [NeverAnswers.self]
+        let api = DriveAPI(session: server.session, configuration: configuration)
+        let store = URL(string: "https://part.example/\(UUID().uuidString)")!
+        let (slept, tried) = (Tally(), Tally())
+        async let sent = Self.soon { try await Resumable.run(online: { true }, sleep: { _ in slept.add() }) { tried.add(); return try await api.putPart(store, data: Data("ab".utf8)) } }
+        while !NeverAnswers.addresses.withLock({ $0.contains(store) }) { try await Task.sleep(for: .milliseconds(10)) }
+        _ = api.calls.end()
+        let came = try await sent
+        #expect(throws: SessionOver.self) { try came.get() }
+        #expect(tried.count == 1 && slept.count == 0)
+        await #expect(throws: SessionOver.self) { _ = try await api.putPart(store, data: Data("ab".utf8)) }
+    }
+
     /* The ended session's request gets no answer. Fails if its caller waits for it, or takes it for an answer. */
     @Test func aHangingRequestEndsWithItsSession() async throws {
         let server = try FakeDrive()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [NeverAnswers.self]
         let vault = Vault(api: DriveAPI(session: server.session, configuration: configuration), session: server.session, account: CopyEpoch())
-        let asking = Task { try await vault.api.workspace() }
-        let reading = Task { try await vault.api.range(URL(string: "https://store.example/object")!, ByteRange(start: 0, end: 9)) }
-        while NeverAnswers.asked.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        let store = URL(string: "https://store.example/\(UUID().uuidString)")!
+        async let asking = Self.soon { try await vault.api.workspace() }
+        async let reading = Self.soon { try await vault.api.range(store, ByteRange(start: 0, end: 9)) }
+        while !NeverAnswers.addresses.withLock({ asked in asked.contains(store) && asked.contains { $0.path.hasSuffix("/workspace") } }) { try await Task.sleep(for: .milliseconds(10)) }
         vault.close()
-        await #expect(throws: SessionOver.self) { _ = try await asking.value }
-        await #expect(throws: SessionOver.self) { _ = try await reading.value }
+        let (asked, read) = try await (asking, reading)
+        #expect(throws: SessionOver.self) { _ = try asked.get() }
+        #expect(throws: SessionOver.self) { _ = try read.get() }
     }
 
     /*
@@ -205,7 +367,7 @@ extension OnFakeDrive {
                               text: "typed", selection: DraftSelection(from: 0, to: 0), sourceVersionId: base)
             #expect(await vault.writeDraft(typed, of: file, asked: nil, store: store))
             vault.close()
-            await vault.letGo()
+            try await Self.empties(vault, ["a name": file.name])
             guard case .unavailable = await vault.readDraft(of: file, store: store) else { Issue.record("the closed vault answered"); return }
             await vault.removeDraft(of: file, store: store)
             #expect(await vault.keptGone(file.ref, isFolder: false) == false)
@@ -230,15 +392,76 @@ extension OnFakeDrive {
         let again = SharedKeychain.Session(origin: server.session.origin, token: "again", userId: server.session.userId)
         let third = current.vault(for: again)
         #expect(second.isOver && !third.isOver, "the one it takes over from is closed")
+        third.close()
+        #expect(current.vault(for: again) !== third, "closed by whoever held it")
+    }
+
+    /*
+     * Files' locations of two families, on this process's shared vault. Fails if taking one location away closes the vault under
+     * the other's, or if the session's end leaves it open, with the families' keys and names.
+     */
+    @Test func aFamilysLocationLetsGoOfTheVaultOnlyWithItsSession() throws {
+        let server = try FakeDrive()
+        let current = Vault.Current()
+        let vault = current.vault(for: server.session)
+        Vault.letGo(ofShared: vault, signedIn: server.session, current: current)
+        #expect(!vault.isOver && current.vault(for: server.session) === vault)
+        Vault.letGo(ofShared: vault, signedIn: nil, current: current)
+        #expect(vault.isOver)
+        let next = current.vault(for: server.session)
+        Vault.letGo(ofShared: vault, signedIn: nil, current: current)
+        #expect(!next.isOver && current.vault(for: server.session) === next, "the next session's stays")
     }
 }
 }
 
-/* Never answers, and counts who asked. */
-private final class NeverAnswers: URLProtocol {
-    static let asked = Tally()
+/* Answers whole, and ends the session before whoever asked hears of it. */
+/* Answers in full. */
+private final class AnswersAtOnce: URLProtocol {
+    static let answered = Mutex(false)
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() { Self.asked.add() }
+    override func startLoading() {
+        let body = Data(request.url!.host() == "store.example" ? "ab".utf8 : #"{"workspaceId":"w","changeSeq":1}"#.utf8)
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: request.value(forHTTPHeaderField: "Range") == nil ? 200 : 206, httpVersion: nil,
+                                                              headerFields: ["ETag": "\"part\"", "Content-Length": "\(body.count)"])!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        Self.answered.withLock { $0 = true }
+        client?.urlProtocolDidFinishLoading(self)
+    }
     override func stopLoading() {}
+}
+/* Runs a request's caller, and ends the session once the answer is there for it to go on with. */
+private final class EndsBeforeItGoesOn: TaskExecutor {
+    private let queue = DispatchQueue(label: "ends-before-it-goes-on")
+    private let end: @Sendable () -> Void
+    init(_ end: @escaping @Sendable () -> Void) { self.end = end }
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        if AnswersAtOnce.answered.withLock({ $0 }) { end() }
+        queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+    }
+}
+private final class NeverAnswers: URLProtocol {
+    static let addresses = Mutex<[URL]>([])
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { Self.addresses.withLock { $0.append(request.url!) } }
+    override func stopLoading() {}
+}
+
+/* What answers filed in a vault, to file once more. */
+private struct Filed: @unchecked Sendable {
+    let proven: Set<String>, asked: [String: TakenAsk], roles: [String: [String: String]], taken: (number: Int, list: Task<[ShareMount], Error>)?
+}
+private extension Vault {
+    func whatItFiled() -> Filed { Filed(proven: sentProven, asked: sentAsked, roles: shareRoles, taken: sharesTaken) }
+    func file(_ held: Filed) { (sentProven, sentAsked, shareRoles, sharesTaken) = (held.proven, held.asked, held.roles, held.taken) }
+    var asksHeld: Int { sentAsked.count + sentProven.count }
+    var holdsShares: Bool { sharesTaken != nil }
+    var holdsTrashList: Bool {
+        var untried: [String] = []
+        return heldTrash(&untried) != nil
+    }
+    func readSettings() async throws { _ = try await loadSettings() }
 }

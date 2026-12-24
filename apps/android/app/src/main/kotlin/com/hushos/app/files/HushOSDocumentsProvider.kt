@@ -68,7 +68,9 @@ class HushOSDocumentsProvider : DocumentsProvider() {
      * new session after a password change or a key reset drops the one held here, so the
      * Files app never answers from an account (or a token) that is gone.
      */
-    private fun requireVault(): Vault {
+    private fun requireVault(): Vault = openVault().also(served::set)
+
+    private fun openVault(): Vault {
         val ctx = context ?: throw FileNotFoundException("no context")
         val session = Shared.session(ctx)
         // One whose session ended (the app's vault closed it: a sign-out, another sign-in) is replaced, never answered from.
@@ -86,6 +88,8 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             // The tree on the phone first: listings answer from it, and without a network they still answer.
             runCatching { created.buildCatalogue() }
             trustLoad.reset(created)
+            // Whoever ends its session: the vault and its families, with their names, don't stay until Files asks for something.
+            created.whenEnded { background.execute { dropVault(created) } }
             // Its own area ledger, filled by its own family sync: one per session, never the app's.
             families = ProviderFamilies(created)
             vault = created
@@ -93,15 +97,16 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         }
     }
 
-    /* The session is gone: the vault goes, and nothing loaded for it lands. */
-    private fun dropVault() = synchronized(vaultLock) {
+    /* The session of `from` is gone: it goes, and nothing loaded for it lands. By now the next session's may be here, which stays. */
+    private fun dropVault(from: Vault?) = synchronized(vaultLock) {
+        if (from == null || vault !== from) return@synchronized
         vault = null
         families = null
         trustLoad.reset(null) { trust = TrustState.Loading }
     }
 
-    /* The app's session ended: this one's vault and families, with their names, don't stay until Files asks for something. */
-    internal fun sessionEnded() = background.execute { if (vault?.closed == true) dropVault() }
+    /* The vault the request on this thread asked last, whose session it is that a refusal speaks of. */
+    private val served = ThreadLocal<Vault?>()
 
     /*
      * The picker starts this for a result, in its own task, so no FLAG_ACTIVITY_NEW_TASK (a new task answers
@@ -119,11 +124,11 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     private fun <T> guarded(block: () -> T): T = try {
         block()
     } catch (e: NotAuthenticated) {
-        dropVault()
+        dropVault(served.get())
         throw authenticationRequired()
     } catch (e: com.hushos.app.data.vault.SessionEnded) {
         // It ended under this request: never an answer, and the next one opens the session signed in then.
-        dropVault()
+        dropVault(served.get())
         throw if (Shared.session(context!!) == null) authenticationRequired() else FileNotFoundException(e.message)
     } catch (e: AuthenticationRequiredException) {
         throw e
@@ -133,6 +138,8 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         // The message can carry a decrypted name or path: only the exception's type goes to the log.
         android.util.Log.w("HushOSFiles", "provider request failed: ${e.javaClass.name}")
         throw FileNotFoundException(e.message ?: e.toString())
+    } finally {
+        served.remove()
     }
 
     /* Whom this account trusts, for the rows' Unverified label, and when it was last asked. */

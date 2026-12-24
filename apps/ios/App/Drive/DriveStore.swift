@@ -463,7 +463,11 @@ final class DriveStore {
         verdicts = VerdictCache()
         createdFolders.reset()
         pendingFolders.reset()
+        // Its rows in the transfers list go too; the queue's own are the queue's (BackgroundTransfers).
+        (transfers, pendingUploads) = ([], [:])
+        emptied = true
     }
+    @ObservationIgnored private var emptied = false
     /* An operation's session, taken once at its outermost entry and passed down (SessionGate). */
     typealias Session = SessionGate<Vault>.Token
     /* Each family's name as route 2 last listed it, kept after it stops listing one (a removal's page names it). */
@@ -655,7 +659,11 @@ final class DriveStore {
     }
     var transfers: [TransferItem] = [] {
         // The Live Activity follows every transfer, this session's and the background queue's.
-        didSet { TransferLive.shared.foreground = transfers }
+        didSet {
+            // Let go of (`empty`): a file still being copied for the queue brings no name back, nor touches the next session's rows.
+            guard !emptied else { if !transfers.isEmpty { transfers = [] }; return }
+            TransferLive.shared.foreground = transfers
+        }
     }
     /* Files being fetched to open, by drive and node id, with progress: a spinner on the row, not a banner. */
     var opening: [NodeRef: Double] = [:]

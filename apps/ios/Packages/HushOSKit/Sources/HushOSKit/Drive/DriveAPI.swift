@@ -729,11 +729,15 @@ public final class DriveAPI: Sendable {
         request.setValue(String(data.count), forHTTPHeaderField: "Content-Length")
         request.timeoutInterval = 300
         let response: URLResponse
+        // As `answer`: none is sent once the session is over, and one on its way then stops the upload, tried again by nobody.
+        try calls.standing()
         do {
-            (_, response) = try await http.upload(for: request, from: data)
+            (_, response) = try await http.upload(for: request, from: data, delegate: calls)
         } catch {
+            try calls.standing()
             throw DriveAPI.noAnswer(error)
         }
+        try calls.standing()
         guard let http = response as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode) else {
             throw DriveAPIError.server((response as? HTTPURLResponse)?.statusCode ?? 0, "Part upload failed")
         }

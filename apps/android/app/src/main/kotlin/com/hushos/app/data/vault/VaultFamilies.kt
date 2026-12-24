@@ -353,7 +353,7 @@ internal fun Vault.newNodeKey(id: String, parent: Opened, keyEpoch: ULong, famil
 internal fun Vault.familyPrior(record: ServedRecord, workspaceId: String): Integrity = try {
     (familyJudge ?: throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)).prior(record, workspaceId)
 } catch (error: Exception) {
-    if (error is Unreachable || error is NotAuthenticated) throw error
+    if (error is Unreachable || error is NotAuthenticated || error is SessionEnded) throw error
     throw Refused("Nothing was changed", "HushOS couldn’t check who wrote this, so nothing was changed. Try again later.")
 }
 

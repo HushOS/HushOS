@@ -15,6 +15,7 @@ import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.drive.bytes
 import com.hushos.app.data.drive.catalogueAll
 import com.hushos.app.data.drive.confirmedGone
+import com.hushos.app.data.drive.indexAreas
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.editor.DraftLookup
 import com.hushos.app.data.editor.DraftStore
@@ -109,7 +110,9 @@ class SessionEndTest {
                 is Map<*, *> -> at.entries.forEach { (key, value) -> key?.let(open::add); value?.let(open::add) }
                 is Iterable<*> -> at.forEach { it?.let(open::add) }
                 is Array<*> -> at.forEach { it?.let(open::add) }
-                else -> if (at.javaClass.name.startsWith("com.hushos") || at is Pair<*, *>) {
+                is java.util.concurrent.atomic.AtomicReference<*> -> at.get()?.let(open::add)
+                // Kotlin's own holders too (a pair, a lazy value).
+                else -> if (at.javaClass.name.startsWith("com.hushos") || at.javaClass.name.startsWith("kotlin.")) {
                     var type: Class<*>? = at.javaClass
                     while (type != null && !type.name.startsWith("java.")) {
                         for (field in type.declaredFields) if (!field.type.isPrimitive && !java.lang.reflect.Modifier.isStatic(field.modifiers))
@@ -160,6 +163,51 @@ class SessionEndTest {
     }
 
     /*
+     * A vault that did everything once: a family checked and indexed, the own drive, settings, a contact, what others share,
+     * a file added from a link that never got its answer. Fails if a key, a name or a person of any of it stays, or comes back with an
+     * answer that lands after the end.
+     */
+    @Test
+    fun nothingOfWhatItEverDidStays() {
+        val family = FamilyFixture(server)
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        server.pinGrace()
+        val shared = server.folder(server.graceRoot, "zebra shared")
+        server.shareWithMe(shared)
+        val inbox = server.folder(server.root, "zebra inbox")
+        val lease = server.file(server.root, "zebra.pdf", "one".toByteArray())
+        val phone = family.phone()
+        val vault = phone.vault
+        assertTrue(phone.sync.sync(family.summary) is com.hushos.app.data.families.FamilyState.Accepted)
+        assertTrue(vault.buildCatalogue())
+        vault.indexAreas(mapOf(family.workspaceId to family.groupId))
+        assertEquals(listOf(shared), vault.mountShares().mapNotNull { it.root?.id })
+        vault.loadSettings()
+        vault.settingsToLook()
+        vault.identityKeys()
+        server.extraRoutes = { _, segments, _, _ ->
+            if (segments.last() != "take-in") null else 500 to org.json.JSONObject().put("message", "The answer was lost")
+        }
+        fun take(name: String, asItGoes: () -> Unit = {}) {
+            val sent = com.hushos.app.data.drive.WaitingPage.File(UUID.randomUUID().toString(), UUID.randomUUID().toString(), UUID.randomUUID().toString(), "", "", 2u, 1uL, "", "17", "https://store.test/x")
+            val file = WaitingFile(sent, server.workspace.lowercase(), WaitingFile.Opened.Said(com.hushos.core.DropDetails(name, null, null, "Erik"), com.hushos.core.ContentKey(randomBytes(32u), 1uL, 0u)))
+            vault.sentProven.add(file.id)
+            assertTrue(runCatching { vault.takeIn(listOf(file to name), vault.resolve(inbox).node, emptyList(), asItGoes) }.isFailure)
+        }
+        take("zebra taxes.pdf")
+        val all = wanted(lease, inbox, shared, family.fileId) + ("a person" to "grace@")
+        assertEquals("it holds all of it before", all.keys, reached(vault, all))
+        assertEquals(1, vault.sentAsked.size)
+
+        // The next one gets no answer, and the session is over before that is filed.
+        take("zebra later.pdf") { vault.close(); throw com.hushos.app.data.drive.Unreachable() }
+        assertTrue(vault.closed)
+        assertEquals(emptySet<String>(), reached(vault, all))
+        assertEquals("the ask that was cut off isn't kept either", 0, vault.sentAsked.size + vault.sentProven.size)
+        server.extraRoutes = null
+    }
+
+    /*
      * The end comes while a batch of rows opens. Fails if what the call opened is filed in the closed vault, or if the call
      * answers.
      */
@@ -172,6 +220,26 @@ class SessionEndTest {
         assertThrows(SessionEnded::class.java) { vault.buildCatalogue() }
         assertTrue(ended)
         assertEquals(emptySet<String>(), reached(vault, wanted(file)))
+    }
+
+    /*
+     * The session ends as another thread opens the account's key, a little later each time. Fails if the key opened just then
+     * stays in the vault.
+     */
+    @Test
+    fun aKeyOpenedAsItEndsIsNotKept() {
+        val key = mapOf<String, Any>("the account's key" to server.accountKey)
+        repeat(200) { round ->
+            val vault = vault()
+            val opening = CountDownLatch(1)
+            val opened = Thread { opening.countDown(); runCatching { vault.unlockAccount() } }.apply { start() }
+            opening.await()
+            val until = System.nanoTime() + round * 4_000L
+            while (System.nanoTime() < until) Thread.onSpinWait()
+            vault.close()
+            opened.join()
+            assertEquals("round $round", emptySet<String>(), reached(vault, key))
+        }
     }
 
     /*
@@ -194,6 +262,35 @@ class SessionEndTest {
         assertTrue(hanging.result().isFailure)
         first.close()
         assertEquals(listOf("zebra.txt"), next.list(server.root).rows.map { it.name })
+    }
+
+    /*
+     * The store and the server send their answers a byte at a time as the session ends; the connection then can't be closed under
+     * the reader. Fails if either is read to its end, or taken for an answer.
+     */
+    @Test
+    fun anAnswerThatTricklesInStopsWithItsSession() {
+        val reading = CountDownLatch(2)
+        val slow = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val workers = java.util.concurrent.Executors.newCachedThreadPool()
+        slow.executor = workers
+        slow.createContext("/") { exchange ->
+            exchange.responseHeaders.add("Connection", "close")
+            exchange.sendResponseHeaders(if (exchange.requestHeaders.containsKey("Range")) 206 else 200, 300)
+            runCatching { exchange.responseBody.use { out -> repeat(300) { out.write(' '.code); out.flush(); if (it == 3) reading.countDown(); Thread.sleep(100) } } }
+        }
+        slow.start()
+        try {
+            val origin = "http://127.0.0.1:${slow.address.port}"
+            val api = DriveApi(Shared.session(app)!!.copy(origin = origin))
+            val calls = listOf(Call { api.range("$origin/part", com.hushos.core.ByteRange(0uL, 299uL)) }, Call { api.get("/workspace") })
+            assertTrue(reading.await(8, TimeUnit.SECONDS))
+            api.calls.end()
+            for (call in calls) assertTrue(call.result().exceptionOrNull() is SessionEnded)
+        } finally {
+            slow.stop(0)
+            workers.shutdownNow()
+        }
     }
 
     private fun worker(id: UUID, file: File): UploadWorker {

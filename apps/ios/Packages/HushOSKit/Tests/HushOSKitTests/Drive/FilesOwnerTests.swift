@@ -121,6 +121,23 @@ import Testing
         }
     }
 
+    /*
+     * Files asks twice at once, as it does for a folder and a file in it. Fails if the second closes the vault the first is still
+     * downloading with: the extension's folder was claimed for the account in between, once.
+     */
+    @Test func theSecondOfTwoCallsLeavesTheFirstItsVault() throws {
+        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("twice-\(UUID().uuidString)", isDirectory: true)
+        let account = CopyEpoch()
+        let (owner, signedIn) = (alice, session(alice))
+        let gate = FilesGate<Vault>(owner: { owner }, session: { signedIn }, account: account,
+                                    changed: { TemporaryCopies.claim($0, in: temporary, account: account) }, over: { $0.close() },
+                                    make: { Vault(api: DriveAPI(session: $0), session: $0, account: account) })
+        let first = try gate.open()
+        #expect(try gate.open() === first && !first.isOver)
+        TemporaryCopies.endAccount(account)
+        #expect(try gate.open() !== first && first.isOver, "its session ended meanwhile")
+    }
+
     @Test func theExtensionRefusesAnotherAccountsLocation() {
         // Bob signed in while Alice's location, with her pending folders, is still there.
         let harness = Harness()

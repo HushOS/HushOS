@@ -207,13 +207,16 @@ class ProviderFamiliesTest {
         val first = held("vault") as Vault
         Vault.fromShared(app)!!.close()
         assertTrue("one session, whoever made the vault", first.closed)
-        provider.sessionEnded()
         val until = System.currentTimeMillis() + 5_000
         while (held("vault") != null && System.currentTimeMillis() < until) Thread.sleep(10)
         assertEquals(null to null, held("vault") to held("families"))
         // The same session still stored: opened afresh.
         assertEquals(listOf(file), shown())
-        (held("vault") as Vault).close()
+        // A request of the ended session's that comes back only now, refused: the vault in use since stays, with what it loaded.
+        val second = held("vault")
+        HushOSDocumentsProvider::class.java.getDeclaredMethod("dropVault", Vault::class.java).apply { isAccessible = true }.invoke(provider, first)
+        assertTrue("the next session's vault went with the ended one's", second != null && held("vault") === second)
+        (second as Vault).close()
         Shared.clearSession(app)
         assertThrows(android.app.AuthenticationRequiredException::class.java) { shown() }
     }

@@ -459,6 +459,8 @@ public actor FamilySync: FamilyJudge {
         Vault.forgetCurrent()
     }
 
+    static func forget(_ vault: Vault) { registry.forget(vault) }
+
     private final class Registry: @unchecked Sendable {
         private let lock = NSLock()
         private weak var vault: Vault?
@@ -476,8 +478,10 @@ public actor FamilySync: FamilyJudge {
                 return made
             }
         }
-        func forget() {
+        /* With `ended`, that vault's alone, once its session is over: the next one's sync may be here by now. */
+        func forget(_ ended: Vault? = nil) {
             let dropped = lock.withLock { () -> FamilySync? in
+                if let ended, vault !== ended { return nil }
                 defer { current = nil; vault = nil }
                 return current
             }

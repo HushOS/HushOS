@@ -127,7 +127,7 @@ extension Vault {
 
     /* The crate's feed when its tree can answer for the own workspace: built, and for this account. */
     var catalogueFeed: HushOSClient.Feed? {
-        guard catalogueState == .ready, feedHasTree, let feed = feedClient,
+        guard !isOver, catalogueState == .ready, feedHasTree, let feed = feedClient,
               feedClientWorkspace?.lowercased() == shownWorkspace?.workspaceId.lowercased() else { return nil }
         return feed
     }
@@ -138,7 +138,7 @@ extension Vault {
      * before the rest is; search, Recent's whole list and the Trash wait for all of it (`catalogueFeed`).
      */
     private var listingFeed: HushOSClient.Feed? {
-        guard catalogueState == .ready || catalogueState == .building, feedHasTree, catalogueWhole, let feed = feedClient,
+        guard !isOver, catalogueState == .ready || catalogueState == .building, feedHasTree, catalogueWhole, let feed = feedClient,
               feedClientWorkspace?.lowercased() == shownWorkspace?.workspaceId.lowercased() else { return nil }
         return feed
     }

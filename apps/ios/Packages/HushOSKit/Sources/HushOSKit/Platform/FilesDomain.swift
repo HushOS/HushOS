@@ -111,11 +111,13 @@ public final class FilesGate<Value>: @unchecked Sendable {
             }
             // A session that replaced the one served before (another token, the same account included) ends that one here first.
             guard TemporaryCopies.follow(admitted, account: account, current: session) else { continue }
-            let copy = TemporaryCopies.session(account)
             // Made for this session and still in the epoch it was made in: a token that came and went since moved the epoch.
             if let cached, cached.session == admitted, cached.copy.stands { return cached.value }
             letGo()
             changed(AccountOwner(admitted))
+            // Once this process's copies are this account's: claiming them moves the epoch, and the next call would close what a
+            // download is still going on with.
+            let copy = TemporaryCopies.session(account)
             guard let value = make(admitted) else { throw NSFileProviderError(.notAuthenticated) }
             cached = (admitted, copy, value)
             return value

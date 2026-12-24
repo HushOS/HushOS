@@ -549,6 +549,9 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
             status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+        } catch (ended: com.hushos.app.data.vault.SessionEnded) {
+            // Never sent. One cut off on its way may have landed: no answer, below.
+            throw ended
         } catch (_: java.io.IOException) {
             return CallAnswer(0, null, null, GroupsApiError.NO_ANSWER)
         }

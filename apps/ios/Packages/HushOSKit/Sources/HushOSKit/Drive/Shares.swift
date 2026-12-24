@@ -199,6 +199,8 @@ extension Vault {
             let list = await taken.list.result
             if sharesTaken?.number == taken.number { return ShareList(number: taken.number, mounts: try list.get()) }
         }
+        // Let go of with the session.
+        try standing()
         throw CancellationError()
     }
 

@@ -204,7 +204,8 @@ object FamilyWalkWork {
             // Stopped by WorkManager: nothing more is sent, nothing is concluded; it runs again when WorkManager says.
             Outcome.STOPPED
         } catch (error: Exception) {
-            if (FamilySync.transient(error)) Outcome.RETRY else Outcome.DONE
+            // Cut off by the session's end, which reads as an answer that didn't come: nothing is left to try again under it.
+            if (!current(context, session)) Outcome.SIGNED_OUT else if (FamilySync.transient(error)) Outcome.RETRY else Outcome.DONE
         }
     }
 }

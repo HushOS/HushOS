@@ -256,8 +256,9 @@ class FamilyUploadsTest {
     }
 
     /*
-     * The account signs out while the job's upload is on its way (the app closes the session): the job sends no
-     * completion and aborts the reserved upload. Fails if a closed session's job completes its upload.
+     * The person signs out while the job's upload is on its way (the app closes the session): the job sends no completion and
+     * gives up what it reserved, since no later run comes for it. Fails if a closed session's job completes its upload, or if
+     * the reservation holds its room until it expires.
      */
     @Test
     fun theSessionEndingMidJobSendsNoCompletion() {
@@ -268,6 +269,36 @@ class FamilyUploadsTest {
         assertThrows(SessionEnded::class.java) { upload(vault) }
         assertEquals(emptyList<String>(), completed())
         assertEquals(1, aborted().size)
+    }
+
+    /*
+     * The server ended the session, so nothing of it is answered any more. Fails if what the job reserved is forgotten: the
+     * same person's next run gives it up, then sends the file once.
+     */
+    @Test
+    fun aSessionTheServerEndedLeavesTheReservationToTheNextRun() {
+        val routes = server.extraRoutes
+        val appPhone = family.phone()
+        accepted(appPhone)
+        val vault = job()
+        vault.beforeWriteGate = {
+            if ("POST /api/drive/uploads" in server.requests) {
+                server.extraRoutes = { method, segments, query, body ->
+                    if (segments.last() == "abort") 401 to org.json.JSONObject().put("message", "Sign in") else routes?.invoke(method, segments, query, body)
+                }
+                appPhone.vault.close()
+            }
+        }
+        val job = UUID.randomUUID().toString()
+        assertThrows(SessionEnded::class.java) { upload(vault, job) }
+        assertEquals(emptyList<String>(), completed())
+        val reserved = records().single { it.job == job }.uploadId
+        server.extraRoutes = routes
+        val refused = aborted().size
+        assertNotNull(upload(job(), job))
+        assertEquals(listOf("POST /api/drive/uploads/$reserved/abort"), aborted().drop(refused))
+        assertEquals(1, completed().size)
+        assertEquals(emptyList<Reservations.Record>(), records())
     }
 
     /* The process killed mid-upload, as a test can: nothing after it runs (no catch, no abort). */

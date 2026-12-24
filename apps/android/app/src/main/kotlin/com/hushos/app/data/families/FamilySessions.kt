@@ -69,7 +69,9 @@ class FamilySessionState internal constructor(val userId: String) {
     /* The end, under FamilyCopies.LOCK: every vault refuses first, then lets go of what it opened. */
     internal fun close() {
         closed = true
-        synchronized(vaults) { vaults.toList() }.forEach(Vault::letGo)
+        val told = synchronized(vaults) { vaults.toList() }
+        told.forEach(Vault::letGo)
+        told.forEach { it.onEnded?.invoke() }
     }
     /*
      * Moves with every revocation any vault of the session records (a proof, a forget, the session's end), after it is

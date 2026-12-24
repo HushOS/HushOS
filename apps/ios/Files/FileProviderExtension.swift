@@ -54,6 +54,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 TemporaryCopies.claim(owner)
                 FamilyFilesDomains.shared.dropForeign(groupId, current: owner)
             },
+            over: { Vault.letGo(ofShared: $0.vault, signedIn: SharedKeychain.sessionInUse) },
             make: { session in
                 let vault = Vault.shared(for: session)
                 guard let sync = FamilySync.shared(for: vault) else { return nil }

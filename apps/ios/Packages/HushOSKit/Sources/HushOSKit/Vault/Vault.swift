@@ -92,8 +92,8 @@ public actor Vault {
     /* What a waiting upload's file was found to say (`sealUpload`), by where the file is; dropped once it is sealed. */
     var photosRead: [URL: PhotoSaid] = [:] { didSet { if emptied { photosRead = [:] } } }
     /* Files sent through a link whose sizes were proven, and those the server was asked to take in without saying what came of it, by object (Vault+TakingIn.swift). */
-    var sentProven: Set<String> = []
-    var sentAsked: [String: TakenAsk] = [:]
+    var sentProven: Set<String> = [] { didSet { if emptied { sentProven = [] } } }
+    var sentAsked: [String: TakenAsk] = [:] { didSet { if emptied { sentAsked = [:] } } }
     /* The workspace as the server last answered for it (or, out of reach at the start, as kept here): what writes and keys use. */
     var workspace: WorkspaceView? {
         didSet { nodeKeys.own = shownWorkspace?.workspaceId; opened.own = shownWorkspace?.workspaceId }
@@ -400,9 +400,9 @@ public actor Vault {
     /* The clock a photo's owed record is given up by (tests move it). */
     var photoNow: @Sendable () -> Date = { Date() }
     /* Each received share's role by its root, by lowercased workspace, as last listed (`mountShares`). */
-    var shareRoles: [String: [String: String]] = [:]
+    var shareRoles: [String: [String: String]] = [:] { didSet { if emptied { shareRoles = [:] } } }
     /* The newest list of shares answered, taken in or being taken in, by its number (listShares). */
-    var sharesTaken: (number: Int, list: Task<[ShareMount], Error>)?
+    var sharesTaken: (number: Int, list: Task<[ShareMount], Error>)? { didSet { if emptied { sharesTaken = nil } } }
     /* GET /shares/mine on its way from the sharing listing, which the upgrade pass joins rather than asking again. */
     var sharedByMeRequest: Task<SharedByMeResponse, Error>?
 
@@ -513,6 +513,19 @@ public actor Vault {
     /* The vault of `session` in this process (`fromKeychain`'s), for a caller that already admitted the session. */
     public static func shared(for session: SharedKeychain.Session) -> Vault { current.vault(for: session) }
 
+    /*
+     * A Files location lets go of its family, whose `vault` is this process's shared one. Its session over (`signedIn`: the one
+     * open now), the vault closes and its families' sync goes; a location taken away under a session that stands leaves both to the
+     * locations that go on.
+     */
+    public static func letGo(ofShared vault: Vault, signedIn: SharedKeychain.Session?) { letGo(ofShared: vault, signedIn: signedIn, current: current) }
+
+    static func letGo(ofShared vault: Vault, signedIn: SharedKeychain.Session?, current: Current) {
+        guard signedIn != vault.session || !vault.copySession.stands else { return }
+        FamilySync.forget(vault)
+        current.forget(vault)
+    }
+
     final class Current: @unchecked Sendable {
         private let lock = NSLock()
         private var held: Vault?
@@ -544,6 +557,14 @@ public actor Vault {
             lock.withLock {
                 held?.close()
                 held = nil
+            }
+        }
+
+        /* Closes `ended`, and lets go of it if it is still the one held: by now that may be the next session's. */
+        func forget(_ ended: Vault) {
+            lock.withLock {
+                if held === ended { held = nil }
+                ended.close()
             }
         }
     }
@@ -656,6 +677,7 @@ public actor Vault {
         (lookedUp, lastPins, trustedSigners, noticedChanges) = ([:], [:], nil, [:])
         (feedClient, catalogueClosed, areaIndexes) = (nil, [:], [:])
         (photosRead, keptWalks, replacedWalks, backupHeld) = ([:], [:], [:], nil)
+        (sentProven, sentAsked, shareRoles, sharesTaken) = ([], [:], [:], nil)
     }
 
     public func loadWorkspace() async throws -> WorkspaceView {
@@ -917,6 +939,7 @@ public actor Vault {
      */
     func identityKeys() async throws -> IdentityKeys {
         while true {
+            try standing()
             if let identity { return identity }
             let generation = identityGeneration
             let task: Task<IdentityKeys, Error>
@@ -1147,7 +1170,8 @@ public actor Vault {
 
     /* A row held for a family folder's item only when its ledger opened it; any other row (and the own drive's, a share's) as held. */
     func trustedRow(_ ref: NodeRef) -> Opened? {
-        guard let row = opened[ref] else { return nil }
+        // Over, nothing is handed out in the moment before it is let go of (`letGo`).
+        guard !isOver, let row = opened[ref] else { return nil }
         return !isFamilyWorkspace(ref.workspaceId) || ledgerOpened.contains(ref) ? row : nil
     }
 
@@ -1264,9 +1288,9 @@ public actor Vault {
     public func item(_ id: String) -> Opened? { opened.ref(for: id).flatMap(trustedRow) }
     /* Exactly this row, in its own workspace: never another workspace's row with the same id, nor a family's not from its ledger. */
     public func item(_ ref: NodeRef) -> Opened? { trustedRow(ref) }
-    public func nodeKey(_ id: String) -> Data? { nodeKeys[id] }
+    public func nodeKey(_ id: String) -> Data? { isOver ? nil : nodeKeys[id] }
     /* The key of exactly this item, in its own workspace. */
-    func nodeKey(of item: Opened) -> Data? { nodeKeys[item.ref] }
+    func nodeKey(of item: Opened) -> Data? { isOver ? nil : nodeKeys[item.ref] }
 
     /*
      * A node the server just returned, opened with a key this process already holds, for a
@@ -1493,6 +1517,7 @@ public actor Vault {
      * and without a row, the node's own envelope is what didn't open: its siblings' decide nothing about it.
      */
     func listedNow(_ nodeId: String) async throws -> (row: Opened?, listed: Bool) {
+        try standing()
         if let done = opened[nodeId] { return (done, true) }
         let workspace = try await loadWorkspace()
         let listing: Listing
@@ -1508,6 +1533,7 @@ public actor Vault {
     }
 
     public func resolve(_ nodeId: String) async throws -> Opened {
+        try standing()
         if let done = opened[nodeId] { return done }
         let workspace = try await loadWorkspace()
         let found: OpenedListing
@@ -1526,6 +1552,7 @@ public actor Vault {
 
     /* The content key and sizes of a file's version (the current one by default). */
     public func openVersion(_ item: Opened, version: VersionListView? = nil) throws -> OpenedVersion {
+        try standing()
         // A family's file decrypts only under the key its area ledger opened, never one a share mount left: refused first.
         if isFamilyWorkspace(item.node.workspaceId), !ledgerOpened.contains(item.ref) { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
         guard let nodeKey = nodeKeys[item.ref] else { throw notOpened() }

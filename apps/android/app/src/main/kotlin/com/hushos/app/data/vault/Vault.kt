@@ -418,23 +418,24 @@ class Vault(internal val context: Context, val api: DriveApi) {
     init { if (api.session.generation != Reservations.generation) throw NotAuthenticated() }
 
     /*
-     * A key this vault holds while its session lasts. Once that ended it is refused, also to a call under way that has just
-     * opened it, and let go of. Never written over with zeroes: a seal still running on it would go on under those.
+     * What this vault holds while its session lasts, a key most of all; `none` until it has one. Once that ended it is refused,
+     * also to a call under way that has just opened it, and let go of. A key is never written over with zeroes: a seal still
+     * running on it would go on under those.
      */
-    private inner class Held : kotlin.properties.ReadWriteProperty<Any?, ByteArray?> {
-        @Volatile private var key: ByteArray? = null
-        init { heldKeys += this }
-        override fun getValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>): ByteArray? { standing(); return key }
-        override fun setValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>, value: ByteArray?) {
-            key = value
-            if (closed) { key = null; throw SessionEnded() }
+    private inner class Held<T>(private val none: T) : kotlin.properties.ReadWriteProperty<Any?, T> {
+        @Volatile private var held: T = none
+        init { allHeld += this }
+        override fun getValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>): T { standing(); return held }
+        override fun setValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>, value: T) {
+            held = value
+            if (closed) { drop(); throw SessionEnded() }
         }
-        fun drop() { key = null }
+        fun drop() { held = none }
     }
-    private val heldKeys = ArrayList<Held>()
-    private var accountKey: ByteArray? by Held()
+    private val allHeld = ArrayList<Held<*>>()
+    private var accountKey: ByteArray? by Held(null)
     private var workspace: WorkspaceView? = null
-    private var workspaceKey: ByteArray? by Held()
+    private var workspaceKey: ByteArray? by Held(null)
     /* The tree mirror on disk and the catalogue built from it (see Catalogue.kt); nothing is written once the account left (Mirror.write). */
     internal val mirror = Mirror.forAccount(context, api.session.generation) { closed }
     /* The family folders' part of it. */
@@ -571,7 +572,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val sentProven: MutableSet<String> = ConcurrentHashMap.newKeySet()
     internal val sentAsked = ConcurrentHashMap<String, TakenAsk>()
     /* The settings key, opened under the account key once the server served it (or this device made it). */
-    private var settingsKey: ByteArray? by Held()
+    private var settingsKey: ByteArray? by Held(null)
     /* The envelope `settingsKey` came out of, as the server keeps it: kept beside the rollback marks. */
     private var settingsKeyEnvelope: com.hushos.core.SettingsKeyEnvelope? = null
     /* Lookups kept for display, people found changed, the trust generation, the tests' hooks (ContactTrust.kt). */
@@ -615,6 +616,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val familyCopiesLock: Any get() = FamilyCopies.LOCK
     /* Set once this vault's session ended (close, by this vault or another of the session): nothing it downloads is written after. */
     internal val closed: Boolean get() = familyState.closed
+    /* Tells whoever this vault serves that its session ended, whoever ended it (at once, if it has already): on that thread, so it only passes it on. */
+    @Volatile internal var onEnded: (() -> Unit)? = null
+        private set
+    internal fun whenEnded(tell: () -> Unit) { onEnded = tell; if (closed) tell() }
     /* Refuses once the session ended: an error, never an answer that reads as nothing here or gone. */
     internal fun standing() { if (closed) throw SessionEnded() }
     /* What a call opened, put where it is held: refused once the session ended, and let go of when it ended as it was put there. */
@@ -1349,7 +1354,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * and moves the generation, so the next read is fresh.
      */
     private class SettingsCopy(val generation: Long, val at: Long, val json: String, val version: ULong, val served: Auth.StoredSettings)
-    @Volatile private var settingsCopy: SettingsCopy? = null
+    private var settingsCopy: SettingsCopy? by Held(null)
 
     /*
      * The latest settings this vault read or saved, however long ago: what a read goes on with when its own answer comes
@@ -1360,7 +1365,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* Those settings, or these when they are as late or later. */
     private fun latest(settings: Settings, served: Auth.StoredSettings): Pair<Settings, Auth.StoredSettings> {
         val these = SettingsCopy(0, 0, settings.json.toString(), settings.version, served)
-        val held = latestSettings.updateAndGet { if (it != null && it.version > these.version) it else these }!!
+        val held = holding { latestSettings.updateAndGet { if (it != null && it.version > these.version) it else these }!! }
         return if (held === these) settings to served else Settings(JSONObject(held.json), held.version) to held.served
     }
 
@@ -2581,7 +2586,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private class Overtaken : Exception()
     private val sharesLock = Any()
     /* The newest list answered. Guarded by `sharesLock`. */
-    private var sharesTaken: Taking? = null
+    private var sharesTaken: Taking? by Held(null)
 
     fun mountShares(): List<ShareMount> = listShares().mounts
 
@@ -2661,13 +2666,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
                     try {
                         familyRecordHolds(share, family, granter, pass, identities)
                     } catch (error: Exception) {
-                        if (error is NotAuthenticated || error is Unreachable) throw error
+                        if (error is NotAuthenticated || error is Unreachable || error is SessionEnded) throw error
                         false
                     }
                 }
                 ShareMount(share, kept, null, familyVerified = verified)
             }.getOrElse {
-                if (it is NotAuthenticated || it is Unreachable || it is Overtaken) throw it
+                if (it is NotAuthenticated || it is Unreachable || it is SessionEnded || it is Overtaken) throw it
                 ShareMount(share, null, it.message ?: "This share could not be opened.", it as? GranterTrust, explained = it is Refused)
             }
         }.also { mounts -> asNewest(mine) { shareRoles = mounts.mapNotNull { mount -> mount.root?.let { it to mount.share.role } }.sortedBy { it.second != "viewer" } } }
@@ -3004,7 +3009,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     private fun wholeFolders(error: Exception, ws: String, folderId: String, family: Boolean, epoch: Long) {
         error.rethrowIfCancelled()
-        if (error is NotAuthenticated || error is Unreachable) throw error
+        if (error is NotAuthenticated || error is SessionEnded || error is Unreachable) throw error
         if (closed) throw SessionEnded()
         if (family) requireFamilyEpoch(ws, epoch)
         if (isFamilyWorkspace(ws) != family) throw error
@@ -3157,7 +3162,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * vault, whoever still holds it, and its requests end. What a call under way opened itself it finishes with, and files nowhere.
      */
     internal fun letGo() {
-        heldKeys.forEach { it.drop() }
+        allHeld.forEach { it.drop() }
+        latestSettings.set(null)
+        sentAsked.clear()
+        sentProven.clear()
         nodes.shut()
         rotatedKeys.clear()
         ownIdentities.shut()
@@ -3439,7 +3447,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* Each received share's root and role as last listed (`mountShares`); two on one item: the viewer's first, which the server has count. */
-    @Volatile private var shareRoles: List<Pair<Opened, String>> = emptyList()
+    private var shareRoles: List<Pair<Opened, String>> by Held(emptyList())
 
     /* Whether the share nearest `item` lets this person only look. */
     private fun looksOnly(item: Opened) = EditRights.nearestMount(item, shareRoles, { it.first }, { at -> at.node.parentId?.let { item(at.node.workspaceId, it) } })?.second == "viewer"
@@ -4597,6 +4605,13 @@ class CopiedInPart(name: String, count: Int) : Refused(
 
 /* A download whose session ended while it ran: nothing more of it is written. */
 class SessionEnded : java.io.IOException("You signed out.")
+
+/*
+ * What a screen reads of what this phone holds, as it is drawn: null once the session is over, as with no vault at all. The
+ * model leaves such a vault by itself (`Vault.whenEnded`). Only for what is shown: whoever writes, keeps or deletes by the answer
+ * takes the error.
+ */
+inline fun <T> Vault.drawn(read: (Vault) -> T): T? = try { read(this) } catch (_: SessionEnded) { null }
 
 /* A folder's row that didn't open as listed, in a strict listing (Vault.listChildren). */
 class ChildUnreadable : Exception("An item in this folder can’t be read here.")
