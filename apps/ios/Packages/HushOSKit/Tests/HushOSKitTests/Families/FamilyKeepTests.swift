@@ -928,7 +928,7 @@ extension OnFakeDrive {
                 await #expect(throws: FamilyWriteError.unavailable) { _ = try await phone.vault.planKeep(item) }
                 await #expect(throws: FamilyWriteError.unavailable) { try await phone.vault.keepDownloaded(item) }
                 let (keep, directory) = try await fetched(kit.letter.id, kit, phone)
-                await #expect(throws: (any Error).self) { try await phone.vault.assembleKeep(try #require(keep.plan), from: directory) }
+                await #expect(throws: (any Error).self) { try await phone.vault.assembleKeep(try #require(keep.plan), from: directory) { true } }
                 change(kit, kit.letter.with(trashedAt: "2026-12-01T00:00:00.000Z"))
                 try await phone.vault.pullFamily(kit.family.workspaceId)
                 guard case .failed = await FamilyKeeps(vault: phone.vault, families: phone.sync).finish(keep, from: directory) else { Issue.record("a trashed file was kept"); return }

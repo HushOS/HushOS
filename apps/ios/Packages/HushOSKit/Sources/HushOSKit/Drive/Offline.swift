@@ -678,13 +678,19 @@ extension Vault {
         do { return try await startKept().key } catch KeptDoubt.unreadable { throw Offline.notRecorded }
     }
 
-    /* Checked again where it is recorded: a folder proven a family's while the file came down keeps nothing of it (its items open through its ledger alone), and the copy just made goes. */
-    func recordKept(_ item: Opened, folder: String?, gate: FamilyCopyGate) throws {
+    /* Checked again where it is recorded: a folder proven a family's while the file came down keeps nothing of it (its items open through its ledger alone), and the copy just made goes. `wanted` is asked in one go with the record: a removal comes before both, and nothing is recorded, or after both, and finds it. */
+    func recordKept(_ item: Opened, folder: String?, gate: FamilyCopyGate, wanted: () -> Bool = { true }) throws {
         if isFamilyWorkspace(item.node.workspaceId) {
             Offline.forget(Offline.KeptID(item, family: nil))
             throw FamilyFailure(message: FamilyWords.couldntCheckKeys)
         }
-        guard try gate.perform({ Offline.remember(item, folder: folder) }) else { throw Offline.notRecorded }
+        let recorded = try gate.perform {
+            try Offline.changing { () throws(Offline.KeepEnded) -> Bool in
+                guard wanted() else { throw Offline.KeepEnded() }
+                return Offline.remember(item, folder: folder)
+            }
+        }
+        guard recorded == true else { throw Offline.notRecorded }
     }
 
     /*
@@ -1043,8 +1049,13 @@ extension Vault {
         return try await api.versionURL(plan.versionId, workspaceId: item.node.workspaceId).url
     }
 
-    /* The fetched `chunk-N` files in `directory` put together into the kept file, and recorded; a replaced file is refused. */
-    public func assembleKeep(_ plan: KeepPlan, from directory: URL, folder: String? = nil) async throws {
+    /*
+     * The fetched `chunk-N` files in `directory` put together into the kept file, and recorded; a replaced file is refused.
+     * `wanted`: whether the keep still stands, from any thread: asked as it is put in its place and as it is recorded. One removed
+     * or cancelled meanwhile is in neither, and what was put together goes, also where that ended it (its pieces went); the version
+     * kept before, if it is still listed, stays.
+     */
+    public func assembleKeep(_ plan: KeepPlan, from directory: URL, folder: String? = nil, wanted: @escaping @Sendable () -> Bool) async throws {
         // The session's: a sign-out while it is put together leaves nothing kept.
         let gate = copyGate(familyWorkspace: nil)
         let item = try await resolve(plan.nodeId)
@@ -1052,8 +1063,16 @@ extension Vault {
         guard item.node.currentVersion?.id == plan.versionId, let place = KeptPlace(item, family: nil) else { throw changed(plan) }
         let content = try openVersion(item).content
         let key = try await keepable()
-        if !Offline.hasSealed(place) { try await Self.putSealed(item, content, at: place, key, userId: session.userId, gate: gate, fetched: directory, check: {}) }
-        try recordKept(item, folder: folder, gate: gate)
+        do {
+            if !Offline.hasSealed(place) {
+                try await Self.putSealed(item, content, at: place, key, userId: session.userId, gate: gate, fetched: directory) { if !wanted() { throw Offline.KeepEnded() } }
+            }
+            try recordKept(item, folder: folder, gate: gate, wanted: wanted)
+        } catch {
+            guard !wanted() else { throw error }
+            Offline.dropUnfinished(Offline.KeptID(item, family: nil))
+            throw Offline.KeepEnded()
+        }
     }
 
     func changed(_ plan: KeepPlan) -> DriveAPIError { .server(409, "“\(plan.name)” changed while it was being kept; it will be fetched again.") }

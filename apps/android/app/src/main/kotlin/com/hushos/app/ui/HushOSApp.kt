@@ -225,12 +225,11 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
         })
     }
     state.olderAsk?.let { copy ->
-        val context = LocalContext.current
         AlertDialog(
             onDismissRequest = model::closeOlderAsk,
             title = { Text("Open “${copy.name}”?") },
             text = { Text(OLDER_COPY) },
-            confirmButton = { TextButton(onClick = { model.closeOlderAsk(); openElsewhere(context, copy.uri, copy.file, model) }) { Text("Open") } },
+            confirmButton = { TextButton(onClick = { model.openOlder(copy) }) { Text("Open") } },
             dismissButton = { TextButton(onClick = model::closeOlderAsk) { Text("Cancel") } },
         )
     }
