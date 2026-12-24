@@ -124,6 +124,72 @@ fn a_page_no_honest_server_sends_is_refused_whole() {
     }
 }
 
+/* The one item of a case that waits for nothing but a past key's entry, and what is asked of it. */
+fn with_a_past() -> Value {
+    let name = "a past key’s entry that names no list, and all else as it was";
+    cases().into_iter().find(|case| case["name"] == name).expect("the case")
+}
+
+#[test]
+fn a_file_with_more_past_keys_or_versions_than_a_key_change_takes_waits() {
+    let case = with_a_past();
+    let judge = |page: &Value| judged(&case, &page.to_string()).expect("a case").expect("a page");
+    let before = judge(&case["page"]).asks;
+    assert_eq!(before.len(), 1);
+    let text = |bytes: Vec<u8>| hushos_core::base64url_encode(bytes);
+    for field in ["entries", "kept", "versions"] {
+        let row = |n: usize| {
+            let mut id = vec![0; 16];
+            id[..8].copy_from_slice(&n.to_be_bytes());
+            let mut row = case["page"]["items"][0]["past"]["entries"][0].clone();
+            row["keyId"] = text(id).into();
+            row["keyEnvelope"] = if field == "kept" { text(vec![7; 168]).into() } else { Value::Null };
+            row["waits"] = false.into();
+            if field == "versions" {
+                row =
+                    serde_json::json!({ "id": case["page"]["items"][0]["versions"][0]["id"], "keyId": null });
+            }
+            row
+        };
+        let mut page = case["page"].clone();
+        let rows = |page: &mut Value, many: usize| {
+            let rows = page["items"][0]["past"][field].as_array_mut().expect("rows");
+            (rows.len()..many).for_each(|n| rows.push(row(n)));
+        };
+        rows(&mut page, 1000);
+        assert_eq!(judge(&page).asks, before, "{field}");
+        rows(&mut page, 1001);
+        let over = judge(&page);
+        assert!(over.asks.is_empty(), "{field}");
+        let waits = ReplacedAnswer::Wait { reason: ReplacedWait::Unnamed };
+        assert_eq!(over.verdicts[0].answer, waits, "{field}");
+    }
+}
+
+#[test]
+fn an_earlier_version_s_record_is_the_item_s_whatever_the_page_has_beside_its_name() {
+    let case = cases().into_iter().find(|case| {
+        let versions = case["page"]["items"][0]["past"]["versions"].as_array();
+        versions.is_some_and(|versions| !versions.is_empty())
+    });
+    let case = case.expect("a case with a version");
+    let judge = |page: &Value| {
+        let judged = judged(&case, &page.to_string()).expect("a case").expect("a page");
+        (judged.verdicts.clone(), judged.asks.clone())
+    };
+    let before = judge(&case["page"]);
+    let mut page = case["page"].clone();
+    let item = &mut page["items"][0];
+    let own = item["versions"][0].clone();
+    for version in item["past"]["versions"].as_array_mut().expect("versions") {
+        for field in ["objectId", "contentSuite", "signer", "signature"] {
+            version[field] = own[field].clone();
+        }
+        version["contentKeyEnvelope"] = hushos_core::base64url_encode(vec![7; 84]).into();
+    }
+    assert_eq!(judge(&page), before);
+}
+
 fn again(rows: &mut Value, at: usize) {
     let row = rows[at].clone();
     rows.as_array_mut().expect("rows").push(row);

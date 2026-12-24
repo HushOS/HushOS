@@ -90,6 +90,7 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
 | `data/drive/KeptStore.kt`                                  | Kept files sealed on the disk                                                                         |
 | `data/drive/KeptReadable.kt`                               | What an earlier HushOS kept readable: opening it by its entry, and sealing it                         |
 | `data/photos/PhotoFinder.kt`, `data/photos/PhotoList.kt`   | Which photos still have to go up, and this phone's list of what it sent; nothing calls it yet         |
+| `data/vault/BackupUploads.kt`                              | Photos sent in batches, held to who may open the folder; nothing calls it yet                         |
 | `data/photos/PickedFolder.kt`                              | The photos in a folder picked with Android’s own picker, without a permission; nothing calls it yet   |
 | `data/drive/FamilyKeeps.kt`                                | Keep on this phone for family folders: the job, and what a folder's feed says of a kept copy          |
 | `data/drive/KeptRemovals.kt`                               | What must leave the phone of a family's kept copies, on disk until it has                             |
@@ -613,6 +614,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 - The catalogue's rows tell it what changed (`NodeCache.onOwnRow`, `PhotoNews`), and it asks a few hundred at a time (`VaultPhotos.kt`). A folder that moved, was trashed or went is news of the whole tree, since no row below it changes; a folder read anew where it was is none.
 - A walk of the whole tree ends (`walkEnds`, which drops what it didn't name) only if the catalogue was whole and could answer all through it (`photoSpace`).
 - It is kept sealed in the mirror's database (`photo_index`, in parts of 1 MB, since a cursor's window holds no larger row), at most every ten seconds and as the app leaves the screen: what was read before a walk ended counts too, since every start walks the whole tree again. One that can't be read just now is tried again, never replaced: only a missing one begins an empty index.
+- While a row the feed brought couldn't be read back (`rowsMissed`), the photos stand still (`photoSpace`): what that row was would count as gone. The sync that brings the last of them says "look through all of it". A value's envelopes are read back many at a time (`whole`), and one that can't be is asked for again, never handed over without its key: the core would hold it for damaged.
 - It goes with the rest of the drive's copy: a wipe (`clear`), a refused drive (`forgetDrive`) and Photos switched off (`putPhotos`) delete it in the transaction that says so, and `keepPhotoIndex` writes only while the drive wasn't refused since it was opened and Photos is on. Never keep any of it in a file beside: everything the mirror does would have to be done a second time.
 - Nothing is done with a photo on the index's word: an action asks the vault for the row.
 
@@ -931,6 +933,8 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
     - A 409 "finishing", a 5xx or no answer leave the record.
 - Only `Reservations.settled` removes a record.
     - A failure, a key-change look, `endFamily`, a job's own removal, a cancel, a sweep and a process dying all leave it.
+- A backup photo whose bytes are all sent goes from the ledger to the photos' own list (`PhotoList.wait`, `photos_waiting`), written first. `settleAll` asks that list before it lets go of anything, and lets go of nothing where it can't be read. One that is let go of after all is back in the ledger before it leaves that list (`dropBackup`).
+    - A row holds the photo's own key and name, sealed for this account (`waitingPhotoSeal`). One whose folder's keys changed is given new ones from that (`attach-batch`), as a new file of the same version and bytes, whose id is on the list before the server is asked.
 - AccountStore wipes the ledger only with the account (`Reservations.wipe`, under the ledger's lock).
     - The wipe moves the ledger's generation: a vault made before it adds nothing after.
     - So an upload still on its way at sign-out writes no record or landed row back.

@@ -1,6 +1,7 @@
 package com.hushos.app.data.photos
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.account.AccountStore
@@ -10,6 +11,7 @@ import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.drive.sync
+import com.hushos.app.data.vault.BackupSent
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.BackupChange
 import com.hushos.core.BackupPlace
@@ -172,6 +174,10 @@ class PhotoKeeperTest {
 
     private fun keptBytes(): ByteArray = eventually({ it != null }) { kept() }!!
 
+    /* By a connection of its own, as another part of the app has. */
+    private fun onDisk(vararg sql: String) =
+        SQLiteDatabase.openDatabase(context.getDatabasePath("mirror.db").path, null, SQLiteDatabase.OPEN_READWRITE).use { db -> sql.forEach(db::execSQL) }
+
     /* A start before this one, that kept its photos. */
     private fun lastStart(vararg wanted: String): Vault {
         val vault = start()
@@ -311,6 +317,73 @@ class PhotoKeeperTest {
     @Test
     fun aWalkOfATreeThatLacksSomeTakesNothingAway() = walkBrokenOff({ it.catalogueWhole = false }) { it.catalogueWhole = true }
 
+    /*
+     * What the feed brought couldn't be read back to be filed (gone wrong on the disk, or another part of the app wrote there): the
+     * photo is waited for, not gone, and the next sync goes on with everything.
+     */
+    @Test
+    fun aRowThatCouldntBeReadBackKeepsItsPhoto() {
+        val one = picture("one.jpg", a, noon)
+        val two = picture("two.jpg", a, noon + day)
+        lastStart(two, one)
+        onDisk("DELETE FROM nodes WHERE id = '$one'", "CREATE TRIGGER broken AFTER INSERT ON nodes WHEN NEW.id = '$one' BEGIN UPDATE nodes SET json = '{' WHERE id = NEW.id; END")
+        val vault = start()
+        vault.syncInFull = 0
+        vault.buildCatalogue()
+        describe(one, "one.jpg", noon)
+        vault.sync()
+        assertEquals(setOf(one), vault.rowsMissed.keys.toSet())
+        val keeper = keeper(vault)
+        Thread.sleep(200)
+        assertEquals(listOf(two, one), ids(keeper))
+        onDisk("DROP TRIGGER broken")
+        val three = picture("three.jpg", a, noon + 2 * day)
+        vault.sync()
+        settles(keeper, three, two, one)
+    }
+
+    /* The same in the middle of the first walk, which ends there: once the row is there, the photos it hadn't come to are looked for too. */
+    @Test
+    fun aWalkARowBrokeOffIsWalkedAgain() {
+        val all = List(6) { picture("$it.jpg", a, noon - it * day) }
+        val vault = start()
+        vault.syncInFull = 0
+        vault.buildCatalogue()
+        onDisk("CREATE TRIGGER broken AFTER INSERT ON nodes WHEN NEW.id = '${all[0]}' BEGIN UPDATE nodes SET json = '{' WHERE id = NEW.id; END")
+        val broke = CountDownLatch(1)
+        val keeper = keeper(vault, quick {
+            if (broke.count > 0) {
+                describe(all[0], "0.jpg", noon)
+                vault.sync()
+                broke.countDown()
+            }
+        })
+        assertTrue(broke.await(10, TimeUnit.SECONDS))
+        assertEquals(setOf(all[0]), vault.rowsMissed.keys.toSet())
+        Thread.sleep(100)
+        onDisk("DROP TRIGGER broken")
+        vault.sync()
+        settles(keeper, *all.toTypedArray())
+    }
+
+    /* A photo's envelopes can't be read back just now, nor asked for: it is read later, and not taken for one that doesn't open, without a day for good. */
+    @Test
+    fun aPhotoWhoseEnvelopesCantBeReadJustNowGetsItsDayLater() {
+        val one = picture("one.jpg", a, noon)
+        val two = picture("two.jpg", a, noon - day)
+        val vault = start()
+        vault.buildCatalogue()
+        onDisk("CREATE TABLE aside AS SELECT * FROM nodes", "UPDATE nodes SET json = '{' WHERE id = '$one'")
+        server.beforeAnswer = { _, _ -> throw java.io.IOException("dropped") }
+        val keeper = keeper(vault)
+        Thread.sleep(200)
+        server.beforeAnswer = null
+        onDisk("UPDATE nodes SET json = (SELECT json FROM aside WHERE aside.id = nodes.id)")
+        val three = picture("three.jpg", a, noon + day)
+        vault.sync()
+        settles(keeper, three, one, two)
+    }
+
     /* A disk that doesn't answer is no empty index: written over, everything is read anew. */
     @Test
     fun aKeptIndexThatCantBeReadJustNowIsTriedAgainAndNeverReplaced() {
@@ -383,6 +456,19 @@ class PhotoKeeperTest {
 
     @Test
     fun nothingIsWrittenOncePhotosAreOff() = writtenTooLate { on = false; it.keepPhotos(scope) }
+
+    /* Backed up already but for its last step: that is the backup's, and Photos being off says nothing of it. */
+    @Test
+    fun aPhotoThatWaitsForItsLastStepStaysWhenPhotosAreOff() {
+        lastStart(picture("one.jpg", a, noon))
+        val vault = start()
+        val list = PhotoList(context, vault.mirror, server.userId)
+        list.wait(BackupSent("upload", server.workspace, a, Copy("node", "version"), listOf("etag"), null, "sealed"))
+        on = false
+        vault.keepPhotos(scope)
+        assertNull(kept())
+        assertEquals(listOf("upload"), list.waiting().map { it.uploadId })
+    }
 
     /* The server's answer comes after another account signed in here. Fails if "off" takes that account's index with it. */
     @Test

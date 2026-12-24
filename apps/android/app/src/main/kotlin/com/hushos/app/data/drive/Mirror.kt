@@ -28,7 +28,7 @@ import org.json.JSONObject
  * `nodes`, `cursors`, `purged` and `resets` are this account's own drive. The family folders have tables of their own in
  * the same file (FamilyMirror), written through the same `write` and emptied by the same `clear`.
  */
-class Mirror private constructor(private val store: Store, val accountGeneration: Long?, private val over: () -> Boolean = { false }) {
+class Mirror private constructor(private val store: Store, val accountGeneration: Long?, private val over: () -> Boolean = { false }) : KeptRows {
     private class Store(context: Context) : SQLiteOpenHelper(context, "mirror.db", null, 1) {
         /* Mirror.feedLock: one for every handle. */
         val feedLock = Any()
@@ -279,9 +279,21 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         write { db -> for (id in empty) db.delete("purged", "id = ?", arrayOf(id)) }
     }
 
-    fun rows(workspaceId: String): List<NodeView> = readableDatabase.rawQuery("SELECT json FROM nodes WHERE workspace_id = ?", arrayOf(workspaceId)).use { cursor ->
+    /*
+     * The same account's rows with no session asked about: what a row is read back from. A row may be held by several vaults, after
+     * the one that read it was let go of, and must not keep that one in memory.
+     */
+    internal val unbound: Mirror by lazy { Mirror(store, accountGeneration) }
+
+    override fun kept(workspaceId: String, ids: Collection<String>): Map<String, NodeView> = rowsWith(workspaceId, ids).associateBy { it.id }
+
+    /*
+     * Every row, each with only the digest of what is big in it (`Sealed`). `keep`: what stands for a row as it was read, so
+     * that one held already is not held twice (`Vault.oneCopy`).
+     */
+    fun rows(workspaceId: String, keep: (NodeView) -> NodeView = { it }): List<NodeView> = readableDatabase.rawQuery("SELECT json FROM nodes WHERE workspace_id = ?", arrayOf(workspaceId)).use { cursor ->
         val out = ArrayList<NodeView>()
-        while (cursor.moveToNext()) runCatching { NodeView.from(JSONObject(cursor.getString(0))) }.onSuccess { out.add(it) }
+        while (cursor.moveToNext()) runCatching { NodeView.from(JSONObject(cursor.getString(0))) }.getOrNull()?.let { out.add(keep(it.keptBy(unbound).light())) }
         out
     }
 
@@ -292,7 +304,7 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         for (part in ids.distinct().chunked(500)) {
             val marks = part.joinToString(",") { "?" }
             readableDatabase.rawQuery("SELECT json FROM nodes WHERE workspace_id = ? AND id IN ($marks)", arrayOf(workspaceId) + part).use { cursor ->
-                while (cursor.moveToNext()) runCatching { NodeView.from(JSONObject(cursor.getString(0))) }.onSuccess { out.add(it) }
+                while (cursor.moveToNext()) runCatching { NodeView.from(JSONObject(cursor.getString(0))) }.onSuccess { out.add(it.keptBy(unbound)) }
             }
         }
         return out

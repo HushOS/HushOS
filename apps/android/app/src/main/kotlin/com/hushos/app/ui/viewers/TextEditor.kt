@@ -83,6 +83,7 @@ import com.hushos.app.data.editor.TextSave
 import com.hushos.app.data.editor.TextLines
 import com.hushos.app.data.editor.TextSaved
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.whole
 import com.hushos.app.data.transfers.VaultSaveWriter
 import com.hushos.app.data.editor.readDraft
 import com.hushos.app.data.editor.removeDraft
@@ -778,7 +779,8 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                     into = folder
                     gone = folder == null
                     if (folder == null) null else bytes to TextSave.copy(bytes, file, folder, writer.copySources(from, named = file, contentKnown = sourceKnown), TextSave.runs(writer, SaveRunJournal.of(context)),
-                        stillOn = { session.live(token) })
+                        // In full, as the row opened is: the next copy may be signed as this one.
+                        stillOn = { session.live(token) }).let { made -> made.copy(file = listOf(made.file).whole().single()) }
                 }
             }
             if (sessionRefused(result.exceptionOrNull())) {
@@ -1213,7 +1215,8 @@ fun EditorMarks(model: DriveViewModel, state: DriveState, row: Opened, contentUn
     }
     val unjudged = family && model.families.verdict(row) == null
     LaunchedEffect(row.node, unjudged) { if (unjudged) model.families.judge(listOf(row)) }
-    val saved = remember(row.node, state.trust) { com.hushos.app.data.trust.savedLineOf(row.node, state.trust) }
+    val whole = model.inFull(row)
+    val saved = remember(whole, state.trust) { whole?.let { com.hushos.app.data.trust.savedLineOf(it, state.trust) } }
     // Who sent it through a link, as they typed it, says that already.
     val line = row.sentBy?.line ?: saved
     if (!model.marked(row, state) && line == null && !contentUnknown) return

@@ -380,9 +380,11 @@ class FamilyUploadsTest {
         repeat(2) { assertThrows(Killed::class.java) { upload(job(), UUID.randomUUID().toString()) { throw Killed() } } }
         val left = records()
         val vault = job()
-        server.beforeAnswer = { _, path -> if (path.endsWith("/abort")) vault.close() }
+        // Counted as it arrives: the cut-off call may return before the server has written it down.
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        server.beforeAnswer = { _, path -> if (path.endsWith("/abort")) { asked.incrementAndGet(); vault.close() } }
         Reservations.settleAll(app) { id, ws -> vault.api.abortUpload(id, ws) }
-        assertEquals("only the one it had asked", 1, aborted().size)
+        assertEquals("only the one it had asked", 1, asked.get())
         assertEquals("the next session gives them up", left, records())
     }
 

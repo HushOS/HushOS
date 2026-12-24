@@ -543,6 +543,13 @@ export const driveUploads = pgTable(
          * upload, and once it ended.
          */
         audience: bytea(),
+        /*
+         * Who began such an upload, also once it ended: a file deleted for good names nobody any more,
+         * and the one who sent it is told that it had landed (hadLanded). No foreign key, as `edited_by`:
+         * deleting the account clears both (forgetUploader).
+         * Null for every other upload.
+         */
+        begunBy: uuid('begun_by'),
         refusedFor: text('refused_for').$type<UploadRefusal>(),
         refusedAt: timestamp('refused_at', { withTimezone: true }),
     },
@@ -555,6 +562,10 @@ export const driveUploads = pgTable(
         index('drive_uploads_edit_version_idx')
             .on(table.versionId)
             .where(sql`edit_session_id is not null`),
+        // What a deleted account had sent (forgetUploader), without reading every upload there is.
+        index('drive_uploads_begun_by_idx')
+            .on(table.begunBy)
+            .where(sql`begun_by is not null`),
         // Next to none: only an upload that is finishing has one (clearSettledNames).
         index('drive_uploads_named_idx')
             .on(table.id)

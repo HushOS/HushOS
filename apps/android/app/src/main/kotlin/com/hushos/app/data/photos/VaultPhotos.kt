@@ -3,6 +3,7 @@ package com.hushos.app.data.photos
 import android.database.sqlite.SQLiteException
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.liveRule
+import com.hushos.app.data.drive.whole
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
@@ -119,7 +120,9 @@ internal fun Vault.keepPhotoIndex(book: PhotoBook, sealed: ByteArray): Boolean =
 }
 
 /* The own workspace, while the catalogue can say everything that is in it: not while it is built, nor since the drive was refused. */
-private fun Vault.photoSpace(life: Int): String? = ownWorkspaceId?.takeIf { catalogueState == CatalogueState.READY && catalogueWhole && photoLife == life }
+private fun Vault.photoSpace(life: Int): String? = ownWorkspaceId?.takeIf {
+    catalogueState == CatalogueState.READY && catalogueWhole && rowsMissed.isEmpty() && photoLife == life
+}
 
 /* What changed since it was last asked; null while the catalogue can't say it all. It says so once it can, as news of everything. */
 internal fun Vault.takePhotoNews(life: Int): PhotoNews.Changed? = photoSpace(life)?.let { photos.news.take() }
@@ -145,13 +148,15 @@ internal fun Vault.photoValues(due: List<PhotoDue>, life: Int): PhotoValues? {
     val look = PhotoLook(this, photoSpace(life) ?: return null)
     val values = ArrayList<PhotoValue>()
     val gone = ArrayList<String>()
-    for ((id, turn) in due) {
-        val item = look.at(id, gone) ?: continue
+    val there = due.mapNotNull { ask -> look.at(ask.id, gone)?.let { ask.turn to it } }
+    // One whose envelopes can't be read back just now is asked for again: without its key it would count as damaged.
+    for ((ask, node) in there.zip(there.map { (_, item) -> item.node }.whole())) {
+        val item = ask.second.copy(node = node ?: continue)
         // Without a value now: it changed, and its row is on its way.
         val value = item.metadata.attributes[photos.name] ?: continue
         val row = look.row(item) ?: continue
         val key = try { openVersion(item).content.key } catch (error: Exception) { error.rethrowIfCancelled(); null }
-        values.add(PhotoValue(turn, row, item.node.currentVersion!!.objectId, value, key))
+        values.add(PhotoValue(ask.first, row, item.node.currentVersion!!.objectId, value, key))
     }
     return photoSpace(life)?.let { PhotoValues(values, gone) }
 }

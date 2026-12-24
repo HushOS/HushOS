@@ -25,6 +25,7 @@ import {
     type PastRepair,
     type ServedPast,
 } from './replaced-history';
+import { MOST_WITH_A_FILE } from './ring';
 
 /*
  * What a manager's device makes of what a key change's batch replaced in a family folder, sent by
@@ -147,7 +148,8 @@ export type ReplacedVerdict = { id: string; changeSeq: number } & (
      * `file`: neither record opens the stored file. `fetch`: it couldn't be asked just now. `alone`:
      * the page was too much, and the item has to be asked for by itself. `name`: a name given since
      * doesn't open, and the one before it is kept. `list`: who signed a past key's list can't be told now.
-     * `unnamed`: no key here opens an earlier version whose key a batch named, or couldn't.
+     * `unnamed`: no key here opens an earlier version whose key a batch named, or couldn't; or the file
+     * has more past keys, or versions to compare, than one key change takes.
      */
     | {
           do: 'wait';
@@ -277,6 +279,14 @@ export async function judgeReplaced(input: ReplacedInput): Promise<ReplacedOpene
             return { ...id, do: 'wait', for: 'format' };
         // Not all of the way up is here: nothing is known of the folder it is in.
         if (chain.at(-1)!.parentId !== null) return { ...id, do: 'wait', for: 'folder' };
+        // More than a key change takes with one file: nothing of it could go back, so nothing is compared.
+        if (
+            item.past &&
+            [item.past.entries, item.past.kept, item.past.versions].some(
+                ({ length }) => length > MOST_WITH_A_FILE,
+            )
+        )
+            return { ...id, do: 'wait', for: 'unnamed' };
         const keysAt = (epoch: number) =>
             (opened.keys.get(keptRef(node.id, epoch)) ?? []).map(({ key }) => key);
         const now = opened.present.get(node.id)?.key ?? null;

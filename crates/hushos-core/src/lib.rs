@@ -37,6 +37,8 @@ pub use drive::add_links::*;
 pub use drive::backup_photo::*;
 pub use drive::backup_record::*;
 pub use drive::backup_run::*;
+pub use drive::backup_send::*;
+pub use drive::backup_waiting::*;
 pub use drive::batch::*;
 pub use drive::colour::*;
 pub use drive::content_root::*;
@@ -50,12 +52,17 @@ pub use drive::link_note::*;
 pub use drive::links::*;
 pub use drive::look::*;
 pub use drive::made::*;
+pub use drive::past::*;
+#[cfg(feature = "fixtures")]
+#[doc(hidden)]
+pub use drive::past_cases::*;
 pub use drive::photo::*;
 pub use drive::photo_index::*;
 pub use drive::photo_timeline::*;
 pub use drive::replaced::*;
 pub use drive::reports::*;
 pub use drive::reports_v3::*;
+pub use drive::ring::*;
 pub use drive::shares::*;
 pub use drive::shares_v3::*;
 pub use drive::signed_records::*;

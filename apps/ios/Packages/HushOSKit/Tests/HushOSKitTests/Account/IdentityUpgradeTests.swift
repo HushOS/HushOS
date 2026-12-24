@@ -66,6 +66,24 @@ extension OnFakeDrive {
             #expect(identityVerifyKeys(userId: me, identity: try publicIdentity(envelope: server.stored)))
         }
 
+        /*
+         * An upload reads this account's keys to sign with. Fails if getting no answer to that reads as a refusal: the upload would
+         * end and be left to the person, for want of a connection.
+         */
+        @Test func keysThatCantBeReadForWantOfAConnectionAreAskedForAgain() async throws {
+            defer { done() }
+            let vault = await vault(IdentityServer(stored: v2))
+            let nowhere = URLSessionConfiguration.ephemeral
+            nowhere.protocolClasses = [NoAnswerProtocol.self]
+            Auth.testTransport = nowhere
+            do {
+                _ = try await vault.identityKeys()
+                Issue.record("keys without an answer")
+            } catch {
+                #expect(Resumable.retryable(error), "\(error)")
+            }
+        }
+
         @Test func aDeviceThatLosesTheRaceOpensTheWinnersIdentity() async throws {
             defer { done() }
             let old = versionOne(v2)
@@ -318,5 +336,13 @@ final class IdentityServerProtocol: URLProtocol, @unchecked Sendable {
         client?.urlProtocolDidFinishLoading(self)
     }
 
+    override func stopLoading() {}
+}
+
+/* No connection: every request ends without an answer. */
+private final class NoAnswerProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)) }
     override func stopLoading() {}
 }

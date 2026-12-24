@@ -39,6 +39,8 @@ export const photo = plain('photo');
 export const photo_index = plain('photo_index');
 export const look = plain('look');
 export const replaced = plain('replaced');
+export const ring = plain('ring');
+export const past = plain('past');
 
 const USERS = [
     '00000001-abcd-4abc-8abc-abcdefabcdef',

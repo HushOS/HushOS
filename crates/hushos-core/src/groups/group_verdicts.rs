@@ -14,11 +14,13 @@
 //!   walked it.
 
 use crate::account::identity::{ServedKeys, SuccessionLink};
+use crate::drive::history::ListSigner;
 use crate::groups::group_trust::{
     group_metadata_integrity, group_metadata_rekeyed_integrity, group_version_integrity,
-    group_version_rekeyed_integrity, group_writer_trust, GroupIntegrity, GroupReading, GroupRekeyedTrust,
-    GroupRekeyedVerdict, GroupVerdict, GroupWriterTrust, SuccessionCache, WriterPin,
+    group_version_rekeyed_integrity, group_writer_trust, AcceptedRosters, GroupIntegrity, GroupReading,
+    GroupRekeyedTrust, GroupRekeyedVerdict, GroupVerdict, GroupWriterTrust, SuccessionCache, WriterPin,
 };
+use crate::groups::groups::MemberStatus;
 use crate::groups::rotation_records::ServedRekey;
 use crate::primitives::error::{input, CoreResult};
 use crate::primitives::signatures::{
@@ -144,6 +146,55 @@ impl Judge {
             _ => None,
         };
         chain.is_some_and(|chain| chain.roster.entry(&id).is_some())
+    }
+
+    /*
+     * Whose signature closes a past key of a file here (docs/version-history-design.md 4): anybody who is or was a
+     * member, since any member's device may finish a key change, judged by the list this device verified and never by
+     * what the server says of them. With all the keys they have had along their verified chain: nobody signs a list
+     * again because its signer has new keys or has left, and the file's entry names the very list. The twin of
+     * `listSigner` and `pastKeySigner`.
+     */
+    pub(crate) fn list_signer(&self, user_id: &str) -> ListSigner {
+        let id = user_id.to_lowercase();
+        let all = |TrustedKeys { current, retired, .. }: TrustedKeys, links_loaded| ListSigner::Known {
+            keys: [current].into_iter().chain(retired).collect(),
+            links_loaded,
+        };
+        if let Some(own) = self.trusted.get(&id).filter(|_| id == self.me) {
+            return all(own.clone(), true);
+        }
+        if !matches!(self.reading, GroupReading::Accepted { .. }) {
+            return ListSigner::Unchecked;
+        }
+        if !self.names(Some(&id)) {
+            return ListSigner::Nobody;
+        }
+        match self.trust_of(&id) {
+            GroupWriterTrust::Roster { signer, links_loaded, .. }
+            | GroupWriterTrust::FormerMember { signer, links_loaded } => all(signer, links_loaded),
+            GroupWriterTrust::Outside | GroupWriterTrust::Unchecked | GroupWriterTrust::KeyConflict => {
+                ListSigner::Unchecked
+            }
+        }
+    }
+
+    /* list_signer of everybody a walk was told of, and of this account. */
+    pub(crate) fn list_signers(&self) -> HashMap<String, ListSigner> {
+        let people = self.writers.keys().chain([&self.me]);
+        people.map(|user_id| (user_id.clone(), self.list_signer(user_id))).collect()
+    }
+
+    /*
+     * What `restore_as` says of a record's verdict (VersionRead): copy_form's, none while that can't be told.
+     */
+    pub(crate) fn prior_of(verdict: &RecordVerdict) -> Option<Integrity> {
+        let said = match verdict {
+            RecordVerdict::Signed { verdict } => verdict.verdict,
+            // An origin that doesn't bind reads as a bad signature, so nobody is vouched for by it.
+            RecordVerdict::Rekeyed { verdict } => verdict.origin.verdict,
+        };
+        copy_prior(said).ok()
     }
 
     /* The roster's trust in a writer, once per writer per judge. */
@@ -301,6 +352,39 @@ impl Judge {
                 },
             ),
         }
+    }
+}
+
+pub(crate) fn is_active(chain: &AcceptedRosters, user_id: &str) -> bool {
+    chain.roster.entry(&user_id.to_lowercase()).is_some_and(|entry| entry.status == MemberStatus::Active)
+}
+
+/*
+ * Who may close a past key of a file in a family folder, as a walk's start found it (AreaLedger::use_past_signers),
+ * and the version of this account's keys, which sign the lists of the keys that end in it: `signing_public_key`, and
+ * with another one nothing said here counts any more.
+ */
+#[derive(Debug)]
+pub(crate) struct PastSigners {
+    pub(crate) key_version: u64,
+    pub(crate) signing_public_key: Vec<u8>,
+    pub(crate) signers: HashMap<String, ListSigner>,
+}
+
+/* PastSigners in one node's key change: of those who are on the member list now. */
+pub(crate) struct Closers {
+    pub(crate) past: Arc<PastSigners>,
+    pub(crate) chain: Arc<AcceptedRosters>,
+    /* The account whose walk it is. */
+    pub(crate) user_id: String,
+}
+
+impl Closers {
+    pub(crate) fn signer(&self, user_id: &str) -> ListSigner {
+        if !is_active(&self.chain, user_id) {
+            return ListSigner::Nobody;
+        }
+        self.past.signers.get(&user_id.to_lowercase()).cloned().unwrap_or(ListSigner::Unchecked)
     }
 }
 

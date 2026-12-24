@@ -971,6 +971,7 @@ export async function rekeyNode(input: {
             : await rekeyRing({
                   workspaceId,
                   nodeId,
+                  kind: node.kind,
                   history: node.history && { ...node.history, ...undone },
                   keys: [
                       { key: old, epoch: hadEpoch },

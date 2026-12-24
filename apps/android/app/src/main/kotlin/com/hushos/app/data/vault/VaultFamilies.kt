@@ -1,5 +1,6 @@
 package com.hushos.app.data.vault
 
+import com.hushos.app.data.drive.whole
 import com.hushos.app.data.account.Auth
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.FamilyCopies
@@ -58,7 +59,9 @@ import java.util.concurrent.ConcurrentHashMap
  */
 
 /* A node's key envelopes as the area ledger takes them: a root's parent is its workspace; the previous ones while a walk runs. */
-internal fun servedKey(node: NodeView): ServedNodeKey {
+internal fun servedKey(served: NodeView): ServedNodeKey {
+    // Read back first, or refused: never taken for a row without the keys from before.
+    val node = served.whole()
     val raw = runCatching { JSONObject(node.rawJson) }.getOrNull()
     fun long(name: String) = raw?.takeIf { it.has(name) && !it.isNull(name) }?.optLong(name)?.toULong()
     return ServedNodeKey(
@@ -824,6 +827,5 @@ internal fun Vault.trustAndPins(): Pair<Trust, List<ContactPin>> {
 
 /* Whether two servings of a node carry the same keys and records: anything else is opened again (a rename, a version, a re-key). */
 internal fun sameRecords(a: NodeView, b: NodeView): Boolean =
-    a.parentId == b.parentId && a.keyEpoch == b.keyEpoch && a.parentKeyEpoch == b.parentKeyEpoch && a.keyEnvelope == b.keyEnvelope &&
-        a.metadataVersion == b.metadataVersion && a.metadataEnvelope == b.metadataEnvelope && a.metadataSignature == b.metadataSignature &&
-        a.currentVersion == b.currentVersion && a.trashedAt == b.trashedAt && a.rawJson == b.rawJson
+    a.parentId == b.parentId && a.keyEpoch == b.keyEpoch && a.parentKeyEpoch == b.parentKeyEpoch &&
+        a.metadataVersion == b.metadataVersion && a.currentVersion == b.currentVersion && a.trashedAt == b.trashedAt && a.sealed == b.sealed

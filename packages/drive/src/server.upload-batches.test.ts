@@ -155,6 +155,49 @@ const sent = async (audience = yes(), into: Node = year, drive = owner) =>
 const complete = async (id: string, audience = yes(), drive = owner, by = owner) =>
     (await server.completeUploads(by.userId, drive.workspaceId, [{ id, audience, parts: PARTS }]))
         .results[0]! as UploadLandedView | UploadRefusedView;
+/* What gives a waiting upload new keys, as a new file in `into`. */
+async function newKeys(id: string, into: Node, drive = owner) {
+    const upload = (await driveRepository.getUpload(drive.workspaceId, id))!;
+    const node = minted('node', drive.workspaceId);
+    const { sign } = signerFor(owner.userId);
+    const at = { workspaceId: drive.workspaceId, nodeId: node.id };
+    const metadata = randomBytes(24 + 256 + 16);
+    const content = randomBytes(84);
+    return {
+        mode: 'sibling' as const,
+        node: {
+            id: node.id,
+            idSeed: node.seed,
+            parentId: into.id,
+            keyEpoch: await epoch(drive.workspaceId),
+            parentKeyEpoch: into.keyEpoch,
+            keyEnvelope: b64(randomBytes(72)),
+            metadataEnvelope: b64(metadata),
+            metadataSignature: b64(
+                sign(
+                    metadataStatement({
+                        ...at,
+                        kind: 'file',
+                        metadataVersion: 1,
+                        metadataEnvelope: metadata,
+                    }),
+                ),
+            ),
+        },
+        contentKeyEnvelope: b64(content),
+        versionSignature: b64(
+            sign(
+                versionStatement({
+                    ...at,
+                    versionId: upload.versionId,
+                    objectId: upload.objectId!,
+                    contentSuite: 3,
+                    contentKeyEnvelope: content,
+                }),
+            ),
+        ),
+    };
+}
 const shown = async (into: Node = year, drive = owner) =>
     (await server.listChildren(owner.userId, drive.workspaceId, into.id)).children.length;
 async function storage(drive = owner) {
@@ -497,6 +540,90 @@ describe('finishing', () => {
             { status: 'completed', published: false },
         ]);
         expect(await shown()).toBe(3);
+    });
+});
+
+/*
+ * A photo landed, the phone never heard of it, and somebody deleted it for good before the phone
+ * asked again. "Not found" would have it sent a second time: back in the folder it was deleted from.
+ */
+describe('deleted for good before the phone heard that it landed', () => {
+    const deleted = async (id: string, drive = owner, node?: string) => {
+        const gone = node ?? (await row(id, drive)).nodeId;
+        await server.trashNode(owner.userId, drive.workspaceId, gone);
+        await server.purgeNode(owner.userId, drive.workspaceId, gone);
+    };
+    const LANDED = { status: 'completed', published: false, node: null };
+    const everything = async () =>
+        Promise.all(
+            [
+                'drive_uploads',
+                'drive_nodes',
+                'file_versions',
+                'workspaces',
+                'drive_object_deletions',
+            ].map(async (table) => (await db.$client.query(`select * from ${table}`)).rows),
+        );
+
+    test('the one who sent it is told that it had, and nothing changes by that', async () => {
+        const id = await sent();
+        await complete(id);
+        await deleted(id);
+        const before = await everything();
+        expect(await complete(id)).toMatchObject({ id, ...LANDED });
+        // Asked without an audience, as a single upload is: as before.
+        expect(await driveRepository.startCompleting(owner.workspaceId, id, owner.userId)).toEqual({
+            status: 'not-found',
+        });
+        expect(await everything()).toEqual(before);
+        expect(await storage()).toEqual(NOTHING);
+    });
+
+    test('with the folder it was in as well, before the job got to what is in there', async () => {
+        const id = await sent();
+        await complete(id);
+        await deleted(id, owner, photos.id);
+        expect(await complete(id)).toMatchObject(LANDED);
+    });
+
+    test('in the Trash it is still the file it became', async () => {
+        const id = await sent();
+        const landed = (await complete(id)) as UploadLandedView;
+        await server.trashNode(owner.userId, owner.workspaceId, landed.node!.id);
+        expect(await complete(id)).toMatchObject({
+            status: 'completed',
+            published: false,
+            node: { id: landed.node!.id },
+        });
+    });
+
+    test('one that never landed is not found, and goes again', async () => {
+        const [cancelled, inside] = [await sent(), await sent()];
+        await server.abortUpload(owner.userId, owner.workspaceId, cancelled);
+        await deleted(inside, owner, year.id);
+        for (const id of [cancelled, inside])
+            expect(await complete(id)).toMatchObject({ status: 'refused', code: 'not-found' });
+    });
+
+    test('in a family’s folder: to nobody but the one who sent it, and only while they are in it', async () => {
+        const { area, groupId, summer, family } = await summerFolder();
+        const id = await sent(yes(family), summer, area);
+        const keys = { id, audience: yes(family), attach: await newKeys(id, summer, area) };
+        await complete(id, yes(family), area);
+        await deleted(id, area);
+        const erik = await member();
+        const nobody = { status: 'refused', code: 'not-found' };
+        expect(await complete(id, yes(family), area, sam)).toMatchObject(nobody);
+        await expect(complete(id, yes(family), area, erik)).rejects.toMatchObject({
+            code: 'not-found',
+        });
+        expect(await complete(id, yes(family), area)).toMatchObject(LANDED);
+        const attach = async (by: Account) =>
+            (await server.attachUploads(by.userId, area.workspaceId, [keys])).results[0];
+        expect(await attach(owner)).toMatchObject(LANDED);
+        expect(await attach(sam)).toMatchObject(nobody);
+        await setTestMember({ groupId, userId: owner.userId, state: 'left' });
+        await expect(complete(id, yes(family), area)).rejects.toMatchObject({ code: 'not-found' });
     });
 });
 
@@ -859,48 +986,6 @@ describe('new keys for a waiting upload', () => {
         ]);
         return { id: node.id, keyEpoch: node.keyEpoch + 1 };
     };
-    async function newKeys(id: string, into: Node, drive = owner) {
-        const upload = (await driveRepository.getUpload(drive.workspaceId, id))!;
-        const node = minted('node', drive.workspaceId);
-        const { sign } = signerFor(owner.userId);
-        const at = { workspaceId: drive.workspaceId, nodeId: node.id };
-        const metadata = randomBytes(24 + 256 + 16);
-        const content = randomBytes(84);
-        return {
-            mode: 'sibling' as const,
-            node: {
-                id: node.id,
-                idSeed: node.seed,
-                parentId: into.id,
-                keyEpoch: await epoch(drive.workspaceId),
-                parentKeyEpoch: into.keyEpoch,
-                keyEnvelope: b64(randomBytes(72)),
-                metadataEnvelope: b64(metadata),
-                metadataSignature: b64(
-                    sign(
-                        metadataStatement({
-                            ...at,
-                            kind: 'file',
-                            metadataVersion: 1,
-                            metadataEnvelope: metadata,
-                        }),
-                    ),
-                ),
-            },
-            contentKeyEnvelope: b64(content),
-            versionSignature: b64(
-                sign(
-                    versionStatement({
-                        ...at,
-                        versionId: upload.versionId,
-                        objectId: upload.objectId!,
-                        contentSuite: 3,
-                        contentKeyEnvelope: content,
-                    }),
-                ),
-            ),
-        };
-    }
     type Attach = Parameters<typeof server.attachUploads>[2][number];
     const attach = async (...uploads: Attach[]) =>
         (await server.attachUploads(owner.userId, owner.workspaceId, uploads)).results;

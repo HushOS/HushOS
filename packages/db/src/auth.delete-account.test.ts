@@ -32,6 +32,7 @@ import {
     driveObjects,
     driveSentFiles,
     driveShares,
+    driveUploads,
     groupBillingCustomers,
     groupHolds,
     groupInvitations,
@@ -254,6 +255,105 @@ test('a rehearsal answers as the deletion would and changes nothing', async () =
         code,
     });
     expect(await inviter.remove()).toBe(true);
+});
+
+test('what they sent into a family stays there, and no record of an upload names them', async () => {
+    const leaver = await leaving();
+    const organizer = await createTestAccount();
+    await createTestIdentity(organizer.userId);
+    const { areaIds } = await createTestFamily({
+        organizerId: organizer.userId,
+        members: [{ userId: leaver.userId }],
+    });
+    const workspaceId = areaIds[0]!;
+    await db.insert(workspaceKeys).values(
+        [organizer.userId, leaver.userId].map((userId) => ({
+            workspaceId,
+            userId,
+            keyVersion: 1,
+            wrappingSalt: randomBytes(32),
+            wrappingNonce: randomBytes(24),
+            encryptedKey: randomBytes(48),
+        })),
+    );
+    const envelopes = async (parentKeyEpoch: number) => ({
+        keyEpoch: (await drive.allocateKeyEpochs(workspaceId, 1))!.from,
+        parentKeyEpoch,
+        keyEnvelope: randomBytes(72),
+        metadataEnvelope: randomBytes(100),
+    });
+    const rootId = randomUUID();
+    const rootEnvelopes = await envelopes(1);
+    const root = await signed.createRoot({
+        workspaceId,
+        userId: organizer.userId,
+        id: rootId,
+        envelopes: rootEnvelopes,
+    });
+    if (root.status !== 'created') throw new Error(`createRoot ${root.status}`);
+    const audience = (await drive.audienceOf(workspaceId, rootId))!;
+    // A photo as a phone backs it up, and a save of it from an editor.
+    async function send(userId: string) {
+        const nodeId = randomUUID();
+        const node = {
+            existing: false as const,
+            id: nodeId,
+            parentId: rootId,
+            envelopes: await envelopes(rootEnvelopes.keyEpoch),
+        };
+        const first = randomUUID();
+        for (const versionId of [first, randomUUID()]) {
+            const objectId = randomUUID();
+            const upload = await signed.beginUpload({
+                workspaceId,
+                userId,
+                ...(versionId === first
+                    ? { node, audience: drive.audienceDigest(audience) }
+                    : {
+                          node: {
+                              existing: true as const,
+                              id: nodeId,
+                              keyEpoch: node.envelopes.keyEpoch,
+                              expectedVersionId: first,
+                              editSession: { id: randomUUID(), amends: null },
+                          },
+                      }),
+                version: { id: versionId, contentKeyEnvelope: randomBytes(84) },
+                object: {
+                    id: objectId,
+                    objectKey: `ws/${workspaceId}/${objectId}`,
+                    contentSuite: 2,
+                    chunkSize: 8 * 1024 * 1024,
+                    chunkCount: 1,
+                    contentNonce: randomBytes(16),
+                    ciphertextSize: 1000n,
+                },
+                multipartId: `mp-${objectId}`,
+                expiresAt: new Date(Date.now() + DAY),
+            });
+            if (upload.status !== 'ok') throw new Error(`beginUpload ${upload.status}`);
+            await drive.startCompleting(workspaceId, upload.uploadId);
+            const done = await drive.finishCompleting(workspaceId, upload.uploadId, 1000n);
+            if (done.status !== 'published') throw new Error(`finishCompleting ${done.status}`);
+        }
+        return nodeId;
+    }
+    const names = async (nodeId: string) => {
+        const rows = await db
+            .select({ begunBy: driveUploads.begunBy, editedBy: driveUploads.editedBy })
+            .from(driveUploads)
+            .where(eq(driveUploads.nodeId, nodeId));
+        expect(rows).toHaveLength(2);
+        return rows.flatMap((row) => [row.begunBy, row.editedBy]).filter((id) => id !== null);
+    };
+    const [theirs, other] = [await send(leaver.userId), await send(organizer.userId)];
+    expect(await names(theirs)).toEqual([leaver.userId, leaver.userId]);
+
+    expect(await leaver.remove()).toBe(true);
+    expect(await names(theirs)).toEqual([]);
+    expect(await names(other)).toEqual([organizer.userId, organizer.userId]);
+    const [kept] = await db.select().from(driveNodes).where(eq(driveNodes.id, theirs));
+    expect(kept?.currentVersionId).not.toBeNull();
 });
 
 test('what was sent through their links goes with them: a family gets its space back, and the store is told', async () => {
