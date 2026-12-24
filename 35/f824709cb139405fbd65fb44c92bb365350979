@@ -1,0 +1,59 @@
+.github/workflows/fuzz.yml
+  s_4677cab5ae2f49::t_9cdccbf23564a6 203
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_5e0368f31bd682 574,597
+crates/hushos-core/fixtures/make_photo_index_cases.py
+  s_4677cab5ae2f49::t_a7aa4fc1244407 106-108,300-320,384-404,413,418
+crates/hushos-core/fixtures/photo-index-cases.json
+  s_4677cab5ae2f49::t_cbb249a9b53ab5 375-443,1785-1873,2549-2660
+crates/hushos-core/fixtures/photo-index-cases.md
+  s_4677cab5ae2f49::t_644a4c51277e8b 49,57-58,66,70
+crates/hushos-core/fuzz/Cargo.toml
+  s_4677cab5ae2f49::t_16f6909c58104d 164-170
+crates/hushos-core/fuzz/fuzz_targets/photo_index.rs
+  s_4677cab5ae2f49::t_c3faabbc27c539 1-3
+crates/hushos-core/fuzz/src/targets.rs
+  s_4677cab5ae2f49::t_52f4a00dc6f1a6 42,69,1663-1675
+crates/hushos-core/src/drive/photo_index.rs
+  s_4677cab5ae2f49::t_64e6b26776bb5a 295-303,308-311,359-367,378-383,419-425,447-448,501,503-510,512-518,522-529,538,544-546,552,556,561,563,565-566,569,573,619,752,754-756,775-778,782-783,787,791,794-796,840-867
+crates/hushos-core/src/drive/photo_index/tests.rs
+  s_4677cab5ae2f49::t_40a5838d36366d 102,109-122,210,232,309,329-331,340-351,409,415,421,426-427,431-432,440-441,443,445,455,499-506,510-602
+crates/hushos-core/src/drive/photo_timeline.rs
+  s_4677cab5ae2f49::t_9b20a168847ace 97,100-104,106-107,142
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_84108a0684d953 241-245
+packages/crypto/fuzz/arbitraries.ts
+  s_4677cab5ae2f49::t_09ff3b05a8981e 429
+packages/crypto/fuzz/fixtures.ts
+  s_4677cab5ae2f49::t_a1e6a22ea04144 48-49
+packages/crypto/fuzz/jazzer.ts
+  s_4677cab5ae2f49::t_c67595517e2846 39
+packages/crypto/fuzz/run.ts
+  s_4677cab5ae2f49::t_fb34426d32624e 118-119
+packages/crypto/fuzz/seeds.ts
+  s_4677cab5ae2f49::t_12981e718a8b6b 21,916-938
+packages/crypto/fuzz/verdicts.ts
+  s_4677cab5ae2f49::t_3da1be825e3518 65-71,202,2199-2200,2273-2322
+packages/crypto/src/drive/photo-index.test.ts
+  s_4677cab5ae2f49::t_50278da4c34d5b 89-92,277-280
+packages/crypto/src/drive/photo-index.ts
+  s_4677cab5ae2f49::t_d37df859464020 190-193,198-209,211
+packages/drive/src/photos.test.ts
+  s_4677cab5ae2f49::t_9c88ee302b9f60 14,29-39,1082-1126
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "35f824709cb139405fbd65fb44c92bb365350979",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
