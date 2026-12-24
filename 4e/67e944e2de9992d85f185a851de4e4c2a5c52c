@@ -1,0 +1,57 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_4e491473528cfe 940
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoList.kt
+  s_4677cab5ae2f49::t_cf1b693a2bf19a 11,111-117,184,186-187,222-233,237
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_4c3ba90c24f111 516
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/BackupRecord.swift
+  s_4677cab5ae2f49::t_834d947cbf6203 90-95
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhotoFinder.swift
+  s_4677cab5ae2f49::t_9bc05ddc429995 97-99,284-286,375-377,380-381,383-384,387-388,391,413-415,417-429,435,439-444,472-481
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/LivePhoto.swift
+  s_4677cab5ae2f49::t_470009e58f6213 145-151,163,172,175-176
+crates/hushos-core/src/drive/free_name.rs
+  s_4677cab5ae2f49::t_f69f8d24ae5e8e 25,112-135,204-221
+docs/photos-design.md
+  s_4677cab5ae2f49::t_583f0abf0b35c2 213-214,219,245,325
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoFinder.kt
+  s_4677cab5ae2f49::t_bd42a62870a1ee 116-118,236,304-306,308-320,325,342
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/BackupRecord.kt
+  s_9ed304099a1ee9::t_9242ad9bef4a72 11,84-86
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/BackupRunTest.kt
+  s_4677cab5ae2f49::t_fef6cfbf5b6921 14,16,56-60,71,96-100,110,116-117,383-385,651-820
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/PhotoFinderTest.kt
+  s_9ed304099a1ee9::t_5b73bd2ca26d8e 846-864
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Mirror.swift
+  s_4677cab5ae2f49::t_35f3ed2ca8bf5d 78,89,115,182-188,242-248,254-282,349-352
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/CatalogueFeedTests.swift
+  s_9ed304099a1ee9::t_467ad79892140e 2972-2975
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/PhotoFinderTests.swift
+  s_9ed304099a1ee9::t_b2f902c87f4168 943-961
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/BackupRecordTests.swift
+  s_9ed304099a1ee9::t_e67a7b943a4879 427-446
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4e67e944e2de9992d85f185a851de4e4c2a5c52c",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_9ed304099a1ee9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-af58b8f71d0ee375d",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
