@@ -266,7 +266,7 @@ public enum FilesDomain {
     }
 
     /* What HushOS can't take and is still in the folder. One taken away before it was ever saved is nobody's trouble, and leaves the list here: the extension is never told of it. */
-    public static func refused(_ refusals: DiskRefusals = .shared) async -> [DiskRefusals.Refusal] {
+    public static func refused(_ refusals: DiskRefusals) async -> [DiskRefusals.Refusal] {
         await refused(refusals) { refusal in
             let location = refusal.family.map { NSFileProviderDomainIdentifier(FamilyFileIds.domain($0)) } ?? identifier
             return try? await NSFileProviderManager(for: NSFileProviderDomain(identifier: location, displayName: ""))?.getUserVisibleURL(for: NSFileProviderItemIdentifier(refusal.folder))

@@ -498,8 +498,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /* The drive a refusal took out of this vault (`dropDrive`), by its id alone: what lands of it late goes too. */
     @Volatile private var droppedDrive: String? = null
-    /* A refused drive the disk didn't let go of: tried again before the copy is read (`refusedCopyGone`). */
-    @Volatile private var refusedCopy: Pair<String?, Exception>? = null
+    /* A refused drive the disk didn't let go of, with `Mirror.forgets` as it was: tried again before the copy is read (`refusedCopyGone`). */
+    @Volatile private var refusedCopy: Triple<String?, Exception, Int>? = null
     /* Told once a refusal took the drive out of this vault, with its id and its items': the screens let go of its rows. */
     @Volatile internal var onDriveRefused: ((workspaceId: String, items: Set<String>) -> Unit)? = null
 
@@ -750,7 +750,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         var served = false
         val since = mirror.refusals
         val json = try {
-            askingWorkspace().also { keepDocument(key, it.toString(), since); served = true; refusedCopy = null; mirror.nothingOwed() }
+            askingWorkspace().also { keepDocument(key, it.toString(), since); served = true; refusedCopy = null }
         } catch (error: Unreachable) {
             savedCopy()?.let { JSONObject(it) } ?: throw error
         } catch (error: Exception) {
@@ -865,17 +865,17 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     private fun forgetRefused(workspaceId: String?, because: Exception) {
-        refusedCopy = workspaceId to because
+        refusedCopy = Triple(workspaceId, because, mirror.forgets)
         refusedCopyGone()
     }
 
     /* Whether nothing is left on disk of a drive the server refused, tried again here when the disk failed. */
     private fun refusedCopyGone(): Boolean {
-        val key = "workspace:${api.session.userId}"
-        // One heard before this process began, when the disk refused too.
-        val (workspaceId, because) = refusedCopy ?: mirror.owedForget(key)?.let { it.first to NotFound("This drive was refused.", said = true) } ?: return true
+        val (workspaceId, because, heard) = refusedCopy ?: return true
+        // Another vault of this app took it since: what is there is a newer copy.
+        if (mirror.forgets != heard) return true.also { refusedCopy = null }
         try {
-            mirror.forgetDrive(workspaceId, key, because)
+            mirror.forgetDrive(workspaceId, "workspace:${api.session.userId}", because)
         } catch (_: NotAuthenticated) {
             // The account left the phone, and its whole mirror with it.
         } catch (error: android.database.SQLException) {

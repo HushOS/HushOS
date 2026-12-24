@@ -33,8 +33,8 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         /* Mirror.refusals and the last of them: counted in the process, for every handle. */
         val refusals = java.util.concurrent.atomic.AtomicInteger()
         @Volatile var refused: Exception? = null
-        /* Beside the database: the refused drive it couldn't let go of (Mirror.owedForget). */
-        val owedFile = java.io.File(context.getDatabasePath("mirror.db").path + ".refused")
+        /* Mirror.forgets. */
+        val forgets = java.util.concurrent.atomic.AtomicInteger()
 
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("CREATE TABLE nodes (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, json TEXT NOT NULL)")
@@ -153,35 +153,18 @@ class Mirror private constructor(private val store: Store, val accountGeneration
     val refusals: Int get() = store.refusals.get()
     fun refusalSince(count: Int): Exception? = if (store.refusals.get() == count) null else store.refused
 
+    /* How many times the copy of a refused drive left the disk in this process, whichever handle took it: one the disk held on to isn't counted. */
+    val forgets: Int get() = store.forgets.get()
+
     /*
      * The drive kept here goes: its rows, where they stood, its thumbnails and tags, and the workspace document `key` that
      * opens them, all of it or none. `workspaceId` is the drive the server refused, whose document stays when it is of
      * another by now; null is the one this account had (the mirror holds one, see buildCatalogue). Counted first, so nothing
-     * asked before lands after. Where the disk refuses, a file beside the database says what is owed (`owedForget`), for the
-     * next process as well.
+     * asked before lands after.
      */
     fun forgetDrive(workspaceId: String?, key: String, because: Exception) {
         store.refused = because
         store.refusals.incrementAndGet()
-        try {
-            forget(workspaceId, key)
-        } catch (error: android.database.SQLException) {
-            runCatching { store.owedFile.writeText(JSONObject().put("workspaceId", workspaceId ?: JSONObject.NULL).put("document", key).toString()) }
-            throw error
-        }
-        nothingOwed()
-    }
-
-    /*
-     * The refused drive a `forgetDrive` for `key` left here, in this process or one that has ended: its id, or null in it for
-     * whichever; null when nothing is owed.
-     */
-    fun owedForget(key: String): Pair<String?, String>? = runCatching { JSONObject(store.owedFile.readText()) }.getOrNull()
-        ?.takeIf { it.optString("document") == key }?.let { (if (it.isNull("workspaceId")) null else it.getString("workspaceId")) to key }
-
-    fun nothingOwed() { store.owedFile.delete() }
-
-    private fun forget(workspaceId: String?, key: String) {
         write { db ->
             val named = document(key)?.let { runCatching { JSONObject(it).getString("workspaceId") }.getOrNull() }
             if (workspaceId == null || named == null || named.equals(workspaceId, ignoreCase = true)) db.delete("documents", "key = ?", arrayOf(key))
@@ -192,6 +175,7 @@ class Mirror private constructor(private val store: Store, val accountGeneration
                 db.delete("thumbnails", "workspace_id = ? OR workspace_id IS NULL", arrayOf(drive.lowercase()))
             }
         }
+        store.forgets.incrementAndGet()
     }
 
     fun putDocument(key: String, json: String, since: Int? = null) {
@@ -311,7 +295,6 @@ class Mirror private constructor(private val store: Store, val accountGeneration
             write { db ->
                 for (table in listOf("nodes", "cursors", "thumbnails", "documents", "purged", "resets") + PhotoList.NAMES + FamilyMirror.TABLES) db.delete(table, null, null)
             }
-            nothingOwed()
             // An account leaving the phone: its rows don't linger in the file's free pages either.
             store.writableDatabase.execSQL("VACUUM")
             return

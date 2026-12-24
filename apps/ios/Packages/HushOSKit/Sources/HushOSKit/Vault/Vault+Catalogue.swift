@@ -412,8 +412,11 @@ extension Vault {
                     switch step {
                     case .readState:
                         // Not from rows of a refused copy the disk still holds: they go first.
-                        asked = refusedCopyGone() ? mirror.driveRefusals : nil
-                        refusalsRead = asked
+                        let gone = refusedCopyGone()
+                        // Nor is a refusal another process heard stepped over: what is open here goes before its count is taken.
+                        if refusedElsewhere() { try refuseRefused(since: refusals) }
+                        if gone, refusalsRead == nil { refusalsRead = mirror.driveRefusals }
+                        asked = gone ? refusalsRead : nil
                         let state = asked == nil ? nil : mirror.state(workspaceId)
                         step = try feed.answer(answer: state.map { .state($0) } ?? .failed(.storage))
                     case .ask(let since, let limit):
@@ -1006,12 +1009,13 @@ extension Vault {
         guard let current = item.node.currentVersion else { return nil }
         if let kept = mirror?.thumbnail(current.id) { return kept }
         // Before anything is asked: what a sign-out, a let-go of its family or a refusal of the drive overtakes is neither kept nor shown.
-        let (gate, asked) = (copyGate(familyWorkspace: item.node.workspaceId), mirror?.thumbnailsGone(of: item.node.workspaceId))
+        let (gate, asked, refusals) = (copyGate(familyWorkspace: item.node.workspaceId), mirror?.thumbnailsGone(of: item.node.workspaceId), driveRefusals)
         let urls = try await api.thumbnails(workspaceId: item.node.workspaceId, versionIds: [current.id])
         guard let entry = urls.urls.first, let url = URL(string: entry.url) else { return nil }
         // The range is a fixed tail window (so the store never learns the trailer's length); keep only the trailer at its end.
         let window = try await api.range(url, try thumbnailRange(suite: version.content.suite, plaintextSize: version.content.plaintextSize, thumbnailBytes: version.content.thumbnailBytes))
         let trailer = Data(window.suffix(Int(version.content.thumbnailBytes) + 16))
+        try refuseRefused(since: refusals)
         try mirror?.putThumbnail(current.id, of: item.node.workspaceId, trailer, gate: gate, asked: asked)
         return trailer
     }

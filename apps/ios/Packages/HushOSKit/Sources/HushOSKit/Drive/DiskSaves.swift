@@ -249,6 +249,16 @@ struct DiskSaver<Drive: DiskDrive> {
 /* Writes only while the account it is about is still the one signed in (`Vault.diskWrites`). False: the account went while it wrote, and what was written goes too. */
 typealias DiskWrites = @Sendable (() -> Void) -> Bool
 
+/* The same for one session, whichever process writes. `within`: what else has to allow it. */
+func accountWrites(of session: SharedKeychain.Session, within: @escaping @Sendable (() -> Void) -> Void? = { $0() }) -> DiskWrites {
+    { body in
+        // The app signs out in another process: its session goes first and these files after it, so a write that finds the
+        // session gone after it is taken away again, and one that finds it gone before isn't made.
+        guard SharedKeychain.sessionInUse == session, within(body) != nil else { return true }
+        return SharedKeychain.session == session
+    }
+}
+
 /* A file of ids or names, gone with the account even when its last write comes after everything else of the account went. */
 private func write(_ data: Data, to file: URL, _ writes: DiskWrites) {
     guard !writes({ try? data.write(to: file, options: .atomic) }) else { return }
@@ -349,9 +359,6 @@ public final class DiskRefusals: Sendable {
 
     static let path = "local/disk-refusals.json"
     static let most = 50
-    /* For reading: what is in it is the account's whose location Finder has. */
-    public static let shared = DiskRefusals()
-
     private let file: URL
     private let writes: DiskWrites
 
@@ -359,6 +366,9 @@ public final class DiskRefusals: Sendable {
         self.file = file
         self.writes = writes
     }
+
+    /* The app's, which reads it and takes away what is gone. */
+    public convenience init(of session: SharedKeychain.Session) { self.init(writes: accountWrites(of: session)) }
 
     public func read() -> [Refusal] {
         guard let data = try? Data(contentsOf: file) else { return [] }

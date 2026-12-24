@@ -28,8 +28,6 @@ final class Mirror {
     /* Whether the session this mirror is for is still the one stored. */
     let stands: @Sendable () -> Bool
     let path: String
-    /* Beside the database: the refused drive it couldn't let go of (`owedForget`). */
-    private var owedFile: URL { URL(fileURLWithPath: path).appendingPathExtension("refused") }
 
     convenience init?(url: URL, stands: @escaping @Sendable () -> Bool = { true }) {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -635,12 +633,12 @@ final class Mirror {
     /*
      * The drive kept here goes: its rows, where they stood, its thumbnails and tags, and the workspace document `key` that opens
      * them, all of it or none; whether none of it is left. `workspaceId` is the drive the server refused, whose document stays
-     * when it is of another by now; nil is whichever drive the document names. Counted (`driveRefusals`), so that what any
-     * process asked for before isn't written after. Nothing of it is left where another process wiped the store. Where the
-     * disk refuses, a file beside the database says what is owed (`owedForget`), for the next process as well.
+     * when it is of another by now; nil is whichever this account had: the one the document names, or without one (the disk was
+     * busy when it came) everything here that is no family's. Counted (`driveRefusals`), so that what any process asked for
+     * before isn't written after. Nothing of it is left where another process wiped the store.
      */
     func forgetDrive(_ workspaceId: String?, document key: String) -> Bool {
-        let gone = transaction {
+        transaction {
             guard let unwiped = unwiped() else { return false }
             guard unwiped else { return true }
             guard let refusals = driveRefusals,
@@ -650,25 +648,26 @@ final class Mirror {
             if workspaceId == nil || named == nil || named?.lowercased() == workspaceId?.lowercased() {
                 guard run("DELETE FROM documents WHERE key = ?", bind: [key]) else { return false }
             }
-            guard let drive = workspaceId ?? named else { return true }
-            guard run("DELETE FROM feed_rows WHERE workspace_id = ? COLLATE NOCASE", bind: [drive]),
-                  run("DELETE FROM feed_states WHERE workspace_id = ? COLLATE NOCASE", bind: [drive]),
-                  run("DELETE FROM documents WHERE key = ? COLLATE NOCASE", bind: [Self.tagsKey(drive)]) else { return false }
             addWhose()
-            return run("DELETE FROM thumbnails WHERE workspace_id = ? OR workspace_id IS NULL", bind: [drive.lowercased()])
+            guard let drives = (workspaceId ?? named).map({ [$0] }) ?? ofNoFamily() else { return false }
+            return drives.allSatisfy { drive in
+                run("DELETE FROM feed_rows WHERE workspace_id = ? COLLATE NOCASE", bind: [drive])
+                    && run("DELETE FROM feed_states WHERE workspace_id = ? COLLATE NOCASE", bind: [drive])
+                    && run("DELETE FROM documents WHERE key = ? COLLATE NOCASE", bind: [Self.tagsKey(drive)])
+                    && run("DELETE FROM thumbnails WHERE workspace_id = ? OR workspace_id IS NULL", bind: [drive.lowercased()])
+            }
         }
-        // Said on the disk, or no longer: the next process to open the copy takes it away before it reads it.
-        if gone { try? FileManager.default.removeItem(at: owedFile) } else {
-            let owed = OwedForget(workspaceId: workspaceId, document: key)
-            try? JSONEncoder().encode(owed).write(to: owedFile, options: .atomic)
-            Unbacked.protect(owedFile)
-        }
-        return gone
     }
 
-    /* The refused drive a `forgetDrive` left here, in this process or one that has ended; nil when nothing is owed. */
-    struct OwedForget: Codable { let workspaceId: String?, document: String }
-    var owedForget: OwedForget? { (try? Data(contentsOf: owedFile)).flatMap { try? JSONDecoder().decode(OwedForget.self, from: $0) } }
+    /* Every workspace something is kept of here, except the families' folders: those have a count (`isFamily`). Nil when it couldn't be read. */
+    private func ofNoFamily() -> [String]? {
+        guard let families = letGoes() else { return nil }
+        let all = checkedQuery("""
+            SELECT workspace_id FROM feed_states UNION SELECT workspace_id FROM feed_rows UNION SELECT workspace_id FROM thumbnails WHERE workspace_id IS NOT NULL
+            UNION SELECT substr(key, ?) FROM documents WHERE key LIKE ?
+            """, bind: [Self.tagsKey("").count + 1, Self.tagsKey("") + "%"]) { text($0, 0) }
+        return all?.filter { families[$0.lowercased()] == nil }
+    }
 
     static func tagsKey(_ workspaceId: String) -> String { "tags:\(workspaceId)" }
 
@@ -690,7 +689,6 @@ final class Mirror {
             }
         }
         guard gone else { return false }
-        try? FileManager.default.removeItem(at: owedFile)
         exec("VACUUM")
         exec("PRAGMA wal_checkpoint(TRUNCATE)")
         return true
@@ -707,15 +705,20 @@ final class Mirror {
 
     /*
      * Refused once the session it was asked for in ended, the family whose folder `workspaceId` is was let go of, or the drive
-     * was refused. `asked`: `thumbnailsGone(of:)` from before it was: another process heard so since, and it isn't kept.
+     * was refused. `asked`: `thumbnailsGone(of:)` from before it was: another process heard so since, and it is neither kept nor
+     * the caller's to show. One the disk doesn't take is only not kept.
      */
     func putThumbnail(_ versionId: String, of workspaceId: String, _ sealed: Data, gate: FamilyCopyGate, asked: Int?) throws {
         try gate.perform {
+            var overtaken = false
             try writing {
-                guard let asked, thumbnailsGone(of: workspaceId) == asked else { return false }
+                guard let asked, let gone = thumbnailsGone(of: workspaceId) else { return false }
+                overtaken = gone != asked
+                guard !overtaken else { return false }
                 addWhose()
                 return run("INSERT OR REPLACE INTO thumbnails (version_id, bytes, workspace_id) VALUES (?, ?, ?)", bind: [versionId, sealed, workspaceId.lowercased()])
             }
+            if overtaken { throw CancellationError() }
         }
     }
 

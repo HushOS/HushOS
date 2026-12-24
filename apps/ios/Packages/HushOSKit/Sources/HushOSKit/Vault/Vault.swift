@@ -299,7 +299,8 @@ public actor Vault {
     var lastRefusal: Error?
     /* The copy of a refused drive that the disk didn't let go of: tried again before the copy is read or written over. */
     private var refusedCopy: RefusedCopy?
-    private struct RefusedCopy { let workspaceId: String? }
+    /* `heard`: `Mirror.driveRefusals` as it was then. Moved since, another process took the copy, and what is there is a newer one. */
+    private struct RefusedCopy { let workspaceId: String?, heard: Int? }
     /* `Mirror.driveRefusals` as the catalogue last read this device's copy: moved since, another process heard the drive refused. */
     var refusalsRead: Int?
     /* Withdrawn since the catalogue was last ready: the next build that is owes the screens every row (`performBuild`). */
@@ -737,7 +738,7 @@ public actor Vault {
      */
     func letGoOfRefused(_ workspaceId: String?, because error: Error) {
         guard Self.failure(error) == .refused else { return }
-        refusedCopy = RefusedCopy(workspaceId: workspaceId)
+        refusedCopy = RefusedCopy(workspaceId: workspaceId, heard: mirror?.driveRefusals)
         _ = refusedCopyGone()
         letGoOfOpened(workspaceId, because: error)
     }
@@ -763,9 +764,9 @@ public actor Vault {
     func refusedElsewhere() -> Bool {
         guard let read = refusalsRead, let now = mirror?.driveRefusals, now != read else { return false }
         refusalsRead = now
-        let refused = DriveAPIError.notFound(DriveAPIError.unloaded)
-        letGoOfOpened(nil, because: refused)
-        stopCatalogue(because: refused)
+        // A session under way ends as one that broke off, not as refused itself: that would take away what was fetched since.
+        letGoOfOpened(nil, because: DriveAPIError.transport("HushOS is catching up with a change. Try again."))
+        stopCatalogue(because: DriveAPIError.notFound(DriveAPIError.unloaded))
         return true
     }
 
@@ -773,10 +774,10 @@ public actor Vault {
     func refusedCopyGone() -> Bool {
         guard let mirror else { return true }
         let key = "workspace:\(session.userId)"
-        // One heard before this process began, when the disk refused too.
-        if refusedCopy == nil, let owed = mirror.owedForget, owed.document == key { refusedCopy = RefusedCopy(workspaceId: owed.workspaceId) }
         guard let refused = refusedCopy else { return true }
-        guard copySession.whileOpen({ mirror.forgetDrive(refused.workspaceId, document: key) }) != false else { return false }
+        if let heard = refused.heard, let now = mirror.driveRefusals, now != heard {
+            // Gone already.
+        } else if copySession.whileOpen({ mirror.forgetDrive(refused.workspaceId, document: key) }) == false { return false }
         // Its own, heard here already.
         if refusalsRead != nil { refusalsRead = mirror.driveRefusals }
         refusedCopy = nil
