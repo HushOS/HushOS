@@ -503,6 +503,7 @@ class FakeDrive : AutoCloseable {
         val signature = versionSign(owners.getValue(ws).keys.signingSeed, VersionStatement(ws, id, versionId, objectId, suite), sealed.envelope)
         node.version = Version(versionId, objectId, base64urlEncode(sealed.envelope), suite, sealed.layout.chunkCount.toLong(), base64urlEncode(nonce),
             owners.getValue(ws).id, base64urlEncode(signature)).also { it.stored = out.size() }
+        past?.let { it.names[versionId] = base64urlEncode(com.hushos.core.historyKeyId(keyOf(id))) to node.keyEpoch }
         if (bumped) bump(node)
     }
 
@@ -894,6 +895,17 @@ class FakeDrive : AutoCloseable {
     @Volatile var shelf: KeptShelf? = null
     /* What other members' batches of key changes replaced: kept, served and dropped as the server does, once a test sets it. */
     @Volatile var replaced: ReplacedShelf? = null
+    /* Files' past keys: carried by key changes and served as the server does, once a test sets it; without it the server has none. */
+    @Volatile var past: PastShelf? = null
+    private val unserved get() = 501 to JSONObject().put("code", "unsupported").put("message", "Not supported.")
+    /* Whether the server has the route that makes an earlier version a new one, what it was sent, and the answer of its first uses. */
+    @Volatile var restoresAsNew = true
+    val restores = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
+    val restoreRefusals = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, String>>()
+    /* A version's row in a file's list. */
+    private fun listed(node: Node, version: Version) = version.json().put("status", "ready").put("current", version.id == node.version?.id).put("createdAt", "2026-10-01T00:00:00Z")
+        .apply { if (version.unopened) put("unopened", true) }
+        .also { row -> mayDelete[version.id]?.let { may -> row.put("mayDelete", may) } }
     /* The items of the key changes started to put something of it back, in order. */
     val repairs = java.util.concurrent.CopyOnWriteArrayList<String>()
     /* The answer to any batch that puts something of it back, instead of taking it, and how often it was given. */
@@ -911,12 +923,13 @@ class FakeDrive : AutoCloseable {
     val starts = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Boolean>>()
     private fun inFrozen(node: Node, but: String? = null) = (listOf(node) + above(node)).any { it.frozen && it.id != but }
     /* An item as a key change's work has it. */
-    private fun work(node: Node) = node.json().put("versions", JSONArray(listOfNotNull(node.version).map { v ->
+    private fun work(node: Node, past: JSONObject? = this.past?.history(node)) = node.json().put("versions", JSONArray((listOfNotNull(node.version) +
+        node.versions.filter { v -> past?.getJSONArray("unnamed")?.let { ids -> (0 until ids.length()).any { ids.getString(it) == v.id } } == true }).map { v ->
         JSONObject().put("id", v.id).put("objectId", v.objectId).put("contentSuite", v.suite.toInt()).put("contentKeyEnvelope", v.contentKeyEnvelope)
             .put("plaintextSize", JSONObject.NULL).put("signer", JSONObject().put("id", v.signer)).put("signature", v.signature)
             .apply { if (v.unopened) put("unopened", true) }
     })).put("shares", JSONArray(rotationShares[node.id].orEmpty())).put("links", JSONArray(rotationLinks[node.id].orEmpty()))
-        .apply { node.nameBefore?.let { put("nameBefore", it) } }
+        .apply { node.nameBefore?.let { put("nameBefore", it) }; past?.let { put("history", it) } }
 
     /* Sets an item of a running change aside, as packages/db's freezeNodeIn: what it had before a batch gave it a key goes back. */
     private fun freeze(root: String, rotation: Rotation, id: String, seen: Int): Pair<String, Int?> {
@@ -1154,12 +1167,28 @@ class FakeDrive : AutoCloseable {
             }
             // As packages/db listVersions: 404 for a file that isn't there.
             get && at("drive", "nodes", "*", "versions") -> nodes[segments[2]]?.takeIf { it.kind == "file" && it.workspaceId == query["workspaceId"] }?.let { node ->
-                ok(JSONObject().put("versions", JSONArray(node.versions.map {
-                    it.json().put("status", "ready").put("current", it.id == node.version?.id).put("createdAt", "2026-10-01T00:00:00Z")
-                        .apply { if (it.unopened) put("unopened", true) }
-                        .also { row -> mayDelete[it.id]?.let { may -> row.put("mayDelete", may) } }
-                })))
+                ok(JSONObject().put("versions", JSONArray(node.versions.map { listed(node, it) })))
             } ?: (404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists."))
+            get && at("drive", "nodes", "*", "history") -> past?.let { past ->
+                nodes[segments[2]]?.takeIf { it.kind == "file" && it.workspaceId == query["workspaceId"] }?.let { node -> ok(past.page(node, query["after"]) { listed(node, it) }) }
+                    ?: (404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists."))
+            } ?: unserved
+            // As packages/db restoreAsNew: the same stored bytes, under the record sent.
+            post && at("drive", "workspaces", "*", "versions", "restore") -> past?.takeIf { restoresAsNew }?.let { past ->
+                val file = body.getJSONArray("files").getJSONObject(0)
+                restores.add(file)
+                val node = node(file.getString("nodeId"))
+                fun refused(reason: String, message: String) = ok(JSONObject().put("results", JSONArray().put(JSONObject().put("id", node.id).put("status", "refused").put("reason", reason)
+                    .put("code", reason).put("message", message))))
+                restoreRefusals.poll()?.let { (reason, message) -> return refused(reason, message) }
+                if (file.getString("keyEnvelope") != node.keyEnvelope || file.getString("expectedVersionId") != node.version?.id) return refused("stale", "This file changed. Try again.")
+                val from = node.versions.firstOrNull { it.id == file.getString("fromVersionId") } ?: return refused("gone", "This version no longer exists.")
+                node.version = Version(file.getString("versionId"), from.objectId, file.getString("contentKeyEnvelope"), from.suite, from.chunkCount, from.contentNonce, userId,
+                    file.getString("versionSignature")).also { it.stored = from.stored }
+                past.names[file.getString("versionId")] = file.getString("keyId") to node.keyEpoch
+                bump(node)
+                ok(JSONObject().put("results", JSONArray().put(JSONObject().put("id", node.id).put("status", "restored").put("node", node.json()))))
+            } ?: unserved
             get && at("drive", "versions", "*", "url") -> versionById(segments[2])?.let { ok(JSONObject().put("url", objectUrl(it.second.objectId))) }
             get && at("drive", "thumbnails") -> ok(JSONObject().put("urls", JSONArray(query["versions"].orEmpty().split(",").mapNotNull { id ->
                 versionById(id)?.let { JSONObject().put("versionId", id).put("url", objectUrl(it.second.objectId)) }
@@ -1197,6 +1226,7 @@ class FakeDrive : AutoCloseable {
                     n.getString("keyEnvelope"), 1L, n.getString("metadataEnvelope"), userId, n.getString("metadataSignature"), changeSeq = changeSeq++)
                 copy.version = Version(body.getString("versionId"), from.objectId, body.getString("contentKeyEnvelope"), from.suite, from.chunkCount, from.contentNonce,
                     userId, body.getString("versionSignature")).also { it.stored = from.stored }
+                past?.let { if (body.has("keyId")) it.names[body.getString("versionId")] = body.getString("keyId") to copy.keyEpoch }
                 nodes[copy.id] = copy
                 ok(JSONObject().put("node", copy.json()))
             }
@@ -1282,6 +1312,7 @@ class FakeDrive : AutoCloseable {
                 objects[objectId] = bytes.toByteArray()
                 val version = Version(b.getString("versionId"), objectId, b.getString("contentKeyEnvelope"), b.getInt("contentSuite").toUInt(), b.getLong("chunkCount"),
                     b.getString("contentNonce"), userId, b.getString("versionSignature")).also { it.stored = bytes.size() }
+                past?.let { if (b.has("keyId")) it.names[version.id] = b.getString("keyId") to n.getLong("keyEpoch") }
                 val node = if (n.getBoolean("existing")) {
                     val existing = node(n.getString("id"))
                     val expected = if (n.isNull("expectedVersionId")) null else n.getString("expectedVersionId")
@@ -1405,6 +1436,12 @@ class FakeDrive : AutoCloseable {
                     if (again != null && (again <= node.keyEpoch || again >= nextEpoch)) { answer("stale"); continue }
                     if (fromKept != null && shelf?.names?.get(node.id).orEmpty().none { it.getLong("metadataVersion") == fromKept && it.getLong("keyEpoch") == node.keyEpoch && !it.optBoolean("metadataUnopened") }) { answer("stale"); continue }
                     val epoch = again ?: rotation.target
+                    // A file with past keys only from an app that says it knows them, and its past goes with its key.
+                    val pastKeys = past
+                    if (rotated != null && pastKeys != null) {
+                        val refused = if (query["pastKeys"] == "1") pastKeys.take(node, rotated.optJSONObject("ring"), epoch, userId) else "unsupported"
+                        if (refused != null) { answer(refused); continue }
+                    }
                     // Its key before, kept for the children the walk hasn't reached: they are still wrapped under it.
                     if (rotated != null) {
                         // A node a test planted under a key its label doesn't name, or one with kept keys, may have no key before that opens.

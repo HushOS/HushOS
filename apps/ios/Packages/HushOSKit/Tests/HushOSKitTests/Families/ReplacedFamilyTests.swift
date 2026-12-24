@@ -14,6 +14,8 @@ final class ReplacedShelf: @unchecked Sendable {
 
     func keep(_ was: NodeView, by: String) { lock.withLock { if rows[was.id] == nil { rows[was.id] = (was, by) } } }
     func was(_ id: String) -> NodeView? { lock.withLock { rows[id]?.was } }
+    /* The past keys of the files it has, once a test sets them. */
+    var past: PastShelf?
     var isEmpty: Bool { lock.withLock { rows.isEmpty } }
     func note(_ path: String, _ sent: [String: Any] = [:]) { lock.withLock { said.append((path, sent)) } }
     func asked(_ path: String) -> [[String: Any]] { lock.withLock { said.filter { $0.path == path }.map(\.sent) } }
@@ -34,8 +36,10 @@ final class ReplacedShelf: @unchecked Sendable {
                      "envelope": envelope, "signer": person(signer), "signature": signature ?? NSNull(), "rekey": rekey.map(json) ?? NSNull(), "replacedBy": [["id": by]]]
                 }
                 var item = view(now)
-                item["versions"] = [now.currentVersion].compactMap(\.self).map { version -> [String: Any] in
-                    ["id": version.id, "objectId": version.objectId, "contentSuite": version.contentSuite, "contentKeyEnvelope": version.contentKeyEnvelope,
+                let past = past?.compared(id)
+                item["past"] = past?.past
+                item["versions"] = ([now.currentVersion].compactMap(\.self) + (past?.earlier ?? [])).map { version -> [String: Any] in
+                    ["earlier": version.id != now.currentVersion?.id, "id": version.id, "objectId": version.objectId, "contentSuite": version.contentSuite, "contentKeyEnvelope": version.contentKeyEnvelope,
                      "plaintextSize": NSNull(), "contentNonce": version.contentNonce, "signer": person(version.signer), "signature": version.signature ?? NSNull(),
                      "rekey": version.rekey.map(json) ?? NSNull()]
                 }
@@ -48,11 +52,12 @@ final class ReplacedShelf: @unchecked Sendable {
         }
     }
 
-    func confirm(_ items: [[String: Any]], of tree: [String: NodeView]) -> [String: Any] {
+    /* `knowing`: the app says that it compared past keys; nothing with some is confirmed for one that doesn't. */
+    func confirm(_ items: [[String: Any]], of tree: [String: NodeView], knowing: Bool = false) -> [String: Any] {
         lock.withLock {
             ["results": items.map { item -> [String: Any] in
                 let id = item["id"] as? String ?? ""
-                guard rows[id] != nil, (item["changeSeq"] as? NSNumber)?.intValue == tree[id]?.changeSeq else { return ["id": id, "status": "refused", "reason": "stale"] }
+                guard rows[id] != nil, knowing || past?.compared(id) == nil, (item["changeSeq"] as? NSNumber)?.intValue == tree[id]?.changeSeq else { return ["id": id, "status": "refused", "reason": "stale"] }
                 rows[id] = nil
                 return ["id": id, "status": "confirmed"]
             }]
@@ -112,7 +117,7 @@ extension OnFakeDrive {
                     return (200, server.lock.withLock { shelf.page(of: server.tree, items: sent["items"] as? [String]) })
                 case ("POST", ["workspaces", ws, "replaced", "confirm"]):
                     shelf.note("confirm", sent)
-                    return (200, server.lock.withLock { shelf.confirm(sent["items"] as? [[String: Any]] ?? [], of: server.tree) })
+                    return (200, server.lock.withLock { shelf.confirm(sent["items"] as? [[String: Any]] ?? [], of: server.tree, knowing: sent["pastKeys"] as? Bool == true) })
                 case ("GET", let rest) where rest.count == 3 && rest[0] == "versions":
                     shelf.note("file")
                     return nil

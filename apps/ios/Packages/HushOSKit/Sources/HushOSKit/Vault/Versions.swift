@@ -117,6 +117,7 @@ enum VersionWords {
     static let changed = "This file changed. Try again."
     static let gone = "This version no longer exists."
     static let notYours = "You do not have permission to do that here."
+    static let unsure = "HushOS couldn’t check who wrote this, so nothing was changed. Try again later."
 }
 
 extension VersionListView {
@@ -223,7 +224,7 @@ extension Vault {
         }
         let read = try await read([from], of: item)[0]
         // Who wrote it, or who ended its key, can't be told now: signed so, it would keep the mark for good.
-        guard let restoreAs = read.restoreAs else { throw DriveAPIError.server(503, FamilyWords.couldntCheck) }
+        guard let restoreAs = read.restoreAs else { throw DriveAPIError.server(503, VersionWords.unsure) }
         let sealed = try versionRestore(version: from.toRead(of: item.node), nodeKey: key, versionId: made.id, restoreAs: restoreAs,
                                         signingSeed: try await signingIdentity().signingSeed)
         let file: [String: Any] = [

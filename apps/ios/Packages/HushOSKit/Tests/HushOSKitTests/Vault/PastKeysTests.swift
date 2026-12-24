@@ -1,0 +1,236 @@
+import Foundation
+import HushOSCore
+import Testing
+@testable import HushOSKit
+
+/*
+ * A file's earlier versions through a key change of this phone's in its own drive, and after it: opened, judged and restored, by a
+ * vault that holds none of the keys the change ended. Through the real Vault, DriveAPI and core against FakeDrive, which keeps
+ * past keys as the server does (PastShelf). G is the owner's own file, in B.
+ */
+extension OnFakeDrive {
+@Suite struct PastKeysTests {
+    let server: FakeDrive
+    let past = PastShelf()
+    /* What G's first version is encrypted with, and its key then. */
+    let first: Data
+    let key: Data
+
+    init() throws {
+        server = try FakeDrive()
+        server.past = past
+        key = try server.serverKeyForTests(server.g)
+        past.names[server.nodes[server.g]!.currentVersion!.id] = PastShelf.Name(keyId: base64urlEncode(bytes: historyKeyId(nodeKey: key)), epoch: 1)
+        first = try Self.opened(server.nodes[server.g]!.currentVersion!, under: key, in: server)
+    }
+
+    static func opened(_ version: VersionView, under key: Data, in server: FakeDrive) throws -> Data {
+        try versionOpen(ctx: VersionContext(workspaceId: server.workspace, nodeId: server.g, versionId: version.id, objectId: version.objectId), suite: version.contentSuite,
+                        nodeKey: key, envelope: try base64urlDecode(value: version.contentKeyEnvelope), rowSize: nil).key
+    }
+
+    /* Another phone of this account: it holds no key but those the server's rows open. */
+    private func phone() async throws -> (vault: Vault, file: Opened) {
+        let vault = try await RotationTests().readyVault(server)
+        _ = try await vault.listChildren(of: server.root)
+        _ = try await vault.listChildren(of: server.b)
+        return (vault, try #require(await vault.item(server.g)))
+    }
+
+    private func changeKeys() async throws {
+        let (vault, _) = try await phone()
+        _ = try await vault.rotate(try #require(await vault.item(server.b)))
+    }
+
+    /* The version `id` as the list shows it. */
+    private func listed(_ id: String, _ vault: Vault, _ file: Opened) async throws -> VersionListView {
+        try #require(try await vault.versions(of: file.ref).first { $0.id == id })
+    }
+
+    private var current: VersionView { server.nodes[server.g]!.currentVersion! }
+
+    /*
+     * Two key changes with a save between them: every earlier version still opens on a phone that never had the keys that ended, and
+     * is as well attested as before. Fails if a change sends no past keys, forgets an older one, or signs no list.
+     */
+    @Test func earlierVersionsOpenAfterTwoKeyChanges() async throws {
+        let old = current.id
+        try server.locked { try server.savedElsewhere(server.g) }
+        let second = try Self.opened(current, under: key, in: server)
+        try await changeKeys()
+        try server.locked { try server.savedElsewhere(server.g) }
+        try await changeKeys()
+        let (vault, file) = try await phone()
+        let versions = try await vault.versions(of: file.ref)
+        #expect(versions.count == 3 && versions.last?.id == old)
+        #expect(try await vault.openVersion(file, version: versions[1]).content.key == second)
+        #expect(try await vault.openVersion(file, version: versions[2]).content.key == first)
+        let read = try await vault.read(versions, of: file)
+        #expect(read.map(\.listed) == [nil, .listed, .listed])
+        #expect(read.allSatisfy { $0.confirmed && $0.restoreAs == .verified })
+        #expect(past.entries[server.g]?.count == 2)
+    }
+
+    /* A version saved by an app that didn't name its key: the change finds it, names it, and it is on the list. Fails if it is left out, or sealed again as the present one. */
+    @Test func aVersionWithoutANameIsFoundAndNamed() async throws {
+        let old = current
+        try server.locked { try server.savedElsewhere(server.g) }
+        past.names[old.id] = nil
+        try await changeKeys()
+        #expect(past.names[old.id]?.keyId == base64urlEncode(bytes: historyKeyId(nodeKey: key)))
+        #expect(past.earlier[server.g]?.first?.contentKeyEnvelope == old.contentKeyEnvelope)
+        let (vault, file) = try await phone()
+        let listed = try #require(try await vault.versions(of: file.ref).last)
+        #expect(try await vault.openVersion(file, version: listed).content.key == first)
+        #expect(try await vault.read([listed], of: file).first?.listed == .listed)
+    }
+
+    /*
+     * A version under a key the file had before somebody's move gave it another: only what the server kept of that move opens it, and
+     * the change goes and gets it. Fails if the ring goes out with a version said to be under no key, which nobody asks about again.
+     */
+    @Test func aVersionOnlyAKeptKeyOpensIsFoundInWhatWasKept() async throws {
+        let old = current
+        _ = server.keeping()
+        try server.movedBy(KeptTests.carol, server.g, to: server.b, .swapped(try randomBytes(length: 32)))
+        try server.locked { try server.savedElsewhere(server.g) }
+        past.names[old.id] = nil
+        try await changeKeys()
+        #expect(past.names[old.id]?.keyId == base64urlEncode(bytes: historyKeyId(nodeKey: key)))
+        let (vault, file) = try await phone()
+        let listed = try #require(try await vault.versions(of: file.ref).last)
+        #expect(try await vault.openVersion(file, version: listed).content.key == first)
+    }
+
+    /* A new version and a copy say which key they are under. Fails if either leaves its name out: the next key change would have to look for it. */
+    @Test func aCopyNamesItsKey() async throws {
+        let (vault, _) = try await phone()
+        let copy = try await vault.copy(server.g, to: server.root)
+        let node = try #require(server.nodes[copy.id])
+        #expect(past.names[node.currentVersion!.id] == PastShelf.Name(keyId: base64urlEncode(bytes: historyKeyId(nodeKey: try server.serverKeyForTests(copy.id))), epoch: node.keyEpoch))
+    }
+
+    // Restoring.
+
+    /*
+     * An earlier version made the newest after a key change: a version of its own over the same stored bytes, under the file's key of
+     * now, signed as this person's. Fails if the old record is sent as it is, or signed as one nobody vouches for.
+     */
+    @Test func anEarlierVersionIsRestoredAsANewOne() async throws {
+        let old = current
+        try server.locked { try server.savedElsewhere(server.g) }
+        try await changeKeys()
+        let (vault, file) = try await phone()
+        _ = try await vault.restoreVersion(try await listed(old.id, vault, file), of: file.ref)
+        #expect(current.id != old.id && current.objectId == old.objectId)
+        let now = try server.serverKeyForTests(server.g)
+        #expect(try Self.opened(current, under: now, in: server) == first)
+        #expect(past.names[current.id] == PastShelf.Name(keyId: base64urlEncode(bytes: historyKeyId(nodeKey: now)), epoch: server.nodes[server.g]!.keyEpoch))
+        #expect(server.statements["version:" + current.id] == "ordinary")
+        // The one it was made of stays where it was.
+        #expect(past.earlier[server.g]?.contains { $0.id == old.id } == true)
+    }
+
+    /* A server without past keys puts the version itself in the present one's place, as every release has. Fails if the phone stops at "not supported". */
+    @Test func aServerWithoutTheRouteRestoresTheVersionItself() async throws {
+        let old = current.id
+        try server.locked { try server.savedElsewhere(server.g) }
+        past.restoresAsNew = false
+        let (vault, file) = try await phone()
+        _ = try await vault.restoreVersion(try await listed(old, vault, file), of: file.ref)
+        #expect(current.id == old)
+    }
+
+    /* Refused for a key change that came between: read again and sent once more, by the id it was given first. Any other refusal is said, and nothing is sent again. */
+    @Test func aRestoreGoesOnceMoreAfterAKeyChange() async throws {
+        let old = current.id
+        try server.locked { try server.savedElsewhere(server.g) }
+        let (vault, file) = try await phone()
+        let from = try await listed(old, vault, file)
+        past.refusals = [("rotating", "Keys are being rotated for this folder. Try again in a moment.")]
+        let restored = try await vault.restoreVersion(from, of: file.ref)
+        #expect(past.restores.count == 2 && Set(past.restores.compactMap { $0["versionId"] as? String }) == [restored.node.currentVersion!.id])
+        past.refusals = [("held", "A group manager has paused changes to this folder.")]
+        do {
+            _ = try await vault.restoreVersion(from, of: file.ref)
+            Issue.record("a held folder took it")
+        } catch DriveAPIError.held {}
+        #expect(past.restores.count == 3)
+    }
+
+    /* Somebody saved while the person looked at the list: their version isn't put aside unseen. Fails if the second try takes whatever is current by then. */
+    @Test func aRestoreStopsAtAVersionThePersonDidntSee() async throws {
+        let old = current.id
+        try server.locked { try server.savedElsewhere(server.g) }
+        let (vault, file) = try await phone()
+        let from = try await listed(old, vault, file)
+        let theirs = try server.locked { try server.savedElsewhere(server.g) }
+        do {
+            _ = try await vault.restoreVersion(from, of: file.ref)
+            Issue.record("restored over a version nobody saw")
+        } catch DriveAPIError.stale {}
+        #expect(current.id == theirs)
+    }
+
+    /* A version that isn't listed: gone where this account is told of every one, and otherwise not this person's to restore. */
+    @Test func aVersionThatIsntListedIsGoneOnlyWhereAllAreTold() async throws {
+        let old = current.id
+        try server.locked { try server.savedElsewhere(server.g) }
+        let (vault, file) = try await phone()
+        let from = try await listed(old, vault, file)
+        past.earlier[server.g] = []
+        do {
+            _ = try await vault.restoreVersion(from, of: file.ref)
+            Issue.record("restored a version that is gone")
+        } catch DriveAPIError.notFound {}
+        past.whole = false
+        do {
+            _ = try await vault.restoreVersion(from, of: file.ref)
+            Issue.record("restored a version nobody was told of")
+        } catch DriveAPIError.forbidden {}
+        #expect(past.restores.isEmpty)
+    }
+
+    /*
+     * A version whose record was made again after its key ended opens, "couldn't be checked", and one made of it doesn't pass for its
+     * writer's. Fails if the version's own signature alone is asked.
+     */
+    @Test func aVersionThatIsntOnItsListCouldntBeChecked() async throws {
+        let old = current
+        try server.locked { try server.savedElsewhere(server.g) }
+        try await changeKeys()
+        let at = VersionContext(workspaceId: server.workspace, nodeId: server.g, versionId: old.id, objectId: old.objectId)
+        let content = try versionOpen(ctx: at, suite: old.contentSuite, nodeKey: key, envelope: try base64urlDecode(value: old.contentKeyEnvelope), rowSize: nil)
+        let again = try versionReseal(ctx: at, suite: old.contentSuite, nodeKey: key, content: content)
+        past.earlier[server.g] = [VersionView(
+            id: old.id, objectId: old.objectId, contentKeyEnvelope: base64urlEncode(bytes: again), status: old.status, contentSuite: old.contentSuite, chunkCount: old.chunkCount,
+            contentNonce: old.contentNonce, plaintextSize: nil, ciphertextSize: nil, readyAt: nil, signer: server.writer,
+            signature: base64urlEncode(bytes: try versionSign(signingSeed: server.identity.signingSeed, statement: VersionStatement(
+                workspaceId: server.workspace, nodeId: server.g, versionId: old.id, objectId: old.objectId, contentSuite: old.contentSuite), contentKeyEnvelope: again)))]
+        let (vault, file) = try await phone()
+        let listed = try #require(try await vault.versions(of: file.ref).last)
+        let read = try #require(try await vault.read([listed], of: file).first)
+        #expect(read.listed == .unlisted && !read.confirmed && read.restoreAs == .resealed)
+        #expect(try await vault.openVersion(file, version: listed).content.key == first)
+    }
+
+    // The list.
+
+    /* A history of several pages, each version with the past key it is under. Fails if the first page passes for all of it, or a page's keys are dropped. */
+    @Test func aLongHistoryIsReadToItsEnd() async throws {
+        for _ in 0 ..< 4 { try server.locked { try server.savedElsewhere(server.g) } }
+        let ids = [current.id] + past.earlier[server.g]!.map(\.id)
+        try await changeKeys()
+        past.page = 2
+        let (vault, file) = try await phone()
+        let versions = try await vault.versions(of: file.ref)
+        #expect(versions.map(\.id) == ids)
+        for version in versions { _ = try await vault.openVersion(file, version: version) }
+        #expect(try await vault.versionsNow(of: file.ref)?.count == 5)
+        // Not told of every version: no list to decide by, so nothing is said to be deleted from it.
+        past.whole = false
+        #expect(try await vault.versionsNow(of: file.ref) == nil)
+        #expect(!ImageClean.mayReplaceOriginal(try await vault.versionsNow(of: file.ref)))
+    }
+}
+}

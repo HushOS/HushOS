@@ -84,6 +84,8 @@ final class RotationStub: @unchecked Sendable {
     var namesBefore: [String: NodeView] = [:]
     /* What other members' batches replaced, which a manager's phone may put back. */
     var replaced: ReplacedShelf?
+    /* Files' past keys, carried by key changes as the server does (PastShelf.swift); without it the server has none. */
+    var past: PastShelf?
     /* The answer to any batch that puts something of it back, instead of taking it, and how often it was given. */
     var refusesBack: String?
     var refusedBack = 0
@@ -311,13 +313,15 @@ extension FamilyServer {
     func work(_ node: NodeView) -> [String: Any] {
         var json = self.node(json: node)
         json["depth"] = 0
-        json["versions"] = node.currentVersion.map { version -> [[String: Any]] in
+        let past = rotations.past?.history(node.id)
+        json["history"] = past?.work
+        json["versions"] = ([node.currentVersion].compactMap(\.self) + (past?.unnamed ?? [])).map { version -> [String: Any] in
             var row: [String: Any] = ["id": version.id, "objectId": version.objectId, "contentSuite": version.contentSuite, "contentKeyEnvelope": version.contentKeyEnvelope,
                                       "plaintextSize": NSNull(), "signer": version.signer.map { ["id": $0.id] } ?? NSNull(), "signature": version.signature ?? NSNull(),
                                       "rekey": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(version.rekey))) ?? NSNull()]
             if version.unopened == true { row["unopened"] = true }
-            return [row]
-        } ?? []
+            return row
+        }
         json["shares"] = rotations.workShares[node.id] ?? [Any]()
         json["links"] = rotations.workLinks[node.id] ?? [Any]()
         if let before = rotations.namesBefore[node.id] {
@@ -474,6 +478,15 @@ extension FamilyServer {
                 if let again, node.keyEpoch < run.target || again <= node.keyEpoch || node.prevKeyEnvelope == nil {
                     results.append(["id": id, "status": "unsupported"])
                     continue
+                }
+                // A file with past keys only from an app that says it knows them, and its past goes with its key.
+                if let rotated, let past = rotations.past, past.history(id) != nil {
+                    let refused = query.contains { $0.name == "pastKeys" && $0.value == "1" }
+                        ? past.take(node, rotated["ring"] as? [String: Any], fresh: again ?? run.target, by: family.member.userId) : "unsupported"
+                    if let refused {
+                        results.append(["id": id, "status": refused])
+                        continue
+                    }
                 }
                 if rotated != nil { rotations.previousKeys["\(id)@\(node.keyEpoch)"] = keyOf(id) }
                 change(id) { json in
