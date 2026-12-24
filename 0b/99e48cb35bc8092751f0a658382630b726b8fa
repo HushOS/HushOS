@@ -1,0 +1,30 @@
+apps/android/AGENTS.md
+  h_f7ba60a6997566 239-240
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferNotices.kt
+  h_f7ba60a6997566 221-224,226
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  h_f7ba60a6997566 89-90,133-198,202,206,208,243,249,713,1151-1156
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/FailedTransfers.kt
+  h_f7ba60a6997566 31,42-44
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/WaitingCopies.kt
+  h_f7ba60a6997566 33,37,60,76
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  h_f7ba60a6997566 4198,4203,4207,4213-4230
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  h_f7ba60a6997566 873,924,1019-1029,1068,4352,4354,4357,4361,4376,4378,5960,6030-6033,6036-6037,6039,6044,6046-6055,6078-6079,6081-6082,6126-6129,6319-6322,6399-6437,6439-6441,6443-6444,6447-6448,6450-6453,6457-6463,6475-6476,6481
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/HeldUploadTest.kt
+  h_f7ba60a6997566 1-199
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/PickedNamesTest.kt
+  h_f7ba60a6997566 35,348-351,360,363,683-886
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0b99e48cb35bc8092751f0a658382630b726b8fa",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
