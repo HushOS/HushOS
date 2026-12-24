@@ -635,23 +635,29 @@ extension Vault {
     /*
      * Keys as a key change's work names them, which is without the link of the person's own upgrade: with that link, for
      * somebody this phone holds at other keys. The server ends the share of whoever a key change leaves out, so nobody is, for
-     * a link it didn't bring. Asked for once a person and key version. A server that can't be asked is no answer: that throws,
-     * and the key change stops with nothing sent.
+     * a link it didn't bring. Asked for once a person and key version; that there is none stands for ten seconds, since the link
+     * can come a moment after the keys. A server that can't be asked is no answer: that throws, and the key change stops with
+     * nothing sent.
      */
     private func withUpgrade(_ contact: Contact) async throws -> Contact {
         let asked = "\(contact.userId.lowercased())/\(contact.keyVersion ?? 0)"
-        if upgradesAsked[asked] == nil {
-            let links = try await Auth.succession(of: contact.userId, as: session)
-            try standing()
-            upgradesAsked[asked] = .some(links.lazy.compactMap { link -> ServedUpgrade? in
-                guard case .upgrade(let upgrade) = link, upgrade.newKeyVersion == contact.keyVersion else { return nil }
-                return ServedUpgrade(upgrade)
-            }.first)
-        }
         var found = contact
-        found.upgrade = upgradesAsked[asked] ?? nil
+        if let held = upgradesAsked[asked], held.link != nil || (0 ..< Self.noUpgradeLasts).contains(Date().timeIntervalSince(held.at)) {
+            found.upgrade = held.link
+            return found
+        }
+        let links = try await Auth.succession(of: contact.userId, as: session)
+        try standing()
+        found.upgrade = links.lazy.compactMap { link -> ServedUpgrade? in
+            guard case .upgrade(let upgrade) = link, upgrade.newKeyVersion == contact.keyVersion else { return nil }
+            return ServedUpgrade(upgrade)
+        }.first
+        upgradesAsked[asked] = (found.upgrade, Date())
         return found
     }
+
+    /* That somebody has no link to the keys served stands this long, as on the web. */
+    static let noUpgradeLasts: TimeInterval = 10
 
     /* The changed-account check behind a share sheet's row: looks them up; nothing is written. */
     public func shareeChanged(_ pin: ContactPin) async throws -> Bool {

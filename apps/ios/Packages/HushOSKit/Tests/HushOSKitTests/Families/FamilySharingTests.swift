@@ -990,6 +990,21 @@ extension OnFakeDrive {
             #expect(m.server.lock.withLock { m.server.manage.grantsNamed.count } == sent.count)
         }
 
+        /* Made, and off the family's list: it says what it found of whom to trust, as one on the list does. Fails if that is lost with the error. */
+        @Test(arguments: [true, false]) func aShareOffTheListStillSaysWhetherTrustMoved(_ moved: Bool) async throws {
+            let (m, grace) = try await Self.sharing()
+            defer { m.phone.done() }
+            let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
+            let checked = try await m.phone.vault.checkGrantee(grace, for: file)
+            m.server.lock.withLock { m.server.manage.failDocumentPuts = 1 }
+            do {
+                _ = try await m.phone.vault.shareSaying(file, to: CheckedGrantee(contact: checked.contact, keys: checked.keys, trustChanged: moved), role: "viewer")
+                Issue.record("said as nothing")
+            } catch let partly as FamilySharesUnlisted {
+                #expect(partly.trustChanged == moved)
+            }
+        }
+
         /* The top folder is in no folder to list: its own listing brings its number. Fails if the row held stays, and Try again never goes. */
         @Test func aTopFolderSharedByAnotherMemberMeanwhileIsStillShared() async throws {
             let (m, grace) = try await Self.sharing()

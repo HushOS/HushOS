@@ -386,8 +386,8 @@ object ImageClean {
         return seen.getOrThrow()
     }
 
-    /* A definite refusal: the server answered, and made nothing. */
-    private fun refused(failure: Exception): Boolean = when (failure) {
+    /* A definite refusal: the server answered, and made nothing. So is one whose next look failed before anything was sent again (`Vault.asShown`). */
+    private fun refused(failure: Throwable): Boolean = failure.suppressed.any { it is com.hushos.app.data.drive.ApiError && refused(it) } || when (failure) {
         is com.hushos.app.data.drive.ApiError -> failure.status in 400..499 && failure.status != 408
         is com.hushos.app.data.drive.NotFound, is com.hushos.app.data.drive.NotAuthenticated, is com.hushos.app.data.drive.Refused -> true
         else -> false

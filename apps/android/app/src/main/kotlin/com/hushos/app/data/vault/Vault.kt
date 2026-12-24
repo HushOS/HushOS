@@ -1068,22 +1068,28 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /*
      * A share or a link of `item` as it was shown. The server refuses one that names a row it has moved past (`changeSeq`).
      * The item is then listed again, and sent again only while its name and contents are still the ones shown: someone else
-     * sharing it, or a key change, moves the number too. A refusal that listing it again doesn't explain is the answer.
+     * sharing it, or a key change, moves the number too. A refusal that listing it again doesn't explain is the answer, unless
+     * `unexplained` (never asked about an item that isn't as it was shown) finds what else to send, which counts as one of the
+     * three. A look that fails carries the refusal it follows (`addSuppressed`): nothing was granted (ImageClean.grant).
      */
-    private fun <T> asShown(item: Opened, send: (Opened) -> T): T {
+    private fun <T> asShown(item: Opened, unexplained: () -> Boolean = { false }, send: (Opened) -> T): T {
         val ws = item.node.workspaceId
         var now = item
         var again = 3
         while (true) {
             try { return send(now) } catch (refused: ApiError) {
                 if (refused.status != 409 || refused.code != "stale" || again-- == 0) throw refused
-                // A family folder's next key opens only once the family was checked again, as a move's retry has it.
-                familyOf(ws)?.let { group -> catchUpFamily(group) }
-                list(item.node.parentId ?: item.id, ws, fresh = true)
-                val found = nodes.row(ws, item.id)
-                if (found == null || found.name != item.name || found.node.currentVersion?.id != item.node.currentVersion?.id ||
-                    (found.node.changeSeq == now.node.changeSeq && found.node.keyEpoch == now.node.keyEpoch)) throw refused
-                now = found
+                now = try {
+                    // A family folder's next key opens only once the family was checked again, as a move's retry has it.
+                    familyOf(ws)?.let { group -> catchUpFamily(group) }
+                    list(item.node.parentId ?: item.id, ws, fresh = true)
+                    nodes.row(ws, item.id)?.takeIf { found ->
+                        found.name == item.name && found.node.currentVersion?.id == item.node.currentVersion?.id &&
+                            (found.node.changeSeq != now.node.changeSeq || found.node.keyEpoch != now.node.keyEpoch || unexplained())
+                    }
+                } catch (failed: Exception) {
+                    throw failed.apply { addSuppressed(refused) }
+                } ?: throw refused
             }
         }
     }
@@ -1480,18 +1486,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * while that is the file's current and only readable version, under the same lock every save takes; a server from
      * before refuses it outright. A share made whose note in the ledger then failed throws GrantUnrecorded with it.
      * Refused as out of date over an item that is as it was shown, it may be the person's keys that moved, by an upgrade just
-     * now: they are looked up and checked once more, and it goes again if they did.
+     * now: they are looked up and checked again, and it goes again if they did (`asShown`).
      */
     fun share(item: Opened, grantee: CheckedGrantee, role: String, expectedVersionId: String? = null, onSend: () -> Unit = {}): ShareResult = writing {
-        try {
-            asShown(item) { now -> shareOnce(now, grantee, role, expectedVersionId, onSend) }
-        } catch (refused: ApiError) {
-            if (refused.status != 409 || refused.code != "stale") throw refused
-            val moved = checked(grantee.contact.userId, grantee.contact.email)
-            if (moved.keys.kemPublicKey.contentEquals(grantee.keys.kemPublicKey)) throw refused
-            val again = CheckedGrantee(moved.contact, moved.keys, grantee.trustChanged || moved.trustChanged)
-            asShown(item) { now -> shareOnce(now, again, role, expectedVersionId, onSend) }
-        }
+        var to = grantee
+        asShown(item, unexplained = {
+            val now = checked(to.contact.userId, to.contact.email)
+            val moved = !now.keys.kemPublicKey.contentEquals(to.keys.kemPublicKey)
+            to = CheckedGrantee(now.contact, now.keys, to.trustChanged || now.trustChanged)
+            moved
+        }) { now -> shareOnce(now, to, role, expectedVersionId, onSend) }
     }
 
     private fun shareOnce(item: Opened, grantee: CheckedGrantee, role: String, expectedVersionId: String?, onSend: () -> Unit): ShareResult {

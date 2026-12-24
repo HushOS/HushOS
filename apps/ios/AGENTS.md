@@ -817,7 +817,7 @@ Contacts without comparing words: see `docs/optional-verification.md` 2, 6.2 to 
     - someone whose pin is gone while the guard holds them;
     - an unfollowed signed succession.
 - A change with no chain is "<name>’s account changed. Review to open this."
-- Shares open in suite 4 only, with the granter's current keys (`ShareOpener`). One signed with a key they replaced says "Ask <name> to share it again".
+- Shares open in suites 4 and 5 (the core picks: `shareOpenWithAny`), with the granter's current keys or the ones their proven upgrade replaced (`ShareOpener`). One signed with a key they replaced says "Ask <name> to share it again".
 
 ### Post-quantum identities
 
@@ -897,13 +897,13 @@ See `docs/identity-pq-design.md`.
 | `Contacts.swift`               | Pins in the settings document; seals shares to a pinned contact                                        |
 | `Account.swift`                | Rotates the master key, reads the recovery key                                                         |
 
-- Shares are suite 4 (4565 bytes). `ShareOpener` opens with `HybridPublicKey`: pinned Ed25519, served ML-DSA only if its digest is the pin's.
+- Shares are suite 4 (4565 bytes) between version 2 identities and suite 5 once either is version 3; the core picks the form (`shareSealTo`, crates/hushos-core/AGENTS.md). `ShareOpener` opens with `HybridPublicKey`: pinned Ed25519, served ML-DSA only if its digest is the pin's.
 - Shares are sealed only hybrid, to a verified or first-seen pin that agrees with the guard, with the KEM key whose digest the pin holds (`Vault.trustGrantee`).
     - Used by the share sheet, rotation and the upgrade pass.
     - Rotation leaves out anyone who fails that and says who (`RotationOutcome.skipped`), only once the server took that node from this phone (`ok`): one another device sealed first, or a refused batch, says nothing of them.
 - The upgrade pass re-seals any ledger share not in suite 4 once the grantee has a version 3 pin. It runs again right after a words check.
 - Link visitor routes send the token in `x-link-token`, never the path (`PublicAPI`).
-- A share or link names the item's change number (`changeSeq`) as the sheet showed it, and the server refuses another (409 `stale`). `Vault.asShown` then lists the item again (a family checked first, `lookAgain(_:changedIn:)`) and sends again, up to three times, only while its name and contents are still the ones shown; otherwise it is said. The answer gives the number the grant left, which the next from the same sheet names (`OwnGrants`). Tests: `GrantSeenTests`.
+- A share or link names the item's change number (`changeSeq`) as the sheet showed it, and the server refuses another (409 `stale`). `Vault.asShown` then lists the item again (a family checked first, `lookAgain(_:changedIn:)`) and sends again, up to three times, only while its name and contents are still the ones shown; otherwise it is said. A share refused though nothing about the item moved looks the person up again and goes once more if their keys did, as one of those three tries (`unexplained`), never over an item that isn't as it was shown. The answer gives the number the grant left, which the next from the same sheet names (`OwnGrants`). Tests: `GrantSeenTests`.
 - Writes land in the parent folder's workspace (a shared folder is the granter's).
 - The server copies within one workspace only. So the paste bar refuses a cross-drive paste, and pasting into another drive re-uploads (`copyAcross`).
 

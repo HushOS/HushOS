@@ -190,8 +190,9 @@ extension DocumentView {
 /* Another device wrote the list since it was read: read again and redo. */
 struct FamilySharesStale: Error {}
 
-/* A share or link made but not added to the folder's list. */
+/* A share or link made but not added to the folder's list. `trustChanged` as on the share it stands for (SharedWith). */
 public struct FamilySharesUnlisted: WordedError, GrantMade {
+    public var trustChanged = false
     public var errorDescription: String? { FamilySharingWords.unlisted }
 }
 

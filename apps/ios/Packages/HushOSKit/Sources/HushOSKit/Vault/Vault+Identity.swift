@@ -33,11 +33,13 @@ extension Auth {
     /*
      * A contact's whole chain of links, from their first identity to the current one. Always
      * the whole chain: asking from the pinned version would tell the server which version this
-     * person pinned. The checker finds where the pin's keys join it.
+     * person pinned. The checker finds where the pin's keys join it. An answer without the list (a Wi-Fi sign-in page's)
+     * isn't the server's, and never means there are none.
      */
     static func succession(of userId: String, as owner: SharedKeychain.Session? = nil) async throws -> [IdentityLink] {
-        let reply = try await call("/api/auth/contacts/\(userId.lowercased())/succession?from=1", as: owner)
-        return try identityLinksRead(json: String(decoding: JSONSerialization.data(withJSONObject: reply["links"] as? [Any] ?? []), as: UTF8.self))
+        let reply = try await read("/api/auth/contacts/\(userId.lowercased())/succession?from=1", as: owner)
+        guard let links = reply["links"] as? [Any] else { throw AuthError.message(AuthError.unreachable) }
+        return try identityLinksRead(json: String(decoding: JSONSerialization.data(withJSONObject: links), as: UTF8.self))
     }
 }
 

@@ -1747,9 +1747,9 @@ final class ContactServer: @unchecked Sendable {
     /* The identities before the current one, and what happens once that answer is made, before it leaves. */
     var history: [IdentityEnvelope] = []
     var onHistory: (() -> Void)?
-    /* Requests for somebody's links, and whether they are answered. */
+    /* Requests for somebody's links, and what they are answered with instead. */
     var linksAsked = 0
-    var linksFail = false
+    var linksAnswer: (Int, [String: Any])?
     /* Requests counted: contact lookups and settings reads. */
     var lookups = 0
     var settingsReads = 0
@@ -1850,14 +1850,18 @@ final class ContactServer: @unchecked Sendable {
             if path.hasPrefix("/api/auth/contacts/"), path.hasSuffix("/succession") {
                 let id = path.split(separator: "/")[3]
                 linksAsked += 1
-                if linksFail { return (503, ["message": "Try again."]) }
+                if let linksAnswer { return linksAnswer }
                 return (200, ["links": links[String(id)] ?? []])
             }
             if let answered = routes?(request.httpMethod ?? "GET", path, json) { return answered }
+            if ["/api/drive/shares/received", "/api/drive/shares/given"].contains(path) { return noSuchList }
             return (404, ["message": "Not here."])
         }
     }
 }
+
+/* What a server from before the lists by person (v1.0 to v1.16) answers when asked for one: as for any Drive route it doesn't have. */
+var noSuchList: (Int, [String: Any]) { (501, ["message": "This server needs an update first.", "code": "unsupported"]) }
 
 final class ContactServerProtocol: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }

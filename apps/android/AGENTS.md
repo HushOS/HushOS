@@ -684,7 +684,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 ### What a share or link is of
 
 - A share or link names the item's change number (`changeSeq`) as the sheet showed it, in one's own files and in a family folder, and the server refuses another (409 `stale`).
-- `Vault.asShown` then lists the item again (a family checked first) and sends again, up to three times, only while its name and contents are still the ones shown; otherwise it is said.
+- `Vault.asShown` then lists the item again (a family checked first) and sends again, up to three times, only while its name and contents are still the ones shown; otherwise it is said. A share refused though nothing about the item moved looks the person up again and goes once more if their keys did, as one of those three tries (`unexplained`), never over an item that isn't as it was shown.
 - The answer gives the number the grant left, which the next from the same sheet names (`OwnGrants`).
 - Test: `GrantSeenTest`.
 
@@ -820,7 +820,7 @@ Design: `docs/identity-pq-design.md`.
 - `commitment` is the core's `key_commitment`. Never use `fingerprint`, which every first-seen pin holds as `""`.
 - `granterKeysOf` opens suite 4 with the pinned Ed25519 key and the served ML-DSA key whose digest the pin holds.
 - A pin is written only over a contact whose keys statement holds (`Contact.upgraded`).
-- Shares are suite 4 (`SHARE_SUITE`).
+- Shares are suite 4 (`SHARE_SUITE`) between version 2 identities and suite 5 once either is version 3; the core picks the form (`shareSealTo`, `shareOpenWithAny`).
     - The re-seal pass seals anything older. It runs after this device's upgrade and after every words check.
 - The web test fixtures (`crates/hushos-core/fixtures/web.json`) are parsed with `Auth.identityEnvelope`, as the app parses served ones.
 
@@ -1002,7 +1002,7 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
 - Remove location and camera details (docs/editing-design.md, "As built: cleaned share copies"): `ShareSheet` (`ui/sharing/LinksUi.kt`, `CleanOption`) offers it for what `ImageClean.plan` takes (JPEG, PNG, WebP; HEIC as JPEG, never replaced). A share or New link with it on runs `DriveViewModel.cleanForSharing` over `data/transfers/ImageClean.kt` (`VaultCleanDrive`: Convert's `ImageConvert.produce` with `ImageClean.cleaned`, then `SaveRun.file` for "<name> (cleaned).<ext>" or, after the dialog, `SaveRun.version` and every earlier version discarded).
     - Only the option switched off shares the photo as it is (`ImageClean.choice`, judged by the item as it is when pressed): one that can't be cleaned any more stops Share and New link with `cantWords`, and the option stays on to be switched off.
     - The copy's save run is retired as soon as its version is published and known (`Run.retire`: finished, never cancelled, which deletes by node id; one whose record stays is never shared). From then on only `Vault.removeCopy` takes it away: `DELETE /nodes/:id/while-only/:versionId`, refused once someone saved into it, has it, moved it or renamed it (it names the folder it was saved into and metadata version 1). Never the plain trash or delete, an older server included.
-    - `ImageClean.grant` decides by when the request goes out (`onSend`, past every gate in `DriveApi.write`): before it, a stop or a failure takes the copy away; after it, only the outcome counts (made, refused outright, or no definite answer: kept and said, `unsureWords`). `seeThrough` runs it in the view model's scope, so closing the sheet never loses the outcome of a request already out; `DriveViewModel.granting` says it as a notice then.
+    - `ImageClean.grant` decides by when the request goes out (`onSend`, past every gate in `DriveApi.write`): before it, a stop or a failure takes the copy away; after it, only the outcome counts (made, refused outright, or no definite answer: kept and said, `unsureWords`). A look after a refusal that fails carries the refusal as suppressed (`Vault.asShown`), so it stays refused. `seeThrough` runs it in the view model's scope, so closing the sheet never loses the outcome of a request already out; `DriveViewModel.granting` says it as a notice then.
     - Closing the sheet cancels the clean and the run while nothing is published.
     - Whether this person may still share is asked of the family afresh before anything is read, made, replaced or deleted (`Vault.requireShareableNow`, first in `ImageClean.make`), and again before a replacement's earlier versions are deleted: refused then, the cleaned version stays and nothing is deleted or shared.
     - Replace's question reads the item's place and every share and link on the way up when it is asked (`pathNow` through `whoHasNow`, then `alreadyOpenedBy`), in My files and family folders alike; each lookup stands on its own, and Replace and delete waits for the answer.

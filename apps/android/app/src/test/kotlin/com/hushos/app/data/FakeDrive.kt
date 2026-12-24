@@ -1505,8 +1505,9 @@ class FakeDrive : AutoCloseable {
                 }
                 ok(JSONObject().put("people", JSONArray(people.values.toList())).put("shares", JSONArray(rows)))
             }
-            // A server from before those lists.
-            get && (at("drive", "shares", "given") || at("drive", "shares", "received")) -> 404 to JSONObject().put("message", "Not found")
+            // A server from before those lists, as v1.0 to v1.16 answer a Drive route they don't have.
+            get && (at("drive", "shares", "given") || at("drive", "shares", "received")) ->
+                501 to JSONObject().put("message", "This server needs an update first.").put("code", "unsupported")
             get && at("drive", "shares") -> ok(JSONObject().put("shares", JSONArray(received())))
 
             // A visitor's link routes (PublicApi): no session, the token in its header.

@@ -87,8 +87,8 @@ class TrustMemory {
      * shared with them would read them and fail to save them again.
      */
     val upgradesWithoutRoom = ConcurrentHashMap<String, ULong>()
-    /* The upgrade links asked for on their own (`withUpgrade`), by contact and served key version; empty for none. */
-    val upgradesAsked = ConcurrentHashMap<String, List<com.hushos.core.UpgradeLink>>()
+    /* The upgrade links asked for on their own (`withUpgrade`), by contact and served key version, and when: null for none yet. */
+    val upgradesAsked = ConcurrentHashMap<String, Pair<com.hushos.core.UpgradeLink?, Long>>()
     /* Tests: runs right after each guard commit (a stop there, as a crash would); the clock; a guard of their own. */
     @Volatile var afterGuardCommit: (() -> Unit)? = null
     @Volatile var clock: () -> Long = System::currentTimeMillis
@@ -100,6 +100,8 @@ class TrustMemory {
     companion object {
         /* A lookup for display is kept this long: the server allows an account sixty lookups a minute. */
         const val LOOKUP_KEPT_MS = 60_000L
+        /* That somebody has no link to the keys served stands this long, as on the web. */
+        const val NO_UPGRADE_LASTS_MS = 10_000L
     }
 }
 
@@ -534,14 +536,17 @@ fun Vault.trustGrantee(contact: Contact, follow: Boolean, sealUnsaved: Boolean =
 /*
  * Keys as a key change's work names them, which is without the link of the person's own upgrade: with that link, for
  * somebody this phone holds at other keys. The server ends the share of whoever a key change leaves out, so nobody is, for a
- * link it didn't bring. Asked for once a person and key version. A server that can't be asked is no answer: that throws, and
- * the key change stops with nothing sent.
+ * link it didn't bring. Asked for once a person and key version; that there is none stands for ten seconds, since the link can
+ * come a moment after the keys. A server that can't be asked is no answer: that throws, and the key change stops with nothing
+ * sent.
  */
 private fun Vault.withUpgrade(contact: Contact): Contact {
     val key = "${contact.userId.lowercase()}/${contact.served.keyVersion}"
-    val asked = memory.upgradesAsked[key] ?: Auth.succession(context, contact.userId, api.session).filterIsInstance<IdentityLink.Upgrade>()
-        .map { it.v1 }.filter { it.newKeyVersion == contact.served.keyVersion }.also { links -> holding { memory.upgradesAsked[key] = links } }
-    return asked.firstOrNull()?.let { contact.copy(served = contact.served.copy(upgrade = it)) } ?: contact
+    val (link, _) = memory.upgradesAsked[key]?.takeIf { (link, at) -> link != null || memory.clock() - at in 0 until TrustMemory.NO_UPGRADE_LASTS_MS }
+        ?: (Auth.succession(context, contact.userId, api.session).filterIsInstance<IdentityLink.Upgrade>()
+            .map { it.v1 }.firstOrNull { it.newKeyVersion == contact.served.keyVersion } to memory.clock())
+            .also { answer -> holding { memory.upgradesAsked[key] = answer } }
+    return link?.let { contact.copy(served = contact.served.copy(upgrade = it)) } ?: contact
 }
 
 /* The changed-account check behind a share sheet's row: looks them up (kept a minute); nothing is written. */

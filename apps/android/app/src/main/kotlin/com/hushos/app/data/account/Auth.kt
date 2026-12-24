@@ -1131,10 +1131,11 @@ object Auth {
 
     /*
      * A contact's whole chain of links, in order, for the device to check link by link. Asked from the first version
-     * whatever the pin holds, so the request does not say which version this device pinned.
+     * whatever the pin holds, so the request does not say which version this device pinned. A 200 without the list (a Wi-Fi
+     * sign-in page's) isn't the server's answer, and never means there are none.
      */
     fun succession(context: Context, userId: String, `as`: Shared.Session? = null): List<com.hushos.core.IdentityLink> {
-        val links = call(context, "/api/auth/contacts/${java.net.URLEncoder.encode(userId, "UTF-8")}/succession?from=$CHAIN_FROM", `as` = `as`).optJSONArray("links") ?: return emptyList()
+        val links = call(context, "/api/auth/contacts/${java.net.URLEncoder.encode(userId, "UTF-8")}/succession?from=$CHAIN_FROM", `as` = `as`).optJSONArray("links") ?: throw AuthUnreachable()
         return com.hushos.core.identityLinksRead(links.toString())
     }
 

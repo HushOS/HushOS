@@ -604,11 +604,14 @@ class DriveApi(val session: Shared.Session) : RootApi {
     /*
      * What is shared, received or given: everybody a list names once beside its rows, with their keys and the link of their
      * own upgrade, and an id in each row. Here every row gets its people back. A list that names somebody it doesn't have is
-     * no list: nobody's share is left out unsaid. A server from before these lists, where nobody has upgraded their keys, is
-     * asked for the ones it has.
+     * no list: nobody's share is left out unsaid. A server from before these lists, where nobody has upgraded their keys, says
+     * 501 `unsupported` for them, and is asked for the ones it has; any other failure is one.
      */
     private fun shareList(path: String, before: String, fill: (row: JSONObject, person: (String) -> JSONObject) -> Unit): JSONObject {
-        val json = try { get(path) } catch (_: NotFound) { return get(before) }
+        val json = try { get(path) } catch (refused: ApiError) {
+            if (refused.status != 501 || refused.code != "unsupported") throw refused
+            return get(before)
+        }
         val people = json.getJSONArray("people").objects().associateBy { it.getString("id") }
         val person = { id: String -> people[id] ?: throw ApiError(502, "What’s shared couldn’t be read. Try again.") }
         json.getJSONArray("shares").objects().forEach { fill(it, person) }

@@ -76,6 +76,15 @@ extension OnFakeDrive {
             #expect(granted.made.count == 2)
         }
 
+        /* Made, and only its note failed: said, with what the share found of whom to trust. Fails if either is lost with the error. */
+        @Test(arguments: [true, false]) func aShareWhoseNoteFailedStillSaysWhetherTrustMoved(_ moved: Bool) async throws {
+            let server = try FakeDrive()
+            let (vault, shown, sam, granted) = try await sheet(server)
+            let said = try await vault.shareSaying(shown, to: CheckedGrantee(contact: sam.contact, keys: sam.keys, trustChanged: moved), role: "viewer")
+            #expect(said.trustChanged == moved && said.unrecorded != nil)
+            #expect(granted.made.count == 1)
+        }
+
         /* Someone else shares it at the same moment, again and again: theirs moves the number too. Fails if one refusal is the end, or there is none. */
         @Test(arguments: [(others: 3, goes: true), (others: 4, goes: false)]) func othersSharingItAtOnceNeverReadsAsAChange(_ race: (others: Int, goes: Bool)) async throws {
             let server = try FakeDrive()
@@ -96,7 +105,10 @@ extension OnFakeDrive {
             #expect(granted.made == [2, 2])
         }
 
-        /* Fails if a file someone renamed, or replaced, under the same key while the sheet was open is shared all the same. */
+        /*
+         * Fails if a file someone renamed, or replaced, under the same key while the sheet was open is shared all the same, or if the
+         * refusal over it sends the phone looking at the person (whom this server doesn't know) instead.
+         */
         @Test(arguments: ["renamed", "replaced"]) func anItemRenamedOrReplacedSinceIsNotShared(_ how: String) async throws {
             let server = try FakeDrive()
             let (vault, shown, sam, granted) = try await sheet(server)

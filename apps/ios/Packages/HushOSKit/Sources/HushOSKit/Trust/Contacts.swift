@@ -425,23 +425,18 @@ extension Vault {
      * with the share: it was made. In a family folder the share carries a record its maker signs, as the family's setting
      * allows them, and joins the folder's list of shares, never this account's ledger (docs/family-sharing-design.md 2, 3).
      * Refused as out of date over an item that is as it was shown, it may be the person's keys that moved, by an upgrade just
-     * now: they are looked up and checked once more, and it goes again if they did.
+     * now: they are looked up and checked again, and it goes again if they did (`asShown`).
      */
     @discardableResult
     public func share(_ item: Opened, to grantee: CheckedGrantee, role: String, expectedVersionId: String? = nil) async throws -> SharedWith {
-        do {
-            return try await shareChecked(item, to: grantee, role: role, expectedVersionId: expectedVersionId)
-        } catch let refused as DriveAPIError {
-            guard case .stale = refused else { throw refused }
-            var now = try await checked(grantee.contact.userId, email: grantee.contact.email)
-            guard now.keys.kemPublicKey != grantee.keys.kemPublicKey else { throw refused }
-            if grantee.trustChanged { now = CheckedGrantee(contact: now.contact, keys: now.keys, trustChanged: true) }
-            return try await shareChecked(item, to: now, role: role, expectedVersionId: expectedVersionId)
-        }
-    }
-
-    private func shareChecked(_ item: Opened, to grantee: CheckedGrantee, role: String, expectedVersionId: String?) async throws -> SharedWith {
-        try await asShown(item) { item in
+        var to = grantee
+        return try await asShown(item, unexplained: {
+            let now = try await checked(to.contact.userId, email: to.contact.email)
+            let moved = now.keys.kemPublicKey != to.keys.kemPublicKey
+            to = CheckedGrantee(contact: now.contact, keys: now.keys, trustChanged: to.trustChanged || now.trustChanged)
+            return moved
+        }) { item in
+            let grantee = to
             if isFamilyWorkspace(item.node.workspaceId) { return try await shareInFamily(item, to: grantee, role: role, expectedVersionId: expectedVersionId) }
             // The own drive's key, taken in the write's turn: never from rows half opened, or from this device's copy alone.
             return try await inWriteTurn { try await shareOwn(item, to: grantee, role: role, expectedVersionId: expectedVersionId) }
@@ -449,11 +444,26 @@ extension Vault {
     }
 
     /*
+     * A share as a sheet makes it: one made whose note in the ledger failed comes back too, with what to say of it. `trustChanged`
+     * is the share's own answer, never the check's before it: a look at the person's keys on the way may have moved trust.
+     */
+    public func shareSaying(_ item: Opened, to grantee: CheckedGrantee, role: String, expectedVersionId: String? = nil) async throws
+        -> (trustChanged: Bool, unrecorded: String?) {
+        do {
+            return (try await share(item, to: grantee, role: role, expectedVersionId: expectedVersionId).trustChanged, nil)
+        } catch let made as GrantUnrecorded<SharedWith> {
+            return (made.granted.trustChanged, made.errorDescription)
+        }
+    }
+
+    /*
      * A share or a link of `item` as it was shown. The server refuses one that names a row it has moved past (`changeSeq`).
      * The item is then listed again, and sent again only while its name and contents are still the ones shown: someone else
-     * sharing it, or a key change, moves the number too. A refusal that listing it again doesn't explain is the answer.
+     * sharing it, or a key change, moves the number too. A refusal that listing it again doesn't explain is the answer, unless
+     * `unexplained` (never asked about an item that isn't as it was shown) finds what else to send, which counts as one of the
+     * three.
      */
-    func asShown<T>(_ item: Opened, _ send: (Opened) async throws -> T) async throws -> T {
+    func asShown<T>(_ item: Opened, unexplained: () async throws -> Bool = { false }, _ send: (Opened) async throws -> T) async throws -> T {
         var now = item
         var again = 3
         while true {
@@ -461,8 +471,11 @@ extension Vault {
                 guard case .stale = refused, again > 0 else { throw refused }
                 again -= 1
                 try await lookAgain([item.node.parentId ?? item.id], changedIn: item.node.workspaceId)
-                guard let found = trustedRow(item.ref), found.name == item.name, found.node.currentVersion?.id == item.node.currentVersion?.id,
-                      found.node.changeSeq != now.node.changeSeq || found.node.keyEpoch != now.node.keyEpoch else { throw refused }
+                guard let found = trustedRow(item.ref), found.name == item.name, found.node.currentVersion?.id == item.node.currentVersion?.id
+                else { throw refused }
+                if found.node.changeSeq == now.node.changeSeq, found.node.keyEpoch == now.node.keyEpoch {
+                    guard try await unexplained() else { throw refused }
+                }
                 now = found
             }
         }
@@ -551,7 +564,12 @@ extension Vault {
             return (share, record)
         }
         // A role change replaces the pair's entry on the list in the same edit (FamilySharesList.granting).
-        try await listMade(record, in: workspaceId, nodeId: item.id, grantee: contact.userId)
+        do {
+            try await listMade(record, in: workspaceId, nodeId: item.id, grantee: contact.userId)
+        } catch var unlisted as FamilySharesUnlisted {
+            unlisted.trustChanged = grantee.trustChanged
+            throw unlisted
+        }
         return SharedWith(share: share, trustChanged: grantee.trustChanged)
     }
 
@@ -682,9 +700,9 @@ struct SharesGiven: Decodable, Sendable {
 extension DriveAPI {
     func sharedByMe() async throws -> SharedByMeResponse {
         do {
-            return try await performPublic(try requestPublic("/shares/given"), as: SharesGiven.self).response()
-        } catch DriveAPIError.notFound {
-            // A server from before that list, where nobody has upgraded their keys.
+            return try await performPublic(try requestPublic("/shares/given"), as: SharesGiven.self, certain: true).response()
+        } catch DriveAPIError.server(501, _) {
+            // Its own `unsupported`: a server from before that list, where nobody has upgraded their keys.
             return try await performPublic(try requestPublic("/shares/mine"), as: SharedByMeResponse.self)
         }
     }
