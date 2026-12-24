@@ -1,6 +1,7 @@
 package com.hushos.app.data.vault
 
 import com.hushos.app.data.drive.ItemKind
+import com.hushos.app.data.drive.Alike
 import com.hushos.app.data.drive.versionInFull
 import com.hushos.app.data.drive.atHand
 import com.hushos.app.data.drive.wholeOrNull
@@ -50,6 +51,7 @@ import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.NewerFormat
 import com.hushos.app.data.drive.NodeCache
 import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.drive.millisOf
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Offline
@@ -255,11 +257,11 @@ data class Opened(
      */
     val modifiedMillis: Long? get() {
         val stale = contentSize != null && metadata.size != null && metadata.size!!.toLong() != contentSize
-        val at = if (stale) node.updatedAt ?: metadata.modified else metadata.modified ?: node.updatedAt
-        return at?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+        val own = metadata.modified?.takeUnless { stale && node.updatedMillis != null } ?: return node.updatedMillis
+        return millisOf(own)
     }
     /* When it last changed in HushOS (an upload, a rename, a move), whatever the file's own date: what Recent goes by, as on the web. */
-    val changedMillis: Long? get() = node.updatedAt?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+    val changedMillis: Long? get() = node.updatedMillis
     /* Suites 2 and 3 carry a thumbnail trailer when the sealed size says so; suite 1 never does. */
     val hasThumbnail get() = !isFolder && (node.currentVersion?.contentSuite ?: 0u) >= 2u
 }
@@ -332,7 +334,14 @@ class Recents(items: List<Opened>, limit: Int, keep: (Opened) -> Boolean, parent
  * still describes the newer upload; the envelope is what the file is now.
  */
 /* Its place among names is worked out here, off the main thread, so a list or a search of thousands sorts as it is drawn. */
-internal fun openedRow(node: NodeView, metadata: NodeMetadata, key: ByteArray) = Opened(node.light(), metadata, sealedSize(node, key)).also(com.hushos.app.data.drive.NameOrder::place)
+internal fun openedRow(node: NodeView, metadata: NodeMetadata, key: ByteArray) = Opened(node.light(), metadata.lean(), sealedSize(node, key)).also(com.hushos.app.data.drive.NameOrder::place)
+
+/* As the core opened it, with no map of its own for no attribute or one (a map to build in has room for more), and what many say alike once. */
+internal fun NodeMetadata.lean() = copy(mime = mime?.let(Alike::of), attributes = when (attributes.size) {
+    0 -> emptyMap()
+    1 -> attributes.entries.single().let { mapOf(Alike.of(it.key) to it.value) }
+    else -> attributes
+})
 
 /* The current version's size from its own envelope, or null when it doesn't open with this key. */
 internal fun sealedSize(node: NodeView, key: ByteArray): Long? {
@@ -707,8 +716,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private val indexFile = File(context.filesDir, "files-parents.json")
     internal val parents: ConcurrentHashMap<String, String> = ConcurrentHashMap<String, String>().also { map ->
         runCatching {
-            val json = JSONObject(indexFile.readText())
-            for (key in json.keys()) map[key] = json.getString(key)
+            // Read and written piece by piece, not as one text: a large drive's is megabytes.
+            android.util.JsonReader(indexFile.bufferedReader()).use { json ->
+                json.beginObject()
+                while (json.hasNext()) map[json.nextName()] = Alike.of(json.nextString())
+            }
         }
     }
 
@@ -747,9 +759,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /* Written only while the account it is of is still on the phone, as the mirror is: a wipe deletes it after or not at all. */
     private fun saveIndex() {
-        val json = JSONObject()
-        for ((k, v) in parents) json.put(k, v)
-        runCatching { Reservations.whileAccount(ledgerGeneration) { indexFile.writeText(json.toString()) } }
+        runCatching {
+            Reservations.whileAccount(ledgerGeneration) {
+                android.util.JsonWriter(indexFile.bufferedWriter()).use { json ->
+                    json.beginObject()
+                    for ((id, parent) in parents) json.name(id).value(parent)
+                    json.endObject()
+                }
+            }
+        }
         indexWritten?.invoke()
     }
 

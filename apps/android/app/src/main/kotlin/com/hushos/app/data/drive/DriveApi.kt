@@ -150,7 +150,7 @@ const val CLIENT_HEADER = "android/${com.hushos.app.BuildConfig.VERSION_NAME}"
  */
 data class Signer(val id: String) {
     companion object {
-        fun from(json: JSONObject?): Signer? = json?.optString("id")?.ifEmpty { null }?.let { Signer(it) }
+        fun from(json: JSONObject?): Signer? = json?.optString("id")?.ifEmpty { null }?.let { Alike.of(Signer(it)) }
     }
 }
 
@@ -190,10 +190,10 @@ data class VersionView(
 
     companion object {
         fun from(json: JSONObject) = VersionView(
-            json.rowId("id"), json.getString("objectId"), json.getString("contentKeyEnvelope"), json.getString("status"),
+            json.rowId("id"), json.getString("objectId"), json.getString("contentKeyEnvelope"), Alike.of(json.getString("status")),
             json.getInt("contentSuite").toUInt(), json.getInt("chunkCount"), json.getString("contentNonce"),
             json.optString("plaintextSize").takeIf { !json.isNull("plaintextSize") },
-            Signer.from(json.optJSONObject("signer")), json.nullableString("signature"), json.nullableString("objectStatus"), json.optBoolean("byLink"),
+            Signer.from(json.optJSONObject("signer")), json.nullableString("signature"), json.nullableString("objectStatus")?.let(Alike::of), json.optBoolean("byLink"),
         )
     }
 }
@@ -227,7 +227,7 @@ data class PreviousKey(val envelope: String, val epoch: ULong, val parentEpoch: 
 data class NodeView(
     val id: String, val workspaceId: String, val parentId: String?, val kind: String,
     val keyEpoch: ULong, val parentKeyEpoch: ULong, val metadataVersion: ULong, val currentVersion: VersionView?,
-    val trashedAt: String?, val createdAt: String?, val updatedAt: String?, val changeSeq: Int?,
+    val trashedAt: String?, val createdMillis: Long?, val updatedMillis: Long?, val changeSeq: Int?,
     /* How its key and metadata are sealed; rows from before servers said so are suite 1. */
     val envelopeSuite: Int,
     /* Who wrote the metadata envelope; null before signatures, and on link routes. */
@@ -245,7 +245,7 @@ data class NodeView(
         metadataVersion: ULong, metadataEnvelope: String, currentVersion: VersionView?, trashedAt: String?, createdAt: String?, updatedAt: String?, changeSeq: Int? = null,
         rawJson: String = "", envelopeSuite: Int = ENVELOPE_SUITE, metadataSigner: Signer? = null, metadataSignature: String? = null, previousKey: PreviousKey? = null,
         metadataUnopened: Boolean = false, frozen: Boolean = false,
-    ) : this(id, workspaceId, parentId, kind, keyEpoch, parentKeyEpoch, metadataVersion, currentVersion, trashedAt, createdAt, updatedAt, changeSeq, envelopeSuite, metadataSigner,
+    ) : this(id, workspaceId, parentId, kind, keyEpoch, parentKeyEpoch, metadataVersion, currentVersion, trashedAt, createdAt?.let(::millisOf), updatedAt?.let(::millisOf), changeSeq, envelopeSuite, metadataSigner,
         metadataUnopened, frozen,
         Sealed(SealedParts(rawJson, keyEnvelope, metadataEnvelope, metadataSignature, previousKey, currentVersion?.contentKeyEnvelope.orEmpty(), currentVersion?.contentNonce.orEmpty(), currentVersion?.signature)))
 
@@ -260,8 +260,8 @@ data class NodeView(
 
     companion object {
         fun from(json: JSONObject) = NodeView(
-            json.rowId("id"), json.rowId("workspaceId"),
-            if (json.isNull("parentId")) null else json.getString("parentId"), json.getString("kind"),
+            json.rowId("id"), Alike.of(json.rowId("workspaceId")),
+            if (json.isNull("parentId")) null else Alike.of(json.getString("parentId")), Alike.of(json.getString("kind")),
             json.getLong("keyEpoch").toULong(), json.getLong("parentKeyEpoch").toULong(), json.getString("keyEnvelope"),
             json.getLong("metadataVersion").toULong(), json.getString("metadataEnvelope"),
             json.optJSONObject("currentVersion")?.let { VersionView.from(it) },
