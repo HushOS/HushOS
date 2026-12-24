@@ -152,22 +152,6 @@ extension OnFakeDrive {
         #expect(server.begins.isEmpty)
     }
 
-    /*
-     * The same for a file in a folder someone shared with this person, which is in that person's drive (here the fake's; this
-     * account's own is another). Fails if it is looked for in this account's own, which says it no longer exists.
-     */
-    @Test func aFileNotHeldInASharedFolderIsLookedUpInItsOwnersDrive() async throws {
-        let server = try FakeDrive()
-        let vault = try await launched(server)
-        await vault.forget(server.f)
-        await vault.adopt(workspace: WorkspaceView(workspaceId: UUID().uuidString.lowercased(), changeSeq: nil, grant: nil, root: nil), key: try randomBytes(length: 32))
-        let kept = HookLog<String>()
-        _ = try await look(vault, try file(), in: server.a, replacing: server.f, goesOver: { kept.add($0) }, since: nil, now: Date())
-        #expect(kept.all == [server.fVersion])
-        let sent = server.begins.compactMap { $0["node"] as? [String: Any] }
-        #expect(sent.count == 1 && sent.first?["expectedVersionId"] as? String == server.fVersion)
-    }
-
     /* The newer version came before the first look, with no wait: refused too. */
     @Test func aVersionSavedElsewhereBeforeTheFirstLookIsNeverReplaced() async throws {
         let server = try FakeDrive()

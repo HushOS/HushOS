@@ -57,7 +57,9 @@ import com.google.android.gms.common.GoogleApiAvailability
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.transfers.UploadNames
+import com.hushos.app.data.transfers.UploadPlace
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.LocalFootBars
 import com.hushos.app.ui.Sheet
@@ -69,16 +71,29 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/*
+ * The folder a picker, the camera or the scanner was opened in (null: Files' top folder, not known yet), kept until it answers:
+ * Files may show another by then, and Android may have stopped the app meanwhile.
+ */
+private class AddingTo(val folder: String?, val name: String, val place: UploadPlace) {
+    companion object {
+        val Saver = androidx.compose.runtime.saveable.Saver<AddingTo?, ArrayList<String?>>(
+            save = { it?.run { ArrayList(listOf(folder, name) + place.saved()) } }, restore = { AddingTo(it[0], it[1]!!, UploadPlace.of(it.drop(2))) },
+        )
+    }
+}
+
 /* What the + menu does in a folder: each starts its picker, the camera, the scanner or the New folder dialog. */
 class Adder(val pickFiles: () -> Unit, val pickFolder: () -> Unit, val pickPhotos: () -> Unit, val takePhoto: () -> Unit, val scan: () -> Unit, val newFolder: () -> Unit)
 
 /*
  * Adding into a folder, for Files and Home alike: the pickers, the camera, the same-name
  * questions for uploads and the New folder dialog. The dialogs are drawn here, where their
- * state lives; the screen calls this once and wires the + menu (or its own buttons) to it.
+ * state lives; the screen calls this once and wires the + menu (or its own buttons) to it. `opened`: the row the folder was
+ * opened by, which says whose it is.
  */
 @Composable
-fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderName: String): Adder {
+fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderName: String, opened: Opened? = null): Adder {
     val alpine = Alpine.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -105,13 +120,16 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
         model.uploadAnswered(skipped(clashes))
         clashes = found; answers = emptyMap(); namesThere = names; claimed = names; renames = emptyMap()
     }
+    var adding by rememberSaveable(stateSaver = AddingTo.Saver) { mutableStateOf<AddingTo?>(null) }
+    fun here() = AddingTo(folderId, folderName, model.uploadPlace(folderId, opened))
     fun startUpload(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        model.intoFolder(folderId) { into ->
+        val to = adding ?: here()
+        model.intoFolder(to.folder) { into ->
             val children = model.state.value.folders[into].orEmpty()
             val names = children.map { UploadNames.key(it.name) }.toMutableSet()
-            val pick = DriveViewModel.Pick(model.currentVault)
-            val (free, found) = model.sortPicked(uris.map { it to (model.displayName(it) ?: "file") }, into, folderName, children, names, pick)
+            val pick = DriveViewModel.Pick(model.currentVault, to.place)
+            val (free, found) = model.sortPicked(uris.map { it to (model.displayName(it) ?: "file") }, into, to.name, children, names, pick)
             ask(found, mapOf(into to names))
             if (free.isNotEmpty()) model.upload(free, into, pick)
         }
@@ -120,17 +138,17 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
     // A picked folder comes in whole, as on the web: its folders merge with any of the same name
     // already there, at every depth, and each file whose name is taken in its folder gets the same question.
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
-        if (tree != null) model.intoFolder(folderId) { into -> model.uploadFolder(tree, into, folderName) { found, names -> ask(found, names) } }
+        val to = adding ?: here()
+        if (tree != null) model.intoFolder(to.folder) { into -> model.uploadFolder(tree, into, to.name, to.place) { found, names -> ask(found, names) } }
     }
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { startUpload(it) }
     var photoFile by rememberSaveable { mutableStateOf<String?>(null) }
-    // The folder Take photo was pressed in, kept until the photo is there: Files may have moved to another one meanwhile.
-    var photoInto by rememberSaveable { mutableStateOf<String?>(null) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
         val file = photoFile?.let { File(it) }
         photoFile = null
         val from = model.currentVault
-        if (saved && file != null && file.length() > 0) model.intoFolder(photoInto, dropped = { model.leaveTaken(file, from) }) { model.uploadTaken(file, it) } else file?.delete()
+        val to = adding ?: here()
+        if (saved && file != null && file.length() > 0) model.intoFolder(to.folder, dropped = { model.leaveTaken(file, from) }) { model.uploadTaken(file, it, to.place) } else file?.delete()
     }
     // HushOS holds the camera permission (for scanning a recovery kit), and Android refuses the
     // camera app to an app that holds it but hasn't been granted it: so Take photo asks first.
@@ -139,7 +157,7 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
         if (granted) openCamera() else model.notify("Allow camera access to take a photo.")
     }
     fun takePhoto() {
-        photoInto = folderId
+        adding = here()
         if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             cameraAllowed.launch(android.Manifest.permission.CAMERA)
             return
@@ -159,13 +177,10 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
     // Scan document: Google's scanner (Play services draws it and needs no camera permission of
     // ours) finds the page edges, straightens and cleans each page and hands back one PDF.
     val activity = LocalActivity.current
-    // The folder the scan was asked for, kept until it comes back: Files may have moved to another folder meanwhile.
-    var scanInto by rememberSaveable { mutableStateOf<String?>(null) }
     val scanner = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val pdf = GmsDocumentScanningResult.fromActivityResultIntent(result.data)?.pdf
-        val into = scanInto
-        scanInto = null
-        if (result.resultCode == android.app.Activity.RESULT_OK && pdf != null && into != null) model.uploadScan(pdf.uri, into)
+        val to = adding
+        if (result.resultCode == android.app.Activity.RESULT_OK && pdf != null && to?.folder != null) model.uploadScan(pdf.uri, to.folder, to.place)
     }
     // Play services may take a while to ready the scanner; by then this screen (and its launcher) may be gone.
     val shown = remember { java.util.concurrent.atomic.AtomicBoolean(true) }
@@ -186,7 +201,7 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
         GmsDocumentScanning.getClient(options).getStartScanIntent(activity)
             .addOnSuccessListener { sender ->
                 if (!shown.get()) return@addOnSuccessListener
-                scanInto = folderId
+                adding = here()
                 runCatching { scanner.launch(IntentSenderRequest.Builder(sender).build()) }
                     .onFailure { model.notify("Couldn’t open the scanner. Try again.") }
             }
@@ -253,9 +268,9 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
         )
     }
     return Adder(
-        pickFiles = { picker.launch(arrayOf("*/*")) },
-        pickFolder = { folderPicker.launch(null) },
-        pickPhotos = { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+        pickFiles = { adding = here(); picker.launch(arrayOf("*/*")) },
+        pickFolder = { adding = here(); folderPicker.launch(null) },
+        pickPhotos = { adding = here(); photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
         takePhoto = ::takePhoto,
         scan = ::scan,
         newFolder = { newFolder = "" },

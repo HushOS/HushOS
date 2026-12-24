@@ -851,7 +851,7 @@ extension Vault {
      * Told meanwhile that this version is no longer served (426): that, and nothing more is asked.
      */
     public func intoFolder(_ error: Error, _ folder: String, in workspaceId: String? = nil, root: String? = nil) async -> Error {
-        guard Self.asksFolder(error), let drive = workspaceId ?? opened[folder]?.node.workspaceId ?? shownWorkspace?.workspaceId else { return error }
+        guard Self.asksFolder(error), let drive = workspaceId ?? shownWorkspace?.workspaceId else { return error }
         let ref = NodeRef(workspaceId: drive, nodeId: folder)
         do {
             guard workspaceId != nil else { return try await saidGone(ref, isFolder: true) ? FolderGone() : error }

@@ -1623,6 +1623,21 @@ public actor Vault {
         return done
     }
 
+    /*
+     * The folder of this id in `drive`, whatever else here has it: the row held, else as the server gives the folder itself (the
+     * one an item was last seen in says no drive). `resolve` where nobody could say the drive.
+     */
+    func resolve(_ folderId: String, in drive: String?) async throws -> Opened {
+        guard let drive else { return try await resolve(folderId) }
+        try standing()
+        let ref = NodeRef(workspaceId: drive, nodeId: folderId)
+        if let held = opened[ref] { return held }
+        _ = try await loadWorkspace()
+        try await openFolderChain(folderId, in: drive)
+        guard let found = opened[ref] else { throw notThere("This folder no longer exists.") }
+        return found
+    }
+
     /* The content key and sizes of a file's version (the current one by default). */
     public func openVersion(_ item: Opened, version: VersionListView? = nil) throws -> OpenedVersion {
         try standing()

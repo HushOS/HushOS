@@ -195,7 +195,7 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val add = addInto(model, state, folderId, folderName)
+    val add = addInto(model, state, folderId, folderName, current)
 
     LaunchedEffect(Unit) { model.loadRoot(); model.refreshTags(); model.refreshAccess(); model.refreshOffline() }
 

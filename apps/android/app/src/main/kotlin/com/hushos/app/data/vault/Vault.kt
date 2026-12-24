@@ -3186,6 +3186,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
         throw NotFound("This item no longer exists.")
     }
 
+    /*
+     * The folder of this id in `drive`, whatever else here has it: the row held, else as the server gives the folder itself (the
+     * one an item was last seen in says no drive).
+     */
+    fun resolve(folderId: String, drive: String): Opened {
+        nodes.row(drive, folderId)?.let { return it }
+        list(folderId, drive, fresh = true)
+        return nodes.row(drive, folderId) ?: throw NotFound("This folder no longer exists.")
+    }
+
     fun openVersion(item: Opened, version: VersionListView? = null): OpenedVersion {
         // A family's file decrypts only under the key its area ledger opened, never one a share mount left in this
         // vault's cache (another vault may have proved the folder a family's since): refused first, as iOS's does.
@@ -3496,9 +3506,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* `result`: a folder a tool makes for its results (SaveRuns.kt), signed by their sources, into a family folder too. */
     /* `onMinted` hears the new folder's id before its creation is sent (a save run records it first); a throw sends nothing. */
     /* `copyWithin`: a copied folder within its own family folder (copyInside), made through the family's ledger. */
+    /* `drive`: the one `parentId` is in, where the caller knows it: never another's folder of the same id. */
     fun createFolder(parentId: String, name: String, copy: Prior? = null, attributes: Map<String, String> = emptyMap(), moving: Boolean = false,
-                     result: Boolean = false, onMinted: (String) -> Unit = {}, copyWithin: Boolean = false): Opened =
-        createFolder(name, copy, attributes, moving || copyWithin, result, onMinted) { resolve(parentId) }
+                     result: Boolean = false, onMinted: (String) -> Unit = {}, copyWithin: Boolean = false, drive: String? = null): Opened =
+        createFolder(name, copy, attributes, moving || copyWithin, result, onMinted) { if (drive != null) resolve(parentId, drive) else resolve(parentId) }
 
     /*
      * Into the very row `held` names, workspace and all, as this process holds it now (a save run's destination, checked by

@@ -488,7 +488,7 @@ struct FolderView: View {
             MovePicker(items: selectedItems).environment(store)
                 .onDisappear { endSelecting() }
         }
-        .uploadFlow(into: folderId, named: title, importer: $showingImporter, folder: $showingFolder, photos: $showingPhotos, camera: $showingCamera, scan: $showingScanner)
+        .uploadFlow(into: folderId, opened: opened, named: title, importer: $showingImporter, folder: $showingFolder, photos: $showingPhotos, camera: $showingCamera, scan: $showingScanner)
         // A quick action for this folder: the + menu's action, once the push has settled (a sheet
         // asked for mid-push is dropped).
         .onChange(of: store.pendingAdd, initial: true) { _, pending in

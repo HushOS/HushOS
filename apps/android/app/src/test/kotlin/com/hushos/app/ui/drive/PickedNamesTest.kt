@@ -37,6 +37,7 @@ import com.hushos.app.data.transfers.WaitingCopies
 import com.hushos.app.data.vault.OwedPhoto
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.ui.freshCompose
+import com.hushos.app.data.transfers.UploadPlace
 import com.hushos.app.ui.HushOSTheme
 import com.hushos.app.ui.drive.DriveViewModel.Conflict
 import com.hushos.app.ui.drive.DriveViewModel.Outgoing
@@ -301,7 +302,7 @@ class PickedNamesTest {
     private fun endedWhileScanning(meanwhile: () -> Unit) {
         val copying = CountDownLatch(1)
         val go = CountDownLatch(1)
-        val upload = model.uploadScan(scan({ copying.countDown(); go.await(20, TimeUnit.SECONDS) }), trips, "Scan 1.pdf")
+        val upload = model.uploadScan(scan({ copying.countDown(); go.await(20, TimeUnit.SECONDS) }), trips, name = "Scan 1.pdf")
         eventually("copying") { copying.count == 0L }
         sessionEndsAndComesBack {
             meanwhile()
@@ -369,7 +370,7 @@ class PickedNamesTest {
     fun twoScansRetriedAtOnceBothArrive() {
         val inTheWay = TransferQueue.taken(app).apply { deleteRecursively(); writeText("") }
         val scans = listOf("receipt", "warranty").map { text -> java.io.File(app.cacheDir, "scanner/$text.pdf").apply { parentFile!!.mkdirs(); writeText(text) } }
-        val tried = scans.map { model.uploadScan(Uri.fromFile(it), trips, "Scan 1.pdf") }
+        val tried = scans.map { model.uploadScan(Uri.fromFile(it), trips, name = "Scan 1.pdf") }
         eventually("tried") { tried.all { it.isCompleted } }
         inTheWay.delete()
         assertEquals(2, failed().size)
@@ -519,7 +520,7 @@ class PickedNamesTest {
     @Test
     fun aPickSaysOneNoticeOnceItsQuestionsAreAnswered() {
         fun pick(free: String): List<DriveViewModel.Clash> {
-            val pick = Pick(model.currentVault)
+            val pick = Pick(model.currentVault, UploadPlace.OWN)
             fun sort(folder: String, vararg names: String) =
                 model.sortPicked(names.map { picked(it) to it }, folder, "", model.state.value.folders.getValue(folder), HashSet(), pick)
             val (sent, menu) = sort(trips, free, "Menu.txt")
@@ -733,6 +734,60 @@ class PickedNamesTest {
         listed(shared)
     }
 
+    /* This phone learns that this person's own drive has a folder of that id as well, which a look by its id finds first. */
+    private fun alsoOwn(folder: String) = model.currentVault!!.nodes.run { row(server.graceWorkspace, folder)!!.let { put(it.copy(node = it.node.copy(workspaceId = server.workspace)), key(it)!!) } }
+
+    /*
+     * Files for the folder of Grace's that is on screen, and by the time they are picked, or their question is answered, this
+     * phone holds one of this person's own by its id. Fails if one of them, or a picked folder, goes into the own drive.
+     */
+    @Test
+    fun whatIsPickedGoesIntoTheFolderThatWasOnScreen() {
+        val shared = graces()
+        val nodes = model.currentVault!!.nodes
+        val into = java.util.Collections.synchronizedList(ArrayList<String>())
+        server.extraRoutes = { method, path, _, body ->
+            if (method == "POST" && (path.last() == "uploads" || path.last() == "folders")) { into.add(body.optString("workspaceId").ifEmpty { path.joinToString("/") }); 500 to org.json.JSONObject().put("message", "No.") } else null
+        }
+        fun inGraces(count: Int) = into.size == count && into.all { server.graceWorkspace in it }
+
+        val menu = Menu(shared)
+        menu.answer({ menu.adder.pickFiles(); alsoOwn(shared) }, listOf(picked("Notes.txt")))
+        eventually("the picked file") { toRetry() == listOf("Notes.txt") }
+        assertTrue("$into", inGraces(1) && queued().isEmpty())
+
+        nodes.forget(server.workspace, shared)
+        val pick = Pick(model.currentVault, model.uploadPlace(shared)).apply { hold() }
+        alsoOwn(shared)
+        model.uploadAnswered(listOf(DriveViewModel.Clash(picked("Menu.txt"), "Menu.txt", shared, "", null, pick) to (Conflict.KEEP_BOTH to "Menu (2).txt")))
+        eventually("the answered one") { toRetry().size == 2 }
+        assertTrue("$into", inGraces(2) && queued().isEmpty())
+
+        nodes.forget(server.workspace, shared)
+        val place = model.uploadPlace(shared)
+        alsoOwn(shared)
+        Robolectric.buildContentProvider(PickedTrips::class.java).create("picked.trips")
+        val folder = model.uploadFolder(DocumentsContract.buildTreeDocumentUri("picked.trips", "Trips"), shared, "Shared", place) { _, _ -> }
+        eventually("the picked folder") { folder.isCompleted }
+        assertTrue("$into", inGraces(3))
+    }
+
+    /*
+     * Where files are being added, by the screen. Fails if a list drawn of another drive's folder of the same id is taken for the
+     * one that was opened, or if it is another once the camera had the phone and Android stopped the app.
+     */
+    @Test
+    fun theScreenSaysWhereFilesGo() {
+        val row = model.currentVault!!.item(trips)!!
+        fun place(folder: String? = "f", opened: String? = null, drawn: String? = null, mine: String? = "Mine") =
+            UploadPlace.of(folder, "root", opened?.let { row.copy(node = row.node.copy(workspaceId = it)) }, drawn, mine) { if (it == "ours") "family" else null }
+        val family = UploadPlace(family = TransferQueue.Family("family", "ours"))
+        assertEquals(List(4) { UploadPlace.OWN }, listOf(place(folder = null, mine = null), place("root", drawn = "sams"), place(opened = "mine", drawn = "sams"), place(drawn = "MINE")))
+        assertEquals(UploadPlace(share = "sams"), place(opened = "sams", drawn = "mine"))
+        assertEquals(family, place(drawn = "Ours"))
+        for (at in listOf(UploadPlace.OWN, UploadPlace(share = "sams"), family)) assertEquals(at, UploadPlace.of(at.saved()))
+    }
+
     /*
      * One pick for two folders of Grace's drive. While the second folder's file is copied, this phone lets go of the rows it
      * knew (a key change does that). Fails if the first folder's file is sent before the second's is kept, for then a stop
@@ -765,7 +820,7 @@ class PickedNamesTest {
 
     /* One pick of One.txt for the first of `folders` and Two.txt for the second, each reading as told while it is copied. */
     private fun pickFor(folders: List<String>, one: () -> Unit, two: () -> Unit) {
-        val pick = Pick(model.currentVault).apply { hold() }
+        val pick = Pick(model.currentVault, model.uploadPlace(folders[0])).apply { hold() }
         val files = listOf(picked("One.txt", one) to "One.txt", picked("Two.txt", two) to "Two.txt")
         model.uploadAnswered(folders.zip(files) { folder, (uri, name) -> DriveViewModel.Clash(uri, name, folder, "", null, pick) to (Conflict.KEEP_BOTH to name) })
     }
