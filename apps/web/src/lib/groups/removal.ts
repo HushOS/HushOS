@@ -800,7 +800,12 @@ export async function replaceKeys(ctx: GroupContext, groupId: string, workspaceI
  * account goes in the first call: a later one is signed with the keys its
  * fold-in names. The next call goes once one has landed.
  */
-export async function foldIn(ctx: GroupContext, groupId: string, userIds: readonly string[]) {
+export async function foldIn(
+    ctx: GroupContext,
+    groupId: string,
+    userIds: readonly string[],
+    onLanded?: () => void,
+) {
     const own = userIds.filter((userId) => userId === ctx.userId);
     const ordered = [...own, ...userIds.filter((userId) => userId !== ctx.userId)];
     const needsCheck: string[] = [];
@@ -809,6 +814,7 @@ export async function foldIn(ctx: GroupContext, groupId: string, userIds: readon
         const some = await foldInSome(ctx, groupId, ordered.slice(at, at + FOLD_IN_PER_CALL));
         needsCheck.push(...some.needsCheck);
         landed ||= some.landed;
+        if (some.landed) onLanded?.();
         if (some.stop) break;
     }
     return { needsCheck, landed };
@@ -915,12 +921,13 @@ export type DueReport = {
  * still waits they aren't taken in, nor is a departure marked on a list that
  * would. While a call of a removal has no answer, nothing else is signed: the
  * same call goes again first. A folder's own key change waits for members' new
- * keys: it goes to the keys the member list names.
+ * keys: it goes to the keys the member list names. `onLanded` hears of each change as it lands, so
+ * one is known where a later step throws.
  */
 export async function runDue(
     ctx: GroupContext,
     groupId: string,
-    options: { manager: boolean; areas: readonly AreaState[] },
+    options: { manager: boolean; areas: readonly AreaState[]; onLanded?: () => void },
 ): Promise<DueReport> {
     const report: DueReport = { needsCheck: [], done: [] };
     let due = (await ctx.api.group(groupId)).due;
@@ -940,8 +947,10 @@ export async function runDue(
             if (error instanceof RemovalFirst) return report;
             throw error;
         }
-        if (marked.status === 'sent' && marked.outcome.status === 'landed')
+        if (marked.status === 'sent' && marked.outcome.status === 'landed') {
             report.done.push('mark-left');
+            options.onLanded?.();
+        }
         // Marked with Continue, which the family's page offers for them. Nothing goes before it.
         if (marked.status === 'nothing') return { ...report, needsCheck: marked.needsCheck };
         due = (await ctx.api.group(groupId)).due ?? due;
@@ -949,7 +958,7 @@ export async function runDue(
     const removing = await beingRemoved(ctx, groupId);
     const changed = (due.foldIn ?? []).filter((userId) => !removing.has(userId));
     if (changed.length > 0) {
-        const folded = await foldIn(ctx, groupId, changed);
+        const folded = await foldIn(ctx, groupId, changed, options.onLanded);
         report.needsCheck = folded.needsCheck;
         if (folded.landed) report.done.push('fold-in');
         due = (await ctx.api.group(groupId)).due ?? due;
@@ -960,8 +969,10 @@ export async function runDue(
             throw error;
         });
         if (!staged) break;
-        if (staged.status === 'sent' && staged.outcome.status === 'landed')
+        if (staged.status === 'sent' && staged.outcome.status === 'landed') {
             report.done.push('rotations');
+            options.onLanded?.();
+        }
     }
     if ((await repairPreviousRoots(ctx, groupId, options.areas)) > 0) report.done.push('repair');
     return report;

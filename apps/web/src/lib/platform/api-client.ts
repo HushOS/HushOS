@@ -2,6 +2,7 @@ import { treaty } from '@elysia/eden';
 import { CLIENT_HEADER } from '@hushos/drive/protocol';
 import { GROUP_WRITE_HEADER, GROUP_WRITE_PROTOCOL } from '@hushos/groups/protocol';
 import type { Api } from '@/lib/api.server';
+import { OFFLINE_WORDS } from '@/lib/platform/network';
 import { HUSHOS_VERSION } from '@/lib/platform/version';
 
 function createClient(credentials: RequestCredentials) {
@@ -75,5 +76,7 @@ export async function unwrap<R extends { data: unknown; error: unknown }>(pendin
             answered ? { answered: true } : {},
         );
     }
+    // Every route answers with JSON: text is another page (a proxy's sign-in), so there was no answer.
+    if (typeof data === 'string') throw Object.assign(new Error(OFFLINE_WORDS), { status: 0 });
     return data as NonNullable<R['data']>;
 }
