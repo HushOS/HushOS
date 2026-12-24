@@ -44,7 +44,9 @@ import com.hushos.app.ui.HushOSTheme
 import com.hushos.app.ui.drive.DriveViewModel.Conflict
 import com.hushos.app.ui.drive.DriveViewModel.Outgoing
 import com.hushos.app.ui.drive.DriveViewModel.Pick
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -793,6 +795,8 @@ class PickedNamesTest {
     fun eachPickerKeepsTheFolderItWasOpenedIn() {
         val menu = Menu(trips, "Trips")
         val files = menu.open { menu.adder.pickFiles() }
+        // Pressed twice: two pickers are open.
+        menu.open { menu.adder.pickFiles() }
         menu.at = elsewhere to "Elsewhere"
         eventually("the other folder") { shadowOf(Looper.getMainLooper()).isIdle }
         val photos = menu.open { menu.adder.pickPhotos() }
@@ -804,6 +808,95 @@ class PickedNamesTest {
         assertEquals(listOf("Notes.txt") to listOf("Sea.jpg"), pending(trips) to pending(elsewhere))
         val after = menu.kept()
         assertTrue(after, trips !in after && elsewhere !in after)
+
+        // The second picker answers too, with nothing noted any more. Fails if that goes into the folder on screen, or nowhere without a word.
+        menu.answer(files, listOf(picked("Late.txt")))
+        eventually("said") { model.state.value.notice?.text == "Nothing was added. Try again." }
+        assertEquals(2, queued().size)
+        val scan = java.io.File(app.cacheDir, "scan.pdf").apply { writeText("page") }
+        model.uploadScan(Uri.fromFile(scan), null, name = "Scan 1.pdf")
+        eventually("a row for the scan") { FailedTransfers.of(app).all().map { it.name to java.io.File(it.file!!).readText() } == listOf("Scan 1.pdf" to "page") }
+        assertEquals(2, queued().size)
+    }
+
+    /*
+     * Files for an empty folder of Grace's, whose names are asked for. Fails if nothing says they are on their way meanwhile, or if
+     * they are gone without a word when the app goes; or if a phone known to be offline waits for an answer.
+     */
+    @Test
+    fun aPickIsKeptWhileItsNamesAreAskedFor() {
+        val shared = graces()
+        val place = model.uploadPlace(shared)
+        val (asked, held) = CountDownLatch(1) to CountDownLatch(1)
+        fun asks(path: String) = shared in path && path.endsWith("children")
+        server.beforeAnswer = { _, path -> if (asks(path)) { asked.countDown(); held.await(20, TimeUnit.SECONDS) } }
+        drawn { it.copy(unreachable = true) }
+        var before: Int? = null
+        fun questions() = server.requests.count { asks(it) }
+        val quiet = questions()
+        val offline = model.uploadPicked(emptyList(), shared, "Shared", place) { _, _ -> before = questions() }
+        eventually("offline") { offline.isCompleted }
+        assertEquals(quiet, before)
+
+        drawn { it.copy(unreachable = false) }
+        model.uploadPicked(listOf(picked("Notes.txt")), shared, "Shared", place) { _, _ -> }
+        eventually("asked") { asked.count == 0L }
+        assertEquals(listOf("Notes.txt"), model.state.value.transfers.filter { it.waiting }.map { it.name })
+        model.viewModelScope.cancel()
+        held.countDown()
+        eventually("a row says it wasn't added") { TransferQueue.startupSweep(app); FailedTransfers.of(app).all().map { it.name } == listOf("Notes.txt") }
+    }
+
+    /* A pick looks at names twice, and neither look is answered. Fails if it waits five seconds for each. */
+    @Test
+    fun aPickWaitsForNamesOnceInAll() {
+        val pick = Pick(model.currentVault, UploadPlace.OWN)
+        var ended = 0
+        model.viewModelScope.launch { repeat(2) { pick.within { awaitCancellation() }; ended++ } }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(CATCH_UP_MS - 1))
+        assertEquals(0, ended)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1))
+        assertEquals(2, ended)
+    }
+
+    /*
+     * Files is asked for a copy whose folder is gone, while what is drawn by its top folder's id is Grace's. Fails if that keeps
+     * the own names from being read, and the copy takes one that is there.
+     */
+    @Test
+    fun aCopyForFilesIsNamedByFilesOwnRows() {
+        server.file(server.root, "Beach.jpg", "sand".toByteArray())
+        // Drawn with it first: no list of Files begun earlier is drawn after that.
+        model.refresh(server.root)
+        eventually("Files is drawn") { model.state.value.folders[server.root]?.any { it.name == "Beach.jpg" } == true }
+        val dir = java.io.File(queue, java.util.UUID.randomUUID().toString()).apply { mkdirs() }
+        java.io.File(dir, "content").writeText("sea")
+        JobNames.of(app).put(dir.name, "Beach.jpg")
+        TransferQueue.startupSweep(app)
+        eventually("its row") { toRetry() == listOf("Beach.jpg") }
+        val hers = model.state.value.folders.getValue(server.root).filter { it.isFolder }.map { it.copy(node = it.node.copy(workspaceId = server.graceWorkspace)) }
+        assertTrue(hers.isNotEmpty())
+        drawn { it.copy(folders = it.folders + (server.root to hers)) }
+        model.state.value.queued.first { it.failed }.retry!!()
+        // The wait's five seconds don't pass meanwhile.
+        val until = System.currentTimeMillis() + 20_000
+        while (queued().isEmpty() && System.currentTimeMillis() < until) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        assertEquals(listOf("Beach (2).jpg"), queued())
+    }
+
+    /* A folder picked for Grace's, while this person's own of the same id came on screen. Fails if hers is drawn over it. */
+    @Test
+    fun aPickedFolderIsNeverDrawnOverAnotherDrives() {
+        val shared = graces()
+        server.folder(shared, "Lisbon")
+        val place = model.uploadPlace(shared)
+        val own = model.state.value.folders.getValue(trips)
+        drawn { it.copy(folders = it.folders + (shared to own)) }
+        Robolectric.buildContentProvider(PickedTrips::class.java).create("picked.trips")
+        val folder = model.uploadFolder(DocumentsContract.buildTreeDocumentUri("picked.trips", "Trips"), shared, "Shared", place) { _, _ -> }
+        eventually("the picked folder") { folder.isCompleted }
+        assertTrue("made in hers", "Trips" in namesIn(shared))
+        assertEquals(own.map { it.id }, model.state.value.folders.getValue(shared).map { it.id })
     }
 
     /* The shortcut for uploading opens Trips over Files' top and then the picker. Fails if the file goes to the folder shown before. */
@@ -859,6 +952,9 @@ class PickedNamesTest {
     @Test
     fun aPickedFoldersOwnFolderIsListedWhereItWasMade() {
         val shared = graces()
+        server.folder(shared, "Lisbon")
+        model.refresh(shared)
+        eventually("a row of hers") { model.state.value.folders[shared]?.size == 1 }
         val place = model.uploadPlace(shared)
         alsoOwn(shared)
         val asked = java.util.Collections.synchronizedSet(HashSet<String?>())
@@ -867,7 +963,7 @@ class PickedNamesTest {
         val folder = model.uploadFolder(DocumentsContract.buildTreeDocumentUri("picked.trips", "Trips"), shared, "Shared", place) { _, _ -> }
         eventually("the picked folder") { folder.isCompleted }
         assertEquals(setOf<String?>(server.graceWorkspace), asked)
-        assertEquals(listOf("Trips"), model.state.value.folders[shared]!!.map { it.name })
+        assertEquals(listOf("Lisbon", "Trips"), model.state.value.folders[shared]!!.map { it.name })
     }
 
     /*

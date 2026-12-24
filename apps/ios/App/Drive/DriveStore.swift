@@ -1411,6 +1411,9 @@ final class DriveStore {
         FolderDrive.of(id, child: folders[id]?.first, families: familyShown.values.flatMap(\.areas), row: known(id), mounts: mounts)
     }
 
+    /* Whether a list of `folder` in `drive` may be drawn (`FolderDrive.shows`). */
+    func shows(_ folder: String, of drive: String?) -> Bool { FolderDrive.shows(drive, over: workspace(ofFolder: folder)) }
+
     func known(_ id: String) -> Opened? {
         if let item = catalogue[id] { return item }
         if let item = familyIndexed[id] { return item }
@@ -2449,11 +2452,11 @@ final class DriveStore {
             let made = try await pendingFolders.create(named: name, in: folder, workspace: drive ?? workspace(ofFolder: folder), filed: { made in
                 guard current(session), familyListings.admits(mark, states: familyStates) else { return }
                 shown = true
-                // Known at once, with its family, before anything else asks: a folder import uploads into it next
-                // (DriveStore.upload finds a family folder's queue by it), whether or not its parent is listed.
+                // Known at once, with its family, before anything else asks: a folder import uploads into it next,
+                // whether or not its parent is listed.
                 // The vault filed it: the list takes it now (or holds it over a first listing still out), as the next
                 // listing will. A listing begun before this answer can't take it away (ConfirmedFolders.file).
-                let rows = createdFolders.file(made, in: folder, listed: folders[folder], order: &listingOrder)
+                let rows = shows(folder, of: drive) ? createdFolders.file(made, in: folder, listed: folders[folder], order: &listingOrder) : nil
                 noteFamilyFolders(folder, children: [made])
                 names[made.id] = made.name
                 if let rows { folders[folder] = rows }
@@ -2467,7 +2470,7 @@ final class DriveStore {
             }
             guard shown else { return nil }
             signalFiles(folder: folder)
-            Task { await refresh(folder: folder, session: session) }
+            if shows(folder, of: drive) { Task { await refresh(folder: folder, session: session) } }
             return made
         } catch {
             if ErrorWords.isCancellation(error) || staleRefusal(error) { return nil }
@@ -2637,6 +2640,18 @@ final class DriveStore {
     private func holdBackground() {
         guard backgroundTask == .invalid else { return }
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "transfer") { [weak self] in self?.releaseBackground() }
+    }
+
+    /* `work` with background time of its own, which no other transfer's end takes away. */
+    func inBackground<T>(_ work: () async -> T) async -> T {
+        var time = UIBackgroundTaskIdentifier.invalid
+        func end() {
+            if time != .invalid { UIApplication.shared.endBackgroundTask(time) }
+            time = .invalid
+        }
+        time = UIApplication.shared.beginBackgroundTask(withName: "names") { end() }
+        defer { end() }
+        return await work()
     }
 
     private func releaseBackground() {
@@ -3773,6 +3788,8 @@ final class DriveStore {
      * `session`: the one they were picked in (`queueSession` then), looked at again after every wait.
      */
     func upload(_ groups: [(folder: String, items: [Outgoing])], into place: UploadPlace, in session: QueueSession) {
+        // Nothing left of a pick (every question skipped): the background time held may be another's.
+        guard groups.contains(where: { !$0.items.isEmpty }) else { return }
         func copies(_ items: some Sequence<Outgoing>) -> [URL] { items.flatMap(\.file.copies) }
         let family: BackgroundTransfers.Record.Family?
         switch place {

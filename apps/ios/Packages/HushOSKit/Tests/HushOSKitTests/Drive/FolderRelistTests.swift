@@ -78,6 +78,12 @@ import Testing
         #expect(drive("mine", row: opened("mine", workspace: "own")) == "own")
         #expect(drive("below") == nil)
     }
+
+    /* A folder picked for Maya's, while one's own of the same id is on screen. Fails if hers is drawn over it, or where nothing is drawn yet isn't. */
+    @Test func aListIsNeverDrawnOverAnotherDrives() {
+        #expect(!FolderDrive.shows("maya", over: "own") && FolderDrive.shows("maya", over: "Maya"))
+        #expect(FolderDrive.shows("maya", over: nil) && FolderDrive.shows(nil, over: "own"))
+    }
 }
 
 extension OnFakeDrive {

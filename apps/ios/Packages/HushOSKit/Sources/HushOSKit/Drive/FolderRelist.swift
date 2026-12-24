@@ -35,6 +35,12 @@ public enum FolderDrive {
         child?.node.workspaceId ?? families.first { $0.root?.id == id }?.workspaceId ?? row?.node.workspaceId
             ?? mounts.first { $0.root?.id == id }?.root?.node.workspaceId
     }
+
+    /* Whether a list of a folder in `drive` may be drawn where `drawn` (`of`) is what the screens have: not over another drive's folder of the same id. */
+    public static func shows(_ drive: String?, over drawn: String?) -> Bool {
+        guard let drive, let drawn else { return true }
+        return drive.lowercased() == drawn.lowercased()
+    }
 }
 
 /* What listing a folder again found (`Vault.relist`). */

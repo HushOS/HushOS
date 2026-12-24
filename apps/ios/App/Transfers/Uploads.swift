@@ -106,7 +106,7 @@ private struct UploadFlow: ViewModifier {
                 }
             }
             .fullScreenCover(isPresented: $showingCamera) {
-                CameraPicker { file in queue([file]) } failed: { store.notify(CameraPicker.noRoom) }.ignoresSafeArea()
+                CameraPicker { file in queue([file], asks: false) } failed: { store.notify(CameraPicker.noRoom) }.ignoresSafeArea()
             }
             .fullScreenCover(isPresented: $showingScanner) {
                 DocumentScanner { scan in queueScan(scan) } failed: { error in
@@ -185,39 +185,51 @@ private struct UploadFlow: ViewModifier {
             store.making(-1)
             store.dismiss(ticket)
             guard session.keeps(file?.copies ?? []), let into else { return }
-            if let file { await queue([file], into: into, in: session) } else { store.notify("Couldn’t make a PDF of the scan. Try scanning again.") }
+            if let file { await queue([file], into: into, in: session, asks: false) } else { store.notify("Couldn’t make a PDF of the scan. Try scanning again.") }
         }
     }
 
-    /* Files that are here already: nothing is copied out for them first. */
-    private func queue(_ files: [StagedFile]) {
+    /* Files that are here already: nothing is copied out for them first. `asks`: as below. */
+    private func queue(_ files: [StagedFile], asks: Bool = true) {
         guard !files.isEmpty, let place = noted() else { return }
         let session = store.queueSession, count = files.reduce(0) { $0 + $1.copies.count }
         store.making(count)
         Task {
             let into = await place.value
             store.making(-count)
-            await queue(files, into: into, in: session)
+            await queue(files, into: into, in: session, asks: asks)
         }
     }
 
-    /* What the folder holds in the drive noted: as drawn, else asked for, a few seconds at most. */
-    private func holding(_ folderId: String, in place: UploadPlace) async -> [Opened] {
+    /*
+     * What the folder holds in the drive noted: as drawn, else asked for, unless this phone is known to be offline. A few seconds
+     * at most, which a row says, with background time of its own.
+     */
+    private func holding(_ folderId: String, in place: UploadPlace, for files: [StagedFile], asks: Bool) async -> [Opened] {
         if let drawn = place.rows(store.folders[folderId], mine: store.myWorkspace) { return drawn }
-        let asked = Task { try? await store.vault.contents(of: folderId, in: place.drive(mine: store.myWorkspace)).items }
-        let limit = Task { try? await Task.sleep(for: .seconds(5)); asked.cancel() }
-        defer { limit.cancel() }
-        return await asked.value ?? []
+        guard asks, !store.offline else { return [] }
+        let ticket = store.begin(.upload, files.count == 1 ? files[0].name : "\(files.count) files")
+        store.markWaiting(ticket)
+        defer { store.dismiss(ticket) }
+        return await store.inBackground {
+            let asked = Task { try? await store.vault.contents(of: folderId, in: place.drive(mine: store.myWorkspace)).items }
+            let limit = Task { try? await Task.sleep(for: .seconds(5)); asked.cancel() }
+            defer { limit.cancel() }
+            return await asked.value ?? []
+        }
     }
 
-    /* Picked files for this folder: the free names go at once, each taken one is asked about. */
-    private func queue(_ files: [StagedFile], into place: UploadPlace, in session: QueueSession) async {
+    /*
+     * Picked files for this folder: the free names go at once, each taken one is asked about. `asks`: false for a photo or a scan
+     * just taken, which is nowhere else, so nothing is waited for before it is kept; it is named by the time it was taken.
+     */
+    private func queue(_ files: [StagedFile], into place: UploadPlace, in session: QueueSession, asks: Bool = true) async {
         guard !files.isEmpty, let folderId else { return }
         // Told by a sign-out while the names are asked for.
         let count = files.reduce(0) { $0 + $1.copies.count }
         store.making(count)
         defer { store.making(-count) }
-        let children = await holding(folderId, in: place)
+        let children = await holding(folderId, in: place, for: files, asks: asks)
         guard session.keeps(files.flatMap(\.copies)) else { return }
         var taken = children.map(\.name)
         let (free, clashing) = Self.sort(files, into: folderId, named: folderName, holding: children, taken: &taken)
@@ -313,8 +325,8 @@ private struct UploadFlow: ViewModifier {
                 let children = listed.items
                 listings[id] = children
                 // A family folder's rows reach the screen only through refresh(folder:), under its guards; any folder's only
-                // when no listing begun since showed first.
-                if !store.isFamilyFolder(id), store.listingOrder.admits(ticket, of: id) { store.show(listed, in: id) }
+                // when no listing begun since showed first, and never over another drive's.
+                if !store.isFamilyFolder(id), store.shows(id, of: drive), store.listingOrder.admits(ticket, of: id) { store.show(listed, in: id) }
                 return children
             } catch {
                 store.report(error)

@@ -89,6 +89,8 @@ private class AddingTo(val folder: String?, val place: UploadPlace, val name: St
 @Composable
 private fun rememberAddingTo() = rememberSaveable(stateSaver = AddingTo.Saver) { mutableStateOf<AddingTo?>(null) }
 
+private const val NOTHING_ADDED = "Nothing was added. Try again."
+
 /* What the + menu does in a folder: each starts its picker, the camera, the scanner or the New folder dialog. */
 class Adder(val pickFiles: () -> Unit, val pickFolder: () -> Unit, val pickPhotos: () -> Unit, val takePhoto: () -> Unit, val scan: () -> Unit, val newFolder: () -> Unit)
 
@@ -146,11 +148,15 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
         clashes = found; answers = emptyMap(); namesThere = names; claimed = names; renames = emptyMap()
     }
     fun here() = AddingTo(folderId, model.uploadPlace(folderId, opened), folderName)
-    /* The note is used once. */
-    fun MutableState<AddingTo?>.take() = (value ?: here()).also { value = null }
+    /*
+     * The note is used once. Without one (it outlives the app's stop, so only a second answer, or one to a screen Android forgot,
+     * has none) nothing says whose folder was meant, and never is it the one on screen now.
+     */
+    fun MutableState<AddingTo?>.take() = value.also { value = null }
     fun nameOf(to: AddingTo) = to.name ?: folderName.takeIf { to.folder == folderId } ?: model.folderName(to.folder, to.place)
-    fun startUpload(uris: List<Uri>, to: AddingTo) {
-        if (uris.isNotEmpty()) model.intoFolder(to.folder) { into -> model.uploadPicked(uris, into, nameOf(to), to.place, ::ask) }
+    fun startUpload(uris: List<Uri>, to: AddingTo?) {
+        if (uris.isEmpty()) return
+        if (to == null) model.notify(NOTHING_ADDED) else model.intoFolder(to.folder) { into -> model.uploadPicked(uris, into, nameOf(to), to.place, ::ask) }
     }
     val filesInto = rememberAddingTo()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { startUpload(it, filesInto.take()) }
@@ -159,7 +165,7 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
     val folderInto = rememberAddingTo()
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         val to = folderInto.take()
-        if (tree != null) model.intoFolder(to.folder) { into -> model.uploadFolder(tree, into, nameOf(to), to.place, ::ask) }
+        if (tree != null) if (to == null) model.notify(NOTHING_ADDED) else model.intoFolder(to.folder) { into -> model.uploadFolder(tree, into, nameOf(to), to.place, ::ask) }
     }
     val photosInto = rememberAddingTo()
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { startUpload(it, photosInto.take()) }
@@ -170,7 +176,10 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
         photoFile = null
         val from = model.currentVault
         val to = photoInto.take()
-        if (saved && file != null && file.length() > 0) model.intoFolder(to.folder, dropped = { model.leaveTaken(file, from) }) { model.uploadTaken(file, it, to.place) } else file?.delete()
+        if (!saved || file == null || file.length() == 0L) file?.delete()
+        // The only copy there is: a row offers it.
+        else if (to == null) model.leaveTaken(file, from)
+        else model.intoFolder(to.folder, dropped = { model.leaveTaken(file, from) }) { model.uploadTaken(file, it, to.place) }
     }
     // HushOS holds the camera permission (for scanning a recovery kit), and Android refuses the
     // camera app to an app that holds it but hasn't been granted it: so Take photo asks first.
@@ -200,18 +209,19 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
     // ours) finds the page edges, straightens and cleans each page and hands back one PDF.
     val activity = LocalActivity.current
     val scanInto = rememberAddingTo()
+    // One scan at a time, from the press until its result.
+    val scanning = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val scanner = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val pdf = GmsDocumentScanningResult.fromActivityResultIntent(result.data)?.pdf
         val to = scanInto.take()
-        if (result.resultCode == android.app.Activity.RESULT_OK && pdf != null && to.folder != null) model.uploadScan(pdf.uri, to.folder, to.place)
+        scanning.set(false)
+        if (result.resultCode == android.app.Activity.RESULT_OK && pdf != null) model.uploadScan(pdf.uri, to?.folder, to?.place ?: UploadPlace.OWN)
     }
     // Play services may take a while to ready the scanner; by then this screen (and its launcher) may be gone.
     val shown = remember { java.util.concurrent.atomic.AtomicBoolean(true) }
     androidx.compose.runtime.DisposableEffect(Unit) { shown.set(true); onDispose { shown.set(false) } }
     fun scan() {
         if (activity == null || folderId == null) return
-        // Where Scan was pressed: Files may show another folder once the scanner is ready.
-        val pressed = here()
         // Phones without Google's services (some de-Googled ones) have no scanner to open.
         if (GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) != ConnectionResult.SUCCESS) {
             model.notify("This phone can’t scan. Choose Take photo instead.")
@@ -222,15 +232,19 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
             .setGalleryImportAllowed(false)
             .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_PDF)
             .build()
+        if (!scanning.compareAndSet(false, true)) return
+        // Where Scan was pressed: Files may show another folder once the scanner is ready.
+        val pressed = here()
         // The first scan may wait for Play services to fetch the scanner; a failure there says so.
         GmsDocumentScanning.getClient(options).getStartScanIntent(activity)
             .addOnSuccessListener { sender ->
                 if (!shown.get()) return@addOnSuccessListener
                 scanInto.value = pressed
                 runCatching { scanner.launch(IntentSenderRequest.Builder(sender).build()) }
-                    .onFailure { model.notify("Couldn’t open the scanner. Try again.") }
+                    .onFailure { scanInto.value = null; scanning.set(false); model.notify("Couldn’t open the scanner. Try again.") }
             }
-            .addOnFailureListener { if (shown.get()) model.notify("Couldn’t open the scanner. Try again.") }
+            .addOnFailureListener { scanning.set(false); if (shown.get()) model.notify("Couldn’t open the scanner. Try again.") }
+            .addOnCanceledListener { scanning.set(false) }
     }
 
     clashes.firstOrNull { it.uri !in answers }?.let { asked ->
