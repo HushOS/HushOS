@@ -77,7 +77,8 @@ import Testing
 
     /*
      * Drives of every shape: many or few items for one moment, some without a date, names alike but for case and accents, folders in
-     * folders that changed too, some of them not among the items, and a family's folder with an id of the own drive's.
+     * folders that changed too, some of them not among the items, and a family's folder with an id of the own drive's. Asked for a
+     * few, for more than there are, and for all of them however many.
      */
     @Test func itSaysWhatPuttingAllInOrderWould() {
         let names = ["a.txt", "A.txt", "Ä.txt", "b 2.txt", "b 10.txt", "é.jpg", "e.jpg", "Z", "z", "ß", "ss", "1", "01", "日本.txt", ""]
@@ -104,7 +105,7 @@ import Testing
                 items.append(Self.item("file\(n)", names.randomElement(using: &numbers)!, at: when(), in: "family", drive: "family"))
             }
             items.shuffle(using: &numbers)
-            for limit in [1, 3, 60] {
+            for limit in [1, 3, 60, items.count + 1, .max] {
                 let recents = Recents(items, limit: limit) { above[$0] }
                 #expect(Self.said(recents.rows) == Self.said(Self.rows(items, limit) { above[$0] }), "seed \(seed), \(limit) rows")
                 #expect(Self.said(recents.latest) == Self.said(Self.ordered(Self.dated(items)).prefix(limit).map(\.0)), "seed \(seed), \(limit) latest")
@@ -112,11 +113,14 @@ import Testing
         }
     }
 
-    /* A folder made with all that is in it, in one moment: it stands for all of it, and what is beside it is still found behind them. */
-    @Test func aFolderOfManyFromOneMomentHidesNothingBesideIt() {
+    /*
+     * A folder made with all that is in it, in one moment: it stands for all of it, and what is beside it is still found behind them,
+     * also where they come so that each is before those found so far and all are put in order at once.
+     */
+    @Test(arguments: [false, true]) func aFolderOfManyFromOneMomentHidesNothingBesideIt(reversed: Bool) {
         let now = "2026-12-24T10:00:00.000Z"
         var items = [Self.item("album", "Album", at: now, in: "top", folder: true)]
-        for n in 0 ..< 3_000 { items.append(Self.item("in\(n)", "IMG \(n).jpg", at: now, in: "album")) }
+        for n in 0 ..< 3_000 { items.append(Self.item("in\(n)", "IMG \(10_000 + (reversed ? 2_999 - n : n)).jpg", at: now, in: "album")) }
         items.append(Self.item("beside", "Zebra.txt", at: now, in: "top"))
         items.append(Self.item("older", "Letter.txt", at: "2026-12-23T10:00:00.000Z", in: "top"))
         let recents = Recents(items, limit: 60) { _ in nil }

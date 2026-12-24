@@ -16,6 +16,8 @@ struct NewestFirst {
     private var done: [(at: Int, when: Date)] = []
     /* As many as are put in order at first, and then more each time, since whoever goes on may need them all. */
     private let few: Int
+    /* Past this, all that is left of a moment at once: putting one after the other in its place among many takes longer. */
+    private static let many = 1_000
     private var next: Int
 
     init(_ items: [Opened], few: Int) {
@@ -42,28 +44,37 @@ struct NewestFirst {
                 taken += 1
             }
         }
-        var first: [Int]
-        if together.count <= 2 * next {
+        let first: [Int]
+        if next <= Self.many, together.count / 2 > next, let some = firstOnes(next) {
+            (first, together) = some
+            next *= 4
+        } else {
             first = together.sorted(by: isBefore)
             together = []
-        } else {
-            first = together.prefix(next).sorted(by: isBefore)
-            var rest: [Int] = []
-            for one in together.dropFirst(next) {
-                guard isBefore(one, first[next - 1]) else { rest.append(one); continue }
-                rest.append(first.removeLast())
-                var (low, high) = (0, first.count)
-                while low < high {
-                    let middle = (low + high) / 2
-                    if isBefore(first[middle], one) { low = middle + 1 } else { high = middle }
-                }
-                first.insert(one, at: low)
-            }
-            together = rest
-            next *= 4
         }
         done += first.map { ($0, when) }
         return true
+    }
+
+    /* The first `count` of those left, in order, and the rest in none. Nil where they come so that nearly each is before those found so far: all at once is quicker then. */
+    private func firstOnes(_ count: Int) -> (first: [Int], rest: [Int])? {
+        var first = together.prefix(count).sorted(by: isBefore)
+        var rest: [Int] = []
+        var found = 0
+        for one in together.dropFirst(count) {
+            guard isBefore(one, first[count - 1]) else { rest.append(one); continue }
+            found += 1
+            // In no order at all about 7 for each of 60 among 50,000.
+            if found > 16 * count { return nil }
+            rest.append(first.removeLast())
+            var (low, high) = (0, first.count)
+            while low < high {
+                let middle = (low + high) / 2
+                if isBefore(first[middle], one) { low = middle + 1 } else { high = middle }
+            }
+            first.insert(one, at: low)
+        }
+        return (first, rest)
     }
 
     /* Among those of one moment. Two rows alike in everything (one id in two drives) stay as they came. */
