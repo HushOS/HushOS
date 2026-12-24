@@ -45,6 +45,8 @@ export const core = () => read('packages/crypto/src/__fixtures__/core.json');
 export const web = () => read('crates/hushos-core/fixtures/web.json');
 /* crates/hushos-core/fixtures/photo-cases.json: the `photo` value as a third implementation writes it. */
 export const photoCases = () => read('crates/hushos-core/fixtures/photo-cases.json');
+/* crates/hushos-core/fixtures/photo-index-cases.json: a photo index's entries as a third implementation packs them. */
+export const photoIndexCases = () => read('crates/hushos-core/fixtures/photo-index-cases.json');
 /* packages/crypto/src/__fixtures__/core-groups.json: the group history, seals and cases. */
 export const groups = () => read('packages/crypto/src/__fixtures__/core-groups.json');
 /* crates/hushos-core/fixtures/web-groups.json: the same history as this twin signed it. */

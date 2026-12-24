@@ -129,13 +129,15 @@ class FamilyMirror(private val mirror: Mirror) {
         read("SELECT confirmed FROM feed_states WHERE workspace_id = ?", workspaceId.lowercase()) { it.getInt(0) != 0 }.firstOrNull() ?: false
 
     /*
-     * These folders let go of: their thumbnails go, and nothing asked for before is kept after. Their rows go too, unless the
+     * These folders let go of: nothing asked for before is kept after. Their rows go, unless the
      * family is only refused (`rows` false): what this phone holds of it stays, no longer confirmed, until a check accepts it again. All of
      * it or none.
      */
     fun letGo(workspaceIds: Collection<String>, rows: Boolean = true) {
         if (workspaceIds.isEmpty()) return
         mirror.write { db ->
+            // Small pictures from before ThumbnailStore say nothing of whose they are, so all of them go where any are still here.
+            db.execSQL("DROP TABLE IF EXISTS thumbnails")
             for (workspace in workspaceIds.mapTo(LinkedHashSet()) { it.lowercase() }) {
                 db.execSQL("INSERT OR REPLACE INTO let_goes (workspace_id, count) VALUES (?, ?)", arrayOf<Any?>(workspace, letGoes(workspace) + 1))
                 if (!rows) {
@@ -145,7 +147,6 @@ class FamilyMirror(private val mirror: Mirror) {
                 db.delete("feed_rows", "workspace_id = ?", arrayOf(workspace))
                 db.delete("feed_states", "workspace_id = ?", arrayOf(workspace))
             }
-            mirror.dropThumbnails(workspaceIds)
         }
     }
 

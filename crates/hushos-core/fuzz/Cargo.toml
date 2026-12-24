@@ -162,6 +162,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "photo_index"
+path = "fuzz_targets/photo_index.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "pins"
 path = "fuzz_targets/pins.rs"
 test = false

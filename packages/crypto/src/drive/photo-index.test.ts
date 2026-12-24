@@ -86,6 +86,10 @@ describe('the bytes', () => {
         });
     });
 
+    test.each(cases.refused)('no index: $name', ({ entries }) => {
+        expect(unpackPhotoIndex(packPhotoIndex(tableOf(entries)))).toBeNull();
+    });
+
     test('an index of another layout, or whose length isn’t what its photos make, is no index', () => {
         const body = packPhotoIndex(tableOf(FULL));
         expect(unpackPhotoIndex(body)).not.toBeNull();
@@ -270,10 +274,10 @@ describe('the order and the months', () => {
             wanted,
             table: tableOf(photos.map((photo) => ({ ...FULL[3]!, ...photo }))),
         }));
-        const made = timelineOf(
-            tables,
-            (at) => zone.filter(([from]) => from == null || at >= from).at(-1)![1]!,
-        );
+        const made = timelineOf(tables, (at) => {
+            const changes = zone.filter(([from]) => from != null && at >= from);
+            return (changes.at(-1) ?? zone.find(([from]) => from == null))?.[1] ?? 0;
+        });
         expect(
             Array.from(made.slot, (slot, index) =>
                 Number(photoIdAt(tables[made.source[index]!]!.table, slot).slice(-12)),

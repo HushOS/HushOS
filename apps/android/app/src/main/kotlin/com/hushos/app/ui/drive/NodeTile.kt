@@ -31,7 +31,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -91,7 +90,7 @@ fun NodeTile(
     away: Boolean = false,
 ) {
     val alpine = Alpine.colors
-    LaunchedEffect(thumbnailKey(item)) { model.thumbnail(item) }
+    AskThumbnail(model, state, item)
     val thumbnail = state.thumbnails[thumbnailKey(item)]
     // Only a photo or a video fills the picture; a PDF's first page, cropped to 4:3, is mostly white margin, so it keeps its mark.
     val pictured = mimeOf(item)?.let { it.startsWith("image/") || it.startsWith("video/") } == true

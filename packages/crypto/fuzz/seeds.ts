@@ -19,6 +19,7 @@ import {
     replacedCases,
     ledgerScenarios,
     photoCases,
+    photoIndexCases,
     repository,
     web,
     webGroups,
@@ -919,6 +920,29 @@ export function documents(target: Target): Uint8Array[] {
                     '\u{e9}.x',
                 ].map((text: string) => new TextEncoder().encode(text)),
             ];
+        }
+        case 'photo_index': {
+            const entries = photoIndexCases().entries.map(({ hex }: Json) => hex) as string[];
+            /* A head that says how many photos follow, them, and as many zeros as asked for. */
+            const index = (first: number, count: number, photos: string[], zeros = 0) =>
+                Buffer.concat([
+                    Buffer.from([first, 1, 0, 0, 0, 0, 0, 0, count, 0, 0, 0, 0, 0, 0, 0, 0]),
+                    Buffer.from(photos.join(''), 'hex'),
+                    Buffer.alloc(zeros),
+                ]);
+            return [
+                index(0, 0, []),
+                index(0, entries.length, entries),
+                index(0, 1, entries),
+                index(0, 2, [entries[0]!, entries[0]!]),
+                index(0, 9, entries),
+                // As it is: whole, cut within its head, after it, and one byte over.
+                index(1, 2, entries.slice(0, 2), 64 * 1024 - 16 - 160),
+                index(1, 0, []).subarray(0, 9),
+                index(1, 1, entries.slice(0, 1)),
+                index(1, 1, entries.slice(0, 1), 64 * 1024 - 16 - 79),
+                new Uint8Array(0),
+            ].map((data) => new Uint8Array(data));
         }
         case 'origin_open': {
             const r = c.rekeyed.metadata;

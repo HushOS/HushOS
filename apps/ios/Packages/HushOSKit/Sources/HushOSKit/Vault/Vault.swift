@@ -85,6 +85,7 @@ public struct OpenedVersion: Sendable {
  */
 public actor Vault {
     public nonisolated let api: DriveAPI
+    let thumbnailAddresses: ThumbnailAddresses
     let session: SharedKeychain.Session
     private var accountKey: Data?
     /* What a waiting upload's file was found to say (`sealUpload`), by where the file is; dropped once it is sealed. */
@@ -458,6 +459,7 @@ public actor Vault {
     public init(api: DriveAPI, session: SharedKeychain.Session, account: CopyEpoch = .process, copies: CopySession? = nil) {
         self.api = api
         self.session = session
+        thumbnailAddresses = ThumbnailAddresses { try await api.thumbnails(workspaceId: $0, versionIds: $1) }
         copySession = copies ?? TemporaryCopies.session(account)
         serial = Self.made.next()
         defer { api.writeGate.set { [weak self] workspaceId in try await self?.finalGate(workspaceId) } }
@@ -1714,8 +1716,7 @@ public actor Vault {
         guard item.hasThumbnail, item.node.currentVersion != nil else { return nil }
         let opened = try openVersion(item)
         guard opened.content.thumbnailBytes > 0 else { return nil }
-        guard let ciphertext = try await sealedThumbnail(for: item, opened: opened) else { return nil }
-        return try thumbnailDecrypt(content: opened.content, fetched: ciphertext)
+        return try await thumbnail(of: item, opened: opened)
     }
 
     /* Every page of the trash, opened; items whose parent is also trashed are marked. */

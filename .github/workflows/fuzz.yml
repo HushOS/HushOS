@@ -200,6 +200,7 @@ jobs:
                     - kept
                     - recovery_phrase
                     - photo
+                    - photo_index
                     - look
                     - replaced
                     - ring
