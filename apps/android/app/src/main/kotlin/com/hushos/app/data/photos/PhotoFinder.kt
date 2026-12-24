@@ -168,7 +168,11 @@ class PhotoFinder internal constructor(
                     val reading = begun(photo, whole, era) ?: read(photo, whole, photo in large, large[photo], check)
                     // It changed while it was read. Its mark goes now, whatever becomes of this look: the library may come back to it.
                     if (reading.read.before != reading.read.after) found[photo] = settle(photo, listed, reading, photoCompare(listed?.sent, reading.read, false), era)
-                    else read += Triple(photo, listed, reading)
+                    else {
+                        // Before anything is asked of HushOS: with no answer the next run would take the old mark's word for these bytes.
+                        if (compareAll && listed != null && listed.sent.fingerprint != reading.read.fingerprint) due(photo)
+                        read += Triple(photo, listed, reading)
+                    }
                 } catch (_: NoSuchPhoto) {
                     found[photo] = PhotoFound.Gone(photo)
                 } catch (_: IOException) {
@@ -186,7 +190,6 @@ class PhotoFinder internal constructor(
             if (there == null) { unheard = true; read.forEach { found[it.first] = PhotoFound.Waits(it.first) } } else decide(read, there, found, era, check)
             for ((photo, _, reading) in read) {
                 val its = found[photo]
-                if (compareAll && there != null && its !is PhotoFound.Settled) due(photo)
                 // A large video that couldn't go now isn't read again for the next look.
                 val again = its is PhotoFound.Compares || its is PhotoFound.Goes && reading.parts != null && backupIsLarge(reading.size.toULong())
                 if (again) begun[photo] = era to reading else begun.remove(photo)

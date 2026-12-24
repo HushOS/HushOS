@@ -35,7 +35,7 @@ public struct PhotoGoing: Sendable, Equatable {
     public let fingerprint: String
     /* Of the bytes that have it. */
     public let size: UInt64
-    let compared: PhotoCompared
+    var compared: PhotoCompared
     let era: String
     /* The SHA-256 of each part, one after the other, where the look was asked for them and read the photo itself. */
     var parts: Data? = nil
@@ -222,7 +222,11 @@ public actor PhotoFinder {
                 if reading.read.before != reading.read.after {
                     let look = Look(photo: photo, listed: listed, reading: reading, copies: [])
                     found[photo] = try settle(look, look.compare(false), era)
-                } else { read.append((photo, listed, reading)) }
+                } else {
+                    // Before anything is asked of HushOS: with no answer the next run would take the old mark's word for these bytes.
+                    if compareAll, let listed, listed.sent.fingerprint != reading.read.fingerprint { try due(photo) }
+                    read.append((photo, listed, reading))
+                }
             }
         }
         // The library began again under this look: nothing it said goes with a mark from before.
@@ -234,7 +238,6 @@ public actor PhotoFinder {
                 for (photo, _, _) in read { found[photo] = .waits(photo) }
             }
             for (photo, _, reading) in read {
-                if compareAll, !unheard { if case .settled = found[photo] {} else { try due(photo) } }
                 let again = switch found[photo] {
                 case .compares: true
                 // A large video that couldn't go now isn't read again for the next look.
@@ -419,16 +422,8 @@ public actor PhotoFinder {
         return kept
     }
 
-    /* Which of these pictures are in HushOS, and which the person threw away there. Nothing of one nobody knows of now. */
-    func there(_ pictures: Set<PhotoCopy>) async throws -> [PhotoCopy: Bool] {
-        try await answers(pictures).compactMapValues {
-            switch $0.state {
-            case "there": true
-            case "trashed", "gone": false
-            default: nil
-            }
-        }
-    }
+    /* Whether each of these is in HushOS by the server's plain word. Nothing of one it said nothing of. */
+    func there(_ copies: Set<PhotoCopy>) async throws -> [PhotoCopy: Bool] { try await answers(copies).mapValues { $0.state == "there" } }
 
     /* The next look reads it, whatever the library's mark says. */
     func readAgain(_ photo: PhotoRef) async throws {

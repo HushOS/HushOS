@@ -130,7 +130,7 @@ public actor BackupRun {
         let files: [(goes: PhotoGoing, half: PhotoHalf?)]
         /* The fingerprint of its picture in HushOS, as the phone's list has it, where only the video goes. */
         var picture: String? = nil
-        /* That picture, where the video becomes its other half. */
+        /* That picture: the video becomes a file only while it is there, also one with a number of its own. */
         var beside: PhotoCopy? = nil
         var size: UInt64 { files.reduce(0) { $0 + $1.goes.size } }
         var edited: Bool { files.contains { $0.goes.step == .edited } }
@@ -224,7 +224,7 @@ public actor BackupRun {
                     told: @escaping @Sendable ([PhotoRef: BackupStands?]) -> Void = { _ in }) async throws -> BackupRan? {
         guard Self.begins() else { return nil }
         defer { Self.ended() }
-        (silent, failed, made, withoutVideo) = (false, 0, nil, 0)
+        (silent, failed, made, withoutVideo, twins, unsaid) = (false, 0, nil, 0, [], [])
         let ends: BackupEnds
         do {
             try await through(photos, newer, told)
@@ -410,6 +410,13 @@ public actor BackupRun {
                 row.large?.mark = nil
                 try list.wait(row)
             default: break
+            }
+        }
+        // One on its way that isn't what the phone has now, or nobody can tell: it lands without a mark, so the next look reads the photo.
+        if compareAll {
+            for (id, its) in going where files.contains(its.goes.photo) {
+                if case .goes(let now) = found[its.goes.photo], now.fingerprint == its.goes.fingerprint { continue }
+                going[id]?.goes.compared.list?.mark = nil
             }
         }
         // Nobody answers there: the rest of the library would be read for nothing.
@@ -630,7 +637,7 @@ public actor BackupRun {
             case .there(let pair, let print, let copy):
                 let alone = isVideo && one.files[0].step == .edited
                 let half = alone ? both.video : PhotoHalf(pair: pair ?? both.video.pair, part: isVideo ? .video : .picture)
-                some.append(Going(photo: one.photo, files: [(one.files[0], half)], picture: isVideo ? print : nil, beside: isVideo && !alone ? copy : nil))
+                some.append(Going(photo: one.photo, files: [(one.files[0], half)], picture: isVideo ? print : nil, beside: isVideo ? copy : nil))
             }
         }
         return some
@@ -973,21 +980,8 @@ public actor BackupRun {
         }
     }
 
-    /*
-     * The picture of a Live Photo first, and its video once that is a file: nobody sees a video whose picture was refused. Nor one
-     * whose picture was thrown away while it was on its way or waited here, which may be for days.
-     */
+    /* The picture of a Live Photo first, and its video once that is a file: nobody sees a video whose picture was refused. */
     private func finish(_ whole: [WaitingBackup]) async throws {
-        var whole = whole
-        let pictures = Set(whole.compactMap(\.beside))
-        if !pictures.isEmpty {
-            let there = try await finder().there(pictures)
-            for one in whole {
-                guard let picture = one.beside, there[picture] != true else { continue }
-                if there[picture] == false { try await drop(one) } else { unsaid.insert(one.upload.id) }
-                whole.removeAll { $0.upload.id == one.upload.id }
-            }
-        }
         let videos = Set(whole.filter { $0.half == .video && $0.other != nil }.map(\.upload.id))
         let rows = Dictionary(uniqueKeysWithValues: whole.map { ($0.upload.id, $0) })
         var why = try await finish(whole.filter { !videos.contains($0.upload.id) }, among: rows)
@@ -1001,6 +995,8 @@ public actor BackupRun {
 
     /* What ends the run, if anything does. `first`: where the folder's keys are others than this phone knows of, it hears of them and asks once more. */
     private func finish(_ whole: [WaitingBackup], among all: [String: WaitingBackup], first: Bool = true) async throws -> BackupStop? {
+        let whole = try await besideTheirPictures(whole)
+        if whole.isEmpty { return nil }
         let rows = Dictionary(uniqueKeysWithValues: whole.map { ($0.upload.id, $0) })
         let ends = try await vault.finishBackup(whole.compactMap(\.sent), audience: { [self] in try await agreedAudience() }, ended: { [self] in
             guard let row = rows[$0.upload.id] else { return }
@@ -1016,6 +1012,27 @@ public actor BackupRun {
             return try await finish(left, among: all, first: false)
         }
         return Self.ending(whys, of: whole.count)
+    }
+
+    /*
+     * But for the videos that can't become files now. Each has its picture in HushOS (`beside`), which may have been thrown away
+     * or lost since: while the video waited here for days, or before this phone heard that it landed. Asked here, which every way
+     * to a file goes through. Where the server says anything but "there" the video is let go of, and the next look decides about
+     * both. Where it says nothing, the video waits for the next run.
+     */
+    private func besideTheirPictures(_ whole: [WaitingBackup]) async throws -> [WaitingBackup] {
+        let pictures = Set(whole.compactMap(\.beside))
+        if pictures.isEmpty { return whole }
+        let there = try await finder().there(pictures)
+        var left: [WaitingBackup] = []
+        for one in whole {
+            switch one.beside.map({ there[$0] }) ?? true {
+            case true?: left.append(one)
+            case false?: try await drop(one)
+            case nil: unsaid.insert(one.upload.id)
+            }
+        }
+        return left
     }
 
     private func keep(_ row: WaitingBackup, as upload: BackupUpload) async throws {

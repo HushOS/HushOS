@@ -277,6 +277,14 @@ class BackupRun internal constructor(
                 else -> if (compareAll) list.wait(row.copy(large = row.large!!.copy(mark = null)))
             }
         }
+        // One that waits whole and isn't what the phone has now, or nobody can tell: it lands without a mark, so the next look reads the photo.
+        if (compareAll) {
+            val now = all.associateBy { it.photo }
+            going.replaceAll { _, one ->
+                if (one.photo !in now || (now[one.photo] as? PhotoFound.Goes)?.fingerprint == one.fingerprint) one
+                else one.copy(compared = one.compared.copy(list = one.compared.list?.copy(mark = null)))
+            }
+        }
         for (found in all) when (found) {
             is PhotoFound.Settled -> stand(found.photo, BackupStands.IN_HUSHOS)
             is PhotoFound.Hidden -> stand(found.photo, BackupStands.HIDDEN)

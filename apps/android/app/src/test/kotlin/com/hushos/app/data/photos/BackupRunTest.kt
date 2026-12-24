@@ -1205,6 +1205,63 @@ class BackupRunTest {
         }
     }
 
+    /*
+     * The same, and the server puts off making a file of it once every part is there. The month's reading of it fails, and it lands
+     * with a photo that is taken next. Fails if it lands with what was read of it before, and that counts for the edit.
+     */
+    @Test
+    fun aVideoThatLandsLateDoesNotSpeakForTheEdit() {
+        gallery.exact = false
+        phone.charging = true
+        run()
+        val old = video(75)
+        film("1", old, 1)
+        stopAfter(2)
+        run()
+        goesOn()
+        val large = server.uploadsHeld.single()
+        val edit = old.copyOf().also { it[5] = (it[5] + 1).toByte() }
+        film("1", edit, 1)
+        clock += 31 * 86_400_000L
+        for (id in listOf("a", "b")) gallery.take(id, "photo $id", 2)
+        // One of the photos waits first, or the video alone put off would end the run.
+        val putOff = ArrayList<String>()
+        server.refusesInBatch = { id ->
+            if (id !in server.uploadsHeld || id in putOff || putOff.size == 2 || (id == large) != (putOff.size == 1)) null
+            else "unavailable".also { putOff += id; if (id == large) gallery.broken += "1" }
+        }
+        var asked = 0
+        val ran = run(newer = {
+            if (putOff.size == 2 && ++asked == 2) { gallery.take("new", "just taken", 9); gallery.broken.clear(); true } else false
+        })
+        assertEquals(setOf("1", "a", "b", "new"), ran.standing(BackupStands.IN_HUSHOS))
+        assertTrue(landed("1.MOV", old))
+        assertTrue(landed("1 (edited).MOV", edit))
+    }
+
+    /* The month's reading finds other bytes, and then HushOS doesn't answer. Fails if the next run, on the battery, takes the edit for what was sent. */
+    @Test
+    fun anEditFoundWithoutAnAnswerStaysDue() {
+        gallery.exact = false
+        val edit = video(76)
+        film("1", edit.copyOf(), 1)
+        assertEquals(setOf("1"), run().standing(BackupStands.IN_HUSHOS))
+        edit[5] = (edit[5] + 1).toByte()
+        film("1", edit, 1)
+        clock += 31 * 86_400_000L
+        phone.charging = true
+        val inner = server.extraRoutes!!
+        var down = false
+        gallery.opened = { down = true }
+        server.extraRoutes = { method, path, query, body -> if (down && path.last() == "changes") 503 to JSONObject().put("message", "Down.") else inner(method, path, query, body) }
+        assertEquals(BackupEnds.Stopped(BackupStop.LATER), run().ends)
+        gallery.opened = {}
+        down = false
+        phone.charging = false
+        assertEquals(setOf("1"), run().standing(BackupStands.IN_HUSHOS))
+        assertTrue(landed("1 (edited).MOV", edit))
+    }
+
     /* A video whose length the library doesn't give is edited, and an older one that has the name of that edit still waits for its turn. Fails if two files get one name. */
     @Test
     fun anEditLeavesAVideoThatWaitsItsName() {
