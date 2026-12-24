@@ -1,0 +1,14 @@
+apps/ios/App/Transfers/Uploads.swift
+  h_f7ba60a6997566 160
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "89d4837f43569176d0da90255afc0ee2e33b4df9",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
