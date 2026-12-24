@@ -105,6 +105,38 @@ struct SharedUploadTests {
         #expect(try files.contentsOfDirectory(atPath: root.path) == [kept.file.deletingLastPathComponent().lastPathComponent])
     }
 
+    /*
+     * Where files are being added, by the screen. Fails if a list drawn of another drive's folder of the same id is taken for
+     * the one that was opened, if Files needs its drive known first, or if a drive nobody can name yet is guessed.
+     */
+    @Test func theScreenSaysWhereFilesGo() {
+        func row(_ drive: String) -> Opened {
+            Opened(node: NodeView(id: "f", workspaceId: drive, parentId: "p", kind: "folder", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "", metadataVersion: 1, metadataEnvelope: "",
+                                  currentVersion: nil, trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil), metadata: NodeMetadata(name: "Trips", mime: nil, size: nil, modified: nil, attributes: [:]), nodeKey: Data())
+        }
+        func place(_ folder: String = "f", opened: String? = nil, drawn: String? = nil, mine: String? = "Mine") -> UploadPlace? {
+            UploadPlace(folder, root: "root", opened: opened.map(row), drawn: drawn, mine: mine) { $0 == "ours" ? "family" : nil }
+        }
+        #expect(place("root", mine: nil) == .own)
+        // Sam's folder has the id of the own drive's top one.
+        #expect(place("root", opened: "sams") == .shared(workspaceId: "sams"))
+        #expect(place(opened: "sams", drawn: "mine") == .shared(workspaceId: "sams"))
+        #expect(place(opened: "mine", drawn: "sams") == .own)
+        #expect(place(drawn: "MINE") == .own)
+        #expect(place(drawn: "Ours") == .family(.init(groupId: "family", workspaceId: "ours")))
+        #expect(place() == nil && place(opened: "sams", mine: nil) == nil)
+    }
+
+    /* Which names a pick is compared with. Fails if what is drawn by the folder's id is taken where it is another drive's, or says nothing. */
+    @Test func namesComeFromTheFolderFilesGoInto() throws {
+        let server = try FakeDrive(), f = try #require(server.nodes[server.f])
+        let drawn = [Opened(node: f, metadata: NodeMetadata(name: "f.txt", mime: nil, size: nil, modified: nil, attributes: [:]), nodeKey: Data())]
+        #expect(UploadPlace.own.rows(drawn, mine: server.workspace.uppercased())?.map(\.id) == [server.f])
+        #expect(UploadPlace.shared(workspaceId: "sams").rows(drawn, mine: server.workspace) == nil)
+        #expect(UploadPlace.own.rows([], mine: server.workspace) == nil && UploadPlace.own.rows(nil, mine: server.workspace) == nil)
+        #expect(UploadPlace.shared(workspaceId: nil).rows(drawn, mine: server.workspace)?.count == 1)
+    }
+
     /* The sign-out question. Fails if a note that is there and says nothing is taken for no file. */
     @Test(arguments: ["shared.json", "handoff.json"]) func anUnreadNoteIsNotNothingToLose(_ name: String) throws {
         let folder = note(anna).keep(try picked("scan"), video: nil, in: root).file.deletingLastPathComponent()
@@ -158,6 +190,51 @@ extension OnFakeDrive {
             await #expect(throws: DriveAPIError.self) { try await vault.uploadKept(file, name: "Scan.pdf", mime: nil, in: server.b, of: sam, over: nil) }
             #expect(server.begins.isEmpty && !asked.contains(server.workspace) && asked.contains(sam) == open)
             #expect(FileManager.default.fileExists(atPath: file.path))
+        }
+
+        /*
+         * This person's own folder isn't open here yet (a start), and Sam's of the same id is. Fails if what is queued for one's
+         * own drive, a new file or a new version, is sealed for Sam's.
+         */
+        @Test(arguments: [true, false]) func whatIsQueuedGoesToThisPersonsOwnDrive(over: Bool) async throws {
+            let server = try FakeDrive(), vault = try await RotationTests().readyVault(server), sam = UUID().uuidString.lowercased()
+            for id in over ? [server.b, server.g] : [server.b] { try await hold(id, of: sam, in: vault) }
+            #expect(await vault.item(server.b)?.node.workspaceId == sam)
+            let content = try fixtures.file()
+            let look = try await vault.sealQueued(fileURL: content, name: "late.txt", mime: "text/plain", in: server.b, replacingId: over ? server.g : nil,
+                                                  replacingVersionId: server.nodes[server.g]?.currentVersion?.id, goesOver: { _ in }, thumbnail: nil,
+                                                  into: content.deletingLastPathComponent(), since: nil)
+            guard case .sealed(let sealed) = look else { Issue.record("not sealed"); return }
+            #expect(sealed.workspaceId == server.workspace && sealed.parentId == server.b && sealed.replacing == over)
+        }
+
+        /* Fails if a queued file whose folder is gone is told by Sam's folder of the same id, and tried again for good. */
+        @Test func aFolderOfOnesOwnThatIsGoneIsNotSams() async throws {
+            let server = try FakeDrive(), vault = try await RotationTests().readyVault(server), sam = UUID().uuidString.lowercased(), folder = server.b
+            try await hold(folder, of: sam, in: vault)
+            nonisolated(unsafe) let workspace = try DamagedItemTests.served(server)
+            server.intercept = { _, path, _ in
+                switch path.last {
+                case "workspace": (200, workspace)
+                case "changes": (200, DamagedItemTests.quietFeed)
+                default: path.contains(folder) && !path.contains(sam) ? (404, ["code": "not-found", "message": "This item no longer exists."]) : nil
+                }
+            }
+            #expect(await vault.intoFolder(DriveAPIError.notFound("This item no longer exists."), folder) is FolderGone)
+        }
+
+        /* A picked folder's own folders. Fails if one meant for Sam's folder is made in this person's own of the same id. */
+        @Test func aFolderAddedToAShareIsMadeThere() async throws {
+            let server = try FakeDrive(), vault = try await fixtures.readyVault(server), sam = UUID().uuidString.lowercased()
+            try await hold(server.b, of: sam, in: vault)
+            var asked: [String] = []
+            server.intercept = { method, path, body in
+                guard method == "POST" else { return nil }
+                asked += path + [body["workspaceId"] as? String ?? ""]
+                return (500, ["message": "No."])
+            }
+            await #expect(throws: DriveAPIError.self) { try await vault.createFolder(in: server.b, of: sam, name: "Trips") }
+            #expect(asked.contains(sam) && !asked.contains(server.workspace))
         }
 
         /* Fails if Retry writes over a file that was moved to another folder, seen there by this phone or not, or over a newer one. */

@@ -30,14 +30,16 @@ struct StagedFile: Sendable {
 }
 
 extension View {
-    func uploadFlow(into folderId: String?, named folderName: String = "Files", importer: Binding<Bool>, folder: Binding<Bool> = .constant(false), photos: Binding<Bool>, camera: Binding<Bool> = .constant(false), scan: Binding<Bool> = .constant(false)) -> some View {
-        modifier(UploadFlow(folderId: folderId, folderName: folderName, showingImporter: importer, showingFolder: folder, showingPhotos: photos, showingCamera: camera, showingScanner: scan))
+    /* `opened`: the row the folder's screen was opened by, which says whose folder it is. */
+    func uploadFlow(into folderId: String?, opened: Opened? = nil, named folderName: String = "Files", importer: Binding<Bool>, folder: Binding<Bool> = .constant(false), photos: Binding<Bool>, camera: Binding<Bool> = .constant(false), scan: Binding<Bool> = .constant(false)) -> some View {
+        modifier(UploadFlow(folderId: folderId, opened: opened, folderName: folderName, showingImporter: importer, showingFolder: folder, showingPhotos: photos, showingCamera: camera, showingScanner: scan))
     }
 }
 
 private struct UploadFlow: ViewModifier {
     @Environment(DriveStore.self) private var store
     let folderId: String?
+    let opened: Opened?
     let folderName: String
     @Binding var showingImporter: Bool
     @Binding var showingFolder: Bool
@@ -55,9 +57,15 @@ private struct UploadFlow: ViewModifier {
      * them when they were plain state.
      */
     @State private var questions = UploadQuestions()
+    /* Where this folder is, as the screen said when adding began (`noted`). */
+    @State private var place: Task<UploadPlace, Never>?
+
+    private var adding: Bool { showingImporter || showingFolder || showingPhotos || showingCamera || showingScanner }
+    private func noted() -> Task<UploadPlace, Never>? { place ?? folderId.map { store.uploadPlace($0, opened: opened) } }
 
     func body(content: Self.Content) -> some View {
         content
+            .onChange(of: adding, initial: true) { _, on in if on { place = folderId.map { store.uploadPlace($0, opened: opened) } } }
             // As the phone keeps them: converted for the app, a photo is another file, and a video says it was made as it was picked.
             .photosPicker(isPresented: $showingPhotos, selection: $photoItems, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
             // One picker for files and folders: a second .fileImporter on the same view never presents.
@@ -74,7 +82,7 @@ private struct UploadFlow: ViewModifier {
                     for url in urls {
                         do { staged.append(try Self.stage(url)) } catch { if Self.outOfSpace(error) { full = true } }
                     }
-                    queue(staged, in: store.queueSession)
+                    queue(staged)
                     sayMissing(urls.count - staged.count, full: full)
                 }
             }
@@ -98,7 +106,7 @@ private struct UploadFlow: ViewModifier {
                 }
             }
             .fullScreenCover(isPresented: $showingCamera) {
-                CameraPicker { file in queue([file], in: store.queueSession) } failed: { store.notify(CameraPicker.noRoom) }.ignoresSafeArea()
+                CameraPicker { file in queue([file], asks: false) } failed: { store.notify(CameraPicker.noRoom) }.ignoresSafeArea()
             }
             .fullScreenCover(isPresented: $showingScanner) {
                 DocumentScanner { scan in queueScan(scan) } failed: { error in
@@ -134,7 +142,7 @@ private struct UploadFlow: ViewModifier {
                 let ticket = store.begin(.upload, items.count == 1 ? "1 file from Photos" : "\(items.count) files from Photos")
                 store.markWaiting(ticket)
                 let session = store.queueSession
-                let place = placeNow()
+                let place = noted()
                 Task {
                     var staged: [StagedFile] = []
                     var full = false
@@ -148,11 +156,11 @@ private struct UploadFlow: ViewModifier {
                             if Self.outOfSpace(error) { full = true }
                         }
                     }
-                    let picked = await place?.value
+                    let into = await place?.value
                     store.dismiss(ticket)
                     // Signed out while a photo was on its way: what came goes, and nobody is told.
                     guard session.keeps(staged.flatMap(\.copies)) else { return }
-                    queue(staged, picked: picked, in: session)
+                    if let into { await queue(staged, into: into, in: session) }
                     sayMissing(items.count - staged.count, of: " from Photos", full: full)
                 }
             }
@@ -170,31 +178,65 @@ private struct UploadFlow: ViewModifier {
         // Nowhere else yet, and a sign-out says so.
         store.making(1)
         let session = store.queueSession
-        let place = placeNow()
+        let place = noted()
         Task {
-            defer { store.making(-1) }
             let file = await Task.detached(priority: .userInitiated) { ScannedPDF.write(pages) }.value
-            let picked = await place?.value
+            let into = await place?.value
+            store.making(-1)
             store.dismiss(ticket)
-            guard session.keeps(file?.copies ?? []) else { return }
-            if let file { queue([file], picked: picked, in: session) } else { store.notify("Couldn’t make a PDF of the scan. Try scanning again.") }
+            guard session.keeps(file?.copies ?? []), let into else { return }
+            if let file { await queue([file], into: into, in: session, asks: false) } else { store.notify("Couldn’t make a PDF of the scan. Try scanning again.") }
         }
     }
 
-    /* Where this folder is as something is picked for it: copying that can outlast the session (`DriveStore.closed`). */
-    private func placeNow() -> Task<DriveStore.UploadPlace, Never>? {
-        folderId.map { folder in Task { await store.uploadPlace(folder) } }
+    /* Files that are here already: nothing is copied out for them first. `asks`: as below. */
+    private func queue(_ files: [StagedFile], asks: Bool = true) {
+        guard !files.isEmpty, let place = noted() else { return }
+        let session = store.queueSession, count = files.reduce(0) { $0 + $1.copies.count }
+        store.making(count)
+        Task {
+            let into = await place.value
+            store.making(-count)
+            await queue(files, into: into, in: session, asks: asks)
+        }
     }
 
-    /* Picked files for this folder: the free names go at once, each taken one is asked about. */
-    private func queue(_ files: [StagedFile], picked: DriveStore.UploadPlace? = nil, in session: QueueSession) {
+    /*
+     * What the folder holds in the drive noted: as drawn, else asked for, unless this phone is known to be offline. A few seconds
+     * at most, which a row says, with background time of its own.
+     */
+    private func holding(_ folderId: String, in place: UploadPlace, for files: [StagedFile], asks: Bool) async -> [Opened] {
+        if let drawn = place.rows(store.folders[folderId], mine: store.myWorkspace) { return drawn }
+        guard asks, !store.offline else { return [] }
+        let ticket = store.begin(.upload, files.count == 1 ? files[0].name : "\(files.count) files")
+        store.markWaiting(ticket)
+        defer { store.dismiss(ticket) }
+        return await store.inBackground {
+            let asked = Task { try? await store.vault.contents(of: folderId, in: place.drive(mine: store.myWorkspace)).items }
+            let limit = Task { try? await Task.sleep(for: .seconds(5)); asked.cancel() }
+            defer { limit.cancel() }
+            return await asked.value ?? []
+        }
+    }
+
+    /*
+     * Picked files for this folder: the free names go at once, each taken one is asked about. `asks`: false for a photo or a scan
+     * just taken, which is nowhere else, so nothing is waited for before it is kept; it is named by the time it was taken.
+     */
+    private func queue(_ files: [StagedFile], into place: UploadPlace, in session: QueueSession, asks: Bool = true) async {
         guard !files.isEmpty, let folderId else { return }
-        var taken = (store.folders[folderId] ?? []).map(\.name)
-        let (free, clashing) = Self.sort(files, into: folderId, named: folderName, holding: store.folders[folderId] ?? [], taken: &taken)
-        if !free.isEmpty { Task { await store.upload(free, to: folderId, picked: picked, in: session) } }
+        // Told by a sign-out while the names are asked for.
+        let count = files.reduce(0) { $0 + $1.copies.count }
+        store.making(count)
+        defer { store.making(-count) }
+        let children = await holding(folderId, in: place, for: files, asks: asks)
+        guard session.keeps(files.flatMap(\.copies)) else { return }
+        var taken = children.map(\.name)
+        let (free, clashing) = Self.sort(files, into: folderId, named: folderName, holding: children, taken: &taken)
+        if !free.isEmpty { store.upload([(folderId, free)], into: place, in: session) }
         // The session ended while they were copied: there is no screen left to ask on.
         if store.closed, !clashing.isEmpty { return store.sayStopped(dropping: clashing.flatMap(\.file.copies), in: session) }
-        questions.start(clashing, taken: [folderId: taken], in: session)
+        questions.start(clashing, taken: [folderId: taken], into: place, in: session)
     }
 
     /*
@@ -239,15 +281,15 @@ private struct UploadFlow: ViewModifier {
         let ticket = store.begin(.upload, url.lastPathComponent)
         store.markWaiting(ticket)
         let session = store.queueSession
-        let settled = placeNow()
+        let place = noted()
         Task {
             let picked = await Task.detached { Self.stageFolder(url) }.value
             guard session.keeps(picked?.files.flatMap(\.file.copies) ?? []) else { return store.dismiss(ticket) }
-            if let picked {
+            if let picked, let into = await place?.value {
                 // Copied, and nowhere else yet while its folders are looked up and made.
                 let count = picked.files.reduce(0) { $0 + $1.file.copies.count }
                 store.making(count)
-                await place(picked, into: folderId, settled: await settled?.value, in: session)
+                await add(picked, to: folderId, into: into, in: session)
                 store.making(-count)
                 if session.stands { sayMissing(picked.unread, of: " in “\(url.lastPathComponent)”", full: picked.full) }
             } else {
@@ -260,9 +302,10 @@ private struct UploadFlow: ViewModifier {
     /*
      * The web's order: every folder the pick needs, parents first, reusing one of the same name
      * that is already there; then the files with free names go at once, and each taken name is
-     * asked about in turn. The listings read here are the ones the upload checks names against.
+     * asked about in turn. The listings read here are the ones the upload checks names against. Every folder is asked for and
+     * made in the drive `place` says.
      */
-    private func place(_ picked: PickedFolder, into folderId: String, settled: DriveStore.UploadPlace?, in session: QueueSession) async {
+    private func add(_ picked: PickedFolder, to folderId: String, into place: UploadPlace, in session: QueueSession) async {
         // Nothing can be listed or made any more, once the session is over.
         let discard = {
             let copies = picked.files.flatMap(\.file.copies)
@@ -270,6 +313,7 @@ private struct UploadFlow: ViewModifier {
         }
         if store.closed { return discard() }
         await store.sync()
+        let drive = place.drive(mine: store.myWorkspace)
         var listings: [String: [Opened]] = [:]
         var made: Set<String> = []
         func listing(_ id: String) async -> [Opened]? {
@@ -277,12 +321,12 @@ private struct UploadFlow: ViewModifier {
             if let known = listings[id] { return known }
             do {
                 let ticket = store.listingOrder.begin()
-                let listed = try await store.vault.contents(of: id, in: store.workspace(ofFolder: id))
+                let listed = try await store.vault.contents(of: id, in: drive ?? store.workspace(ofFolder: id))
                 let children = listed.items
                 listings[id] = children
                 // A family folder's rows reach the screen only through refresh(folder:), under its guards; any folder's only
-                // when no listing begun since showed first.
-                if !store.isFamilyFolder(id), store.listingOrder.admits(ticket, of: id) { store.show(listed, in: id) }
+                // when no listing begun since showed first, and never over another drive's.
+                if !store.isFamilyFolder(id), store.shows(id, of: drive), store.listingOrder.admits(ticket, of: id) { store.show(listed, in: id) }
                 return children
             } catch {
                 store.report(error)
@@ -297,7 +341,7 @@ private struct UploadFlow: ViewModifier {
                 places[path] = (same.id, same.name)
                 continue
             }
-            guard let created = await store.createFolder(named: name, in: parent.id) else { return discard() }
+            guard let created = await store.createFolder(named: name, in: parent.id, of: drive) else { return discard() }
             made.insert(created.id)
             places[path] = (created.id, created.name)
         }
@@ -328,8 +372,8 @@ private struct UploadFlow: ViewModifier {
         }
         // Before the questions too: asked about, they would wait on the phone for an answer nobody gives.
         guard session.stands, !store.closed else { return discard() }
-        store.upload(ready, picked: settled, in: session)
-        questions.start(clashing, taken: taken, in: session)
+        store.upload(ready, into: place, in: session)
+        questions.start(clashing, taken: taken, into: place, in: session)
     }
 
     /*
@@ -365,7 +409,7 @@ private struct UploadFlow: ViewModifier {
     private func send(renamed: [UUID: String]) {
         let answered = questions.clashes
         let answers = questions.answers
-        let session = questions.session ?? store.queueSession
+        guard let place = questions.place, let session = questions.session else { return }
         questions.reset()
         // Each file by its own answer, never by its name: two picks of one name can be answered differently.
         var order: [String] = []
@@ -381,7 +425,7 @@ private struct UploadFlow: ViewModifier {
                 outgoing[clash.folderId]?.append(DriveStore.Outgoing(file: clash.file, name: renamed[clash.id] ?? answers[clash.id]?.name ?? clash.file.name))
             }
         }
-        store.upload(order.map { (folder: $0, items: outgoing[$0] ?? []) }.filter { !$0.items.isEmpty }, in: session)
+        store.upload(order.map { (folder: $0, items: outgoing[$0] ?? []) }.filter { !$0.items.isEmpty }, into: place, in: session)
     }
 
     /* The session ended by itself under an open question: its files can't be asked about any more. */
@@ -467,12 +511,14 @@ private final class UploadQuestions {
     var asking: UploadClash?
     /* All answered, and some are kept both: their names are being chosen. */
     var naming = false
-    /* The session the files were picked in. */
+    /* Where the files were being added, and the session they were picked in: the answers change neither. */
+    var place: UploadPlace?
     var session: QueueSession?
 
-    func start(_ clashes: [UploadClash], taken: [String: [String]], in session: QueueSession) {
+    func start(_ clashes: [UploadClash], taken: [String: [String]], into place: UploadPlace, in session: QueueSession) {
         guard !clashes.isEmpty else { return }
         self.clashes = clashes
+        self.place = place
         self.session = session
         answers = [:]
         self.taken = taken
@@ -505,6 +551,7 @@ private final class UploadQuestions {
         claimed = [:]
         asking = nil
         naming = false
+        place = nil
         session = nil
     }
 }

@@ -196,8 +196,8 @@ class KeyChangeElsewhereTest {
     }
 
     /*
-     * The same for a file in a folder someone shared with this person, which is in that person's drive. Fails if it is looked
-     * for in this account's own, which says it no longer exists.
+     * The same for an edit of a file in a folder someone shared with this person, which names that person's drive. Fails if it is
+     * looked for in this account's own, or only where its id was last seen, which says it no longer exists.
      */
     @Test
     fun aFileNotHeldInASharedFolderIsLookedUpInItsOwnersDrive() {
@@ -207,9 +207,11 @@ class KeyChangeElsewhereTest {
         server.pinGrace()
         vault.mountShares()
         assertNull(vault.item(file))
+        // The id was last seen in a folder of another drive.
+        vault.parents[file] = plansId
         val first = current(file)
         TransferQueue.runUpload(context, vault, "job", File(context.cacheDir, "plan.md").apply { writeText("mine") }, "plan.md", "text/plain", folder, file, null,
-            record("job"), pause = { clock += 60_000L }, waiting = {}, progress = {}, now = { clock })
+            record("job"), pause = { clock += 60_000L }, waiting = {}, progress = {}, now = { clock }, drive = server.graceWorkspace)
         assertEquals(first, record("job").replaces)
         assertTrue("nothing landed", current(file) != first)
     }
@@ -304,6 +306,36 @@ class KeyChangeElsewhereTest {
         }
         assertNull(record("job").keyChangeSince)
         assertEquals(1, begun)
+    }
+
+    /*
+     * After a start another drive's folder and file of those ids are open here, and the own ones aren't. Fails if what is queued for
+     * this person's own drive, a new file or a new version, is sealed for the other, or if the own folder's end is asked there.
+     */
+    @Test
+    fun whatIsQueuedGoesIntoTheOwnDrive() {
+        val other = "0b6c0f4e-0000-4000-8000-00000000beef"
+        fun onlyTheOther() = listOf(plansId, planId).forEach { id ->
+            vault.nodes.row(server.workspace, id)?.let { vault.nodes.put(it.copy(node = it.node.copy(workspaceId = other)), vault.nodes.key(it)!!) }
+            vault.nodes.forget(server.workspace, id)
+        }
+        fun add(job: String) = TransferQueue.runUpload(context, vault, job, File(context.cacheDir, "late.txt").apply { writeText("marker-late") }, "late.txt", "text/plain", plansId, null, null,
+            record(job), pause = {}, waiting = {}, progress = {})
+        val into = ArrayList<String>()
+        server.extraRoutes = { method, segments, _, body -> if (method == "POST" && segments == listOf("drive", "uploads")) into.add(body.getString("workspaceId")); null }
+        onlyTheOther()
+        add("new")
+        onlyTheOther()
+        // The other drive's file is in a folder of its own, and that is where the id was last seen.
+        vault.parents[planId] = java.util.UUID.randomUUID().toString()
+        replacePlan(current(planId))
+        assertEquals(List(2) { server.workspace }, into)
+
+        onlyTheOther()
+        val asked = java.util.Collections.synchronizedSet(HashSet<String?>())
+        server.extraRoutes = { _, segments, query, _ -> if (plansId in segments) { asked.add(query["workspaceId"]); 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.") } else null }
+        assertThrows(com.hushos.app.data.drive.FolderGone::class.java) { add("gone") }
+        assertEquals(setOf<String?>(server.workspace), asked)
     }
 
     /* Waited half an hour, it fails in words that say what it waited for, never that something was changed elsewhere. */

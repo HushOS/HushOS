@@ -774,29 +774,17 @@ final class DriveStore {
     private var pendingUploads: [UUID: PendingUpload] = [:]
     /* Those whose turn hasn't come (`upload` sends one after another). */
     private var unbegun: [URL: PendingUpload] = [:]
-    /* Files picked or scanned that neither the queue nor `unbegun` has yet: a scan being made into its PDF, one whose folder is still asked about. */
+    /* Files picked or scanned that neither the queue nor `unbegun` has yet: a scan being made into its PDF, a folder whose own folders are made first. */
     private(set) var onTheirWay = 0
     /* How many files are going up from here, or wait for Retry. */
     var unsentHere: Int { (Array(pendingUploads.values) + Array(unbegun.values)).reduce(onTheirWay) { $0 + $1.copies.count } }
     func making(_ count: Int) { onTheirWay += count }
 
-    /* Each folder's files in turn, all of them counted from now on. */
-    func upload(_ groups: [(folder: String, items: [Outgoing])], picked: UploadPlace? = nil, in session: QueueSession) {
-        func count(_ items: [Outgoing]) -> Int { items.reduce(0) { $0 + $1.file.copies.count } }
-        making(groups.reduce(0) { $0 + count($1.items) })
-        Task {
-            for group in groups {
-                making(-count(group.items))
-                await upload(group.items, to: group.folder, picked: picked, in: session)
-            }
-        }
-    }
-
     /*
      * Files for somebody's share, put where they outlast this process (`SharedUpload`) before the first of them is sent, and
      * their items with where they are now.
      */
-    private func keepHere(_ items: ArraySlice<Outgoing>, in folder: String, workspaceId: String?) -> [Outgoing] {
+    private func keepHere(_ items: [Outgoing], in folder: String, workspaceId: String?) -> [Outgoing] {
         items.map { item in
             func file(_ name: String, _ mime: String?, _ over: Opened?, _ half: PhotoHalf?) -> SharedUpload.File {
                 .init(name: name, mime: mime, replaced: over.map { .init(id: $0.id, versionId: $0.node.currentVersion?.id) }, half: half)
@@ -1422,6 +1410,9 @@ final class DriveStore {
     func workspace(ofFolder id: String) -> String? {
         FolderDrive.of(id, child: folders[id]?.first, families: familyShown.values.flatMap(\.areas), row: known(id), mounts: mounts)
     }
+
+    /* Whether a list of `folder` in `drive` may be drawn (`FolderDrive.shows`). */
+    func shows(_ folder: String, of drive: String?) -> Bool { FolderDrive.shows(drive, over: workspace(ofFolder: folder)) }
 
     func known(_ id: String) -> Opened? {
         if let item = catalogue[id] { return item }
@@ -2450,35 +2441,36 @@ final class DriveStore {
      * the creation is at the server; the answer files the real row in its place, and a failure takes it away. Returns on
      * the answer: the folder's listing again (and its sync) goes on behind.
      */
+    /* `drive`: the one `folder` is in, as noted before (a folder import); else what is drawn says. */
     @discardableResult
-    func createFolder(named name: String, in folder: String) async -> Opened? {
+    func createFolder(named name: String, in folder: String, of drive: String? = nil) async -> Opened? {
         // The session and the family as they stand now: an answer that lands after either moved on is never shown.
         guard let session = beginSession() else { return nil }
         let mark = familyListings.mark(familyGroup(ofFolder: folder))
         var shown = false
         do {
-            let made = try await pendingFolders.create(named: name, in: folder, workspace: workspace(ofFolder: folder), filed: { made in
+            let made = try await pendingFolders.create(named: name, in: folder, workspace: drive ?? workspace(ofFolder: folder), filed: { made in
                 guard current(session), familyListings.admits(mark, states: familyStates) else { return }
                 shown = true
-                // Known at once, with its family, before anything else asks: a folder import uploads into it next
-                // (DriveStore.upload finds a family folder's queue by it), whether or not its parent is listed.
+                // Known at once, with its family, before anything else asks: a folder import uploads into it next,
+                // whether or not its parent is listed.
                 // The vault filed it: the list takes it now (or holds it over a first listing still out), as the next
                 // listing will. A listing begun before this answer can't take it away (ConfirmedFolders.file).
-                let rows = createdFolders.file(made, in: folder, listed: folders[folder], order: &listingOrder)
+                let rows = shows(folder, of: drive) ? createdFolders.file(made, in: folder, listed: folders[folder], order: &listingOrder) : nil
                 noteFamilyFolders(folder, children: [made])
                 names[made.id] = made.name
                 if let rows { folders[folder] = rows }
             }) { minted in
                 // Dropped (nil) when the session ended or changed meanwhile: said nowhere. Its id, minted before it is sent,
                 // lets a listing that holds it before the answer comes take the pending row's place (PendingFolders.listed).
-                guard let made = try await inSession(session, { try await $0.createFolder(in: folder, name: name, onMinted: minted) }) else {
+                guard let made = try await inSession(session, { try await $0.createFolder(in: folder, of: drive, name: name, onMinted: minted) }) else {
                     throw CancellationError()
                 }
                 return made
             }
             guard shown else { return nil }
             signalFiles(folder: folder)
-            Task { await refresh(folder: folder, session: session) }
+            if shows(folder, of: drive) { Task { await refresh(folder: folder, session: session) } }
             return made
         } catch {
             if ErrorWords.isCancellation(error) || staleRefusal(error) { return nil }
@@ -2648,6 +2640,18 @@ final class DriveStore {
     private func holdBackground() {
         guard backgroundTask == .invalid else { return }
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "transfer") { [weak self] in self?.releaseBackground() }
+    }
+
+    /* `work` with background time of its own, which no other transfer's end takes away. */
+    func inBackground<T>(_ work: () async -> T) async -> T {
+        var time = UIBackgroundTaskIdentifier.invalid
+        func end() {
+            if time != .invalid { UIApplication.shared.endBackgroundTask(time) }
+            time = .invalid
+        }
+        time = UIApplication.shared.beginBackgroundTask(withName: "names") { end() }
+        defer { end() }
+        return await work()
     }
 
     private func releaseBackground() {
@@ -3779,84 +3783,83 @@ final class DriveStore {
     }
 
     /*
-     * Picked files, each uploaded in turn with its thumbnail. Every one comes with its own name
-     * and answer already settled (two picked files can share a name), so nothing is looked up by name here.
-     * `session`: the one the files were picked in (`queueSession` then), looked at again after every wait. `picked`: where the
-     * folder was then, which a store closed since (`closed`) can't tell any more.
+     * Picked files, each folder's with its thumbnails, into `place`: where they were being added when the picker opened. Every
+     * one comes with its own name and answer already settled (two picked files can share a name), so nothing is looked up here.
+     * `session`: the one they were picked in (`queueSession` then), looked at again after every wait.
      */
-    func upload(_ picks: [Outgoing], to folder: String, picked: UploadPlace? = nil, in session: QueueSession) async {
-        var items = picks, kept = false
-        // Told by a sign-out as well, until something else here counts them.
-        var left = picks.reduce(0) { $0 + $1.file.copies.count }
-        onTheirWay += left
-        func placed(_ count: Int) { (left, onTheirWay) = (left - count, onTheirWay - count) }
+    func upload(_ groups: [(folder: String, items: [Outgoing])], into place: UploadPlace, in session: QueueSession) {
+        // Nothing left of a pick (every question skipped): the background time held may be another's.
+        guard groups.contains(where: { !$0.items.isEmpty }) else { return }
+        func copies(_ items: some Sequence<Outgoing>) -> [URL] { items.flatMap(\.file.copies) }
+        let family: BackgroundTransfers.Record.Family?
+        switch place {
+        case .own: family = nil
+        // A family folder's uploads go through the queue too: sealed with the area ledger's keys, and a key change the folder
+        // hasn't reached yet is waited out there ("Finishing a key change…"), not failed.
+        case .family(let of): family = of
+        case .shared(let workspaceId):
+            guard session.keeps(copies(groups.flatMap(\.items))) else { return }
+            // Someone else's drive: uploaded here and now. The session over, it can't be.
+            if closed { return sayStopped(dropping: copies(groups.flatMap(\.items)), in: session) }
+            // Every folder's are kept before the first of them is sent: a stop leaves each its row, and Retry.
+            let kept = groups.flatMap { keepHere($0.items, in: $0.folder, workspaceId: workspaceId) }
+            Task { await sendHere(kept, in: session) }
+            return
+        }
+        making(copies(groups.flatMap(\.items)).count)
         holdBackground()
-        // Those sent into somebody's share, all at once; the queue says its own.
-        defer { placed(left); releaseBackground(); BackgroundTransfers.shared.sayLeftVideos() }
-        for at in picks.indices {
-            let item = items[at]
+        Task {
+            for (folder, items) in groups {
+                for item in items {
+                    enqueue(item, in: folder, family: family, session)
+                    making(-item.file.copies.count)
+                    // The queue is written down for each of them: many of them never hold the screen up.
+                    await Task.yield()
+                }
+            }
+            releaseBackground()
+            BackgroundTransfers.shared.sayLeftVideos()
+        }
+    }
+
+    /* Queued: sealed and handed to iOS, which sends it even if the app is closed; the panel shows it. */
+    private func enqueue(_ item: Outgoing, in folder: String, family: BackgroundTransfers.Record.Family?, _ session: QueueSession) {
+        let sent = BackgroundTransfers.Sent(url: item.file.url, name: item.name, mime: item.file.type?.preferredMIMEType, replacing: item.replacing)
+        guard let id = BackgroundTransfers.shared.upload(sent, video: item.video, videoLeft: item.file.videoLeft, folderId: folder, family: family, in: session) else { return }
+        // Where Save to HushOS adds next, with its family (which it checks again), and the quick actions, which keep to your own drive.
+        if let family {
+            if let name = known(folder)?.name { Places.used(Places.Folder(id: folder, name: name, groupId: family.groupId, workspaceId: family.workspaceId.lowercased())) }
+        } else {
+            Places.used(folder, name: folder == rootId ? "Files" : known(folder)?.name ?? "Files")
+        }
+        pendingUpload(id, item, in: folder)
+    }
+
+    /* Those kept for somebody's share, in turn. One that fails keeps its own row, with Retry, and the next goes on: only the session's end stops them all. */
+    private func sendHere(_ items: [Outgoing], in session: QueueSession) async {
+        holdBackground()
+        defer { releaseBackground(); BackgroundTransfers.shared.sayLeftVideos() }
+        for at in items.indices {
             // The files still to go, listed only when they don't: this runs for every one of them.
             func rest() -> [URL] { items[at...].flatMap(\.file.copies) }
             guard session.stands else { _ = session.keeps(rest()); return }
-            let mime = item.file.type?.preferredMIMEType
-            let sent = BackgroundTransfers.Sent(url: item.file.url, name: item.name, mime: mime, replacing: item.replacing)
-            var place: UploadPlace? = kept ? .shared : closed ? picked : nil
-            if place == nil {
-                let now = await uploadPlace(folder)
-                // Closed meanwhile: what it would say now is only what's left of the session.
-                place = closed ? picked ?? now : now
-            }
-            // Taken now by the queue, or by this store with all the rest; none waits in between.
-            defer { placed(min(left, item.file.copies.count)) }
-            switch place ?? .shared {
-            // A family folder's uploads go through the queue too: sealed with the area ledger's keys, and a key change
-            // the folder hasn't reached yet is waited out there ("Finishing a key change…"), not failed.
-            case .family(let family):
-                guard let id = BackgroundTransfers.shared.upload(sent, video: item.video, videoLeft: item.file.videoLeft, folderId: folder, family: family, in: session)
-                else { continue }
-                // Where Save to HushOS adds next, with its family (which Save to HushOS checks again; the quick actions keep to your own drive).
-                if let name = known(folder)?.name { Places.used(Places.Folder(id: folder, name: name, groupId: family.groupId, workspaceId: family.workspaceId.lowercased())) }
-                pendingUpload(id, item, in: folder)
-            case .own:
-                // Queued: sealed and handed to iOS, which sends it even if the app is closed; the panel shows it.
-                guard let id = BackgroundTransfers.shared.upload(sent, video: item.video, videoLeft: item.file.videoLeft, folderId: folder, in: session) else { continue }
-                // Where Save to HushOS and the quick actions add next.
-                Places.used(folder, name: folder == rootId ? "Files" : known(folder)?.name ?? "Files")
-                pendingUpload(id, item, in: folder)
-            case .shared:
-                guard session.stands else { _ = session.keeps(rest()); return }
-                // A shared folder lives in someone else's drive: uploaded here and now, as before. Its session over, it can't be.
-                if closed { return sayStopped(dropping: rest(), in: session) }
-                if !kept {
-                    // The drive on screen: that of a file to replace, or of what is drawn. Another may have a folder of the same id.
-                    var workspaceId = items[at...].compactMap { $0.replacing ?? $0.replacingVideo }.first?.node.workspaceId ?? workspace(ofFolder: folder)
-                    if workspaceId == nil { workspaceId = try? await vault.workspaceId(of: folder) }
-                    guard session.stands else { _ = session.keeps(rest()); return }
-                    if closed { return sayStopped(dropping: rest(), in: session) }
-                    items.replaceSubrange(at..., with: keepHere(items[at...], in: folder, workspaceId: workspaceId))
-                    placed(left)
-                    kept = true
-                }
-                guard let upload = unbegun.removeValue(forKey: items[at].file.url) else { return sayStopped(dropping: rest(), in: session) }
-                // One that fails keeps its own row, with Retry, and the next goes on. Only the session's end stops them all.
-                if !(await uploadNow(upload)), closed || !session.stands {
-                    return sayStopped(dropping: rest(), in: session)
-                }
-            }
+            guard !closed, let upload = unbegun.removeValue(forKey: items[at].file.url) else { return sayStopped(dropping: rest(), in: session) }
+            if !(await uploadNow(upload)), closed || !session.stands { return sayStopped(dropping: rest(), in: session) }
         }
     }
 
-    /* Where an upload into a folder goes: through the queue, to a family's folder or this account's own, or into somebody's share from here. */
-    enum UploadPlace {
-        case family(BackgroundTransfers.Record.Family), own, shared
-    }
-
-    func uploadPlace(_ folder: String) async -> UploadPlace {
-        // All that a session's end empties (`resetFamilies`) is read before anything waits.
-        if let groupId = familyGroup(ofFolder: folder), familyFolderWritable(folder), let workspace = try? await vault.workspaceId(of: folder) {
-            return .family(.init(groupId: groupId, workspaceId: workspace))
+    /*
+     * Where files added to `folder` go, said now, as its screen has it (`opened`: the row it was opened by). Only where nothing
+     * drawn says whose it is does the vault answer, by its id.
+     */
+    func uploadPlace(_ folder: String, opened: Opened?) -> Task<UploadPlace, Never> {
+        func family(_ drive: String) -> String? { familyWritable(workspace: drive) ? familyAreaGroups[drive] : nil }
+        let said = UploadPlace(folder, root: rootId, opened: opened, drawn: workspace(ofFolder: folder), mine: myWorkspace, family: family)
+        return Task {
+            if let said { return said }
+            let mine = try? await vault.workspaceId(), drive = try? await vault.workspaceId(of: folder)
+            return UploadPlace(folder, root: rootId, opened: opened, drawn: drive, mine: mine, family: family) ?? .shared(workspaceId: drive)
         }
-        return await ownDrive(folder) ? .own : .shared
     }
 
     /* Picked files whose session ended by itself before the queue could have them: said, as nothing else will. After a sign-out, nothing is. */

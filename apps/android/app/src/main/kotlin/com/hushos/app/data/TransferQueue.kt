@@ -982,10 +982,12 @@ object TransferQueue {
      * for a job that says none (a save from another app, one an older version queued) the one its first look finds, on disk
      * before anything is sent. `keeping`: how the record is written, only for the account the job runs for; refused, that
      * account has left and the attempt stops, with nothing of it kept.
+     * `drive`: the one an upload with no family goes into, by its name and never by whatever else here has its folder's id: the
+     * account's own (what goes into somebody's share is never queued), or that of the file an edit is of.
      */
     internal fun runUpload(context: Context, vault: Vault, job: String, file: File, name: String, mime: String?, folder: String, replacingId: String?,
                            family: Family?, record: SaveRecord, pause: (Long) -> Unit, waiting: () -> Unit, progress: (Float) -> Unit,
-                           now: () -> Long = System::currentTimeMillis, onBegun: (String) -> Unit = {},
+                           now: () -> Long = System::currentTimeMillis, onBegun: (String) -> Unit = {}, drive: String? = null,
                            keeping: (() -> Unit) -> Boolean = { write -> write(); true }): Opened {
         Reservations.settleAll(context) { uploadId, workspaceId -> vault.api.abortUpload(uploadId, workspaceId) }
         if (Reservations.landed(context, job)) throw Reservations.Landed()
@@ -1011,23 +1013,24 @@ object TransferQueue {
         return FamilyUploads.waitingOutKeyChanges(since = { record.keyChangeSince }, mark = mark, now = now, pause = pause, waiting = waiting,
             gaveUp = { Refused(KEY_CHANGE_TITLE, FamilyUploads.GAVE_UP_OWN) }) {
             val waited = record.keyChangeSince != null
+            val into = drive ?: vault.workspaceId
             if (replacingId == null) return@waitingOutKeyChanges try {
-                if (waited) vault.list(folder, fresh = true) else if (vault.item(folder) == null) vault.resolve(folder)
-                vault.upload(file, name, mime, folder, null, thumbnail, job = job, progress = progress, onBegun = onBegun)
+                if (waited) vault.list(folder, into, fresh = true)
+                vault.upload(file, name, mime, folder, null, thumbnail, job = job, progress = progress, onBegun = onBegun, held = vault.resolve(folder, into))
             } catch (error: Exception) {
-                throw (vault.item(folder)?.node?.workspaceId ?: vault.ownWorkspaceId)?.let { vault.intoFolder(error, it, folder) } ?: error
+                throw vault.intoFolder(error, into, folder)
             }
             // A new version is found by its node, wherever it is now (another device may have moved it, its old folder gone). As the
             // server has it now after a wait, when it goes over no version yet (this look's is kept for good), and when the row
             // held here is at another version than that one: this phone may be the one behind. No row held: one look too, never
             // two, or a version saved between them would be taken for the one to replace.
             val replacing = replacingId.let { id ->
-                val held = vault.item(id)
+                val held = vault.item(into, id)
                 val over = record.replaces
-                // Where it was last; the drive is that folder's (a share's is its owner's).
-                val within = if (held != null) held.node.parentId else vault.parents[id] ?: folder
+                // Where it was last. That may be another drive's folder, which says no drive: then in the one it was chosen in.
+                val within = if (held != null) held.node.parentId else vault.parents[id]
                 if (held != null && !waited && over != null && held.node.currentVersion?.id == over) held
-                else FamilyUploads.served(vault, held?.node?.workspaceId ?: vault.workspaceOf(within!!), id, within)
+                else FamilyUploads.served(vault, into, id, within, folder)
             }.also(chosen)
             vault.upload(file, name, mime, folder, replacing, thumbnail, job = job, progress = progress, onBegun = onBegun)
         }
@@ -1795,7 +1798,7 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                             if (target.family != null && target.familyWorkspace != null) TransferQueue.Family(target.family, target.familyWorkspace) else null,
                             WriteBacks.recordOf(applicationContext, pending),
                             pause = { ms -> var left = ms; while (left > 0) { checkStop(); Thread.sleep(minOf(left, 1_000L)); left -= 1_000L } },
-                            waiting = { setProgressAsync(workDataOf("fraction" to 0f)) }, progress = progress,
+                            waiting = { setProgressAsync(workDataOf("fraction" to 0f)) }, progress = progress, drive = target.workspaceId,
                             keeping = { write -> forItsAccount(generation, write) })
                     }
                 }

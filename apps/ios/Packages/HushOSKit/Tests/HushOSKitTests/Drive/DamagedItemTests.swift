@@ -383,13 +383,13 @@ extension OnFakeDrive {
     }
 
     /* The workspace as the server serves it to its owner: with a key for this account (which none of these tests opens). */
-    private static func served(_ server: FakeDrive) throws -> Any {
+    static func served(_ server: FakeDrive) throws -> Any {
         let grant = try workspaceGrantCreate(userId: server.session.userId, accountKey: try randomBytes(length: 32), workspaceId: server.workspace, keyVersion: 1)
         return try JSONSerialization.jsonObject(with: JSONEncoder().encode(CatalogueFeedTests.view(server, grant)))
     }
 
     /* The drive's feed, with nothing new in it. */
-    private static var quietFeed: [String: Any] { ["changes": [Any](), "nextCursor": 1, "hasMore": false, "resync": false] }
+    static var quietFeed: [String: Any] { ["changes": [Any](), "nextCursor": 1, "hasMore": false, "resync": false] }
 
     /* What a server answers a kept folder's questions: the drive, its feed, the shares, and the folder. `foreign`: something in front of it says 404. */
     private struct Answers: Sendable {

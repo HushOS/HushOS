@@ -23,9 +23,10 @@ extension Vault {
      * `attributes` are a copied folder's source's, carried whole (keys this app doesn't know included); none for a new one.
      */
     /* `onMinted` hears the new folder's id before its creation is sent (a save run records it first); a throw sends nothing. */
-    public func createFolder(in parentId: String, name: String, signing: Signing = .own, attributes: [String: String] = [:],
+    /* `drive`: the one `parentId` is in, where the caller knows it: never another's folder of the same id. */
+    public func createFolder(in parentId: String, of drive: String? = nil, name: String, signing: Signing = .own, attributes: [String: String] = [:],
                              onMinted: @Sendable (String) throws -> Void = { _ in }) async throws -> Opened {
-        try await createFolder(name: name, signing: signing, attributes: attributes, onMinted: onMinted) { try await self.resolve(parentId) }
+        try await createFolder(name: name, signing: signing, attributes: attributes, onMinted: onMinted) { try await self.resolve(parentId, in: drive) }
     }
 
     /*
@@ -1073,7 +1074,7 @@ extension Vault {
     private func begin(source: PlainSource, photo: PhotoSaid, name: String, mime: String?, parentId: String, replacing given: Opened?, thumbnailBytes: UInt32,
                        signing: (metadata: Signing, version: Signing), attributes: [String: String] = [:], waited: Bool = false,
                        moveOf: MoveSource? = nil, expected: String?? = nil, keepName: Bool = false, held: NodeRef? = nil,
-                       editSession: EditSessionSave? = nil) async throws -> Begun {
+                       drive: String? = nil, editSession: EditSessionSave? = nil) async throws -> Begun {
         _ = try await loadWorkspace()
         var replacing = given
         // The folder the replaced file was written into, as the caller named it: taken before a family's look again
@@ -1081,9 +1082,9 @@ extension Vault {
         // the folder it went to, and the version land there).
         let expectedParent = held?.nodeId ?? given?.node.parentId ?? parentId
         // The folder written into: `held`, a save run's checked destination, as the very row it names (workspace and all),
-        // never looked up again by id (which answers with the own Drive's row first); else the folder its id resolves to.
+        // never looked up again by id (which answers with the own Drive's row first); else the folder its id resolves to, in `drive` when given.
         func destination() async throws -> Opened {
-            guard let held else { return try await resolve(parentId) }
+            guard let held else { return try await resolve(parentId, in: drive) }
             guard let row = opened[held] else { throw IdCollision() }
             return row
         }
@@ -1654,12 +1655,13 @@ extension Vault {
      * person's own drive: the folder looked up again and the upload sealed afresh after each pause,
      * a family checked again between, until it goes or half an hour from `since` has passed. Nothing refused is sent
      * again: its envelopes were under keys the change replaces. Without it, the wait is an error.
+     * `drive`: the one the folder is in, where the caller knows it.
      */
-    public func sealUpload(fileURL: URL, name: String, mime: String?, in parentId: String, replacing: Opened?,
+    public func sealUpload(fileURL: URL, name: String, mime: String?, in parentId: String, of drive: String? = nil, replacing: Opened?,
                            thumbnail: Data?, half: PhotoHalf? = nil, into directory: URL, waiting: KeyChangeWait.Policy? = nil) async throws -> SealedUpload {
         return try await writing {
             let target: String
-            if let replacing { target = replacing.node.workspaceId } else { target = try await resolve(parentId).node.workspaceId }
+            if let replacing { target = replacing.node.workspaceId } else { target = try await resolve(parentId, in: drive).node.workspaceId }
             var since = waiting?.since
             var attempt = 0
             // Kept from one look to the next: a file waiting for a key change isn't read again at each pass.
@@ -1668,7 +1670,7 @@ extension Vault {
             photosRead[fileURL] = photo
             while true {
                 do {
-                    let sealed = try await sealUploadOnce(fileURL: fileURL, photo: photo.as(half), name: name, mime: mime, in: parentId, replacing: replacing,
+                    let sealed = try await sealUploadOnce(fileURL: fileURL, photo: photo.as(half), name: name, mime: mime, in: parentId, of: drive, replacing: replacing,
                                                           thumbnail: thumbnail, into: directory, waited: since != nil)
                     photosRead[fileURL] = nil
                     return sealed
@@ -1706,7 +1708,8 @@ extension Vault {
     }
 
     /*
-     * One look at a queued upload into this person's own drive. A key change that hasn't reached the folder or the file yet is
+     * One look at a queued upload into this person's own drive, and no other: somebody's share may have a folder or a file of
+     * the same id (what goes into a share is never queued). A key change that hasn't reached the folder or the file yet is
      * never waited out here: `waits` comes back at once, so the queue's other files go on, with nothing sealed and the
      * plaintext copy where it was. The queue keeps `since` and looks again at a later pass, which seals afresh under the keys
      * the folder has then; one still held half an hour after `since` is thrown as given up.
@@ -1719,23 +1722,19 @@ extension Vault {
                            goesOver: @Sendable (String) async throws -> Void, thumbnail: Data?, half: PhotoHalf? = nil, into directory: URL, since: Date?,
                            now: @escaping @Sendable () -> Date = { Date() }) async throws -> QueuedSeal {
         struct NextPass: Error {}
+        let mine = try await workspaceId()
         var replacing: Opened?
         if let replacingId {
             let found: Opened
             // As the server has it now: after a wait, when it goes over no version yet (this look's is kept for good), or when the
             // row held here is at another version than that one (this phone may be the one behind). No row held: one look too,
             // never two, or a version saved between them would be taken for the one to replace.
-            let held = opened[replacingId]
+            let ref = NodeRef(workspaceId: mine, nodeId: replacingId), held = opened[ref]
             if let held, since == nil, let version, held.node.currentVersion?.id == version {
                 found = held
             } else {
-                // Where it was last; the drive is that folder's (a share's is its owner's).
-                let ref: NodeRef, folder: String?
-                if let held { (ref, folder) = (held.ref, held.node.parentId) } else {
-                    let last = lastSeen(replacingId) ?? parentId
-                    (ref, folder) = (NodeRef(workspaceId: try await workspaceId(of: last), nodeId: replacingId), last)
-                }
-                do { found = try await servedNow(ref, in: folder) } catch let shut as RowShut {
+                // Where it was last, and where it was chosen: where an id was last seen says no drive.
+                do { found = try await servedNow(ref, in: held.map(\.node.parentId) ?? lastSeen(replacingId), or: parentId) } catch let shut as RowShut {
                     // It doesn't open as it is served, while a key change is on its way through: looked at again as long as that is.
                     guard let since else { throw shut.reason }
                     guard now().timeIntervalSince(since) < KeyChangeWait.giveUp else { throw DriveAPIError.server(409, KeyChangeWait.gaveUpOwn) }
@@ -1751,7 +1750,7 @@ extension Vault {
         }
         let began = KeyChangeWait.Began(since)
         do {
-            return .sealed(try await sealUpload(fileURL: fileURL, name: name, mime: mime, in: parentId, replacing: replacing, thumbnail: thumbnail, half: half, into: directory,
+            return .sealed(try await sealUpload(fileURL: fileURL, name: name, mime: mime, in: parentId, of: mine, replacing: replacing, thumbnail: thumbnail, half: half, into: directory,
                                                 waiting: .init(since: since, pause: { _ in throw NextPass() }, waiting: { began.set($0) }, now: now)))
         } catch is NextPass {
             return .waits(since: began.value ?? now())
@@ -1762,11 +1761,11 @@ extension Vault {
     private struct RowShut: Error { let reason: any Error }
 
     /*
-     * `item`, of this person's own drive, as the server serves it now, never the row held here: in `folder`, where it was last,
-     * else where the change feed has it since (another device moved it), at the version the feed says. Outside a write's turn,
-     * which the feed waits for. `RowShut` when it is listed and doesn't open, whatever older row of it is held.
+     * `item`, of this person's own drive, as the server serves it now, never the row held here: in `last`, or in the folder it
+     * was `chosen` in, else where the change feed has it since (another device moved it), at the version the feed says. Outside a
+     * write's turn, which the feed waits for. `RowShut` when it is listed and doesn't open, whatever older row of it is held.
      */
-    private func servedNow(_ item: NodeRef, in last: String?) async throws -> Opened {
+    private func servedNow(_ item: NodeRef, in last: String?, or chosen: String) async throws -> Opened {
         func listed(in folder: String?) async throws -> Opened? {
             guard let folder else { return nil }
             let found: OpenedListing
@@ -1778,6 +1777,7 @@ extension Vault {
             throw RowShut(reason: DriveAPIError.stale(Self.changedSinceOpened))
         }
         if let here = try await listed(in: last) { return here }
+        if last != chosen, let here = try await listed(in: chosen) { return here }
         // What the feed changed is still a screen's to be told: owed to the next sync, whose answer is shown.
         if let changed = try await sync() { catalogueOwed.formUnion(changed) }
         if let moved = opened[item]?.node, moved.parentId != last, let there = try await listed(in: moved.parentId) {
@@ -1787,10 +1787,10 @@ extension Vault {
         throw notThere("This item no longer exists.")
     }
 
-    private func sealUploadOnce(fileURL: URL, photo: PhotoSaid, name: String, mime: String?, in parentId: String, replacing: Opened?,
+    private func sealUploadOnce(fileURL: URL, photo: PhotoSaid, name: String, mime: String?, in parentId: String, of drive: String?, replacing: Opened?,
                                 thumbnail: Data?, into directory: URL, waited: Bool) async throws -> SealedUpload {
         let begun = try await begin(source: .file(fileURL), photo: photo, name: name, mime: mime, parentId: parentId, replacing: replacing,
-                                    thumbnailBytes: UInt32(thumbnail?.count ?? 0), signing: (.own, .own), waited: waited)
+                                    thumbnailBytes: UInt32(thumbnail?.count ?? 0), signing: (.own, .own), waited: waited, drive: drive)
         do {
             // Sealed to disk under the upload's own content key, with the parts' addresses.
             let urls = try await sealParts(of: fileURL, fingerprint: photo.fingerprint, as: begun.content, chunks: (begun.chunkCount, begun.chunkBytes),
