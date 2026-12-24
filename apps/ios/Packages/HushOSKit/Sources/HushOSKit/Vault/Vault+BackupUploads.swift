@@ -278,7 +278,7 @@ extension Vault {
             do { return try await ask() } catch {
                 switch error {
                 // The server's own word, as the batch requests read it (`certain`).
-                case DriveAPIError.notFound(let message) where message != DriveAPIError.noReply: throw BatchRefused(why: .folderGone)
+                case DriveAPIError.notFound: throw BatchRefused(why: .folderGone)
                 case DriveAPIError.server(501, _): throw BatchRefused(why: .server)
                 default: break
                 }
