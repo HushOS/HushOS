@@ -853,7 +853,9 @@ class FakeDrive : AutoCloseable {
         val parts = path.removePrefix("/store/").split("/")
         when {
             method == "PUT" && parts[0] == "parts" -> {
-                uploads.getValue(parts[1]).parts[parts[2].toInt()] = raw
+                // A part on its way as its upload was given up comes to a store that no longer has it.
+                val upload = uploads[parts[1]] ?: run { exchange.sendResponseHeaders(404, -1); exchange.close(); return }
+                upload.parts[parts[2].toInt()] = raw
                 exchange.responseHeaders.add("ETag", "\"part-${parts[2]}\"")
                 exchange.sendResponseHeaders(200, -1)
                 exchange.close()

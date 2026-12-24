@@ -243,6 +243,28 @@ class SessionEndTest {
     }
 
     /*
+     * The session ends while another vault of it is being made. Fails if making it crashes, or if what comes of it answers.
+     */
+    @Test
+    fun aVaultMadeAsItsSessionEndsIsClosed() {
+        val first = vault()
+        first.unlockAccount()
+        // Made as in a job's process, which reads the families kept here in between: the end comes at that moment.
+        first.familyState.seeded = false
+        var ends = false
+        val at = object : android.content.ContextWrapper(app) {
+            override fun getApplicationContext(): android.content.Context = this
+            override fun getFilesDir(): File {
+                if (!ends && Thread.currentThread().stackTrace.any { it.methodName == "seedFamilyAreas" }) { ends = true; first.close() }
+                return super.getFilesDir()
+            }
+        }
+        val late = Vault(at, DriveApi(Shared.session(app)!!))
+        assertTrue("the end came while it was made", ends)
+        for (ask in listOf<() -> Any?>({ late.unlockAccount() }, { late.settingsToLook() }, { late.list(server.root) })) assertThrows(SessionEnded::class.java) { ask() }
+    }
+
+    /*
      * The server refuses the drive, and the session ends before the vault acts on it. Fails if it counts as a refusal still: the
      * copy the same person's next session starts from would go.
      */
@@ -252,11 +274,13 @@ class SessionEndTest {
         val vault = vault()
         assertTrue(vault.buildCatalogue())
         val key = "workspace:${server.userId}"
-        val (kept, forgets) = vault.mirror.document(key) to vault.mirror.forgets
+        val kept = vault.mirror.document(key)!!
+        val (forgets, refusals) = vault.mirror.forgets to vault.mirror.refusals
         assertThrows(SessionEnded::class.java) {
             vault.askingDrive(null) { vault.close(); throw com.hushos.app.data.drive.NotFound("Not found", said = true) }
         }
-        assertEquals(kept!! to forgets, vault.mirror.document(key) to vault.mirror.forgets)
+        assertEquals(kept to forgets, vault.mirror.document(key) to vault.mirror.forgets)
+        assertEquals("nor is what the next session has just read held to be older than it", refusals, vault.mirror.refusals)
     }
 
     /*

@@ -28,6 +28,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertThrows
@@ -546,6 +547,71 @@ class DriveViewModelTest {
         } finally {
             com.hushos.app.data.account.TypedPassword.finishLogin = real
         }
+    }
+
+    /*
+     * Somebody else signs in from a file picker while the server deletes this account. Fails if what they opened, or changed and
+     * didn't send yet, goes with it, or if the deleted account's vault stays open.
+     */
+    @Test
+    fun aDeletionLeavesWhatTheNextAccountHasHere() {
+        val app = RuntimeEnvironment.getApplication()
+        val held = model.currentVault!!
+        val next = Shared.session(app)!!.copy(token = "next", userId = java.util.UUID.randomUUID().toString())
+        val theirs = listOf("opened/one/Letter.pdf", "edits/two/Notes.txt").map { java.io.File(app.cacheDir, it) }
+        val real = com.hushos.app.data.account.TypedPassword.finishLogin
+        com.hushos.app.data.account.TypedPassword.finishLogin = { _, _, _ -> com.hushos.core.LoginFinish("finish", ByteArray(0), ByteArray(64), "") }
+        server.extraRoutes = { _, parts, _, _ ->
+            when (parts.takeLast(2)) {
+                listOf("delete", "start") -> 200 to org.json.JSONObject().put("attemptToken", "one").put("loginResponse", "one")
+                listOf("delete", "finish") -> {
+                    server.renewed.add(next.token)
+                    com.hushos.app.data.account.AccountStore.of(app).claim(next.userId)
+                    Shared.writeSession(app, next)
+                    for (file in theirs) { file.parentFile!!.mkdirs(); file.writeText("theirs") }
+                    200 to org.json.JSONObject().put("success", true)
+                }
+                else -> null
+            }
+        }
+        try {
+            var ended = false
+            model.deleteAccount("a password here") { ended = true }
+            eventually("deleted") { ended }
+            assertTrue(held.closed)
+            assertEquals("next", Shared.session(app)?.token)
+            assertEquals(listOf("theirs", "theirs"), theirs.map { it.takeIf(java.io.File::exists)?.readText() })
+            // With nobody signed in, what a download wrote after the wipe goes.
+            com.hushos.app.data.account.Auth.signOut(app, Shared.session(app)!!)
+            val late = theirs[0].apply { parentFile!!.mkdirs(); writeText("late") }
+            com.hushos.app.data.account.Auth.wipeLateCopies(app)
+            assertFalse(late.exists())
+        } finally {
+            com.hushos.app.data.account.TypedPassword.finishLogin = real
+        }
+    }
+
+    /*
+     * Another window closes the session's vault while this one changes the password, and the change then fails. Fails if this one
+     * stays signed in on a drive that answers nothing any more.
+     */
+    @Test
+    fun aVaultClosedDuringAFailedChangeIsOpenedAgain() {
+        val app = RuntimeEnvironment.getApplication()
+        val closed = model.currentVault!!
+        val asked = java.util.concurrent.CountDownLatch(1)
+        val answer = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path.endsWith("security/start")) { asked.countDown(); answer.await(20, java.util.concurrent.TimeUnit.SECONDS); throw java.io.IOException("dropped") } }
+        var failure: Throwable? = null
+        try {
+            model.changePassword("the old password", "a new password here") { failure = it }
+            eventually("asked") { asked.count == 0L }
+            Vault.fromShared(app)!!.close()
+            settle()
+            assertEquals("not said while the change is out", closed to Gate.SIGNED_IN, model.currentVault to model.state.value.gate)
+        } finally { answer.countDown() }
+        eventually("the change failed") { failure != null }
+        eventually("open again") { model.state.value.gate == Gate.SIGNED_IN && model.currentVault?.closed == false }
     }
 
     private fun figuresAsked() = synchronized(server.requests) { server.requests.count { "/storage" in it } }

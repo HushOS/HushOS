@@ -111,7 +111,7 @@ public struct SaveTargets: Sendable {
         await vault.hint(workspace: family.workspaceId, for: target.id)
         let children = try await vault.children(of: target.id, in: family.workspaceId)
         // The listing opened the folder's own row too: one that isn't a folder, or is in the trash, isn't saved into.
-        guard let folder = await vault.item(target.id), folder.isFolder, folder.node.trashedAt == nil else {
+        guard let folder = try await vault.heldItem(target.id), folder.isFolder, folder.node.trashedAt == nil else {
             throw DriveAPIError.notFound("This folder no longer exists.")
         }
         try requireStands()

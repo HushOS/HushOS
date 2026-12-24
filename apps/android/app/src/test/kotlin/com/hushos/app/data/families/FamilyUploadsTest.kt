@@ -372,6 +372,21 @@ class FamilyUploadsTest {
     }
 
     /*
+     * The session ends while a job gives up what others left reserved. Fails if it goes on asking for each of the rest under the
+     * session that is over.
+     */
+    @Test
+    fun aSweepOfReservationsEndsWithItsSession() {
+        repeat(2) { assertThrows(Killed::class.java) { upload(job(), UUID.randomUUID().toString()) { throw Killed() } } }
+        val left = records()
+        val vault = job()
+        server.beforeAnswer = { _, path -> if (path.endsWith("/abort")) vault.close() }
+        Reservations.settleAll(app) { id, ws -> vault.api.abortUpload(id, ws) }
+        assertEquals("only the one it had asked", 1, aborted().size)
+        assertEquals("the next session gives them up", left, records())
+    }
+
+    /*
      * #251 review: a key change the folder hasn't reached yet is looked at again every half minute, never further apart
      * however many looks it took, and half an hour after the wait began (a wait kept from an earlier run counting) the
      * upload gives up in iOS's words. Fails if the pauses grow or the give-up comes late.

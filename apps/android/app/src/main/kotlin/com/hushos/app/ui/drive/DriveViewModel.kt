@@ -2939,7 +2939,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                     }
                 },
                 {
-                    ownChange = ownChange.ended()
+                    changeFailed()
                     if (marked) com.hushos.app.data.account.RecoveryWords.settled()
                     recovery = recovery?.copy(pending = false, error = com.hushos.app.data.platform.Problems.say(it, com.hushos.app.data.platform.Problems.SERVER))
                 },
@@ -3904,7 +3904,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // feed's, every ten seconds) can arrive first and would take the app to "You've been signed out".
         ownChange = ownChange.begin()
         val keys = change { Auth.rotateKeysKit(context, asked, user.email, password, twoStep) }.getOrElse { failure ->
-            ownChange = ownChange.ended()
+            changeFailed()
             if (failure is NotAuthenticated) sessionEnded(asked) else done(false, failure)
             return@launch
         }
@@ -3964,6 +3964,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* This phone's own change that ends its session, from its request to the sign-in after (OwnChange): what mutes "You've been signed out". */
     private var ownChange = com.hushos.app.data.account.OwnChange()
+
+    /* It failed, so the session it would have ended goes on; a vault that another window closed meanwhile is looked at now (`ended`). */
+    private fun changeFailed() {
+        ownChange = ownChange.ended()
+        vault?.takeIf { it.closed }?.let(::ended)
+    }
 
     /*
      * The held words are saved and checked. After a rotation: the sign-in that waited. A second step that names
@@ -4046,7 +4052,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         ownChange = ownChange.begin()
         val changed = change { Auth.changePassword(context, asked, current, new, twoStep) }
         changed.exceptionOrNull()?.let { failure ->
-            ownChange = ownChange.ended()
+            changeFailed()
             if (failure is NotAuthenticated) sessionEnded(asked) else done(failure)
             return@launch
         }
@@ -4092,8 +4098,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         } finally {
             // Also when this screen went while the server was deleting it: the session's other vaults (Files', a job's) end with it.
             // Off the main thread, since closing waits for the family copies' lock. The copies were wiped already: what a download
-            // wrote since goes too, and none writes again.
-            if (deleted) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { ending?.close(deleteCopies = true); filesAppChanged() }
+            // wrote since goes too, and none writes again. Where somebody else signed in meanwhile, what lies there is theirs.
+            if (deleted) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                ending?.close()
+                Auth.wipeLateCopies(context)
+                filesAppChanged()
+            }
         }
         result.exceptionOrNull()?.let { failure -> if (failure is NotAuthenticated) sessionEnded(asked) else done(failure) } ?: done(null)
     }

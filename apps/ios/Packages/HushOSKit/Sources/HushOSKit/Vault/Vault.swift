@@ -1320,6 +1320,13 @@ public actor Vault {
     public func item(_ id: String) -> Opened? { opened.ref(for: id).flatMap(trustedRow) }
     /* Exactly this row, in its own workspace: never another workspace's row with the same id, nor a family's not from its ledger. */
     public func item(_ ref: NodeRef) -> Opened? { trustedRow(ref) }
+
+    /* The same for whoever takes nil for "not there": once the session is over it's an error. Asked after the look, as the end can come within it. */
+    public func heldItem(_ id: String) throws -> Opened? {
+        let held = item(id)
+        try standing()
+        return held
+    }
     public func nodeKey(_ id: String) -> Data? { isOver ? nil : nodeKeys[id] }
     /* The key of exactly this item, in its own workspace. */
     func nodeKey(of item: Opened) -> Data? { isOver ? nil : nodeKeys[item.ref] }

@@ -19,7 +19,6 @@ import com.hushos.app.data.account.succeedOwnIdentity
 import com.hushos.app.data.drive.AlreadyEnded
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.CatalogueState
-import com.hushos.app.data.drive.DecryptedCopies
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.ENVELOPE_SUITE
 import com.hushos.app.data.drive.EmptyTrashResult
@@ -700,7 +699,6 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // A job's process may start without the app's: the folders this account's device records kept as family folders
         // are family folders here too, before any sync of this process proves them again.
         seedFamilyAreas()
-        familyState.joined(this)
     }
 
     companion object {
@@ -3160,16 +3158,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * This vault's session ended (a sign-out, the account deleted, a lost session, another sign-in): no download of it
-     * writes again, and every family folder it knew is let go of. `deleteCopies` when the account's copies were wiped
-     * before this (deletion): what a download wrote between the wipe and now goes too.
+     * writes again, and every family folder it knew is let go of.
      */
-    fun close(deleteCopies: Boolean = false) {
+    fun close() {
         synchronized(familyCopiesLock) {
             // The session's end for every vault of it (the Files app's, a job's): the next vault of the session starts afresh.
             familyState.close()
             for (ws in familyAreas.keys + familyNodes.values.map { it.lowercase() } + familyEpochs.keys)
                 familyEpochs.compute(ws) { _, old -> ((old?.first ?: 0L) + 1) to FamilyWords.OPEN_AGAIN }
-            if (deleteCopies) for (folder in DecryptedCopies.FOLDERS) File(context.cacheDir, folder).deleteRecursively()
         }
         familyState.revoked()
     }
@@ -4134,7 +4130,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /* An abort of this vault's reservation, applied to the ledger: its record goes only when the answer settled it (true). */
     private fun abortReserved(uploadId: String, workspaceId: String): Boolean =
-        Reservations.aborted(context, uploadId, api.abortUpload(uploadId, workspaceId))
+        Reservations.aborted(context, uploadId, api.abortUpload(uploadId, workspaceId, afterTheEnd = true))
 
     /* A record put in with a version, and the metadata it seals. */
     private class LandingName(val sent: DriveApi.CompletedName, val metadata: NodeMetadata) {
@@ -4493,6 +4489,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
         SavedHere.note(now.node)
         return now
     }
+
+    // Last of all, once everything `letGo` touches is made: the session may end at any moment, and tells this vault from here on.
+    init { familyState.joined(this) }
 }
 
 /*

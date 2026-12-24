@@ -8,7 +8,13 @@ import Testing
  * The end of a session closes its vault, whoever still holds it: no key and no name stays in it, and every question is refused
  * with an error, never answered as if nothing were there. What waits for the same person goes on in their next session.
  */
+/* Keys and names, by what they are; written once, before anybody looks. */
+private struct Wanted: @unchecked Sendable { let all: [String: Any] }
+
 extension Vault {
+    /* The keys and names of `wanted` it still holds, looked at in its own turn: what it lets go of is written over meanwhile. */
+    fileprivate func reached(_ wanted: Wanted) -> Set<String> { OnFakeDrive.VaultCloseTests.reached(self, wanted.all) }
+
     /* What `ask` finds in the very turn the vault closes in: refused already, and nothing let go of yet. */
     fileprivate func asItCloses<T: Sendable>(_ ask: @Sendable (isolated Vault) async throws -> T) async rethrows -> T {
         close()
@@ -43,8 +49,18 @@ extension OnFakeDrive {
 
     /* What the end does by itself, soon after: nothing of `wanted` stays. */
     static func empties(_ vault: Vault, _ wanted: [String: Any], at line: SourceLocation = #_sourceLocation) async throws {
-        for _ in 0 ..< 500 where !reached(vault, wanted).isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(reached(vault, wanted) == [], sourceLocation: line)
+        let wanted = Wanted(all: wanted)
+        for _ in 0 ..< 500 {
+            if await vault.reached(wanted).isEmpty { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await vault.reached(wanted) == [], sourceLocation: line)
+    }
+
+    /* `there` in a few seconds, or the test ends here. */
+    static func come(_ there: () -> Bool, at line: SourceLocation = #_sourceLocation) async throws {
+        for _ in 0 ..< 1_000 where !there() { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(there(), "nothing was asked", sourceLocation: line)
     }
 
     /* `body` over in a few seconds, whatever the server does. */
@@ -78,7 +94,7 @@ extension OnFakeDrive {
         let f = try #require(await vault.item(server.f))
         let wanted: [String: Any] = ["the account's key": root, "the drive's key": server.workspaceKey, "a folder's key": try #require(server.currentKey(server.b)),
                                      "a file's key": try #require(server.currentKey(server.f)), "a signing key": server.identity.signingSeed, "a name": f.name]
-        #expect(Self.reached(vault, wanted) == Set(wanted.keys), "the walk sees what an open vault holds")
+        #expect(await vault.reached(Wanted(all: wanted)) == Set(wanted.keys), "the walk sees what an open vault holds")
 
         let taken = try await vault.unlockAccount()
         vault.close()
@@ -86,7 +102,7 @@ extension OnFakeDrive {
         #expect(taken == root, "a seal still running on it goes on under the real key")
         await vault.adopt(accountKey: root)
         await vault.adopt(identity: server.identity)
-        #expect(Self.reached(vault, wanted) == [], "what comes in late is kept by nobody")
+        #expect(await vault.reached(Wanted(all: wanted)) == [], "what comes in late is kept by nobody")
 
         let asked = Tally()
         server.intercept = { _, _, _ in asked.add(); return nil }
@@ -99,6 +115,7 @@ extension OnFakeDrive {
         ]
         for (what, ask) in asks { await #expect(throws: SessionOver.self, "\(what)") { try await ask() } }
         #expect(asked.count == 0, "nothing is sent under it")
+        await #expect(throws: SessionOver.self, "a row asked for as there or not") { _ = try await vault.heldItem(server.f) }
         #expect(await vault.item(server.f) == nil)
         #expect(await vault.catalogueRecents() == nil)
     }
@@ -174,7 +191,7 @@ extension OnFakeDrive {
             "a signing key": family.member.keys.signingSeed, "the family folder's key": family.rootKey, "a family file's key": family.photoKey,
             "a name": "zebra", "a shared folder": shared, "a family file": try #require(await vault.item(family.photo.ref)).name,
         ]
-        #expect(Self.reached(vault, wanted) == Set(wanted.keys), "it holds all of it before")
+        #expect(await vault.reached(Wanted(all: wanted)) == Set(wanted.keys), "it holds all of it before")
         #expect(await vault.asksHeld == 2, "the ask, and that its sender was proven")
 
         let held = await vault.whatItFiled()
@@ -184,7 +201,7 @@ extension OnFakeDrive {
         #expect(await vault.asksHeld == 0, "the ask that was cut off isn't kept either")
         #expect(await !vault.holdsShares)
         await vault.file(held)
-        #expect(Self.reached(vault, wanted) == [], "an answer that files it after that leaves nothing")
+        #expect(await vault.reached(Wanted(all: wanted)) == [], "an answer that files it after that leaves nothing")
         #expect(await vault.asksHeld == 0)
         #expect(await !vault.holdsShares)
     }
@@ -226,12 +243,32 @@ extension OnFakeDrive {
         let store = URL(string: "https://part.example/\(UUID().uuidString)")!
         let (slept, tried) = (Tally(), Tally())
         async let sent = Self.soon { try await Resumable.run(online: { true }, sleep: { _ in slept.add() }) { tried.add(); return try await api.putPart(store, data: Data("ab".utf8)) } }
-        while !NeverAnswers.addresses.withLock({ $0.contains(store) }) { try await Task.sleep(for: .milliseconds(10)) }
+        try await Self.come { NeverAnswers.addresses.withLock { $0.contains(store) } }
         _ = api.calls.end()
         let came = try await sent
         #expect(throws: SessionOver.self) { try came.get() }
         #expect(tried.count == 1 && slept.count == 0)
         await #expect(throws: SessionOver.self) { _ = try await api.putPart(store, data: Data("ab".utf8)) }
+    }
+
+    /*
+     * Another process hears that the session is over, which tells nothing in this one. Fails if a part still goes to the store,
+     * whose address was given before that.
+     */
+    @Test func noPartGoesOutOnceAnotherProcessHeardTheEnd() async throws {
+        let server = try FakeDrive()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [NeverAnswers.self]
+        let api = DriveAPI(session: server.session, configuration: configuration)
+        let store = URL(string: "https://part.example/\(UUID().uuidString)")!
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("verdicts-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try await SessionVerdicts.$home.withValue(home) {
+            SessionVerdicts.heard(401, server.session)
+            let sent = try await Self.soon { try await api.putPart(store, data: Data("ab".utf8)) }
+            #expect(throws: DriveAPIError.self) { _ = try sent.get() }
+        }
+        #expect(!NeverAnswers.addresses.withLock { $0.contains(store) })
     }
 
     /* The ended session's request gets no answer. Fails if its caller waits for it, or takes it for an answer. */
@@ -243,7 +280,7 @@ extension OnFakeDrive {
         let store = URL(string: "https://store.example/\(UUID().uuidString)")!
         async let asking = Self.soon { try await vault.api.workspace() }
         async let reading = Self.soon { try await vault.api.range(store, ByteRange(start: 0, end: 9)) }
-        while !NeverAnswers.addresses.withLock({ asked in asked.contains(store) && asked.contains { $0.path.hasSuffix("/workspace") } }) { try await Task.sleep(for: .milliseconds(10)) }
+        try await Self.come { NeverAnswers.addresses.withLock { asked in asked.contains(store) && asked.contains { $0.path.hasSuffix("/workspace") } } }
         vault.close()
         let (asked, read) = try await (asking, reading)
         #expect(throws: SessionOver.self) { _ = try asked.get() }

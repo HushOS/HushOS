@@ -1060,11 +1060,14 @@ class DriveApi(val session: Shared.Session) : RootApi {
         SaveAbortFate.UNKNOWN
     }
 
-    fun abortUpload(uploadId: String, workspaceId: String): Reservations.Abort = try {
-        // On calls of its own, which the session's end doesn't cut: a sign-out stops an upload, and nobody comes back for what it
-        // reserved. Where the server ended the session it answers 401, and the next run of the same person's asks again.
-        val own = DriveApi(session)
-        againOnce { own.send("/uploads/$uploadId/abort", JSONObject().put("workspaceId", workspaceId)) }
+    /*
+     * `afterTheEnd`: an upload's own reservation, given up as it stops. On calls of its own, which the session's end doesn't cut:
+     * a sign-out stops an upload, and nobody comes back for what it reserved. Where the server ended the session it answers 401,
+     * and the next run of the same person's asks again. A sweep over what others left ends with the session.
+     */
+    fun abortUpload(uploadId: String, workspaceId: String, afterTheEnd: Boolean = false): Reservations.Abort = try {
+        val from = if (afterTheEnd) DriveApi(session) else this
+        againOnce { from.send("/uploads/$uploadId/abort", JSONObject().put("workspaceId", workspaceId)) }
         Reservations.Abort.RELEASED
     } catch (_: NotFound) {
         Reservations.Abort.GONE

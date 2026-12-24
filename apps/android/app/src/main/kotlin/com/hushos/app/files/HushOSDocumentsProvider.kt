@@ -218,7 +218,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         if (!familyLoadQueued.compareAndSet(false, true)) return
         val load = Runnable {
             try {
-                runCatching { requireVault(); families?.load() }
+                runCatching { openVault(); families?.load() }
             } finally {
                 familyLoadQueued.set(false)
             }

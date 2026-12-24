@@ -208,7 +208,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 let opened: Opened
                 if identifier == .rootContainer {
                     _ = try await vault.listChildren(of: rootId)
-                    guard let rootItem = await vault.item(rootId) else { throw NSFileProviderError(.noSuchItem) }
+                    guard let rootItem = try await vault.heldItem(rootId) else { throw NSFileProviderError(.noSuchItem) }
                     opened = rootItem
                 } else {
                     opened = try await vault.resolve(identifier.rawValue)

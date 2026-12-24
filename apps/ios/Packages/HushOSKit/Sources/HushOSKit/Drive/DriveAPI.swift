@@ -185,15 +185,19 @@ public final class DriveAPI: Sendable {
         return nil
     }
 
+    /* Nothing goes out under a session that is over or suspended, whichever process heard so (SessionVerdicts). */
+    private func sessionStands() throws {
+        try calls.standing()
+        guard !SessionVerdicts.isOut(session) else { throw DriveAPIError.notAuthenticated(session: session.tag) }
+    }
+
     /*
      * Every Drive write, right before it is sent: the vault's final gate (a family folder proven, or a
      * guard owed, since the write decided how to write). An abort, a look or a question about copies (photo
      * backup) writes nothing, and goes; the group routes are the families' own.
      */
     private func gate(_ request: URLRequest) async throws {
-        try calls.standing()
-        // Nothing goes out under a session that is over or suspended, whichever process heard so (SessionVerdicts).
-        guard !SessionVerdicts.isOut(session) else { throw DriveAPIError.notAuthenticated(session: session.tag) }
+        try sessionStands()
         guard let method = request.httpMethod, method != "GET", let url = request.url, url.path.contains("/api/drive/"),
               !["abort", "look", "reports"].contains(url.lastPathComponent), !url.path.hasSuffix("/copies/check"), let workspaceId = Self.workspace(of: request) else { return }
         try await writeGate.check(workspaceId)
@@ -736,7 +740,8 @@ public final class DriveAPI: Sendable {
         request.timeoutInterval = 300
         let response: URLResponse
         // As `answer`: none is sent once the session is over, and one on its way then stops the upload, tried again by nobody.
-        try calls.standing()
+        // Its address was given for a while, so the store would take it all the same.
+        try sessionStands()
         do {
             (_, response) = try await http.upload(for: request, from: data, delegate: calls)
         } catch {

@@ -200,10 +200,14 @@ class ProviderFamiliesTest {
     @Test
     fun theSessionsEndLetsGoOfFilesVault() {
         val provider = provider()
+        fun held(field: String) = HushOSDocumentsProvider::class.java.getDeclaredField(field).apply { isAccessible = true }.get(provider)
+        // On a thread of its own, as Files loads the families: one that stays when the session doesn't.
+        val keeps = ArrayList<Any?>()
+        provider.runFamilyLoad = { load -> Thread { load.run(); keeps += (held("served") as ThreadLocal<*>).get() }.apply { start(); join() } }
         familyRoots(provider)
+        assertEquals("the loading thread keeps the vault", listOf<Any?>(null), keeps.distinct())
         fun shown() = rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
         assertEquals(listOf(file), shown())
-        fun held(field: String) = HushOSDocumentsProvider::class.java.getDeclaredField(field).apply { isAccessible = true }.get(provider)
         val first = held("vault") as Vault
         Vault.fromShared(app)!!.close()
         assertTrue("one session, whoever made the vault", first.closed)
