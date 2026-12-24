@@ -45,7 +45,7 @@ public struct PhotoGoing: Sendable, Equatable {
 enum PhotoKept: Equatable, Sendable {
     case thrownAway
     /* `print`: of the bytes that are there, as the phone's list has it. */
-    case there(pair: String?, print: String)
+    case there(pair: String?, print: String, copy: PhotoCopy)
 }
 
 /*
@@ -170,6 +170,10 @@ public actor PhotoFinder {
      * `compareAll`: read every photo again though nothing seems to have changed: when the library no longer says what changed,
      * and once a month where its marks prove little. `large`: those that may be too large to be copied, whose parts are hashed as
      * well. With `later` none of them is read: they wait, for reading them all could take longer than the app is given.
+     *
+     * One that is to be read again goes without its mark until it is settled, so that one that can't be read now, or an edit that
+     * can't be sent, stays due for the next look. A large video keeps it until it was read or can't be: read so far it is due where
+     * the month's reading left off, which goes on only while the phone charges.
      */
     public func find(_ photos: [PhotoRef], compareAll: Bool = false, large: [PickedPhoto] = [], later: Bool = false) async throws -> [PhotoFound] {
         let large = Dictionary(large.map { ($0.photo, $0) }) { first, _ in first }
@@ -180,6 +184,13 @@ public actor PhotoFinder {
         unheard = false
         var found: [PhotoRef: PhotoFound] = [:]
         var read: [(PhotoRef, ListedPhoto?, Reading)] = []
+        func due(_ photo: PhotoRef) throws {
+            try mirror.changePhoto(photo, at: place, era: era, gate: list.gate) { row in
+                guard var row else { return nil }
+                row.sent.mark = nil
+                return row
+            }
+        }
         for photo in photos {
             try Task.checkCancellation()
             let listed = try mirror.photo(photo, at: place)
@@ -187,13 +198,8 @@ public actor PhotoFinder {
             case .leave: found[photo] = .settled(photo)
             case .hidden: found[photo] = .hidden(photo)
             default:
-                // Without its mark until it is settled: one that can't be read now, or an edit that can't be sent, stays due for the next look.
                 if compareAll {
-                    try mirror.changePhoto(photo, at: place, era: era, gate: list.gate) { row in
-                        guard var row else { return nil }
-                        row.sent.mark = nil
-                        return row
-                    }
+                    if large[photo] == nil { try due(photo) }
                     begun[photo] = nil
                 }
                 if later, large[photo] != nil {
@@ -201,13 +207,14 @@ public actor PhotoFinder {
                     continue
                 }
                 let reading: Reading
-                do { if !compareAll, let held = await held(photo, whole: whole, era) { reading = held } else { reading = try await self.read(photo, whole: whole, large: large[photo]) } } catch is NoSuchPhoto {
+                do { if let held = await held(photo, whole: whole, era) { reading = held } else { reading = try await self.read(photo, whole: whole, large: large[photo]) } } catch is NoSuchPhoto {
                     found[photo] = .gone(photo)
                     continue
                 } catch {
                     try Task.checkCancellation()
                     if error is CancellationError || error is PhotosClosed { throw error }
                     // The phone couldn't read it now: that says nothing of what it is.
+                    if compareAll { try due(photo) }
                     found[photo] = .waits(photo)
                     continue
                 }
@@ -227,6 +234,7 @@ public actor PhotoFinder {
                 for (photo, _, _) in read { found[photo] = .waits(photo) }
             }
             for (photo, _, reading) in read {
+                if compareAll, !unheard { if case .settled = found[photo] {} else { try due(photo) } }
                 let again = switch found[photo] {
                 case .compares: true
                 // A large video that couldn't go now isn't read again for the next look.
@@ -403,12 +411,23 @@ public actor PhotoFinder {
             switch said[row.copy]?.state {
             // Out of a folder others can open somebody else may have taken it. It isn't sent again either.
             case "trashed", "gone": kept[photo] = .thrownAway
-            case "there": kept[photo] = .there(pair: await vault.photoPair(row.copy, in: place), print: row.sent.fingerprint ?? "")
+            case "there": kept[photo] = .there(pair: await vault.photoPair(row.copy, in: place), print: row.sent.fingerprint ?? "", copy: row.copy)
             default: break
             }
         }
         _ = try await judge(rows.filter { if case .there = kept[$0.0] { false } else { true } }, said)
         return kept
+    }
+
+    /* Which of these pictures are in HushOS, and which the person threw away there. Nothing of one nobody knows of now. */
+    func there(_ pictures: Set<PhotoCopy>) async throws -> [PhotoCopy: Bool] {
+        try await answers(pictures).compactMapValues {
+            switch $0.state {
+            case "there": true
+            case "trashed", "gone": false
+            default: nil
+            }
+        }
     }
 
     /* The next look reads it, whatever the library's mark says. */

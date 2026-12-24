@@ -15,7 +15,7 @@ public struct PhotoTarget: Hashable, Sendable {
 }
 
 /* A file in HushOS at the version this phone knows. */
-public struct PhotoCopy: Hashable, Sendable {
+public struct PhotoCopy: Hashable, Codable, Sendable {
     public let id: String
     public let versionId: String
     public init(id: String, versionId: String) {
@@ -40,7 +40,8 @@ struct ListedPhoto: Equatable {
  *
  * `half`: which one of a Live Photo it is. `other`: the upload of its other half, for as long as they wait for each other: the
  * picture until it is a file, the video until the picture is one. A row whose other one isn't here any more is let go of. None
- * where HushOS had the other half already. `noVideo`: a Live Photo that goes without one, since Photos holds none of it.
+ * where HushOS had the other half already. `beside`: the picture in HushOS that a video goes with; it is asked for before the
+ * video becomes a file. `noVideo`: a Live Photo that goes without one, since Photos holds none of it.
  *
  * `choice`: of its folder, as its run began (`Mirror.photosChoice`). `large`: of a large video, for as long as not every part of
  * it is at the server.
@@ -53,6 +54,7 @@ struct WaitingBackup: Codable, Sendable {
     var left: Bool? = nil
     var half: PhotoHalf.Part? = nil
     var other: String? = nil
+    var beside: PhotoCopy? = nil
     var noVideo: Bool? = nil
     var choice = 0
     var large: LargeWaiting? = nil
@@ -66,11 +68,11 @@ struct WaitingBackup: Codable, Sendable {
  * `source`: of its library (`PhotoLibrary.source`), since another one can't say that it is gone. `etags`: of the parts that are at
  * the server, from the first on. `wave`: how many after those were given to the system.
  */
-struct LargeWaiting: Codable, Sendable {
+struct LargeWaiting: Codable, Equatable, Sendable {
     let parts: Data
     let id: String
     let era: String
-    let mark: String?
+    var mark: String?
     let blanked: Bool
     let source: String
     var etags: [String] = []

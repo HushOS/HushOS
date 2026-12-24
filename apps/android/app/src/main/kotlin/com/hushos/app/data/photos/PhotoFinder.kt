@@ -139,6 +139,10 @@ class PhotoFinder internal constructor(
      * library no longer says what changed. `large`: those that may be too large to be sent in one go, with their length as the
      * library says it, whose parts are hashed as well. With `later` none of them is read: they wait, for reading them all could
      * take longer than the app is given. `check`: throws to stop.
+     *
+     * One that is to be read again goes without its mark until it is settled, so that one that can't be read now, or an edit that
+     * can't be sent, stays due for the next look. A large video keeps it until it was read or can't be: read so far it is due
+     * where the month's reading left off, which goes on only while the phone charges.
      */
     fun find(photos: List<PhotoRef>, compareAll: Boolean = false, large: Map<PhotoRef, Long?> = emptyMap(), later: Boolean = false, check: () -> Unit = {}): List<PhotoFound> {
         // Asked at every look, also of a finder that is kept: marks that began again mean nothing.
@@ -148,6 +152,7 @@ class PhotoFinder internal constructor(
         unheard = false
         val found = LinkedHashMap<PhotoRef, PhotoFound>()
         val read = ArrayList<Triple<PhotoRef, ListedPhoto?, Reading>>()
+        fun due(photo: PhotoRef) = list.change(place, photo, era) { row -> row?.let { it.copy(sent = it.sent.copy(mark = null)) } }
         for (photo in photos) {
             check()
             val listed = list.of(place, photo)
@@ -155,9 +160,8 @@ class PhotoFinder internal constructor(
                 PhotoStep.LEAVE -> found[photo] = PhotoFound.Settled(photo)
                 PhotoStep.HIDDEN -> found[photo] = PhotoFound.Hidden(photo)
                 else -> try {
-                    // Without its mark until it is settled: one that can't be read now, or an edit that can't be sent, stays due for the next look.
                     if (compareAll) {
-                        list.change(place, photo, era) { row -> row?.let { it.copy(sent = it.sent.copy(mark = null)) } }
+                        if (photo !in large) due(photo)
                         forget(photo)
                     }
                     if (later && photo in large) { found[photo] = PhotoFound.Waits(photo); continue }
@@ -169,6 +173,7 @@ class PhotoFinder internal constructor(
                     found[photo] = PhotoFound.Gone(photo)
                 } catch (_: IOException) {
                     // The phone couldn't read it now: that says nothing of what it is.
+                    if (compareAll) due(photo)
                     found[photo] = PhotoFound.Waits(photo)
                 }
             }
@@ -181,6 +186,7 @@ class PhotoFinder internal constructor(
             if (there == null) { unheard = true; read.forEach { found[it.first] = PhotoFound.Waits(it.first) } } else decide(read, there, found, era, check)
             for ((photo, _, reading) in read) {
                 val its = found[photo]
+                if (compareAll && there != null && its !is PhotoFound.Settled) due(photo)
                 // A large video that couldn't go now isn't read again for the next look.
                 val again = its is PhotoFound.Compares || its is PhotoFound.Goes && reading.parts != null && backupIsLarge(reading.size.toULong())
                 if (again) begun[photo] = era to reading else begun.remove(photo)

@@ -123,6 +123,8 @@ class BackupRun internal constructor(
     /* Whether the large videos go now: they may take days, so every other photo of a round goes before them. */
     private var larges = false
     private var newer: () -> Boolean = { false }
+    /* Of this round, what may be too large to be sent in one go. */
+    private var videos = emptyList<PickedPhoto>()
     /* Missed one after another, by the photo or the store. */
     private var failed = 0
     /* The server was asked to let go of one and didn't. */
@@ -177,8 +179,9 @@ class BackupRun internal constructor(
             val listed = all.mapTo(HashSet()) { it.photo }
             for (photo in stands.keys.filter { it !in listed }) stand(photo, null)
             // Of another picked folder nothing is known here.
-            for (one in largeHere()) if (one.large!!.photo !in listed) letGo(one)
+            for (one in largeHere()) if (one.large!!.source == library.source && one.large.photo !in listed) letGo(one)
             larges = false
+            videos = all.filter(::isLarge)
             /*
              * False when new ones came. Once the large videos go, each has a turn of its own: read, begun and sent before the
              * next is read, so a run that is cut short got one of them further. Those first that are partly there: the server
@@ -194,11 +197,13 @@ class BackupRun internal constructor(
             }
             fun standing(vararg where: BackupStands) = all.filter { stands[it.photo] in where }
             if (!step(all)) continue
-            if (!readAgain(all) { step(it, compareAll = true) }) continue
+            if (!readAgain(all.filterNot(::isLarge), library.source, AT_ONCE) { step(it, compareAll = true) }) continue
             // Once more: the second of a photo the library has twice is there by now, and the copies that held the phone's room are gone.
             // The large videos go only now.
             larges = true
             if (!step(standing(BackupStands.WAITS, BackupStands.NO_ROOM))) continue
+            // Each of them read and dealt with before the month's reading moves on: a run may end within a single one.
+            if (!readAgain(videos, "${library.source} large", 1) { step(it, compareAll = true) }) continue
             // A look reads only so much. As long as one gets through a file, there may be another to do.
             var again = false
             while (standing(BackupStands.COMPARES).isNotEmpty()) {
@@ -233,20 +238,20 @@ class BackupRun internal constructor(
 
     /*
      * Every photo is read again once a month, while the phone charges, where an edit can keep the mark (a picked folder's size and
-     * date). It goes on where the last run left off. False when new ones came.
+     * date). It goes on where the last run left off, for each series `of` them by itself, so many at once. False when new ones came.
      */
-    private fun readAgain(all: List<PickedPhoto>, step: (List<PickedPhoto>) -> Boolean): Boolean {
+    private fun readAgain(all: List<PickedPhoto>, of: String, atOnce: Int, step: (List<PickedPhoto>) -> Boolean): Boolean {
         if (library.exact) return true
-        val (ended, upTo) = list.reading(target, library.source) ?: return true.also { list.keepReading(target, library.source, now(), null) }
+        val (ended, upTo) = list.reading(target, of) ?: return true.also { list.keepReading(target, of, now(), null) }
         if (upTo == null && now() - ended < MONTH_MS) return true
         fun name(one: PickedPhoto) = "${one.photo.id} ${one.photo.role}"
-        for (some in all.filter { upTo == null || name(it) > upTo }.sortedBy(::name).chunked(AT_ONCE)) {
+        for (some in all.filter { upTo == null || name(it) > upTo }.sortedBy(::name).chunked(atOnce)) {
             if (!phone.charging) return true
             val more = step(some)
-            list.keepReading(target, library.source, ended, name(some.last()))
+            list.keepReading(target, of, ended, name(some.last()))
             if (!more) return false
         }
-        list.keepReading(target, library.source, now(), null)
+        list.keepReading(target, of, now(), null)
         return true
     }
 
@@ -268,7 +273,8 @@ class BackupRun internal constructor(
             when (found) {
                 is PhotoFound.Goes -> if (list.keyed(found.fingerprint) != row.print) letGo(row)
                 is PhotoFound.Settled, is PhotoFound.Gone -> letGo(row)
-                else -> {}
+                // Read again and undecided, or it couldn't be: what was read as it was begun doesn't speak for it any more.
+                else -> if (compareAll) list.wait(row.copy(large = row.large!!.copy(mark = null)))
             }
         }
         for (found in all) when (found) {
@@ -311,8 +317,8 @@ class BackupRun internal constructor(
         val urls = HashMap<Int, String>()
         var row = vault.largeBackups().firstOrNull { here(it) && it.print == list.keyed(one.fingerprint) }
         try {
-            // Begun as another of the same bytes, which the library has twice, or another picked folder.
-            row?.large?.let { its -> if (its.photo != one.photo || its.source != library.source) row = row?.copy(large = large(its.parts))?.also(list::wait) }
+            // Begun as another of the same bytes, which the library has twice, or read again since.
+            row?.large?.let { its -> large(its.parts).let { now -> if (now != its) row = row?.copy(large = now)?.also(list::wait) } }
             if (row == null) {
                 // What was read of it was for one that was let go of: the next look reads its parts.
                 val parts = one.parts ?: return finder().forget(one.photo)
@@ -362,7 +368,8 @@ class BackupRun internal constructor(
     private fun named(one: PhotoFound.Goes, photo: PickedPhoto): String {
         var name = photo.name
         if (one.step == PhotoStep.EDITED) {
-            if (!named) names += namesThere()
+            // Those that wait for a turn of their own, too.
+            if (!named) names += namesThere() + videos.filter { stands[it.photo] != BackupStands.IN_HUSHOS }.map { it.name }
             named = true
             name = editedName(name, names)
             names += name
@@ -456,8 +463,8 @@ class BackupRun internal constructor(
 
     private fun here(one: BackupPlace) = one.space.equals(place.space, ignoreCase = true) && one.folder.equals(place.folder, ignoreCase = true)
     private fun here(one: BackupSent) = one.space == place.space.lowercase() && one.folder == place.folder.lowercase()
-    /* The large videos of this library that are partly there. */
-    private fun largeHere() = vault.largeBackups().filter { here(it) && it.large!!.source == library.source }
+    /* The large videos that are partly there. */
+    private fun largeHere() = vault.largeBackups().filter(::here)
 
     /*
      * Once one question went unanswered no other is asked in this run: each would wait out its time, and there may be fifty. They
