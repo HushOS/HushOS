@@ -29,8 +29,8 @@ fn step(listed: Option<PhotoSent>, read: PhotoRead, matched: bool) -> PhotoStep 
     photo_compare(listed, read, matched).step
 }
 /// What was compared is in HushOS.
-fn landed(compared: PhotoCompared, as_read: bool, listed: Option<PhotoSent>) -> PhotoSent {
-    photo_landed(compared.list.unwrap(), compared.place_only, as_read, listed)
+fn landed(compared: PhotoCompared, listed: Option<PhotoSent>) -> PhotoSent {
+    photo_landed(compared.list.unwrap(), compared.place_only, listed)
 }
 fn said(copies: &[(&str, bool)]) -> Vec<CopySaid> {
     copies.iter().map(|&(state, placed)| CopySaid { state: state.into(), placed }).collect()
@@ -64,7 +64,7 @@ enum Meanwhile {
     /// Half of the old bytes and half of the new ones.
     EditInside,
     EditAfter,
-    /// Read in peace, and other bytes by the time it goes up.
+    /// Read in peace, and other bytes by the time it is taken to go up: it isn't sent.
     EditSending,
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -81,8 +81,6 @@ struct File {
     picture: u8,
     /// The place it says, or 0.
     place: u8,
-    /// Its fingerprint is sealed with it.
-    sealed: bool,
     /// Sent by the backup while the phone showed places.
     whole: bool,
     link: bool,
@@ -113,8 +111,7 @@ fn bytes(picture: u8, place: u8) -> String {
 }
 impl World {
     fn new(marks: Marks, place: u8, by_hand: Option<u8>) -> Self {
-        let by_hand =
-            by_hand.map(|place| File { picture: 0, place, sealed: true, whole: false, link: false });
+        let by_hand = by_hand.map(|place| File { picture: 0, place, whole: false, link: false });
         World {
             marks,
             picture: 0,
@@ -228,14 +225,14 @@ impl World {
         self.torn = moved.then_some(began);
         let exact = self.marks == Marks::Exact;
         let read = PhotoRead { before, after, exact, fingerprint: fingerprint.clone(), whole };
-        // A sealed fingerprint is of all the bytes that file has.
-        let same = |file: &File| file.sealed && bytes(file.picture, file.place) == fingerprint;
+        // Its fingerprint is of all the bytes the file has.
+        let same = |file: &File| bytes(file.picture, file.place) == fingerprint;
         let mut compared = photo_compare(self.listed.clone(), read.clone(), self.files.iter().any(same));
         if compared.step == PhotoStep::Ask {
             assert!(!moved, "asks about a reading the photo changed under: {self:?}");
             // The folder is the person's own, so a copy with a link doesn't count.
             if let Some(copy) = self.files.iter().position(|file| same(file) && !file.link) {
-                let list = landed(compared, true, self.listed.take());
+                let list = landed(compared, self.listed.take());
                 (self.at, self.listed, self.still) = (Some(copy), Some(list), true);
                 self.is_there(picture, if whole { self.place } else { place });
                 return PhotoStep::Ask;
@@ -262,18 +259,18 @@ impl World {
         assert!(whole || !had_whole, "a blanked copy of what was sent whole: {self:?}");
         assert!(!self.files.iter().any(|file| same(file) && !file.link), "the same bytes twice: {self:?}");
         assert!(!exact || !self.still, "sent again though nothing happened: {self:?}");
-        let mut file = File { picture, place, sealed: true, whole, link: false };
+        if meanwhile == Meanwhile::EditSending {
+            self.edit();
+            self.still = false;
+            return step;
+        }
+        let mut file = File { picture, place, whole, link: false };
         if meanwhile == Meanwhile::EditInside {
             // Neither picture.
             file.picture = 9;
         }
-        let as_read = meanwhile != Meanwhile::EditSending;
-        if !as_read {
-            self.edit();
-            (file.picture, file.sealed) = (self.picture, false);
-        }
-        self.still = as_read;
-        let list = landed(compared, as_read, self.listed.take());
+        self.still = true;
+        let list = landed(compared, self.listed.take());
         self.uploads += 1;
         // Beside whatever is there: nothing else becomes of a file.
         self.at = Some(self.files.len());
@@ -582,19 +579,13 @@ fn a_loss_is_said_until_the_same_bytes_are_back() {
         let edited = with(edit.list.clone(), |sent| sent.lost = Some(loss));
         let next = photo_compare(edited, read("9", "c", true), false).list.unwrap().owed;
         assert_eq!(next.iter().map(|owed| &owed.fingerprint[..]).collect::<Vec<_>>(), ["a", "b"]);
-        let there = Some(landed(edit, true, None));
+        let there = Some(landed(edit, None));
         assert_eq!(photo_compare(there.clone(), read("9", "b", true), false).list.unwrap().owed, owed);
         // The edit undone: the original goes up once more, and is back with that.
         let undone = photo_compare(there, read("9", "a", true), false);
         assert_eq!(undone.step, PhotoStep::Edited);
-        assert_eq!(landed(undone.clone(), true, None).owed, vec![]);
-        // Unless the photo changed on its way: nobody knows what is there.
-        assert_eq!(landed(undone, false, None).owed, owed);
+        assert_eq!(landed(undone, None).owed, vec![]);
     }
-    assert_eq!(
-        photo_landed(sent(Some("8"), Some("b"), false).unwrap(), false, false, None).fingerprint,
-        None
-    );
 }
 
 /// What others took away isn't put back by itself, neither as it is nor because its place is shown again.
@@ -637,38 +628,26 @@ fn a_loss_found_while_an_edit_goes_up_is_kept() {
     let edit = photo_compare(was.clone(), read("8", "b", true), false);
     let missing = with(was, |sent| sent.lost = Some(PhotoLoss::Missing));
     let owed = vec![PhotoOwed { fingerprint: "a".into(), loss: PhotoLoss::Missing }];
-    for as_read in [false, true] {
-        assert_eq!(landed(edit.clone(), as_read, missing.clone()).owed, owed);
-    }
+    assert_eq!(landed(edit, missing).owed, owed);
     let blanked = with(sent(Some("7"), Some("a blanked"), true), |sent| sent.lost = Some(PhotoLoss::Missing));
     let whole = photo_compare(blanked.clone(), read("7", "a", true), false);
     assert_eq!(whole.step, PhotoStep::Send);
-    assert_eq!(landed(whole, true, blanked).owed, vec![]);
+    assert_eq!(landed(whole, blanked).owed, vec![]);
 }
 
-/// A lost original goes up again, and the photo is edited on the way: nobody knows what went. Or a picked folder's file is
-/// edited, which keeps its mark, and the original is found lost meanwhile. Fails if the phone then says nothing is missing.
+/// A picked folder's file is edited, which keeps its mark, and the original is found lost meanwhile. Fails if the phone then
+/// says nothing is missing.
 #[test]
 fn an_equal_mark_does_not_bring_a_lost_one_back() {
     let owed = vec![PhotoOwed { fingerprint: "a".into(), loss: PhotoLoss::Missing }];
     let missing = || with(sent(Some("7"), Some("a"), false), |sent| sent.lost = Some(PhotoLoss::Missing));
-    let repair = photo_compare(missing(), read("7", "a", true), false);
-    assert_eq!(repair.step, PhotoStep::Send);
-    let there = landed(repair, false, missing());
-    assert_eq!((&there.fingerprint, &there.owed), (&None, &owed));
-    // The edit that went is found out at the next look, and the original is still owed.
-    let next = photo_compare(Some(there), read("7", "b", true), false).list.unwrap();
-    assert_eq!(next.owed, owed);
     let edit = photo_compare(sent(Some("7"), Some("a"), false), read("7", "b", true), false);
-    assert_eq!(landed(edit, true, missing()).owed, owed);
-    // Its blanked copy was the one that was lost, and nobody knows what went in its place.
+    assert_eq!(landed(edit, missing()).owed, owed);
+    // Or its blanked copy was the one that was lost: other bytes under the same size and date may be another picture.
     let blanked = || with(sent(Some("7"), Some("a's"), true), |sent| sent.lost = Some(PhotoLoss::Missing));
-    let whole = photo_compare(blanked(), read("7", "a", true), false);
-    assert_eq!(landed(whole, false, blanked()).owed.len(), 1);
-    // Or it is a picked folder's, and other bytes under the same size and date may be another picture.
     let edit = photo_compare(blanked(), PhotoRead { exact: false, ..read("7", "b", true) }, false);
     assert_eq!(edit.step, PhotoStep::Edited);
-    assert_eq!(landed(edit, true, blanked()).owed.len(), 1);
+    assert_eq!(landed(edit, blanked()).owed.len(), 1);
 }
 
 /// The month's question found the original again while the edit that owed it was on its way. Fails if the landing writes down
@@ -678,5 +657,5 @@ fn what_is_back_by_the_time_an_edit_lands_is_owed_no_more() {
     let missing = with(sent(Some("7"), Some("a"), false), |sent| sent.lost = Some(PhotoLoss::Missing));
     let edit = photo_compare(missing, read("8", "b", true), false);
     assert_eq!(edit.list.as_ref().unwrap().owed.len(), 1);
-    assert_eq!(landed(edit, true, sent(Some("7"), Some("a"), false)).owed, vec![]);
+    assert_eq!(landed(edit, sent(Some("7"), Some("a"), false)).owed, vec![]);
 }

@@ -91,6 +91,7 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
 | `data/drive/KeptReadable.kt`                               | What an earlier HushOS kept readable: opening it by its entry, and sealing it                         |
 | `data/photos/PhotoFinder.kt`, `data/photos/PhotoList.kt`   | Which photos still have to go up, and this phone's list of what it sent; nothing calls it yet         |
 | `data/vault/BackupUploads.kt`                              | Photos sent in batches, held to who may open the folder; nothing calls it yet                         |
+| `data/photos/BackupRun.kt`                                 | One run of photo backup to one folder, from the first look to the last photo; nothing starts it yet   |
 | `data/photos/PickedFolder.kt`                              | The photos in a folder picked with Android’s own picker, without a permission; nothing calls it yet   |
 | `data/drive/FamilyKeeps.kt`                                | Keep on this phone for family folders: the job, and what a folder's feed says of a kept copy          |
 | `data/drive/KeptRemovals.kt`                               | What must leave the phone of a family's kept copies, on disk until it has                             |
@@ -938,7 +939,8 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
     - A 409 "finishing", a 5xx or no answer leave the record.
 - Only `Reservations.settled` removes a record.
     - A failure, a key-change look, `endFamily`, a job's own removal, a cancel, a sweep and a process dying all leave it.
-- A backup photo whose bytes are all sent goes from the ledger to the photos' own list (`PhotoList.wait`, `photos_waiting`), written first. `settleAll` asks that list before it lets go of anything, and lets go of nothing where it can't be read. One that is let go of after all is back in the ledger before it leaves that list (`dropBackup`).
+- A backup photo whose bytes are all sent goes from the ledger to the photos' own list (`PhotoList.wait`, `photos_waiting`), written first. `settleAll` asks that list before it lets go of anything, and lets go of nothing where it can't be read. One that is let go of after all is first marked `left` on its row, so nothing finishes it from then on (`keptBackups`; what still has to be asked about is `leftBackups`), and is back in the ledger before it leaves that list (`dropBackup`).
+- Where this phone backs up to stands in its kept `backup:<user>` document alone, and `Backup.kept()` reads it from the disk each time: the app has several vaults, and one that remembered an old choice would write it back into the record. `choose` writes it in the same turn as the record (`WRITING`).
     - A row holds the photo's own key and name, sealed for this account (`waitingPhotoSeal`). One whose folder's keys changed is given new ones from that (`attach-batch`), as a new file of the same version and bytes, whose id is on the list before the server is asked.
 - AccountStore wipes the ledger only with the account (`Reservations.wipe`, under the ledger's lock).
     - The wipe moves the ledger's generation: a vault made before it adds nothing after.

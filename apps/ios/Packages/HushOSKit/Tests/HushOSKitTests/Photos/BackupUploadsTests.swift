@@ -77,7 +77,7 @@ extension OnFakeDrive {
         /* The list the app keeps of those that wait, by their uploads. */
         nonisolated(unsafe) var kept: [String: BackupSent] = [:]
         func finish(_ photos: [BackupSent], _ audience: [String] = [], by other: Vault? = nil) async throws -> [BackupEnd] {
-            try await (other ?? vault).finishBackup(photos, audience: audience) { kept[$0.upload.id] = $0 }
+            try await (other ?? vault).finishBackup(photos, audience: { audience }) { kept[$0.upload.id] = $0 }
         }
         /* Another device changed the folder's keys. `heard`: this phone knows. */
         func keysChange(heard: Bool = true) async throws {
@@ -336,7 +336,10 @@ extension OnFakeDrive {
         let parts = here.folder.appendingPathComponent("parts")
         let sealing = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await here.vault.sealBackup(begun, into: parts)
+            do { return try await here.vault.sealBackup(begun, into: parts) } catch {
+                #expect(await here.vault.dropBackup(begun.upload))
+                throw error
+            }
         }
         await #expect(throws: CancellationError.self) { try await sealing.value }
         #expect(here.routes.held.isEmpty)
@@ -402,7 +405,7 @@ extension OnFakeDrive {
         if when == "keep" { try await here.keysChange() }
         await #expect(throws: SessionOver.self) {
             if when == "begin-batch" { _ = try await here.begin([more]) } else {
-                _ = try await here.vault.finishBackup(photos, audience: []) { _ in if when == "keep" { here.vault.close() } }
+                _ = try await here.vault.finishBackup(photos, audience: { [] }) { _ in if when == "keep" { here.vault.close() } }
             }
         }
         #expect(here.routes.count("attach-batch") == 0)
@@ -418,14 +421,67 @@ extension OnFakeDrive {
         #expect(try await here.begin([here.photo("one")]).map(Self.why) == [.again])
     }
 
-    /* The photo is edited as it goes up. Fails if what the record says isn't what is sent, or if room is held for it. */
-    @Test func aPhotoThatChangesOnTheWayIsLetGoOf() async throws {
+    /* The photo is edited as it goes up. Fails if other bytes are sent than its record speaks of. */
+    @Test func aPhotoThatChangesOnTheWayIsNotSealed() async throws {
         let here = try await Here()
         let photo = try here.photo("as it was")
         let begun = try await here.begin([photo])[0]
         try Data("as it is!".utf8).write(to: photo.url)
         await #expect(throws: SourceChanged.self) { try await here.send(begun) }
-        #expect(here.routes.held.isEmpty && here.server.begins.count == 1)
+        #expect(here.server.begins.count == 1 && here.server.stored.isEmpty)
+    }
+
+    /* A sign-out while a long video is sealed. Fails if the caller is given it all the same, and hands it to the system. */
+    @Test func aSessionThatEndsWhileSealingGivesNothing() async throws {
+        let here = try await Here()
+        let url = here.folder.appendingPathComponent("video"), parts = here.folder.appendingPathComponent("parts")
+        try Data(count: 64 << 20).write(to: url)
+        guard case .ready(let begun) = try await here.begin([BackupFile(url: url, name: "MOV_1.MOV", mime: "video/quicktime")])[0] else { Issue.record("not begun"); return }
+        #expect(begun.upload.partCount >= 8)
+        // Once the first part is there, with all the others still to come.
+        let vault = here.vault, first = parts.appendingPathComponent("part-1").path
+        DispatchQueue.global(qos: .userInitiated).async {
+            let end = Date(timeIntervalSinceNow: 30)
+            while !FileManager.default.fileExists(atPath: first), Date() < end { usleep(200) }
+            vault.close()
+        }
+        await #expect(throws: SessionOver.self) { try await vault.sealBackup(begun, into: parts) }
+    }
+
+    enum Finishing: CaseIterable { case answered, unanswered, rekeyed }
+
+    /*
+     * The person turns backup off while more photos than one request takes become files. Fails if one more request goes out: the
+     * next fifty, the same fifty once more because no answer came, or the ones that need new keys. And if the caller doesn't hear
+     * of the first fifty, which are files.
+     */
+    @Test(arguments: Finishing.allCases) func whoMayOpenItIsAskedBeforeEachRequest(how: Finishing) async throws {
+        let here = try await Here()
+        let before = here.there.count
+        var photos: [BackupSent] = []
+        for one in try await here.begin((1 ... 51).map { try here.photo("photo \($0)") }) { photos.append(try await here.send(one)) }
+        if how == .rekeyed { try await here.keysChange() }
+        if how == .unanswered { here.routes.instead = { step, _ in step == "complete-batch" ? (503, ["message": "Down."]) : nil } }
+        nonisolated(unsafe) var (asked, landed) = (0, 0)
+        await #expect(throws: CocoaError.self) {
+            try await here.vault.finishBackup(photos, audience: {
+                asked += 1
+                if asked > 1 { throw CocoaError(.userCancelled) }
+                return []
+            }, ended: { if case .landed = $1 { landed += 1 } }) { _ in }
+        }
+        #expect(here.routes.count("complete-batch") == 1 && here.routes.count("attach-batch") == 0)
+        #expect(landed == (how == .answered ? 50 : 0) && here.there.count == before + landed)
+    }
+
+    /* A sign-out before it is sealed. Fails if a long video is still written to the phone, for nobody. */
+    @Test func nothingIsSealedAfterTheSession() async throws {
+        let here = try await Here()
+        guard case .ready(let begun) = try await here.begin([here.photo("one")])[0] else { Issue.record("not begun"); return }
+        let parts = here.folder.appendingPathComponent("parts")
+        here.vault.close()
+        await #expect(throws: SessionOver.self) { try await here.vault.sealBackup(begun, into: parts) }
+        #expect(!FileManager.default.fileExists(atPath: parts.path))
     }
 
     /*
@@ -498,10 +554,10 @@ extension OnFakeDrive {
         let before = here.there
         let photos = try await here.sent(here.photo("one"), here.photo("two"))
         try await here.keysChange()
-        await #expect(throws: CancellationError.self) { try await here.vault.finishBackup(photos, audience: []) { _ in throw CancellationError() } }
+        await #expect(throws: CancellationError.self) { try await here.vault.finishBackup(photos, audience: { [] }) { _ in throw CancellationError() } }
         #expect(here.routes.count("attach-batch") == 0)
         let first = photos[0].upload.id
-        let ends = try await here.vault.finishBackup(photos, audience: []) { if $0.upload.id == first { throw CocoaError(.fileWriteOutOfSpace) } }
+        let ends = try await here.vault.finishBackup(photos, audience: { [] }) { if $0.upload.id == first { throw CocoaError(.fileWriteOutOfSpace) } }
         #expect(ends[0] == Self.stopped(.later, true))
         #expect(here.there == before.union([try Self.landed(ends[1]).id]))
         #expect(try await here.finish([photos[0]]).map(Self.landed).count == 1)
@@ -608,9 +664,9 @@ extension OnFakeDrive {
         let next = try await family.phone(server)
         defer { next.done() }
         let asked = routes.asked.count
-        #expect(try await next.vault.finishBackup([sent], audience: []) { _ in } == [Self.stopped(.keys, true)])
+        #expect(try await next.vault.finishBackup([sent], audience: { [] }) { _ in } == [Self.stopped(.keys, true)])
         #expect(routes.asked.count == asked, "nothing was asked")
-        let copy = try Self.landed(try await phone.vault.finishBackup([sent], audience: []) { _ in }[0])
+        let copy = try Self.landed(try await phone.vault.finishBackup([sent], audience: { [] }) { _ in }[0])
         guard case .ready(let dropped) = begun[2] else { Issue.record("\(begun[2])"); return }
         await phone.vault.dropBackup(dropped.upload)
         let ids = (routes.asked[0].body["files"] as? [[String: Any]] ?? []).compactMap { ($0["node"] as? [String: Any])?["id"] as? String }
@@ -624,8 +680,8 @@ extension OnFakeDrive {
             return step.hasSuffix("-batch") ? (200, ["results": [said.merging(["id": waiting.upload.id, "status": "refused", "message": "No."]) { $1 }]]) : nil
         }
         nonisolated(unsafe) var made: [String] = []
-        #expect(try await phone.vault.finishBackup([waiting], audience: []) { made.append($0.upload.nodeId); throw CocoaError(.fileWriteOutOfSpace) } == [Self.stopped(.later, true)])
-        _ = try await phone.vault.finishBackup([waiting], audience: []) { made.append($0.upload.nodeId) }
+        #expect(try await phone.vault.finishBackup([waiting], audience: { [] }) { made.append($0.upload.nodeId); throw CocoaError(.fileWriteOutOfSpace) } == [Self.stopped(.later, true)])
+        _ = try await phone.vault.finishBackup([waiting], audience: { [] }) { made.append($0.upload.nodeId) }
         #expect(made.count == 2 && !made.contains(waiting.upload.nodeId))
         for id in made { #expect(await phone.vault.areaLedger.nodeKey(workspaceId: family.workspaceId, nodeId: id) == nil) }
         _ = try await other.vault.listChildren(of: family.rootId, in: family.workspaceId)

@@ -68,6 +68,8 @@ class PhotoFinderTest {
     @Volatile private var whileAsked: () -> Unit = {}
     /* Whether the network and the battery let the phone read files from HushOS. */
     @Volatile private var may: () -> Boolean = { true }
+    /* Whether a file is read once more, after that many readings that broke off. */
+    private var again: (Int) -> Boolean = { it < 3 }
     private val asked = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
 
     /* A library that can do what the real ones do. */
@@ -75,6 +77,7 @@ class PhotoFinderTest {
         val bytes = HashMap<String, ByteArray>()
         val marks = HashMap<String, String?>()
         override var era = "library-1"
+        override var source = "the phone"
         override var exact = true
         var shows = true
         var reads = 0
@@ -139,7 +142,7 @@ class PhotoFinderTest {
 
     private fun items(body: JSONObject) = body.getJSONArray("items").let { all -> (0 until all.length()).map { all.getJSONObject(it) } }.map { it.getString("id") to it.getString("versionId") }
 
-    private fun finder(at: PhotoTarget = place) = PhotoFinder(vault, phone, at, { may() }) { clock }
+    private fun finder(at: PhotoTarget = place) = PhotoFinder(vault, phone, at, { may() }, { again(it) }) { clock }
     private fun look(photo: PhotoRef = one, at: PhotoTarget = place, all: Boolean = false): PhotoFound { vault.sync(); return finder(at).find(listOf(photo), all).single() }
     private fun goes(step: PhotoStep, found: PhotoFound): PhotoFound.Goes = (found as PhotoFound.Goes).also { assertEquals(step, it.step) }
 
@@ -151,7 +154,7 @@ class PhotoFinderTest {
     }
     private fun back(step: PhotoStep, photo: PhotoRef = one, at: PhotoTarget = place): Copy {
         val goes = goes(step, look(photo, at))
-        return send(goes).also { finder(at).landed(goes, it, asRead = true) }
+        return send(goes).also { finder(at).landed(goes, it) }
     }
     private fun files() = server.children(camera).size
     private fun list() = PhotoList(context, vault.mirror, server.userId)
@@ -187,7 +190,7 @@ class PhotoFinderTest {
         val both = finder().find(listOf(one, two))
         assertEquals(PhotoFound.Waits(two), both[1])
         val goes = goes(PhotoStep.SEND, both[0])
-        finder().landed(goes, send(goes), asRead = true)
+        finder().landed(goes, send(goes))
         assertEquals(PhotoFound.Settled(two), look(two))
         assertEquals(1, files())
     }
@@ -321,6 +324,43 @@ class PhotoFinderTest {
     }
 
     /*
+     * A long video on a Wi-Fi that comes and goes. Fails if it is fetched from its beginning for ever, if a restart of the app
+     * forgets the count, if one of the same length behind it is never compared, or if a night doesn't finish it.
+     */
+    @Test
+    fun aFileThatBrokeOffThreeTimesIsLeftForTheNight() {
+        val (video, other) = "q".repeat(9_000_000) to "r".repeat(9_000_000)
+        server.file(camera, "VID_1.MOV", video.toByteArray())
+        phone.take("1", video, "7")
+        fun fetched() = server.requests.count { "/store/objects/" in it }
+        var pieces = 0
+        may = { pieces++ % 3 < 2 }
+        repeat(3) {
+            pieces = 0
+            assertEquals(PhotoFound.Compares(one), look())
+            assertEquals("each broke off after its first piece", it + 1, fetched())
+            vault = launched()
+        }
+        may = { true }
+        assertEquals(PhotoFound.Compares(one), look())
+        assertEquals(3, fetched())
+        val finder = finder()
+        finder.find(listOf(one))
+        val reads = phone.reads
+        finder.find(listOf(one))
+        assertEquals("nothing says that it changed", reads, phone.reads)
+        finder.find(listOf(one), compareAll = true)
+        assertEquals("read all the same when every photo is", reads + 1, phone.reads)
+        phone.take("2", other, "7")
+        val there = server.file(camera, "VID_2.MOV", other.toByteArray())
+        assertEquals(PhotoFound.Settled(PhotoRef("2")), look(PhotoRef("2")))
+        assertEquals(there, list().of(place, PhotoRef("2"))!!.copy.id)
+        again = { true }
+        assertEquals(PhotoFound.Settled(one), look())
+        assertEquals("and the count is over", 0, list().broken(row()!!.copy.versionId))
+    }
+
+    /*
      * The account key was replaced, so no file's code counts any more: the phone goes by what it sent itself. Fails if it fetches
      * its own files to compare them with every new photo of their size, if a file another device changed still passes for the
      * photo that was sent, or if one that went up without its place, or changed on its way, passes for what it isn't.
@@ -368,14 +408,6 @@ class PhotoFinderTest {
         assertEquals(PhotoFound.Settled(PhotoRef("5")), look(PhotoRef("5")))
         phone.take("6", "c|home", "7")
         goes(PhotoStep.SEND, look(PhotoRef("6")))
-        // Changed on its way: the file has other bytes than the photo was decided by, and nobody may say it has those.
-        phone.take("9", "f|home", "7")
-        val decided = goes(PhotoStep.SEND, look(PhotoRef("9")))
-        phone.take("9", "g|home", "8")
-        val other = send(decided).also { finder().landed(decided, it, asRead = false) }
-        codedBefore(other.id, "g|home")
-        phone.take("10", "f|home", "7")
-        goes(PhotoStep.SEND, look(PhotoRef("10")))
     }
 
     /*
@@ -648,12 +680,6 @@ class PhotoFinderTest {
         phone.whileReading = {}
         phone.take("2", "b2|home", "7")
         goes(PhotoStep.EDITED, look(two))
-        // Changed on its way up: nobody knows what went, so the mark alone doesn't make it backed up.
-        val goes = goes(PhotoStep.EDITED, look())
-        finder().landed(goes, send(goes), asRead = false)
-        val reads = phone.reads
-        look()
-        assertEquals(reads + 1, phone.reads)
     }
 
     /* The library starts over and its marks begin again: an edit has the mark the photo was sent with. Fails if it is passed over. */
@@ -676,7 +702,7 @@ class PhotoFinderTest {
         // It began again while that one was on its way up: its mark is an old one too.
         phone.era = "library-4"
         assertEquals(PhotoFound.Gone(PhotoRef("9")), look(PhotoRef("9")))
-        finder().landed(goes, send(goes), asRead = true)
+        finder().landed(goes, send(goes))
         phone.take("1", "c|home", "7")
         goes(PhotoStep.EDITED, look())
         // Or in the middle of a look.
@@ -850,7 +876,7 @@ class PhotoFinderTest {
         refuses = null
         assertEquals(1, month())
         assertEquals(mapOf(PhotoLoss.NOT_BACKED_UP to 1), finder().lost())
-        goes(PhotoStep.SEND, look()).let { goes -> finder().landed(goes, copy, asRead = true) }
+        goes(PhotoStep.SEND, look()).let { goes -> finder().landed(goes, copy) }
         assertEquals(emptyMap<PhotoLoss, Int>(), finder().lost())
         // The phone has it no longer: it may exist nowhere, and that is said.
         phone.bytes.clear()
@@ -880,7 +906,7 @@ class PhotoFinderTest {
         val edit = goes(PhotoStep.EDITED, look())
         said[original.id] = "missing" to true
         assertEquals(1, month())
-        finder().landed(edit, send(edit), asRead = true)
+        finder().landed(edit, send(edit))
         assertEquals(PhotoFound.Settled(one), look())
         assertEquals(mapOf(PhotoLoss.NOT_BACKED_UP to 1), finder().lost())
         phone.take("1", "c|home", "9")
@@ -888,7 +914,7 @@ class PhotoFinderTest {
         assertEquals(mapOf(PhotoLoss.NOT_BACKED_UP to 1), finder().lost())
         phone.take("1", "a|home", "10")
         val undone = goes(PhotoStep.EDITED, look())
-        finder().landed(undone, send(undone), asRead = true)
+        finder().landed(undone, send(undone))
         assertEquals(emptyMap<PhotoLoss, Int>(), finder().lost())
     }
 
@@ -955,7 +981,7 @@ class PhotoFinderTest {
     fun theListSaysNothingWithoutItsKeyAndGoesWithTheAccount() {
         phone.take("1", "a|home", "7")
         val goes = goes(PhotoStep.SEND, look())
-        finder().landed(goes, send(goes), asRead = true)
+        finder().landed(goes, send(goes))
         fun disk() = context.getDatabasePath("mirror.db").parentFile!!.listFiles()!!.filter { it.name.startsWith("mirror.db") }.joinToString("") { String(it.readBytes(), Charsets.ISO_8859_1) }
         assertTrue("the list is there", row() != null)
         assertFalse(goes.fingerprint in disk())

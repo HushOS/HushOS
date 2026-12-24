@@ -75,7 +75,7 @@ final class Mirror: AccountDatabase {
 
     // MARK: Photos backup (PhotoList)
 
-    /* A photo is one row for each folder it is backed up to. `owed`: what `PhotoSent.owed` says, "<loss>:<print>" with spaces between. `tried_at`: when the month's question last got a word on it that didn't decide. `photos_read`: what a file of HushOS was found to be where its record doesn't say. */
+    /* A photo is one row for each folder it is backed up to. `owed`: what `PhotoSent.owed` says, "<loss>:<print>" with spaces between. `tried_at`: when the month's question last got a word on it that didn't decide. `photos_read`: what a file of HushOS was found to be where its record doesn't say. `photos_tried`: how often reading one broke off. */
     private static let photoTables = [
         "photos_sent": """
             (space TEXT NOT NULL, folder TEXT NOT NULL, photo TEXT NOT NULL, role TEXT NOT NULL, mark TEXT, print TEXT,
@@ -84,6 +84,8 @@ final class Mirror: AccountDatabase {
             lost TEXT, owed TEXT, PRIMARY KEY (space, folder, photo, role))
             """,
         "photos_read": "(version_id TEXT PRIMARY KEY, print TEXT NOT NULL)",
+        "photos_tried": "(version_id TEXT PRIMARY KEY, tries INTEGER NOT NULL)",
+        "photos_waiting": "(upload_id TEXT PRIMARY KEY, record TEXT NOT NULL)",
         "photos_state": "(name TEXT PRIMARY KEY, value TEXT NOT NULL)",
         "photo_index": "(space TEXT NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (space, part))",
     ]
@@ -109,7 +111,7 @@ final class Mirror: AccountDatabase {
     /* `key`: what this phone's key makes of a word of its own; another, and no fingerprint here can be compared. */
     func photosBegin(key: String, gate: FamilyCopyGate) throws {
         guard try photoState("key") != key else { return }
-        try keepingPhotos(gate) { exec("UPDATE photos_sent SET print = NULL, owed = NULL") && exec("DELETE FROM photos_read") && says("key", key) }
+        try keepingPhotos(gate) { exec("UPDATE photos_sent SET print = NULL, owed = NULL") && exec("DELETE FROM photos_read") && exec("DELETE FROM photos_waiting") && says("key", key) }
     }
 
     /*
@@ -225,7 +227,33 @@ final class Mirror: AccountDatabase {
         try photos("SELECT print FROM photos_read WHERE version_id = ?", bind: [versionId]) { text($0, 0) }.first
     }
     func putPhotoRead(_ versionId: String, _ print: String, gate: FamilyCopyGate) throws {
-        try keepingPhotos(gate) { run("INSERT OR REPLACE INTO photos_read (version_id, print) VALUES (?, ?)", bind: [versionId, print]) }
+        try keepingPhotos(gate) {
+            run("DELETE FROM photos_tried WHERE version_id = ?", bind: [versionId]) && run("INSERT OR REPLACE INTO photos_read (version_id, print) VALUES (?, ?)", bind: [versionId, print])
+        }
+    }
+
+    /* What waits for its end (`WaitingBackup`), as it was put. */
+    func photosWaiting() throws -> [(upload: String, record: String)] { try photos("SELECT upload_id, record FROM photos_waiting ORDER BY rowid", bind: []) { (text($0, 0), text($0, 1)) } }
+    func putPhotoWaiting(_ uploadId: String, _ record: String, gate: FamilyCopyGate) throws {
+        // Written over in its place, so that the oldest stays the first.
+        try keepingPhotos(gate) { run("INSERT INTO photos_waiting (upload_id, record) VALUES (?, ?) ON CONFLICT (upload_id) DO UPDATE SET record = excluded.record", bind: [uploadId, record]) }
+    }
+    func photoWaited(_ uploadId: String, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) { run("DELETE FROM photos_waiting WHERE upload_id = ?", bind: [uploadId]) }
+    }
+
+    /* How far the month's reading of a place's photos is, as `PhotoList` puts it. */
+    func photosReading(at place: PhotoTarget, of source: String) throws -> String? { try photoState("reading \(place.space) \(place.folder) \(source)") }
+    func putPhotosReading(_ value: String, at place: PhotoTarget, of source: String, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) { says("reading \(place.space) \(place.folder) \(source)", value) }
+    }
+
+    /* How many readings of this version from HushOS were begun and never came to their end. */
+    func photoBroken(_ versionId: String) throws -> Int {
+        try photos("SELECT tries FROM photos_tried WHERE version_id = ?", bind: [versionId]) { Int(sqlite3_column_int64($0, 0)) }.first ?? 0
+    }
+    func setPhotoBroken(_ versionId: String, _ tries: Int, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) { run("INSERT OR REPLACE INTO photos_tried (version_id, tries) VALUES (?, ?)", bind: [versionId, tries]) }
     }
 
     // MARK: The photos' index (PhotoKeeper)

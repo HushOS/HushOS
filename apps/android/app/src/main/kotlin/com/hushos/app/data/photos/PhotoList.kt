@@ -15,6 +15,7 @@ import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import org.json.JSONException
 import org.json.JSONObject
 
 /* A file in HushOS at the version this phone knows. */
@@ -47,6 +48,8 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
             if (said(db, "key") != made) {
                 db.execSQL("UPDATE photos_sent SET print = NULL, owed = NULL")
                 db.delete("photos_read", null, null)
+                // Nor could it tell that a photo waits, which would go a second time beside it. The server lets go of these by itself.
+                db.delete("photos_waiting", null, null)
                 say(db, "key", made)
             }
         }
@@ -151,8 +154,17 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
         db.rawQuery("SELECT print FROM photos_read WHERE version_id = ?", arrayOf(versionId)).use { if (it.moveToFirst()) it.getString(0) else null }
     }
     fun keepRead(versionId: String, print: String) = mirror.photoRows { db ->
+        db.delete("photos_tried", "version_id = ?", arrayOf(versionId))
         db.insertWithOnConflict("photos_read", null, ContentValues().apply { put("version_id", versionId); put("print", print) }, SQLiteDatabase.CONFLICT_REPLACE)
         Unit
+    }
+
+    /* How many readings of this version from HushOS were begun and never came to their end. */
+    fun broken(versionId: String): Int = mirror.photosRead { db ->
+        db.rawQuery("SELECT tries FROM photos_tried WHERE version_id = ?", arrayOf(versionId)).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+    }
+    fun breaks(versionId: String) = mirror.photoRows { db ->
+        db.execSQL("INSERT OR REPLACE INTO photos_tried SELECT ?1, 1 + COALESCE((SELECT tries FROM photos_tried WHERE version_id = ?1), 0)", arrayOf(versionId))
     }
 
     /*
@@ -160,13 +172,24 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
      * is. While one is here no start of the app lets go of its upload (Reservations.settleAll).
      */
     fun waiting(): List<BackupSent> = mirror.photosRead { db ->
-        db.rawQuery("SELECT record FROM photos_waiting ORDER BY rowid", null).use { rows -> generateSequence { if (rows.moveToNext()) BackupSent.from(JSONObject(rows.getString(0))) else null }.toList() }
+        db.rawQuery("SELECT upload_id, record FROM photos_waiting ORDER BY rowid", null).use { rows -> generateSequence { if (rows.moveToNext()) rows.getString(0) to rows.getString(1) else null }.toList() }
+    }.mapNotNull { (upload, record) ->
+        // One that can't be read can't be finished either, and must not stop the others: the server lets go of it by itself.
+        try { BackupSent.from(JSONObject(record)) } catch (_: JSONException) { null.also { waited(upload) } }
     }
     fun wait(photo: BackupSent) = mirror.photoRows { db ->
         db.insertWithOnConflict("photos_waiting", null, ContentValues().apply { put("upload_id", photo.uploadId); put("record", photo.record().toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
         Unit
     }
     fun waited(uploadId: String) = mirror.photoRows { db -> db.delete("photos_waiting", "upload_id = ?", arrayOf(uploadId)); Unit }
+
+    /*
+     * The month's reading of every photo of a library whose marks prove little (`source`), for one place: when the last one ended,
+     * and how far one that has begun is.
+     */
+    fun reading(place: PhotoTarget, source: String): Pair<Long, String?>? = mirror.photosRead { said(it, reads(place, source)) }?.split(" ", limit = 2)?.let { it[0].toLong() to it.getOrNull(1) }
+    fun keepReading(place: PhotoTarget, source: String, ended: Long, upTo: String?) = mirror.photoRows { say(it, reads(place, source), listOfNotNull("$ended", upTo).joinToString(" ")) }
+    private fun reads(place: PhotoTarget, source: String) = "reading ${place.space.lowercase()} ${place.folder.lowercase()} $source"
 
     private fun said(db: SQLiteDatabase, name: String): String? =
         db.rawQuery("SELECT value FROM photos_state WHERE name = ?", arrayOf(name)).use { if (it.moveToFirst()) it.getString(0) else null }
@@ -190,9 +213,10 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
     companion object {
         private const val ONE = "space = ? AND folder = ? AND photo = ? AND role = ?"
 
-        /* The uploads of `waiting`, whoever asks; throws where the phone can't say. */
+        /* The uploads of `waiting` that are still to be finished, whoever asks; throws where the phone can't say. */
         fun waitingUploads(context: Context): Set<String> = Mirror.shared(context).photosRead { db ->
-            db.rawQuery("SELECT upload_id FROM photos_waiting", null).use { rows -> generateSequence { if (rows.moveToNext()) rows.getString(0) else null }.toSet() }
+            db.rawQuery("SELECT upload_id, record FROM photos_waiting", null).use { rows -> generateSequence { if (rows.moveToNext()) rows.getString(0) to rows.getString(1) else null }.toList() }
+                .filterNot { (_, record) -> runCatching { JSONObject(record).optBoolean("left") }.getOrDefault(false) }.mapTo(HashSet()) { it.first }
         }
 
         /*
@@ -205,10 +229,11 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
                 node_id TEXT NOT NULL, version_id TEXT NOT NULL, asked_at INTEGER NOT NULL, tried_at INTEGER NOT NULL DEFAULT 0, shared INTEGER NOT NULL,
                 lost TEXT, owed TEXT, PRIMARY KEY (space, folder, photo, role))""",
             "CREATE TABLE IF NOT EXISTS photos_read (version_id TEXT PRIMARY KEY, print TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS photos_tried (version_id TEXT PRIMARY KEY, tries INTEGER NOT NULL)",
             "CREATE TABLE IF NOT EXISTS photos_waiting (upload_id TEXT PRIMARY KEY, record TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS photos_state (name TEXT PRIMARY KEY, value TEXT NOT NULL)",
         )
-        val NAMES = listOf("photos_sent", "photos_read", "photos_waiting", "photos_state")
+        val NAMES = listOf("photos_sent", "photos_read", "photos_tried", "photos_waiting", "photos_state")
 
         fun key(stored: String?): ByteArray? = stored?.let { runCatching { base64urlDecode(it) }.getOrNull() }?.takeIf { it.size == 32 }
     }

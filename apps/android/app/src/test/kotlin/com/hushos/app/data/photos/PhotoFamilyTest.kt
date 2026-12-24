@@ -41,6 +41,7 @@ class PhotoFamilyTest {
 
     private object Phone : PhotoLibrary {
         override val era = "library-1"
+        override var source = "the phone"
         override val exact = true
         override fun whole() = true
         override fun mark(photo: PhotoRef) = "7"
@@ -75,7 +76,7 @@ class PhotoFamilyTest {
         assertEquals("routes the fake does not serve", emptyList<String>(), server.unknown)
     }
 
-    private fun finder() = PhotoFinder(vault, Phone, PhotoTarget(family.workspaceId, family.rootId, open = true), { true }) { clock }
+    private fun finder() = PhotoFinder(vault, Phone, PhotoTarget(family.workspaceId, family.rootId, open = true), { true }, { true }) { clock }
     private fun look(photo: PhotoRef = one) = finder().find(listOf(photo)).single()
     private fun month(): Int { clock += 31L * 24 * 60 * 60_000; return finder().recheck() }
 

@@ -1,5 +1,6 @@
 package com.hushos.app.data.vault
 
+import android.database.sqlite.SQLiteException
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.NewerFormat
 import com.hushos.app.data.drive.NotAuthenticated
@@ -27,6 +28,8 @@ import com.hushos.core.base64urlEncode
 import com.hushos.core.documentOpen
 import com.hushos.core.documentSeal
 import java.util.UUID
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 private const val BACKUP_KIND = "backup"
 private const val BACKUP_TRIES = 3
@@ -58,16 +61,17 @@ class Backup internal constructor(private val vault: Vault) {
         if (first.decisions.values.none { it == BackupDecision.Ask || it == BackupDecision.Wait(BackupState.AGAIN) }) return first
         rest()
         val second = look(spots)
-        return BackupCheck(second.decisions, second.question, first.restartedBy ?: second.restartedBy)
+        return BackupCheck(second.decisions, second.question, first.restartedBy ?: second.restartedBy, second.chosen)
     }
 
     private fun look(wanted: List<BackupSpot>): BackupCheck {
         var reading = read()
         val restartedBy = if (reading.restarted()) reading.startedBy().orEmpty() else null
         // Started again elsewhere, or tidied away by mistake: a phone that still backs up puts its own entry back.
-        val own = kept().let { kept -> kept.name?.takeIf { kept.to.isNotEmpty() }?.let { BackupChange.Device(it, kept.to) } }
-        if (reading.state() == BackupState.READY && own != null && entry(reading) == null) {
-            write { listOf(own) }
+        // Asked again inside the write: the person may turn backup off in this very moment, through another vault.
+        fun own(reading: BackupReading) = kept().takeIf { entry(reading) == null && it.to.isNotEmpty() }?.let { kept -> kept.name?.let { BackupChange.Device(it, kept.to) } }
+        if (reading.state() == BackupState.READY && own(reading) != null) {
+            write { listOfNotNull(own(it)) }
             reading = read()
         }
         val met = reading.state() == BackupState.READY && reading.mark()?.agreed != true
@@ -101,14 +105,19 @@ class Backup internal constructor(private val vault: Vault) {
         }
         // Not worth failing over: the next look names them again.
         if (seen.isNotEmpty()) try { write { seen } } catch (error: Exception) { error.rethrowIfCancelled() }
-        return BackupCheck(decisions, folders.takeIf { it.isNotEmpty() }?.let { BackupQuestion(it, shown, met) }, restartedBy)
+        return BackupCheck(decisions, folders.takeIf { it.isNotEmpty() }?.let { BackupQuestion(it, shown, met) }, restartedBy, chosen(reading))
     }
 
     /*
      * The folders this phone backs up to, by its own entry in the record: another device may have moved one, and nothing here
      * puts the old one back. As last seen while the record can't be gone by.
      */
-    fun places(): List<BackupPlace> = entry(read())?.to ?: kept().to
+    fun places(): List<BackupPlace> = chosen(read())
+
+    /* By the record as `reading` has it, unless this phone knows of a later one: the choice made since may be another. */
+    private fun chosen(reading: BackupReading): List<BackupPlace> = kept().let { kept ->
+        entry(reading)?.to?.takeIf { reading.mark()?.let { BackupKept.follows(kept.mark, it) } != false } ?: kept.to
+    }
 
     /* Who can open a folder before this phone backs up to it; null for one nobody else can. */
     fun questionAdding(place: BackupPlace): BackupQuestion? {
@@ -129,11 +138,16 @@ class Backup internal constructor(private val vault: Vault) {
     /*
      * The person changed where this phone backs up to: `change` is made on its entry as the record has it now. A folder others
      * can open is added with the answer to `questionAdding`, in the one write. It counts as chosen once this says Saved.
+     *
+     * What this phone keeps of it on the disk is the word every vault goes by: only what stands there is ever put back into a
+     * record that lost it. So a folder leaves it before the record is written, and a new one comes to it after. Thrown where the
+     * disk refuses that.
      */
     fun choose(name: String, answering: BackupQuestion? = null, change: (List<BackupPlace>) -> List<BackupPlace>): BackupSaved {
-        val saved = write(whole = true, starts = true) { reading ->
+        var to = emptyList<BackupPlace>()
+        val saved = write(whole = true, starts = true, choice = { name.takeIf { to.isNotEmpty() } to to }) { reading ->
             val before = entry(reading)?.to ?: if (reading.state() == BackupState.READY) kept().to else emptyList()
-            val to = change(before)
+            to = change(before)
             if (to.isEmpty()) listOf(BackupChange.DropDevice(me()))
             // The first folder's answer is about all there is, so meeting the record needs no second question.
             else listOf(BackupChange.Device(name, to)) + answering?.let(::yeses).orEmpty() +
@@ -158,8 +172,8 @@ class Backup internal constructor(private val vault: Vault) {
      * device asks again. The core refuses it before two looks agreed.
      */
     fun startAgain(name: String): BackupSaved {
-        val to = kept().to
         return write(whole = true) { reading ->
+            val to = kept().to
             if (reading.state() != BackupState.OLDER && reading.state() != BackupState.BROKEN) emptyList()
             else listOf(BackupChange.Start(UUID.randomUUID().toString())) + if (to.isEmpty()) emptyList() else listOf(BackupChange.Device(name, to))
         }
@@ -170,8 +184,7 @@ class Backup internal constructor(private val vault: Vault) {
         folder.who.filterNot { it.unlisted }.map { BackupChange.Yes(folder.place, it.who, it.shares, question.asked) }
     }
 
-    @Synchronized
-    private fun keepAnswers(question: BackupQuestion) {
+    private fun keepAnswers(question: BackupQuestion) = synchronized(KEEPING) {
         val kept = kept()
         // Of this record, at this count: whatever is older holds nothing any more. A first record's id is the write's own.
         val record = question.asked.record ?: kept.mark?.id
@@ -204,7 +217,7 @@ class Backup internal constructor(private val vault: Vault) {
     /* The record as the server has it now, judged by what this phone saw before. No answer is that, and nothing else. `noting`: this counts as seen from now on. */
     internal fun read(noting: Boolean = true): BackupReading {
         val row = row()
-        return synchronized(this) {
+        return synchronized(KEEPING) {
             val kept = kept()
             val reading = backupRecordRead(row, kept.mark, me())
             val mark = reading.mark()
@@ -237,23 +250,31 @@ class Backup internal constructor(private val vault: Vault) {
 
     /*
      * Makes `changes` on the newest record and sends it, and again on the next one when another device wrote first. `whole`: all
-     * of them stand or nothing is sent. `starts`: begins the account's first record where there is none.
+     * of them stand or nothing is sent. `starts`: begins the account's first record where there is none. `choice`: this phone's
+     * name and folders as `changes` has made them, for the write that is the person's own choice.
      */
-    private fun write(whole: Boolean = false, starts: Boolean = false, changes: (BackupReading) -> List<BackupChange>): BackupSaved = vault.writing {
+    private fun write(whole: Boolean = false, starts: Boolean = false, choice: (() -> Pair<String?, List<BackupPlace>>)? = null,
+                      changes: (BackupReading) -> List<BackupChange>): BackupSaved = vault.writing { WRITING.withLock { writeInTurn(whole, starts, choice, changes) } }
+
+    private fun writeInTurn(whole: Boolean, starts: Boolean, choice: (() -> Pair<String?, List<BackupPlace>>)?, changes: (BackupReading) -> List<BackupChange>): BackupSaved {
         val drive = vault.workspaceId
+        fun chosen() = choice?.invoke()?.let { (name, to) -> keepChoice { it.copy(name = name, to = to) } }
         repeat(BACKUP_TRIES) {
             val reading = read()
             val state = reading.state()
             val begins = starts && state == BackupState.NEW
             val write = reading.change((if (begins) listOf(BackupChange.Start(UUID.randomUUID().toString())) else emptyList()) + changes(reading))
-            if (write.full) return@writing BackupSaved.Full
-            if (whole && false in write.applied) return@writing if (state == BackupState.READY || begins) BackupSaved.AskAgain else BackupSaved.Wait(state)
+            if (write.full) return BackupSaved.Full
+            if (whole && false in write.applied) return if (state == BackupState.READY || begins) BackupSaved.AskAgain else BackupSaved.Wait(state)
             val document = write.document
             if (document == null) {
                 // Nothing to send, so its mark counts at once.
                 write.mark?.let { keepWrite(it, null) }
-                return@writing if (state == BackupState.READY || state == BackupState.NEW) BackupSaved.Saved else BackupSaved.Wait(state)
+                if (state != BackupState.READY && state != BackupState.NEW) return BackupSaved.Wait(state)
+                chosen()
+                return BackupSaved.Saved
             }
+            choice?.invoke()?.let { (_, to) -> keepChoice { kept -> kept.copy(to = kept.to.filter { it in to }) } }
             val envelope = documentSeal(context(drive, write.over + 1uL), vault.workspaceKey(), document)
             try {
                 vault.api.putDocument(drive, BACKUP_KIND, write.over.toInt(), base64urlEncode(envelope))
@@ -263,14 +284,14 @@ class Backup internal constructor(private val vault: Vault) {
             }
             // Only now that the server took it: kept after a stale one, it would say the person agreed to a record that was never written.
             write.mark?.let { keepWrite(it, document) }
-            return@writing BackupSaved.Saved
+            chosen()
+            return BackupSaved.Saved
         }
-        BackupSaved.AskAgain
+        return BackupSaved.AskAgain
     }
 
     /* The mark of a write, and this phone's entry as it was written: read back from the document, as any device will. */
-    @Synchronized
-    private fun keepWrite(mark: BackupMark, document: String?) {
+    private fun keepWrite(mark: BackupMark, document: String?): Unit = synchronized(KEEPING) {
         val kept = kept()
         if (!BackupKept.follows(kept.mark, mark)) return
         if (document == null) return keep(kept.copy(mark = mark))
@@ -282,16 +303,32 @@ class Backup internal constructor(private val vault: Vault) {
 
     private val key get() = "backup:${vault.api.session.userId}"
 
-    /* Held here as well, so a phone whose disk refuses goes by what it saw until it stops. */
-    private var held: BackupKept? = null
+    /*
+     * What the disk refused, so that such a phone goes by what it saw until it stops. Never of where it backs up to: the app has
+     * more vaults than one, and on what the disk says of that they all agree.
+     */
+    @Volatile private var held: BackupKept? = null
 
-    @Synchronized
-    private fun kept(): BackupKept = held ?: (vault.mirror.document(key)?.let { runCatching { BackupKept.of(it) }.getOrNull() } ?: BackupKept()).also { held = it }
+    private fun kept(): BackupKept {
+        val disk = vault.mirror.document(key)?.let { runCatching { BackupKept.of(it) }.getOrNull() } ?: BackupKept()
+        return held?.takeIf { it.mark?.let { mark -> BackupKept.follows(disk.mark, mark) } == true }?.copy(name = disk.name, to = disk.to) ?: disk
+    }
 
     private fun keep(kept: BackupKept) {
-        if (kept == held) return
+        if (kept == kept()) return
         held = kept
-        vault.keepDocument(key, kept.json())
+        try { if (vault.keepDocument(key, kept.json())) held = null } catch (_: SQLiteException) {}
+    }
+
+    private fun keepChoice(change: (BackupKept) -> BackupKept) = synchronized(KEEPING) {
+        val kept = kept()
+        change(kept).let { if (it != kept && !vault.keepDocument(key, it.json())) throw NotAuthenticated() }
+    }
+
+    private companion object {
+        /* One write of the record at a time in the app, whichever vault makes it, with what the phone keeps of it. */
+        val WRITING = ReentrantLock()
+        val KEEPING = Any()
     }
 
     // Who can open it.
