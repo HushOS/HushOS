@@ -614,7 +614,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     override fun accountChangedFor(change: com.hushos.app.data.trust.AccountChange) { contactStep = ContactStep.Changed(change) }
     private val thumbnailTasks = HashSet<String>()
     /* Some 6 MB of them at most: many screens, on a tablet too. */
-    private val thumbnailsAsked = LastAsked(400)
+    private val thumbnailsAsked = LastAsked()
     /* Who can open what (`access`): one request at a time, and one more after it for anything asked meanwhile. */
     private val sharingLoads = SharingRefresh(viewModelScope) { loadAccess() }
     /* What the last answer listed; main thread only. */
@@ -4179,11 +4179,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     fun thumbnail(item: Opened) {
+        val vault = vault ?: return
         val key = thumbnailKey(item)
         if (item.hasThumbnail) thumbnailsAsked.ask(key)
         if (!thumbnailDue(item, state.value.thumbnails) || !thumbnailTasks.add(key)) return
         viewModelScope.launch {
-            val vault = vault ?: return@launch
             // A family file's thumbnail is kept only while its folder stands: one decrypted across a removal or a fork is dropped.
             val family = vault.isFamilyWorkspace(item.node.workspaceId)
             val epoch = vault.familyEpoch(item.node.workspaceId)

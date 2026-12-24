@@ -193,6 +193,43 @@ import Testing
         #expect(asked.lock.withLock { asked.batches.max() ?? 0 } <= 100)
         #expect(asked.lock.withLock { asked.batches.count } <= 6, "\(asked.batches)")
     }
+
+    /*
+     * Two rows ask together and one scrolls away. Fails if it isn't told at once, if the other gets no picture then, or if the
+     * server is asked for what nobody waits for any more.
+     */
+    @Test func aCancelledRowHearsSoAtOnceAndIsntAskedFor() async throws {
+        let asked = Asked()
+        let addresses = ThumbnailAddresses(pause: .milliseconds(300)) { workspace, versions in
+            asked.lock.withLock { asked.batches.append(versions.count) }
+            if workspace == "slow" {
+                do { try await Task.sleep(for: .seconds(60)) } catch {
+                    asked.lock.withLock { asked.stopped += 1 }
+                    throw error
+                }
+            }
+            return ThumbnailUrls(urls: versions.map { .init(versionId: $0, url: "at-\($0)") })
+        }
+        let (gone, stays, alone, slow) = (Task { try await addresses.address(of: "gone", in: "own") }, Task { try await addresses.address(of: "stays", in: "own") },
+                                          Task { try await addresses.address(of: "alone", in: "other") }, Task { try await addresses.address(of: "slow", in: "slow") })
+        try await Task.sleep(for: .milliseconds(100))
+        let clock = ContinuousClock()
+        let began = clock.now
+        gone.cancel()
+        alone.cancel()
+        await #expect(throws: CancellationError.self) { try await gone.value }
+        await #expect(throws: CancellationError.self) { try await alone.value }
+        #expect(clock.now - began < .milliseconds(150), "it waited for the others")
+        #expect(try await stays.value == "at-stays")
+        while asked.lock.withLock({ asked.batches.count }) < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        slow.cancel()
+        await #expect(throws: CancellationError.self) { try await slow.value }
+        #expect(clock.now - began < .seconds(30), "it waited for the server")
+        while asked.lock.withLock({ asked.stopped }) == 0, clock.now - began < .seconds(10) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(asked.lock.withLock { asked.stopped } == 1, "the server is still asked")
+        #expect(asked.lock.withLock { asked.batches } == [1, 1])
+    }
+
     /* Fails if what is held grows with the list, if one just asked for goes, or if they go one at every row. */
     @Test func whatAListHoldsHasALimit() {
         var asked = LastAsked<Int>(limit: 100)
@@ -230,8 +267,64 @@ import Testing
         #expect(held == Set(1_400 ..< 1_500))
     }
 
+    /*
+     * What is drawn asks again each time some were let go of, so a full screen of tiles on a large display must fit. Fails if
+     * that goes on without end: let go of, asked for again, others let go of.
+     */
+    @Test func aFullScreenComesToRest() {
+        var asked = LastAsked<Int>()
+        for n in 0 ..< 5_000 { asked.ask(n); _ = asked.land(n) }
+        func rounds() -> Int {
+            for round in 1 ... 10 {
+                for n in 4_300 ..< 4_950 { asked.ask(n) }
+                if (4_300 ..< 4_950).allSatisfy({ asked.land($0).gone.isEmpty }) { return round }
+            }
+            return .max
+        }
+        #expect(rounds() <= 2)
+        _ = asked.allBut(100)
+        #expect(rounds() <= 2)
+    }
+
+    /* The app and the extension both find the file damaged. Fails if the later one takes away the good one the other began since, or goes on with its own. */
+    @Test func aFileBegunAgainByAnotherProcessIsLeftAndUsed() throws {
+        try Data(repeating: 65, count: 8_192).write(to: file)
+        let late = try open()
+        #expect(late.broken)
+        let other = try #require(Mirror(url: mirror)?.thumbnails)
+        try keep("v", in: other)
+        #expect(!late.throwAway())
+        #expect(try open().sealed("v") != nil)
+        // And one that wasn't damaged, thrown away by the other: what is let go of must go where the others keep it.
+        let account = try #require(Mirror(url: mirror))
+        #expect(account.thumbnails != nil && other.throwAway())
+        try keep("theirs", of: "family", in: try open())
+        #expect(account.letGo(of: ["family"]))
+        #expect(try open().sealed("theirs") == nil)
+    }
+
+    /* Another process is still reading as the account leaves. Fails if the sign-out counts as done while the pictures' bytes are in a file beside. */
+    @Test func aSignOutLeavesNothingBesideTheFile() throws {
+        let store = try open()
+        try store.keep("v", of: "w", Data("sealed-picture".utf8) + Data(repeating: 7, count: 8_000), gate: gate, asked: store.letGoes)
+        func left() -> Bool {
+            ["", "-wal", "-journal"].contains { (try? Data(contentsOf: URL(fileURLWithPath: file.path + $0)))?.range(of: Data("sealed-picture".utf8)) != nil }
+        }
+        #expect(left())
+        var reader: OpaquePointer?
+        try #require(sqlite3_open(file.path, &reader) == SQLITE_OK)
+        defer { sqlite3_close(reader) }
+        try #require(sqlite3_exec(reader, "BEGIN; SELECT count(*) FROM kept", nil, nil, nil) == SQLITE_OK)
+        let account = try #require(Mirror(url: mirror))
+        #expect(!account.wipe() || !left())
+        try #require(sqlite3_exec(reader, "COMMIT", nil, nil, nil) == SQLITE_OK)
+        #expect(account.wipe())
+        #expect(!left())
+    }
+
     private final class Asked: @unchecked Sendable {
         let lock = NSLock()
         var batches: [Int] = []
+        var stopped = 0
     }
 }

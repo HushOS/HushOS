@@ -50,10 +50,19 @@ final class ThumbnailStore: AccountDatabase {
             && exec("CREATE TABLE IF NOT EXISTS sealed (id INTEGER PRIMARY KEY, bytes BLOB NOT NULL)")
     }
 
-    /* Whether none of it is left. A process that has it open goes on with a file nobody else finds, gone when it lets go of it. */
+    /*
+     * Whether none of it is left. The app and the Files extension may both find it damaged: one at a time, and never the file the
+     * other began again since, which is a good one.
+     */
     @discardableResult
     func throwAway() -> Bool {
-        ["", "-wal", "-shm"].reduce(true) { gone, side in (unlink(url.path + side) == 0 || errno == ENOENT) && gone }
+        var gone = false
+        FileLock.withLock(url.path + ".lock") {
+            guard !moved || access(url.path, F_OK) != 0 else { return }
+            // The file itself last: nobody begins it again while its side files are still going.
+            gone = ["-wal", "-shm", ""].allSatisfy { unlink(url.path + $0) == 0 || errno == ENOENT }
+        }
+        return gone
     }
 
     /* The picture of a version, noted as seen; nil when there is none, or the file didn't answer. */

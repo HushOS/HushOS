@@ -4,6 +4,7 @@ import android.app.Application
 import android.database.sqlite.SQLiteDatabase
 import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.freshMirror
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import org.junit.After
@@ -195,6 +196,51 @@ class ThumbnailStoreTest {
         assertEquals((1_200 until 1_500).map { "$it" }.toSet(), held)
         held -= asked.allBut(100)
         assertEquals((1_400 until 1_500).map { "$it" }.toSet(), held)
+    }
+
+    /*
+     * What is drawn asks again each time some were let go of, so a full screen of tiles on a large display must fit. Fails if
+     * that goes on without end: let go of, asked for again, others let go of.
+     */
+    @Test
+    fun aFullScreenComesToRest() {
+        val asked = LastAsked()
+        val screen = (4_300 until 4_950).map { "$it" }
+        for (n in 0 until 5_000) { asked.ask("$n"); asked.land("$n") }
+        fun rounds() = (1..10).firstOrNull { screen.forEach(asked::ask); screen.all { asked.land(it).gone.isEmpty() } }
+        assertTrue((rounds() ?: Int.MAX_VALUE) <= 2)
+        asked.allBut(100)
+        assertTrue((rounds() ?: Int.MAX_VALUE) <= 2)
+    }
+
+    /* The bytes of `text` in the database at `path` or in a file beside it. */
+    private fun left(path: String, text: String) = File(path).parentFile!!.listFiles()!!.any { it.name.startsWith(File(path).name) && text in it.readText(Charsets.ISO_8859_1) }
+
+    /* Fails if a sign-out is done while the account's sealed pictures or rows are still in a file beside the database. */
+    @Test
+    fun aSignOutLeavesNothingBesideTheFiles() {
+        store().keep("v", "w", "sealed-picture".toByteArray() + picture(8_000))
+        Mirror.shared(context).putDocument("tags", "the-accounts-own")
+        assertTrue(left(file.path, "sealed-picture") && left(mirrorFile.path, "the-accounts-own"))
+        ThumbnailStore.shared(context).clear()
+        Mirror.shared(context).clear()
+        assertFalse(left(file.path, "sealed-picture"))
+        assertFalse(left(mirrorFile.path, "the-accounts-own"))
+    }
+
+    /* A list is still reading as the account leaves, which holds the log back. Fails if the pictures' bytes stay in it. */
+    @Test
+    fun aSignOutDuringAReadLeavesNothingEither() {
+        store().keep("v", "w", "sealed-picture".toByteArray() + picture(8_000))
+        aside { reader ->
+            reader.rawQuery("SELECT count(*) FROM kept", null).use { it.moveToFirst() }
+            // A transaction that only reads: Android's own begin takes the write lock.
+            reader.execSQL("SAVEPOINT reading")
+            reader.rawQuery("SELECT * FROM kept", null).use { it.moveToFirst() }
+            ThumbnailStore.shared(context).clear()
+            assertFalse(left(file.path, "sealed-picture"))
+            reader.execSQL("RELEASE reading")
+        }
     }
 
     private val mirrorFile get() = context.getDatabasePath("mirror.db")

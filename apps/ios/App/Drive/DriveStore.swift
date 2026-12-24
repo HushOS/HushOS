@@ -141,9 +141,10 @@ final class DriveStore {
     }
     /* By its drive and id; read through `thumbnailData(for:)`, which only answers for the version a row shows. */
     var thumbnails: [NodeRef: Thumbnail] = [:]
-    /* Some 6 MB of them at most: many screens, on an iPad too. */
+    /* Moves when some of them were let go of: what is drawn asks again (`thumbnailAsk`). */
     private var thumbnailsGone = 0
-    @ObservationIgnored private var thumbnailsAsked = LastAsked<NodeRef>(limit: 400)
+    /* Some 15 MB of them at most. */
+    @ObservationIgnored private var thumbnailsAsked = LastAsked<NodeRef>()
     @ObservationIgnored private var memoryListener: NSObjectProtocol?
 
     /* The thumbnail for exactly the version `item` shows; nil while it is loading or for another version. */
@@ -2164,14 +2165,24 @@ final class DriveStore {
         // By session too: one the last session left in flight never holds back its replacement.
         let task = "\(item.pageKey)@\(version ?? "")@\(sessionKey.hashValue)"
         guard item.hasThumbnail else { return }
+        let due = thumbnailData(for: item) == nil && !thumbnailTasks.contains(task)
+        let session = due ? beginSession() : nil
+        // Counted only when it is held or on its way: nothing else is ever let go of.
+        guard !due || session != nil else { return }
         thumbnailsAsked.ask(item.ref)
-        guard thumbnailData(for: item) == nil, !thumbnailTasks.contains(task), let session = beginSession() else { return }
+        guard let session else { return }
         thumbnailTasks.insert(task)
         // A family item's picture is kept to the family as it stands now: one decrypted before a clear never lands after.
         let gate = copyGate(item)
         let mark = familyListings.mark(isFamily(item) ? familyAreaGroups[item.node.workspaceId.lowercased()] : nil)
         Task {
-            defer { thumbnailTasks.remove(task) }
+            var picture: Thumbnail?
+            defer {
+                let landed = thumbnailsAsked.land(item.ref)
+                dropThumbnails(landed.gone)
+                if let picture, landed.wanted { thumbnails[item.ref] = picture }
+                thumbnailTasks.remove(task)
+            }
             // The row this list holds, never looked up again: one a batch just forgot would list its folder once more.
             guard let decrypted = try? await inSession(session, { try await $0.thumbnail(of: item) }), let data = decrypted else { return }
             // Kept only for the version the vault holds now (it replaces an earlier version's): a row read before a
@@ -2181,9 +2192,7 @@ final class DriveStore {
             // vault answered keeps its picture out.
             guard current(session), (try? gate.check()) != nil, familyListings.admits(mark, states: familyStates),
                   (held?.node.currentVersion?.id ?? version) == version else { return }
-            let landed = thumbnailsAsked.land(item.ref)
-            dropThumbnails(landed.gone)
-            if landed.wanted { thumbnails[item.ref] = Thumbnail(version: version, data: data) }
+            picture = Thumbnail(version: version, data: data)
         }
     }
 

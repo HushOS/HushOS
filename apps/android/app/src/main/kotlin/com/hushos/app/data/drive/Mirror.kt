@@ -279,8 +279,7 @@ class Mirror private constructor(private val store: Store, val accountGeneration
                 db.execSQL("DROP TABLE IF EXISTS thumbnails")
                 for (table in listOf("nodes", "cursors", "documents", "purged", "resets") + PhotoList.NAMES + FamilyMirror.TABLES) db.delete(table, null, null)
             }
-            // An account leaving the phone: its rows don't linger in the file's free pages either.
-            store.writableDatabase.execSQL("VACUUM")
+            store.writableDatabase.leaveNothing()
             return
         }
         write { db ->

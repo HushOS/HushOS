@@ -1,6 +1,18 @@
 import Foundation
 import SQLite3
 
+/* A file itself, not its name: another one begun at the same path isn't it. */
+private struct FileIdentity: Equatable {
+    let device: dev_t, inode: ino_t
+
+    init?(at path: String) {
+        var found = stat()
+        guard stat(path, &found) == 0 else { return nil }
+        device = found.st_dev
+        inode = found.st_ino
+    }
+}
+
 /*
  * A store of what the account signed in has on this phone, in a SQLite file of the app group that the app and the Files
  * extension both open. A wipe moves the file's generation in the transaction that empties it, and every write first reads, in
@@ -16,6 +28,8 @@ class AccountDatabase {
     /* Whether the session this store is for is still the one stored. */
     let stands: @Sendable () -> Bool
     let path: String
+    /* Which file it opened, whatever stands at the path later; none where it was changed for another just then. */
+    private var file: FileIdentity?
 
     /* `path`: a file, or SQLite's own ":memory:". */
     init?(path: String, stands: @escaping @Sendable () -> Bool = { true }) {
@@ -25,12 +39,18 @@ class AccountDatabase {
         // The database and the side files SQLite makes, under the same class as the rest of the group (see `Unbacked.protection`):
         // the Files extension and background refresh read it while the phone is locked, after the first unlock.
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION
+        let before = FileIdentity(at: path)
         guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK else { return nil }
+        file = FileIdentity(at: path)
+        if let before, before != file { file = nil }
         exec("PRAGMA journal_mode = WAL")
         // The Files extension writes here too: a write waits its turn rather than failing at once.
         sqlite3_busy_timeout(db, 1000)
         _ = unwiped()
     }
+
+    /* Whether the file this opened isn't the one at its path any more: another process threw it away, and may have begun it again. */
+    var moved: Bool { path != ":memory:" && (file == nil || file != FileIdentity(at: path)) }
 
     /* A number kept in the database's header, which a transaction reads and moves with its rows; nil when it couldn't be read. */
     func number(_ pragma: String) -> Int? { checkedQuery("PRAGMA \(pragma)") { Int(sqlite3_column_int64($0, 0)) }?.first }
@@ -84,10 +104,8 @@ class AccountDatabase {
                 return tables.allSatisfy { exec("DELETE FROM \($0)") } && exec("PRAGMA user_version = \(wipes + 1)")
             }
         }
-        guard gone else { return false }
-        exec("VACUUM")
-        exec("PRAGMA wal_checkpoint(TRUNCATE)")
-        return true
+        // The checkpoint's own answer: a read under way in another process holds it back, and then the rows are still in the WAL.
+        return gone && exec("VACUUM") && number("wal_checkpoint(TRUNCATE)") == 0
     }
 
     deinit { sqlite3_close(db) }

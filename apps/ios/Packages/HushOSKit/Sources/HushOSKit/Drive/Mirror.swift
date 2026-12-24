@@ -25,12 +25,13 @@ final class Mirror: AccountDatabase {
 
     /*
      * The small pictures, in a file of their own beside this one; nil while it can't be opened. Asked for at every use: one that
-     * didn't open is opened again, and one found damaged is begun again.
+     * didn't open is opened again, one found damaged is begun again, and one another process began again is changed for that.
      */
     var thumbnails: ThumbnailStore? {
         guard !inMemory else { return nil }
-        if let pictures, !pictures.broken { return pictures }
-        pictures?.throwAway()
+        if let pictures {
+            if pictures.broken { pictures.throwAway() } else if !pictures.moved { return pictures }
+        }
         pictures = ThumbnailStore.beside(URL(fileURLWithPath: path), stands: stands)
         return pictures
     }

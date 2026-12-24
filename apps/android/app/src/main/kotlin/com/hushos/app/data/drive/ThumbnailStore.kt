@@ -8,6 +8,15 @@ import android.database.sqlite.SQLiteOpenHelper
 import com.hushos.app.data.transfers.Reservations
 
 /*
+ * What was deleted doesn't linger in the file's free pages, nor in the log beside it, where SQLite leaves what it wrote last. Throws where
+ * a read under way holds it back: then it is still there.
+ */
+internal fun SQLiteDatabase.leaveNothing() {
+    execSQL("VACUUM")
+    if (longForQuery(this, "PRAGMA wal_checkpoint(TRUNCATE)", null) != 0L) throw SQLiteException("Something is still reading $path")
+}
+
+/*
  * The small pictures of files, still sealed as the server holds them, so a list draws them without a round trip and nothing
  * readable sits on disk (the iPhone's ThumbnailStore, the same rules). In a database of their own beside the mirror: they
  * are many times its size, and are only a copy of what the server has. So there is a limit, past which those not seen for
@@ -54,9 +63,11 @@ class ThumbnailStore private constructor(private val store: Store, private val a
         /* A session's handle: its writes land only while no wipe has happened since `generation` (Reservations.generation). */
         fun forAccount(context: Context, generation: Long) = ThumbnailStore(store(context), generation)
 
-        /* Tests: the store let go of, to be opened again, with a limit of the test's own. */
+        /*
+         * Tests: the store let go of, to be opened again, with a limit of the test's own. Not closed: what an earlier test left
+         * running (a sign-out's end) would throw in the middle of the next one.
+         */
         internal fun reopen(context: Context, limit: Long = LIMIT) = synchronized(this) {
-            instance?.close()
             instance = Store(context.applicationContext, limit)
         }
     }
@@ -98,6 +109,9 @@ class ThumbnailStore private constructor(private val store: Store, private val a
         bytes
     } catch (error: SQLiteException) {
         null
+    } catch (closed: IllegalStateException) {
+        // Thrown away in the middle of it (`throwAway`).
+        null
     }
 
     /*
@@ -117,6 +131,8 @@ class ThumbnailStore private constructor(private val store: Store, private val a
             }
         } catch (error: SQLiteException) {
             android.util.Log.w("HushOS", "A small picture wasn't kept", error)
+        } catch (closed: IllegalStateException) {
+            // Thrown away in the middle of it (`throwAway`): shown all the same too.
         }
     }
 
@@ -145,8 +161,7 @@ class ThumbnailStore private constructor(private val store: Store, private val a
                 db.delete("sealed", null, null)
                 db.delete("kept", null, null)
             }
-            // None lingers in the file's free pages either.
-            store.writableDatabase.execSQL("VACUUM")
+            store.writableDatabase.leaveNothing()
         } catch (error: SQLiteException) {
             if (!store.throwAway()) throw error
         }
