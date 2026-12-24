@@ -50,10 +50,15 @@ pub use drive::link_note::*;
 pub use drive::links::*;
 pub use drive::look::*;
 pub use drive::made::*;
+pub use drive::past::*;
+#[cfg(feature = "fixtures")]
+#[doc(hidden)]
+pub use drive::past_cases::*;
 pub use drive::photo::*;
 pub use drive::replaced::*;
 pub use drive::reports::*;
 pub use drive::reports_v3::*;
+pub use drive::ring::*;
 pub use drive::shares::*;
 pub use drive::shares_v3::*;
 pub use drive::signed_records::*;

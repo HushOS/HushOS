@@ -13,6 +13,7 @@ As in `kept-cases.md`, and always of a family folder. `changing` true: asked in 
 - `versions` of an item: the record each of its file versions has now. `unopened`: a key change carried it as it was, so no key here opens it.
 - `replaced.keys` of an item: the wrapped keys it had when a batch replaced something of it.
 - `replaced.parts` of an item: what was replaced, at most one for each name (`metadataVersion`) and one for each version (`versionId`): the first since the item was last confirmed. `keyEpoch` is the key it is sealed under, `replacedBy` everyone whose batch has replaced it since.
+- `past` of an item: a file's past keys, as `judged` in `past-cases.md` has them, and `earlier` on those of `versions` that aren't the file's present one. With them, `signers` and `here` as there.
 
 A page is refused whole for the reasons in `kept-cases.md`, and where one of `versions` or `replaced.parts` is no honest server's: an id that isn't a lower-case UUID, a number below 1, a name's version above the item's, a part that is of a name and a version or of neither, or two for the same one.
 
@@ -20,7 +21,7 @@ A page is refused whole for the reasons in `kept-cases.md`, and where one of `ve
 
 `expected` has one for each of `page.items`. Either `verdict`, or:
 
-- `ask`: what the page alone doesn't settle. `key`: the item's present key opens for nobody, and the one it had goes back. `name`: the kept name, with its version, where the one there now isn't the same; `current` false for one given before the present one. `versions`: those whose records aren't the same. Of each part, `opens`: whether the present one opens; `shut`: that it opens with none of the item's keys, every one of them being here; `by`: who replaced it. `unsettled`: something else is kept that nothing can be said of (`key` or `name`). `within`: the highest folder above that has no key here now.
+- `ask`: what the page alone doesn't settle. `key`: the item's present key opens for nobody, and the one it had goes back. `name`: the kept name, with its version, where the one there now isn't the same; `current` false for one given before the present one. `versions`: those whose records aren't the same. Of each part, `opens`: whether the present one opens; `shut`: that it opens with none of the item's keys, every one of them being here; `by`: who replaced it. `unsettled`: something else is kept that nothing can be said of (`key`, `name`, `list` or `unnamed`). `past`: something of its past keys goes back, by one of those named. `within`: the highest folder above that has no key here now.
 - `keys`: what the item's own kept key is, and what opens each kept part that is asked about.
 - `settles`: for several answers, the verdict of the second step.
 
@@ -28,11 +29,11 @@ A page is refused whole for the reasons in `kept-cases.md`, and where one of `ve
 
 ## Verdicts
 
-| `do`       | Meaning                                                                                                                                                                                                                                                                                                                                             |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `confirm`  | Nothing is lost. Confirm it with this `changeSeq`                                                                                                                                                                                                                                                                                                   |
-| `put-back` | A key change of the item, or of `within`, with the kept `key`, `name` and `versions` in place of the present ones. `name` is a metadata version: the item's present one is sealed again as its writer's, an earlier one is a new name. `by`: the one person whose batch replaced what goes back, or null. Then compare it again: it drops nothing   |
-| `wait`     | Not now. `for`: `folder` (not all of the way up is here), `key` (one the item had is out of reach), `name` (one given since doesn't open, and it isn't certain that nothing opens it), `signature` (neither name's holds), `file` (neither record opens the stored file), `fetch` (it couldn't be asked), `trash`, `format`, `alone` (as elsewhere) |
+| `do`       | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `confirm`  | Nothing is lost. Confirm it with this `changeSeq`                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `put-back` | A key change of the item, or of `within`, with the kept `key`, `name` and `versions` in place of the present ones. `name` is a metadata version: the item's present one is sealed again as its writer's, an earlier one is a new name. `by`: the one person whose batch replaced what goes back, or null. `past`: and what the comparison found of its past keys. Then compare it again: it drops nothing                                           |
+| `wait`     | Not now. `for`: `folder` (not all of the way up is here), `key` (one the item had is out of reach), `name` (one given since doesn't open, and it isn't certain that nothing opens it), `signature` (neither name's holds), `file` (neither record opens the stored file), `fetch` (it couldn't be asked), `list` (who closed a past key can't be told), `unnamed` (no key here opens an earlier version), `trash`, `format`, `alone` (as elsewhere) |
 
 ## Rules
 
@@ -43,3 +44,5 @@ A page is refused whole for the reasons in `kept-cases.md`, and where one of `ve
 5. **A name given since** that opens stands, and nothing kept before it is asked about. One that opens with none of the item's keys, all of them being here, gives way to the newest kept name that opens.
 6. What is kept and opens under nothing, with no key on the way to it missing, is no reason to wait. With one missing, the item waits.
 7. An item in the Trash, or in a folder that is, waits only if something has to be written, and not in a key change under way, which gives it new keys as well.
+8. **A file's past keys** are compared by the rules in `past-cases.md`. An earlier version is compared under the one it is under, whether a key change marked it as `unopened` or not. It is certain that nothing opens it (`shut`) only while no past key is missing here.
+9. Of several reasons to wait the first is said: those of the names and versions, then `key` or `list` of the past keys, then `unnamed`.
