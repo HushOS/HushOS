@@ -1,0 +1,51 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Catalogue.kt
+  s_4677cab5ae2f49::t_fcc67b437b0253 87-91,93,395,517-520
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Mirror.kt
+  s_4677cab5ae2f49::t_00d0b2f2433e11 56,67-68,162,178-181,195-230,340
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoKeeper.kt
+  s_4677cab5ae2f49::t_0e2790d597e90f 4,49,51,57-59,63,76,82,85-90,100-101,118,122-126,136-138,140,144,149-153,157,160-163,170-171,173-175,192-197,202-211,214-215
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoNews.kt
+  s_4677cab5ae2f49::t_83cb6104f5cabb 64-66
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/VaultPhotos.kt
+  s_4677cab5ae2f49::t_79cb00825e917d 3,38-46,59,61-70,77-78,89,96,100-109,112-118
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_5b6c5c4f07821f 113,465-469,927,994,3215
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_6dc14d2f204d6d 1882-1883
+apps/android/app/src/main/kotlin/com/hushos/app/ui/photos/PhotosHolder.kt
+  s_4677cab5ae2f49::t_4d917c4613da13 19-20,22,24,26,38-41
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/PhotoKeeperTest.kt
+  s_4677cab5ae2f49::t_43a6f05b9b9560 79-80,140-141,146-155,173,287-291,297,303,307-314,319-321,327-328,337-338,344-370,372-406,412-418,430,432,434-435,438-441,443,450-473,476-477,479,481,483-484,486-532,560,585-605
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/AccountStore.swift
+  s_4677cab5ae2f49::t_33891e10e8a708 45
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Mirror.swift
+  s_4677cab5ae2f49::t_e9b3abb644d30f 88,231-266,553,558,569,584,593
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhotoKeeper.swift
+  s_4677cab5ae2f49::t_e3f592ae14b3ee 30-33,36,49,74,85-86,108,110,112-115,125-128,130-133,142-146,151,153-156,163-167,184,186-192,200
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhotoNews.swift
+  s_4677cab5ae2f49::t_0583011229b05d 37-41
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/Vault+Photos.swift
+  s_4677cab5ae2f49::t_32625a6314b0a7 10-17,24-39,44,55-61,65,77-78,81-83,87-97,100-103,107-108,110-118,120,127,131,146
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Catalogue.swift
+  s_4677cab5ae2f49::t_3e69e30b64a66d 332,765,810-811
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_48bcd2be7e5db9 267-268,709,831,856,864,920
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/PhotoKeeperTests.swift
+  s_4677cab5ae2f49::t_bdc5a095b0a4d5 92,117-118,127-129,154,275,293,318,324-325,334,340-368,371-376,379-380,389-395,397-398,401-405,413-414,417-495,524,556-573,578-580,588-590
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ffc7612728bb3cddce1fd562f0c9865b02a6b6ae",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
