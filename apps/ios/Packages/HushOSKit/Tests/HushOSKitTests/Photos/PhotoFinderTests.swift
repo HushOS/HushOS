@@ -237,19 +237,6 @@ extension OnFakeDrive {
         #expect(here.phone.reads == reads && here.asked.count == questions)
     }
 
-    /* A photo saved twice on the phone is one file in HushOS, also when both are looked at at once. */
-    @Test func aPhotoTheLibraryHasTwiceGoesOnce() async throws {
-        let here = try await Here()
-        let two = PhotoRef(id: "2")
-        for photo in [Self.one, two] { here.phone.take(photo.id, "a|home", "7") }
-        let both = try await here.finder().find([Self.one, two])
-        #expect(both[1] == .waits(two))
-        let going = try here.goes(.send, both[0])
-        try await here.finder().landed(going, as: try await here.send(going))
-        #expect(try await here.look(two) == .settled(two))
-        #expect(here.files == 1)
-    }
-
     /*
      * A favourite moves the mark and not the picture; every edit is a photo of its own beside the others. Fails if one goes over
      * a file, or if the same picture goes up a second time: an edit undone, or made again, is what HushOS has already.

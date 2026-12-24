@@ -27,11 +27,15 @@ extension OnFakeDrive {
         var videos: [String: Data?] = [:]
         var broken: Set<String> = []
         var reads = 0
+        /* Which were read, in order: their ids, with the role of a video. */
+        var asked: [String] = []
         var era: String { "library-1" }
         var source = "the phone"
         var exact = true
         /* The library names each photo twice. */
         var doubled = false
+        /* It says how large each picture is. */
+        var sizes = true
         /* The names of some; else they are named by their ids. */
         var names: [String: String] = [:]
         /* Whether its so-manieth reading breaks in the middle, the first being 1. */
@@ -44,6 +48,7 @@ extension OnFakeDrive {
             if broken.contains(photo.id + photo.role) { throw URLError(.notConnectedToInternet) }
             guard let bytes = photo.role == PhotoRef.video ? videos[photo.id] ?? nil : photos[photo.id]?.bytes else { throw NoSuchPhoto() }
             reads += 1
+            asked.append(photo.id + photo.role)
             let torn = tears(reads)
             try await whileRead()
             try take(torn ? bytes.prefix(bytes.count / 2) : bytes)
@@ -53,7 +58,7 @@ extension OnFakeDrive {
         func take(_ id: String, _ text: String, _ day: Int) { take(id, Data(text.utf8), day) }
         func listed() -> [PickedPhoto] {
             (doubled ? Array(photos) + Array(photos) : Array(photos)).map { id, its in
-                PickedPhoto(photo: PhotoRef(id: id), name: names[id] ?? "\(id).HEIC", mime: "image/heic", size: UInt64(its.bytes.count), modified: Date(timeIntervalSince1970: Double(1_700_000_000 + its.day * 86_400)),
+                PickedPhoto(photo: PhotoRef(id: id), name: names[id] ?? "\(id).HEIC", mime: "image/heic", size: sizes ? UInt64(its.bytes.count) : nil, modified: Date(timeIntervalSince1970: Double(1_700_000_000 + its.day * 86_400)),
                             video: videos[id].map { $0 == nil ? .missing : .beside(mime: "video/quicktime") })
             }
         }
@@ -304,6 +309,8 @@ extension OnFakeDrive {
             let list = try await PhotoList.open(for: vault, key: key)
             for one in try list.waiting() { try list.wait(WaitingBackup(upload: one.upload, print: one.print, size: bytes, etags: one.etags)) }
         }
+        /* How many photos of the folder it says are lost. */
+        func lost() throws -> Int { try mirror().photosLost(at: target).values.reduce(0, +) }
         func forget(_ row: WaitingBackup) async throws { try await PhotoList.open(for: vault, key: key).waited(row.upload.id) }
         func rows() throws -> [WaitingBackup] { try mirror().photosWaiting().map { try JSONDecoder().decode(WaitingBackup.self, from: Data($0.record.utf8)) } }
         func mirror() throws -> Mirror { try #require(Mirror(url: file)) }
@@ -659,6 +666,103 @@ extension OnFakeDrive {
         here.gallery.marks["1"] = "2"
         #expect(try await here.run().standing(.inHushOS) == ["1"])
         #expect(try await here.files().compactMap(\.half) == [.picture, .video])
+    }
+
+    /*
+     * The picture is in HushOS and names no place. As its video is looked at the phone gets another picture, which names one. Fails if
+     * the video goes beside the old one: nobody was asked. `mark`: whether the library says that the picture changed.
+     */
+    @Test(arguments: ["1", "2"]) func aVideoGoesOnlyBesideThePictureItWasComparedWith(mark: String) async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.take("1", try Data(contentsOf: Checkout.file("e2e/fixtures/images/plain.jpg")), 1)
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        here.gallery.videos["1"] = try Data(contentsOf: Checkout.file("e2e/fixtures/media/clip.mov"))
+        let other = try Data(contentsOf: Checkout.file("e2e/fixtures/images/edit/details/camera.jpg"))
+        here.gallery.whileRead = {
+            here.gallery.whileRead = {}
+            here.gallery.take("1", other, 1)
+            here.gallery.marks["1"] = mark
+        }
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        let files = try await here.files()
+        #expect(files.map(\.name) == ["1 (edited).HEIC", "1 (edited).mov", "1.HEIC"] && files.map(\.half) == [.picture, .video, nil])
+    }
+
+    /* Two Live Photos of one picture, and the newer one's video can't be read. Fails if the older one waits for it: it might for ever. */
+    @Test func aBrokenPairHoldsUpNoOtherOfItsPicture() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        for (id, day) in [("1", 1), ("2", 2)] {
+            here.gallery.take(id, "a picture", day)
+            here.gallery.videos[id] = try Self.video(id)
+        }
+        here.gallery.broken = ["2video"]
+        let ran = try await here.run()
+        #expect(ran.standing(.inHushOS) == ["1"] && ran.standing(.waits) == ["2"])
+        #expect(try await here.files().map(\.name) == ["1.HEIC", "1.mov"])
+        here.gallery.broken = []
+        #expect(try await here.run().standing(.inHushOS) == ["1", "2"])
+        #expect(here.system.sent == 3)
+    }
+
+    /* A photo saved twice on the phone. Fails if it goes up twice, or if one of the two is said to wait. */
+    @Test func aPhotoTheLibraryHasTwiceGoesOnce() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        for id in ["1", "2"] { here.gallery.take(id, "a photo", 1) }
+        #expect(try await here.run().standing(.inHushOS) == ["1", "2"])
+        #expect(here.system.sent == 1)
+    }
+
+    /* Somebody else threw the picture away, and then its video changed. Fails if the photo isn't said to be lost at once, but a month later. */
+    @Test func aPictureThatOthersDeletedIsSaidToBeLost() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.share()
+        here.gallery.take("1", "a photo", 1)
+        guard case .asks(let question?) = try await here.run().ends else { Issue.record("nobody is asked"); return }
+        #expect(try await here.vault.answerBackup(question) == .saved)
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        here.gallery.videos["1"] = try Self.video("1")
+        here.states[try await here.id(of: "1.HEIC")] = "trashed"
+        #expect(try here.lost() == 0)
+        _ = try await here.run()
+        #expect(try here.lost() == 1 && here.system.sent == 1)
+    }
+
+    /* An edit goes before an older photo whose name it would take. Fails if two files get one name. */
+    @Test func anEditLeavesTheOthersTheirNames() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.names["1"] = "IMG.HEIC"
+        here.gallery.take("1", "a photo", 2)
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        here.gallery.take("1", "an edit", 2)
+        here.gallery.marks["1"] = "2"
+        here.gallery.names["2"] = "IMG (edited).HEIC"
+        here.gallery.take("2", "another photo", 1)
+        #expect(try await here.run().standing(.inHushOS) == ["1", "2"])
+        #expect(try await here.files().map(\.name) == ["IMG (edited 2).HEIC", "IMG (edited).HEIC", "IMG.HEIC"])
+    }
+
+    /*
+     * There is room for a video, and not for the picture beside it that is copied only to be looked at. Fails if that is copied all the
+     * same: also where the library doesn't say how large it is.
+     */
+    @Test(arguments: [true, false]) func aPictureThatIsOnlyLookedAtTakesRoomToo(sized: Bool) async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.take("1", Data(repeating: 7, count: 3 << 20), 1)
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        here.gallery.videos["1"] = try Self.video("1")
+        here.gallery.sizes = sized
+        here.phone.room = 101 << 20
+        here.gallery.asked = []
+        #expect(try await here.run().standing(.noRoom) == ["1"])
+        #expect(here.system.sent == 1 && here.gallery.asked.contains("1") == !sized)
+        here.phone.room = 105 << 20
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
     }
 
     /*

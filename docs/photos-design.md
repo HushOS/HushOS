@@ -700,6 +700,11 @@ Web, iPhone and Android go in the same pull request unless the row says why not.
 
 **PR 4 comes in two halves** (settled 2026-12-23): first the backup itself, off for everyone and without a screen, which the measurement above needs; then its screens, the notices and the privacy answers. The backup into folders others can open (4a) ships in the same release as the screens.
 
+**Still open in the backup itself, before anything is switched on** (found in review, 2026-12-24):
+
+- A Live Photo's video that waits after its picture landed asks again whether that picture is still there before it becomes a file. Today a person who deletes the picture in between gets the video alone.
+- An edit of only a Live Photo's video has to be found in Photos. It has the number of the picture that is there already, and the index shows only the first video beside that. Either the index gives the picture its newer video, or the edit goes up as an item of its own.
+
 PRs 1, 1b and 2 can go side by side, as can 5b, 5c, 6, 7 and the cleaning engine of 9.
 
 **What the owner's changes cost:** one more pull request in the first release (4a) and a larger 2, then two right after it (5b and 5c). 5c used to be part of 9 and moves ahead of places and the map, because the owner asked for it and it needs neither.

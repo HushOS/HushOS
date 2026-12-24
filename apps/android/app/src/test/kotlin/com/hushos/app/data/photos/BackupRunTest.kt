@@ -810,6 +810,21 @@ class BackupRunTest {
         }
     }
 
+    /* An edit goes before an older photo whose name it would take. Fails if two files get one name. */
+    @Test
+    fun anEditLeavesTheOthersTheirNames() {
+        gallery.names["1"] = "IMG.HEIC"
+        gallery.take("1", "a photo", 2)
+        run()
+        gallery.take("1", "an edit", 2)
+        gallery.photos["1"] = gallery.photos.getValue("1").copy(second = "2")
+        gallery.names["2"] = "IMG (edited).HEIC"
+        gallery.take("2", "another photo", 1)
+        assertEquals(setOf("1", "2"), run().standing(BackupStands.IN_HUSHOS))
+        val names = Vault(app, vault.api).also { it.listChildren(server.root) }.listChildren(camera).map { it.name }.sorted()
+        assertEquals(listOf("IMG (edited 2).HEIC", "IMG (edited).HEIC", "IMG.HEIC"), names)
+    }
+
     /* The library names every photo twice. Fails if one goes up twice, or is said to wait. */
     @Test
     fun whatTheLibraryNamesTwiceGoesOnce() {

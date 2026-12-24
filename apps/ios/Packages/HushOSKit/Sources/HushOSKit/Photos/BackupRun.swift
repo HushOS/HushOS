@@ -114,12 +114,16 @@ public struct BackupRan: Sendable {
  */
 public actor BackupRun {
     private struct Stop: Error { let ends: BackupEnds }
+    private struct NoRoom: Error {}
 
     /* What goes up of one photo: its file, or both halves of a Live Photo, the picture first. */
     private struct Going {
         let photo: PickedPhoto
         let files: [(goes: PhotoGoing, half: PhotoHalf?)]
+        /* The fingerprint of its picture in HushOS, as the phone's list has it, where only the video goes. */
+        var picture: String? = nil
         var size: UInt64 { files.reduce(0) { $0 + $1.goes.size } }
+        var edited: Bool { files.contains { $0.goes.step == .edited } }
     }
     private struct Begun {
         let goes: PhotoGoing
@@ -162,7 +166,7 @@ public actor BackupRun {
     private var withoutVideo = 0
     /* Which choice of the folder this run is for (`Mirror.photosChoice`). */
     private var choice = 0
-    /* The names an edit can't have, for as long as a turn goes on: what it has sent so far, and once one is `named` all there are. */
+    /* The names an edit can't have, for as long as a turn goes on: those of all that go now under their own, of the edits so far, and once one is `named` all there are. */
     private var names: [String] = []
     private var named = false
 
@@ -350,6 +354,8 @@ public actor BackupRun {
         // Nobody answers there: the rest of the library would be read for nothing.
         let unheard = await finder.unheard
         var goes: [(photo: PickedPhoto, files: [PhotoGoing])] = []
+        // The library has one file twice: the second is found in HushOS once the first has landed. Only of a photo that goes.
+        var on: Set<String> = []
         for photo in some {
             let its = photo.files.compactMap { found[$0] }
             let (now, going) = Self.stands(its)
@@ -362,10 +368,14 @@ public actor BackupRun {
             stand(photo.photo, now)
             looked[photo.photo] = Set(going.map(\.fingerprint))
             if now == .inHushOS, back[photo.photo.id] != nil { try list.notHeld(photo.photo.id, at: target) }
-            if !going.isEmpty, !going.contains(where: { waiting.contains(list.keyed($0.fingerprint)) }) { goes.append((photo, going)) }
+            if going.isEmpty || going.contains(where: { on.contains($0.fingerprint) || waiting.contains(list.keyed($0.fingerprint)) }) { continue }
+            on.formUnion(going.map(\.fingerprint))
+            goes.append((photo, going))
         }
         if unheard { throw Stop(ends: .stopped(.later)) }
         var left = try await paired(goes, finder)[...]
+        // Before any edit is named: it may go first.
+        names = left.filter { !$0.edited }.map(\.photo.name)
         while !left.isEmpty { left = left.dropFirst(try await send(Array(left))) }
     }
 
@@ -423,8 +433,8 @@ public actor BackupRun {
             case nil: break
             case .thrownAway:
                 if isVideo { stand(one.photo.photo, .inHushOS) } else { some.append(Going(photo: one.photo, files: [(one.files[0], nil)])) }
-            case .there(let pair):
-                some.append(Going(photo: one.photo, files: [(one.files[0], PhotoHalf(pair: pair ?? both.video.pair, part: isVideo ? .video : .picture))]))
+            case .there(let pair, let print):
+                some.append(Going(photo: one.photo, files: [(one.files[0], PhotoHalf(pair: pair ?? both.video.pair, part: isVideo ? .video : .picture))], picture: isVideo ? print : nil))
             }
         }
         return some
@@ -454,7 +464,9 @@ public actor BackupRun {
             if !copied.isEmpty || count > 0, bytes + one.size > Self.ahead.bytes { break }
             // It is sealed beside its copy, and so are those copied before it. The others go on without one there is no room for.
             let sealed = Self.sealed(one)
-            if let room = phone.room, room < one.size + sealed + unsealed + Self.spare {
+            let needs = one.size + sealed + unsealed + Self.spare
+            // Its picture too, where that is copied only to be looked at.
+            if let room = phone.room, room < needs + (one.picture == nil ? 0 : one.photo.size ?? 0) {
                 if !copied.isEmpty { break }
                 taken += 1
                 stand(one.photo.photo, .noRoom)
@@ -463,12 +475,12 @@ public actor BackupRun {
             try Task.checkCancellation()
             taken += 1
             var name = one.photo.name
-            if one.files.contains(where: { $0.goes.step == .edited }) {
+            if one.edited {
                 if !named { (names, named) = (try await names + namesThere(), true) }
                 name = editedName(name: name, taken: names)
+                names.append(name)
             }
-            names.append(name)
-            guard let its = try await copies(of: one, named: name, in: directory, as: "\(taken)", needs: one.size + sealed + unsealed + Self.spare) else { continue }
+            guard let its = try await copies(of: one, named: name, in: directory, as: "\(taken)", needs: needs) else { continue }
             bytes += one.size
             unsealed += sealed
             copied.append((one.photo, its))
@@ -495,7 +507,7 @@ public actor BackupRun {
      * The files of one photo, each in one place; nil, and nothing left of them, if one can't be had now. A Live Photo's video
      * stays behind, and its picture with it, where the picture's place was taken out and the video would bring it
      * (`LivePhoto.video(_:tellsMoreThan:)`), also where the picture went up before, until the person wants them sent as they are.
-     * `needs`: what has to be free, a picture not counted that is copied only to be looked at.
+     * `needs`: what has to be free beside a picture that is copied only to be looked at.
      */
     private func copies(of one: Going, named name: String, in directory: URL, as number: String, needs: UInt64) async throws -> [(goes: PhotoGoing, file: BackupFile)]? {
         let photo = one.photo
@@ -503,10 +515,11 @@ public actor BackupRun {
         let goesVideo = one.files.contains { $0.half?.part == .video }
         var whole = false
         defer { if !whole { for file in [picture, video] { try? FileManager.default.removeItem(at: file) } } }
-        guard let still = try await copy(photo.photo, of: photo, to: picture) else { return nil }
+        guard let still = try await copy(photo.photo, of: photo, to: picture, leaving: one.picture.map { _ in needs }) else { return nil }
         if goesVideo {
-            if one.files.count == 1, let room = phone.room, room < needs {
-                stand(photo.photo, .noRoom)
+            // Another than the one in HushOS: the two are looked at anew, or this one's place would speak for that one's.
+            if let print = one.picture, still.print != print {
+                try await finder().readAgain(photo.photo)
                 return nil
             }
             guard let moving = try await copy(photo.files[1], of: photo, to: video) else { return nil }
@@ -826,8 +839,9 @@ public actor BackupRun {
     /*
      * One file's bytes in one place, since its record says what they are before the first is sent. Nil for one that can't be had
      * now. Dated as the photo, a Live Photo's video too, so that the two stay side by side in a list. Whether they are those that were compared is asked as it is begun, and as it is sealed.
+     * `leaving`: what has to stay free of the phone meanwhile, for the library may not say how large it is.
      */
-    private func copy(_ its: PhotoRef, of photo: PickedPhoto, to url: URL) async throws -> HeldPhoto.File? {
+    private func copy(_ its: PhotoRef, of photo: PickedPhoto, to url: URL, leaving least: UInt64? = nil) async throws -> HeldPhoto.File? {
         do {
             // Before its bytes: were it changed meanwhile, they'd pass for what this mark stands for.
             let mark = await library.mark(of: its), whole = await library.whole()
@@ -835,7 +849,8 @@ public actor BackupRun {
             guard FileManager.default.createFile(atPath: url.path, contents: nil) else { return nil }
             let file = try FileHandle(forWritingTo: url)
             defer { try? file.close() }
-            try await library.read(its) {
+            try await library.read(its) { [phone] in
+                if let least, let room = phone.room, room < least + UInt64($0.count) { throw NoRoom() }
                 try file.write(contentsOf: $0)
                 try hashing.take($0)
             }
@@ -846,6 +861,7 @@ public actor BackupRun {
             try Task.checkCancellation()
             if error is CancellationError || error is PhotosClosed { throw error }
             if error is NoSuchPhoto, its == photo.photo { stand(its, nil) }
+            if error is NoRoom { stand(photo.photo, .noRoom) }
             try? FileManager.default.removeItem(at: url)
             return nil
         }

@@ -113,7 +113,7 @@ class BackupRun internal constructor(
     private var silent = false
     /* Which choice of the folder this run is for (`PhotoList.choice`). */
     private var choice = 0
-    /* The names an edit can't have, for as long as a turn goes on: what it has sent so far, and once one is `named` all there are. */
+    /* The names an edit can't have, for as long as a turn goes on: those of all that go now under their own, of the edits so far, and once one is `named` all there are. */
     private var names = ArrayList<String>()
     private var named = false
 
@@ -241,6 +241,8 @@ class BackupRun internal constructor(
         // Nobody answers there: the rest of the library would be read for nothing.
         if (finder.unheard) throw Stop(BackupEnds.Stopped(BackupStop.LATER))
         val its = some.associateBy { it.photo }
+        // Before any edit is named: it may go first.
+        for (one in goes) if (one.step != PhotoStep.EDITED) names += its.getValue(one.photo).name
         var left: List<PhotoFound.Goes> = goes
         while (left.isNotEmpty()) left = left.drop(send(left, its, check))
     }
@@ -270,8 +272,8 @@ class BackupRun internal constructor(
                     if (!named) names += namesThere()
                     named = true
                     name = editedName(name, names)
+                    names += name
                 }
-                names += name
                 copied(photo, File(directory, "$taken"), check)?.let { file ->
                     bytes += one.size
                     files += one to BackupFile(Plain.OnDisk(file), name, photo.mime, vault.makeThumbnail(file, name, photo.mime), one.fingerprint)

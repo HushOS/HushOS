@@ -42,7 +42,8 @@ public struct PhotoGoing: Sendable, Equatable {
 /* What became of a photo that is settled. */
 enum PhotoKept: Equatable, Sendable {
     case thrownAway
-    case there(pair: String?)
+    /* `print`: of the bytes that are there, as the phone's list has it. */
+    case there(pair: String?, print: String)
 }
 
 /*
@@ -217,12 +218,7 @@ public actor PhotoFinder {
             }
             for (photo, _, reading) in read { if case .compares = found[photo] { begun[photo] = (era, reading) } else { begun[photo] = nil } }
         }
-        // The library has one photo twice: the second is found there once the first has landed.
-        var on: Set<String> = []
-        return photos.map { photo in
-            if case .goes(let going) = found[photo], !on.insert(going.fingerprint).inserted { return .waits(photo) }
-            return found[photo] ?? .waits(photo)
-        }
+        return photos.map { found[$0] ?? .waits($0) }
     }
 
     private func decide(_ read: [(PhotoRef, ListedPhoto?, Reading)], among tree: PhotoTree, into found: inout [PhotoRef: PhotoFound], _ era: String) async throws {
@@ -377,8 +373,9 @@ public actor PhotoFinder {
     /*
      * Of each of these, which a look settled: whether the person still has it in HushOS, and its number if it is half of a Live
      * Photo that lies in the very folder the other half goes to, since a number pairs files of one folder only. Only the plain
-     * word that it is there counts. One that is missing, set aside or replaced is left out, and the month's question is decided
-     * for it now: the next look goes by that. So is one the server said nothing of, or something this app doesn't know.
+     * word that it is there counts. Of any other the month's question is decided now, and the next look goes by that: one that is
+     * missing, set aside or replaced, which is left out, as is one the server said nothing of or something this app doesn't
+     * know; and one that was deleted, which is lost at once where somebody else may have done it.
      */
     func kept(_ photos: [PhotoRef]) async throws -> [PhotoRef: PhotoKept] {
         let rows = try photos.compactMap { photo in try mirror.photo(photo, at: place).map { (photo, $0) } }
@@ -388,12 +385,22 @@ public actor PhotoFinder {
             switch said[row.copy]?.state {
             // Out of a folder others can open somebody else may have taken it. It isn't sent again either.
             case "trashed", "gone": kept[photo] = .thrownAway
-            case "there": kept[photo] = .there(pair: await vault.photoPair(row.copy, in: place))
+            case "there": kept[photo] = .there(pair: await vault.photoPair(row.copy, in: place), print: row.sent.fingerprint ?? "")
             default: break
             }
         }
-        _ = try await judge(rows.filter { kept[$0.0] == nil }, said)
+        _ = try await judge(rows.filter { if case .there = kept[$0.0] { false } else { true } }, said)
         return kept
+    }
+
+    /* The next look reads it, whatever the library's mark says. */
+    func readAgain(_ photo: PhotoRef) async throws {
+        begun[photo] = nil
+        try mirror.changePhoto(photo, at: place, era: await library.era, gate: list.gate) { row in
+            guard var row else { return nil }
+            row.sent.mark = nil
+            return row
+        }
     }
 
     /* `going` is in HushOS as `copy`, with the very bytes that have its fingerprint. */

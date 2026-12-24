@@ -117,8 +117,8 @@ class PhotoFinder internal constructor(
     internal var names = emptyList<String>()
         private set
     /* What the last month's question (`recheck`) found to be lost of the photos it asked about. */
-    internal var missed = emptySet<PhotoRef>()
-        private set
+    private val lost = HashSet<PhotoRef>()
+    internal val missed: Set<PhotoRef> get() = lost
 
     /* What was read of the photos whose comparing isn't over, with the era it was read in: a long video isn't read again for each file it is compared with. */
     private val begun = HashMap<PhotoRef, Pair<String, Reading>>()
@@ -310,7 +310,7 @@ class PhotoFinder internal constructor(
      */
     fun recheck(most: Int = 200, since: Long? = null, more: () -> Boolean = { false }, check: () -> Unit = {}): Int {
         var answered = 0
-        missed = emptySet()
+        lost.clear()
         val began = now()
         var tried = since ?: Long.MAX_VALUE
         while (true) {
@@ -344,7 +344,7 @@ class PhotoFinder internal constructor(
             val sent = checked(row, word, if (current) stands(row.copy) else null)
             if (sent == null) { list.undecided(place, photo, now()); continue }
             list.checked(place, photo, row.copy, sent.lost, now(), shared = open(word) || word.state == "gone" && row.shared)
-            if (sent.lost != null && sent.lost != row.sent.lost) missed += photo
+            if (sent.lost != null && sent.lost != row.sent.lost) lost += photo
             answered++
         }
         return answered to copies.all { it in said }
