@@ -110,6 +110,7 @@ import com.hushos.core.CopyCard
 import com.hushos.core.CoreException
 import com.hushos.core.RunControl
 import com.hushos.core.linkGrantee
+import com.hushos.app.data.families.eachStep
 import com.hushos.app.data.families.familyRecordHolds
 import com.hushos.app.data.families.noteFamilyShare
 import com.hushos.app.data.families.requireMayShare
@@ -3236,13 +3237,18 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * writes again, and every family folder it knew is let go of.
      */
     fun close() {
-        synchronized(familyCopiesLock) {
-            // The session's end for every vault of it (the Files app's, a job's): the next vault of the session starts afresh.
-            familyState.close()
-            for (ws in familyAreas.keys + familyNodes.values.map { it.lowercase() } + familyEpochs.keys)
-                familyEpochs.compute(ws) { _, old -> ((old?.first ?: 0L) + 1) to FamilyWords.OPEN_AGAIN }
-        }
-        familyState.revoked()
+        eachStep(listOf({
+            synchronized(familyCopiesLock) {
+                eachStep(listOf(
+                    // The session's end for every vault of it (the Files app's, a job's): the next vault of the session starts afresh.
+                    { familyState.close() },
+                    {
+                        for (ws in familyAreas.keys + familyNodes.values.map { it.lowercase() } + familyEpochs.keys)
+                            familyEpochs.compute(ws) { _, old -> ((old?.first ?: 0L) + 1) to FamilyWords.OPEN_AGAIN }
+                    },
+                ))
+            }
+        }, { familyState.revoked() }))
     }
 
     /*
@@ -3250,19 +3256,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * vault, whoever still holds it, and its requests end. What a call under way opened itself it finishes with, and files nowhere.
      */
     internal fun letGo() {
-        allHeld.forEach { it.drop() }
-        latestSettings.set(null)
-        sentAsked.clear()
-        sentProven.clear()
-        nodes.shut()
-        rotatedKeys.clear()
-        ownIdentities.shut()
-        areaLedger.clear()
-        areaIndexes.clear()
-        catalogueDevice = null
-        catalogueRecent = null
-        memory.letGo()
-        api.calls.end()
+        eachStep(allHeld.map { { it.drop() } } + listOf(
+            { latestSettings.set(null) }, { sentAsked.clear() }, { sentProven.clear() }, { nodes.shut() }, { rotatedKeys.clear() },
+            { ownIdentities.shut() }, { areaLedger.clear() }, { areaIndexes.clear() }, { catalogueDevice = null; catalogueRecent = null },
+            { memory.letGo() }, { api.calls.end() },
+        ))
     }
 
     fun thumbnail(id: String, workspaceId: String? = null): ByteArray? {

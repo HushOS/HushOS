@@ -10,6 +10,7 @@ import com.hushos.app.data.vault.RotationWorkNode
 import com.hushos.core.ByteRange
 import com.hushos.core.CopySaid
 import com.hushos.core.ItemAt
+import com.hushos.app.data.families.stillHeld
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -108,7 +109,7 @@ class SessionCalls {
 
     fun end() {
         over = true
-        for (connection in synchronized(open) { open.toList().also { open.clear() } }) RangeCall(connection).cut()
+        for (connection in synchronized(open) { open.stillHeld().also { open.clear() } }) RangeCall(connection).cut()
     }
 }
 
