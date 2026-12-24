@@ -107,14 +107,15 @@ extension OnFakeDrive {
         #expect(try await here.vault.beginBackup(in: here.place, audience: [], []).isEmpty)
     }
 
-    /* The session ends as photos are begun. Fails if those begun before it hold room that nobody knows of. */
-    @Test func aSessionThatEndsLeavesNoRoomHeld() async throws {
+    /* The system stops the app as photos are begun. Fails if those begun before it hold room that nobody knows of. */
+    @Test func oneStoppedHalfwayLeavesNoRoomHeld() async throws {
         let here = try await Here()
         var failed: String?
-        here.routes.refuses = { id in if failed == nil { failed = id; return "unavailable" }; return nil }
-        here.routes.instead = { _, _ in here.routes.count("begin-batch") > 1 ? (401, ["message": "Sign in."]) : nil }
-        await #expect(throws: (any Error).self) { try await here.begin([here.photo("one"), here.photo("two")]) }
-        #expect(here.server.begins.count == 1 && here.routes.held.isEmpty)
+        here.routes.refuses = { id in failed = failed ?? id; return id == failed ? "unavailable" : nil }
+        await here.vault.use(backupPause: { _ in throw CancellationError() })
+        await #expect(throws: CancellationError.self) { try await here.begin([here.photo("one"), here.photo("two")]) }
+        #expect(here.server.begins.count == 1)
+        #expect(here.routes.held.isEmpty)
     }
 
     /* The store fails for one photo of a batch. Fails if it is begun a second time under other ids, for the first may hold room by then. */
