@@ -413,7 +413,7 @@ class BackupUploadsTest {
     }
 
     /*
-     * The person signs out while photos are begun or finished. Fails if that is taken for the photos' trouble or the folder's:
+     * The person signs out while photos are begun, finished or given new keys. Fails if that is taken for the photos' trouble or the folder's:
      * the run would go on, or let go of what the next session finishes.
      */
     @Test
@@ -428,7 +428,17 @@ class BackupUploadsTest {
         }
         // Heard of nothing since: the folder isn't open here either.
         endsAt("begin-batch") { begin(photo("three")) }
+        // As the first of the two is on the phone's list with its new place.
+        keysChange()
+        heard()
+        vault.mirror.photoRows { db ->
+            db.setCustomScalarFunction("signs_out") { vault.close(); it }
+            db.execSQL("CREATE TRIGGER leaves BEFORE INSERT ON photos_waiting BEGIN SELECT signs_out('now'); END")
+        }
+        endsAt("none") { finish(sent) }
+        vault.mirror.photoRows { it.execSQL("DROP TRIGGER leaves") }
         endsAt("complete-batch") { finish(sent) }
+        assertEquals(0, posts("attach-batch"))
         assertEquals(2, vault.keptBackups().size)
         assertTrue(finish(vault.keptBackups()).all { it is BackupEnd.Landed })
         assertEquals(2, there().size)
@@ -715,15 +725,15 @@ class BackupUploadsTest {
     }
 
     /*
-     * Photos wait for new keys in three of a family's folders. One of those can't be written to now, and the server refuses a
-     * photo in another for good. Fails if the third one's photo waits for either, or if the ledger keeps the key of a file that
-     * will never be.
+     * Photos wait for new keys in four of a family's folders. One of those can't be written to now, the server refuses a photo in
+     * another for good, and the phone's list can't take a third. Fails if the last one's photo waits for any of them, or if the
+     * ledger keeps the key of a file that will never be.
      */
     @Test
     fun aFamilyFolderThatIsShutHoldsUpNoOther() {
         val family = FamilyFixture(server)
         family.storePin(family.pin(listOf(family.r1, family.r2)))
-        val folders = listOf("Shut", "Refused", "Camera").map { server.folder(family.rootId, it) }
+        val folders = listOf("Shut", "Refused", "Stuck", "Camera").map { server.folder(family.rootId, it) }
         val phone = family.phone()
         assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
         fun look() = phone.vault.run { (listOf(family.rootId) + folders).forEach { listChildren(it, family.workspaceId) } }
@@ -734,14 +744,22 @@ class BackupUploadsTest {
         phone.vault.areaLedger.forgetNodeKey(family.workspaceId, folders[0])
         val asked = attached()
         server.refusesInBatch = { if (it == sent[1].uploadId && posts("attach-batch") > 0) "frozen" else null }
+        var stuck = ""
+        phone.vault.mirror.photoRows { db ->
+            db.setCustomScalarFunction("names") { record -> stuck = JSONObject(record).getString("node"); record }
+            db.execSQL("CREATE TRIGGER stuck BEFORE INSERT ON photos_waiting WHEN NEW.upload_id = '${sent[2].uploadId}' BEGIN SELECT names(NEW.record); SELECT RAISE(ABORT, 'stuck'); END")
+        }
         val ends = phone.vault.finishBackup(sent, emptyList())
-        assertEquals(listOf(true, false), ends.take(2).map { (it as BackupEnd.Stopped).refused.kept })
-        assertEquals((ends[2] as BackupEnd.Landed).copy.id, asked[1])
+        phone.vault.mirror.photoRows { it.execSQL("DROP TRIGGER stuck") }
+        assertTrue(stuck != "" && stuck != sent[2].copy.id)
+        assertNull(phone.vault.areaLedger.nodeKey(family.workspaceId, stuck))
+        assertEquals(listOf(true, false, true), ends.take(3).map { (it as BackupEnd.Stopped).refused.kept })
+        assertEquals((ends[3] as BackupEnd.Landed).copy.id, asked[1])
         assertEquals("only what is there has a key", listOf(false, true), asked.map { phone.vault.areaLedger.nodeKey(family.workspaceId, it) != null })
         // Its folder opens again under its next keys.
         keysChange(folders[0])
         look()
-        val then = phone.vault.finishBackup(phone.vault.keptBackups(), emptyList()).single()
-        assertTrue("$then", then is BackupEnd.Landed)
+        val then = phone.vault.finishBackup(phone.vault.keptBackups(), emptyList())
+        assertTrue("$then", then.size == 2 && then.all { it is BackupEnd.Landed })
     }
 }

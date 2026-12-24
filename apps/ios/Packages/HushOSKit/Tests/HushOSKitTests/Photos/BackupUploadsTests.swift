@@ -388,10 +388,10 @@ extension OnFakeDrive {
     }
 
     /*
-     * The person signs out while photos are begun or finished. Fails if that is taken for the photos' trouble or the folder's:
+     * The person signs out while photos are begun, finished or given new keys. Fails if that is taken for the photos' trouble or the folder's:
      * the run would go on, or let go of what the next session finishes.
      */
-    @Test(arguments: ["begin-batch", "complete-batch"]) func aSessionThatEndsEndsItAll(_ when: String) async throws {
+    @Test(arguments: ["begin-batch", "complete-batch", "keep"]) func aSessionThatEndsEndsItAll(_ when: String) async throws {
         let here = try await Here()
         let photos = try await here.sent(here.photo("one"), here.photo("two")), more = try here.photo("three")
         here.routes.instead = { step, _ in
@@ -399,9 +399,13 @@ extension OnFakeDrive {
             if step == "abort" { Issue.record("let go of") }
             return nil
         }
+        if when == "keep" { try await here.keysChange() }
         await #expect(throws: SessionOver.self) {
-            if when == "begin-batch" { _ = try await here.begin([more]) } else { _ = try await here.finish(photos) }
+            if when == "begin-batch" { _ = try await here.begin([more]) } else {
+                _ = try await here.vault.finishBackup(photos, audience: []) { _ in if when == "keep" { here.vault.close() } }
+            }
         }
+        #expect(here.routes.count("attach-batch") == 0)
     }
 
     /* The upload the server names is over already. Fails if bytes are sent for it. */

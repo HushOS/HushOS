@@ -329,7 +329,11 @@ extension Vault {
                 for (at, photo) in photos.enumerated() {
                     var made: NewId?
                     do {
-                        guard let parent = opened[NodeRef(workspaceId: space, nodeId: photo.upload.folder)] else { ends[at] = .stopped(BackupRefused(why: .keys, kept: true)); continue }
+                        guard let parent = opened[NodeRef(workspaceId: space, nodeId: photo.upload.folder)] else {
+                            try standing()
+                            ends[at] = .stopped(BackupRefused(why: .keys, kept: true))
+                            continue
+                        }
                         // The account's key changed since, and this was under the old one: nothing opens it, so the photo goes from its beginning.
                         let key = try unlockAccount()
                         guard let whole = try? waitingPhotoOpen(accountKey: key, at: waitingPlace(space, photo.upload.versionId), sealed: photo.upload.sealed)
