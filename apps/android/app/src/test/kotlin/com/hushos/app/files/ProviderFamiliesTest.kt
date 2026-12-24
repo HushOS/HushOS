@@ -733,7 +733,7 @@ class ProviderFamiliesTest {
      */
     @Test
     fun aPollTakesAFamilyFolderForGoneOnlyByTheServersWord() {
-        val answers = listOf("refused", "in between", "own drive refused", "no words", "other words", "busy", "no answer", "let go", "let go at last",
+        val answers = listOf("refused", "in between", "own drive refused", "no words", "other words", "busy", "no answer", "let go at first", "let go", "let go at last",
             "session lost", "a moment", "a moment, changed", "signed out", "gone")
         for (answer in answers) {
             val vault = Vault(app, DriveApi(Shared.session(app)!!))
@@ -750,19 +750,19 @@ class ProviderFamiliesTest {
                 val ours = segments == listOf("drive", "nodes", family.rootId, "children")
                 if (ours || segments.last() == "changes") asked.add(segments.last())
                 val time = asked.count { it == "children" }
+                if (answer == "let go at first" && ours || segments.last() == "changes" && (answer == "let go" || (answer == "let go at last" && time == 2)))
+                    vault.familyEpochs.compute(family.workspaceId.lowercase()) { _, old -> ((old?.first ?: 0L) + 1) to "Let go." }
                 when {
                     segments == listOf("drive", "workspace") && answer == "own drive refused" -> gone
                     segments.last() == "changes" -> {
                         if (answer == "signed out") vault.close()
-                        if (answer == "let go" || (answer == "let go at last" && time == 2))
-                            vault.familyEpochs.compute(family.workspaceId.lowercase()) { _, old -> ((old?.first ?: 0L) + 1) to "Let go." }
                         if (answer == "refused" || (answer == "in between" && time == 2)) gone
                         else if (answer == "session lost") said(401, null, "Sign in.")
                         else inner(method, segments, query, body)
                     }
                     !ours -> inner(method, segments, query, body)
                     answer == "a moment" && time == 2 -> inner(method, segments, query, body)
-                    answer == "a moment, changed" && time == 2 -> inner(method, segments, query, body)!!.also { it.second.put("children", org.json.JSONArray()) }
+                    answer == "a moment, changed" && time == 2 -> { server.trash(family.fileId); inner(method, segments, query, body) }
                     answer == "no words" -> 404 to org.json.JSONObject()
                     answer == "other words" -> said(404, null, "Not found.")
                     answer == "busy" -> said(503, null, "Try again.")
@@ -771,9 +771,11 @@ class ProviderFamiliesTest {
                 }
             }
             val told = try { runCatching { families.refreshShown(60_000L) } } finally { server.extraRoutes = inner }
+            if (answer == "a moment, changed") server.putBack(family.fileId)
             if (answer == "session lost") assertTrue(answer, told.exceptionOrNull() is com.hushos.app.data.drive.NotAuthenticated)
             else assertEquals(answer, if (answer == "gone" || answer == "a moment, changed") listOf(top) else emptyList(), told.getOrThrow())
             if (answer != "signed out") assertEquals(answer, answer != "gone", vault.item(family.workspaceId, family.rootId) != null)
+            if (answer == "let go at first") assertEquals(answer, listOf("children"), asked.toList())
             if (answer == "let go" || answer == "signed out") assertEquals(answer, listOf("children", "changes"), asked.toList())
         }
     }
