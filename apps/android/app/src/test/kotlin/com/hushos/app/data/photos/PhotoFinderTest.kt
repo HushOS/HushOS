@@ -860,6 +860,10 @@ class PhotoFinderTest {
         assertEquals(1, finder().recheck(most = 1, since = clock))
         assertEquals(2, finder().recheck(most = 1, since = clock, more = { true }))
         assertEquals(4, asked.size)
+        // Another month, by a caller that names no beginning.
+        clock += 31L * 24 * 60 * 60_000
+        assertEquals(3, finder().recheck(most = 1, more = { asked.size < 20 }))
+        assertEquals(8, asked.size)
     }
 
     /* A lost file goes back where it was, not where somebody has moved it out of since. */

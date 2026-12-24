@@ -957,6 +957,10 @@ extension OnFakeDrive {
         #expect(try await here.finder().recheck(most: 1, since: here.clock) == 1)
         #expect(try await here.finder().recheck(most: 1, since: here.clock, more: { true }) == 2)
         #expect(here.asked.count == 4)
+        // Another month, by a caller that names no beginning.
+        here.clock += 31 * 24 * 60 * 60
+        #expect(try await here.finder().recheck(most: 1, more: { here.asked.count < 20 }) == 3)
+        #expect(here.asked.count == 8)
     }
 
     /* A lost file goes back where it was, not where somebody has moved it out of since. */

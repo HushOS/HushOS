@@ -116,6 +116,9 @@ class PhotoFinder internal constructor(
     /* The names in the very folder photos go to, as the last look at an edited one found it. */
     internal var names = emptyList<String>()
         private set
+    /* What the last month's question (`recheck`) found to be lost of the photos it asked about. */
+    internal var missed = emptySet<PhotoRef>()
+        private set
 
     /* What was read of the photos whose comparing isn't over, with the era it was read in: a long video isn't read again for each file it is compared with. */
     private val begun = HashMap<PhotoRef, Pair<String, Reading>>()
@@ -123,8 +126,8 @@ class PhotoFinder internal constructor(
     private class Reading(val read: PhotoRead, val fingerprint: String, val size: Long)
     private class Look(val photo: PhotoRef, val listed: ListedPhoto?, val reading: Reading, val copies: List<Copy>)
 
-    /* What the place has. `shut`: what is there and says nothing of its contents here, so that it may be any photo of its length. */
-    private class There(val files: List<Opened>, val shut: List<NodeView>)
+    /* What the place has. `shut`: what is there and says nothing of its contents here, so that it may be any photo of its length. `all`: whoever put it there, for a name that is taken is taken. */
+    private class There(val files: List<Opened>, val shut: List<NodeView>, val all: List<Opened> = files)
 
     /*
      * `compareAll`: read every photo again though nothing seems to have changed: once a month for a picked folder, and when the
@@ -233,7 +236,7 @@ class PhotoFinder internal constructor(
         }
         // Asked of the core once for all of them: a first backup has thousands, and each file here is read only once for it.
         val going = looks.filter { found[it.photo] is PhotoFound.Goes }
-        if (going.any { (found[it.photo] as PhotoFound.Goes).step == PhotoStep.EDITED }) names = there.files.filter { it.node.parentId.equals(place.folder, ignoreCase = true) }.map { it.name }
+        if (going.any { (found[it.photo] as PhotoFound.Goes).step == PhotoStep.EDITED }) names = there.all.filter { it.node.parentId.equals(place.folder, ignoreCase = true) }.map { it.name }
         if (going.isEmpty() || shut.isEmpty()) return
         val lengths = shut.readInParts(::length)
         // Of one that can't be read back just now not even its length is known, and it may be any of them.
@@ -303,12 +306,16 @@ class PhotoFinder internal constructor(
      * look, and said to be lost until HushOS has the same bytes again.
      *
      * `more`: whether another `most` may be asked about; not once an answer didn't come. `since`: one that couldn't be decided
-     * since then isn't asked about again.
+     * since then isn't asked about again; without it, one that this very call couldn't decide.
      */
     fun recheck(most: Int = 200, since: Long? = null, more: () -> Boolean = { false }, check: () -> Unit = {}): Int {
         var answered = 0
+        missed = emptySet()
+        val began = now()
+        var tried = since ?: Long.MAX_VALUE
         while (true) {
-            val due = list.toAsk(place, now() - MONTH_MS, since ?: Long.MAX_VALUE, most)
+            val due = list.toAsk(place, now() - MONTH_MS, tried, most)
+            tried = since ?: began
             val (its, heard) = recheck(due, check) ?: return answered
             answered += its
             if (!heard || due.size < most || !more()) return answered
@@ -337,6 +344,7 @@ class PhotoFinder internal constructor(
             val sent = checked(row, word, if (current) stands(row.copy) else null)
             if (sent == null) { list.undecided(place, photo, now()); continue }
             list.checked(place, photo, row.copy, sent.lost, now(), shared = open(word) || word.state == "gone" && row.shared)
+            if (sent.lost != null && sent.lost != row.sent.lost) missed += photo
             answered++
         }
         return answered to copies.all { it in said }
@@ -381,7 +389,7 @@ class PhotoFinder internal constructor(
             val mine = files.map(row).readInParts(::mine)
             return files.filterIndexed { at, _ -> mine[at] ?: throw RowUnread() }
         }
-        there?.run { There(files.counted { it.node }, shut.counted { it }) }
+        there?.run { There(files.counted { it.node }, shut.counted { it }, files) }
     } catch (error: Exception) {
         error.rethrowIfCancelled()
         if (endsBackup(error)) throw error

@@ -337,11 +337,11 @@ extension Vault {
     }
 
     /*
-     * "Back up anyway", for Live Photos a run said `placeInVideo` or `placeUnread` of: both halves of just these go as they are,
+     * "Back up anyway", for Live Photos as a run held them back (`BackupStands.held`): both halves of just these go as they are,
      * at this run or a later one. One that is edited since is asked about again.
      */
-    public func backUpAnyway(_ photos: [PhotoRef], to place: BackupPlace) async throws { try await backUpAnyway(photos, to: place, key: nil) }
-    func backUpAnyway(_ photos: [PhotoRef], to place: BackupPlace, key: Data?) async throws {
+    public func backUpAnyway(_ photos: [PhotoRef: HeldBackup], to place: BackupPlace) async throws { try await backUpAnyway(photos, to: place, key: nil) }
+    func backUpAnyway(_ photos: [PhotoRef: HeldBackup], to place: BackupPlace, key: Data?) async throws {
         try await PhotoList.open(for: self, key: key).anyway(photos, at: PhotoTarget(space: place.space, folder: place.folder, open: false))
     }
 

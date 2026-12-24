@@ -239,10 +239,13 @@ final class Mirror: AccountDatabase {
     /* What waits for its end (`WaitingBackup`), as it was put. */
     func photosWaiting() throws -> [(upload: String, record: String)] { try photos("SELECT upload_id, record FROM photos_waiting ORDER BY rowid", bind: []) { (text($0, 0), text($0, 1)) } }
     func putPhotoWaiting(_ uploadId: String, _ record: String, gate: FamilyCopyGate) throws {
-        // Written over in its place, so that the oldest stays the first. One that was given up meanwhile stays given up.
+        // Written over in its place, so that the oldest stays the first. One that was given up meanwhile stays given up, and so is
+        // one begun before its folder was last taken out, though nobody knew of it here then.
         try keepingPhotos(gate) {
             run("""
-                INSERT INTO photos_waiting (upload_id, record) VALUES (?, ?) ON CONFLICT (upload_id) DO UPDATE SET record =
+                INSERT INTO photos_waiting (upload_id, record) VALUES (?1, CASE WHEN json_extract(?2, '$.choice') <
+                (SELECT CAST(value AS INTEGER) FROM photos_state WHERE name = 'left ' || lower(json_extract(?2, '$.upload.space')) || ' ' || lower(json_extract(?2, '$.upload.folder')))
+                THEN json_set(?2, '$.left', json('true')) ELSE ?2 END) ON CONFLICT (upload_id) DO UPDATE SET record =
                 CASE WHEN json_valid(record) AND json_extract(record, '$.left') THEN json_set(excluded.record, '$.left', json('true')) ELSE excluded.record END
                 """, bind: [uploadId, record])
         }
@@ -250,6 +253,12 @@ final class Mirror: AccountDatabase {
     func photoWaited(_ uploadId: String, gate: FamilyCopyGate) throws {
         try keepingPhotos(gate) { run("DELETE FROM photos_waiting WHERE upload_id = ?", bind: [uploadId]) }
     }
+
+    /*
+     * Which choice of this folder it is: how often it was taken out of those the phone backs up to. Work of an earlier one never
+     * becomes a file, also once the folder is chosen again.
+     */
+    func photosChoice(of place: PhotoTarget) throws -> Int { try photoState("left \(place.space) \(place.folder)").flatMap { Int($0) } ?? 0 }
 
     /*
      * What this phone keeps of its backup, as a document. `leaving`: the folders it backs up to no more. What waits for them is
@@ -262,6 +271,7 @@ final class Mirror: AccountDatabase {
                     UPDATE photos_waiting SET record = json_set(record, '$.left', json('true')) WHERE CASE WHEN json_valid(record)
                     THEN lower(json_extract(record, '$.upload.space')) = ? AND lower(json_extract(record, '$.upload.folder')) = ? END
                     """, bind: [$0.space, $0.folder])
+                    && run("INSERT INTO photos_state (name, value) VALUES (?, '1') ON CONFLICT (name) DO UPDATE SET value = CAST(value AS INTEGER) + 1", bind: ["left \($0.space) \($0.folder)"])
             }
         }
     }
@@ -269,6 +279,9 @@ final class Mirror: AccountDatabase {
     /* The photos held back at a place (`HeldPhoto`), by the library's id, as they were put. */
     func photosHeld(at place: PhotoTarget) throws -> [(photo: String, record: String)] {
         try photos("SELECT photo, record FROM photos_held WHERE space = ? AND folder = ?", bind: [place.space, place.folder]) { (text($0, 0), text($0, 1)) }
+    }
+    func photoHeld(_ photo: String, at place: PhotoTarget) throws -> String? {
+        try photos("SELECT record FROM photos_held WHERE space = ? AND folder = ? AND photo = ?", bind: [place.space, place.folder, photo]) { text($0, 0) }.first
     }
     /* `change` made to one of them as it is now, in one step; nil takes it off. */
     func changePhotoHeld(_ photo: String, at place: PhotoTarget, gate: FamilyCopyGate, _ change: (String?) -> String?) throws {

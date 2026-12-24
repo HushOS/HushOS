@@ -111,6 +111,11 @@ class BackupRun internal constructor(
     private var failed = 0
     /* The server was asked to let go of one and didn't. */
     private var silent = false
+    /* Which choice of the folder this run is for (`PhotoList.choice`). */
+    private var choice = 0
+    /* The names an edit can't have, for as long as a turn goes on: what it has sent so far, and once one is `named` all there are. */
+    private var names = ArrayList<String>()
+    private var named = false
 
     /*
      * `photos`: those of the phone, read anew at each round. `newer`: whether some came since; the round begins again then, for
@@ -141,6 +146,7 @@ class BackupRun internal constructor(
     }
 
     private fun through(photos: () -> List<PickedPhoto>, newer: () -> Boolean, told: (Map<PhotoRef, BackupStands?>) -> Unit, check: () -> Unit) {
+        choice = list.choice(place)
         held()
         vault.leftBackups().forEach(::letGo)
         agreed()
@@ -170,8 +176,13 @@ class BackupRun internal constructor(
             if (again) continue
             // The rest of the month's question, last: it may use up what the server answers in a minute.
             if (phone.charging) {
-                finder().recheck(since = began, more = { phone.charging && !newer() }, check = check)
-                if (newer()) continue
+                // It may say so only once.
+                var came = false
+                val finder = finder()
+                finder.recheck(since = began, more = { phone.charging && !newer().also { came = it } }, check = check)
+                if (came || newer()) continue
+                // Those HushOS hasn't got any more were called backed up by this run, and go up again.
+                if (!step(all.filter { it.photo in finder.missed })) continue
             }
             if (standing(BackupStands.COMPARES).isNotEmpty()) held()
             return
@@ -208,6 +219,8 @@ class BackupRun internal constructor(
 
     private fun turn(some: List<PickedPhoto>, compareAll: Boolean, check: () -> Unit) {
         held()
+        names = ArrayList()
+        named = false
         val finder = finder()
         val goes = ArrayList<PhotoFound.Goes>()
         // On its way already, and waiting there: sent again it would be there twice.
@@ -240,7 +253,6 @@ class BackupRun internal constructor(
             val files = ArrayList<Pair<PhotoFound.Goes, BackupFile>>()
             var taken = 0
             var bytes = 0L
-            var names: MutableList<String>? = null
             for (one in goes) {
                 val photo = its.getValue(one.photo)
                 if (files.isNotEmpty() && bytes + one.size > COPIES) break
@@ -253,8 +265,13 @@ class BackupRun internal constructor(
                 }
                 check()
                 taken++
-                val name = if (one.step != PhotoStep.EDITED) photo.name
-                    else (names ?: namesThere().also { names = it }).let { there -> editedName(photo.name, there).also(there::add) }
+                var name = photo.name
+                if (one.step == PhotoStep.EDITED) {
+                    if (!named) names += namesThere()
+                    named = true
+                    name = editedName(name, names)
+                }
+                names += name
                 copied(photo, File(directory, "$taken"), check)?.let { file ->
                     bytes += one.size
                     files += one to BackupFile(Plain.OnDisk(file), name, photo.mime, vault.makeThumbnail(file, name, photo.mime), one.fingerprint)
@@ -273,7 +290,7 @@ class BackupRun internal constructor(
     }
 
     /* The names in the folder, and of what is on its way there. */
-    private fun namesThere() = (finder().names + vault.backupNames(vault.keptBackups().filter(::here))).toMutableList()
+    private fun namesThere() = (finder().names + vault.backupNames(vault.keptBackups().filter(::here)))
 
     /* One that goes, or would, and what keeps it here. */
     private fun wait(one: PhotoFound.Goes, why: BackupStands) { stand(one.photo, why); looked[one.photo] = one.fingerprint }
@@ -285,7 +302,7 @@ class BackupRun internal constructor(
             // One request at a time: each one's answers are here before the next is asked.
             var asked = 0
             while (asked < files.size) {
-                val some = vault.beginBackup(place, audience, files.drop(asked).map { it.second })
+                val some = vault.beginBackup(place, audience, files.drop(asked).map { it.second }, choice)
                 files.drop(asked).zip(some) { (goes, _), begun ->
                     when (begun) {
                         is BackupBegun.Ready -> ready += goes to begun
@@ -341,7 +358,8 @@ class BackupRun internal constructor(
             val chosen = backup.places().map { it.space.lowercase() to it.folder.lowercase() }
             for (one in elsewhere) if (one.space to one.folder !in chosen) letGo(one)
         }
-        if (here.isEmpty()) return
+        // None are left of an earlier choice of the folder: `agreed` ends the run then.
+        if (here.isEmpty()) return if (list.choice(place) != choice) agreed() else Unit
         val whys = ArrayList<BackupStop>()
         vault.finishBackup(here, { agreed(); audience }) { one, end ->
             when (end) {
@@ -381,6 +399,11 @@ class BackupRun internal constructor(
         if (said.chosen.none(::here)) {
             (vault.keptBackups() + vault.leftBackups()).filter(::here).forEach(::letGo)
             throw Stop(BackupEnds.NotChosen)
+        }
+        // Taken out since this run began, and chosen again: that is for a run of its own, which begins each photo anew.
+        if (list.choice(place) != choice) {
+            (vault.keptBackups() + vault.leftBackups()).filter(::here).forEach(::letGo)
+            throw Stop(BackupEnds.Stopped(BackupStop.LATER))
         }
         when (val decision = said.decisions.getValue(spot)) {
             is BackupDecision.Go -> audience = decision.audience

@@ -41,6 +41,8 @@ struct ListedPhoto: Equatable {
  * `half`: which one of a Live Photo it is. `other`: the upload of its other half, for as long as they wait for each other: the
  * picture until it is a file, the video until the picture is one. A row whose other one isn't here any more is let go of. None
  * where HushOS had the other half already. `noVideo`: a Live Photo that goes without one, since Photos holds none of it.
+ *
+ * `choice`: of its folder, as its run began (`Mirror.photosChoice`).
  */
 struct WaitingBackup: Codable, Sendable {
     var upload: BackupUpload
@@ -51,21 +53,22 @@ struct WaitingBackup: Codable, Sendable {
     var half: PhotoHalf.Part? = nil
     var other: String? = nil
     var noVideo: Bool? = nil
+    var choice = 0
 
     var sent: BackupSent? { etags.map { BackupSent(upload: upload, etags: $0) } }
 }
 
 /*
  * A Live Photo that isn't sent by itself: its video says where it was taken, and its picture doesn't; or, with `unread`, nobody
- * can tell whether it does. `files`: its files as they were read, so that neither is read or copied anew before one changes.
- * One HushOS had already has no `print`. `anyway`: the person wants just these sent as they are. Another picture or video of
- * the photo is asked about again.
+ * can tell whether it does. `files`: both of its files as they were read, also one HushOS has already, so that neither is read
+ * or copied anew before one changes. `anyway`: the person wants just these sent as they are. Another picture or video of the
+ * photo is asked about again.
  */
 struct HeldPhoto: Codable, Equatable, Sendable {
     struct File: Codable, Equatable, Sendable {
         let role: String
         let mark: String?
-        let print: String?
+        let print: String
         let size: UInt64
         let blanked: Bool
     }
@@ -74,9 +77,14 @@ struct HeldPhoto: Codable, Equatable, Sendable {
     let unread: Bool
     var anyway = false
 
+    /* What the person is asked about: the two files, and which doubt there is. */
+    var asks: HeldBackup { HeldBackup(what: files.map { "\($0.role) \($0.print)" } + ["\(unread)"]) }
     /* `print` is of one of these files. */
     func has(_ print: String, as role: String) -> Bool { files.contains { $0.role == role && $0.print == print } }
 }
+
+/* A Live Photo as a run held it back and a screen counted it: "Back up anyway" is a yes to these very files (`Vault.backUpAnyway`). */
+public struct HeldBackup: Hashable, Sendable { let what: [String] }
 
 /*
  * This phone's list of what it sent (docs/photos-design.md 3.5), a table of the mirror: it goes with the account, and a write
@@ -127,19 +135,18 @@ struct PhotoList {
     }
     func waited(_ uploadId: String) throws { try mirror.photoWaited(uploadId, gate: gate) }
 
-    /* The Live Photos held back at a place, by the library's id. One a later version wrote is found anew. */
-    func held(at place: PhotoTarget) throws -> [String: HeldPhoto] {
-        let some = try mirror.photosHeld(at: place).compactMap { photo, record in Self.held(record).map { (photo, $0) } }
-        return Dictionary(some) { first, _ in first }
-    }
+    func choice(of place: PhotoTarget) throws -> Int { try mirror.photosChoice(of: place) }
+
+    /* A Live Photo held back at a place, by the library's id. One a later version wrote is found anew. */
+    func held(_ photo: String, at place: PhotoTarget) throws -> HeldPhoto? { try mirror.photoHeld(photo, at: place).flatMap(Self.held) }
     func holdBack(_ photo: String, at place: PhotoTarget, _ its: HeldPhoto) throws { try changeHeld(photo, at: place) { _ in its } }
     func notHeld(_ photo: String, at place: PhotoTarget) throws { try changeHeld(photo, at: place) { _ in nil } }
-    /* The person wants these sent as they are: `photos` as a run counted them. */
-    func anyway(_ photos: [PhotoRef], at place: PhotoTarget) throws {
-        for photo in photos {
+    /* The person wants these sent as they are: `photos` as a run counted them. One that is held back for other files by now isn't meant. */
+    func anyway(_ photos: [PhotoRef: HeldBackup], at place: PhotoTarget) throws {
+        for (photo, asked) in photos {
             try changeHeld(photo.id, at: place) { its in
                 var its = its
-                its?.anyway = true
+                if its?.asks == asked { its?.anyway = true }
                 return its
             }
         }
