@@ -99,8 +99,8 @@ struct SharedView: View {
             .sheet(isPresented: $pasting) { OpenLinkSheet(open: openPasted) }
             .sheet(isPresented: $showingPeople) { PeopleView().environment(store) }
             .contactSheet($step, store: store) { Task { await store.refreshMounts() } }
-            .navigationDestination(for: Opened.self) { folder in FolderView(folderId: folder.id, title: folder.name, opened: folder) }
-            .navigationDestination(item: $openingLink) { url in LinkBrowserView(url: url) }
+            .navigationDestination(for: Opened.self) { folder in FolderView(folderId: folder.id, title: folder.name, opened: folder).environment(store) }
+            .navigationDestination(item: $openingLink) { url in LinkBrowserView(url: url).environment(store).environment(model) }
             .nodeActionSheets(action: $action, store: store)
             .fileViewer($viewing, among: store.mounts.compactMap(\.root), store: store)
             .alert(stopTitle, isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } })) {
@@ -650,7 +650,7 @@ struct LinkBrowserView: View {
             }
         }
         .navigationDestination(for: LinkTarget.self) { target in
-            LinkBrowserView(url: target.url, folder: target.folder, vault: linkVault)
+            LinkBrowserView(url: target.url, folder: target.folder, vault: linkVault).environment(store).environment(model)
         }
         .sheet(isPresented: $reporting) {
             if let report = current, let linkVault {

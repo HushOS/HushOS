@@ -31,10 +31,10 @@ struct SignInView: View {
             form
                 // No bar here: the gear is all it would hold, and it stands beside the mark. The pages pushed from here have theirs.
                 .toolbarVisibility(.hidden, for: .navigationBar)
-                .navigationDestination(isPresented: $showingServer) { SelfHostingView() }
+                .navigationDestination(isPresented: $showingServer) { SelfHostingView().environment(model) }
                 // The account's second step, after the password: on this stack, so Back is "start again".
                 .navigationDestination(isPresented: Binding(get: { model.pendingStep != nil }, set: { if !$0 { model.cancelStep(model.stepNotice) } })) {
-                    if let pending = model.pendingStep { SignInStepView(pending: pending).id(pending.challenge.token) }
+                    if let pending = model.pendingStep { SignInStepView(pending: pending).environment(model).id(pending.challenge.token) }
                 }
         }
         // Back from a step: the password is asked for again (nothing of the old one is kept), with why if the step ended.

@@ -30,6 +30,9 @@ public enum NewInstallation {
         if FileManager.default.createFile(atPath: file.path, contents: nil) { Unbacked.exclude(file) }
     }
 
+    /* Whether the word stands: a look for one file, so a start that has nothing to settle doesn't wait. */
+    public static var unsettled: Bool { AccountStore.shared.isNew }
+
     /* Whether it is known what this installation found: false while the word stands. */
     @discardableResult
     public static func settle() async -> Bool { await settle(.shared) }

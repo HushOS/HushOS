@@ -135,7 +135,7 @@ struct FamilyCheckView: View {
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: done).disabled(saving) } }
         // Their own twelve words, in this sheet's place.
         .navigationDestination(isPresented: $ownWords) {
-            CheckContactView(email: member.email, name: member.name, resolved: checked, done: done)
+            CheckContactView(email: member.email, name: member.name, resolved: checked, done: done).environment(store)
         }
         .interactiveDismissDisabled(saving)
         .task { await load() }

@@ -328,7 +328,7 @@ struct ShareItemSheet: View {
             .navigationSubtitle(Text(item.name))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .contactSteps($step) { settled = true }
+            .contactSteps($step, store: store) { settled = true }
             .onChange(of: step) { _, now in if now == nil { flowDone() } }
             .task { await load() }
             .task(id: "\(clean) \(version ?? "")") { await checkVersions() }
@@ -1121,7 +1121,7 @@ private struct PersonAccessSheet: View {
             .navigationSubtitle(Text(share.grantee.email))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Back") { dismiss() } } }
-            .contactSteps($step) { settled = true }
+            .contactSteps($step, store: store) { settled = true }
             .onChange(of: step) { _, now in
                 guard now == nil else { return }
                 // The role a changed account stopped belongs to this Review only: dismissed unsettled, it is dropped,
@@ -1346,7 +1346,7 @@ struct PeopleView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .sheet(isPresented: $showingWords) { OwnWordsSheet().environment(store) }
-            .contactSteps($step)
+            .contactSteps($step, store: store)
             .onChange(of: step) { _, now in if now == nil { Task { await load() } } }
             .alert(removing.map { "Remove \($0.firstName)?" } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
                 Button("Cancel", role: .cancel) { removing = nil }

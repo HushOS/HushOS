@@ -105,7 +105,7 @@ struct SearchView: View {
             .listSectionSpacing(Alpine.Space.s4)
             .screenChrome(title: "Search", root: true)
             .navigationDestination(for: Opened.self) { folder in
-                FolderView(folderId: folder.id, title: folder.name, opened: folder)
+                FolderView(folderId: folder.id, title: folder.name, opened: folder).environment(store)
             }
             .nodeActionSheets(action: $action, store: store)
             .fileViewer($viewing, among: hits, store: store)
