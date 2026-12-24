@@ -15,7 +15,8 @@ import { digestOf, lineOf, listOf, listedBytes, opensUnder, type UnnamedVersion 
  * What a manager's device makes of a file's past keys after a key change's batch from someone who doesn't manage
  * the family (docs/drive-design.md, "What a member's batch replaced"; replaced.ts for the file's name and its
  * versions' records). Pure: what the server has of them and the keys that opened here in, and out what the file's
- * next key change puts right (ring.ts, `back`).
+ * next key change puts right (ring.ts, `back`). The twin is crates/hushos-core/src/drive/past.rs, with past-versions.ts;
+ * past-cases.json holds both to one answer.
  *
  * 1. A past key confirmed before: where a batch replaced its entry, the kept one says what the entry holds. One
  *    nobody replaced is as it was. One that opens with nothing now is made again of the file's own kept key.

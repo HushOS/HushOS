@@ -27,7 +27,8 @@ import type { PastRepair } from './replaced-history';
  * A file's past keys in the key change that gives it a new one (docs/version-history-design.md 4): the entries
  * sealed again, one made for each key that ends with a version under it, that key's list signed once, and the
  * versions nobody named the key of given the name of the one that opens them. Nothing of an earlier version is
- * sealed again. The hushos-core crate gets its twin with the phones' part of this.
+ * sealed again. The twin is crates/hushos-core/src/drive/ring.rs; past-cases.json holds
+ * both to one answer.
  *
  * A key this device can't open the entry of goes along as it is: said to be missing, never left out.
  */
