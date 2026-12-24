@@ -941,6 +941,14 @@ final class FakeDrive: @unchecked Sendable {
             if uploads[rest[1]] == nil { return (404, ["code": "not-found", "message": "This upload no longer exists."]) }
             aborted.append(rest[1])
             return (200, ["aborted": true])
+        // 64 addresses at the most, from the one asked for.
+        case ("GET", let rest) where rest.count == 3 && rest[0] == "uploads" && rest[2] == "parts":
+            guard let begun = uploads[rest[1]], !aborted.contains(rest[1]) else { return (404, ["code": "not-found", "message": "This upload no longer exists."]) }
+            let asked = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            func number(_ name: String) -> Int { asked.first { $0.name == name }?.value.flatMap(Int.init) ?? 0 }
+            let last = min(begun["chunkCount"] as? Int ?? 1, number("from") + min(number("count"), 64) - 1)
+            return (200, ["parts": (number("from") ..< max(last + 1, number("from"))).map { ["partNumber": $0, "length": 0, "url": "https://drive.test/store/\(rest[1])/\($0)"] as [String: Any] },
+                          "urlExpiresAt": "2099-01-01T00:00:00Z"])
         case ("POST", let rest) where rest.count == 3 && rest[0] == "uploads" && rest[2] == "complete":
             guard let begun = uploads[rest[1]], let wire = begun["node"] as? [String: Any], let nodeId = wire["id"] as? String,
                   let versionId = begun["versionId"] as? String, let objectId = begun["objectId"] as? String else { return (404, ["message": "No upload"]) }

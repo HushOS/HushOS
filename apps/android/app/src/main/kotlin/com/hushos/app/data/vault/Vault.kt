@@ -4139,13 +4139,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* A JPEG for the lists, the grid and the picker, 512px on the long edge as the web makes one at upload; null when neither an image nor a video, or too big. */
-    fun makeThumbnail(file: File, name: String, mime: String?): ByteArray? {
+    fun makeThumbnail(file: File, name: String, mime: String?): ByteArray? =
         // As the lists tell them: by its name where its type says nothing. A copy on its way has no name of its own.
-        val bitmap = when (ItemKind.file(name, mime)) {
+        when (ItemKind.file(name, mime)) {
             ItemKind.IMAGE -> pictureOf(file)
             ItemKind.VIDEO -> VideoFrame.of(file)
             else -> null
-        } ?: return null
+        }?.let(::makeThumbnail)
+
+    internal fun makeThumbnail(bitmap: Bitmap): ByteArray? {
         // Size first, then quality, as the web does: a sharp picture a little smaller beats a large smeared one.
         for (edge in intArrayOf(512, 384, 256, 192, 128)) {
             val scale = minOf(1f, edge.toFloat() / maxOf(bitmap.width, bitmap.height))
@@ -4620,21 +4622,23 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 val plaintext = plain.chunk(raf, (index * layout.chunkBytes).toLong(), chunkLength(size, index).toInt())
                 var sealed = chunkEncrypt(content, index, plaintext)
                 if (index == layout.chunkCount - 1uL && thumbnail != null && content.thumbnailBytes > 0u) sealed += thumbnailEncrypt(content, thumbnail)
-                // A part the network dropped is sent again; an expired address is fetched fresh first.
-                val etag = Resumable.run(online = { Resumable.online(context) }, onExpired = {
-                    urls.remove(partNumber)
-                    for (part in api.partUrls(begun.uploadId, ws, partNumber)) urls[part.partNumber] = part.url
-                }) {
-                    before()
-                    if (!urls.containsKey(partNumber)) for (part in api.partUrls(begun.uploadId, ws, partNumber)) urls[part.partNumber] = part.url
-                    api.putPart(urls[partNumber] ?: throw ApiError(500, "No URL for part $partNumber"), sealed)
-                }
+                val etag = sendPart(begun.uploadId, ws, partNumber, sealed, urls, before)
                 etags.put(JSONObject().put("partNumber", partNumber).put("etag", etag))
                 progress(Resumable.fraction(index + 1uL, layout.chunkCount, layout.chunkBytes.toLong(), size.toLong()))
             }
             if (fingerprint != null && raf.fingerprint() != fingerprint) throw SourceChanged()
         }
         return etags
+    }
+
+    /* A part the network dropped is sent again; an expired address is fetched fresh first. */
+    internal fun sendPart(uploadId: String, ws: String, partNumber: Int, sealed: ByteArray, urls: MutableMap<Int, String>, before: () -> Unit): String {
+        fun fetch() { for (part in api.partUrls(uploadId, ws, partNumber)) urls[part.partNumber] = part.url }
+        return Resumable.run(online = { Resumable.online(context) }, onExpired = { urls.remove(partNumber); fetch() }) {
+            before()
+            if (!urls.containsKey(partNumber)) fetch()
+            api.putPart(urls[partNumber] ?: throw ApiError(500, "No URL for part $partNumber"), sealed)
+        }
     }
 
     /*
@@ -4797,6 +4801,11 @@ internal sealed interface Plain {
             override fun read(offset: Long, into: ByteArray) = stream.read(offset, into)
             override fun close() {}
         }
+    }
+
+    /* Read where it lies, by whatever can: a video of the phone's library that is too large to be copied first. */
+    class Elsewhere(override val size: Long, override val modified: Long, private val reader: () -> Reader) : Plain {
+        override fun open() = reader()
     }
 
     class InMemory(val bytes: ByteArray, override val modified: Long) : Plain {

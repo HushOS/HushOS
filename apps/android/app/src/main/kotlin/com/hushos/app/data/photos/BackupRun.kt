@@ -1,5 +1,6 @@
 package com.hushos.app.data.photos
 
+import com.hushos.app.data.drive.ItemKind
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.Backup
@@ -18,6 +19,13 @@ import com.hushos.app.data.vault.backupNames
 import com.hushos.app.data.vault.beginBackup
 import com.hushos.app.data.vault.dropBackup
 import com.hushos.app.data.vault.finishBackup
+import com.hushos.app.data.vault.LargeSent
+import com.hushos.app.data.vault.UploadOver
+import com.hushos.app.data.vault.VideoFrame
+import com.hushos.app.data.vault.holdLarge
+import com.hushos.app.data.vault.largeBackups
+import com.hushos.app.data.vault.largeFingerprint
+import com.hushos.app.data.vault.sendLarge
 import com.hushos.app.data.vault.keptBackups
 import com.hushos.app.data.vault.leftBackups
 import com.hushos.app.data.vault.sendBackup
@@ -27,6 +35,7 @@ import com.hushos.core.BackupPlace
 import com.hushos.core.BackupStop
 import com.hushos.core.PhotoStep
 import com.hushos.core.backupHeld
+import com.hushos.core.backupIsLarge
 import com.hushos.core.editedName
 import com.hushos.core.photoReadAgain
 import java.io.File
@@ -91,8 +100,12 @@ class BackupRan(val ends: BackupEnds, val photos: Map<PhotoRef, BackupStands>, v
 class BackupRun internal constructor(
     private val vault: Vault, private val library: PhotoLibrary, private val place: BackupPlace, private val phone: BackupPhone,
     private val backup: Backup = vault.backup, private val now: () -> Long = System::currentTimeMillis,
+    /* For how many parts of a large video, of 8 MB each, what `stillAgreed` heard counts. */
+    private val agreedFor: Int = 16,
 ) {
     private class Stop(val ends: BackupEnds) : Exception()
+    /* A photo came while a large video is sent, which goes on after it. */
+    private class Newer : Exception()
 
     private val list = PhotoList(vault.context, vault.mirror, vault.api.session.userId)
     private val target = PhotoTarget(place.space, place.folder, open = false)
@@ -107,6 +120,9 @@ class BackupRun internal constructor(
     private val going = HashMap<String, PhotoFound.Goes>()
     /* The fingerprint of what still has to go of a photo, by the last look at it. */
     private val looked = HashMap<PhotoRef, String>()
+    /* Whether the large videos go now: they may take days, so every other photo of a round goes before them. */
+    private var larges = false
+    private var newer: () -> Boolean = { false }
     /* Missed one after another, by the photo or the store. */
     private var failed = 0
     /* The server was asked to let go of one and didn't. */
@@ -147,6 +163,7 @@ class BackupRun internal constructor(
 
     private fun through(photos: () -> List<PickedPhoto>, newer: () -> Boolean, told: (Map<PhotoRef, BackupStands?>) -> Unit, check: () -> Unit) {
         choice = list.choice(place)
+        this.newer = newer
         held()
         vault.leftBackups().forEach(::letGo)
         agreed()
@@ -159,12 +176,28 @@ class BackupRun internal constructor(
             val all = photos().distinctBy { it.photo }.sortedByDescending { it.modified ?: Long.MIN_VALUE }
             val listed = all.mapTo(HashSet()) { it.photo }
             for (photo in stands.keys.filter { it !in listed }) stand(photo, null)
-            /* False when new ones came. */
-            fun step(some: List<PickedPhoto>, compareAll: Boolean = false): Boolean = some.chunked(AT_ONCE).all { turn(it, compareAll, check); tell(told); !newer() }
+            // Of another picked folder nothing is known here.
+            for (one in largeHere()) if (one.large!!.photo !in listed) letGo(one)
+            larges = false
+            /*
+             * False when new ones came. Once the large videos go, each has a turn of its own: read, begun and sent before the
+             * next is read, so a run that is cut short got one of them further. Those first that are partly there: the server
+             * keeps them for a week.
+             */
+            fun step(some: List<PickedPhoto>, compareAll: Boolean = false): Boolean {
+                val (alone, others) = some.partition { larges && isLarge(it) }
+                val partly = if (alone.isEmpty()) emptySet() else largeHere().mapTo(HashSet()) { it.large!!.photo }
+                return (others.chunked(AT_ONCE) + alone.sortedByDescending { it.photo in partly }.map { listOf(it) }).all {
+                    try { turn(it, compareAll, check) } catch (_: Newer) { return@all false } finally { tell(told) }
+                    !newer()
+                }
+            }
             fun standing(vararg where: BackupStands) = all.filter { stands[it.photo] in where }
             if (!step(all)) continue
             if (!readAgain(all) { step(it, compareAll = true) }) continue
             // Once more: the second of a photo the library has twice is there by now, and the copies that held the phone's room are gone.
+            // The large videos go only now.
+            larges = true
             if (!step(standing(BackupStands.WAITS, BackupStands.NO_ROOM))) continue
             // A look reads only so much. As long as one gets through a file, there may be another to do.
             var again = false
@@ -225,7 +258,20 @@ class BackupRun internal constructor(
         val goes = ArrayList<PhotoFound.Goes>()
         // On its way already, and waiting there: sent again it would be there twice.
         val waiting = vault.keptBackups().filter(::here).mapTo(HashSet()) { it.print }
-        for (found in finder.find(some.map { it.photo }, compareAll, check)) when (found) {
+        val begun = largeHere().associateBy { it.large!!.photo }
+        for (one in some) begun[one.photo]?.let { row ->
+            vault.largeFingerprint(row)?.let { finder.remember(row.large!!, it) }
+        }
+        val all = finder.find(some.map { it.photo }, compareAll, some.filter(::isLarge).associate { it.photo to it.size }, later = !larges, check)
+        // Changed, gone, or there by now: nobody needs the rest of it.
+        for (found in all) begun[found.photo]?.let { row ->
+            when (found) {
+                is PhotoFound.Goes -> if (list.keyed(found.fingerprint) != row.print) letGo(row)
+                is PhotoFound.Settled, is PhotoFound.Gone -> letGo(row)
+                else -> {}
+            }
+        }
+        for (found in all) when (found) {
             is PhotoFound.Settled -> stand(found.photo, BackupStands.IN_HUSHOS)
             is PhotoFound.Hidden -> stand(found.photo, BackupStands.HIDDEN)
             is PhotoFound.Waits -> stand(found.photo, BackupStands.WAITS)
@@ -243,8 +289,85 @@ class BackupRun internal constructor(
         val its = some.associateBy { it.photo }
         // Before any edit is named: it may go first.
         for (one in goes) if (one.step != PhotoStep.EDITED) names += its.getValue(one.photo).name
-        var left: List<PhotoFound.Goes> = goes
+        val (large, small) = goes.partition { isLarge(its.getValue(it.photo)) && backupIsLarge(it.size.toULong()) }
+        var left = small
         while (left.isNotEmpty()) left = left.drop(send(left, its, check))
+        for (one in large) sendLarge(one, its.getValue(one.photo), check)
+    }
+
+    /* A video that may be too large to be copied before it is sent, by what the library says of it. A picture is copied whatever its size. */
+    private fun isLarge(photo: PickedPhoto) = ItemKind.file(photo.name, photo.mime) == ItemKind.VIDEO && photo.size?.let { backupIsLarge(it.toULong()) } != false
+
+    /*
+     * One large video, from where an earlier run left off, or from its beginning. Read straight from the library: there is never a
+     * copy of it on the phone. Whatever stops it, the parts that are there stay for the next run, unless the video itself changed.
+     */
+    private fun sendLarge(one: PhotoFound.Goes, photo: PickedPhoto, check: () -> Unit) {
+        held()
+        stillAgreed()
+        val plain = Plain.Elsewhere(one.size, photo.modified ?: now()) { LibraryReader(library, one.photo, one.size) }
+        val said = one.compared.list!!
+        fun large(parts: String) = LargeSent(parts, one.photo, one.era, said.mark, said.blanked, one.size, library.source)
+        val urls = HashMap<Int, String>()
+        var row = vault.largeBackups().firstOrNull { here(it) && it.print == list.keyed(one.fingerprint) }
+        try {
+            // Begun as another of the same bytes, which the library has twice, or another picked folder.
+            row?.large?.let { its -> if (its.photo != one.photo || its.source != library.source) row = row?.copy(large = large(its.parts))?.also(list::wait) }
+            if (row == null) {
+                // What was read of it was for one that was let go of: the next look reads its parts.
+                val parts = one.parts ?: return finder().forget(one.photo)
+                val name = named(one, photo)
+                val file = BackupFile(plain, name, photo.mime, VideoFrame.of(plain)?.let(vault::makeThumbnail), one.fingerprint, large = true)
+                when (val begun = vault.beginBackup(place, audience, listOf(file), choice).single()) {
+                    is BackupBegun.Ready -> {
+                        for (part in begun.upload.parts) urls[part.partNumber] = part.url
+                        row = vault.holdLarge(begun, parts, ::large)
+                    }
+                    is BackupBegun.Stopped -> {
+                        if (begun.why == BackupStop.TOO_LARGE) wait(one, BackupStands.TOO_LARGE)
+                        ending(listOf(begun.why), 1)?.let { throw Stop(BackupEnds.Stopped(it)) }
+                        return
+                    }
+                }
+            }
+            // It may take days: who can open the folder is asked again after every so many parts.
+            var askedAt = row!!.etags.size
+            val sent = vault.sendLarge(row!!, plain, urls) { part ->
+                check()
+                held()
+                if (part - askedAt >= agreedFor) { askedAt = part; stillAgreed() }
+                // The folder may be taken out meanwhile, in another vault too.
+                if (list.choice(place) != choice) agreed()
+                if (newer()) throw Newer()
+            }
+            failed = 0
+            going[sent.uploadId] = one
+        } catch (error: Exception) {
+            if (error is Stop || error is Newer || error is PhotosClosed) throw error
+            error.rethrowIfCancelled()
+            if (endsBackup(error)) throw error
+            if (error is SourceChanged || error is UploadOver || error is NoSuchPhoto) {
+                row?.let(::letGo)
+                finder().forget(one.photo)
+                if (error is NoSuchPhoto) stand(one.photo, null)
+                return
+            }
+            if (error is Unreachable || ++failed >= 3) throw Stop(BackupEnds.Stopped(BackupStop.LATER))
+            return
+        }
+        finish()
+    }
+
+    /* What it is called in HushOS. An edit's name is taken from then on, for as long as this turn goes on. */
+    private fun named(one: PhotoFound.Goes, photo: PickedPhoto): String {
+        var name = photo.name
+        if (one.step == PhotoStep.EDITED) {
+            if (!named) names += namesThere()
+            named = true
+            name = editedName(name, names)
+            names += name
+        }
+        return name
     }
 
     /* The first of these, as many as are begun at once; how many that was. */
@@ -267,13 +390,7 @@ class BackupRun internal constructor(
                 }
                 check()
                 taken++
-                var name = photo.name
-                if (one.step == PhotoStep.EDITED) {
-                    if (!named) names += namesThere()
-                    named = true
-                    name = editedName(name, names)
-                    names += name
-                }
+                val name = named(one, photo)
                 copied(photo, File(directory, "$taken"), check)?.let { file ->
                     bytes += one.size
                     files += one to BackupFile(Plain.OnDisk(file), name, photo.mime, vault.makeThumbnail(file, name, photo.mime), one.fingerprint)
@@ -281,9 +398,7 @@ class BackupRun internal constructor(
             }
             if (files.isEmpty()) return taken
             held()
-            agreed()
-            // Open to others only since this look: what counts as there was found by the other rule.
-            if (audience.isNotEmpty() != finder?.first) throw Stop(BackupEnds.Stopped(BackupStop.LATER))
+            stillAgreed()
             batch(files, check)
             return taken
         } finally {
@@ -292,7 +407,7 @@ class BackupRun internal constructor(
     }
 
     /* The names in the folder, and of what is on its way there. */
-    private fun namesThere() = (finder().names + vault.backupNames(vault.keptBackups().filter(::here)))
+    private fun namesThere() = (finder().names + vault.backupNames((vault.keptBackups() + vault.largeBackups()).filter(::here)))
 
     /* One that goes, or would, and what keeps it here. */
     private fun wait(one: PhotoFound.Goes, why: BackupStands) { stand(one.photo, why); looked[one.photo] = one.fingerprint }
@@ -341,6 +456,8 @@ class BackupRun internal constructor(
 
     private fun here(one: BackupPlace) = one.space.equals(place.space, ignoreCase = true) && one.folder.equals(place.folder, ignoreCase = true)
     private fun here(one: BackupSent) = one.space == place.space.lowercase() && one.folder == place.folder.lowercase()
+    /* The large videos of this library that are partly there. */
+    private fun largeHere() = vault.largeBackups().filter { here(it) && it.large!!.source == library.source }
 
     /*
      * Once one question went unanswered no other is asked in this run: each would wait out its time, and there may be fifty. They
@@ -354,7 +471,8 @@ class BackupRun internal constructor(
      * are others than this phone knows of, it hears of them and asks once more.
      */
     private fun finish(first: Boolean = true) {
-        val (here, elsewhere) = vault.keptBackups().partition(::here)
+        val here = vault.keptBackups().filter(::here)
+        val elsewhere = (vault.keptBackups() + vault.largeBackups()).filterNot(::here)
         if (elsewhere.isNotEmpty()) {
             // The phone may back up to several; those wait for a run of their own.
             val chosen = backup.places().map { it.space.lowercase() to it.folder.lowercase() }
@@ -399,12 +517,12 @@ class BackupRun internal constructor(
         }
         restartedBy = restartedBy ?: said.restartedBy
         if (said.chosen.none(::here)) {
-            (vault.keptBackups() + vault.leftBackups()).filter(::here).forEach(::letGo)
+            (vault.keptBackups() + vault.largeBackups() + vault.leftBackups()).filter(::here).forEach(::letGo)
             throw Stop(BackupEnds.NotChosen)
         }
         // Taken out since this run began, and chosen again: that is for a run of its own, which begins each photo anew.
         if (list.choice(place) != choice) {
-            (vault.keptBackups() + vault.leftBackups()).filter(::here).forEach(::letGo)
+            (vault.keptBackups() + vault.largeBackups() + vault.leftBackups()).filter(::here).forEach(::letGo)
             throw Stop(BackupEnds.Stopped(BackupStop.LATER))
         }
         when (val decision = said.decisions.getValue(spot)) {
@@ -412,6 +530,12 @@ class BackupRun internal constructor(
             BackupDecision.Ask -> throw Stop(BackupEnds.Asks(said.question))
             is BackupDecision.Wait, BackupDecision.WaitUnknown -> throw Stop(BackupEnds.Unsure(decision))
         }
+    }
+
+    /* The same for what a look found. Open to others only since then: what counts as there was found by the other rule. */
+    private fun stillAgreed() {
+        agreed()
+        if (audience.isNotEmpty() != finder?.first) throw Stop(BackupEnds.Stopped(BackupStop.LATER))
     }
 
     private fun finder(): PhotoFinder {

@@ -31,6 +31,9 @@ public struct HeldDeleteUnsupported: Error, LocalizedError, Sendable {
  */
 struct GrantEnded: Error {}
 
+/* Nothing is left of an upload at the server, or it takes no more of it, by the server's own word: the file goes from its beginning. */
+struct UploadOver: Error {}
+
 public enum DriveAPIError: Error, LocalizedError, Sendable {
     /* A 401: the session the request went under (`SharedKeychain.Session.tag`) is over; nil when it isn't known. */
     case notAuthenticated(session: String? = nil)
@@ -292,6 +295,8 @@ public final class DriveAPI: Sendable {
             if status == 404, request.httpMethod == "DELETE", body?["code"] as? String == "ended" { throw GrantEnded() }
             // `certain`: a no takes something away here (the drive's rows, a kept copy), so only the server's own is one.
             if certain, [403, 404, 410, 501].contains(status), !DriveAPI.isOwnRefusal(status, body) { throw DriveAPIError.transport(DriveAPIError.noReply) }
+            // The same of an upload that is asked about: out of time, or finished or let go of. Any other 409 is about something else.
+            if certain, status == 409, message != nil, request.url?.path.contains("/uploads/") == true, let code = body?["code"] as? String, code == "expired" || code == "conflict" { throw UploadOver() }
             // A delete held to a version that the server has no route for, which deleted nothing: its 501 `unsupported`
             // for a Drive route it doesn't define, or an older one's 404 that isn't the route's own "no such version".
             if let path = request.url?.path, path.contains("/beneath/") || path.contains("/while-only/"),
@@ -669,11 +674,11 @@ public final class DriveAPI: Sendable {
         return try await perform(try mutation("/uploads", body: full), as: UploadBegun.self)
     }
 
-    public func partUrls(uploadId: String, workspaceId: String, from: Int, count: Int) async throws -> PartUrls {
+    public func partUrls(uploadId: String, workspaceId: String, from: Int, count: Int, certain: Bool = false) async throws -> PartUrls {
         try await perform(try request("/uploads/\(uploadId)/parts", query: query(workspaceId, [
             URLQueryItem(name: "from", value: String(from)),
             URLQueryItem(name: "count", value: String(count)),
-        ])), as: PartUrls.self)
+        ])), as: PartUrls.self, certain: certain)
     }
 
     /* `name`: the file's record, put in with its version in one step (docs/drive-design.md, "Complete"). */

@@ -104,6 +104,24 @@ extension OnFakeDrive {
     private static func stopped(_ why: BackupStop, _ kept: Bool) -> BackupEnd { .stopped(BackupRefused(why: why, kept: kept)) }
     private static func why(_ begun: BackupBegun) -> BackupStop? { if case .stopped(let why) = begun { why } else { nil } }
 
+    /* Behind the last byte of a video of 512 MB there are parts that only hide how long it is. Fails if one of them isn't sealed: the system would have nothing to send for it. */
+    @Test func aVeryLongVideoEndsInPartsOfNothing() async throws {
+        let here = try await Here(), size: UInt64 = 512 << 20 + 5
+        let url = here.folder.appendingPathComponent("film")
+        try Data().write(to: url)
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.truncate(atOffset: size)
+        try handle.close()
+        let file = BackupFile(url: url, name: "1.MOV", mime: "video/quicktime", fingerprint: base64urlEncode(bytes: Data(count: 32)), large: true)
+        guard case .ready(let ready) = try await here.begin([file])[0] else { Issue.record("it isn't begun"); return }
+        #expect(ready.upload.partCount == 66)
+        let its = LargeWaiting(parts: try await here.vault.largeParts(of: ready, Data(count: 65 * 32)), id: "1", era: "", mark: nil, blanked: false, source: "", etags: Array(repeating: "etag", count: 65))
+        let parts = here.folder.appendingPathComponent("parts")
+        let urls = try await here.vault.sealLarge(ready.upload, its, 1, of: size, into: parts) { asked, _ in #expect(asked.isEmpty) }
+        #expect(Array(urls.keys) == [66])
+        #expect(try Data(contentsOf: parts.appendingPathComponent("part-66")).count > 1 << 20)
+    }
+
     /*
      * More photos than one request takes, and another device opens each. Fails if they go one at a time or through the routes
      * that ask nobody who may open the folder, or if one is given another's name or bytes.

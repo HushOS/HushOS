@@ -37,6 +37,8 @@ public struct PhotoGoing: Sendable, Equatable {
     public let size: UInt64
     let compared: PhotoCompared
     let era: String
+    /* The SHA-256 of each part, one after the other, where the look was asked for them and read the photo itself. */
+    var parts: Data? = nil
 }
 
 /* What became of a photo that is settled. */
@@ -108,6 +110,7 @@ public actor PhotoFinder {
         let read: PhotoRead
         let fingerprint: String
         let size: UInt64
+        var parts: Data? = nil
     }
     private struct Look {
         let photo: PhotoRef
@@ -165,9 +168,11 @@ public actor PhotoFinder {
 
     /*
      * `compareAll`: read every photo again though nothing seems to have changed: when the library no longer says what changed,
-     * and once a month where its marks prove little.
+     * and once a month where its marks prove little. `large`: those that may be too large to be copied, whose parts are hashed as
+     * well. With `later` none of them is read: they wait, for reading them all could take longer than the app is given.
      */
-    public func find(_ photos: [PhotoRef], compareAll: Bool = false) async throws -> [PhotoFound] {
+    public func find(_ photos: [PhotoRef], compareAll: Bool = false, large: [PickedPhoto] = [], later: Bool = false) async throws -> [PhotoFound] {
+        let large = Dictionary(large.map { ($0.photo, $0) }) { first, _ in first }
         // Asked at every look, also of a finder that is kept: marks that began again mean nothing.
         let era = await library.era
         try mirror.photosFollow(era: era, gate: list.gate)
@@ -189,9 +194,14 @@ public actor PhotoFinder {
                         row.sent.mark = nil
                         return row
                     }
+                    begun[photo] = nil
+                }
+                if later, large[photo] != nil {
+                    found[photo] = .waits(photo)
+                    continue
                 }
                 let reading: Reading
-                do { if !compareAll, let held = await held(photo, whole: whole, era) { reading = held } else { reading = try await self.read(photo, whole: whole) } } catch is NoSuchPhoto {
+                do { if !compareAll, let held = await held(photo, whole: whole, era) { reading = held } else { reading = try await self.read(photo, whole: whole, large: large[photo]) } } catch is NoSuchPhoto {
                     found[photo] = .gone(photo)
                     continue
                 } catch {
@@ -216,7 +226,15 @@ public actor PhotoFinder {
                 unheard = true
                 for (photo, _, _) in read { found[photo] = .waits(photo) }
             }
-            for (photo, _, reading) in read { if case .compares = found[photo] { begun[photo] = (era, reading) } else { begun[photo] = nil } }
+            for (photo, _, reading) in read {
+                let again = switch found[photo] {
+                case .compares: true
+                // A large video that couldn't go now isn't read again for the next look.
+                case .goes: reading.parts != nil && backupIsLarge(size: reading.size)
+                default: false
+                }
+                begun[photo] = again ? (era, reading) : nil
+            }
         }
         return photos.map { found[$0] ?? .waits($0) }
     }
@@ -366,7 +384,7 @@ public actor PhotoFinder {
             try kept()
             return .waits(photo)
         case .send, .edited:
-            return .goes(PhotoGoing(photo: photo, step: compared.step, fingerprint: look.reading.fingerprint, size: look.reading.size, compared: compared, era: era))
+            return .goes(PhotoGoing(photo: photo, step: compared.step, fingerprint: look.reading.fingerprint, size: look.reading.size, compared: compared, era: era, parts: look.reading.parts))
         }
     }
 
@@ -495,22 +513,35 @@ public actor PhotoFinder {
         begun[photo] = (era, Reading(read: read, fingerprint: its.print, size: its.size))
     }
 
+    /* A large video on its way, as it was read when it was begun. */
+    func remember(_ its: LargeWaiting, _ fingerprint: String, size: UInt64) async {
+        guard begun[its.photo] == nil else { return }
+        let read = PhotoRead(before: its.mark, after: its.mark, exact: await library.exact, fingerprint: list.keyed(fingerprint), whole: !its.blanked)
+        begun[its.photo] = (its.era, Reading(read: read, fingerprint: fingerprint, size: size))
+    }
+    /* The next look reads it itself. */
+    func forget(_ photo: PhotoRef) { begun[photo] = nil }
+
     /* What an earlier look read of it, while the library says that nothing has changed since. */
     private func held(_ photo: PhotoRef, whole: Bool, _ era: String) async -> Reading? {
         guard let (its, reading) = begun[photo], its == era, reading.read.whole == whole, let mark = reading.read.after, await library.mark(of: photo) == mark else { return nil }
         return reading
     }
 
-    /* One reading of a photo's bytes, the library's mark taken before and after it. */
-    private func read(_ photo: PhotoRef, whole: Bool) async throws -> Reading {
+    /*
+     * One reading of a photo's bytes, the library's mark taken before and after it. `large`: a video that goes by the hashes of
+     * this reading. One that broke off would make a beginning pass for the whole, so it has to be as long as the library says.
+     */
+    private func read(_ photo: PhotoRef, whole: Bool, large: PickedPhoto?) async throws -> Reading {
         let before = await library.mark(of: photo)
-        let hashing = Hashing()
+        let hashing = Hashing(inParts: large != nil)
         try await library.read(photo) { try hashing.take($0) }
         let (fingerprint, size) = hashing.end()
+        if let says = large?.size, size < says { throw SourceChanged() }
         // The person may have changed what the phone shows meanwhile: bytes read half with places would count as whole.
         let shows = await library.whole()
         let read = PhotoRead(before: before, after: await library.mark(of: photo), exact: await library.exact, fingerprint: list.keyed(fingerprint), whole: whole && shows)
-        return Reading(read: read, fingerprint: fingerprint, size: size)
+        return Reading(read: read, fingerprint: fingerprint, size: size, parts: hashing.parts)
     }
 
     /* The library hands its pieces over on a thread of its own, one after another. */
@@ -518,13 +549,31 @@ public actor PhotoFinder {
         private let lock = NSLock()
         private var hash = SHA256()
         private var size: UInt64 = 0
+        /* Of the part that isn't whole yet, and of those before it. */
+        private var part = SHA256()
+        private var whole = Data()
+        private let inParts: Bool
+        init(inParts: Bool = false) { self.inParts = inParts }
         func take(_ piece: Data) throws {
             try Task.checkCancellation()
             lock.withLock {
                 hash.update(data: piece)
-                size += UInt64(piece.count)
+                guard inParts else { return size += UInt64(piece.count) }
+                var left = piece[...]
+                while !left.isEmpty {
+                    let some = left.prefix(Int(PhotoParts.bytes - size % PhotoParts.bytes))
+                    part.update(data: some)
+                    size += UInt64(some.count)
+                    left = left.dropFirst(some.count)
+                    if size % PhotoParts.bytes == 0 {
+                        whole.append(contentsOf: part.finalize())
+                        part = SHA256()
+                    }
+                }
             }
         }
+        /* The hash of each part, once every byte was taken. */
+        var parts: Data? { lock.withLock { inParts ? whole + (size % PhotoParts.bytes != 0 || size == 0 ? Data(part.finalize()) : Data()) : nil } }
         var taken: UInt64 { lock.withLock { size } }
         func end() -> (String, UInt64) { lock.withLock { (base64urlEncode(bytes: Data(hash.finalize())), size) } }
     }

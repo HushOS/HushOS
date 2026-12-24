@@ -41,14 +41,15 @@ extension Vault {
      * What `source`'s own bytes say, their hash included, read once before anything is sealed: the record goes out at begin,
      * before a byte is encrypted. As they are sent they are hashed again, and an upload whose hash differs is begun afresh
      * (SourceChanged). A stream comes once, so only its kind is known; so of a file that can't be read, whose upload says why.
-     * `copied`: what this account's own value said of the original, for a copy of the same bytes in another drive.
+     * `copied`: what this account's own value said of the original, for a copy of the same bytes in another drive. `hash`: of its
+     * bytes where the caller has it, for a long video isn't read for that twice.
      */
-    func photoRead(of source: PlainSource, name: String, mime: String?, copied: PhotoSaid? = nil) async throws -> PhotoSaid {
-        let read = try await photoRead(source, unread: photoUnread(name: name, mime: mime), name: name, mime: mime)
+    func photoRead(of source: PlainSource, name: String, mime: String?, copied: PhotoSaid? = nil, hash: String? = nil) async throws -> PhotoSaid {
+        let read = try await photoRead(source, unread: photoUnread(name: name, mime: mime), name: name, mime: mime, hash)
         return copied.map { photoCopied(read: read, original: $0) } ?? read
     }
 
-    private func photoRead(_ source: PlainSource, unread: PhotoSaid, name: String, mime: String?) async throws -> PhotoSaid {
+    private func photoRead(_ source: PlainSource, unread: PhotoSaid, name: String, mime: String?, _ known: String?) async throws -> PhotoSaid {
         if case .stream = source { return unread }
         let control = RunControl(watchdogMillis: toolWatchdogMillis(), clock: nil)
         defer { control.finish() }
@@ -58,7 +59,7 @@ extension Vault {
                 try await Self.reading(control) {
                     let whole = try PlainReader(source)
                     defer { whole.close() }
-                    try whole.readThrough { try control.check() }
+                    if known == nil { try whole.readThrough { try control.check() } }
                     let bytes: LocalSource
                     switch source {
                     case .file(let url): bytes = try KeptCopy(url: url)
@@ -68,7 +69,7 @@ extension Vault {
                     // A picture or video that can’t be read has its hash all the same.
                     var said = (try? HushOSCore.photoRead(name: name, mime: mime, source: bytes, control: control)) ?? unread
                     try control.check()
-                    said.fingerprint = whole.fingerprint
+                    said.fingerprint = known ?? whole.fingerprint
                     return said
                 }
             }
@@ -87,6 +88,15 @@ extension Vault {
     }
 
     private func photoOwner() throws -> PhotoOwner { PhotoOwner(userId: session.userId, accountKey: try unlockAccount()) }
+
+    /* What the record of a photo on its way says of it, of this account's own (`waitingPhotoOpen`). */
+    func ownPhoto(of photo: WaitingPhoto) -> PhotoSaid? {
+        guard let value = photo.metadata.attributes[photoAttribute()], let owner = try? photoOwner(),
+              case .open(let details, own: true) = try? photoOpen(value: value, contentKey: photo.content.key,
+                                                                  ctx: PhotoContext(workspaceId: photo.content.workspaceId, objectId: photo.content.objectId), owner: owner)
+        else { return nil }
+        return details
+    }
 
     /*
      * What `item`'s value says of its current version, when this account sealed exactly that itself; nil for anything else:

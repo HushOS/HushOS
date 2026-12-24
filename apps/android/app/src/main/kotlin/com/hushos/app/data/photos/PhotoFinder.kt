@@ -16,6 +16,7 @@ import com.hushos.app.data.drive.unplaced
 import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.families.GroupsApiError
 import com.hushos.app.data.transfers.rethrowIfCancelled
+import com.hushos.app.data.vault.LargeSent
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
@@ -31,6 +32,7 @@ import com.hushos.core.PhotoRead
 import com.hushos.core.PhotoStands
 import com.hushos.core.PhotoStep
 import com.hushos.core.ShutFile
+import com.hushos.core.backupIsLarge
 import com.hushos.core.base64urlEncode
 import com.hushos.core.photoAnswered
 import com.hushos.core.photoAttribute
@@ -41,6 +43,7 @@ import com.hushos.core.photoLook
 import com.hushos.core.photoQuestions
 import com.hushos.core.photoReadFits
 import com.hushos.core.photosMayBe
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
@@ -77,6 +80,8 @@ sealed interface PhotoFound {
      */
     data class Goes(
         override val photo: PhotoRef, val step: PhotoStep, val fingerprint: String, val size: Long, internal val compared: PhotoCompared, internal val era: String,
+        /* The SHA-256 of each part, one after the other, where the look was asked for them and read the photo itself. */
+        internal val parts: ByteArray? = null,
     ) : PhotoFound
 }
 
@@ -123,7 +128,7 @@ class PhotoFinder internal constructor(
     /* What was read of the photos whose comparing isn't over, with the era it was read in: a long video isn't read again for each file it is compared with. */
     private val begun = HashMap<PhotoRef, Pair<String, Reading>>()
 
-    private class Reading(val read: PhotoRead, val fingerprint: String, val size: Long)
+    private class Reading(val read: PhotoRead, val fingerprint: String, val size: Long, val parts: ByteArray? = null)
     private class Look(val photo: PhotoRef, val listed: ListedPhoto?, val reading: Reading, val copies: List<Copy>)
 
     /* What the place has. `shut`: what is there and says nothing of its contents here, so that it may be any photo of its length. `all`: whoever put it there, for a name that is taken is taken. */
@@ -131,9 +136,11 @@ class PhotoFinder internal constructor(
 
     /*
      * `compareAll`: read every photo again though nothing seems to have changed: once a month for a picked folder, and when the
-     * library no longer says what changed. `check`: throws to stop.
+     * library no longer says what changed. `large`: those that may be too large to be sent in one go, with their length as the
+     * library says it, whose parts are hashed as well. With `later` none of them is read: they wait, for reading them all could
+     * take longer than the app is given. `check`: throws to stop.
      */
-    fun find(photos: List<PhotoRef>, compareAll: Boolean = false, check: () -> Unit = {}): List<PhotoFound> {
+    fun find(photos: List<PhotoRef>, compareAll: Boolean = false, large: Map<PhotoRef, Long?> = emptyMap(), later: Boolean = false, check: () -> Unit = {}): List<PhotoFound> {
         // Asked at every look, also of a finder that is kept: marks that began again mean nothing.
         val era = library.era
         list.follow(era)
@@ -149,8 +156,12 @@ class PhotoFinder internal constructor(
                 PhotoStep.HIDDEN -> found[photo] = PhotoFound.Hidden(photo)
                 else -> try {
                     // Without its mark until it is settled: one that can't be read now, or an edit that can't be sent, stays due for the next look.
-                    if (compareAll) list.change(place, photo, era) { row -> row?.let { it.copy(sent = it.sent.copy(mark = null)) } }
-                    val reading = (if (compareAll) null else begun(photo, whole, era)) ?: read(photo, whole, check)
+                    if (compareAll) {
+                        list.change(place, photo, era) { row -> row?.let { it.copy(sent = it.sent.copy(mark = null)) } }
+                        forget(photo)
+                    }
+                    if (later && photo in large) { found[photo] = PhotoFound.Waits(photo); continue }
+                    val reading = begun(photo, whole, era) ?: read(photo, whole, photo in large, large[photo], check)
                     // It changed while it was read. Its mark goes now, whatever becomes of this look: the library may come back to it.
                     if (reading.read.before != reading.read.after) found[photo] = settle(photo, listed, reading, photoCompare(listed?.sent, reading.read, false), era)
                     else read += Triple(photo, listed, reading)
@@ -168,7 +179,12 @@ class PhotoFinder internal constructor(
             // Without the whole tree as it is now nobody knows what is there already: nothing is sent, and nothing left out.
             val there = thereNow()
             if (there == null) { unheard = true; read.forEach { found[it.first] = PhotoFound.Waits(it.first) } } else decide(read, there, found, era, check)
-            for ((photo, _, reading) in read) if (found[photo] is PhotoFound.Compares) begun[photo] = era to reading else begun.remove(photo)
+            for ((photo, _, reading) in read) {
+                val its = found[photo]
+                // A large video that couldn't go now isn't read again for the next look.
+                val again = its is PhotoFound.Compares || its is PhotoFound.Goes && reading.parts != null && backupIsLarge(reading.size.toULong())
+                if (again) begun[photo] = era to reading else begun.remove(photo)
+            }
         }
         // The library has one photo twice: the second is found there once the first has landed.
         val going = HashSet<String>()
@@ -284,7 +300,7 @@ class PhotoFinder internal constructor(
             PhotoStep.SAME, PhotoStep.LEAVE -> { kept(); PhotoFound.Settled(photo) }
             PhotoStep.HIDDEN -> { kept(); PhotoFound.Hidden(photo) }
             PhotoStep.READ, PhotoStep.ASK -> { kept(); PhotoFound.Waits(photo) }
-            PhotoStep.SEND, PhotoStep.EDITED -> PhotoFound.Goes(photo, compared.step, reading.fingerprint, reading.size, compared, era)
+            PhotoStep.SEND, PhotoStep.EDITED -> PhotoFound.Goes(photo, compared.step, reading.fingerprint, reading.size, compared, era, reading.parts)
         }
     }
 
@@ -359,13 +375,23 @@ class PhotoFinder internal constructor(
     private fun begun(photo: PhotoRef, whole: Boolean, era: String): Reading? =
         begun[photo]?.takeIf { (its, reading) -> its == era && reading.read.after != null && reading.read.after == library.mark(photo) && reading.read.whole == whole }?.second
 
-    /* One reading of a photo's bytes, the library's mark taken before and after it. */
-    private fun read(photo: PhotoRef, whole: Boolean, check: () -> Unit): Reading {
+    /* A large video on its way, as it was read when it was begun: not read whole again for as long as its mark stays. */
+    internal fun remember(its: LargeSent, fingerprint: String) {
+        begun.getOrPut(its.photo) { its.era to Reading(PhotoRead(its.mark, its.mark, library.exact, list.keyed(fingerprint), !its.blanked), fingerprint, its.size) }
+    }
+    internal fun forget(photo: PhotoRef) { begun -= photo }
+
+    /*
+     * One reading of a photo's bytes, the library's mark taken before and after it. `says`: how long the library says that a
+     * large video is. It goes by the hashes of this reading, and one that broke off would make a beginning pass for the whole.
+     */
+    private fun read(photo: PhotoRef, whole: Boolean, inParts: Boolean, says: Long?, check: () -> Unit): Reading {
         val before = library.mark(photo)
-        val (print, size) = library.open(photo).use { hashed(it, check) }
+        val (print, size, parts) = library.open(photo).use { hashed(it, inParts, check) }
+        if (says != null && size < says) throw IOException("The phone gave only a part of this video.")
         // The person may have changed what the phone shows meanwhile: bytes read half with places would count as whole.
         val shows = whole && library.whole()
-        return Reading(PhotoRead(before, library.mark(photo), library.exact, list.keyed(print), shows), print, size)
+        return Reading(PhotoRead(before, library.mark(photo), library.exact, list.keyed(print), shows), print, size, parts)
     }
 
     // HushOS.
@@ -559,8 +585,10 @@ class PhotoFinder internal constructor(
 
     private fun Opened.here() = Copy(id, node.currentVersion!!.id)
 
-    private fun hashed(from: InputStream, check: () -> Unit): Pair<String, Long> {
+    private fun hashed(from: InputStream, inParts: Boolean, check: () -> Unit): Triple<String, Long, ByteArray?> {
         val hash = MessageDigest.getInstance("SHA-256")
+        val part = MessageDigest.getInstance("SHA-256")
+        val parts = ByteArrayOutputStream()
         val piece = ByteArray(1 shl 20)
         var size = 0L
         while (true) {
@@ -568,9 +596,16 @@ class PhotoFinder internal constructor(
             val read = from.read(piece)
             if (read < 0) break
             hash.update(piece, 0, read)
+            if (inParts) {
+                val first = minOf(read.toLong(), PART_BYTES - size % PART_BYTES).toInt()
+                part.update(piece, 0, first)
+                if ((size + first) % PART_BYTES == 0L) parts.write(part.digest())
+                part.update(piece, first, read - first)
+            }
             size += read
         }
-        return base64urlEncode(hash.digest()) to size
+        if (size % PART_BYTES != 0L || size == 0L) parts.write(part.digest())
+        return Triple(base64urlEncode(hash.digest()), size, parts.toByteArray().takeIf { inParts })
     }
 }
 
@@ -618,4 +653,6 @@ private class Reads(private val answers: (Set<Copy>) -> Map<Copy, CopySaid>) {
 private val ATTRIBUTE by lazy { photoAttribute() }
 /* No fingerprint: of a file whose record doesn't say what its bytes are, and of one that can't be read whole. */
 private const val NONE = ""
+/* Of a part as the core seals it (`ContentLayout.chunkBytes`). */
+internal const val PART_BYTES = 8L shl 20
 internal const val MONTH_MS = 30L * 24 * 60 * 60_000

@@ -17,6 +17,7 @@ extension OnFakeDrive {
         func whole() -> Bool { true }
         func mark(of photo: PhotoRef) -> String? { "7" }
         func read(_ photo: PhotoRef, into take: @escaping @Sendable (Data) throws -> Void) async throws { try take(Data(text.utf8)) }
+        func file(of photo: PhotoRef) -> PhotoFile? { nil }
     }
 
     private final class Here: @unchecked Sendable {

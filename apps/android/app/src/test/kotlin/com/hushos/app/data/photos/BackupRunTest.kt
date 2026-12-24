@@ -13,6 +13,7 @@ import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.backupNames
 import com.hushos.app.data.vault.keptBackups
+import com.hushos.app.data.vault.largeBackups
 import com.hushos.app.data.vault.leftBackups
 import com.hushos.core.BackupHold
 import com.hushos.core.BackupNow
@@ -81,6 +82,12 @@ class BackupRunTest {
         override var exact = true
         /* What it gives instead at its so-manieth opening, the first being 1. */
         var tears: (Int) -> Boolean = { false }
+        /* How many bytes its so-manieth reading leaves off at the end, the first being 1. */
+        var short: (Int) -> Int = { 0 }
+        /* Which were read, in order. */
+        val asked = ArrayList<String>()
+        /* It says how large each is. */
+        var sizes = true
         var opened: () -> Unit = {}
         override fun whole() = true
         override fun mark(photo: PhotoRef) = photos[photo.id]?.second
@@ -88,8 +95,12 @@ class BackupRunTest {
             if (photo.id in broken) throw IOException("the phone can't read it now")
             val bytes = (photos[photo.id] ?: throw NoSuchPhoto()).first
             reads++
+            asked += photo.id
             opened()
-            return ByteArrayInputStream(if (tears(reads)) bytes.copyOf(bytes.size / 2) else bytes)
+            // A few bytes less at a time than are asked for, as a pipe hands them over.
+            return object : ByteArrayInputStream(if (tears(reads)) bytes.copyOf(bytes.size / 2) else if (short(reads) > 0) bytes.copyOf(bytes.size - short(reads)) else bytes) {
+                override fun read(into: ByteArray, at: Int, length: Int) = super.read(into, at, minOf(length, 999_983))
+            }
         }
         /* `day`: when it was taken, the newest having the highest. */
         fun take(id: String, bytes: ByteArray, day: Int) { photos[id] = Triple(bytes, "1", 1_700_000_000_000L + day * 86_400_000L) }
@@ -98,7 +109,7 @@ class BackupRunTest {
         var doubled = false
         /* The names of some; else they are named by their ids. */
         val names = HashMap<String, String>()
-        fun listed() = photos.map { (id, its) -> PickedPhoto(PhotoRef(id), names[id] ?: "$id.HEIC", "image/heic", its.first.size.toLong(), its.third) }.let { if (doubled) it + it else it }
+        fun listed() = photos.map { (id, its) -> PickedPhoto(PhotoRef(id), names[id] ?: "$id.HEIC", if (names[id].orEmpty().endsWith(".MOV")) "video/quicktime" else "image/heic", its.first.size.toLong().takeIf { sizes }, its.third) }.let { if (doubled) it + it else it }
     }
 
     @Before
@@ -143,8 +154,8 @@ class BackupRunTest {
 
     private fun view(row: Pair<Int, String>) = JSONObject().put("kind", "backup").put("version", row.first).put("envelope", row.second).put("updatedAt", "")
     private var clock = 1_800_000_000_000L
-    private fun run(at: BackupPlace = place, newer: () -> Boolean = { false }, told: (Map<PhotoRef, BackupStands?>) -> Unit = {}, check: () -> Unit = {}) =
-        BackupRun(vault, gallery, at, phone, now = { clock }).run({ gallery.listed() }, newer, told, check)!!
+    private fun run(at: BackupPlace = place, newer: () -> Boolean = { false }, told: (Map<PhotoRef, BackupStands?>) -> Unit = {}, agreedFor: Int = 16, check: () -> Unit = {}) =
+        BackupRun(vault, gallery, at, phone, now = { clock }, agreedFor = agreedFor).run({ gallery.listed() }, newer, told, check)!!
     private fun BackupRan.standing(where: BackupStands) = photos.filterValues { it == where }.keys.map { it.id }.toSet()
     /* The folder's files as another device of the account opens them, in the order they were begun. */
     private fun there(): List<String> {
@@ -823,6 +834,376 @@ class BackupRunTest {
         assertEquals(setOf("1", "2"), run().standing(BackupStands.IN_HUSHOS))
         val names = Vault(app, vault.api).also { it.listChildren(server.root) }.listChildren(camera).map { it.name }.sorted()
         assertEquals(listOf("IMG (edited 2).HEIC", "IMG (edited).HEIC", "IMG.HEIC"), names)
+    }
+
+    // Large videos: sent in parts, straight from the phone's library.
+
+    /* 65 MB and a little, no two parts alike. */
+    private fun video(seed: Int) = ByteArray((65 shl 20) + 5) { (it * 31 + (it ushr 12) * seed).toByte() }
+    private fun film(id: String, bytes: ByteArray, day: Int, mark: String = "1") {
+        gallery.names[id] = "$id.MOV"
+        gallery.take(id, bytes, day)
+        gallery.photos[id] = gallery.photos.getValue(id).copy(second = mark)
+    }
+    /* Whether that is the one file of its name in HushOS, byte for byte, as another device reads it. */
+    private fun landed(name: String, video: ByteArray): Boolean {
+        val other = Vault(app, vault.api).also { it.listChildren(server.root) }
+        val file = other.listChildren(camera).single { it.name == name }
+        var at = 0
+        var same = true
+        other.readThrough(file, file.node.currentVersion!!.id) { piece ->
+            same = same && at + piece.size <= video.size && java.util.Arrays.equals(piece, 0, piece.size, video, at, at + piece.size)
+            at += piece.size
+        }
+        return same && at == video.size
+    }
+    /* Lets so many parts through, and then the phone is on mobile data. */
+    private fun stopAfter(parts: Int) {
+        phone.state = phone.state.copy(costly = false)
+        var sent = 0
+        onStore = { method -> if (method == "PUT" && ++sent == parts) phone.state = phone.state.copy(costly = true); null }
+    }
+    private fun goesOn() { phone.state = phone.state.copy(costly = false); onStore = { null } }
+
+    /*
+     * The phone stops a run after every part of a large video, and starts the app anew each time. Fails if a part is sent twice,
+     * if it is begun again, read whole again or copied to the phone, if it shows before it is whole, or if other bytes land.
+     */
+    @Test
+    fun aLargeVideoGoesOnWhereItStopped() {
+        val video = video(1)
+        film("1", video, 1)
+        var rounds = 0
+        while (there().isEmpty()) {
+            assertTrue("it gets no further", ++rounds < 20)
+            stopAfter(1)
+            val held = onStore
+            onStore = { method -> assertEquals(emptyList<String>(), app.cacheDir.list().orEmpty().filter { it.startsWith("copy-") }); held(method) }
+            vault = launched()
+            val ran = run()
+            assertEquals(1, server.begins.size)
+            if (there().isEmpty()) assertEquals(BackupEnds.Held(BackupHold.COSTLY), ran.ends)
+        }
+        val parts = server.begins.single().getLong("chunkCount").toInt()
+        assertEquals("a part went twice", parts, puts.size)
+        assertEquals(parts, puts.distinct().size)
+        assertTrue(landed("1.MOV", video))
+        goesOn()
+        // Once for its hashes, for its picture and for what it says of itself; then once a run.
+        assertEquals(parts + 2, gallery.reads)
+        assertEquals(setOf("1"), run().standing(BackupStands.IN_HUSHOS))
+        assertEquals(emptySet<String>() to parts, server.uploadsHeld to puts.size)
+    }
+
+    /*
+     * A video is cut after some of its parts were sent. Fails if what lands is the beginning of one and the end of the other, or if
+     * the cut one isn't sent.
+     */
+    @Test
+    fun aVideoCutWhileItIsSentLandsWhole() = cut("2")
+
+    /* The same in a folder whose dates and sizes don't show it: only its bytes do, as the last part comes up. */
+    @Test
+    fun aVideoCutBehindTheLibrarysBackLandsWhole() = cut("1")
+
+    private fun cut(mark: String) {
+        val video = video(1)
+        film("1", video, 1)
+        stopAfter(3)
+        assertEquals(BackupEnds.Held(BackupHold.COSTLY), run().ends)
+        video[video.size - 1]++
+        film("1", video, 1, mark)
+        goesOn()
+        vault = launched()
+        run()
+        assertEquals("the old one holds room", emptySet<String>(), server.uploadsHeld)
+        assertEquals(setOf("1"), run().standing(BackupStands.IN_HUSHOS))
+        assertTrue(landed("1.MOV", video))
+        assertEquals(listOf(2, 1) to emptySet<String>(), listOf(server.begins.size, there().size) to server.uploadsHeld)
+    }
+
+    /* The same while it is sent, and the run looks once more. Fails if that look goes by what was read of the old one: it would be sent again and again. */
+    @Test
+    fun aVideoCutUnderTheRunGoesInTheSameRun() {
+        val video = video(9)
+        film("1", video, 1)
+        var sent = 0
+        onStore = { method -> if (method == "PUT" && ++sent == 3) video[video.size - 1]++; null }
+        var came = false
+        assertEquals(setOf("1"), run(newer = { !came && sent >= 3 && server.uploadsHeld.isEmpty().also { came = it } }).standing(BackupStands.IN_HUSHOS))
+        assertTrue(landed("1.MOV", video))
+        assertEquals(2, server.begins.size)
+    }
+
+    /* While a video is read somebody is let into the folder, and the person says yes to that. Fails if it goes by a look that took the folder for hers alone. */
+    @Test
+    fun aLargeVideoGoesByALookOfItsOwnOnceOthersCanOpenTheFolder() {
+        film("1", video(9), 1)
+        gallery.opened = {
+            gallery.opened = {}
+            share()
+            val other = launched()
+            assertEquals(BackupSaved.Saved, other.backup.answer(other.backup.check(listOf(com.hushos.app.data.vault.BackupSpot(place))).question!!))
+        }
+        assertEquals(BackupEnds.Stopped(BackupStop.LATER), run().ends)
+        assertEquals(0, server.begins.size)
+        assertEquals(setOf("1"), run().standing(BackupStands.IN_HUSHOS))
+    }
+
+    /*
+     * Fails if a video goes on that isn't on the phone any more or that HushOS has by now, or one for a folder that was taken out,
+     * also if it is chosen again since; and if one the phone can't open its own notes of waits for ever.
+     */
+    @Test
+    fun whatIsLeftOfALargeVideoIsLetGoOf() {
+        for ((at, how) in listOf("deleted", "there by now", "taken out", "another instead", "chosen again", "lost", "taken out as it is sent").withIndex()) {
+            val video = video(10 + at)
+            film(how, video, 1)
+            stopAfter(2)
+            run()
+            assertEquals(how, 1, server.uploadsHeld.size)
+            goesOn()
+            if (how == "deleted") gallery.photos -= how
+            if (how == "there by now") {
+                val file = java.io.File.createTempFile("video", null).apply { writeBytes(video) }
+                launched().upload(file, "theirs.MOV", "video/quicktime", camera, null)
+                file.delete()
+            }
+            if (how == "lost") vault.largeBackups().single().let { PhotoList(app, vault.mirror, vault.api.session.userId).wait(it.copy(sealed = "AAAA")) }
+            val elsewhere = if (how == "another instead") BackupPlace(server.workspace, server.folder(server.root, "Another")) else null
+            if (elsewhere != null) { vault.backup.choose("Phone") { listOf(elsewhere) }; gallery.photos.clear() }
+            if (how == "taken out" || how == "chosen again") vault.backup.choose("Phone") { emptyList() }
+            if (how == "chosen again") vault.backup.choose("Phone") { listOf(place) }
+            if (how == "taken out as it is sent") {
+                val other = launched()
+                server.beforeAnswer = { method, _ -> if (method == "PUT") { server.beforeAnswer = null; other.backup.choose("Phone") { emptyList() } } }
+            }
+            val before = puts.size
+            run(elsewhere ?: place)
+            server.beforeAnswer = null
+            if (how == "chosen again" || how == "lost") {
+                if (how == "lost") run()
+                assertTrue("begun anew", how in there())
+                assertTrue(landed("$how.MOV", video))
+            } else {
+                assertTrue("$how: ${puts.size - before} more", puts.size - before <= if (how == "taken out as it is sent") 1 else 0)
+                assertTrue(how, how !in there())
+            }
+            assertEquals(how, emptySet<String>() to emptyList<BackupSent>(), server.uploadsHeld to vault.largeBackups())
+            vault.backup.choose("Phone") { listOf(place) }
+            gallery.photos.clear()
+        }
+    }
+
+    /*
+     * Another than HushOS answers in its place, or HushOS with something else than what was asked for. Fails if that costs the
+     * parts that are there, for only HushOS says that it has them no longer; or if the same is asked again and again.
+     */
+    @Test
+    fun anAnswerThatIsNoneCostsNoPart() {
+        fun parts(vararg numbers: Int) = 200 to JSONObject().put("parts", JSONArray(numbers.map { JSONObject().put("partNumber", it).put("url", "https://drive.test/none/$it") }))
+        val answers = listOf(404 to JSONObject(), 409 to JSONObject(), 409 to JSONObject().put("code", "busy").put("message", "Not now."),
+            502 to JSONObject().put("code", "conflict").put("message", "A page of its own."), parts(), parts(1), parts(103, 104))
+        for ((at, answer) in answers.withIndex()) {
+            val video = video(30 + at)
+            film("$at", video, at)
+            val before = server.begins.size
+            stopAfter(2)
+            run()
+            goesOn()
+            val inner = server.extraRoutes!!
+            var asked = 0
+            server.extraRoutes = { method, path, query, body -> if (method == "GET" && path.last() == "parts") answer.also { check(++asked < 100) { "asked for ever" } } else inner(method, path, query, body) }
+            run()
+            assertEquals("$answer", 1, server.uploadsHeld.size)
+            server.extraRoutes = inner
+            assertTrue("$at" in run().standing(BackupStands.IN_HUSHOS))
+            assertEquals(before + 1 to puts.distinct().size, server.begins.size to puts.size)
+            assertTrue(landed("$at.MOV", video))
+            gallery.photos.clear()
+            server.forgetBytes()
+        }
+    }
+
+    /* The server kept it no longer. Fails if the video waits for ever for the rest of it, or lands without its beginning. */
+    @Test
+    fun aLargeVideoTheServerGaveUpGoesFromItsBeginning() {
+        for (says in listOf("gone", "expired", "conflict")) {
+            film(says, video(says.length), 1)
+            stopAfter(2)
+            run()
+            val before = server.begins.size
+            val inner = server.extraRoutes!!
+            if (says == "gone") vault.api.abortUpload(server.uploadsHeld.single(), server.workspace)
+            else server.extraRoutes = { method, path, query, body ->
+                if (method == "GET" && path.last() == "parts") 409 to JSONObject().put("code", says).put("message", "This upload takes no more.").also { server.extraRoutes = inner } else inner(method, path, query, body)
+            }
+            goesOn()
+            run()
+            assertTrue(says in run().standing(BackupStands.IN_HUSHOS))
+            assertEquals(before + 1, server.begins.size)
+            assertTrue(landed("$says.MOV", video(says.length)))
+            gallery.photos.clear()
+            server.forgetBytes()
+        }
+    }
+
+    /*
+     * The first reading breaks off at its end, and nobody says so but the length the library gives, if it gives one. Fails if a
+     * video lands without its end, here or in the next run, or if it never goes.
+     */
+    @Test
+    fun aVideoThatWasReadHalfLandsWhole() {
+        for (size in listOf(true, false)) {
+            val video = video(if (size) 40 else 41)
+            film("$size", video, 1)
+            gallery.sizes = size
+            gallery.reads = 0
+            gallery.short = { if (it == 1) 1000 else 0 }
+            val before = server.begins.size
+            assertTrue("$size" !in run().standing(BackupStands.IN_HUSHOS))
+            assertEquals(before + (if (size) 0 else 1) to emptySet<String>(), server.begins.size to server.uploadsHeld)
+            assertTrue("$size" in run().standing(BackupStands.IN_HUSHOS))
+            assertTrue(landed("$size.MOV", video))
+            gallery.photos.clear()
+            server.forgetBytes()
+        }
+    }
+
+    /*
+     * Two folders are backed up to one place, each with a large video of the same id. Fails if a run of one lets go of the
+     * other's, takes it for its own, or sends a third time what one of them has begun.
+     */
+    @Test
+    fun aLargeVideoOfAnotherPickedFolderIsLeftAlone() {
+        val first = video(42)
+        val second = video(43)
+        film("1", first, 1)
+        stopAfter(2)
+        run()
+        goesOn()
+        gallery.source = "another folder"
+        gallery.photos.clear()
+        run()
+        assertEquals(1, server.uploadsHeld.size)
+        film("1", second, 1)
+        gallery.names["1"] = "3.MOV"
+        stopAfter(2)
+        run()
+        assertEquals(2, server.uploadsHeld.size)
+        goesOn()
+        assertEquals(setOf("1"), run().standing(BackupStands.IN_HUSHOS))
+        assertTrue(landed("3.MOV", second))
+        // The first one is in this folder, too. Stopped once more, it is this folder's from now on.
+        film("2", first, 2)
+        stopAfter(1)
+        run()
+        gallery.source = "the phone"
+        gallery.photos.clear()
+        goesOn()
+        run()
+        assertEquals("the first folder let go of it", 1, server.uploadsHeld.size)
+        gallery.source = "another folder"
+        film("2", first, 2)
+        assertEquals(setOf("2"), run().standing(BackupStands.IN_HUSHOS))
+        assertEquals(Triple(2, emptySet<String>(), puts.distinct().size), Triple(server.begins.size, server.uploadsHeld, puts.size))
+    }
+
+    /*
+     * The app is stopped in the first part of one of three. Fails if any other was read before that one was sent: a phone that has
+     * many would read them all each time, and send none. The same once a month, when each photo is read again.
+     */
+    @Test
+    fun eachLargeVideoIsReadRightBeforeItGoes() {
+        for (day in 1..3) film("film $day", video(50 + day), day)
+        gallery.take("photo", "a photo", 0)
+        gallery.exact = false
+        stopAfter(2)
+        assertEquals(BackupEnds.Held(BackupHold.COSTLY), run().ends)
+        assertEquals(setOf("photo", "film 3"), gallery.asked.toSet())
+        goesOn()
+        assertEquals(4, run(told = { server.forgetBytes() }).standing(BackupStands.IN_HUSHOS).size)
+        clock += 31 * 86_400_000L
+        phone.charging = true
+        gallery.take("new", "just taken", 9)
+        gallery.asked.clear()
+        assertEquals(5, run().standing(BackupStands.IN_HUSHOS).size)
+        assertEquals(listOf("film 3", "film 2", "film 1"), gallery.asked.takeLast(3))
+        assertEquals(3 to 5, gallery.asked.count { it.startsWith("film") } to server.begins.size)
+    }
+
+    /* The library has one large video twice. Fails if it goes up twice, or if the second is said to wait once the first is there. */
+    @Test
+    fun aLargeVideoTheLibraryHasTwiceGoesOnce() {
+        for (id in listOf("1", "2")) film(id, video(44), 1)
+        assertEquals(setOf("1", "2"), run().standing(BackupStands.IN_HUSHOS))
+        assertEquals(1, server.begins.size)
+    }
+
+    /* Somebody is let into the folder while a large video is sent. Fails if it goes on for longer than it may before the person was asked, or if what is there is given up. */
+    @Test
+    fun aLargeVideoWaitsOnceOthersCanOpenTheFolder() {
+        val video = video(45)
+        film("1", video, 1)
+        onStore = { method -> if (method == "PUT" && shares.isEmpty()) share(); null }
+        val ends = run(agreedFor = 2).ends
+        assertEquals(2 to 1, puts.size to server.uploadsHeld.size)
+        assertEquals(BackupSaved.Saved, vault.backup.answer((ends as BackupEnds.Asks).question!!))
+        assertEquals(setOf("1"), run().standing(BackupStands.IN_HUSHOS))
+        assertEquals(1 to puts.distinct().size, server.begins.size to puts.size)
+        assertTrue(landed("1.MOV", video))
+    }
+
+    /* Fails if photos wait behind a large video: the older ones, or one that is taken while it is sent. */
+    @Test
+    fun aLargeVideoHoldsUpNoPhoto() {
+        film("film", video(4), 60)
+        for (day in 1..55) gallery.take("$day", "photo $day", day)
+        var came = false
+        val order = ArrayList<String>()
+        val ran = run(newer = {
+            if (!came && puts.size == 55 + 3) { came = true; gallery.take("new", "just taken", 61); true } else false
+        }, told = { some -> order += some.filterValues { it == BackupStands.IN_HUSHOS }.keys.map { it.id } })
+        assertEquals(gallery.photos.keys, ran.standing(BackupStands.IN_HUSHOS))
+        assertEquals(listOf("new", "film"), order.takeLast(2))
+        assertEquals(2 + 55, server.begins.size)
+        assertEquals(puts.size, puts.distinct().size)
+    }
+
+    /* Half of a video is there as a newer one is taken. Fails if that one is begun before the first is whole: neither might get there in time. */
+    @Test
+    fun aLargeVideoThatIsBegunGoesFirst() {
+        film("1", video(7), 1)
+        stopAfter(2)
+        run()
+        film("2", video(8), 2)
+        goesOn()
+        run()
+        assertEquals(setOf("1", "2"), there().toSet())
+        val (first, second) = server.begins.map { it.getJSONObject("node").getString("id") }
+        assertTrue("the first landed before the second", server.node(first).changeSeq < server.node(second).changeSeq)
+    }
+
+    /* An edit of a large video is on its way as another photo of its name is edited. Fails if both get one name. */
+    @Test
+    fun aLargeVideoOnItsWayHasItsName() {
+        film("1", video(5), 1)
+        gallery.names["1"] = "IMG.MOV"
+        run()
+        film("1", video(6), 1, "2")
+        gallery.names["1"] = "IMG.MOV"
+        stopAfter(1)
+        run()
+        gallery.names["2"] = "IMG.HEIC"
+        gallery.take("2", "a photo", 2)
+        stopAfter(1)
+        run()
+        gallery.take("2", "an edit", 2)
+        gallery.photos["2"] = gallery.photos.getValue("2").copy(second = "2")
+        goesOn()
+        run()
+        val names = Vault(app, vault.api).also { it.listChildren(server.root) }.listChildren(camera).map { it.name }.sorted()
+        assertEquals(listOf("IMG (edited 2).HEIC", "IMG (edited).MOV", "IMG.HEIC", "IMG.MOV"), names)
     }
 
     /* The library names every photo twice. Fails if one goes up twice, or is said to wait. */

@@ -1,5 +1,7 @@
 package com.hushos.app.data.photos
 
+import com.hushos.app.data.vault.Plain
+import com.hushos.app.data.vault.SourceChanged
 import java.io.InputStream
 
 /*
@@ -26,6 +28,39 @@ interface PhotoLibrary {
 
     /* The photo's bytes, as the phone has them; NoSuchPhoto for one the library doesn't hold any more. */
     fun open(photo: PhotoRef): InputStream
+}
+
+/*
+ * A photo's bytes from anywhere in it, as the library has them now. The stream is wound forward, which costs nothing for a file on
+ * the phone; what lies further back is read from the beginning again, and so is all of it where the library hands over a pipe.
+ * `size`: how long it was found to be. One that goes on behind that is another by now (SourceChanged).
+ */
+internal class LibraryReader(private val library: PhotoLibrary, private val photo: PhotoRef, private val size: Long) : Plain.Reader {
+    private var stream: InputStream? = null
+    private var at = 0L
+
+    override fun read(offset: Long, into: ByteArray) {
+        if (offset < at) close()
+        val from = stream ?: library.open(photo).also { stream = it; at = 0 }
+        while (at < offset) {
+            val some = from.skip(offset - at)
+            // Nothing skipped may be the end, or a stream that can't.
+            if (some > 0) at += some else if (from.read() >= 0) at++ else break
+        }
+        var here = 0
+        while (here < into.size) {
+            val some = from.read(into, here, into.size - here)
+            if (some < 0) throw SourceChanged()
+            here += some
+        }
+        at += here
+        if (at == size && from.read() >= 0) throw SourceChanged()
+    }
+
+    override fun close() {
+        stream?.close()
+        stream = null
+    }
 }
 
 /* Gone from the phone, or not the app's to see any more. Never a reason to change anything in HushOS. */

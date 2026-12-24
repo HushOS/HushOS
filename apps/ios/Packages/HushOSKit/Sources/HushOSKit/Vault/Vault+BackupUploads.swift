@@ -12,7 +12,8 @@ import HushOSCore
 
 /*
  * One photo to send. `fingerprint`: what the caller found its bytes to be. With others it isn't sent (`BackupStop.again`).
- * `half`: which one of a Live Photo it is; its sealed value says so.
+ * `half`: which one of a Live Photo it is; its sealed value says so. `large`: it is sent by `sealLarge`, which compares every part,
+ * so it isn't read whole as it is begun. `modified`: what it is dated, where its file lies in the phone's library.
  */
 struct BackupFile: Sendable {
     let url: URL
@@ -21,6 +22,8 @@ struct BackupFile: Sendable {
     var thumbnail: Data? = nil
     var fingerprint: String? = nil
     var half: PhotoHalf? = nil
+    var modified: Date? = nil
+    var large = false
 }
 
 /*
@@ -94,7 +97,7 @@ extension Vault {
         if some.isEmpty { return [] }
         // Read whole for their hashes, before the write's turn is taken. Not one that can't go up: that is hours of reading.
         var read: [PhotoSaid?] = []
-        for file in some { read.append(Self.goesUp(file) ? try await photoRead(of: .file(file.url), name: file.name, mime: file.mime) : nil) }
+        for file in some { read.append(Self.goesUp(file) ? try await photoRead(of: .file(file.url), name: file.name, mime: file.mime, hash: file.large ? file.fingerprint : nil) : nil) }
         var begun: [BackupBegun?] = read.map { $0 == nil ? .stopped(.tooLarge) : nil }
         if !begun.contains(where: { $0 == nil }) { return begun.compactMap(\.self) }
         do {
@@ -197,7 +200,7 @@ extension Vault {
         let thumbnailBytes = UInt32(file.thumbnail?.count ?? 0)
         let content = Content(workspaceId: space, objectId: object.id, suite: contentSuite(), key: try randomBytes(length: 32), nonce: try randomBytes(length: 16),
                               plaintextSize: facts.size, thumbnailBytes: thumbnailBytes)
-        let metadata = NodeMetadata(name: try checkName(name: file.name), mime: file.mime, size: facts.size, modified: ISO8601DateFormatter().string(from: facts.modified),
+        let metadata = NodeMetadata(name: try checkName(name: file.name), mime: file.mime, size: facts.size, modified: ISO8601DateFormatter().string(from: file.modified ?? facts.modified),
                                     attributes: [photoAttribute(): try photoValue(photo.as(file.half), contentKey: content.key, workspaceId: space, objectId: object.id)])
         let whole = WaitingPhoto(content: content, metadata: metadata)
         let kept = try waitingPhotoSeal(accountKey: try unlockAccount(), at: waitingPlace(space, version.id), photo: whole)
@@ -247,6 +250,55 @@ extension Vault {
         // A long video takes its time, and the server isn't asked for a thing: the session may have ended meanwhile.
         try standing()
         return upload
+    }
+
+    /*
+     * What the caller keeps of a large video that was begun, for `sealLarge`. `hashes`: of each part, as they were read with its
+     * fingerprint.
+     */
+    func largeParts(of photo: BackupBegun.Ready, _ hashes: Data) throws -> Data {
+        let key = try unlockAccount(), at = waitingPlace(photo.upload.space, photo.upload.versionId)
+        return try LargeBackup(photo: waitingPhotoOpen(accountKey: key, at: at, sealed: photo.upload.sealed), hashes: hashes, thumbnail: photo.file.thumbnail).kept(accountKey: key, at: at)
+    }
+
+    /* What a large video's bytes are, as its own record has it; nil where that doesn't open any more. */
+    func largeFingerprint(_ upload: BackupUpload) -> String? {
+        guard let key = try? unlockAccount(), let whole = try? waitingPhotoOpen(accountKey: key, at: waitingPlace(upload.space, upload.versionId), sealed: upload.sealed) else { return nil }
+        return ownPhoto(of: whole)?.fingerprint
+    }
+
+    /*
+     * Seals the `count` parts of a large video after the first `sent` into `directory`, a `part-N` each, and answers their addresses.
+     * None but the very bytes it was found to have: others are SourceChanged, and nothing of them is sealed. `read`: hands over
+     * those of them that aren't behind its last byte. The server is asked first: that gives the upload more time. Only its own word
+     * that it has it no longer is UploadOver.
+     */
+    func sealLarge(_ upload: BackupUpload, _ its: LargeWaiting, _ count: Int, of size: UInt64, into directory: URL,
+                   read: (Range<Int>, @escaping @Sendable (Int, Data) throws -> Void) async throws -> Void) async throws -> [Int: String] {
+        try standing()
+        let key = try unlockAccount()
+        guard let video = try? LargeBackup.open(accountKey: key, at: waitingPlace(upload.space, upload.versionId), photo: upload.sealed, parts: its.parts) else { throw UploadOver() }
+        let parts = its.etags.count ..< its.etags.count + count
+        var urls: [Int: String] = [:]
+        while urls.count < count {
+            let from = parts.lowerBound + urls.count + 1, most = min(count - urls.count, 64)
+            let more: PartUrls
+            do { more = try await api.partUrls(uploadId: upload.id, workspaceId: upload.space, from: from, count: most, certain: true) } catch DriveAPIError.notFound { throw UploadOver() }
+            // Just those that were asked for, or it is no answer.
+            guard more.parts.map(\.partNumber).sorted() == Array(from ..< from + most) else { throw DriveAPIError.transport(DriveAPIError.noReply) }
+            for part in more.parts { urls[part.partNumber] = part.url }
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let seal: @Sendable (Int, Data) throws -> Void = { index, bytes in
+            guard let sealed = try video.part(index: UInt64(index), plaintext: bytes) else { throw SourceChanged() }
+            try sealed.write(to: directory.appendingPathComponent("part-\(index + 1)"), options: .atomic)
+        }
+        // What is behind its last byte only hides how long it is.
+        let own = Int((size + PhotoParts.bytes - 1) / PhotoParts.bytes)
+        try await read(parts.clamped(to: 0 ..< own), seal)
+        for index in parts where index >= own { try seal(index, Data()) }
+        try standing()
+        return urls
     }
 
     /* What the files of these are named, as far as they open here. */
