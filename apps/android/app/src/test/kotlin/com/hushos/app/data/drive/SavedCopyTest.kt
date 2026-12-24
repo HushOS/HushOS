@@ -9,6 +9,7 @@ import com.hushos.app.data.trust.copyMetadataSignature
 import com.hushos.app.data.trust.copyVersionSignature
 import com.hushos.app.data.trust.markOf
 import com.hushos.app.data.trust.providerSummary
+import com.hushos.app.data.trust.makerOf
 import com.hushos.app.data.trust.savedLineOf
 import com.hushos.app.data.trust.unverifiedOf
 import com.hushos.core.Integrity
@@ -118,8 +119,10 @@ class SavedCopyTest {
         assertNull(markOf(mine, ready))
         assertNull(providerSummary(mine, ready))
         assertEquals("Saved from a link by you. HushOS can’t confirm who made the original.", savedLineOf(mine, ready))
+        assertEquals("You", makerOf(mine, ready))
         // Saved by a checked contact: named from the pin.
         assertEquals("Saved from a link by Maya. HushOS can’t confirm who made the original.", savedLineOf(savedBy(maya, mayaSeed), ready))
+        assertEquals("Maya", makerOf(savedBy(maya, mayaSeed), ready))
     }
 
     @Test
@@ -130,6 +133,7 @@ class SavedCopyTest {
         assertEquals(Integrity.UNKNOWN_SIGNER, markOf(mixed, ready)?.integrity)
         assertEquals("Unverified", providerSummary(mixed, ready))
         assertNull(savedLineOf(mixed, ready))
+        assertNull(makerOf(mixed, ready))
     }
 
     @Test

@@ -168,8 +168,9 @@ internal object StartHooks {
 /*
  * `read`: called once the person closes it (OK, Undo, a swipe), for a notice kept on disk until it is read.
  * `whole`: every line of it shows, however long its names, as on iPhone: it stays until it is read.
+ * `counts`: it says how many, so the same words again are about others, and are shown too.
  */
-data class Notice(val id: Long, val text: String, val undo: (() -> Unit)? = null, val action: String = "Undo", val whole: Boolean = false, val read: (() -> Unit)? = null)
+data class Notice(val id: Long, val text: String, val undo: (() -> Unit)? = null, val action: String = "Undo", val whole: Boolean = false, val counts: Boolean = false, val read: (() -> Unit)? = null)
 
 /* A transfer in flight or just finished, with its own bar, as the web's panel shows them. */
 data class TransferItem(
@@ -601,7 +602,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
     override fun walkSoon() = com.hushos.app.data.FamilyWalkWork.soon(context)
     override fun notice(text: String, untilRead: Boolean) = if (untilRead) notifyUntilRead(text) else notify(text)
-    override fun noticeUntilRead(text: String, read: () -> Unit) = notifyUntilRead(text, read)
+    override fun noticeUntilRead(text: String, read: () -> Unit) = notifyUntilRead(text, read = read)
     override fun accountChanged() { forgetPlan(); refreshAccount(); refreshStorage() }
     override fun accountChangedFor(change: com.hushos.app.data.trust.AccountChange) { contactStep = ContactStep.Changed(change) }
     private val thumbnailTasks = HashSet<String>()
@@ -2437,7 +2438,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         refreshOffline()
         val untold = removed.filter { (_, item, share) -> item !in endedTold && share !in endedTold }
         endedTold = endedTold + removed.flatMap { listOfNotNull(it.second, it.third) }
-        if (untold.isNotEmpty()) notifyUntilRead(if (untold.size == 1) "“${untold[0].first}” is no longer shared with you, so this phone removed it." else "${untold.size} items are no longer shared with you, so this phone removed them.")
+        if (untold.isNotEmpty()) notifyUntilRead(if (untold.size == 1) "“${untold[0].first}” is no longer shared with you, so this phone removed it." else "${untold.size} items are no longer shared with you, so this phone removed them.", counts = true)
         closeRemovedReading()
     }
 
@@ -5460,7 +5461,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* A notice that stays until it is read: something left the phone without being asked to. OK closes it; the next waits. */
-    fun notifyUntilRead(text: String, read: (() -> Unit)? = null) = notices.untilRead(Notice(System.nanoTime(), text, {}, "OK", whole = true, read))
+    fun notifyUntilRead(text: String, counts: Boolean = false, read: (() -> Unit)? = null) = notices.untilRead(Notice(System.nanoTime(), text, {}, "OK", whole = true, counts, read))
 
     fun dismissNotice(id: Long? = null) = notices.dismiss(id)
 

@@ -22,6 +22,8 @@ public enum SharedKeychain {
     public static let configAccount = "config"
     /* The device key (docs/devices-design.md): survives sign-in, lock and a session ending; goes on sign-out. */
     public static let deviceIdentityAccount = "device-identity"
+    /* The key this phone's list of backed-up photos keeps their fingerprints under (PhotoList); goes with the account. */
+    static let photoListAccount = "photo-list"
 
     public struct Session: Codable, Sendable, Hashable {
         public let origin: String
@@ -140,28 +142,56 @@ public enum SharedKeychain {
      */
     @discardableResult
     public static func deleteAccount() -> Bool {
-        ![sessionAccount, deviceAccount, deviceIdentityAccount].map { delete($0) }.contains(false)
+        ![sessionAccount, deviceAccount, deviceIdentityAccount, photoListAccount].map { delete($0) }.contains(false)
     }
 
     public static var session: Session? { read(sessionAccount, as: Session.self) }
 
+    /* The photo list's key, and whose it is: no other account compares anything by it. */
+    struct PhotoListKey: Codable, Sendable, Equatable {
+        let owner: AccountOwner
+        let key: Data
+    }
+
     /*
-     * The session as the keychain answers, telling no item (nobody signed in) from a read that failed (locked before
-     * the first unlock, the keychain busy): `nil` inside `.read` when there is none.
+     * Random, made here the first time and never replaced. Only while `session`'s account is the one signed in, looked at under
+     * the lock its wipe takes: a finder that outlived a sign-out would put a key back on the phone. Thrown where that, or what
+     * the keychain holds, can't be told (locked before the first unlock): a new key would make the list be read again.
+     */
+    static func photoListKey(for session: Session, store: AccountStore = .shared, stored: @escaping @Sendable () -> Lookup<Session> = { sessionLookup },
+                             held: @Sendable () -> Lookup<PhotoListKey> = { lookup(photoListAccount, as: PhotoListKey.self) },
+                             keep: @Sendable (PhotoListKey) throws -> Void = { try write(photoListAccount, $0) }) async throws -> Data {
+        let owner = AccountOwner(session)
+        @Sendable func mine() throws -> Data? {
+            guard case .read(let found) = held() else { throw Mirror.PhotosUnkept() }
+            return found?.owner == owner && found?.key.count == 32 ? found?.key : nil
+        }
+        if let key = try mine() { return key }
+        let made = PhotoListKey(owner: owner, key: try randomBytes(length: 32))
+        // Another process may have made one meanwhile, and that one counts.
+        guard try await AccountWipe.ifHere(session, store: store, stored: stored, write: { if try mine() == nil { try keep(made) } }) == true,
+              let key = try mine() else { throw Mirror.PhotosUnkept() }
+        return key
+    }
+
+    /*
+     * The session (or any item) as the keychain answers, telling no item (nobody signed in) from a read that failed (locked
+     * before the first unlock, the keychain busy): `nil` inside `.read` when there is none.
      */
     public enum Lookup<T: Sendable>: Sendable {
         case read(T?)
         case failed
     }
-    public static var sessionLookup: Lookup<Session> {
-        var query = query(sessionAccount)
+    public static var sessionLookup: Lookup<Session> { lookup(sessionAccount, as: Session.self) }
+    static func lookup<T: Decodable & Sendable>(_ account: String, as type: T.Type) -> Lookup<T> {
+        var query = query(account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { return .read(nil) }
-        guard status == errSecSuccess, let data = result as? Data, let session = try? JSONDecoder().decode(Session.self, from: data) else { return .failed }
-        return .read(session)
+        guard status == errSecSuccess, let data = result as? Data, let found = try? JSONDecoder().decode(type, from: data) else { return .failed }
+        return .read(found)
     }
     public static var device: Device? { read(deviceAccount, as: Device.self) }
     public static var config: Config? { read(configAccount, as: Config.self) }

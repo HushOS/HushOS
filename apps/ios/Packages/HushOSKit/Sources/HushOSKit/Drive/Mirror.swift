@@ -22,19 +22,21 @@ import SQLite3
  * let-go moves in the transaction that empties it (`letGo`): what was asked for before is refused after, in any process.
  */
 final class Mirror {
-    private var db: OpaquePointer?
+    private(set) var db: OpaquePointer?
     /* The wipes the store had seen as this mirror was opened; nil until that is read, and `stands` said so after. */
     private var opened: Int?
     /* Whether the session this mirror is for is still the one stored. */
-    private let stands: () -> Bool
+    let stands: @Sendable () -> Bool
+    let path: String
 
-    convenience init?(url: URL, stands: @escaping () -> Bool = { true }) {
+    convenience init?(url: URL, stands: @escaping @Sendable () -> Bool = { true }) {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         self.init(path: url.path, stands: stands)
     }
 
     /* `path`: a file, or SQLite's own ":memory:". */
-    init?(path: String, stands: @escaping () -> Bool = { true }) {
+    init?(path: String, stands: @escaping @Sendable () -> Bool = { true }) {
+        self.path = path
         self.stands = stands
         // The database and the side files SQLite makes, under the same class as the rest of the group (see `Unbacked.protection`):
         // the Files extension and background refresh read it while the phone is locked, after the first unlock.
@@ -72,6 +74,157 @@ final class Mirror {
         addWhose()
         // Sealed documents the app needs before it can ask the server: the workspace view, the tags registry.
         exec("CREATE TABLE IF NOT EXISTS documents (key TEXT PRIMARY KEY, json BLOB NOT NULL)")
+        makePhotos()
+    }
+
+    // MARK: Photos backup (PhotoList)
+
+    /* A photo is one row for each folder it is backed up to. `owed`: what `PhotoSent.owed` says, "<loss>:<print>" with spaces between. `tried_at`: when the month's question last got a word on it that didn't decide. `photos_read`: what a file of HushOS was found to be where its record doesn't say. */
+    private static let photoTables = [
+        "photos_sent": """
+            (space TEXT NOT NULL, folder TEXT NOT NULL, photo TEXT NOT NULL, role TEXT NOT NULL, mark TEXT, print TEXT,
+            blanked INTEGER NOT NULL, hidden INTEGER NOT NULL, node_id TEXT NOT NULL,
+            version_id TEXT NOT NULL, asked_at INTEGER NOT NULL, tried_at INTEGER NOT NULL DEFAULT 0, shared INTEGER NOT NULL,
+            lost TEXT, owed TEXT, PRIMARY KEY (space, folder, photo, role))
+            """,
+        "photos_read": "(version_id TEXT PRIMARY KEY, print TEXT NOT NULL)",
+        "photos_state": "(name TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    ]
+    /* Asked for again before each use: another process's long write refuses making them, and a wipe needs them there. */
+    @discardableResult
+    private func makePhotos() -> Bool { Self.photoTables.sorted { $0.key < $1.key }.allSatisfy { exec("CREATE TABLE IF NOT EXISTS \($0.key) \($0.value)") } }
+
+    /* Thrown where the disk refused: a photo whose list isn't written must not be taken for one that has no row. */
+    struct PhotosUnkept: Error {}
+
+    private func keepingPhotos(_ gate: FamilyCopyGate, _ body: () -> Bool) throws {
+        guard try gate.perform({ try writing { makePhotos() && body() } }) else { throw PhotosUnkept() }
+    }
+    private func photos<T>(_ sql: String, bind: [Any], row: (OpaquePointer) -> T?) throws -> [T] {
+        guard makePhotos(), let rows = checkedQuery(sql, bind: bind, row: row) else { throw PhotosUnkept() }
+        return rows
+    }
+    private func photoState(_ name: String) throws -> String? {
+        try photos("SELECT value FROM photos_state WHERE name = ?", bind: [name]) { text($0, 0) }.first
+    }
+    private func says(_ name: String, _ value: String) -> Bool { run("INSERT OR REPLACE INTO photos_state (name, value) VALUES (?, ?)", bind: [name, value]) }
+
+    /* `key`: what this phone's key makes of a word of its own; another, and no fingerprint here can be compared. */
+    func photosBegin(key: String, gate: FamilyCopyGate) throws {
+        guard try photoState("key") != key else { return }
+        try keepingPhotos(gate) { exec("UPDATE photos_sent SET print = NULL, owed = NULL") && exec("DELETE FROM photos_read") && says("key", key) }
+    }
+
+    /*
+     * The library is this one, and its marks count from now on. If they began again, all the old ones go in one step: one that
+     * came up a second time would pass an edit for the photo that was sent.
+     */
+    func photosFollow(era: String, gate: FamilyCopyGate) throws {
+        guard try photoState("era") != era else { return }
+        try keepingPhotos(gate) { exec("UPDATE photos_sent SET mark = NULL") && says("era", era) }
+    }
+
+    private static let photoColumns = "photo, role, mark, print, blanked, hidden, node_id, version_id, asked_at, shared, lost, owed"
+    private static let onePhoto = "space = ? AND folder = ? AND photo = ? AND role = ?"
+    private static func one(_ photo: PhotoRef, _ place: PhotoTarget) -> [Any] { [place.space, place.folder, photo.id, photo.role] }
+    private static let losses: [PhotoLoss: String] = [.missing: "missing", .notBackedUp: "not-backed-up", .lostThere: "lost-there"]
+    /* One a later version kept is a loss all the same. */
+    private static func loss(_ name: some StringProtocol) -> PhotoLoss { losses.first { $0.value == name }?.key ?? .notBackedUp }
+
+    private func listed(_ row: OpaquePointer) -> (PhotoRef, ListedPhoto) {
+        func maybe(_ column: Int32) -> String? { sqlite3_column_type(row, column) == SQLITE_NULL ? nil : text(row, column) }
+        func flag(_ column: Int32) -> Bool { sqlite3_column_int64(row, column) != 0 }
+        let owed = (maybe(11) ?? "").split(separator: " ").compactMap { one -> PhotoOwed? in
+            guard let at = one.firstIndex(of: ":") else { return nil }
+            return PhotoOwed(fingerprint: String(one[one.index(after: at)...]), loss: Self.loss(one[..<at]))
+        }
+        let sent = PhotoSent(mark: maybe(2), fingerprint: maybe(3), blanked: flag(4), hidden: flag(5), lost: maybe(10).map(Self.loss), owed: owed)
+        return (PhotoRef(id: text(row, 0), role: text(row, 1)), ListedPhoto(
+            sent: sent, copy: PhotoCopy(id: text(row, 6), versionId: text(row, 7)),
+            askedAt: Date(timeIntervalSince1970: Double(sqlite3_column_int64(row, 8))), shared: flag(9)))
+    }
+
+    func photo(_ photo: PhotoRef, at place: PhotoTarget) throws -> ListedPhoto? {
+        try photos("SELECT \(Self.photoColumns) FROM photos_sent WHERE \(Self.onePhoto)", bind: Self.one(photo, place)) { listed($0).1 }.first
+    }
+
+    /*
+     * The row as `change` makes it from what it is now, in one step: the month's question writes here while a photo is on its
+     * way. Nil leaves it alone. `era`: the library's when the row's mark was read. If it began again since, the mark means
+     * nothing and isn't kept.
+     */
+    func changePhoto(_ photo: PhotoRef, at place: PhotoTarget, era: String, gate: FamilyCopyGate, _ change: (ListedPhoto?) -> ListedPhoto?) throws {
+        try keepingPhotos(gate) {
+            guard let stands = checkedQuery("SELECT value FROM photos_state WHERE name = 'era'", row: { text($0, 0) }),
+                  let now = checkedQuery("SELECT \(Self.photoColumns) FROM photos_sent WHERE \(Self.onePhoto)", bind: Self.one(photo, place), row: { listed($0).1 }) else { return false }
+            guard let row = change(now.first) else { return true }
+            return run("INSERT OR REPLACE INTO photos_sent (space, folder, \(Self.photoColumns)) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", bind: Self.one(photo, place) + [
+                (stands.first == era ? row.sent.mark : nil) ?? NSNull(), row.sent.fingerprint ?? NSNull(),
+                row.sent.blanked ? 1 : 0, row.sent.hidden ? 1 : 0, row.copy.id, row.copy.versionId,
+                Int(row.askedAt.timeIntervalSince1970), row.shared ? 1 : 0, row.sent.lost.map { Self.losses[$0]! } ?? NSNull(), Self.owed(row.sent.owed),
+            ])
+        }
+    }
+
+    /* What the month's question said of `copy`, unless another one stands for the photo by now. */
+    func photoChecked(_ photo: PhotoRef, at place: PhotoTarget, _ copy: PhotoCopy, lost: PhotoLoss?, askedAt: Date, shared: Bool, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) {
+            run("UPDATE photos_sent SET lost = ?, asked_at = ?, shared = ? WHERE \(Self.onePhoto) AND node_id = ? AND version_id = ?", bind: [
+                lost.map { Self.losses[$0]! } ?? NSNull(), Int(askedAt.timeIntervalSince1970), shared ? 1 : 0] + Self.one(photo, place) + [copy.id, copy.versionId])
+        }
+    }
+
+    /* Asked about, and not decided: it stays due, and the others go first. */
+    func photoUndecided(_ photo: PhotoRef, at place: PhotoTarget, _ at: Date, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) { run("UPDATE photos_sent SET tried_at = ? WHERE \(Self.onePhoto)", bind: [Int(at.timeIntervalSince1970)] + Self.one(photo, place)) }
+    }
+
+    /* The photos of this place the server said nothing of since `before`, those nobody asked about for longest first. */
+    func photosToAsk(at place: PhotoTarget, before: Date, most: Int) throws -> [(PhotoRef, ListedPhoto)] {
+        try photos("SELECT \(Self.photoColumns) FROM photos_sent WHERE space = ? AND folder = ? AND asked_at < ? ORDER BY MAX(asked_at, tried_at) LIMIT ?",
+                   bind: [place.space, place.folder, Int(before.timeIntervalSince1970), most]) { listed($0) }
+    }
+
+    /* The photos of this place that aren't backed up any more, and why: each once, one that goes up again among `notBackedUp`. */
+    func photosLost(at place: PhotoTarget) throws -> [PhotoLoss: Int] {
+        let rows = try photos("SELECT \(Self.photoColumns) FROM photos_sent WHERE space = ? AND folder = ? AND (lost IS NOT NULL OR owed IS NOT NULL)", bind: [place.space, place.folder]) { listed($0).1.sent }
+        return Dictionary(rows.compactMap { ($0.lost ?? $0.owed.first?.loss).map { ($0 == .missing ? .notBackedUp : $0, 1) } }, uniquingKeysWith: +)
+    }
+
+    private static func owed(_ owed: [PhotoOwed]) -> Any {
+        owed.isEmpty ? NSNull() : owed.map { "\(losses[$0.loss]!):\($0.fingerprint)" }.joined(separator: " ")
+    }
+    private static let owing = "SELECT \(photoColumns) FROM photos_sent WHERE space = ? AND folder = ? AND owed IS NOT NULL"
+
+    /* The fingerprints of what is lost of this place's photos that were edited since. */
+    func photosOwed(at place: PhotoTarget) throws -> Set<String> {
+        Set(try photos(Self.owing, bind: [place.space, place.folder]) { listed($0).1.sent.owed }.joined().map(\.fingerprint))
+    }
+
+    /* These are in HushOS again. */
+    func photosBack(_ prints: Set<String>, at place: PhotoTarget, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) {
+            guard let rows = checkedQuery(Self.owing, bind: [place.space, place.folder], row: { listed($0) }) else { return false }
+            return rows.allSatisfy { photo, row in
+                run("UPDATE photos_sent SET owed = ? WHERE \(Self.onePhoto)", bind: [Self.owed(row.sent.owed.filter { !prints.contains($0.fingerprint) })] + Self.one(photo, place))
+            }
+        }
+    }
+
+    /*
+     * The family this folder was once checked to be of. Kept, since a process starts without it, and a person who left the family,
+     * or whose folder there is closed, gets no list it is on any more: only the family can say that.
+     */
+    func photoFamily(of space: String) throws -> String? { try photoState("family \(space)") }
+    func keepPhotoFamily(_ group: String, of space: String, gate: FamilyCopyGate) throws {
+        if try photoFamily(of: space) != group { try keepingPhotos(gate) { says("family \(space)", group) } }
+    }
+
+    func photoRead(_ versionId: String) throws -> String? {
+        try photos("SELECT print FROM photos_read WHERE version_id = ?", bind: [versionId]) { text($0, 0) }.first
+    }
+    func putPhotoRead(_ versionId: String, _ print: String, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) { run("INSERT OR REPLACE INTO photos_read (version_id, print) VALUES (?, ?)", bind: [versionId, print]) }
     }
 
     /*
@@ -180,9 +333,10 @@ final class Mirror {
         return false
     }
 
-    /* The same, refused once any process wiped the store since this mirror was opened, and not kept while that can't be told. */
-    private func writing(_ body: () -> Bool) throws {
-        _ = try transaction {
+    /* The same (whether it was kept), refused once any process wiped the store since this mirror was opened, and not kept while that can't be told. */
+    @discardableResult
+    private func writing(_ body: () -> Bool) throws -> Bool {
+        try transaction {
             guard let unwiped = unwiped() else { return false }
             guard unwiped else { throw CancellationError() }
             return body()
@@ -502,7 +656,7 @@ final class Mirror {
         let gone = (0 ..< 2).contains { _ in
             transaction {
                 guard let wipes = number("user_version") else { return false }
-                return ["feed_rows", "feed_states", "thumbnails", "documents"].allSatisfy { exec("DELETE FROM \($0)") }
+                return (["feed_rows", "feed_states", "thumbnails", "documents"] + Self.photoTables.keys.sorted()).allSatisfy { exec("DELETE FROM \($0)") }
                     && exec("PRAGMA user_version = \(wipes + 1)")
             }
         }

@@ -549,7 +549,7 @@ private fun ViewerMarks(model: DriveViewModel, state: DriveState, row: Opened) {
     LaunchedEffect(row.node, unjudged) { if (unjudged) model.families.judge(listOf(row)) }
     val saved = remember(row.node, state.trust) { com.hushos.app.data.trust.savedLineOf(row.node, state.trust) }
     // Who sent it through a link, as they typed it, says that already.
-    val line = row.sentBy?.words ?: saved
+    val line = row.sentBy?.line ?: saved
     if (!model.marked(row, state) && line == null) return
     Column(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4).padding(bottom = AlpineSpace.S2)) {
         com.hushos.app.ui.sharing.UnverifiedMark(model, state, row)

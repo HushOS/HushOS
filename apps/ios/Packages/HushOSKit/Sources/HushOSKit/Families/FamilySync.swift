@@ -187,12 +187,15 @@ public struct FamilyVerdict: Sendable, Equatable {
     public let verifiedBy: String?
     /* Who wrote it, when nobody checked them (a family taken on first use) and no mark speaks instead: Info's "Added by". */
     public var seen: FamilySeen? = nil
+    /* Who wrote what it holds now, where that checked: Info's "Added by" of a file a tool made from one sent through a link. */
+    public var maker: String? = nil
 
     public var provenance: Provenance? { mark.map { .family($0) } }
 
     public static func == (a: FamilyVerdict, b: FamilyVerdict) -> Bool {
         a.mark == b.mark && a.changedBy?.label == b.changedBy?.label && a.changedBy?.words == b.changedBy?.words
             && a.writtenBy == b.writtenBy && a.replacedBy == b.replacedBy && a.verifiedBy == b.verifiedBy && a.seen == b.seen
+            && a.maker == b.maker
     }
 
     /* Everything unchecked: whom to judge by didn't load. */
@@ -530,6 +533,12 @@ public actor FamilySync: FamilyJudge {
         case .wiped: throw FamilyFailure.notInFamily
         default: throw FamilyFailure(message: FamilyWords.openAgain)
         }
+    }
+
+    /* Route 5 asked about a family the list leaves out: true only on the server's not-member; any answer but that and the family itself is thrown. */
+    func notMember(_ groupId: String) async throws -> Bool {
+        do { _ = try await api.rosters(groupId, after: 0) } catch let error as GroupsAPIError where error.isNotMember { return true }
+        return false
     }
 
     /*
@@ -1603,7 +1612,8 @@ public actor FamilySync: FamilyJudge {
             writtenBy: issues.isEmpty ? rekeyed.writtenBy : nil,
             replacedBy: rekeyed.replacedBy,
             verifiedBy: FamilyLines.vouched(judged, issues: issues, groupId: groupId) ? "Verified by \(names.family)" : nil,
-            seen: FamilyLines.seenWriter(judged, issues: issues, names: names)
+            seen: FamilyLines.seenWriter(judged, issues: issues, names: names),
+            maker: FamilyLines.maker(judged, issues: issues, names: names)
         )
     }
 

@@ -196,6 +196,8 @@ class AccountStore(
             Mirror.shared(context).clear()
             // The device key belongs to this account's device row; another account makes its own.
             Shared.clearDeviceIdentity(context)
+            // What its list of photos was kept under (PhotoList): another account makes its own.
+            Shared.clearPhotoListKey(context)
             // The push registration was this account's: forgotten here, deleted at the relay with its secret, and the
             // notices it posted (which may name a contact) taken down.
             PushNotifications.forget(context)

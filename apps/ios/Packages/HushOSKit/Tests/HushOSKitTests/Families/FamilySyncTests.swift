@@ -1955,11 +1955,12 @@ final class FamilyServer: @unchecked Sendable {
                         return (409, ["code": "stale", "message": "This file changed while it was being moved, so it stayed where it was. Nothing was copied."])
                     }
                 }
-                let version = VersionView(id: begun["versionId"] as? String ?? "", objectId: begun["objectId"] as? String ?? "",
+                var version = VersionView(id: begun["versionId"] as? String ?? "", objectId: begun["objectId"] as? String ?? "",
                                           contentKeyEnvelope: begun["contentKeyEnvelope"] as? String ?? "", status: "ready",
                                           contentSuite: UInt32((begun["contentSuite"] as? NSNumber)?.intValue ?? 3), chunkCount: (begun["chunkCount"] as? NSNumber)?.intValue ?? 1,
                                           contentNonce: begun["contentNonce"] as? String ?? "", plaintextSize: nil, ciphertextSize: begun["ciphertextSize"] as? String,
                                           readyAt: "2026-10-19T10:00:00.000Z")
+                (version.signer, version.signature) = (Signer(id: family.member.userId), begun["versionSignature"] as? String)
                 // As the server keeps it: a save over a file leaves the version it replaced among its earlier ones.
                 if existing, keepsReplaced, let replaced = tree[id]?.currentVersion { earlier[id] = [replaced] + (earlier[id] ?? []) }
                 var landed = existing ? tree[id]!.with(version: version) : made(node, workspaceId: begun["workspaceId"] as? String ?? "", kind: "file", version: version)

@@ -309,6 +309,20 @@ describe('when someone else saved first', () => {
             });
     });
 
+    test('a copy in the person’s own files is what later copies are signed as, at the version it published alone', () => {
+        const source = {
+            id: 'n',
+            workspaceId: 'family',
+            currentVersion: { id: 'v0' },
+        } as DriveNode;
+        const mine = (version: string) =>
+            ({ id: 'c', workspaceId: 'mine', currentVersion: { id: version } }) as DriveNode;
+        const own = mine('v-copy');
+        expect(savedTarget(openedTarget(source), own, 'v-copy').source).toBe(own);
+        // Someone else's version came in before the copy was found: that row says nothing of this text.
+        expect(savedTarget(openedTarget(source), mine('v-theirs'), 'v-copy').source).toBe(source);
+    });
+
     test('a copy named from a renamed row takes that row’s name verdict, not the source’s', async () => {
         const b = bench();
         const id = b.add('notes.txt', 'start');

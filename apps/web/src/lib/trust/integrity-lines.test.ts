@@ -131,6 +131,14 @@ describe('a file that came through a link, changed since', () => {
         expect(by(MAYA, ME, false, 'saved-from-link')).toBeNull();
         expect(by(MAYA, NAMELESS, false)).toBeNull();
     });
+
+    test('of a file a tool made from one, whoever made it, unless a mark speaks', () => {
+        const made = (...of: Parameters<typeof node>) =>
+            changedSince(node(...of), everyone, true)?.name;
+        expect(made(ME, ME, false, 'saved-from-link')).toBe('You');
+        expect(made(OTHER, OTHER, false)).toBe('Ana');
+        expect(made(ME, ME, false, 'bad-signature')).toBeUndefined();
+    });
 });
 
 describe('a writer nobody checked', () => {

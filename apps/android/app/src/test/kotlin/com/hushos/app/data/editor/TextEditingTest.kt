@@ -259,7 +259,7 @@ class TextEditingTest {
         override fun names(folder: Opened): List<String> = names.values.toList()
         override fun makeFolder(folder: Opened, name: String, copy: Prior?, minted: (String) -> Unit): Opened = error("not asked")
         override fun uploadResult(bytes: ByteArray, name: String, mime: String?, folder: Opened, replacing: Opened?, startedFrom: String?, copy: Prior?,
-                                  thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit,
+                                  attributes: Map<String, String>, thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit,
                                   editSession: EditSessionSave?): Opened {
             val n = ++count
             copies += copy
@@ -410,6 +410,24 @@ class TextEditingTest {
     }
 
     /*
+     * A copy that left a family's drive for My files is what later copies are signed as, so that one made after the family
+     * let its person go still can be. Fails if it stays the family's file, or if a copy beside the file (which gained
+     * nothing) or a row showing somebody's newer version is taken for it.
+     */
+    @Test fun aCopyInMyFilesIsWhatLaterCopiesAreSignedAs() {
+        val bench = Bench()
+        val made = bench.add("notes.txt", "a")
+        val version = made.node.currentVersion!!.id
+        val family = made.copy(node = made.node.copy(id = "theirs", workspaceId = "family", parentId = "summer"))
+        val beside = made.copy(node = made.node.copy(id = "theirs"))
+        val destination = TextEditing.Destination.of(made)
+        assertEquals(made, TextEditing.signedAs(family, made, version, destination))
+        assertEquals(beside, TextEditing.signedAs(beside, made, version, destination))
+        bench.theirs(made.id, "theirs")
+        assertEquals(family, TextEditing.signedAs(family, bench.file(made.id), version, destination))
+    }
+
+    /*
      * The editor closes (its session ends) while a save's bytes are going up: cancelling its coroutine can't stop the
      * blocking upload, so the run asks the session right before completing, and nothing lands. Fails if the version is
      * published after the editor has gone, for a save or a copy.
@@ -454,7 +472,7 @@ class TextEditingTest {
         val file = bench.add("notes.txt", "start\n")
         bench.add("notes (2).txt", "already here")
         bench.theirs(file.id, "theirs\n")
-        val sources = SaveSources.From(listOf(SaveSource.OfFile(Integrity.UNKNOWN_SIGNER, Integrity.UNKNOWN_SIGNER)))
+        val sources = SaveSources.From(listOf(SaveSource.OfFile(Integrity.UNKNOWN_SIGNER, Integrity.UNKNOWN_SIGNER, fromLink = false, sent = emptyMap())))
         val made = TextSave.copy("mine\n".encodeToByteArray(), file, folder, sources, start(bench))
         assertEquals("notes (3).txt", bench.names[made.file.id])
         assertEquals("mine\n", bench.text(made.file.id))

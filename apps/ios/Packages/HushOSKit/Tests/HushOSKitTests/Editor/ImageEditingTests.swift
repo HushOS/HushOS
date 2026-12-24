@@ -443,6 +443,20 @@ extension ImageSaveState {
     private static func photo() throws -> Data { try EditFixture.data("photo.jpg") }
 
     /*
+     * A HEIC's copies are JPEGs, whichever of them this is, and an unmarked copy of the redacted one says so still. Fails if a
+     * later one were named ".heic", or lost its "(redacted)".
+     */
+    @Test func everyCopyOfAHeicIsNamedAsTheJpegItIs() {
+        func name(_ target: String, _ mark: EditedMark, first: Bool = false) -> String {
+            ImageEditing.copyName(photo: "IMG_1.heic", target: target, kind: .heic, mark: mark, first: first)
+        }
+        #expect(name("IMG_1.heic", .none, first: true) == "IMG_1.jpg")
+        #expect(name("IMG_1.jpg", .redacted) == "IMG_1 (redacted).jpg")
+        #expect(name("IMG_1 (redacted).jpg", .redacted) == "IMG_1 (redacted).jpg")
+        #expect(name("IMG_1 (redacted).jpg", .none) == "IMG_1 (redacted).jpg")
+    }
+
+    /*
      * A HEIC is never a new version: always a new JPEG beside it, named by the core, the original left as it
      * was, never asked about (Replace and delete is never offered for one). Fails if a HEIC's edit would be
      * saved as a version, or as a HEIC.

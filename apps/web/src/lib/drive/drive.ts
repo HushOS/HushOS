@@ -131,6 +131,7 @@ onGuardMovedElsewhere(() => void recheckAllIntegrity());
 const spaces = createSpaceRegistry<DriveClient>(() => driveClient);
 export const registerSpace = spaces.register;
 export const clientFor = spaces.clientFor;
+export const clientHere = spaces.clientHere;
 export const clientOfNode = spaces.clientOfNode;
 /* The family a family folder's workspace belongs to; null for this account's own Drive and shares. */
 export const groupOfSpace = spaces.groupOf;
@@ -248,7 +249,7 @@ export const folderQueryOptions = (folderId: string, workspaceId?: string | null
                 await clientFor(workspaceId).listFolder(folderId),
             );
         },
-        placeholderData: () => clientFor(workspaceId).settledListing(folderId) ?? undefined,
+        placeholderData: () => clientHere(workspaceId)?.settledListing(folderId) ?? undefined,
         staleTime: 15_000,
         retry: 1,
     });
@@ -261,7 +262,7 @@ export const deviceFolderQueryOptions = (folderId: string, workspaceId?: string 
     queryOptions({
         ...folderQueryOptions(folderId, workspaceId),
         placeholderData: () =>
-            clientFor(workspaceId).localListing(folderId) ??
+            clientHere(workspaceId)?.localListing(folderId) ??
             // A family folder whose own client has only just opened: what the device drew stays.
             spaces.deviceFor(workspaceId)?.localListing(folderId) ??
             undefined,

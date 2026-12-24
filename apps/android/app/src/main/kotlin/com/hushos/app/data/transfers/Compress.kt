@@ -140,7 +140,7 @@ object Compress {
             val prior = priorOf(node)
             built[index.toUInt()] = if (node.isFolder) {
                 SaveSource.OfFolder(prior.metadata, children[index.toUInt()].orEmpty().mapNotNull { built[it] }, prior.fromLink)
-            } else SaveSource.of(prior)
+            } else SaveSource.of(prior, node.metadata.attributes)
         }
         val top = items.indices.filter { items[it].parent == null }
         val plan = try {

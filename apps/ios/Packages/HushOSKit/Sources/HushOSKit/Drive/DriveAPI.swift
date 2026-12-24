@@ -87,6 +87,9 @@ public enum DriveAPIError: Error, LocalizedError, Sendable {
      */
     public static let unloaded = "Couldn’t load your files. Try again."
 
+    /* The server's own word that an item is gone, by which `DiskSaver.gone` knows it. */
+    static let itemGone = DriveAPIError.notFound("This item no longer exists.")
+
     public static func refusesDrive(_ error: Error) -> Bool {
         if case DriveAPIError.notFound(unloaded) = error { return true }
         return false
@@ -182,14 +185,14 @@ public final class DriveAPI: Sendable {
 
     /*
      * Every Drive write, right before it is sent: the vault's final gate (a family folder proven, or a
-     * guard owed, since the write decided how to write). An abort or a look writes nothing, and goes; the group
-     * routes are the families' own.
+     * guard owed, since the write decided how to write). An abort, a look or a question about copies (photo
+     * backup) writes nothing, and goes; the group routes are the families' own.
      */
     private func gate(_ request: URLRequest) async throws {
         // Nothing goes out under a session that is over or suspended, whichever process heard so (SessionVerdicts).
         guard !SessionVerdicts.isOut(session) else { throw DriveAPIError.notAuthenticated(session: session.tag) }
         guard let method = request.httpMethod, method != "GET", let url = request.url, url.path.contains("/api/drive/"),
-              !["abort", "look", "reports"].contains(url.lastPathComponent), let workspaceId = Self.workspace(of: request) else { return }
+              !["abort", "look", "reports"].contains(url.lastPathComponent), !url.path.hasSuffix("/copies/check"), let workspaceId = Self.workspace(of: request) else { return }
         try await writeGate.check(workspaceId)
     }
 
@@ -264,7 +267,8 @@ public final class DriveAPI: Sendable {
                 throw HeldDeleteUnsupported()
             }
             if status == 426 { throw DriveAPIError.server(426, AppUpdate.words) }
-            if status == 404 { throw DriveAPIError.notFound(message ?? "This item no longer exists.") }
+            // One without the server's words is from something in between, and says nothing of the item (`DiskSaver.gone`).
+            if status == 404 { throw DriveAPIError.notFound(message ?? DriveAPIError.noReply) }
             if status == 409, body?["code"] as? String == "trashed" { throw DriveAPIError.trashed(message ?? "This item is in the trash.") }
             if status == 409, body?["code"] as? String == "key-changed" {
                 throw DocumentKeyChanged(message: message ?? "This folder is being updated. Try again in a moment.")
@@ -360,8 +364,9 @@ public final class DriveAPI: Sendable {
         return try await perform(try request("/nodes/\(nodeId)/children", query: query), as: Listing.self, certain: certain)
     }
 
-    public func versionURL(_ versionId: String, workspaceId: String) async throws -> VersionURL {
-        try await perform(try request("/versions/\(versionId)/url", query: query(workspaceId)), as: VersionURL.self)
+    /* `certain`: asked to know whether it is gone, so any 404 but the server's own is no answer (as `versions`). */
+    public func versionURL(_ versionId: String, workspaceId: String, certain: Bool = false) async throws -> VersionURL {
+        try await perform(try request("/versions/\(versionId)/url", query: query(workspaceId)), as: VersionURL.self, certain: certain)
     }
 
     public func versions(of nodeId: String, workspaceId: String, certain: Bool = false) async throws -> [VersionListView] {

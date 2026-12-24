@@ -16,7 +16,7 @@ import { clientFor, driveKeys, folderQueryOptions } from '@/lib/drive/drive';
  * from before.
  */
 export function useFamilyGrants(node: DriveNode, since = 0) {
-    const client = clientFor(node.workspaceId);
+    const client = () => clientFor(node.workspaceId);
     const fresh = since > 0 ? ASK_AGAIN : {};
     const listing = useQuery({
         ...folderQueryOptions(node.parentId ?? node.id, node.workspaceId),
@@ -33,7 +33,7 @@ export function useFamilyGrants(node: DriveNode, since = 0) {
     const shares = useQueries({
         queries: path.map((at) => ({
             queryKey: [...driveKeys.all, 'shares', at.id],
-            queryFn: () => client.nodeShares(at),
+            queryFn: async () => client().nodeShares(at),
             staleTime: 15_000,
             ...fresh,
         })),
@@ -41,7 +41,7 @@ export function useFamilyGrants(node: DriveNode, since = 0) {
     const links = useQueries({
         queries: path.map((at) => ({
             queryKey: [...driveKeys.all, 'links', at.id],
-            queryFn: () => client.nodeLinks(at),
+            queryFn: async () => client().nodeLinks(at),
             staleTime: 15_000,
             ...fresh,
         })),

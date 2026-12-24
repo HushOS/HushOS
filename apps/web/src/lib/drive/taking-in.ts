@@ -303,14 +303,19 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
             for (const one of files)
                 if (one.workspaceId === at.workspaceId) instead.set(objectOf(one), at);
         },
-        /* Whoever these were set aside for may see what comes into their folder. */
+        /* Whoever these were set aside for may see what comes into the folder they are shown for. */
         agree(files: readonly AsideFile[]) {
-            for (const one of files)
+            for (const one of files) {
+                instead.set(objectOf(one), {
+                    workspaceId: one.workspaceId,
+                    folderId: one.folderId,
+                });
                 if (one.why === 'seen')
                     agreed.set(
                         one.folderId,
                         new Set([...(agreed.get(one.folderId) ?? []), ...one.by.map(openerEntry)]),
                     );
+            }
         },
         /* Deleted for good. */
         gone: (files: readonly AsideFile[]) => settled(new Set(files.map(objectOf))),

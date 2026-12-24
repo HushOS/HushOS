@@ -81,6 +81,8 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "image_details" => image_details(data),
         // Nor here: its twin is the web's images-pdf/jpeg.ts (differential.ts --target jpeg).
         "jpeg_cut" => jpeg_cut(data),
+        // Nor here, and it has no twin: the web reads videos with mediabunny.
+        "video_info" => video_info(data),
         _ => return None,
     })
 }
@@ -2611,6 +2613,41 @@ pub fn image_details(data: &[u8]) -> Value {
     }))
 }
 
+/// Any bytes as a video from a phone, as its record says of it (`photo_read`). Invariants: a value can hold
+/// all it says, no length is 0, it is never said to have no place, and only so much of the file is read.
+pub fn video_info(data: &[u8]) -> Value {
+    use hushos_core::{FetchError, LocalSource, PhotoContext, PhotoSpot, PhotoTaken, RunControl};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    struct Bytes(Vec<u8>, AtomicU64);
+    impl LocalSource for Bytes {
+        fn size(&self) -> u64 {
+            self.0.len() as u64
+        }
+        fn read_at(&self, offset: u64, length: u64) -> Result<Vec<u8>, FetchError> {
+            self.1.fetch_add(length, Ordering::Relaxed);
+            Ok(self.0[offset as usize..(offset + length) as usize].to_vec())
+        }
+    }
+    let source = std::sync::Arc::new(Bytes(data.to_vec(), AtomicU64::new(0)));
+    let said = hushos_core::photo_read("a.mov".into(), None, source.clone(), RunControl::new(30_000, None))
+        .expect("memory never fails");
+    assert!(source.1.load(Ordering::Relaxed) <= 8 * 1024 * 1024, "too much was read");
+    assert_ne!(said.length_ms, Some(0));
+    assert_ne!(said.place, PhotoSpot::None, "a video may name a place where it isn't looked for");
+    assert_ne!(said.taken, PhotoTaken::None);
+    let ctx = PhotoContext {
+        workspace_id: "00000000-0000-4000-8000-000000000001".into(),
+        object_id: "00000000-0000-4000-8000-000000000002".into(),
+    };
+    let value = hushos_core::photo_seal(said.clone(), vec![7; 32], ctx.clone(), None)
+        .expect("a value holds what a video says");
+    match hushos_core::photo_open(value, vec![7; 32], ctx, None).expect("it opens") {
+        hushos_core::OpenedPhoto::Open { details, .. } => assert_eq!(details, said),
+        other => panic!("{other:?}"),
+    }
+    ok(json!({ "length": said.length_ms, "said": format!("{:?} {:?}", said.taken, said.place) }))
+}
+
 /* What Info says of the same bytes: texts of one line that can't turn what follows them, and a place only on the earth. */
 fn photo_info(data: &[u8]) -> Value {
     let info = fuzzing::photo_info(data);
@@ -2883,6 +2920,16 @@ mod tests {
             assert_eq!(refused, row["outcome"], "{name}");
             assert_eq!(verdict["out"]["icc"].is_null(), row["icc"].is_null(), "{name}");
         }
+    }
+
+    /* A video as an iPhone writes it: what the target asserts is asserted of one that says everything. */
+    #[test]
+    fn the_video_verdict_reads_the_fixtures_header() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../e2e/fixtures/media/clip.mov");
+        let verdict = video_info(&std::fs::read(path).unwrap());
+        assert_eq!(verdict["out"]["length"], 2000);
+        assert!(verdict["out"]["said"].as_str().unwrap().contains("51507400"), "{verdict}");
     }
 
     /* The phone photo's HEIC through the HEIF verdict: its Exif, the TIFF the core reads from it. */

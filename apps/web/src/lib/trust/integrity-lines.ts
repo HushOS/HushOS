@@ -709,13 +709,15 @@ export function seenLine(
 /*
  * Who changed an item since it came through a link, for the line beside whose it was: whoever wrote
  * the version it has now, or while that is still the one that came, whoever named it since. Taking it
- * in signs both, which is no change. `checked`: null where a mark speaks, or nobody can be named.
+ * in signs both, which is no change. Null where a mark speaks, or nobody can be named. `made`: a tool made
+ * it from such a file, so this is who made it, whose records say saved as those of its sources do.
  */
 export function changedSince(
     node: Parameters<typeof seenLine>[0] & {
         currentVersion: { signer?: Signer | null; byLink?: true } | null;
     },
     names: SignerNames,
+    made = false,
 ): { name: string; signer: Signer; checked: boolean } | null {
     const integrity = shownIntegrity(node.integrity);
     const version = node.currentVersion;
@@ -732,7 +734,8 @@ export function changedSince(
     const [signer, verdict] = version.byLink
         ? [namer && writer && namer.id !== writer.id ? namer : null, integrity.metadata]
         : [writer, integrity.version];
-    if (!signer || (verdict !== 'verified' && verdict !== 'seen')) return null;
+    const checked = verdict === 'verified' || (made && verdict === 'saved-from-link');
+    if (!signer || (!checked && verdict !== 'seen')) return null;
     const named = nameSigner(signer, names);
     if (named.kind === 'unknown') return null;
     const name =
@@ -741,7 +744,7 @@ export function changedSince(
             : named.kind === 'contact'
               ? plainContact(named)
               : memberWords(named, '');
-    return { name, signer, checked: verdict !== 'seen' };
+    return { name, signer, checked };
 }
 
 /*
