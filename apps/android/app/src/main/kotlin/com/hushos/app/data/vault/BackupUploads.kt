@@ -71,17 +71,17 @@ internal class BackupFile(val plain: Plain, val name: String, val mime: String?,
  * keeps it, or a photo that waits would be sent a second time. `sealed`: its own key and its name, which only this account opens
  * (`waitingPhotoSeal`): what makes a file of the same bytes if the folder's keys change while it waits. `seed`: of `copy`'s id,
  * once it was given new keys, so that a second try is for the same file. `left`: let go of, and the server hasn't said so yet.
- * Nothing finishes it any more, whatever the person chooses since.
+ * Nothing finishes it any more, whatever the person chooses since. `choice`: of its folder, as its run began (`PhotoList.choice`).
  */
 internal data class BackupSent(val uploadId: String, val space: String, val folder: String, val copy: Copy, val etags: List<String>, val print: String?,
-                               val sealed: String, val seed: String? = null, val left: Boolean = false) {
+                               val sealed: String, val seed: String? = null, val left: Boolean = false, val choice: Int = 0) {
     fun record(): JSONObject = JSONObject().put("upload", uploadId).put("space", space).put("folder", folder).put("node", copy.id).put("version", copy.versionId)
-        .put("etags", JSONArray(etags)).put("print", print).put("sealed", sealed).put("seed", seed).put("left", if (left) true else null)
+        .put("etags", JSONArray(etags)).put("print", print).put("sealed", sealed).put("seed", seed).put("left", if (left) true else null).put("choice", choice)
 
     companion object {
         fun from(record: JSONObject) = BackupSent(record.getString("upload"), record.getString("space"), record.getString("folder"),
             Copy(record.getString("node"), record.getString("version")), record.getJSONArray("etags").let { all -> List(all.length(), all::getString) },
-            if (record.has("print")) record.getString("print") else null, record.getString("sealed"), if (record.has("seed")) record.getString("seed") else null, record.optBoolean("left"))
+            if (record.has("print")) record.getString("print") else null, record.getString("sealed"), if (record.has("seed")) record.getString("seed") else null, record.optBoolean("left"), record.optInt("choice"))
     }
 }
 
@@ -93,6 +93,7 @@ internal sealed interface BackupBegun {
         /* The hash its bytes have to have as they are sent; null where nobody could read them ahead. */
         val fingerprint: String?,
         internal val sealed: String,
+        internal val choice: Int,
     ) : BackupBegun
     data class Stopped(val why: BackupStop) : BackupBegun
 }
@@ -108,9 +109,10 @@ private class Sealing(val parentId: String, val nodeId: String, val versionId: S
 /*
  * Begins the first of `files` in one folder, as many as one request takes, and answers for each of those in order: what it
  * begins is in the caller's hands before anything more is asked for. `audience`: who may open the folder as the person agreed
- * to it (`BackupDecision.Go`). The folder is taken as this phone has it, so the drive is brought up to date before.
+ * to it (`BackupDecision.Go`). The folder is taken as this phone has it, so the drive is brought up to date before. `choice`: of
+ * that folder, as the caller took it up.
  */
-internal fun Vault.beginBackup(place: BackupPlace, audience: List<String>, files: List<BackupFile>): List<BackupBegun> {
+internal fun Vault.beginBackup(place: BackupPlace, audience: List<String>, files: List<BackupFile>, choice: Int = waitingPhotos().choice(place)): List<BackupBegun> {
     val some = files.take(backupBatch(files.map { 1uL }).toInt())
     if (some.isEmpty()) return emptyList()
     val ws = place.space.lowercase()
@@ -121,7 +123,7 @@ internal fun Vault.beginBackup(place: BackupPlace, audience: List<String>, files
             val parent = item(ws, place.folder) ?: return@writing some.indices.forEach { begun[it] = BackupBegun.Stopped(BackupStop.KEYS) }
             // Nothing is reserved that couldn't be put on record.
             Reservations.requireReadable(context)
-            beginSome(some, parent, family, uploadAudienceDigest(audience), begun)
+            beginSome(some, parent, family, uploadAudienceDigest(audience), choice, begun)
         }
     } catch (error: Exception) {
         // Nobody hears of these: the next start lets go of them, or an upload before it.
@@ -138,7 +140,7 @@ internal fun Vault.beginBackup(place: BackupPlace, audience: List<String>, files
 }
 
 /* Each answer goes into `begun` as it comes, so none that holds room is lost to what fails after it. */
-private fun Vault.beginSome(some: List<BackupFile>, parent: Opened, family: Boolean, digest: String, begun: Array<BackupBegun?>) {
+private fun Vault.beginSome(some: List<BackupFile>, parent: Opened, family: Boolean, digest: String, choice: Int, begun: Array<BackupBegun?>) {
     val ws = parent.node.workspaceId.lowercase()
     val sealed = arrayOfNulls<Sealing>(some.size)
     try {
@@ -167,7 +169,7 @@ private fun Vault.beginSome(some: List<BackupFile>, parent: Opened, family: Bool
             tries++
             // The store failed for some. They go as they were sealed: under new ids the server might hold room for both.
             val again = asked.zip(answers).filter { (_, answer) -> tries < 3 && answer is UploadSaid.Refused && answer.code == "unavailable" }.map { it.first }
-            asked.zip(answers) { at, answer -> if (at !in again) begun[at] = began(answer, some[at], sealed[at]!!, ws, began) }
+            asked.zip(answers) { at, answer -> if (at !in again) begun[at] = began(answer, some[at], sealed[at]!!, ws, began, choice) }
             asked = again
             if (asked.isNotEmpty()) Resumable.pause(Resumable.delayMs(tries))
         }
@@ -177,13 +179,13 @@ private fun Vault.beginSome(some: List<BackupFile>, parent: Opened, family: Bool
     }
 }
 
-private fun Vault.began(answer: UploadSaid, file: BackupFile, one: Sealing, ws: String, began: Long): BackupBegun = when (answer) {
+private fun Vault.began(answer: UploadSaid, file: BackupFile, one: Sealing, ws: String, began: Long, choice: Int): BackupBegun = when (answer) {
     is UploadSaid.Refused -> BackupBegun.Stopped(backupNotBegun(answer.code))
     is UploadSaid.Landed, UploadSaid.Unclear -> BackupBegun.Stopped(BackupStop.LATER)
     is UploadSaid.Begun -> when {
         !answer.open -> BackupBegun.Stopped(BackupStop.AGAIN)
         !onRecord(answer.upload, ws, began) -> BackupBegun.Stopped(BackupStop.LATER)
-        else -> BackupBegun.Ready(file, ws, one.parentId, Copy(one.nodeId, one.versionId), answer.upload, one.content, one.layout, one.fingerprint, one.kept)
+        else -> BackupBegun.Ready(file, ws, one.parentId, Copy(one.nodeId, one.versionId), answer.upload, one.content, one.layout, one.fingerprint, one.kept, choice)
     }
 }
 
@@ -261,7 +263,7 @@ internal fun Vault.sendBackup(photo: BackupBegun.Ready, before: () -> Unit = {},
     val etags = sendParts(photo.file.plain, photo.fingerprint, photo.space, photo.upload, photo.layout, photo.content, photo.file.thumbnail, before, progress)
     val list = waitingPhotos()
     BackupSent(photo.upload.uploadId, photo.space, photo.folder, photo.copy, (0 until etags.length()).map { etags.getJSONObject(it).getString("etag") },
-        photo.fingerprint?.let(list::keyed), photo.sealed).also {
+        photo.fingerprint?.let(list::keyed), photo.sealed, choice = photo.choice).also {
         // First here, and only then off the record of uploads to let go of: a sweep in between leaves what is on both alone.
         list.wait(it)
         Reservations.settled(context, it.uploadId)
@@ -277,6 +279,11 @@ private fun Vault.waitingPhotos() = PhotoList(context, mirror, api.session.userI
 /* The photos whose bytes are all at the server, of every folder and every run before; and those of them that are only to be let go of. */
 internal fun Vault.keptBackups(): List<BackupSent> = waitingPhotos().waiting().filterNot { it.left }
 internal fun Vault.leftBackups(): List<BackupSent> = waitingPhotos().waiting().filter { it.left }
+
+/* What the files of these are named, as far as they open here. */
+internal fun Vault.backupNames(photos: List<BackupSent>): List<String> = photos.mapNotNull {
+    try { waitingPhotoOpen(unlockAccount(), waitingPlace(it.space, it.copy.versionId), base64urlDecode(it.sealed)).metadata.name } catch (_: CoreException) { null }
+}
 
 /* Whether the server let go of it. Without `ask` it is only left on the record of uploads to let go of, for the next start to ask. */
 internal fun Vault.dropBackup(photo: BackupBegun.Ready, ask: Boolean = true): Boolean = letGo(photo.upload.uploadId, photo.space, photo.copy, ask)

@@ -11,6 +11,7 @@ import com.hushos.app.data.families.familySharesDoc
 import com.hushos.app.data.families.familyUserIdOrNull
 import com.hushos.app.data.families.readToldList
 import com.hushos.app.data.families.servedRosters
+import com.hushos.app.data.photos.PhotoList
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.core.BackupAsked
 import com.hushos.core.BackupChange
@@ -20,6 +21,7 @@ import com.hushos.core.BackupPlace
 import com.hushos.core.BackupReading
 import com.hushos.core.BackupRow
 import com.hushos.core.BackupState
+import com.hushos.core.BackupStop
 import com.hushos.core.BackupVerdict
 import com.hushos.core.DocumentContext
 import com.hushos.core.backupRecordRead
@@ -317,12 +319,27 @@ class Backup internal constructor(private val vault: Vault) {
     private fun keep(kept: BackupKept) {
         if (kept == kept()) return
         held = kept
-        try { if (vault.keepDocument(key, kept.json())) held = null } catch (_: SQLiteException) {}
+        try { if (put(kept)) held = null } catch (_: SQLiteException) {}
     }
 
     private fun keepChoice(change: (BackupKept) -> BackupKept) = synchronized(KEEPING) {
         val kept = kept()
-        change(kept).let { if (it != kept && !vault.keepDocument(key, it.json())) throw NotAuthenticated() }
+        change(kept).let { if (it != kept && !put(it)) throw NotAuthenticated() }
+    }
+
+    /*
+     * What waits for a folder this phone backs up to no more is only to be let go of from then on, in the same write: chosen
+     * again before a run saw that, it gets nothing from before. False once the account is another.
+     */
+    private fun put(kept: BackupKept): Boolean = try {
+        val left = kept().to.filterNot { was -> kept.to.any { it.space.equals(was.space, ignoreCase = true) && it.folder.equals(was.folder, ignoreCase = true) } }
+        vault.mirror.photoRows { db ->
+            vault.mirror.putDocument(key, kept.json())
+            for (one in left) PhotoList.leave(db, one)
+        }
+        true
+    } catch (_: NotAuthenticated) {
+        false
     }
 
     private companion object {
@@ -339,7 +356,10 @@ class Backup internal constructor(private val vault: Vault) {
      */
     internal fun folderSharing(spot: BackupSpot): FolderSharing {
         val space = spot.place.space
-        val page = vault.api.children(spot.into, space, null)
+        val page = try { vault.api.children(spot.into, space, null) } catch (error: Exception) {
+            val why = if (error is NotFound && error.said) BackupStop.FOLDER_GONE else if (error is ApiError && error.status == 409 && error.code == "trashed") BackupStop.TRASH else throw error
+            throw if (spot.into.equals(spot.place.folder, ignoreCase = true)) BackupFolderAway(spot.place, why, error) else error
+        }
         val rows = page.ancestors + page.folder
         val path = FolderSharing.path(spot.into, rows)
         // Opened, each under the one above it, or the server could name any folders it likes.

@@ -2969,3 +2969,7 @@ class FeedServerProtocol: URLProtocol {
 
     override func stopLoading() {}
 }
+
+extension Mirror {
+    func putDocument(_ key: String, _ json: Data, gate: FamilyCopyGate) throws { try changeDocument(key, gate: gate) { _ in json } }
+}
