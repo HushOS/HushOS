@@ -8,7 +8,7 @@ import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.drive.olderThan
-import com.hushos.app.data.drive.sync
+import com.hushos.app.data.drive.pullForWrite
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.familyOf
@@ -130,7 +130,8 @@ object FamilyUploads {
         val gone = { NotFound("This item no longer exists.") }
         listedIn(vault, workspaceId, folderId, nodeId)?.let { return it }
         if (!workspaceId.equals(vault.ownWorkspaceId, ignoreCase = true)) throw gone()
-        vault.sync()
+        // In the app's vault too: what it files is owed to the screens.
+        vault.pullForWrite()
         val moved = vault.item(workspaceId, nodeId)?.node?.takeIf { it.parentId != folderId } ?: throw gone()
         return listedIn(vault, workspaceId, moved.parentId, nodeId)?.also { found -> moved.currentVersion?.id?.let { notMoved(found, it) } } ?: throw gone()
     }

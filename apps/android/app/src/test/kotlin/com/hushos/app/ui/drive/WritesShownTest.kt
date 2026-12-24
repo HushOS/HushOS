@@ -9,6 +9,7 @@ import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
+import com.hushos.app.data.LiveVaults
 import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.signOutEnded
@@ -69,6 +70,8 @@ class WritesShownTest {
         model.loadRoot()
         model.refresh(server.root)
         eventually("the drive is open") { model.state.value.folders[server.root]?.size == 2 && model.searchesEverything() }
+        // A job goes by a drive of its own here, as when the app's can't be brought up to date: the app hears of its file from the server.
+        LiveVaults.app = null
     }
 
     @After
@@ -429,6 +432,26 @@ class WritesShownTest {
         assertEquals("kept while its folder can't be listed again", listOf(name), pending(into))
         assertNotNull(model.state.value.adding.single().node)
         return job to down
+    }
+
+    /*
+     * A job that goes by the app's own drive lands its file while the app's pull after it finds no connection: Trips shows the file
+     * all the same, in place of its row, and at no look neither or both. Fails if the file waits for the server to say what the app
+     * has already, or if its row goes before the file is drawn.
+     */
+    @Test
+    fun aFileSentThroughTheAppsDriveIsDrawnWithNoConnectionAfterIt() {
+        LiveVaults.app = model.currentVault
+        model.refresh(trips)
+        eventually("Trips is listed") { model.state.value.folders.containsKey(trips) }
+        val job = queue("Notes.txt")
+        eventually("drawn pending in Trips") { pending(trips) == listOf("Notes.txt") }
+        land(job)
+        server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) throw java.io.IOException("dropped") }
+        eventually("Trips shows the file, its row gone") {
+            assertEquals(listOf("Notes.txt"), pending(trips) + names(trips))
+            "Notes.txt" in names(trips) && model.state.value.adding.isEmpty()
+        }
     }
 
     /* Another session of the same account opens in this model (a sign-in again), as DriveViewModelTest does it. */

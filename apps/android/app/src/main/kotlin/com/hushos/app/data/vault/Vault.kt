@@ -110,6 +110,7 @@ import com.hushos.core.CopyCard
 import com.hushos.core.CoreException
 import com.hushos.core.RunControl
 import com.hushos.core.linkGrantee
+import com.hushos.app.data.families.eachStep
 import com.hushos.app.data.families.familyRecordHolds
 import com.hushos.app.data.families.noteFamilyShare
 import com.hushos.app.data.families.requireMayShare
@@ -2149,6 +2150,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
             links.map { (link, node) -> SharedByMe("link-" + link.id, openAnywhere(node), node, null, link) }
     }
 
+    /* Tests: runs before a walk lists each folder. */
+    internal var beforeListed: ((String) -> Unit)? = null
+
     /*
      * Every file in a folder and its subfolders, not counting what is in the Trash, and what there didn't open: a folder among
      * those may hold more files, so nothing missing from `rows` is then known to have left.
@@ -2161,6 +2165,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         while (pending.isNotEmpty()) {
             val id = pending.removeFirst()
             if (!seen.add(id)) continue
+            beforeListed?.invoke(id)
             val listed = list(id)
             unread.addAll(listed.unread)
             for (child in listed.rows) {
@@ -2365,7 +2370,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             recordingKept(folder, family, epoch) { Offline.recordFailure(context, failed) }
         }
         if (family != null) return
-        val left = leftFolder(folder.node.workspaceId, listed)
+        val left = leftFolder(folder, listed)
         for (entry in Offline.entries(context).filter { key.brought(it) && left(it) }) Offline.forget(context, entry.key)
         val ids = (files.map { it.id } + listed.unread.map { it.id }).toSet()
         for (gone in Offline.failures(context).filter { key.brought(it) && it.fileId !in ids }) Offline.clearFailure(context, Offline.Key(gone.fileId, gone.workspaceId))
@@ -2373,15 +2378,35 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * Whether a file kept with a folder is no longer in it (moved out, trashed or deleted), by what the folder holds now. Never
-     * one that only doesn't open; and while a folder in it doesn't, which may hold the file, only one that is itself gone.
-     * `workspaceId`: the folder's, whose answer alone is asked. The sets are built once, for every entry of the walk.
+     * one that only doesn't open; and while a folder in it doesn't, which may hold the file, only one that is itself gone. In
+     * this account's own drive not by the walk alone either: a sync or a write may have moved the file from a folder still to be
+     * walked to one walked already (`isElsewhere`). The sets are built once, for every entry of the walk.
      */
-    private fun leftFolder(workspaceId: String, listed: Listed, ask: Boolean = true): (Offline.Entry) -> Boolean {
+    private fun leftFolder(folder: Opened, listed: Listed, ask: Boolean = true): (Offline.Entry) -> Boolean {
+        val workspaceId = folder.node.workspaceId
+        val own = workspaceId.equals(ownWorkspaceId, ignoreCase = true)
         val there = HashSet<String>(listed.rows.size + listed.unread.size)
         listed.rows.mapTo(there) { it.id }
         listed.unread.mapTo(there) { it.id }
         val whole = listed.unread.none { it.isFolder }
-        return { entry -> entry.id !in there && (whole || keptGone(workspaceId, entry.id, folder = false, ask = ask)) }
+        return { entry -> entry.id !in there && ((whole && (!own || isElsewhere(entry.id, folder.id))) || keptGone(workspaceId, entry.id, folder = false, ask = ask)) }
+    }
+
+    /*
+     * Whether this account's drive has an item in the Trash, or outside `folderId` at any depth, by the rows' own words for where
+     * they are: a row is never between two folders, as it is in their lists while a move is filed. Under the lock a sync files
+     * under, which may bring a file's move and one of the folder it left. Not said of an item with no row here.
+     */
+    private fun isElsewhere(id: String, folderId: String): Boolean = synchronized(syncLock) {
+        if (catalogueState != CatalogueState.READY) return false
+        var at = heldNode(workspaceId, id) ?: return false
+        repeat(256) {
+            if (at.trashedAt != null) return true
+            val parent = at.parentId ?: return true
+            if (parent == folderId) return false
+            at = heldNode(workspaceId, parent) ?: return false
+        }
+        false
     }
 
     /* What in a kept folder doesn't open here, with neither an earlier copy kept nor the failure recorded: still to be said. */
@@ -2406,7 +2431,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val listed = runCatching { filesUnder(id) }.getOrElse { return false }
         val key = Offline.Key(id, folder.node.workspaceId)
         if (keptDiffers(key, listed.rows) || unsaid(key, listed.unread).isNotEmpty()) return true
-        val left = leftFolder(folder.node.workspaceId, listed, ask = false)
+        val left = leftFolder(folder, listed, ask = false)
         return Offline.entries(context).any { key.brought(it) && left(it) }
     }
 
@@ -2878,7 +2903,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // The answer is the row as the server has it now, which another device may have re-keyed since this write read its
             // key. That key is never filed as the new row's: the next write would seal under it and name it as the new one.
             // What is held stays, until a listing or the feed brings the row and its key.
-            if (!isFamilyWorkspace(node.workspaceId)) opensUnder(node, key).also { if (it) nodes.put(result, key) }
+            // Nor one that came late, over a row read since or for an item deleted for good since: the feed is past both, and
+            // the item would stand in the folder it left until it changed again.
+            if (!isFamilyWorkspace(node.workspaceId)) {
+                val held = nodes.row(node.workspaceId, node.id)
+                if (held != null && node.olderThan(held.node)) newer = held
+                newer == null && !(held == null && node.id in cataloguePurged) && opensUnder(node, key).also { if (it) nodes.put(result, key) }
+            }
             else if (WriteIntent.decision(node.workspaceId) == true) run {
                 // The family write's reply gate first (its own count, then the session), then the newer-row rule, then kept.
                 requireWriteStands(node.workspaceId)
@@ -3206,13 +3237,18 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * writes again, and every family folder it knew is let go of.
      */
     fun close() {
-        synchronized(familyCopiesLock) {
-            // The session's end for every vault of it (the Files app's, a job's): the next vault of the session starts afresh.
-            familyState.close()
-            for (ws in familyAreas.keys + familyNodes.values.map { it.lowercase() } + familyEpochs.keys)
-                familyEpochs.compute(ws) { _, old -> ((old?.first ?: 0L) + 1) to FamilyWords.OPEN_AGAIN }
-        }
-        familyState.revoked()
+        eachStep(listOf({
+            synchronized(familyCopiesLock) {
+                eachStep(listOf(
+                    // The session's end for every vault of it (the Files app's, a job's): the next vault of the session starts afresh.
+                    { familyState.close() },
+                    {
+                        for (ws in familyAreas.keys + familyNodes.values.map { it.lowercase() } + familyEpochs.keys)
+                            familyEpochs.compute(ws) { _, old -> ((old?.first ?: 0L) + 1) to FamilyWords.OPEN_AGAIN }
+                    },
+                ))
+            }
+        }, { familyState.revoked() }))
     }
 
     /*
@@ -3220,19 +3256,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * vault, whoever still holds it, and its requests end. What a call under way opened itself it finishes with, and files nowhere.
      */
     internal fun letGo() {
-        allHeld.forEach { it.drop() }
-        latestSettings.set(null)
-        sentAsked.clear()
-        sentProven.clear()
-        nodes.shut()
-        rotatedKeys.clear()
-        ownIdentities.shut()
-        areaLedger.clear()
-        areaIndexes.clear()
-        catalogueDevice = null
-        catalogueRecent = null
-        memory.letGo()
-        api.calls.end()
+        eachStep(allHeld.map { { it.drop() } } + listOf(
+            { latestSettings.set(null) }, { sentAsked.clear() }, { sentProven.clear() }, { nodes.shut() }, { rotatedKeys.clear() },
+            { ownIdentities.shut() }, { areaLedger.clear() }, { areaIndexes.clear() }, { catalogueDevice = null; catalogueRecent = null },
+            { memory.letGo() }, { api.calls.end() },
+        ))
     }
 
     fun thumbnail(id: String, workspaceId: String? = null): ByteArray? {
