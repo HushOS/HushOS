@@ -142,7 +142,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - Covered: the sealed kept files (`kept`), and decrypted files (`offline`, the queue's `transfers`, Save to HushOS's `share-staging`).
 - Covered: anything naming what is in the drive.
     - `state/`: the kept-file lists, the last folder, recent searches and the last email.
-    - `local/`: `files-parents.json`, `account-owner`, `files-domain-owner.json`, `mirror*.sqlite*`, the families' records in `groups/`, the sealed rollback marks in `marks/`, the editor's sealed drafts in `drafts/` and the photos' sealed index in `photo-index/`.
+    - `local/`: `files-parents.json`, `account-owner`, `files-domain-owner.json`, `mirror*.sqlite*`, the families' records in `groups/`, the sealed rollback marks in `marks/` and the editor's sealed drafts in `drafts/`.
 - Lists the app and its extensions share go in `state/` as JSON through `Unbacked.read`/`write`. Never in the app group's `UserDefaults` or the app's own: those are plists a backup takes.
 - Only folders carry the mark. An atomic write replaces a file and drops its mark, and SQLite makes its side files when it likes.
     - So no loose file at the top of the group: put it in `local/`. An older version's loose files are moved there once by `apply()`.
@@ -492,8 +492,9 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - `PhotoKeeper` (HushOSKit, `Photos/`) keeps this account's photos in step with the tree for Photos to draw from: the core's `PhotoIndex`, one for a space (docs/photos-design.md 4.2). Android's twin is `data/photos/PhotoKeeper.kt`, the web's `packages/drive/src/photos.ts`. What a photo is, its order and its sections are the core's; never decide them here.
 - `PhotosStore` (App/Photos) starts it with a session and stops it with it, and only where the server has Photos switched on (`/capabilities`, remembered in the mirror's documents for a start without a network). Switched off, nothing of it is kept.
 - The tree tells it what changed (`PhotoNews`, by the vault's table of opened rows and the feed's report), and it asks a few hundred rows at a time (`Vault+Photos.swift`). A folder that moved, was trashed or went is news of the whole tree, since no row below it changes; a folder read anew where it was is none.
-- A walk of the whole tree ends (`walkEnds`, which drops what it didn't name) only if the tree could answer all through it.
-- It is kept sealed at `local/photo-index/<space>`, at most every ten seconds and as the app leaves the screen: what was read before a walk ended counts too, since every start walks the whole tree again. A file that can't be read just now is tried again, never replaced: only a missing one begins an empty index. A sign-out and a refused drive delete it, for a refused drive before its rows (`refusedCopyGone`).
+- A walk of the whole tree ends (`walkEnds`, which drops what it didn't name) only if the tree was whole and could answer all through it (`photoFeed`).
+- It is kept sealed in the mirror's database (`photo_index`, in parts of 1 MB), at most every ten seconds and as the app leaves the screen: what was read before a walk ended counts too, since every start walks the whole tree again. One that can't be read just now is tried again, never replaced: only a missing one begins an empty index.
+- It goes with the rest of the drive's copy: a sign-out, a refused drive (`forgetDrive`) and Photos switched off (`putPhotos`) delete it in the transaction that says so, and `keepPhotoIndex` writes only while the drive wasn't refused since it was opened, by any process, and Photos is on. Never keep any of it in a file beside: everything the mirror does would have to be done a second time.
 - Nothing is done with a photo on the index's word: an action asks the vault for the row.
 
 ### Which photos still have to go up

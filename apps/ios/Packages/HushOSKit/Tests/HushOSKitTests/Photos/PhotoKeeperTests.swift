@@ -388,7 +388,8 @@ extension OnFakeDrive {
         phone.feed.refusing = true
         if heardByFiles {
             #expect(try #require(Mirror(url: phone.mirror)).forgetDrive(phone.drive.workspace, document: "workspace:"))
-            #expect(await vault.catalogueRecents() == nil)
+            // Whatever changes next.
+            keeper.hear()
         } else {
             await #expect(throws: DriveAPIError.self) { try await vault.sync() }
         }

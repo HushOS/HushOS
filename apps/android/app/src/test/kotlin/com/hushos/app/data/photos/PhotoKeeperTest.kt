@@ -491,7 +491,8 @@ class PhotoKeeperTest {
      */
     @Test
     fun leavingInTheMiddleOfAWalkKeepsWhatWasRead() {
-        repeat(6) { picture("$it.jpg", a, noon - it * day) }
+        // Photos by their names alone: what waits for its value isn't counted yet.
+        repeat(6) { picture("$it.nef", a, null) }
         val vault = start()
         val (reached, goOn) = CountDownLatch(1) to CountDownLatch(1)
         val pace = PhotoKeeper.Pace(rows = 4, values = 1, tell = 1, keep = 300_000, again = 5, backup = 300_000, between = { reached.countDown(); goOn.await(20, TimeUnit.SECONDS) })
@@ -517,15 +518,12 @@ class PhotoKeeperTest {
         val vault = start()
         assertNotNull(vault.loadSavedWorkspace())
         vault.mirror.filling(server.workspace)
-        val other = server.extraRoutes!!
-        server.extraRoutes = { method, path, query, body ->
-            if (path.lastOrNull() == "changes") 503 to JSONObject().put("message", "Down.") else other(method, path, query, body)
-        }
-        runCatching { vault.buildCatalogue() }
+        server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) throw java.io.IOException("dropped") }
+        vault.buildCatalogue()
         assertEquals(CatalogueState.READY, vault.catalogueState)
         assertFalse(vault.catalogueWhole)
         val keeper = keeper(vault)
-        server.extraRoutes = other
+        server.beforeAnswer = null
         Mirror.shared(context).refilled(server.workspace)
         val two = picture("two.jpg", a, noon + day)
         vault.sync()

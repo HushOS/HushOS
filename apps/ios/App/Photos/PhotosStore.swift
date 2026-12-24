@@ -27,21 +27,29 @@ final class PhotosStore {
     func follow(_ vault: Vault) {
         guard owed, asking == nil else { return }
         asking = Task {
+            let told: @Sendable (PhotoProgress?) -> Void = { [weak self] progress in
+                Task { @MainActor in if self?.keeper != nil { self?.progress = progress } }
+            }
+            // As this phone kept them, before the server is asked: that may take as long as it likes.
+            await show(try? vault.keptPhotos(told))
             var answered = false
             do {
-                try await vault.keepPhotos { [weak self] progress in
-                    Task { @MainActor in if self?.keeper != nil { self?.progress = progress } }
-                }
+                try await vault.keepPhotos(told)
                 answered = true
             } catch {}
-            let keeper = await vault.photoKeeper
+            await show(vault.photoKeeper)
             guard !Task.isCancelled else { return }
             asking = nil
             owed = !answered
-            guard keeper !== self.keeper else { return }
-            self.keeper = keeper
-            progress = await keeper?.index?.progress()
         }
+    }
+
+    private func show(_ keeper: PhotoKeeper?) async {
+        guard !Task.isCancelled, keeper !== self.keeper else { return }
+        self.keeper = keeper
+        // Told before it was shown here; what it says from now on comes after this.
+        let progress = await keeper?.index?.progress()
+        if self.keeper === keeper, self.progress == nil || keeper == nil { self.progress = progress }
     }
 
     /* The app leaves the screen, and may be stopped there. */
