@@ -1,0 +1,25 @@
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/SharedTextEditTest.kt
+  s_4677cab5ae2f49::t_ec9e0e394fc3cf 132
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_2802da270052f7 1258,1275
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/DamagedItemTests.swift
+  s_4677cab5ae2f49::t_3a12087445659b 448,592
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/ContactGuardTests.swift
+  s_4677cab5ae2f49::t_63ef5359eb7b3c 1863-1875
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "983d30d9e1185fd989f464d10602b17ef37896eb",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
