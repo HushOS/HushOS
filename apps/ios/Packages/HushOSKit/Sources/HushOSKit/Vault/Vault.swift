@@ -1981,8 +1981,9 @@ public struct Recents: Sendable {
     public let latest: [Opened]
 
     init(_ items: [Opened], limit: Int, parentOf: (String) -> String?) {
-        rows = Opened.collapsedRecents(items, limit: limit, parentOf: parentOf)
-        latest = Array(Opened.newestFirst(items).prefix(limit).map(\.item))
+        var order = NewestFirst(items, few: limit)
+        latest = (0 ..< min(limit, items.count)).compactMap { order.at($0).map { items[$0.at] } }
+        rows = Opened.collapsedRecents(&order, limit: limit, parentOf: parentOf)
     }
 }
 
@@ -2000,12 +2001,7 @@ extension Opened {
         newer(a, at: a.changed ?? .distantPast, than: b, at: b.changed ?? .distantPast)
     }
 
-    /* The same order, each item's date read once: a sort compares each item many times. */
-    static func newestFirst<Items: Sequence<Opened>>(_ items: Items) -> [(item: Opened, when: Date)] {
-        items.map { ($0, $0.changed ?? .distantPast) }.sorted { newer($0.item, at: $0.when, than: $1.item, at: $1.when) }
-    }
-
-    private static func newer(_ a: Opened, at x: Date, than b: Opened, at y: Date) -> Bool {
+    static func newer(_ a: Opened, at x: Date, than b: Opened, at y: Date) -> Bool {
         if x != y { return x > y }
         let names = a.name.localizedCompare(b.name)
         if names != .orderedSame { return names == .orderedAscending }
@@ -2023,9 +2019,17 @@ extension Opened {
      * stands for as `recentAt`, which Recent sorts by and shows.
      */
     public static func collapsedRecents(_ items: [Opened], limit: Int, parentOf: (String) -> String? = { _ in nil }) -> [Opened] {
-        var held: [String: Opened] = [:]
-        for item in items { held[item.id] = item }
-        func parent(_ id: String) -> String? { held[id]?.node.parentId ?? parentOf(id) }
+        var order = NewestFirst(items, few: limit)
+        return collapsedRecents(&order, limit: limit, parentOf: parentOf)
+    }
+
+    fileprivate static func collapsedRecents(_ order: inout NewestFirst, limit: Int, parentOf: (String) -> String?) -> [Opened] {
+        let items = order.items
+        // Where each is: of two by one id, the later one.
+        var held: [String: Int] = [:]
+        held.reserveCapacity(items.count)
+        for at in items.indices { held[items[at].id] = at }
+        func parent(_ id: String) -> String? { held[id].flatMap { items[$0].node.parentId } ?? parentOf(id) }
         // Kept rows by id, with the newest change each stands for.
         var kept: [String: Date] = [:]
         // The kept folder above an id, if any: on any line of folders at most one is kept.
@@ -2038,8 +2042,11 @@ extension Opened {
             }
             return nil
         }
-        for (item, when) in newestFirst(held.values) {
-            if kept.count >= limit { break }
+        var n = 0
+        while kept.count < limit, let (at, when) = order.at(n) {
+            n += 1
+            let item = items[at]
+            guard held[item.id] == at else { continue }
             if let above = keptAbove(item.id) {
                 kept[above] = max(kept[above] ?? .distantPast, when)
                 continue
@@ -2053,7 +2060,7 @@ extension Opened {
             }
             kept[item.id] = newest
         }
-        return kept.compactMap { id, when in held[id].map { ($0, when) } }
+        return kept.compactMap { id, when in held[id].map { (items[$0], when) } }
             .sorted { newer($0.0, at: $0.1, than: $1.0, at: $1.1) }
             .map { item, when in
                 var row = item
