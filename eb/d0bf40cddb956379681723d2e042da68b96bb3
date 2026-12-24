@@ -1,0 +1,19 @@
+docs/photos-design.md
+  s_ed73efefd38003::t_9d354c9b1e9e4b 227
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ebd0bf40cddb956379681723d2e042da68b96bb3",
+  "prompts": {},
+  "sessions": {
+    "s_ed73efefd38003": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a5d5-f04e-78d0-a3f6-343d64fa3c24",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
