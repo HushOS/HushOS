@@ -1,4 +1,5 @@
 import type { GroupView } from '@hushos/crypto';
+import { keyCommitment, pinKeysOfServed } from '@hushos/crypto/pins';
 import {
     GroupApiError,
     isNotMember,
@@ -1001,15 +1002,26 @@ export class AnotherChangeWaitsError extends Error {
 }
 
 /*
+ * The member list as this device accepts it and what route 3 says is due, both of the same version:
+ * a change that landed between the two reads is read again, or somebody it marks left is in neither.
+ */
+async function listAndDue(ctx: GroupContext, groupId: string) {
+    for (let read = 0; read < 4; read++) {
+        const synced = await syncGroup(ctx, groupId);
+        if (synced.status !== 'accepted') break;
+        const { head, due } = await ctx.api.group(groupId);
+        if (head.version === synced.view.rosterVersion) return { view: synced.view, due };
+    }
+    throw new Error('HushOS couldn’t check this right now.');
+}
+
+/*
  * Whom Continue lets back in, read before this account's pin of anybody moves: only for somebody
- * who manages the family now, never those who left meanwhile (`left`, whoever they are), and
- * nobody a removal kept here is about (`RemovalFirst`, thrown).
+ * who manages the family now, only those active on the member list, never those who left meanwhile
+ * (`left`, whoever they are), and nobody a removal kept here is about (`RemovalFirst`, thrown).
  */
 export async function whoComesBack(ctx: GroupContext, groupId: string, userIds: readonly string[]) {
-    const synced = await syncGroup(ctx, groupId);
-    if (synced.status !== 'accepted') throw new Error('HushOS couldn’t check this right now.');
-    const { view } = synced;
-    const { due } = await ctx.api.group(groupId);
+    const { view, due } = await listAndDue(ctx, groupId);
     // Who left is told to managers alone: without it this account manages the family no more.
     if (!due?.markLeft || !activeEntry(view, ctx.userId)?.roles.includes('members'))
         throw new GroupApiError(
@@ -1019,7 +1031,7 @@ export async function whoComesBack(ctx: GroupContext, groupId: string, userIds: 
             null,
         );
     const left = due.markLeft.filter((userId) => activeEntry(view, userId));
-    const back = userIds.filter((userId) => !left.includes(userId));
+    const back = userIds.filter((userId) => activeEntry(view, userId) && !left.includes(userId));
     await noneBeingRemoved(
         ctx,
         groupId,
@@ -1028,6 +1040,11 @@ export async function whoComesBack(ctx: GroupContext, groupId: string, userIds: 
             .map((userId) => ({ userId })),
     );
     return { view, left, back };
+}
+
+/* HushOS serves other keys for them than the ones just checked. */
+export class NotTheCheckedKeysError extends Error {
+    override name = 'NotTheCheckedKeysError';
 }
 
 /*
@@ -1041,13 +1058,15 @@ export async function whoComesBack(ctx: GroupContext, groupId: string, userIds: 
  * nobody checked. Everyone whose account changed is let back in together:
  * every folder's new keys go to every member, so one left out would be sealed
  * to the keys their account no longer has. A change waiting for someone not
- * named is refused, naming them, before anything is signed.
+ * named is refused, naming them, before anything is signed. `checked`: the only keys (their
+ * commitment) one of them may come back with; served others, nothing is signed (`NotTheCheckedKeysError`).
  */
 export async function continueFoldIn(
     ctx: GroupContext,
     groupId: string,
     userIds: readonly string[],
     names: Record<string, string> = {},
+    checked: { userId: string; keys: string } | null = null,
 ) {
     const rotations = ctx.rotations;
     if (!rotations) throw new Error('Open the family’s folders, then try again.');
@@ -1061,6 +1080,13 @@ export async function continueFoldIn(
         ctx,
         groupId,
         async (now, identities) => {
+            if (checked && continued.includes(checked.userId)) {
+                const served = identities.get(checked.userId)?.identity;
+                const now = served
+                    ? await keyCommitment(await pinKeysOfServed(served, 'seen'))
+                    : null;
+                if (now !== checked.keys) throw new NotTheCheckedKeysError();
+            }
             const named = continued.map((userId) => {
                 const served = identities.get(userId);
                 if (!served?.identity)

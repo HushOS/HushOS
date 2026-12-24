@@ -6,7 +6,8 @@ import { QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import type { GroupContext } from '@/lib/groups/context';
 import { keepRemoval, RemovalFirst } from '@/lib/groups/kept-removals';
-import { createFamily, letIn } from '@/lib/groups/outbox';
+import { createFamily, letIn, markDepartedLeft } from '@/lib/groups/outbox';
+import { AnotherChangeWaitsError } from '@/lib/groups/removal';
 import { ALICE, BOB, CAROL, familyServer } from '@/lib/groups/server-testkit';
 import { syncGroup } from '@/lib/groups/sync';
 import { account, pinOf } from '@/lib/groups/worker-testkit';
@@ -55,8 +56,9 @@ vi.mock('@/lib/trust/own-identity', () => ({
     openOwnIdentity: async () => ({ envelope: { keyVersion: 1 }, keyVersion: 1 }),
 }));
 
-const { setContactGuard } = await import('@/lib/trust/contacts');
-const { continueMembers } = await import('./family-trust');
+const { contactStandings, continueWith, lookupContact, pinContact, setContactGuard } =
+    await import('@/lib/trust/contacts');
+const { continueChecked, continueMembers } = await import('./family-trust');
 
 type Member = typeof BOB | typeof CAROL;
 const NAMES: Record<string, string> = { [BOB]: 'Bob', [CAROL]: 'Carol' };
@@ -96,21 +98,19 @@ async function family() {
     // No account's change here comes with a signed chain.
     auth.contactSuccession.mockResolvedValue({ links: [] });
     const call = ctx.rpc as (operation: string, input: unknown) => Promise<never>;
-    setContactGuard({
-        store: createIndexedDbContactGuard(
-            {
-                ready: async () => {},
-                ids: async (userId, contactIds) =>
-                    (await call('contactGuardIds', { userId, contactIds }))['ids'],
-                seal: async (userId, rows) =>
-                    (await call('contactGuardSeal', { userId, rows }))['rows'],
-                open: async (userId, kind, rows) =>
-                    (await call('contactGuardOpen', { userId, kind, rows }))['rows'],
-            },
-            `hushos-contact-guard-test-${Math.random()}`,
-        ),
-        persist: async () => true,
-    });
+    const store = createIndexedDbContactGuard(
+        {
+            ready: async () => {},
+            ids: async (userId, contactIds) =>
+                (await call('contactGuardIds', { userId, contactIds }))['ids'],
+            seal: async (userId, rows) =>
+                (await call('contactGuardSeal', { userId, rows }))['rows'],
+            open: async (userId, kind, rows) =>
+                (await call('contactGuardOpen', { userId, kind, rows }))['rows'],
+        },
+        `hushos-contact-guard-test-${Math.random()}`,
+    );
+    setContactGuard({ store, persist: async () => true });
 
     const { groupId, outcome } = await createFamily(ctx, 'Lindqvist');
     expect(outcome.status).toBe('landed');
@@ -152,6 +152,12 @@ async function family() {
         groupId,
         unreachable,
         startsOver,
+        /* What this device remembers of the people it trusts. */
+        guard: store,
+        queries,
+        /* They match, on the words of the keys served now. */
+        theyMatch: async (userId: Member) =>
+            pinContact(queries, ALICE, await lookupContact(queries, ALICE, ref(userId).email)),
         press: (...members: ReturnType<typeof ref>[]) =>
             continueMembers(queries, ALICE, ctx, groupId, members, NAMES),
         /* The keys Alice's pin of them names. */
@@ -238,5 +244,141 @@ describe('Continue reads who comes back before it trusts anybody’s new keys', 
             outcome: { status: 'landed' },
         });
         expect(await f.pinned(CAROL)).toBe(now);
+    });
+
+    test('somebody another manager has marked left keeps the pin they had; the others come back', async () => {
+        const f = await family();
+        await f.startsOver(CAROL);
+        const before = await f.pinned(CAROL);
+        f.server.departures.push(CAROL);
+        await markDepartedLeft(await f.server.device(), f.groupId, [CAROL]);
+        const now = await f.startsOver(BOB);
+        expect(await f.press(ref(CAROL), ref(BOB))).toMatchObject({
+            status: 'sent',
+            outcome: { status: 'landed' },
+        });
+        expect(await f.pinned(CAROL)).toBe(before);
+        expect(await f.pinned(BOB)).toBe(now);
+        // Only somebody who is out: nothing to sign, over a list they aren't active on.
+        const sent = f.server.sent('rosters').length;
+        const alone = await f.press(ref(CAROL));
+        expect(alone).toMatchObject({ status: 'nothing', needsCheck: [] });
+        if (alone.status !== 'nothing') throw new Error();
+        expect(alone.view.members.find((member) => member.userId === CAROL)?.status).toBe('left');
+        expect(f.server.sent('rosters')).toHaveLength(sent);
+    });
+
+    test('nor does the pin of somebody marked left between the two reads', async () => {
+        const f = await family();
+        await f.startsOver(CAROL);
+        const before = await f.pinned(CAROL);
+        f.server.departures.push(CAROL);
+        const other = await f.server.device();
+        const group = f.ctx.api.group;
+        let landed = false;
+        f.ctx.api = {
+            ...f.ctx.api,
+            group: async (groupId) => {
+                if (!landed) {
+                    landed = true;
+                    await markDepartedLeft(other, groupId, [CAROL]);
+                }
+                return group(groupId);
+            },
+        };
+        expect(await f.press(ref(CAROL))).toMatchObject({ status: 'nothing' });
+        expect(await f.pinned(CAROL)).toBe(before);
+    });
+
+    test('a pin this device couldn’t remember stops it, and the next press finishes', async () => {
+        const f = await family();
+        await f.startsOver(BOB);
+        const write = vi.spyOn(f.guard, 'commit').mockRejectedValue(new Error('The disk is full.'));
+        await expect(f.press(ref(BOB))).rejects.toMatchObject({ name: 'GuardUnsavedError' });
+        expect(f.server.sent('rosters')).toEqual([]);
+        write.mockRestore();
+        expect(await f.press(ref(BOB))).toMatchObject({
+            status: 'sent',
+            outcome: { status: 'landed' },
+        });
+    });
+
+    test('a failed lookup is no reason to sign over a pin this device holds other keys for', async () => {
+        const f = await family();
+        // What this device remembers of Bob: the keys he had.
+        await contactStandings(ALICE);
+        const fresh = await account(BOB);
+        f.server.serveAs(BOB, fresh.served);
+        const { settings, version } = await f.ctx.settings.read({ fresh: true });
+        const contacts = { ...settings.contacts, [BOB]: await pinOf(fresh) };
+        expect(await f.ctx.settings.write(version, { ...settings, contacts })).toBe(true);
+        f.unreachable.add(ref(BOB).email);
+        await expect(f.press(ref(BOB))).rejects.toThrow(`No answer about ${ref(BOB).email}.`);
+        expect(f.server.sent('rosters')).toEqual([]);
+    });
+
+    test('what stops the list is said in its own words when the pin of whose lookup failed is right', async () => {
+        const f = await family();
+        await f.startsOver(BOB);
+        await f.startsOver(CAROL);
+        await expect(f.press(ref(BOB))).rejects.toBeInstanceOf(AnotherChangeWaitsError);
+        f.unreachable.add(ref(BOB).email);
+        await expect(f.press(ref(BOB))).rejects.toBeInstanceOf(AnotherChangeWaitsError);
+        // Nor is a pin that isn't the reason, when nothing was looked at yet.
+        f.unreachable.add(ref(CAROL).email);
+        f.ctx.api = {
+            ...f.ctx.api,
+            keySeal: async () => {
+                throw new Error('No answer about the family.');
+            },
+        };
+        await expect(f.press(ref(BOB), ref(CAROL))).rejects.toThrow('No answer about the family.');
+    });
+
+    test('nor is a failed lookup of somebody whose pin is right why somebody else’s keys were refused', async () => {
+        const f = await family();
+        await f.startsOver(BOB);
+        await f.theyMatch(BOB);
+        f.unreachable.add(ref(BOB).email);
+        await f.startsOver(CAROL);
+        // Carol starts over once more, after her pin moved and before the list is signed.
+        const group = f.ctx.api.group;
+        let reads = 0;
+        f.ctx.api = {
+            ...f.ctx.api,
+            group: async (groupId) => {
+                if (++reads === 2) await f.startsOver(CAROL);
+                return group(groupId);
+            },
+        };
+        await expect(f.press(ref(BOB), ref(CAROL))).rejects.toThrow('not the keys whose words');
+        expect(f.server.sent('rosters')).toEqual([]);
+    });
+});
+
+describe('They match on the words of the only one whose account changed', () => {
+    test('lets them back in over the keys just checked', async () => {
+        const f = await family();
+        const now = await f.startsOver(BOB);
+        const checked = await f.theyMatch(BOB);
+        expect(await continueChecked(f.ctx, f.groupId, checked, NAMES)).toMatchObject({
+            status: 'sent',
+            outcome: { status: 'landed' },
+        });
+        expect(await f.pinned(BOB)).toBe(now);
+    });
+
+    test('goes by those keys and no others: nothing moves when HushOS serves other ones by then', async () => {
+        const f = await family();
+        const seen = await f.startsOver(BOB);
+        const checked = await f.theyMatch(BOB);
+        await f.startsOver(BOB);
+        expect(await continueChecked(f.ctx, f.groupId, checked, NAMES)).toBeNull();
+        expect(await f.pinned(BOB)).toBe(seen);
+        // Nor when the pin is of the other ones by then, which nobody checked.
+        const { userId: contactId, name, email } = ref(BOB);
+        await continueWith(f.queries, ALICE, { contactId, name, email });
+        expect(await continueChecked(f.ctx, f.groupId, checked, NAMES)).toBeNull();
+        expect(f.server.sent('rosters')).toEqual([]);
     });
 });

@@ -892,8 +892,8 @@ export type StageOutcome =
      * again): never resent from here. dropKeptAdmission, then letIn again.
      */
     | { status: 'kept-other-keys'; entry: OutboxEntry }
-    /* Nothing to sign (a fold-in where no chain reaches the served keys). */
-    | { status: 'nothing'; needsCheck: string[] }
+    /* Nothing to sign (a fold-in where no chain reaches the served keys), over the member list `view`. */
+    | { status: 'nothing'; needsCheck: string[]; view: GroupView }
     /*
      * An admission whose invitation now gives other roles than the ones the person was
      * shown (`expectRoles`): dropped before anything was kept or sent. `roles`: what it gives.
@@ -972,7 +972,7 @@ async function stageLocked(
     await openGroupKey(ctx, groupId, { seal: await sealRead, identities });
     await removal?.over(sync.view);
     const op = typeof change === 'function' ? await change(sync.view, identities) : change;
-    if (op === null) return { status: 'nothing', needsCheck: [] };
+    if (op === null) return { status: 'nothing', needsCheck: [], view: sync.view };
     const kems: Record<string, string> = {};
     for (const [userId, member] of identities)
         if (member.identity) kems[userId] = member.identity.kemPublicKey;
@@ -992,7 +992,8 @@ async function stageLocked(
         kems,
         ...(options.writers ? { writers: options.writers } : {}),
     });
-    if (staged.outboxId === null) return { status: 'nothing', needsCheck: staged.needsCheck };
+    if (staged.outboxId === null)
+        return { status: 'nothing', needsCheck: staged.needsCheck, view: sync.view };
     if (
         op.kind === 'admit' &&
         options.expectRoles &&

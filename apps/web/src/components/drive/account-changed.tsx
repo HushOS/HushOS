@@ -11,6 +11,7 @@ import {
     lookupContact,
     TrustMovedError,
     type AccountChange,
+    type Pin,
 } from '@/lib/trust/contacts';
 import { driveClient, driveError, driveKeys } from '@/lib/drive/drive';
 import { afterTrustChanged } from '@/lib/trust/integrity';
@@ -41,7 +42,7 @@ export function AccountChangedStep({
     /* Check it's Maya, which replaces this notice in the same dialog. */
     onCheck: () => void;
     /* Continue went through: what waited on them may run now (the share sheet's interrupted share). */
-    onResolved?: () => void;
+    onResolved?: (pin: Pin) => void;
 }) {
     const queryClient = useQueryClient();
     const name = firstName(change.name);
@@ -61,14 +62,14 @@ export function AccountChangedStep({
         setBusy(true);
         setError('');
         try {
-            await continueWith(queryClient, userId, change);
+            const pin = await continueWith(queryClient, userId, change);
             afterTrustChanged(queryClient);
             void queryClient.invalidateQueries({ queryKey: driveKeys.shared });
             // What was shared with them is sealed again, to these keys.
             void driveClient.upgradeShares().catch(() => {});
             cue('success');
             toast.add({ type: 'success', title: `You’re sharing with ${name} again` });
-            onResolved?.();
+            onResolved?.(pin);
             onDone();
         } catch (cause) {
             cue('error');

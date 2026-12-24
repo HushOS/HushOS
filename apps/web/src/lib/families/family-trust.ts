@@ -1,16 +1,17 @@
 import type { AdmitInvitation, GroupRole, GroupView, PairCode } from '@hushos/crypto';
 import { rosterDigest } from '@hushos/crypto/groups';
-import { entryCommitment, keyCommitment, pinTrust } from '@hushos/crypto/pins';
+import { entryCommitment, keyCommitment, pinKeysOfServed, pinTrust } from '@hushos/crypto/pins';
 import { INVITATION_DAYS } from '@hushos/groups/protocol';
 import type { QueryClient } from '@tanstack/react-query';
 import {
     addContact,
+    contactAt,
     contactGuardEntry,
     contactPins,
     contactStandings,
     continueWith,
-    lookupContact,
     saveFamilyCheck,
+    standingWith,
     type Pin,
 } from '@/lib/trust/contacts';
 import { pinOf } from '@/lib/families/family-pin';
@@ -18,7 +19,7 @@ import type { GroupContext } from '@/lib/groups/context';
 import { memberJoinCode } from '@/lib/groups/join';
 import type { PendingPerson } from '@/lib/families/families';
 import { fromBase64url, letIn } from '@/lib/groups/outbox';
-import { continueFoldIn, whoComesBack } from '@/lib/groups/removal';
+import { continueFoldIn, NotTheCheckedKeysError, whoComesBack } from '@/lib/groups/removal';
 import { fetchIdentities, fetchServed, syncGroup } from '@/lib/groups/sync';
 
 /*
@@ -303,8 +304,9 @@ export async function signedInvitation(
  * them all into their entries and gives every family folder new keys in the same
  * change (3.3). A manager among them keeps the role only over a verified pin; any
  * manager can give it back afterwards with Let them manage the family. A lookup
- * that fails holds nobody up whose pin is right already; without one that is,
- * no roster can be signed, and it says why that lookup failed.
+ * that fails holds nobody up whose pin is right already; where one that isn't is
+ * why no roster could be signed, it says why that lookup failed. A pin that
+ * couldn't be moved, in the settings and on this device, stops all of it.
  */
 export async function continueMembers(
     queryClient: QueryClient,
@@ -317,29 +319,90 @@ export async function continueMembers(
 ) {
     const userIds = members.map((member) => member.userId);
     const { back } = await whoComesBack(ctx, groupId, userIds);
-    let failed: { cause: unknown } | null = null;
-    for (const member of members.filter(({ userId: id }) => back.includes(id)))
-        try {
-            await pinServed(queryClient, userId, member);
-        } catch (cause) {
-            failed ??= { cause };
-        }
+    const failed = new Map<string, unknown>();
+    for (const member of members.filter(({ userId: id }) => back.includes(id))) {
+        const lookup = await pinServed(queryClient, userId, member);
+        if (lookup) failed.set(member.userId, lookup.failed);
+    }
     try {
         return await continueFoldIn(ctx, groupId, userIds, names);
     } catch (cause) {
-        throw failed ? failed.cause : cause;
+        const lookup = await unpinned(ctx, groupId, failed, cause);
+        throw lookup ? lookup.failed : cause;
     }
 }
 
-/* The keys HushOS serves for a member now, made this account's pin of them unless it is already. */
+/*
+ * They match on the words of the only member whose account changed: back in as on Continue, over the
+ * keys just checked and no others. Null when HushOS serves other ones by now: nothing moved, and the
+ * family page still asks to Continue.
+ */
+export async function continueChecked(
+    ctx: GroupContext,
+    groupId: string,
+    checked: Pin,
+    names: Record<string, string> = {},
+) {
+    const keys = await keyCommitment(checked);
+    if (keys === null) return null;
+    const { userId } = checked;
+    try {
+        return await continueFoldIn(ctx, groupId, [userId], names, { userId, keys });
+    } catch (cause) {
+        if (cause instanceof NotTheCheckedKeysError) return null;
+        throw cause;
+    }
+}
+
+/* The worker's refusal of a member whose pin is missing, or isn't of the keys HushOS serves. */
+const PIN_REFUSED = /^(Check their words first|These are not the keys whose words were checked)\.$/;
+
+/* The failed lookup that left a pin the roster was refused for; null when it was refused for something else. */
+async function unpinned(
+    ctx: GroupContext,
+    groupId: string,
+    failed: ReadonlyMap<string, unknown>,
+    refusal: unknown,
+) {
+    if (!(refusal instanceof Error) || !PIN_REFUSED.test(refusal.message)) return null;
+    const [{ settings }, identities] = await Promise.all([
+        ctx.settings.read(),
+        fetchIdentities(ctx, groupId),
+    ]);
+    for (const [userId, cause] of failed) {
+        const pin = pinOf(settings.contacts, userId)?.pin;
+        const served = identities.get(userId)?.identity;
+        const fits =
+            pin &&
+            served &&
+            (await keyCommitment(pin)) ===
+                (await keyCommitment(await pinKeysOfServed(served, 'seen')));
+        if (!fits) return { failed: cause };
+    }
+    return null;
+}
+
+/*
+ * The keys HushOS serves for a member now, made this account's pin of them unless it is already.
+ * A lookup that failed is handed back, and the pin stays as it is, unless this device holds other
+ * keys for them than that pin names: that, and anything that stops the pin's move, is thrown.
+ */
 async function pinServed(
     queryClient: QueryClient,
     userId: string,
     member: { userId: string; email: string; name: string },
 ) {
-    const found = await lookupContact(queryClient, userId, member.email);
-    if (found.contact.userId.toLowerCase() !== member.userId.toLowerCase())
-        throw new Error('That address now belongs to a different account.');
+    let contact: Awaited<ReturnType<typeof contactAt>>;
+    try {
+        contact = await contactAt(member.email);
+        if (contact.userId.toLowerCase() !== member.userId.toLowerCase())
+            throw new Error('That address now belongs to a different account.');
+    } catch (failed) {
+        const standings = await contactStandings(userId);
+        if (standings.get(member.userId.toLowerCase())?.changed) throw failed;
+        return { failed };
+    }
+    const found = await standingWith(userId, contact);
     if (found.changed)
         await continueWith(queryClient, userId, {
             contactId: member.userId,
@@ -350,4 +413,5 @@ async function pinServed(
         const added = await pinForFamily(queryClient, userId, member);
         if (added.outcome === 'changed') await continueWith(queryClient, userId, added.change);
     }
+    return null;
 }
