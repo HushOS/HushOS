@@ -105,6 +105,28 @@ class HeldUploadTest {
         assertEquals(emptyList<FailedTransfer>(), rows())
     }
 
+    /*
+     * A replacement landed and its answer never came. Fails if Retry says for good that the file changed since: it did, to this
+     * very version. Nor may it send it again, or call it there while the server doesn't say so.
+     */
+    @Test
+    fun aReplacementThatLandedUnheardIsDoneAtItsRetry() {
+        val file = server.file(inner, "Notes.txt", "theirs".toByteArray())
+        val version = server.node(file).version!!.id
+        val sent = held(over = file to version)
+        server.dropReply = { _, path -> path.endsWith("/complete") || path.endsWith("/abort") }
+        assertThrows(Exception::class.java) { TransferQueue.sendHeld(app, Vault.fromShared(app)!!, sent, null) }
+        val landed = server.node(file).version!!.id
+        assertFalse(version == landed)
+        val vault = restarted()
+        assertThrows(com.hushos.app.data.drive.Unreachable::class.java) { TransferQueue.sendHeld(app, vault, rows().single(), null) }
+        assertTrue(File(sent.file!!).isFile)
+        server.dropReply = null
+        TransferQueue.sendHeld(app, vault, rows().single(), null)
+        assertEquals(landed to 1, server.node(file).version!!.id to begun())
+        assertEquals(0, TransferQueue.unsent(app))
+    }
+
     /* It landed and its answer never came, then the app stopped. Fails if Retry makes it two, or leaves its copy behind. */
     @Test
     fun oneThatLandedUnheardIsNotSentTwice() {

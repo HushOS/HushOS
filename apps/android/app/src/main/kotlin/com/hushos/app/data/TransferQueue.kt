@@ -156,6 +156,12 @@ object TransferQueue {
     fun sendHeld(context: Context, vault: Vault, held: FailedTransfer, thumbnail: ByteArray?, progress: (Float) -> Unit = {}) {
         val copy = File(held.file!!)
         try {
+            // Before its folder is looked at: a replacement that landed is at a newer version there, which is this one's own.
+            when (Reservations.settleJob(context, held.id) { uploadId, workspaceId -> vault.api.abortUpload(uploadId, workspaceId) }) {
+                Reservations.Settle.PENDING -> throw com.hushos.app.data.drive.Unreachable()
+                Reservations.Settle.LANDED -> throw Reservations.Landed()
+                Reservations.Settle.CLEAR -> Unit
+            }
             vault.uploadKept(copy, held.name, held.mime, held.folder!!, held.workspace!!, held.replacing?.let { it to SaveRecord.beside(copy).replaces }, thumbnail, held.id, progress)
         } catch (_: Reservations.Landed) {
             // There already, or only what follows a landing failed: never a reason to send it again.
@@ -175,11 +181,17 @@ object TransferQueue {
         }
     }
 
-    /* What stopped it, on its row. One the disk refuses gets it from the next sweep. */
+    /* What stopped it, on its row, for every screen that is open by now. One the disk refuses gets it from the next sweep. */
     fun heldStopped(context: Context, held: FailedTransfer, reason: String, generation: Long) {
         runCatching { Reservations.whileAccount(generation) { if (!held.sourceGone()) FailedTransfers.of(context).record(held.copy(reason = reason, at = System.currentTimeMillis())) } }
             .onFailure { android.util.Log.w("HushOS", "a stopped upload has no row yet: ${it.javaClass.name}") }
+        leaveHeld(held)
+    }
+
+    /* Nobody sends it any more: a sweep, now, gives it its row. */
+    fun leaveHeld(held: FailedTransfer) {
         WaitingCopies.release(File(held.file!!).parentFile!!)
+        FailedTransfers.changed()
     }
 
     /* `staged` moved into the queue's folder for `id`, held, its note first; or NotQueued, and it is where it was. */

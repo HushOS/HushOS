@@ -1019,7 +1019,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (row.intoShare) {
             val from = vault ?: return@launch
             // Pressed twice: the first has it, and there is nothing to say.
-            val taken = withContext(Dispatchers.IO) { runCatching { com.hushos.app.data.TransferQueue.takeHeld(context, row, from.ledgerGeneration) } }
+            val taken = handedOver({ if (it.getOrNull() == true) com.hushos.app.data.TransferQueue.leaveHeld(row) }) {
+                runCatching { com.hushos.app.data.TransferQueue.takeHeld(context, row, from.ledgerGeneration) }
+            }
             taken.onFailure { notify(com.hushos.app.data.TransferQueue.TRY_AGAIN) }
             failedChanged.value++
             if (taken.getOrNull() == true) sendHeld(row, from)
@@ -6023,9 +6025,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                     }
                     // Before anything is copied, and beside the wait: what the app is stopped in the middle of is said by a sweep.
                     val places = groups.map { (_, items) -> items.map { java.util.UUID.randomUUID() } }
+                    // Whose drive each folder is in, where it is somebody else's: told now, while its rows are held.
+                    val shares = groups.map { (folder, items) ->
+                        if (ownDrive(folder) || familyFolderOf(folder) != null) null else items.firstNotNullOfOrNull { it.replacing }?.node?.workspaceId ?: from.workspaceOf(folder)
+                    }
                     val keeping = groups.mapIndexed { at, (folder, items) ->
                         val family = familyFolderOf(folder)
-                        val share = if (ownDrive(folder) || family != null) null else from.workspaceOf(folder)
+                        val share = shares[at]
                         async(Dispatchers.IO) {
                             items.zip(places[at]) { item, id ->
                                 if (com.hushos.app.data.TransferQueue.expect(context, id, item.name, folder, item.replacing?.id, family, from.api.session, from.ledgerGeneration, share)) open.add(id)
@@ -6035,7 +6041,16 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                     val listed = if (waits) catchUp(named.map { it.first }) else emptyMap()
                     keeping.joinAll()
                     withContext(Dispatchers.IO) { com.hushos.app.data.TransferQueue.placed(context, open.toList()) }
-                    groups.forEachIndexed { at, (folder, items) -> launch { send(items, folder, pick, from, listed[folder].orEmpty(), places[at], open) } }
+                    // Of somebody else's drive: every file of every folder is kept before the first is sent, which only this app does.
+                    val held = ArrayDeque<com.hushos.app.data.transfers.FailedTransfer>()
+                    try {
+                        kotlinx.coroutines.coroutineScope {
+                            groups.forEachIndexed { at, (folder, items) -> launch { send(items, folder, shares[at], pick, from, listed[folder].orEmpty(), places[at], open, held) } }
+                        }
+                        while (current(pick)) sendHeld(held.removeFirstOrNull() ?: break, from)
+                    } finally {
+                        held.forEach(::leaveHeld)
+                    }
                 }
             } finally {
                 com.hushos.app.data.TransferQueue.leave(context, open)
@@ -6058,9 +6073,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /*
      * `listed`: what `folder` held at the catch-up, for one that isn't drawn. `places`: each item's (TransferQueue.expect), in
-     * `open` until the queue has its file, a row says it wasn't added, or it isn't to be.
+     * `open` until the queue has its file, a row says it wasn't added, or it isn't to be. `share`: the drive `folder` is in where
+     * that is somebody else's; its files are left in `held`.
      */
-    private suspend fun send(items: List<Outgoing>, folder: String, pick: Pick, from: Vault, listed: List<Opened>, places: List<java.util.UUID>, open: MutableSet<java.util.UUID>) {
+    private suspend fun send(items: List<Outgoing>, folder: String, share: String?, pick: Pick, from: Vault, listed: List<Opened>, places: List<java.util.UUID>,
+                             open: MutableSet<java.util.UUID>, held: ArrayDeque<com.hushos.app.data.transfers.FailedTransfer>) {
         if (!current(pick)) { if (places.any { it !in open }) pick.stopped = true; return }
         addedTo(folder)
         // A Replace was chosen from the rows on screen, which may be the device's own from before the feed was read, and a
@@ -6073,24 +6090,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // That may have ended the session: nothing is known of them then, and their places say so.
         if (!current(pick)) { if (places.any { it !in open }) pick.stopped = true; return }
         pick.unreplaced.addAll(items.filter { it.replacing?.id in changed }.map { it.name })
-        // For a folder in somebody else's drive: every one is kept before the first is sent, which only this app does.
-        val held = ArrayDeque<com.hushos.app.data.transfers.FailedTransfer>()
-        try {
-            take(items, folder, pick, from, listed, places, open, changed, held)
-            while (current(pick)) sendHeld(held.removeFirstOrNull() ?: break, from)
-        } finally {
-            // Not sent any more: a sweep gives each its row.
-            held.forEach {
-                pendingUploads.release(java.util.UUID.fromString(it.id))
-                com.hushos.app.data.transfers.WaitingCopies.release(File(it.file!!).parentFile!!)
-            }
-            if (held.isNotEmpty()) failedChanged.value++
-        }
-    }
-
-    /* Each of them copied, and into the queue or `held`, in turn. */
-    private suspend fun take(items: List<Outgoing>, folder: String, pick: Pick, from: Vault, listed: List<Opened>, places: List<java.util.UUID>, open: MutableSet<java.util.UUID>, changed: Set<String>,
-                             held: ArrayDeque<com.hushos.app.data.transfers.FailedTransfer>) {
         for ((item, place) in items.zip(places)) {
             if (item.replacing?.id in changed) {
                 com.hushos.app.data.TransferQueue.forget(context, place)
@@ -6122,7 +6121,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 if (!queued) notAdded() else if (name != item.name) pick.renamed.add(item.name to name)
                 continue
             }
-            val kept = hold(staged.first, name, staged.third, folder, item.replacing?.node?.workspaceId ?: from.workspaceOf(folder), item.replacing, from, place)
+            val kept = hold(staged.first, name, staged.third, folder, share ?: from.workspaceOf(folder), item.replacing, from, place)
             dropStaged(staged.first)
             if (kept == null) { notAdded(); continue }
             open.remove(place)
@@ -6402,13 +6401,30 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      */
     private suspend fun hold(file: File, name: String, mime: String?, folder: String, drive: String, replacing: Opened?, from: Vault, id: java.util.UUID): com.hushos.app.data.transfers.FailedTransfer? {
         if (replacing == null) pendingUploads.claim(id, folder, name)
-        return withContext(Dispatchers.IO) {
+        return handedOver({ it?.let(::leaveHeld) }) {
             try {
                 com.hushos.app.data.TransferQueue.hold(context, file, name, mime, folder, drive, replacing?.id, replacing?.node?.currentVersion?.id, from.api.session, id, from.ledgerGeneration)
             } catch (_: com.hushos.app.data.TransferQueue.NotQueued) {
                 null
             }
         }.also { if (it == null) pendingUploads.release(id) }
+    }
+
+    /* Not sent from here any more. */
+    private fun leaveHeld(held: com.hushos.app.data.transfers.FailedTransfer) {
+        pendingUploads.release(java.util.UUID.fromString(held.id))
+        com.hushos.app.data.TransferQueue.leaveHeld(held)
+    }
+
+    /* `take`n off the main thread for whoever called; `back` where that one is gone by the time it is, which would lose it. */
+    private suspend fun <T> handedOver(back: (T) -> Unit, take: () -> T): T {
+        val taken = ArrayList<T>(1)
+        try {
+            return withContext(Dispatchers.IO) { take().also(taken::add) }
+        } catch (gone: kotlinx.coroutines.CancellationException) {
+            taken.forEach(back)
+            throw gone
+        }
     }
 
     /*
@@ -6433,15 +6449,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                     com.hushos.app.data.TransferQueue.heldStopped(context, held, reason ?: com.hushos.app.data.TransferQueue.TRY_AGAIN, from.ledgerGeneration)
                 }
-                failedChanged.value++
             }
         }
     }
 
-    /* How many files that aren't uploaded a sign-out takes (TransferQueue.unsent). Null when it can't be told. */
-    suspend fun unsentFiles(): Int? = withContext(Dispatchers.IO) {
-        runCatching { com.hushos.app.data.TransferQueue.unsent(context) }.onFailure { android.util.Log.w("HushOS", "what isn't uploaded couldn't be counted: ${it.javaClass.name}") }.getOrNull()
-    }
+    /*
+     * How many files that aren't uploaded a sign-out takes (TransferQueue.unsent, and scans that are still where the scanner left
+     * them: `uploadScan` had no room to move them). Null when it can't be told.
+     */
+    suspend fun unsentFiles(): Int? = stagedCopies.values.filter { it.parentFile?.name != com.hushos.app.data.TransferQueue.TAKEN }.let { scans -> withContext(Dispatchers.IO) {
+        runCatching { com.hushos.app.data.TransferQueue.unsent(context) + scans.count { it.isFile } }.onFailure { android.util.Log.w("HushOS", "what isn't uploaded couldn't be counted: ${it.javaClass.name}") }.getOrNull()
+    } }
 
     private val stagedRoot get() = File(context.cacheDir, "staged")
 

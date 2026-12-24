@@ -32,6 +32,7 @@ import com.hushos.app.data.freshMirror
 import com.hushos.app.data.signOutEnded
 import com.hushos.app.data.transfers.FailedTransfers
 import com.hushos.app.data.transfers.JobNames
+import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.WaitingCopies
 import com.hushos.app.data.vault.OwedPhoto
 import com.hushos.app.data.vault.Vault
@@ -344,7 +345,10 @@ class PickedNamesTest {
         assertTrue(!other.exists())
     }
 
-    /* A scan can't be moved out of the scanner's own place. Fails if the scanner's file goes with nothing in its stead. */
+    /*
+     * A scan can't be moved out of the scanner's own place. Fails if the scanner's file goes with nothing in its stead, or if a
+     * sign-out, which takes it, doesn't count it.
+     */
     @Test
     fun aScanTheDiskRefusesStaysForItsRetry() {
         val scan = java.io.File(app.cacheDir, "scanner/1.pdf").apply { parentFile!!.mkdirs(); writeText("receipt") }
@@ -353,8 +357,10 @@ class PickedNamesTest {
         eventually("tried") { upload.isCompleted }
         assertEquals("receipt" to 1, scan.readText() to failed().size)
         inTheWay.delete()
+        assertEquals(1, unsent())
         failed().single().retry!!()
         eventually("queued") { queued().size == 1 }
+        assertEquals("once, now that the queue has it", 1, unsent())
         assertTrue(!scan.exists() && queue.walkTopDown().any { it.isFile && it.readText() == "receipt" })
     }
 
@@ -682,35 +688,130 @@ class PickedNamesTest {
      */
     @Test
     fun filesForSomebodyElsesFolderWaitForThePersonOverAStop() {
-        val shared = server.folder(server.graceRoot, "Shared")
-        server.shareWithMe(shared)
-        server.pinGrace()
-        fun listed(to: DriveViewModel) {
-            to.refreshShares()
-            eventually("the share is mounted") { to.state.value.shares?.isNotEmpty() == true }
-            to.refresh(shared)
-            eventually("the share is listed") { to.state.value.folders[shared] != null }
-        }
-        listed(model)
+        val shared = graces()
         server.extraRoutes = { method, path, _, _ -> if (method == "POST" && path == listOf("drive", "uploads")) 500 to org.json.JSONObject().put("message", "No.") else null }
         val upload = model.upload(listOf("One.txt", "Two.txt").map { Outgoing(picked(it), it) }, shared)
-        fun rows(of: DriveViewModel) = of.state.value.queued.filter { it.failed && it.retry != null }
-        eventually("both have a row") { upload.isCompleted && rows(model).map { it.name }.sorted() == listOf("One.txt", "Two.txt") }
+        eventually("both have a row") { upload.isCompleted && toRetry() == listOf("One.txt", "Two.txt") }
         assertEquals(emptyList<String>(), queued())
 
         server.extraRoutes = null
         model.viewModelScope.cancel()
         WaitingCopies.forgetClaims()
+        reopened(shared)
+        eventually("both rows are back") { toRetry().size == 2 }
+        assertEquals(2, unsent())
+        assertEquals(0, server.children(shared).size)
+        model.state.value.queued.forEach { it.retry!!() }
+        eventually("both arrived") { namesIn(shared) == listOf("One.txt", "Two.txt") && toRetry().isEmpty() }
+        assertEquals(0, unsent())
+    }
+
+    private fun unsent() = kotlinx.coroutines.runBlocking { model.unsentFiles() }
+    private fun toRetry() = model.state.value.queued.filter { it.failed && it.retry != null }.map { it.name }.sorted()
+    private fun namesIn(folder: String) = server.children(folder).map { server.record(it.id).name }.sorted()
+    private fun begun() = server.requests.count { it.startsWith("POST") && it.endsWith("drive/uploads") }
+
+    /* A folder in Grace's drive, shared with this account, and on screen. */
+    private fun graces(): String = server.folder(server.graceRoot, "Shared").also { shared ->
+        server.shareWithMe(shared)
+        server.pinGrace()
+        listed(shared)
+    }
+
+    private fun listed(shared: String) {
+        model.refreshShares()
+        eventually("the share is mounted") { model.state.value.shares?.isNotEmpty() == true }
+        model.refresh(shared)
+        eventually("the share is listed") { model.state.value.folders[shared] != null }
+    }
+
+    /* The app's screen again, in the same process: what the one before still holds stays held. */
+    private fun reopened(shared: String) {
         model = DriveViewModel(app)
         eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
         model.loadRoot()
-        listed(model)
-        eventually("both rows are back") { rows(model).size == 2 }
-        assertEquals(2, kotlinx.coroutines.runBlocking { model.unsentFiles() })
-        assertEquals(0, server.children(shared).size)
-        rows(model).forEach { it.retry!!() }
-        eventually("both arrived") { server.children(shared).map { server.record(it.id).name }.sorted() == listOf("One.txt", "Two.txt") && rows(model).isEmpty() }
-        assertEquals(0, kotlinx.coroutines.runBlocking { model.unsentFiles() })
+        listed(shared)
+    }
+
+    /*
+     * One pick for two folders of Grace's drive. While the second folder's file is copied, this phone lets go of the rows it
+     * knew (a key change does that). Fails if the first folder's file is sent before the second's is kept, for then a stop
+     * loses that one, or if the second goes looking for its folder in this person's own drive.
+     */
+    @Test
+    fun everyFolderOfAPickIsKeptBeforeTheFirstFileIsSent() {
+        val shared = graces()
+        val inner = listOf("Lisbon", "Porto").map { server.folder(shared, it) }
+        model.refresh(shared)
+        eventually("both are there") { model.state.value.folders[shared]?.size == 2 }
+        inner.forEach { model.refresh(it) }
+        eventually("both listed") { inner.all { model.state.value.folders[it] != null } }
+        var early = -1
+        fun soon(check: () -> Boolean) { val until = System.currentTimeMillis() + 1_500; while (!check() && System.currentTimeMillis() < until) Thread.sleep(20) }
+        val pick = Pick(model.currentVault).apply { hold() }
+        val files = listOf(picked("One.txt") to "One.txt", picked("Two.txt") {
+            soon { copies().isNotEmpty() }
+            soon { begun() > 0 }
+            early = begun()
+            model.currentVault!!.nodes.forgetRows()
+        } to "Two.txt")
+        model.uploadAnswered(inner.zip(files) { folder, (uri, name) -> DriveViewModel.Clash(uri, name, folder, "", null, pick) to (Conflict.KEEP_BOTH to name) })
+        eventually("both arrived") { inner.map(::namesIn) == listOf(listOf("One.txt"), listOf("Two.txt")) }
+        assertEquals(0, early)
+    }
+
+    /*
+     * The screen goes while the server is asked about the first of two files, and comes back before it says no. Fails if the new
+     * screen shows neither, or only the one that was asked about.
+     */
+    @Test
+    fun whatStopsOnAScreenThatWentHasItsRowOnTheNextOne() {
+        val shared = graces()
+        val asked = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        server.beforeAnswer = { method, path -> if (method == "POST" && path == "drive/uploads") { asked.countDown(); answer.await(20, TimeUnit.SECONDS) } }
+        server.extraRoutes = { method, path, _, _ -> if (method == "POST" && path == listOf("drive", "uploads")) 500 to org.json.JSONObject().put("message", "No.") else null }
+        model.upload(listOf("One.txt", "Two.txt").map { Outgoing(picked(it), it) }, shared)
+        eventually("asked") { asked.count == 0L }
+        model.viewModelScope.cancel()
+        reopened(shared)
+        assertEquals("still under way", emptyList<String>(), toRetry())
+        answer.countDown()
+        eventually("both have a row") { toRetry() == listOf("One.txt", "Two.txt") }
+    }
+
+    /*
+     * The screen goes in the very moment the queue takes a photo in for Grace's folder, and again as its Retry takes it back.
+     * Fails if the next screen has no row for it: nobody would send it until the app starts afresh.
+     */
+    @Test
+    fun aScreenThatGoesAsTheQueueHandsOverLosesNothing() {
+        val shared = graces()
+        val photo = taken("Photo 1.jpg")
+        fun goesDuring(step: String, start: () -> Unit) {
+            val (busy, go) = CountDownLatch(1) to CountDownLatch(1)
+            // What both steps wait for.
+            val holder = kotlin.concurrent.thread { Reservations.whileAccount(Reservations.generation) { busy.countDown(); go.await(20, TimeUnit.SECONDS) } }
+            busy.await()
+            start()
+            // The press alone gets it there. The main thread stands still meanwhile: what else it has to do may want the same lock.
+            fun there() = Thread.getAllStackTraces().any { (thread, trace) -> thread.state == Thread.State.BLOCKED && trace.any { it.methodName == step } }
+            val until = System.currentTimeMillis() + 10_000
+            while (!there() && System.currentTimeMillis() < until) Thread.sleep(20)
+            assertTrue("in $step", there())
+            val old = model.viewModelScope
+            old.cancel()
+            go.countDown()
+            holder.join()
+            eventually("over") { old.coroutineContext[kotlinx.coroutines.Job]!!.isCompleted }
+            reopened(shared)
+            eventually("its row, after $step") { toRetry() == listOf("Photo 1.jpg") }
+        }
+        goesDuring("takeIn") { model.uploadTaken(photo, shared) }
+        goesDuring("takeHeld") { model.state.value.queued.single().retry!!() }
+        assertEquals(0 to 1, begun() to unsent())
+        model.state.value.queued.single().retry!!()
+        eventually("arrived") { namesIn(shared) == listOf("Photo 1.jpg") }
     }
 }
 
