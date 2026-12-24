@@ -1244,15 +1244,42 @@ extension Vault {
     }
 
     /* One part's sealed bytes: the chunk's ciphertext, and on the last the thumbnail trailer. */
-    private func sealPart(_ begun: Begun, index: UInt64, from reader: PlainReader, thumbnail: Data?) async throws -> Data {
-        let length = chunkLength(plaintextSize: begun.plaintextSize, index: index)
-        let plaintext = try await reader.read(at: index * begun.chunkBytes, length: length)
+    private func sealPart(_ content: Content, of chunks: (count: UInt64, bytes: UInt64), index: UInt64, from reader: PlainReader, thumbnail: Data?) async throws -> Data {
+        let length = chunkLength(plaintextSize: content.plaintextSize, index: index)
+        let plaintext = try await reader.read(at: index * chunks.bytes, length: length)
         if UInt64(plaintext.count) != length { throw DriveAPIError.server(500, "The file changed while uploading.") }
-        var sealed = try chunkEncrypt(content: begun.content, index: index, plaintext: plaintext)
-        if index == begun.chunkCount - 1, let thumbnail, begun.content.thumbnailBytes > 0 {
-            sealed.append(try thumbnailEncrypt(content: begun.content, thumbnail: thumbnail))
+        var sealed = try chunkEncrypt(content: content, index: index, plaintext: plaintext)
+        if index == chunks.count - 1, let thumbnail, content.thumbnailBytes > 0 {
+            sealed.append(try thumbnailEncrypt(content: content, thumbnail: thumbnail))
         }
         return sealed
+    }
+
+    /*
+     * Seals the file at `url` into `directory`, a `part-N` each, and answers the address of every one. `fingerprint`: the hash of
+     * the bytes its record speaks of; others are SourceChanged. Outside the write's turn, for it is long.
+     */
+    func sealParts(of url: URL, fingerprint: String?, as content: Content, chunks: (count: UInt64, bytes: UInt64), thumbnail: Data?, into directory: URL,
+                   uploadId: String, urls begun: [Int: String]) async throws -> [Int: String] {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let handle = try PlainReader(.file(url))
+        defer { handle.close() }
+        var urls = begun
+        try await outsideWriteTurn {
+            for index in 0 ..< chunks.count {
+                try Task.checkCancellation()
+                let sealed = try await sealPart(content, of: chunks, index: index, from: handle, thumbnail: thumbnail)
+                try sealed.write(to: directory.appendingPathComponent("part-\(index + 1)"), options: .atomic)
+            }
+            if let fingerprint, handle.fingerprint != fingerprint { throw SourceChanged() }
+            var from = urls.count + 1
+            while from <= Int(chunks.count) {
+                let more = try await api.partUrls(uploadId: uploadId, workspaceId: content.workspaceId, from: from, count: 64)
+                for part in more.parts { urls[part.partNumber] = part.url }
+                from += max(more.parts.count, 1)
+            }
+        }
+        return urls
     }
 
     /* Completes on the server with every part's ETag; a replacement's metadata is sealed again with its new size and date. */
@@ -1424,7 +1451,7 @@ extension Vault {
                 guard let part = urls[partNumber], let url = URL(string: part.url) else {
                     throw DriveAPIError.server(500, "No URL for part \(partNumber)")
                 }
-                let sealed = try await sealPart(begun, index: index, from: handle, thumbnail: thumbnail)
+                let sealed = try await sealPart(begun.content, of: (begun.chunkCount, begun.chunkBytes), index: index, from: handle, thumbnail: thumbnail)
                 // A part the network dropped is sent again; an expired address is fetched fresh first.
                 var partURL = url
                 let etag = try await Resumable.run(onExpired: {
@@ -1761,33 +1788,15 @@ extension Vault {
         let begun = try await begin(source: .file(fileURL), photo: photo, name: name, mime: mime, parentId: parentId, replacing: replacing,
                                     thumbnailBytes: UInt32(thumbnail?.count ?? 0), signing: (.own, .own), waited: waited)
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let handle = try PlainReader(.file(fileURL))
-            defer { handle.close() }
-            // Sealed to disk under the upload's own content key, with the parts' addresses, outside the write's turn.
-            var urls = begun.urls
-            try await outsideWriteTurn {
-                for index in 0 ..< begun.chunkCount {
-                    try Task.checkCancellation()
-                    let sealed = try await sealPart(begun, index: index, from: handle, thumbnail: thumbnail)
-                    try sealed.write(to: directory.appendingPathComponent("part-\(index + 1)"), options: .atomic)
-                }
-                if let read = photo.fingerprint, handle.fingerprint != read { throw SourceChanged() }
-                if urls.count < Int(begun.chunkCount) {
-                    var from = urls.count + 1
-                    while from <= Int(begun.chunkCount) {
-                        let more = try await api.partUrls(uploadId: begun.uploadId, workspaceId: begun.workspaceId, from: from, count: 64)
-                        for part in more.parts { urls[part.partNumber] = part }
-                        from += max(more.parts.count, 1)
-                    }
-                }
-            }
+            // Sealed to disk under the upload's own content key, with the parts' addresses.
+            let urls = try await sealParts(of: fileURL, fingerprint: photo.fingerprint, as: begun.content, chunks: (begun.chunkCount, begun.chunkBytes),
+                                           thumbnail: thumbnail, into: directory, uploadId: begun.uploadId, urls: begun.urls.mapValues(\.url))
             return SealedUpload(
                 uploadId: begun.uploadId, workspaceId: begun.workspaceId, nodeId: begun.nodeId, parentId: begun.parentId,
                 partCount: Int(begun.chunkCount), replacing: begun.replacing,
                 name: begun.final.name, mime: begun.final.mime, size: begun.final.size, modified: begun.final.modified,
                 attributes: begun.final.attributes.isEmpty ? nil : begun.final.attributes,
-                urls: urls.mapValues(\.url), landing: begun.landing, family: WriteIntent.decision(begun.workspaceId),
+                urls: urls, landing: begun.landing, family: WriteIntent.decision(begun.workspaceId),
                 expiresAt: begun.expiresAt
             )
         } catch {

@@ -485,6 +485,10 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 
 `HushOSKit/Photos/PhotoFinder.swift` decides it with the core's rules (docs/photos-design.md 3.5; Android's `PhotoFinder.kt` is its twin). Nothing calls it yet. Its list of what this phone sent is in the mirror's `photos_*` tables, over a connection of its own (`Vault.photoStore`), so the reading of a large photo never holds up the vault; every write to them goes through the session's gate (`Vault.copyGate`). Fingerprints are kept there only under a random key made on this phone, in its Keychain. That key names its account and is made only while the account is signed in, under the wipe's own lock. What a file holds is kept by its version (`photos_read`), when it is read, sent or found: never taken from the photo's own row, which goes on to other bytes. Files read to compare them go through `Vault.readThrough` and are never written to disk. `Vault.photoTree` is the one place that says what a folder has: nil unless it was brought up to date now and is whole by this vault's own keys. Rows that didn't open, or wait for a folder that never came, are in its `shut`, and a photo of about their length isn't sent (`PhotoFound.mayBeThere`): never leave such a row out in silence.
 
+### Sending photos in batches
+
+`Vault+BackupUploads.swift` begins up to 50 at once, seals each one's bytes to disk for the system to send, and finishes up to 50 at once (docs/photos-design.md 3.3 and 3.9; Android's twin is `BackupUploads.kt`). Nothing calls it yet. Only through `uploads/begin-batch` and `complete-batch`: they alone hold an upload to who the person agreed may open the folder. A server without them gets no photo, and the single routes are never tried instead. What the server says of a file is read by the core (`backupNotBegun`, `backupNotLanded`): an upload it kept is finished later as it is and never let go of, and an answer that didn't come gives up no byte. `BackupUpload` is what a list on disk may hold: no key, no name.
+
 ## Sync, sharing state and Info
 
 ### Signalling Files
