@@ -131,8 +131,11 @@ export async function enqueueDropped(
         }
         return names;
     };
-    const free: EnqueueInput[] = [];
-    const collisions: { input: EnqueueInput & { name: string }; replaces: DriveNode }[] = [];
+    const free: (EnqueueInput & { file: File })[] = [];
+    const collisions: {
+        input: EnqueueInput & { file: File; name: string };
+        replaces: DriveNode;
+    }[] = [];
     for (const entry of files) {
         const parent = parents.get(entry.path.join('/')) ?? folder;
         const input = { file: entry.file, parent, handle: entry.handle, name: entry.name };
@@ -148,7 +151,12 @@ export async function enqueueDropped(
         taken.add(name);
         free.push({ ...input, name });
     }
-    const ids = transfers.enqueue(free, from);
+    const queued: File[] = [];
+    const enqueue = (inputs: (EnqueueInput & { file: File })[]) => {
+        transfers.enqueue(inputs, from);
+        queued.push(...inputs.map(({ file }) => file));
+    };
+    enqueue(free);
     // A file in someone else's drive may be this person's only to view, in a folder they may add to.
     const viewOnly = new Set<DriveNode>();
     for (const parent of new Set(collisions.map(({ input }) => input.parent))) {
@@ -189,16 +197,16 @@ export async function enqueueDropped(
             // A new version goes under the file's own key: one a key change has not reached
             // waits in the queue too.
             refuseUnlessWaiting(replaces);
-            ids.push(...transfers.enqueue([{ ...input, replaces }], from));
+            enqueue([{ ...input, replaces }]);
             continue;
         }
         // A standing "keep both" names each later file itself; a chosen name applies once.
         const name = decision.all ? names.next(input.name) : decision.name;
         names.hold(name);
         taken.add(name);
-        ids.push(...transfers.enqueue([{ ...input, name }], from));
+        enqueue([{ ...input, name }]);
     }
-    return ids;
+    return queued;
 }
 
 /* A refusal that is not only a key change on its way (which the queue waits out) stops the drop. */

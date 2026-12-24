@@ -629,6 +629,20 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 - Its look at the backup record (`Backup.folders`) notes nothing: that another device started the record again is said once, to whoever checks it.
 - Nothing is done with a photo on the index's word: an action asks the vault for the row.
 
+### The photos' index
+
+- `PhotoKeeper` (`data/photos/`) keeps this account's photos in step with the tree for Photos to draw from: the core's `PhotoIndex`, one for a space (docs/photos-design.md 4.2). The iPhone's twin is HushOSKit's `Photos/PhotoKeeper.swift`, the web's `packages/drive/src/photos.ts`. What a photo is, its order and its sections are the core's; never decide them here.
+- `PhotosHolder` (`ui/photos/`, held by `DriveViewModel`) starts it with a vault and stops it with it, and only where the server has Photos switched on (`/capabilities`, remembered in the mirror's documents for a start without a network). Switched off, nothing of it is kept.
+- The catalogue's rows tell it what changed (`NodeCache.onOwnRow`, `PhotoNews`), and it asks a few hundred at a time (`VaultPhotos.kt`). A folder that moved, was trashed or went is news of the whole tree, since no row below it changes; a folder read anew where it was is none.
+- A walk of the whole tree ends (`walkEnds`, which drops what it didn't name) only if the catalogue could answer all through it.
+- It is kept sealed in `noBackupFilesDir/photo-index/<space>` (`PhotoFile`), at most every ten seconds and as the app leaves the screen: what was read before a walk ended counts too, since every start walks the whole tree again. A file that can't be read just now is tried again, never replaced: only a missing one begins an empty index. `PhotoFile.letGo` (a wipe, a refused drive, Photos switched off) deletes it, and whatever read it before writes nothing behind that.
+- Nothing is done with a photo on the index's word: an action asks the vault for the row.
+- The page (`ui/photos/`) has its tab only where Photos is switched on (`PhotosHolder.on`, remembered); Settings moves behind the picture on Home then, so there are never six tabs.
+    - `PhotoGrid` is a `LazyColumn` of lines, not a grid: every line's height comes from the months alone (`PhotoPlaces`, tested), so the date's handle jumps ten years without laying out what lies between.
+    - Put the page back by the photos that were looked at (`stay`), never by its offset: photos come in above them. What comes in while the page moves or a photo is open over it waits.
+    - `PhotoAsks` (tested) decides which picture is fetched, how many at once and when one that failed is due again. `PhotoPictures` holds them decoded, about three screens of them.
+    - `DateHandle` stands at the edge from two screens on. TalkBack has it as a slider that goes a year.
+
 ### Feed cursors
 
 - The app, the provider and the transfer jobs share one mirror, but each `Vault` pulls the feed from its own `catalogueCursor`.

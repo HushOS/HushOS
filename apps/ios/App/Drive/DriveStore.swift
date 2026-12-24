@@ -1178,6 +1178,7 @@ final class DriveStore {
         // a new folder drawn before its answer.
         await settleIncoming()
         await settlePendingFolders()
+        if current(session) { photos.unanswered = touched == nil }
         guard touched != nil, current(session) else { return false }
         Task { await finishOwed() }
         // A tool's new version that landed without its record gets it now. On its own: nothing of the sync waits for it.

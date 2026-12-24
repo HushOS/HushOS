@@ -516,6 +516,22 @@ class PickedNamesTest {
         assertEquals(listOf("Menu.txt") to emptyList<String>(), queued() to notices)
     }
 
+    /* A drawing has no date taken. Fails if someone who adds it on Photos isn't told it isn't there, or someone adding it to a folder is. */
+    @Test
+    fun photosTellsWhatItLeavesOut() {
+        fun add(fromPhotos: Boolean, vararg names: String) {
+            val then = queued().size + names.size
+            model.uploadPicked(names.map { picked(it) }, trips, "Trips", UploadPlace.OWN, fromPhotos) { _, _ -> }
+            eventually("queued") { queued().size == then && model.state.value.transfers.none { it.waiting } }
+        }
+        add(fromPhotos = false, "Plan.png")
+        add(fromPhotos = true, "Beach.jpg")
+        assertEquals(emptyList<String>(), notices)
+        add(fromPhotos = true, "Drawing.png", "Pier.jpg")
+        eventually("told") { notices.isNotEmpty() }
+        assertEquals(listOf("1 photo has no date, so it’ll only show in My files."), notices)
+    }
+
     /*
      * One pick with a free file and two to ask about, in two folders, each name then taken by another device: nothing is said
      * while its questions are open, and one notice counts all three once they are answered. A pick whose questions are

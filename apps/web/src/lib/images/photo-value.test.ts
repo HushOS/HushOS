@@ -6,7 +6,7 @@ import { UNKNOWN_PHOTO } from '@hushos/crypto/photo-details';
 import { describe, expect, it } from 'vitest';
 import Vips from 'wasm-vips';
 import { openBytes, startVips } from './engine';
-import { readPhoto } from './photo-value';
+import { leftOutOfPhotos, leftOutWords, readPhoto } from './photo-value';
 
 /*
  * What a new file's record says of its photo, from real photos: a wrong moment sorts it on another day,
@@ -104,4 +104,28 @@ describe('what both clients’ readers are held to', () => {
         ]);
         expect(said).toEqual({ ...nothing, kind: 'picture', taken, place });
     });
+});
+
+/* Fails if someone who uploads on Photos is told a photo isn't there though it is, or isn't told of one that isn't. */
+it('counts the pictures the Photos page leaves out', async () => {
+    const dated = bytes('edit/details/camera.jpg');
+    const text = new TextEncoder().encode('no picture');
+    const files = [
+        new File([dated], 'camera.jpg', { type: 'image/jpeg' }),
+        // A camera's format stands without a date; a drawing with one does too, whatever it is called.
+        new File([text], 'scan.jpg', { type: 'image/jpeg' }),
+        new File([dated], 'dated.png', { type: 'image/png' }),
+        new File([text], 'drawing.png', { type: 'image/png' }),
+        new File([bytes('edit/location/plain.webp')], 'plain.webp'),
+        new File([text], 'film.mov', { type: 'video/quicktime' }),
+        new File([text], 'notes.txt', { type: 'text/plain' }),
+    ];
+    expect(await leftOutOfPhotos(files)).toBe(2);
+    // Gone from the disk since it was picked: its upload says so, and this neither fails nor counts it.
+    const lost = Object.assign(new File([text], 'lost.png'), {
+        slice: () => {
+            throw new Error('gone');
+        },
+    });
+    expect(leftOutWords(await leftOutOfPhotos([lost]))).toBeNull();
 });

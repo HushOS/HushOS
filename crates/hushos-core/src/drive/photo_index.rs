@@ -398,6 +398,26 @@ fn is_cameras(name: &str, mime: &str) -> bool {
         || (parts.next() == Some("image") && listed(CAMERA_TYPES, parts.next().unwrap_or_default()))
 }
 
+/// Whether a file on its way up won't be among the photos (`said`: what its bytes say, [`crate::photo_read`]): a
+/// picture without a date taken, in no format a camera writes. Someone who adds it from Photos is told.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn photo_left_out(name: String, mime: Option<String>, said: PhotoDetails) -> bool {
+    let dated = !matches!(said.taken, PhotoTaken::Unknown | PhotoTaken::None);
+    said.kind == PhotoKind::Picture
+        && !dated
+        && !is_cameras(&name, &mime.unwrap_or_default().to_lowercase())
+}
+
+/// That, of everything one upload from Photos added; `None` where nothing was left out.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn photos_left_out(count: u32) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some("1 photo has no date, so it’ll only show in My files.".into()),
+        _ => Some(format!("{count} photos have no date, so they’ll only show in My files.")),
+    }
+}
+
 impl Row {
     /* `None` for what is neither a picture nor a video. */
     fn of(row: &PhotoRow, walk: u32) -> CoreResult<(Id, Option<Self>)> {

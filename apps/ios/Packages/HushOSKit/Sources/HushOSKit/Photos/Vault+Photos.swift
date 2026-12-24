@@ -132,6 +132,38 @@ extension Vault {
     /* Everything the tree has: walked a few hundred at a time (`photoRows`). Nil while it can't be told. */
     func photoFiles(life: UInt64) -> [String]? { photoFeed(life)?.all(standing: .live) }
 
+    /* The photos on the screen, by id: their rows are opened before the rest, while this phone's copy is still opening. */
+    public func wantPhotos(_ ids: [String]) {
+        guard catalogueState != .ready else { return }
+        feedClient?.wantRows(ids: ids)
+        openWanted = true
+    }
+
+    /*
+     * A photo's own row, for whatever is done with it: its picture, opening it. The index is only a copy, so it is the tree that
+     * says whether it is still there. `unread`: its row isn't open yet, and it may be asked for again.
+     */
+    public enum PhotoRowNow: Sendable { case there(Opened), gone, unread }
+
+    public func photo(_ id: String) async -> PhotoRowNow {
+        if let item = await whileOpening({ livePhoto(id) }) { return .there(item) }
+        guard let feed = catalogueFeed else { return .unread }
+        return switch standing(id, in: feed) {
+        case .there(let item): .there(item)
+        case .gone: .gone
+        case .unread: .unread
+        }
+    }
+
+    /* Those of `ids` whose rows are here, in their order: the photos on either side of one that is opened. */
+    public func photos(_ ids: [String]) -> [Opened] { ids.compactMap { livePhoto($0) } }
+
+    /* Its row, unless it or a folder above it is in the Trash. */
+    private func livePhoto(_ id: String) -> Opened? {
+        guard let item = own(id), item.node.trashedAt == nil, let place = feedClient?.place(id: id), place.standing == .live else { return nil }
+        return item
+    }
+
     /* As `ids` stand now: the files among them, and what isn't there to be seen any more. A row that waits to be opened is neither, and `away` says there was one. */
     func photoRows(_ ids: [String], life: UInt64) -> (rows: [PhotoRow], gone: [String], away: Bool)? {
         guard let feed = photoFeed(life) else { return nil }

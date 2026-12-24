@@ -1,5 +1,6 @@
 import type { PhotoDetails, PhotoSpot, PhotoTaken } from '@hushos/crypto/photo-details';
 import { UNKNOWN_PHOTO } from '@hushos/crypto/photo-details';
+import { needsDate } from '@hushos/crypto/photo-index';
 import type { ReadPhoto } from '@hushos/drive/transfers';
 import { extensionOf, previewKindOf } from '@/lib/viewers/previews';
 import type { PhotoInfo } from './photo-info';
@@ -23,6 +24,35 @@ export const readPhoto: ReadPhoto = async ({ name, type }, bytes) => {
     });
     return { ...nothing, kind, taken: takenOf(info), place: placeOf(info) };
 };
+
+/*
+ * How many of the files just uploaded the Photos page won't have: pictures without a date taken, in no format a camera writes
+ * (packages/crypto/src/drive/photo-index.ts).
+ */
+export async function leftOutOfPhotos(files: readonly File[]) {
+    let count = 0;
+    for (const file of files) {
+        if (kindOf(file.name, file.type) !== 'picture' || !needsDate(file.name, file.type))
+            continue;
+        const { readPhotoInfo } = await import('./photo-info');
+        // A file that can't be read fails its upload, which says so.
+        const info = await readPhotoInfo({
+            size: file.size,
+            read: async (offset, length) =>
+                new Uint8Array(await file.slice(offset, offset + length).arrayBuffer()),
+        }).catch(() => null);
+        if (info && takenOf(info).state === 'unknown') count++;
+    }
+    return count;
+}
+
+/* That, in words; null where nothing was left out. The phones': photos_left_out in crates/hushos-core. */
+export function leftOutWords(count: number) {
+    if (!count) return null;
+    return count === 1
+        ? '1 photo has no date, so it’ll only show in My files.'
+        : `${count} photos have no date, so they’ll only show in My files.`;
+}
 
 /*
  * What browsers give no type for, some or all of them, and the viewer can't always show: a picture or a

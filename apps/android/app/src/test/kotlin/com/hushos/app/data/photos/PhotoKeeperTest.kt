@@ -13,6 +13,7 @@ import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.vault.BackupSent
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.ui.photos.PhotosHolder
 import com.hushos.core.BackupChange
 import com.hushos.core.BackupPlace
 import com.hushos.core.BackupRow
@@ -53,6 +54,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.time.ZoneOffset
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -604,6 +606,30 @@ class PhotoKeeperTest {
         assertNull(kept())
     }
 
+    /* The same on the page. Fails if a drive's photos stay on the screen once the server refused it. */
+    @Test
+    fun aRefusedDrivesPhotosArentDrawnAnyMore() {
+        val one = picture("one.jpg", a, noon)
+        val vault = start()
+        vault.photosAreOn()
+        vault.buildCatalogue()
+        val main = Dispatchers.Default.limitedParallelism(1)
+        val page = PhotosHolder(context, CoroutineScope(scope.coroutineContext + main))
+        runBlocking(main) { page.follow(vault) }
+        val drawn = eventually({ it == listOf(one) }) {
+            runBlocking(main) {
+                page.keeper?.let { page.draw(it, ZoneOffset.UTC) }
+                page.drawn = page.now
+                page.drawn?.ids(0, 9)
+            }
+        }
+        assertEquals(listOf(one), drawn)
+        refuse()
+        assertNotNull(runCatching { vault.sync() }.exceptionOrNull())
+        assertNull(eventually({ it == null }) { page.drawn })
+        assertEquals(0, page.now?.count ?: 0)
+    }
+
     /*
      * The Files app hears the refusal while the app's tree is open: it is of a drive that is gone. Fails if its photos are read from that
      * tree again and written back. Served again, the drive is read anew.
@@ -702,9 +728,8 @@ class PhotoKeeperTest {
         assertNull(Mirror.shared(context).document("workspace:${server.userId}"))
     }
 
-    /* The photos are there while the server hasn't answered yet, however long it takes. */
-    @Test
-    fun whatWasKeptIsThereWhileTheServerIsStillAsked() {
+    /* `look` while the server is still asked whether it has Photos, by `ask`, after a start that kept one photo. */
+    private fun stillAsked(ask: (Vault) -> Unit, look: (Vault) -> List<String>?) {
         val one = picture("one.jpg", a, noon)
         lastStart(one)
         val vault = start()
@@ -715,12 +740,29 @@ class PhotoKeeperTest {
             if (path.lastOrNull() == "capabilities") answer.await(20, TimeUnit.SECONDS)
             other(method, path, query, body)
         }
-        val asking = Thread { runCatching { vault.keepPhotos(scope) } }.apply { start() }
+        val asking = Thread { runCatching { ask(vault) } }.apply { start() }
         try {
-            assertEquals(listOf(one), eventually({ it == listOf(one) }) { vault.photoKeeper?.let(::ids) })
+            assertEquals(listOf(one), eventually({ it == listOf(one) }) { look(vault) })
         } finally {
             answer.countDown()
             asking.join()
+        }
+    }
+
+    /* The photos are there while the server hasn't answered yet, however long it takes. */
+    @Test
+    fun whatWasKeptIsThereWhileTheServerIsStillAsked() = stillAsked({ it.keepPhotos(scope) }) { it.photoKeeper?.let(::ids) }
+
+    /* The same on the page, with its tab. Fails if a slow server leaves it empty. */
+    @Test
+    fun whatWasKeptIsDrawnWhileTheServerIsStillAsked() {
+        val main = Dispatchers.Default.limitedParallelism(1)
+        val page = PhotosHolder(context, CoroutineScope(scope.coroutineContext + main))
+        stillAsked({ runBlocking(main) { page.follow(it) } }) {
+            runBlocking(main) {
+                page.keeper?.let { page.draw(it, ZoneOffset.UTC) }
+                page.now?.ids(0, 9).takeIf { page.on }
+            }
         }
     }
 

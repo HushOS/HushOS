@@ -65,6 +65,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -87,7 +89,10 @@ import com.hushos.app.ui.SearchPill
 import com.hushos.app.ui.SkeletonRows
 import com.hushos.app.ui.TagDot
 import com.hushos.app.ui.account.ApprovalBanner
+import com.hushos.app.ui.account.SettingsScreen
+import com.hushos.app.ui.openWith
 import com.hushos.app.ui.rememberSavedItem
+import com.hushos.app.ui.sharing.PersonAvatar
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.launch
 
@@ -155,7 +160,7 @@ private fun TypeChips(value: TypeFilter, onChange: (TypeFilter) -> Unit) {
  * Home: the header, the search bar under it; then what is on this phone (once something is), and
  * Recent with the tags under its title (once there is one). Search finds things
  * by kind ("photos"). The + adds into Files, as Files' own does.
- * `screen` is which page of Home is showing: "home", "search", "phone", "tags", or
+ * `screen` is which page of Home is showing: "home", "search", "phone", "tags", "settings", or
  * "folder:<id>" for a folder opened from Recent.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -164,6 +169,8 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
     when {
         screen == "search" -> { SearchScreen(model, state) { go("home") }; return }
         screen == "phone" -> { OnThisPhoneScreen(model, state) { go("home") }; return }
+        // Where Photos has Settings' tab.
+        screen == "settings" -> { SettingsScreen(model, state) { go("home") }; return }
         screen == "tags" -> { TagsScreen(model, state) { go("home") }; return }
         screen.startsWith("folder:") -> {
             val (id, workspace) = folderOfScreen(screen) ?: run { LaunchedEffect(screen) { go("home") }; return }
@@ -225,7 +232,11 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
         floatingActionButton = { if (state.rootId != null) AddButton(fabOpen, { fabOpen = it }, add, paste) },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
-            DestinationBar("Home")
+            DestinationBar("Home") {
+                if (model.photos.on) IconButton(onClick = { go("settings") }, modifier = Modifier.semantics { contentDescription = "Settings" }) {
+                    Box(Modifier.clearAndSetSemantics {}) { PersonAvatar(state.user?.let { it.name.ifEmpty { it.email } }.orEmpty(), state.user?.id.orEmpty()) }
+                }
+            }
             Box(Modifier.padding(bottom = AlpineSpace.S2)) {
                 SearchPill("Search your files", onClick = { go("search") })
             }

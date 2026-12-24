@@ -30,9 +30,12 @@ struct StagedFile: Sendable {
 }
 
 extension View {
-    /* `opened`: the row the folder's screen was opened by, which says whose folder it is. */
-    func uploadFlow(into folderId: String?, opened: Opened? = nil, named folderName: String = "Files", importer: Binding<Bool>, folder: Binding<Bool> = .constant(false), photos: Binding<Bool>, camera: Binding<Bool> = .constant(false), scan: Binding<Bool> = .constant(false)) -> some View {
-        modifier(UploadFlow(folderId: folderId, opened: opened, folderName: folderName, showingImporter: importer, showingFolder: folder, showingPhotos: photos, showingCamera: camera, showingScanner: scan))
+    /*
+     * `opened`: the row the folder's screen was opened by, which says whose folder it is. `fromPhotos`: pressed on Photos, which
+     * won't have every picture: the person is told of those it leaves out.
+     */
+    func uploadFlow(into folderId: String?, opened: Opened? = nil, named folderName: String = "Files", fromPhotos: Bool = false, importer: Binding<Bool>, folder: Binding<Bool> = .constant(false), photos: Binding<Bool>, camera: Binding<Bool> = .constant(false), scan: Binding<Bool> = .constant(false)) -> some View {
+        modifier(UploadFlow(folderId: folderId, opened: opened, folderName: folderName, fromPhotos: fromPhotos, showingImporter: importer, showingFolder: folder, showingPhotos: photos, showingCamera: camera, showingScanner: scan))
     }
 }
 
@@ -41,6 +44,7 @@ private struct UploadFlow: ViewModifier {
     let folderId: String?
     let opened: Opened?
     let folderName: String
+    let fromPhotos: Bool
     @Binding var showingImporter: Bool
     @Binding var showingFolder: Bool
     @Binding var showingPhotos: Bool
@@ -137,33 +141,38 @@ private struct UploadFlow: ViewModifier {
             .onChange(of: photoItems) { _, items in
                 guard !items.isEmpty else { return }
                 photoItems = []
-                // Copying a long video out of Photos takes a while: a row (and the Live Activity, which can
-                // only start while HushOS is on screen) says so from the moment the picker closes.
-                let ticket = store.begin(.upload, items.count == 1 ? "1 file from Photos" : "\(items.count) files from Photos")
-                store.markWaiting(ticket)
-                let session = store.queueSession
-                let place = noted()
-                Task {
-                    var staged: [StagedFile] = []
-                    var full = false
-                    for item in items {
-                        do {
-                            guard let file = try await PickedPhoto.read(item) else { continue }
-                            staged.append(file)
-                            guard session.stands else { break }
-                        } catch {
-                            // Not brought down from iCloud, or no room for it here: counted below, and the rest goes on.
-                            if Self.outOfSpace(error) { full = true }
-                        }
-                    }
-                    let into = await place?.value
-                    store.dismiss(ticket)
-                    // Signed out while a photo was on its way: what came goes, and nobody is told.
-                    guard session.keeps(staged.flatMap(\.copies)) else { return }
-                    if let into { await queue(staged, into: into, in: session) }
-                    sayMissing(items.count - staged.count, of: " from Photos", full: full)
+                queuePhotos(items)
+            }
+    }
+
+    private func queuePhotos(_ items: [PhotosPickerItem]) {
+        // Copying a long video out of Photos takes a while: a row (and the Live Activity, which can
+        // only start while HushOS is on screen) says so from the moment the picker closes.
+        let ticket = store.begin(.upload, items.count == 1 ? "1 file from Photos" : "\(items.count) files from Photos")
+        store.markWaiting(ticket)
+        let session = store.queueSession
+        let place = noted()
+        Task {
+            var staged: [StagedFile] = []
+            var full = false
+            for item in items {
+                do {
+                    guard let file = try await PickedPhoto.read(item) else { continue }
+                    staged.append(file)
+                    guard session.stands else { break }
+                } catch {
+                    // Not brought down from iCloud, or no room for it here: counted below, and the rest goes on.
+                    if Self.outOfSpace(error) { full = true }
                 }
             }
+            let into = await place?.value
+            let leftOut = fromPhotos && into != nil ? await Self.leftOut(staged) : 0
+            store.dismiss(ticket)
+            // Signed out while a photo was on its way: what came goes, and nobody is told.
+            guard session.keeps(staged.flatMap(\.copies)) else { return }
+            if let into { await queue(staged, into: into, in: session) }
+            sayMissing(items.count - staged.count, of: " from Photos", full: full, then: photosLeftOut(count: UInt32(leftOut)))
+        }
     }
 
     /*
@@ -479,6 +488,11 @@ private struct UploadFlow: ViewModifier {
         return StagedFile(url: url, name: name, type: type)
     }
 
+    /* How many of them Photos won't have. */
+    @concurrent nonisolated private static func leftOut(_ files: [StagedFile]) async -> Int {
+        files.count { leftOutOfPhotos($0.url, name: $0.name, mime: $0.type?.preferredMIMEType) }
+    }
+
     /* Whether `error`, or what it came from, is a full phone. */
     nonisolated static func outOfSpace(_ error: Error) -> Bool {
         let error = error as NSError
@@ -488,13 +502,17 @@ private struct UploadFlow: ViewModifier {
     }
 
     /* Picked files that didn't come along, said until it is read: whoever picked them would take them for uploaded. */
-    private func sayMissing(_ count: Int, of source: String = "", full: Bool) {
-        guard count > 0 else { return }
+    private func sayMissing(_ count: Int, of source: String = "", full: Bool, then more: String? = nil) {
+        guard count > 0 else {
+            if let more { store.notify(more) }
+            return
+        }
+        let more = more.map { " " + $0 } ?? ""
         let files = (count == 1 ? "1 file" : "\(count) files") + source
         if full || !CameraPicker.hasRoom {
-            store.notify(count == 1 ? "\(files) wasn’t added. Free up some space, then add it again." : "\(files) weren’t added. Free up some space, then add them again.", untilRead: true)
+            store.notify(count == 1 ? "\(files) wasn’t added. Free up some space, then add it again.\(more)" : "\(files) weren’t added. Free up some space, then add them again.\(more)", untilRead: true)
         } else {
-            store.notify("\(files) couldn’t be read, so \(count == 1 ? "it wasn’t" : "they weren’t") added.", untilRead: true)
+            store.notify("\(files) couldn’t be read, so \(count == 1 ? "it wasn’t" : "they weren’t") added.\(more)", untilRead: true)
         }
     }
 }
