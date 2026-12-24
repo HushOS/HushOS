@@ -1,0 +1,273 @@
+.github/workflows/fuzz.yml
+  s_4677cab5ae2f49::t_014c2b76715dcd 206-207
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_078f68518d9ebd 93,617,936-937
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_4677cab5ae2f49::t_0e6c111d4fec90 4,8,1111-1124,1126,1128,1131,1133,1146,1148
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/AreaIndex.kt
+  s_4677cab5ae2f49::t_2a7f2de994ee9b 276,306,314
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_36cedad840a5fc 98-108,168-171,173,175,177-179,181-191,231-232,234-236,241-243,245-253,255-261,277,315-322,426-429,440,469,824,833-847,849,866,1009,1013-1014,1058
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/FamilyMirror.kt
+  s_4677cab5ae2f49::t_7be442a2a22117 20,105-112
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/NodeCache.kt
+  s_4677cab5ae2f49::t_063bd39fb910f2 68,159-161
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Sealed.kt
+  s_4677cab5ae2f49::t_ed974d86156c15 1-118
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/UploadBatches.kt
+  s_4677cab5ae2f49::t_1992d0e4699c79 1-74
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySessions.kt
+  s_4677cab5ae2f49::t_c2c274475bbecd 69-75
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_d4128236382df5 3-4,1052,1057,1261-1263,1272-1273
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/GroupsApi.kt
+  s_4677cab5ae2f49::t_4ef88daf8db8e6 376,378-379,562-564
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoFinder.kt
+  s_4677cab5ae2f49::t_8588ac1835a029 3-5,21,161,210-213,333-339,378-388,485,489
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoList.kt
+  s_4677cab5ae2f49::t_7da387486e7488 10,18,158-170,193-197,208,211
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/Compress.kt
+  s_4677cab5ae2f49::t_563a18669cd471 136-137
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/Reservations.kt
+  s_4677cab5ae2f49::t_adbb953b62a0e4 4,240-243,245-250
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/SaveRuns.kt
+  s_4677cab5ae2f49::t_6e512f7f79f5d6 1806-1807
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/Integrity.kt
+  s_4677cab5ae2f49::t_47458bd45fc678 139-140,144,168-171
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/BackupUploads.kt
+  s_4677cab5ae2f49::t_05f7ed6d701093 1-443
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Batch.kt
+  s_4677cab5ae2f49::t_e2c486c7282cde 3-5,60-78,193
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Kept.kt
+  s_4677cab5ae2f49::t_545f83fa9eba7a 3,597
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Rotation.kt
+  s_4677cab5ae2f49::t_c4b1b3c1ab62da 3,451-452
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_de1e312e59ab4b 4-11,234-236,338,490-493,1923,2112-2113,2115,2117-2122,2125-2126,2799-2800,2812-2813,2819,2846,2875-2888,2937,3001,3117,3479-3481,3606-3644,3657-3659,3672-3673,3684-3685,3727,3736-3737,3779,3985-3986,3991,4253,4280,4327,4429-4430,4500-4534,4589
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultFamilies.kt
+  s_4677cab5ae2f49::t_21fcbe36674fc9 3,62-64,830-831
+apps/android/app/src/main/kotlin/com/hushos/app/files/HushOSDocumentsProvider.kt
+  s_4677cab5ae2f49::t_dcf396469f3d7a 31,172-175,258,275,293,310,403
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_3445d17913bf06 88,807,1195,1549,1666,3534-3550,3552-3554,3566-3570,3573-3580,3798,4172
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_4677cab5ae2f49::t_53b3836b88451d 851-852,866-867,888
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ReadBack.kt
+  s_4677cab5ae2f49::t_0f8ff54335cd51 1-79
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageEditor.kt
+  s_4677cab5ae2f49::t_36ca432e1598aa 108,752-753
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageViewer.kt
+  s_4677cab5ae2f49::t_b40a63aa053f7d 540-541
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/TextEditor.kt
+  s_4677cab5ae2f49::t_3b9577ea6f33ec 86,782-783,1218-1219
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_d4f090233f2b37 978-1072,1358-1359,1373
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/AreaIndexTest.kt
+  s_4677cab5ae2f49::t_5b317c806bcff4 532-556
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/DeviceFirstTest.kt
+  s_4677cab5ae2f49::t_ebfb678328b32e 22,849,1377-1414
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/KeptRowsTest.kt
+  s_4677cab5ae2f49::t_ae4e477718bd0e 1-345
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/SessionCallsTest.kt
+  s_4677cab5ae2f49::t_829d47336afc34 1-60
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/cutoff/Handler.kt
+  s_4677cab5ae2f49::t_d09a023f43118d 1-33
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyUploadsTest.kt
+  s_4677cab5ae2f49::t_24d5f9c3ba92bf 383-385,387
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunTest.kt
+  s_4677cab5ae2f49::t_7a8b661131df83 2647
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/UploadWorkerTest.kt
+  s_4677cab5ae2f49::t_d6293ddaedce43 141-178
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/BackupUploadsTest.kt
+  s_4677cab5ae2f49::t_c6918e39c8da83 1-765
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/ResealTest.kt
+  s_4677cab5ae2f49::t_04a698e9affd9f 94-95,116
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/ReadBackTest.kt
+  s_4677cab5ae2f49::t_c70966dd0d3a8d 1-79
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_1df316de6a6923 102-106,509-512
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_538057e1db7af3 89-91,396
+apps/ios/App/HushOSApp.swift
+  s_4677cab5ae2f49::t_bee7dee866b51b 7-8
+apps/ios/Files/FileProviderExtension.swift
+  s_4677cab5ae2f49::t_e9d4d29f4cb424 91,122-123
+apps/ios/FilesUI/FileProviderUIController.swift
+  s_4677cab5ae2f49::t_d0e5372dea9b1a 27-28,37-38
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/AccountStore.swift
+  s_4677cab5ae2f49::t_51c3e940839d3d 59-63,127
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/AccountWipe.swift
+  s_4677cab5ae2f49::t_bdd83f307504a3 17-20
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/NewInstallation.swift
+  s_4677cab5ae2f49::t_170b60b329503d 1-74
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/SessionVerdict.swift
+  s_4677cab5ae2f49::t_ea5e78b05e6b25 77,82,84-86,149
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_38db0667645f76 708-709,712
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Shares.swift
+  s_4677cab5ae2f49::t_4071f2e54aaaaa 149-152,154-155,161-162,166
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/UploadBatches.swift
+  s_4677cab5ae2f49::t_82818c6b99babb 1-106
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+BackupUploads.swift
+  s_4677cab5ae2f49::t_3c3f6645bc709a 1-427
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Identity.swift
+  s_4677cab5ae2f49::t_4f77ac6a40cc36 11
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_9df9160fbf6d45 1247-1249,1251-1253,1258-1284,1456,1795-1797,1803
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_7cf431998665d9 188-189
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/IdentityUpgradeTests.swift
+  s_4677cab5ae2f49::t_06662a5975b062 69-86,341-348
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/NewInstallationTests.swift
+  s_4677cab5ae2f49::t_8480ab0a88c1d7 1-285
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/BackupUploadsTests.swift
+  s_4677cab5ae2f49::t_aa80407c365972 1-638
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/BatchRoutes.swift
+  s_4677cab5ae2f49::t_6be500f5d754f7 1-128
+apps/ios/Share/SaveModel.swift
+  s_4677cab5ae2f49::t_931b157aed1cc2 48,57-58,60
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_52d80b802cbf3e 74,105-107,254-263
+crates/hushos-core/fixtures/past-cases.json
+  s_4677cab5ae2f49::t_4a2152d4325d01 1-8797
+crates/hushos-core/fixtures/past-cases.md
+  s_4677cab5ae2f49::t_420d35bcfcf46a 1-50
+crates/hushos-core/fixtures/replaced-cases.json
+  s_4677cab5ae2f49::t_584280e93bcb78 153,185,5236-8748
+crates/hushos-core/fixtures/replaced-cases.md
+  s_4677cab5ae2f49::t_c0b9988621775b 16,24,32-36,47-48
+crates/hushos-core/fuzz/Cargo.toml
+  s_4677cab5ae2f49::t_7e9617f86e8bc4 233-246
+crates/hushos-core/fuzz/fuzz_targets/past.rs
+  s_4677cab5ae2f49::t_e9e3254abdfc4c 1-3
+crates/hushos-core/fuzz/fuzz_targets/ring.rs
+  s_4677cab5ae2f49::t_892304a488656e 1-3
+crates/hushos-core/fuzz/src/targets.rs
+  s_4677cab5ae2f49::t_9d29c56f362979 45-46,74-75,1941-1987,2924-2938
+crates/hushos-core/src/drive.rs
+  s_4677cab5ae2f49::t_9ff3f24b143278 8-9,25-27,34
+crates/hushos-core/src/drive/backup_send.rs
+  s_4677cab5ae2f49::t_f8bb5052ed20d8 1-184
+crates/hushos-core/src/drive/backup_waiting.rs
+  s_4677cab5ae2f49::t_ad798efbdeb3c7 1-189
+crates/hushos-core/src/drive/history.rs
+  s_4677cab5ae2f49::t_e7a15b13ebd3bd 20-21,36-45,197-232
+crates/hushos-core/src/drive/kept.rs
+  s_4677cab5ae2f49::t_c0e60a38825716 20,1037-1056
+crates/hushos-core/src/drive/past.rs
+  s_4677cab5ae2f49::t_fe0897a9bc4ba8 1-749
+crates/hushos-core/src/drive/past_cases.rs
+  s_4677cab5ae2f49::t_8780ada90bef5c 1-305
+crates/hushos-core/src/drive/replaced.rs
+  s_4677cab5ae2f49::t_7caa2e13fec5dd 24-25,43-44,47-49,55,60-67,81,109-110,127,141,160-161,221-223,252-257,320-323,340-342,354,367,419,427-429,498-520,532,534,543-549,553,556,558-564,577,591,599,603,609-610,612,620,637,651-656,660,669-670,699,705-706,711-713,809
+crates/hushos-core/src/drive/ring.rs
+  s_4677cab5ae2f49::t_4a11a46ac889c1 1-1155
+crates/hushos-core/src/drive/walk_looks.rs
+  s_4677cab5ae2f49::t_96135c04a8a5c4 573,831,965-966
+crates/hushos-core/src/groups/area_ledger.rs
+  s_4677cab5ae2f49::t_081e0eed4874a9 56,64-65,70-71,443-444,933,1510-1519,2018,2232-2304,2746-2749,2751,2755,2767-2778,2795-2796,2798,2815-2816,3602,4634
+crates/hushos-core/src/groups/area_ledger/tests/past.rs
+  s_4677cab5ae2f49::t_fa6bbac91f75f9 1-708
+crates/hushos-core/src/groups/group_verdicts.rs
+  s_4677cab5ae2f49::t_7f51c651def164 17,20-21,23,151-199,358-390
+crates/hushos-core/src/groups/replaced_look.rs
+  s_4677cab5ae2f49::t_2f55a88718aee2 20,25,29-31,34-36,105,107-110,231-234,297-312,393,454-455,472,486,516-525,544-545,652-663,734,749-769
+crates/hushos-core/src/groups/roster_calls/removal.rs
+  s_4677cab5ae2f49::t_957e6c8a1a3f34 762
+crates/hushos-core/src/groups/roster_calls/tests.rs
+  s_4677cab5ae2f49::t_88d9220e77aad3 1709
+crates/hushos-core/src/groups/rotation_records.rs
+  s_4677cab5ae2f49::t_f558e289d94241 33,35,39,198-202,314-319,807-854
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_abf36a17cbd797 40-41,55-58,65
+crates/hushos-core/tests/common/removal_calls.rs
+  s_4677cab5ae2f49::t_33dc23123e6d92 153
+crates/hushos-core/tests/common/replaced.rs
+  s_4677cab5ae2f49::t_824e5eb9b7e26b 9-10,32-33,45-47,70,73-98,132-150
+crates/hushos-core/tests/common/rotations.rs
+  s_4677cab5ae2f49::t_23cb2bb1a8c599 326,792
+crates/hushos-core/tests/past_cases.rs
+  s_4677cab5ae2f49::t_0dadb6b6a71160 1-41
+crates/hushos-core/tests/replaced_cases.rs
+  s_4677cab5ae2f49::t_1f03d577c2e0af 127-192
+docs/drive-design.md
+  s_4677cab5ae2f49::t_9fd2cfccdb4627 574,1205
+docs/photos-design.md
+  s_4677cab5ae2f49::t_a797052494ae7f 353
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_0a47757de92cfd 2640-2650
+packages/crypto/fuzz/fixtures.ts
+  s_4677cab5ae2f49::t_fc4b64d669b18f 62-63
+packages/crypto/fuzz/jazzer.ts
+  s_4677cab5ae2f49::t_b018148bae7cb0 42-43
+packages/crypto/fuzz/run.ts
+  s_4677cab5ae2f49::t_6892073f1d9bde 124-126
+packages/crypto/fuzz/seeds.ts
+  s_4677cab5ae2f49::t_562075380e7bd0 18,864-870
+packages/crypto/fuzz/verdicts.ts
+  s_4677cab5ae2f49::t_1d8edb1333c60c 75-83,214-215,2216-2219,2561-2836,2844-2846,2848,2881,2883-2884,2886-2894,2897,2899,2921-2929
+packages/crypto/package.json
+  s_4677cab5ae2f49::t_53f9732de1c94d 68
+packages/crypto/scripts/past-cases.ts
+  s_4677cab5ae2f49::t_744ee8cd9c4577 1-1398
+packages/crypto/scripts/replaced-cases.ts
+  s_4677cab5ae2f49::t_25a8ea5ec5bfc5 3-4,12,16-17,55-70,105,112-127,624-991
+packages/crypto/src/drive/past-cases.test.ts
+  s_4677cab5ae2f49::t_49acbc98e9f02c 1-36
+packages/crypto/src/drive/past-testkit.ts
+  s_4677cab5ae2f49::t_3805bf24bed705 1-175
+packages/crypto/src/drive/replaced-history.test.ts
+  s_4677cab5ae2f49::t_a21956aa248315 187
+packages/crypto/src/drive/replaced-history.ts
+  s_4677cab5ae2f49::t_f0b6e53c072b8c 18-19
+packages/crypto/src/drive/replaced.test.ts
+  s_4677cab5ae2f49::t_2812557b02d7c8 4,14-15,25-30,71,74-97,128-158
+packages/crypto/src/drive/replaced.ts
+  s_4677cab5ae2f49::t_1e60179d42dd79 28,151-152,282-289
+packages/crypto/src/drive/ring.test.ts
+  s_4677cab5ae2f49::t_7d7e472096ce78 13,87,197-239,251-252,256,262,279,313-315
+packages/crypto/src/drive/ring.ts
+  s_4677cab5ae2f49::t_8bde0b3417515f 30-31,37-38,110-111,135-147,216,285-286
+packages/crypto/src/groups/area-ledger-testkit.ts
+  s_4677cab5ae2f49::t_8b116f9d2dea5a 371
+packages/crypto/src/groups/rotation-records.ts
+  s_4677cab5ae2f49::t_05a4c34c9bdbca 974
+packages/db/drizzle/20261224044749_upload_begun_by/migration.sql
+  s_4677cab5ae2f49::t_9a867decb846d4 1-8
+packages/db/drizzle/20261224044749_upload_begun_by/snapshot.json
+  s_4677cab5ae2f49::t_2992aef816168d 1-37
+packages/db/drizzle/20261224051329_upload_begun_by_index/migration.sql
+  s_4677cab5ae2f49::t_7c85e1f6c23890 1-5
+packages/db/drizzle/20261224051329_upload_begun_by_index/snapshot.json
+  s_4677cab5ae2f49::t_5fe40abadc2cb1 1-49
+packages/db/src/auth.delete-account.test.ts
+  s_4677cab5ae2f49::t_3b4e3a0ede1533 35,260-358
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_fe0d9e2818c8e5 32,1348,1380-1394
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_85a009061e045e 2918,2958,3056-3057,3086-3089,3187-3203,3889-3890
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_c245c68ccc81bd 14
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_5a4132b766880c 546-552,565-568
+packages/db/test/history-device.ts
+  s_4677cab5ae2f49::t_02baa80a59f123 146
+packages/drive/src/server.upload-batches.test.ts
+  s_4677cab5ae2f49::t_48723a490e1aa8 158-200,546-629
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6b05d35d78ae95f592bf7e72ac85e3d111d04992",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
