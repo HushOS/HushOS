@@ -94,6 +94,21 @@ class NodeCacheTest {
         assertArrayEquals(ownKey, cache.key(cache.find(nodeId)!!))
     }
 
+    /*
+     * Every row is forgotten (a key change) while one is looked for by its id. Fails if a share's node by the same id answers
+     * then for this account's own, and what the person does to the file is done to the other one.
+     */
+    @Test
+    fun rowsForgottenAsOneIsLookedForLeaveNoShareInItsPlace() {
+        lateinit var cache: NodeCache
+        var forgets = false
+        cache = NodeCache { if (forgets) cache.forgetRows(); own }
+        cache.put(row(own), ownKey)
+        cache.adoptShare(share(theirs), own, row(theirs), serverKey)
+        forgets = true
+        assertEquals(own, cache.find(nodeId)?.node?.workspaceId)
+    }
+
     @Test
     fun withNoOwnEntryAForeignKeyStillDoesNotSatisfyAnOwnLookup() {
         val cache = NodeCache { own }

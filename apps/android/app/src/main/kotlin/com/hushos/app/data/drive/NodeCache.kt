@@ -26,7 +26,7 @@ class NodeCache(private val ownWorkspace: () -> String?) {
         open()
         return put().also { if (over) { clear(); throw SessionEnded() } }
     }
-    private fun clear() { held.clear(); previous.clear(); gone.clear(); ledgerOpened.clear(); unread.clear(); Alike.forget() }
+    private fun clear() { held.clear(); previous.clear(); gone.clear(); ledgerOpened.clear(); unread.clear() }
     fun shut() { over = true; clear() }
 
     /*
@@ -121,9 +121,10 @@ class NodeCache(private val ownWorkspace: () -> String?) {
     /* By id alone: this account's own row, or another workspace's when this account has none by that id. */
     fun find(nodeId: String): Opened? {
         open()
-        val first = held[nodeId] ?: return null
-        ownWorkspace()?.let { own -> of(own, nodeId)?.row?.let { return it } }
-        return generateSequence(first) { it.more }.firstNotNullOfOrNull { it.row }
+        // Looked through as it was read: read a second time it may have lost this account's own meanwhile, and a share would answer for it.
+        val rows = generateSequence(held[nodeId] ?: return null) { it.more }.filter { it.row != null }
+        val own = ownWorkspace()?.let(::canonical)
+        return (rows.firstOrNull { it.workspaceId == own } ?: rows.firstOrNull())?.row
     }
 
     /*

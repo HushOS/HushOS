@@ -33,6 +33,7 @@ class AccountStoreTest {
         File(files, "offline/node-e/version-4/Payslip March.pdf"),
         File(files, "queue/job-1/Holiday.jpg"),
         File(files, "files-parents.json"),
+        File(files, "files-parents.json.next"),
         // The names of queued transfers, kept out of WorkManager's database.
         File(files, JobNames.FILE),
         File(files, JobNames.STAGED),
