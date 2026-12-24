@@ -4,6 +4,7 @@ import { cn } from 'cn';
 import {
     ChevronDownIcon,
     CircleCheckIcon,
+    CircleXIcon,
     ClockIcon,
     CloudOffIcon,
     FileUpIcon,
@@ -47,6 +48,7 @@ import { useBatchProgress } from '@/lib/drive/transfers/batch-progress';
 import { formatTimeLeft } from '@/lib/drive/transfers/progress';
 import { useOffline } from '@/lib/platform/use-offline';
 import {
+    doneLine,
     transferHeadline,
     waitsForKeyChange,
     WAITING_FOR_CONNECTION as WAITING,
@@ -542,8 +544,6 @@ export function TransfersPanel() {
     const counted = state.uploads.length + down.downloads.length;
     if (!state.uploads.length && !down.downloads.length && !runs.length) return null;
     const settled = (status: string) => status === 'done' || status === 'cancelled';
-    const doneUploads = state.uploads.filter((item) => item.status === 'done').length;
-    const doneDownloads = down.downloads.filter((item) => item.status === 'done').length;
     const finished =
         state.uploads.filter((item) => settled(item.status)).length +
         down.downloads.filter((item) => settled(item.status)).length +
@@ -558,9 +558,10 @@ export function TransfersPanel() {
     });
     // A run going is what the panel is about: its headline, unless other files move beside it.
     const run = liveRuns[0] ?? null;
-    // Only runs that ended are listed (their uploads under them): the headline is theirs.
+    // Only runs that ended are listed (their uploads under them), or files cancelled beside them: the headline is theirs.
     const endedRuns = runs.filter((row) => ended(row.phase));
-    const onlyEnded = !run && endedRuns.length > 0 && counted === 0;
+    const onlyEnded =
+        !run && endedRuns.length > 0 && (counted === 0 || headline.mode === 'cancelled');
     const unmade = endedRuns.filter((row) => row.phase === 'failed').length;
     const title = onlyEnded
         ? endedRuns.length === 1 && endedRuns[0]!.outcome
@@ -604,7 +605,7 @@ export function TransfersPanel() {
             : // Waiting for a key change: nothing to count yet; each row says what it waits for.
               mode === 'waiting'
               ? null
-              : `${doneUploads + doneDownloads} of ${counted} files`;
+              : doneLine([...state.uploads, ...down.downloads]);
     // Failed items first: the reason the panel is still open is what to look at.
     const uploadRows = [
         ...state.uploads.filter((item) => item.status === 'failed'),
@@ -677,6 +678,8 @@ export function TransfersPanel() {
                         <PauseIcon className="size-5 text-muted-foreground" aria-hidden="true" />
                     ) : mode === 'failed' ? (
                         <TriangleAlertIcon className="size-5 text-destructive" aria-hidden="true" />
+                    ) : mode === 'cancelled' ? (
+                        <CircleXIcon className="size-5 text-muted-foreground" aria-hidden="true" />
                     ) : (
                         <CircleCheckIcon className="size-5 text-success" aria-hidden="true" />
                     )}

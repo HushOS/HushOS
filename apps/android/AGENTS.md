@@ -68,7 +68,7 @@ Toolchain on this Mac:
     - keys opened on demand;
     - a node-to-parent index in `filesDir`;
     - downloads and uploads chunk by chunk through the core;
-    - thumbnails as JPEG at upload.
+    - thumbnails as JPEG at upload, a video's from its frame a second in (`VideoFrame`, at most 30 seconds).
 - `HushOSDocumentsProvider` serves roots, children, recents (from the change feed), open (download to cache), write-back on close (a new version), thumbnails, create, rename, move and delete (to the trash).
 - Writes use `workspaceOf(parentId)`, so an editor can add to a shared folder.
 
@@ -90,6 +90,7 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
 | `data/drive/KeptStore.kt`                                  | Kept files sealed on the disk                                                                         |
 | `data/drive/KeptReadable.kt`                               | What an earlier HushOS kept readable: opening it by its entry, and sealing it                         |
 | `data/photos/PhotoFinder.kt`, `data/photos/PhotoList.kt`   | Which photos still have to go up, and this phone's list of what it sent; nothing calls it yet         |
+| `data/photos/PickedFolder.kt`                              | The photos in a folder picked with Android’s own picker, without a permission; nothing calls it yet   |
 | `data/drive/FamilyKeeps.kt`                                | Keep on this phone for family folders: the job, and what a folder's feed says of a kept copy          |
 | `data/drive/KeptRemovals.kt`                               | What must leave the phone of a family's kept copies, on disk until it has                             |
 | `data/drive/Links.kt`                                      | Owner link views, `PublicApi` without a cookie, `LinkVault` for a visitor, `Reports`                  |
@@ -784,7 +785,9 @@ Design: `docs/identity-pq-design.md`.
 - `OpenedIdentities` (in `OwnIdentity.kt`) keeps the opened identity and the history for `Vault`.
     - Opened under its lock; `forget` waits for an open under way.
     - A history read is kept only while the identity it was read beside is still the one in use.
-    - `OpenedIdentitiesTest` holds the fake server's reply to prove both.
+    - What didn't open (`unopened`) is written under the lock for the identity in use, and forgotten with it.
+    - `OpenedIdentitiesTest` holds the fake server's reply to prove each.
+- Once a replacement landed, `Vault.replaceSharingKeys` doesn't fail for want of an answer: it says some shares wait, and the next open finishes it.
 - Trust loads overlap, handled in `Integrity.kt`:
     - The view model's `refreshTrust` (each call follows a change) keeps only the latest one begun (`TrustLoads`).
     - The provider's `trustFor` (asked from many threads per listing) shares one load (`SharedLoad`).

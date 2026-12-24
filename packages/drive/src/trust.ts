@@ -1,4 +1,4 @@
-import type { DriveSigners, GroupIntegrity } from '@hushos/crypto';
+import type { DriveSigners, GroupIntegrity, NodeAttributes } from '@hushos/crypto';
 import type { ContactPin } from '@hushos/crypto/contacts';
 import { linkEnds } from '@hushos/crypto/identity-links';
 import type { MemberLink } from '@hushos/crypto/identity-v3';
@@ -100,7 +100,11 @@ function weakestForm(forms: SignatureForm[]): SignatureForm {
  * marks as well as the folder's own name record.
  */
 export type ResultSource = {
-    node: { kind: 'folder' | 'file'; integrity: NodeIntegrity | Pending | null };
+    node: {
+        kind: 'folder' | 'file';
+        integrity: NodeIntegrity | Pending | null;
+        metadata: { attributes?: NodeAttributes } | null;
+    };
     source: 'link' | 'drive';
     /* For a folder: the files and folders inside it the result was made from (empty: none). */
     within?: readonly ResultSource[];
@@ -136,6 +140,31 @@ export function sourcesSignatureForms(sources: readonly ResultSource[]): {
         metadata: weakestForm(forms.map((form) => form.metadata)),
         version: weakestForm(forms.map((form) => form.version)),
     };
+}
+
+/*
+ * What a new file made from these carries of a link its sources came through (docs/editable-links-design.md 4):
+ * the link where every file it was made from came through that one, with the sender's name where that is the same
+ * too, and that it was made, not sent. A zip can hold a program, so one file that came through any link is enough.
+ */
+export function sentThrough(
+    sources: readonly ResultSource[],
+    mime: string | null,
+): NodeAttributes | undefined {
+    const files: NodeAttributes[] = [];
+    const visit = (each: readonly ResultSource[]) => {
+        for (const { node, within } of each)
+            if (node.kind === 'folder') visit(within ?? []);
+            else files.push(node.metadata?.attributes ?? {});
+    };
+    visit(sources);
+    const first = files.find((file) => file['sent-link']);
+    if (!first) return undefined;
+    const { 'sent-link': link, 'sent-name': name } = first;
+    const oneLink = files.every((file) => file['sent-link'] === link);
+    if (!oneLink && mime !== 'application/zip') return undefined;
+    const oneName = oneLink && files.every((file) => file['sent-name'] === name);
+    return { 'sent-link': link!, ...(oneName && name && { 'sent-name': name }), 'sent-made': '1' };
 }
 
 /*

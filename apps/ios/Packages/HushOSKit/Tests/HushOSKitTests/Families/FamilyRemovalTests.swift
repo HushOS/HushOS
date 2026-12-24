@@ -741,6 +741,24 @@ extension OnFakeDrive {
         }
 
         /*
+         * A page answers in the server's place (a Wi-Fi sign-in, with a 200): nothing landed, so nobody is said to be out,
+         * and the same call goes again at the next opening. Fails if the page counts as the server's yes.
+         */
+        @Test func aPageInTheServersPlaceTakesNobodyOut() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            Self.answers(m, Array(repeating: { _ in (200, Data("<!doctype html><title>Sign in</title>".utf8)) }, count: 8))
+            #expect(Self.isPending(try await Self.remove(m)))
+            Self.answers(m, [])
+            #expect(try await Self.isIn(m, on: m.phone))
+            #expect(try m.kept.count == 1)
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(next.said == ["Grace is no longer in \(m.summary.name)."], "\(next.said)")
+            #expect(Set(Self.raw(m)).count == 1, "the same call, never one signed again")
+        }
+
+        /*
          * That call goes unanswered, pressed once or twice, and the no comes when it is sent again at the next opening:
          * Grace's removal is over and said once. Fails if it goes on over that no, since nothing says the call was the
          * removal's.
@@ -933,6 +951,277 @@ extension OnFakeDrive {
                 }
             }
             #expect(try await FamilyManageTests.quickly { try await m.phone.sync.runDue(m.summary) }.changed)
+        }
+
+        /*
+         * The due work marks Ada left, or takes Grace's new keys in, and the next look at what is due gets no answer: what landed
+         * is told, so the family is read again. Fails if the page keeps the members as they were.
+         */
+        @Test(arguments: [true, false]) func whatLandedShowsWhateverBecomesOfTheRest(leaving: Bool) async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let server = m.server
+            if leaving {
+                let ada = try await Self.letAdaIn(m)
+                server.lock.withLock { (server.departed, server.dueMarkLeft) = ([ada], [ada]) }
+            } else {
+                _ = try server.replaceKeys(of: FamilyManageTests.graceEmail)
+            }
+            let detail = "/api/groups/\(m.family.groupId)"
+            server.lock.withLock {
+                server.manage.rosterCalls = []
+                server.manage.beforeAnswer = { method, path in
+                    if method == "GET", path == detail, !server.lock.withLock({ server.manage.rosterCalls }).isEmpty { server.lock.withLock { server.detailFails = true } }
+                }
+            }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.runDue(m.summary) }.changed)
+            #expect(server.lock.withLock { server.manage.rosterCalls }.count == 1)
+        }
+
+        /*
+         * Ada left, and Grace is removed, pressed just now. What the server says of the family leaves out who left, whose keys are
+         * other ones, or all that is due, or is another page's answer: the removal waits with nothing sent, and lands once the
+         * server says it. Fails if it is read as "nobody left", or a removal just confirmed is given up over it.
+         */
+        @Test(arguments: ["markLeft", "foldIn", "due", "page", "junk"]) func whoLeftIsNeverNobodyUnlessTheServerSaysSo(leftOut: String) async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let (server, ada) = (m.server, try await Self.letAdaIn(m))
+            let entry = try await Self.entry(m)
+            server.lock.withLock {
+                server.manage.rosterCalls = []
+                (server.departed, server.dueMarkLeft) = ([ada], [ada])
+                server.detailRow = { detail in
+                    var due = detail["due"] as? [String: Any] ?? [:]
+                    switch leftOut {
+                    case "due": detail["due"] = nil
+                    case "page": detail = [:]
+                    case "junk":
+                        due["markLeft"] = ["somebody"]
+                        detail["due"] = due
+                    default:
+                        due[leftOut] = nil
+                        detail["due"] = due
+                    }
+                }
+            }
+            let end = try await Self.remove(m, as: entry)
+            #expect(Self.isPending(end), "\(end)")
+            #expect(server.lock.withLock { server.manage.rosterCalls }.isEmpty && Self.raw(m).isEmpty)
+            server.lock.withLock { server.detailRow = nil }
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(next.said == ["Grace is no longer in \(m.summary.name)."], "\(next.said)")
+            #expect(try await Self.stillIn(m, [Self.grace(m), ada], on: next.phone).isEmpty)
+        }
+
+        /*
+         * Maya manages the family no more and presses Remove on a page from before: refused in the server's words, and over.
+         * Fails if it is said to go on by itself, because nobody but a manager is told who left.
+         */
+        @Test func whoeverManagesNoMoreIsRefusedAtOnce() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let entry = try await Self.entry(m)
+            try m.server.creatorSetsRoles([m.me.lowercased(): []])
+            m.server.lock.withLock {
+                m.server.manage.previewAnswer = (403, ["code": "forbidden", "message": "Managers only."])
+                m.server.detailRow = { detail in
+                    var due = detail["due"] as? [String: Any] ?? [:]
+                    (due["markLeft"], due["foldIn"]) = (nil, nil)
+                    detail["due"] = due
+                }
+            }
+            let end = try await Self.remove(m, as: entry)
+            guard case .failed = end else { Issue.record("\(end)"); return }
+            #expect(try Self.intents(m).isEmpty && Self.raw(m).isEmpty)
+        }
+
+        /*
+         * A folder is owed a new key, and what the server says leaves out that Grace's own keys are new: the folder waits. Fails
+         * if its new key goes out under the keys she had.
+         */
+        @Test func aFolderWaitsWhereWhoseKeysAreNewIsLeftOut() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let server = m.server
+            _ = try server.replaceKeys(of: FamilyManageTests.graceEmail)
+            server.lock.withLock {
+                (server.manage.rosterCalls, server.manage.callBodies) = ([], [])
+                server.dueRotations = [m.family.workspaceId]
+                server.detailRow = { detail in
+                    var due = detail["due"] as? [String: Any] ?? [:]
+                    due["foldIn"] = nil
+                    detail["due"] = due
+                }
+            }
+            #expect(try await !FamilyManageTests.quickly { try await m.phone.sync.runDue(m.summary) }.changed)
+            #expect(server.lock.withLock { server.manage.callBodies.isEmpty && server.manage.rosterCalls.isEmpty })
+        }
+
+        /* `person`'s removal kept with nothing signed: its first question gets no answer. */
+        private static func keptUnsigned(_ m: Managed, _ person: String, _ first: String) async throws {
+            let entry = try #require(try await view(m).members.first { $0.userId.lowercased() == person })
+            m.server.lock.withLock { m.server.manage.previewAnswer = (503, ["message": "No."]) }
+            #expect(isPending(try await FamilyManageTests.quickly { try await m.phone.sync.removeMember(m.summary, entry, first: first) { _ in } }))
+            m.server.lock.withLock { m.server.manage.previewAnswer = nil }
+        }
+        private static func withoutDue(_ m: Managed, _ keys: [String]) {
+            m.server.lock.withLock {
+                m.server.detailRow = { detail in
+                    var due = detail["due"] as? [String: Any] ?? [:]
+                    for key in keys { due[key] = nil }
+                    detail["due"] = due
+                }
+            }
+        }
+
+        /*
+         * Two removals wait, and Maya manages the family no more: both end, and are said, though nobody tells her whose keys
+         * are new. Fails if they stay, and go on by themselves should she manage it again.
+         */
+        @Test func removalsOfWhoeverManagesNoMoreAllEnd() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let ada = try await Self.letAdaIn(m)
+            try await Self.keptUnsigned(m, Self.grace(m), "Grace")
+            try await Self.keptUnsigned(m, ada, "Ada")
+            try m.server.creatorSetsRoles([m.me.lowercased(): []])
+            m.server.lock.withLock { m.server.manage.rosterCalls = [] }
+            Self.withoutDue(m, ["markLeft", "foldIn"])
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(Set(next.said) == ["Grace wasn’t removed from \(m.summary.name).", "Ada wasn’t removed from \(m.summary.name)."], "\(next.said)")
+            #expect(try Self.intents(m).isEmpty && m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+        }
+
+        /*
+         * Two removals wait behind a third whose call lands at this opening, and whose keys are new can't be learnt: what landed
+         * is told, and the two wait on. Fails if the opening throws it away over the question it couldn't get answered.
+         */
+        @Test func whatLandedIsToldThoughTheRemovalsWait() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let (server, ada) = (m.server, try await Self.letAdaIn(m))
+            let ben = try await onLargeStack { try FamilyPerson() }
+            server.waiting(ben, email: "ben@example.com", name: "Ben Okri")
+            let waiting = try #require(try await m.phone.sync.waitingToJoin(m.family.groupId).first { $0.userId == ben.userId.lowercased() })
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, waiting) } == .landed)
+            try await Self.keptUnsigned(m, ada, "Ada")
+            try await Self.keptUnsigned(m, ben.userId.lowercased(), "Ben")
+            Self.answers(m, Array(repeating: Self.noAnswer, count: 3))
+            #expect(Self.isPending(try await Self.remove(m)))
+            let call = try #require(try m.phone.records.outboxList(userId: m.me, groupId: m.family.groupId).first).outboxId
+            Self.withoutDue(m, ["foldIn"])
+            let next = try await Self.relaunched(m)
+            next.phone.done()
+            #expect(next.ends[call] == .landed, "\(next.ends)")
+            #expect(try Set(Self.intents(m).map(\.userId)).isSuperset(of: [ada, ben.userId.lowercased()]))
+            server.lock.withLock { server.detailRow = nil }
+            let last = try await Self.relaunched(m)
+            defer { last.phone.done() }
+            #expect(try Self.intents(m).isEmpty)
+            #expect(Set(next.said + last.said).isSuperset(of: ["Ada is no longer in \(m.summary.name).", "Ben is no longer in \(m.summary.name)."]), "\(last.said)")
+        }
+
+        /*
+         * Maya's keys are new since the list was made, and the question for them is answered by another page (a Wi-Fi's) as she
+         * removes Grace: it waits and goes on once HushOS answers. Fails if a removal just confirmed is given up over it.
+         */
+        @Test func aRemovalWaitsWhereAnotherPageAnswersForOnesKeys() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let server = m.server
+            _ = try server.replaceOwnKeys()
+            let entry = try await Self.entry(m)
+            server.lock.withLock { server.identityAnswer = (200, [:]) }
+            let end = try await Self.remove(m, as: entry)
+            #expect(Self.isPending(end), "\(end)")
+            #expect(Self.raw(m).isEmpty)
+            server.lock.withLock { server.identityAnswer = nil }
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(next.said == ["Grace is no longer in \(m.summary.name)."], "\(next.said)")
+        }
+
+        /*
+         * Grace left by herself while her removal waits; the list marking her left lands, and nothing of the family can be read
+         * after it: she is out, and said to be. Fails if the next opening lets go of it in silence.
+         */
+        @Test func aLeavingThatLandedIsSaidWhateverCanBeReadAfter() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let (server, grace) = (m.server, Self.grace(m))
+            server.lock.withLock { server.manage.previewAnswer = (503, ["message": "No."]) }
+            #expect(Self.isPending(try await Self.remove(m)))
+            let family = "/api/groups/\(m.family.groupId)"
+            server.lock.withLock {
+                server.manage.previewAnswer = nil
+                (server.departed, server.dueMarkLeft) = ([grace], [grace])
+                server.manage.rosterCalls = []
+                server.manage.beforeAnswer = { method, path in
+                    if method == "GET", path.hasPrefix(family), !server.lock.withLock({ server.manage.rosterCalls }).isEmpty {
+                        server.lock.withLock { (server.detailFails, server.rostersFail) = (true, true) }
+                    }
+                }
+            }
+            let looked = try await Self.relaunched(m)
+            looked.phone.done()
+            #expect(server.lock.withLock { server.manage.rosterCalls }.count == 1)
+            server.lock.withLock { (server.manage.beforeAnswer, server.detailFails, server.rostersFail) = (nil, false, false) }
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(next.said == ["Grace is no longer in \(m.summary.name)."], "\(next.said)")
+            #expect(try Self.intents(m).isEmpty)
+        }
+
+        /*
+         * A removal landed with nobody waiting and the family unread, and Maya manages it no more by the next look: Grace is said
+         * to be out, or, let in again since, nothing is. Fails if the first is let go of in silence, or the second said not to have
+         * been removed.
+         */
+        @Test(arguments: [false, true]) func aRemovalThatLandedIsSaidByWhoeverManagesNoMore(again: Bool) async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let server = m.server
+            Self.answers(m, Array(repeating: Self.noAnswer, count: 3))
+            #expect(Self.isPending(try await Self.remove(m)))
+            try await Self.landsUnread(m)
+            #expect(try Self.intents(m).first?.landed == true)
+            if again { try server.creatorEdits(Self.grace(m)) { $0.status = .active; $0.roles = [] } }
+            try server.creatorSetsRoles([m.me.lowercased(): []])
+            let next = try await m.family.phone(server, records: m.phone.records, guards: m.phone.guards)
+            defer { next.done() }
+            _ = try await Self.view(m, on: next)
+            try await next.sync.letGoOfRemovals(m.summary)
+            let said = try await next.sync.keptEnds().compactMap(\.cleared)
+            #expect(said == (again ? [] : ["Grace is no longer in \(m.summary.name)."]), "\(said)")
+            #expect(try Self.intents(m).isEmpty)
+        }
+
+        /*
+         * Ada's removal goes on by itself, and Grace started her account over; so too where Ben left and has to be marked first.
+         * It ends, and says what to do about it. Fails if it says to remove Ada again, which can't help.
+         */
+        @Test(arguments: [false, true]) func aRemovalStoppedBySomeonesNewAccountSaysWhatToDo(leaving: Bool) async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let (server, ada) = (m.server, try await Self.letAdaIn(m))
+            let entry = try #require(try await Self.view(m).members.first { $0.userId.lowercased() == ada })
+            server.lock.withLock { server.manage.previewAnswer = (503, ["message": "No."]) }
+            #expect(Self.isPending(try await FamilyManageTests.quickly { try await m.phone.sync.removeMember(m.summary, entry, first: "Ada") { _ in } }))
+            let sam = m.family.creator.userId.lowercased()
+            _ = try server.replaceKeys(of: FamilyManageTests.graceEmail)
+            server.lock.withLock {
+                server.manage.previewAnswer = nil
+                (server.manage.links, server.manage.rosterCalls) = ([:], [])
+                if leaving { (server.departed, server.dueMarkLeft) = ([sam], [sam]) }
+            }
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(next.said == ["Ada wasn’t removed from \(m.summary.name). Grace’s account changed. Open the family on the web to let them back in."], "\(next.said)")
+            #expect(try Self.intents(m).isEmpty)
+            #expect(server.lock.withLock { server.manage.rosterCalls }.isEmpty && Self.raw(m).isEmpty)
         }
 
         /*

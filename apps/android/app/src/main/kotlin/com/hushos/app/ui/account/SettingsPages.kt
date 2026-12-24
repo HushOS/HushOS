@@ -55,6 +55,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.hushos.app.data.account.Auth
 import com.hushos.app.data.transfers.Background
@@ -83,12 +84,12 @@ internal const val OPEN_PHONE_SETTINGS = "Open phone settings"
 
 /* Rows that belong together, as Android's own Settings draws them: one rounded card, a hair of ground between its rows. */
 @Composable
-internal fun SettingsGroup(title: String? = null, rows: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsGroup(title: String? = null, below: Dp = AlpineSpace.S4, rows: @Composable ColumnScope.() -> Unit) {
     val alpine = Alpine.colors
     val shape = RoundedCornerShape(AlpineRadius.Sheet)
     title?.let { Subheader(it) }
     Column(
-        Modifier.padding(start = AlpineSpace.S4, end = AlpineSpace.S4, bottom = AlpineSpace.S4).fillMaxWidth().clip(shape)
+        Modifier.padding(start = AlpineSpace.S4, end = AlpineSpace.S4, bottom = below).fillMaxWidth().clip(shape)
             .then(if (alpine.high) Modifier.border(1.dp, alpine.edge, shape) else Modifier),
         verticalArrangement = Arrangement.spacedBy(2.dp), content = rows,
     )

@@ -295,6 +295,8 @@ public enum RotationError: Error, LocalizedError {
     case stuck
     /* Whom this person trusts didn't load: nothing is re-signed blind, and the rotation waits to be tried again. */
     case untrusted
+    /* The same, since a part of the account doesn't open (`AccountPartUnopened.lasting`): still tried again, and said. */
+    case unopened
     /* Another item's key change runs, and couldn't be finished here: the server runs one at a time in a drive. */
     case blocked
     /* Everything else has its new keys: what is left the server takes only from a newer version of the app. */
@@ -303,6 +305,7 @@ public enum RotationError: Error, LocalizedError {
         switch self {
         case .stuck: "The rotation could not finish. Try again."
         case .untrusted: "HushOS couldn’t check who wrote it, so nothing was changed. It tries again later."
+        case .unopened: AccountPartUnopened(lasting: true).errorDescription
         case .blocked: "Another key change in your drive has to finish first."
         case .outdated: WalkStopped.outdated.message
         }
@@ -338,9 +341,12 @@ public struct RotationOutcome: Sendable {
     public var skipped: [String] = []
     /* The item itself was set aside: nothing opens it, and it has no new keys. */
     var aside = false
+    /* The shares are still to be sealed again, and will be without anybody asking (`ResealPending`). */
+    public var unfinished = false
 
     func joined(_ more: RotationOutcome) -> RotationOutcome {
-        RotationOutcome(rotated: rotated + more.rotated, skipped: skipped + more.skipped.filter { !skipped.contains($0) }, aside: aside || more.aside)
+        RotationOutcome(rotated: rotated + more.rotated, skipped: skipped + more.skipped.filter { !skipped.contains($0) }, aside: aside || more.aside,
+                        unfinished: unfinished || more.unfinished)
     }
 }
 
@@ -568,7 +574,7 @@ extension Vault {
         try refuseFamilyWrite(root.workspaceId)
         // Every record is checked as it was before it is signed again: without whom to trust, nothing starts.
         let trusted: TrustedSigners
-        do { trusted = try await signers() } catch { throw RotationError.untrusted }
+        do { trusted = try await signers() } catch { throw AccountPartUnopened.words(error) == nil ? RotationError.untrusted : .unopened }
         // Whether a change of this item runs already: one started before a stop may have given its key to the person stopped.
         // Without an answer it may, so the change started below answers for no stop but by its top sealed here.
         let standing = Set(owed(root).map(\.token))

@@ -2,6 +2,7 @@ import BackgroundTasks
 import Foundation
 import HushOSKit
 import Observation
+import os
 import UIKit
 
 /*
@@ -162,6 +163,8 @@ final class BackgroundTransfers {
     private var familyWaits: [String: (attempts: Int, until: Date)] = [:]
     /* Files taken off this phone while a newer version of them may be landing: that one goes too. */
     private var removedKeeps: Set<Offline.KeptID> = []
+    /* The ids in `records`, for a keep being put together off the main thread: whether it still stands as it is recorded. */
+    private let queued = OSAllocatedUnfairLock(initialState: Set<UUID>())
 
     private init() {
         root = Unbacked.transfers
@@ -330,6 +333,15 @@ final class BackgroundTransfers {
     func cancel(_ id: UUID) async {
         guard let record = records.first(where: { $0.id == id }) else { return }
         sealing.removeValue(forKey: id)?.cancel()
+        // A keep has nothing at the server. Its record goes before anything is waited for: one being put together asks for it.
+        if record.kind == .keep {
+            let cancelled = cancelKeeps { $0.id == id }
+            inFlight[id] = nil
+            endMark(id)
+            await cancelled?.value
+            await dropUnfinished([record])?.value
+            return
+        }
         for task in await allTasks() where task.taskDescription?.hasPrefix(id.uuidString) == true { task.cancel() }
         // Aborted only under the session of the account that began it; another account's session never names its upload.
         if let upload = record.familyUpload, TransferOwnership.of(record.owner, signedIn: AccountOwner.signedIn) == .run, let vault = currentVault(),
@@ -480,7 +492,8 @@ final class BackgroundTransfers {
                     }
                     guard let plan = record.plan else { continue }
                     try await placed(record, vault)
-                    try await vault.assembleKeep(plan, from: folder(id), folder: record.group)
+                    listQueued()
+                    try await vault.assembleKeep(plan, from: folder(id), folder: record.group) { [queued] in queued.withLock { $0.contains(id) } }
                     land(id)
                 default:
                     continue
@@ -531,11 +544,14 @@ final class BackgroundTransfers {
         try versionKept(record.id)
         let directory = folder(record.id)
         let content = QueuedFile.url(in: directory)
+        let thumbnail = await Thumbnails.make(for: content, name: record.name, mime: record.mime)
+        // The next pass takes it, if it is still there.
+        guard stillWaits(record.id, vault) else { pumpAgain = true; return }
         let look = try await WriteMarks.$upload.withValue(uploadMarks[record.id]) {
             try await vault.sealQueued(
                 fileURL: content, name: record.name, mime: record.mime, in: record.folderId!, replacingId: record.replacingId,
                 replacingVersionId: record.replacingVersionId, goesOver: { try await BackgroundTransfers.shared.goesOver($0, record.id) },
-                thumbnail: Thumbnails.make(for: content, mime: record.mime), into: directory, since: record.keyChangeSince
+                thumbnail: thumbnail, into: directory, since: record.keyChangeSince
             )
         }
         switch look {
@@ -550,6 +566,12 @@ final class BackgroundTransfers {
             save()
             start(record.id, skipping: [])
         }
+    }
+
+    /* A video's picture can take half a minute. Asked after it: not cancelled, nor signed out or in again meanwhile. */
+    private func stillWaits(_ id: UUID, _ vault: Vault) -> Bool {
+        guard outdated == nil, let now = record(id), now.state == .waiting, runnable(now) else { return false }
+        return currentVault() === vault
     }
 
     /*
@@ -664,7 +686,11 @@ final class BackgroundTransfers {
         let directory = folder(id)
         sealing[id] = Task { @MainActor in
             defer { sealing[id] = nil }
-            let thumbnail = Thumbnails.make(for: FamilyUpload.content(in: directory), mime: upload.mime)
+            let thumbnail = await Thumbnails.make(for: FamilyUpload.content(in: directory), name: upload.name, mime: upload.mime)
+            guard !Task.isCancelled, stillWaits(id, vault) else {
+                Task { await BackgroundTransfers.shared.pump() }
+                return
+            }
             let step = await WriteMarks.$upload.withValue(uploadMarks[id]) {
                 await FamilyUploads(vault: vault, families: families)
                     .seal(&upload, in: directory, thumbnail: thumbnail, goesOver: { try await BackgroundTransfers.shared.goesOver($0, id) }) { began in
@@ -1237,9 +1263,15 @@ final class BackgroundTransfers {
     /* Whether the records reached the disk. */
     @discardableResult
     private func save() -> Bool {
+        listQueued()
         TransferLive.shared.refresh()
         guard let data = try? JSONEncoder().encode(records) else { return false }
         return (try? data.write(to: queue.appendingPathComponent("records.json"), options: .atomic)) != nil
+    }
+
+    private func listQueued() {
+        let ids = Set(records.map(\.id))
+        queued.withLock { $0 = ids }
     }
 
     private func folder(_ id: UUID) -> URL { queue.appendingPathComponent(id.uuidString, isDirectory: true) }

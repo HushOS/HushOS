@@ -197,8 +197,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             return progress
         }
         Task {
+            var asked: Vault?
             do {
                 let vault = try requireVault()
+                asked = vault
                 let rootId = try await vault.rootId()
                 let opened: Opened
                 if identifier == .rootContainer {
@@ -210,7 +212,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 }
                 completionHandler(FileProviderItem(opened, rootId: rootId), nil)
             } catch {
-                completionHandler(nil, Self.translate(error))
+                completionHandler(nil, Self.translate(await Self.said(error, of: identifier, asked)))
             }
             progress.completedUnitCount = 1
         }
@@ -234,10 +236,12 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             return progress
         }
         let task = Task {
+            var asked: Vault?
             do {
                 // The vault first (opening may claim this folder for the account), then the copy's gate, kept to that
                 // vault's session: an account change after it writes nothing, and the claim itself never refuses this download.
                 let vault = try self.gate.open()
+                asked = vault
                 let copyGate = vault.copyGate(familyWorkspace: nil)
                 let rootId = try await vault.rootId()
                 // Decrypted into the extension's own temporary directory; Files moves it into place. The path is the
@@ -259,7 +263,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 let opened = try await vault.resolve(itemIdentifier.rawValue)
                 completionHandler(file, FileProviderItem(opened, rootId: rootId), nil)
             } catch {
-                completionHandler(nil, nil, Self.translate(error))
+                completionHandler(nil, nil, Self.translate(await Self.said(error, of: itemIdentifier, asked)))
             }
         }
         progress.cancellationHandler = { task.cancel() }
@@ -324,6 +328,12 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         #endif
     }
 
+    /* What `error` of a request about an item says. The system lets go of one that is gone, so only the drive's own word is that (`Vault.verdict`). */
+    static func said(_ error: Error, of item: NSFileProviderItemIdentifier, _ vault: Vault?) async -> Error {
+        guard let vault else { return error }
+        return await vault.verdict(of: error, on: [.rootContainer, .workingSet, .trashContainer].contains(item) ? nil : item.rawValue)
+    }
+
     /* An error of a change made on disk. A name that is taken is the system's to settle, and no room is said as that. */
     private static func translateChange(_ error: Error, rootId: String? = nil) -> Error {
         switch error {
@@ -378,7 +388,11 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             var rootId: String?
             var admitted: Vault?
             do {
-                let vault = try requireVault()
+                // The picture first, as a video's can take half a minute: what is in the folder is asked after it.
+                let mime = itemTemplate.contentType?.preferredMIMEType
+                let (vault, thumbnail) = try await self.gate.open {
+                    if let url, !isFolder { await Thumbnails.make(for: url, name: itemTemplate.filename, mime: mime) } else { nil }
+                }
                 admitted = vault
                 #if os(macOS)
                 if isDirectory, !isFolder { throw Self.folderDocument }
@@ -396,8 +410,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 if isFolder {
                     created = try await vault.addFolderFromDisk(key, name: itemTemplate.filename, in: parentId, mayExist: mayExist)
                 } else if let url {
-                    let mime = itemTemplate.contentType?.preferredMIMEType
-                    let contents = DiskContents(file: url, mime: mime, thumbnail: Thumbnails.make(for: url, mime: mime)) { fraction in
+                    let contents = DiskContents(file: url, mime: mime, thumbnail: thumbnail) { fraction in
                         progress.completedUnitCount = Int64(fraction * 100)
                     }
                     let made = try await vault.addFromDisk(key, contents, name: itemTemplate.filename, in: parentId, mayExist: mayExist)
@@ -419,7 +432,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 told(itemTemplate, nil, vault)
                 completionHandler(FileProviderItem(created, rootId: top), pending, fetch, nil)
             } catch {
-                let said = Self.translateChange(error, rootId: rootId)
+                let said = Self.translateChange(await Self.said(error, of: itemTemplate.parentItemIdentifier, admitted), rootId: rootId)
                 if let admitted { told(itemTemplate, said, admitted) }
                 completionHandler(nil, [], false, said)
             }
@@ -457,7 +470,11 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             var rootId: String?
             var admitted: Vault?
             do {
-                let vault = try requireVault()
+                // First, as in `createItem`.
+                let mime = item.contentType?.preferredMIMEType
+                let (vault, thumbnail) = try await self.gate.open {
+                    if let newContents, changedFields.contains(.contents) { await Thumbnails.make(for: newContents, name: item.filename, mime: mime) } else { nil }
+                }
                 admitted = vault
                 let top = try await vault.rootId()
                 rootId = top
@@ -474,8 +491,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 let renamed = changedFields.contains(.filename)
                 // The contents first: over a file someone else saved meanwhile they go beside it, and its name and place are theirs.
                 if changedFields.contains(.contents), let newContents {
-                    let mime = item.contentType?.preferredMIMEType
-                    let contents = DiskContents(file: newContents, mime: mime, thumbnail: Thumbnails.make(for: newContents, mime: mime)) { fraction in
+                    let contents = DiskContents(file: newContents, mime: mime, thumbnail: thumbnail) { fraction in
                         progress.completedUnitCount = Int64(fraction * 100)
                     }
                     // Nothing on disk was ever known to be what HushOS has: nothing to go over.
@@ -518,7 +534,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 guard let current else { throw NSFileProviderError(.noSuchItem) }
                 completionHandler(FileProviderItem(current, rootId: top), pending, false, nil)
             } catch {
-                let said = Self.translateChange(error, rootId: rootId)
+                let said = Self.translateChange(await Self.said(error, of: item.itemIdentifier, admitted), rootId: rootId)
                 if changedFields.contains(.contents), let admitted { told(item, said, admitted) }
                 completionHandler(nil, [], false, said)
             }
@@ -539,11 +555,14 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         }
         log.notice("delete \(identifier.rawValue, privacy: .public): options \(options.rawValue)")
         Task {
+            var asked: Vault?
             do {
-                try await requireVault().trashFromDisk(identifier.rawValue, withContents: options.contains(.recursive))
+                let vault = try requireVault()
+                asked = vault
+                try await vault.trashFromDisk(identifier.rawValue, withContents: options.contains(.recursive))
                 completionHandler(nil)
             } catch {
-                completionHandler(Self.translateChange(error))
+                completionHandler(Self.translateChange(await Self.said(error, of: identifier, asked)))
             }
             progress.completedUnitCount = 1
         }
@@ -582,7 +601,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                         let data = try await vault.thumbnail(identifier.rawValue)
                         perThumbnailCompletionHandler(identifier, data, nil)
                     } catch {
-                        perThumbnailCompletionHandler(identifier, nil, Self.translate(error))
+                        // Never that the item is gone: whether it is takes several questions, and its listing and its own request ask them.
+                        perThumbnailCompletionHandler(identifier, nil, Self.translate(await vault.verdict(of: error, on: nil)))
                     }
                     progress.completedUnitCount += 1
                 }

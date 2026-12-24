@@ -342,7 +342,7 @@ fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCan
              restored: String? = null) {
     val alpine = Alpine.colors
     // Who sent it through a link, as they typed it.
-    val sent = item.sentBy?.words
+    val sent = item.sentBy?.line
     val line = state.opening[item.id]?.let { "Opening · ${(it * 100).toInt()}%" } ?: listOfNotNull(place, sent, who?.label(), time).joinToString(" · ")
     val kept = model.keptMark(item, state)
     val opening = state.opening[item.id] != null
@@ -401,8 +401,8 @@ fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCan
 /* Who sent a file through a link, on one line: a long name is cut, never the words that say nobody checked it. */
 @Composable
 fun SentLine(sent: SentBy, style: TextStyle, color: Color) {
-    val name = sent.name ?: return Text(sent.words, style = style, color = color)
-    Row(Modifier.clearAndSetSemantics { text = androidx.compose.ui.text.AnnotatedString(sent.words) }) {
+    val name = sent.name?.let { if (sent.made) "From $it" else it } ?: return Text(sent.line, style = style, color = color)
+    Row(Modifier.clearAndSetSemantics { text = androidx.compose.ui.text.AnnotatedString(sent.line) }) {
         Text(name, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         Text(SentBy.BY_LINK, style = style, color = color, maxLines = 1, softWrap = false)
     }

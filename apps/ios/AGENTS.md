@@ -483,7 +483,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 
 ### Which photos still have to go up
 
-`HushOSKit/Photos/PhotoFinder.swift` decides it with the core's rules (docs/photos-design.md 3.5; Android's `PhotoFinder.kt` is its twin). Nothing calls it yet. Its list of what this phone sent is in the mirror's `photos_*` tables, over a connection of its own (`Vault.photoStore`), so the reading of a large photo never holds up the vault; every write to them goes through the session's gate (`Vault.copyGate`). Fingerprints are kept there only under a random key made on this phone, in its Keychain. That key names its account and is made only while the account is signed in, under the wipe's own lock. Files read to compare them go through `Vault.readThrough` and are never written to disk. `Vault.photoTree` is the one place that says what a folder has: nil unless it was brought up to date now and is whole by this vault's own keys. Rows that didn't open, or wait for a folder that never came, are in its `shut`, and a photo of about their length isn't sent (`PhotoFound.mayBeThere`): never leave such a row out in silence.
+`HushOSKit/Photos/PhotoFinder.swift` decides it with the core's rules (docs/photos-design.md 3.5; Android's `PhotoFinder.kt` is its twin). Nothing calls it yet. Its list of what this phone sent is in the mirror's `photos_*` tables, over a connection of its own (`Vault.photoStore`), so the reading of a large photo never holds up the vault; every write to them goes through the session's gate (`Vault.copyGate`). Fingerprints are kept there only under a random key made on this phone, in its Keychain. That key names its account and is made only while the account is signed in, under the wipe's own lock. What a file holds is kept by its version (`photos_read`), when it is read, sent or found: never taken from the photo's own row, which goes on to other bytes. Files read to compare them go through `Vault.readThrough` and are never written to disk. `Vault.photoTree` is the one place that says what a folder has: nil unless it was brought up to date now and is whole by this vault's own keys. Rows that didn't open, or wait for a folder that never came, are in its `shut`, and a photo of about their length isn't sent (`PhotoFound.mayBeThere`): never leave such a row out in silence.
 
 ## Sync, sharing state and Info
 
@@ -827,6 +827,8 @@ See `docs/identity-pq-design.md`.
     - `forgetIdentity` raises `identityGeneration`; `forgetSigners` raises `signersGeneration`.
     - `identityKeys`, `allIdentities` and `signers` keep what they read only if the generation they began under is still current; otherwise they read again.
     - Any cache built from the identity across an `await` needs the same check.
+    - So does what didn't open (`unopenedIdentities`): it is forgotten with its identity.
+- Once a replacement landed, `Vault.replaceSharingKeys` doesn't fail over what comes after it: `RotationOutcome.unfinished`, and `ResealPending` finishes it.
 - Report operators and rotation grantees use the served-identity shape (`ServedIdentity`, `ReportOperator.keys`). The core decides which operator KEM key counts.
 
 ### Signing writes
@@ -1121,7 +1123,7 @@ A change doesn't wait for good for something nothing opens (`Vault+Looks.swift`;
 ## Files app (File Provider)
 
 - `FileProviderExtension` is replicated (`NSFileProviderReplicatedExtension`).
-    - Writes: folders, renames, moves, trash, uploads with thumbnails.
+    - Writes: folders, renames, moves, trash, uploads with thumbnails (`Thumbnails`: a picture, or a video's frame a second in, at most 30 seconds). Made before anything is looked up, through `FilesGate.open(making:)`, which keeps the request with its account.
     - Thumbnails, and the change feed as sync anchor.
 - `FileProviderUIController` shows the OPAQUE sign-in inside Files when the session is gone.
 - `documentStorageURL` asserts in a replicated extension. Decrypt into the temp directory and let Files move the file.
@@ -1157,6 +1159,9 @@ A change doesn't wait for good for something nothing opens (`Vault+Looks.swift`;
 
 - Never map an unknown error to `noSuchItem`: Files deletes the item locally.
 - Only the server's "This item no longer exists." and its `trashed` code are `noSuchItem`.
+    - The server says the same of every item in a drive it refuses, where they all still are. So a folder is gone only when the server then serves the same drive, workspace and feed, says it a second time, and serves the drive still, in the same session and with no refusal heard in between by any process (`Vault.surely`). Kept copies (`saidGone`) and an older app's uploads (`ownsOlderUpload`) go by the same function, and so do a family folder's feed and its kept files, with the family folder in the drive's place and its own count of refusals (`letGoes(of:)`): don't write the question a second time.
+    - Every error of the extension goes through `FileProviderExtension.said`: an item is gone only when `Vault.now` finds it nowhere, which asks its last folder and then the feed. A deletion counts as done by the same rule. Otherwise the system asks again. A thumbnail's request never says gone, as that would take several questions for each.
+    - A 404 without the server's words is from something in between and says nothing of the item.
     - `DriveAPIError.trashed`: the item or a folder above it is in the trash, which this location doesn't show.
     - Reporting `trashed` as a read error kept folders trashed on another device in Files indefinitely, retrying every few seconds, and a new folder of the same name showed up as "… 2".
 - In `enumerateChanges`, report deletions before updates. A folder replaced by a new one of the same name arrives in one batch.

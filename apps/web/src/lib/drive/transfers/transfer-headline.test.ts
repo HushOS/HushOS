@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { transferHeadline, waitsForKeyChange } from './transfer-headline';
+import { doneLine, transferHeadline, waitsForKeyChange } from './transfer-headline';
 
 const up = (status: string, waitingFor: string | null = null) =>
     ({ status, waitingFor }) as Parameters<typeof waitsForKeyChange>[0];
@@ -63,5 +63,35 @@ describe('the transfers headline', () => {
                 offline: true,
             }).title,
         ).toBe('Waiting for a connection');
+    });
+
+    test('what was cancelled is neither finished nor still to come', () => {
+        const settled = (...uploads: string[]) => ({
+            ...transferHeadline({
+                uploads: uploads.map((status) => up(status)),
+                downloads: [],
+                downloadsActive: 0,
+                offline: false,
+            }),
+            line: doneLine(uploads.map((status) => ({ status }))),
+        });
+        expect(settled('cancelled')).toMatchObject({
+            title: '1 transfer cancelled',
+            mode: 'cancelled',
+            line: null,
+        });
+        expect(settled('cancelled', 'cancelled', 'cancelled').title).toBe('3 transfers cancelled');
+        expect(settled('done', 'cancelled', 'done')).toMatchObject({
+            title: '2 files uploaded',
+            mode: 'done',
+            line: null,
+        });
+        // One that failed is what to look at, whatever was cancelled beside it, and how many made it still says something.
+        expect(settled('failed', 'cancelled')).toMatchObject({
+            title: '1 transfer didn’t finish',
+            mode: 'failed',
+            line: '0 of 1 file',
+        });
+        expect(settled('failed', 'cancelled', 'done').line).toBe('1 of 2 files');
     });
 });

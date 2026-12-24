@@ -14,14 +14,15 @@ import Testing
     /* One phone: its account, and a folder of its own in place of the app group's. */
     final class Phone {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("kept-store-\(UUID().uuidString)", isDirectory: true)
-        let userId = UUID().uuidString.lowercased()
+        let userId: String
         let accountKey: Data
         let settings: SettingsKeyEnvelope
-        let drive = UUID().uuidString.lowercased()
+        let drive: String
         /* A start late enough that nobody can still be writing the parts it finds. */
         let later = Date(timeIntervalSinceNow: 2 * 86_400)
 
-        init() throws {
+        init(userId: String = UUID().uuidString.lowercased(), drive: String = UUID().uuidString.lowercased()) throws {
+            (self.userId, self.drive) = (userId, drive)
             accountKey = try randomBytes(length: 32)
             settings = try settingsKeyCreate(userId: userId, accountKey: accountKey).envelope
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
@@ -1795,6 +1796,52 @@ import Testing
             let list = KeptList(entries: [phone.entry(try phone.place(), "a", folder: folder.id)], folders: [folder], failures: ["f": failure])
             try phone.store().change(try phone.key()) { $0 = list }
             #expect(try phone.list() == list)
+        }
+    }
+}
+
+extension OnFakeDrive {
+    @Suite struct KeepWantedTests {
+        /*
+         * Removed or cancelled while what came down is put together: it is recorded nowhere and nothing of it stays, and the version
+         * kept before is still the one that opens. Wanted, the same lands. Fails if a keep is put in its place or recorded without
+         * asking (what somebody removed was back, after a stop in between too), or if what it had put together outlives it: also
+         * where its pieces went under it.
+         */
+        @Test(arguments: [false, true]) func aKeepNobodyWantsAnyMoreLeavesNothing(keptBefore: Bool) async throws {
+            let server = try FakeDrive()
+            let phone = try KeptStoreTests.Phone(userId: server.session.userId, drive: server.workspace)
+            try await Offline.$home.withValue(phone.home) {
+                let vault = try await AttributesTests().readyVault(server)
+                await vault.adopt(accountKey: phone.accountKey)
+                _ = try phone.key()
+                if keptBefore { try phone.keep(try phone.place(server.f), "version one") }
+                try await vault.startKept()
+
+                let item = try #require(await vault.item(server.f)), words = Data("ten bytes.".utf8)
+                let plan = KeepPlan(nodeId: item.id, versionId: try #require(item.node.currentVersion?.id), name: item.name, chunkCount: 1, ranges: [:], url: "")
+                let came = phone.home.appendingPathComponent("came", isDirectory: true)
+                try FileManager.default.createDirectory(at: came, withIntermediateDirectories: true)
+                try chunkEncrypt(content: try await vault.openVersion(item).content, index: 0, plaintext: words).write(to: came.appendingPathComponent("chunk-0"))
+
+                let before = phone.files()
+                func gone(_ from: URL, _ wanted: @escaping @Sendable () -> Bool, _ sourceLocation: SourceLocation = #_sourceLocation) async {
+                    await #expect(throws: Offline.KeepEnded.self, sourceLocation: sourceLocation) { try await vault.assembleKeep(plan, from: from, wanted: wanted) }
+                    #expect(Offline.entries().map(Offline.bytes) == (keptBefore ? [Data("version one".utf8)] : []), sourceLocation: sourceLocation)
+                    #expect(phone.files() == before, sourceLocation: sourceLocation)
+                }
+                // Before it is in its place, which is where it is asked first.
+                let card = phone.file(try #require(KeptPlace(item, family: nil)), "card"), placed = OSAllocatedUnfairLock(initialState: false)
+                await gone(came) { placed.withLock { $0 = $0 || FileManager.default.fileExists(atPath: card.path) }; return false }
+                #expect(!placed.withLock { $0 })
+                // In its place, not yet recorded.
+                let asked = OSAllocatedUnfairLock(initialState: 0)
+                await gone(came) { asked.withLock { $0 += 1; return $0 == 1 } }
+                // Its pieces taken under it.
+                await gone(phone.home.appendingPathComponent("nothing", isDirectory: true)) { false }
+                try await vault.assembleKeep(plan, from: came) { true }
+                #expect(Offline.entries().map(Offline.bytes) == [words])
+            }
         }
     }
 }

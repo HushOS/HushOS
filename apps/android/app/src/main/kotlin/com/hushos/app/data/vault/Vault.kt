@@ -1,5 +1,6 @@
 package com.hushos.app.data.vault
 
+import com.hushos.app.data.drive.ItemKind
 import com.hushos.app.data.platform.Problems
 import android.content.Context
 import android.graphics.Bitmap
@@ -9,6 +10,7 @@ import com.hushos.app.data.account.Auth
 import com.hushos.app.data.account.AuthFailure
 import com.hushos.app.data.account.IdentityMoved
 import com.hushos.app.data.account.MarksKey
+import com.hushos.app.data.account.EarlierIdentity
 import com.hushos.app.data.account.OpenedIdentities
 import com.hushos.app.data.account.SettingsMark
 import com.hushos.app.data.account.openOwnIdentity
@@ -550,7 +552,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
             )
         },
         // Each opened under the account key, which proves it is this account's own, not one the server added.
-        history = { Auth.identityHistory(context, api.session).map { runCatching { identityOpen(api.session.userId, unlockAccount(), it) } }.reversed() },
+        history = {
+            val accountKey = unlockAccount()
+            Auth.identityHistory(context, api.session).map { EarlierIdentity(it, runCatching { identityOpen(api.session.userId, accountKey, it) }) }.reversed()
+        },
     )
     /* Files sent through a link whose sizes were proven, and those the server was asked to take in without saying what came of it, by object (VaultTakingIn.kt). */
     internal val sentProven: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -1519,14 +1524,20 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // From here the shares wait to be sealed again: a pass cut short is finished on the next Drive open, never by minting again.
         ShareSeals.of(context).pending = succession.identity.keyVersion
         forgetIdentity()
-        val keys = identityKeys()
-        if (keys.signingPublicKey != succession.identity.signingPublicKey) throw ApiError(502, "HushOS answered with other keys than the new ones. Try again.")
         // The keys are replaced from here on, whatever happens next: a failure below is said, not undone or retried by minting again.
+        val later = RotationResult(0, listOf("Some shares aren’t updated yet. HushOS tries again the next time you open it."))
+        val keys = try {
+            identityKeys()
+        } catch (error: Exception) {
+            if (!com.hushos.app.data.families.FamilySync.transient(error)) throw error
+            return later
+        }
+        if (keys.signingPublicKey != succession.identity.signingPublicKey) throw ApiError(502, "HushOS answered with other keys than the new ones. Try again.")
         return try {
             resealLedgerShares(progress)
         } catch (error: Exception) {
             if (error is NotAuthenticated) throw error
-            RotationResult(0, listOf("Some shares aren’t updated yet. HushOS tries again the next time you open it."))
+            later
         }
     }
 
@@ -3867,15 +3878,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return adoptWritten(api.restoreVersion(version.id, item.node.workspaceId), key, item.metadata, item.node.workspaceId, id).also { foldersChanged(listOf(it.node.parentId)) }
     }
 
-    /* A JPEG for the lists, the grid and the picker, 512px on the long edge as the web makes one at upload; null when not an image or too big. */
-    fun makeThumbnail(file: File, mime: String?): ByteArray? {
-        if (mime?.startsWith("image/") != true) return null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.path, bounds)
-        if (bounds.outWidth <= 0) return null
-        var sample = 1
-        while (bounds.outWidth / sample > 1024 || bounds.outHeight / sample > 1024) sample *= 2
-        val bitmap = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+    /* A JPEG for the lists, the grid and the picker, 512px on the long edge as the web makes one at upload; null when neither an image nor a video, or too big. */
+    fun makeThumbnail(file: File, name: String, mime: String?): ByteArray? {
+        // As the lists tell them: by its name where its type says nothing. A copy on its way has no name of its own.
+        val bitmap = when (ItemKind.file(name, mime)) {
+            ItemKind.IMAGE -> pictureOf(file)
+            ItemKind.VIDEO -> VideoFrame.of(file)
+            else -> null
+        } ?: return null
         // Size first, then quality, as the web does: a sharp picture a little smaller beats a large smeared one.
         for (edge in intArrayOf(512, 384, 256, 192, 128)) {
             val scale = minOf(1f, edge.toFloat() / maxOf(bitmap.width, bitmap.height))
@@ -3893,6 +3903,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
             }
         }
         return null
+    }
+
+    private fun pictureOf(file: File): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, bounds)
+        if (bounds.outWidth <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / sample > 1024 || bounds.outHeight / sample > 1024) sample *= 2
+        return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
     /*
@@ -3972,11 +3991,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * session's own version this save amends (docs/editing-design.md section 3).
      */
     fun uploadResult(bytes: ByteArray, name: String, mime: String?, parentId: String, replacing: Opened?, startedFrom: String?,
-                     copy: Prior?, thumbnail: ByteArray? = null, modified: Long = System.currentTimeMillis(),
+                     copy: Prior?, attributes: Map<String, String> = emptyMap(), thumbnail: ByteArray? = null, modified: Long = System.currentTimeMillis(),
                      onBegun: (BegunIds) -> Unit = {}, onCompleting: (String) -> Unit = {}, progress: (Float) -> Unit = {},
                      held: Opened? = null, editSession: EditSessionSave? = null): Opened =
-        uploadProduced(Plain.InMemory(bytes, modified), name, mime, parentId, replacing, startedFrom, copy, thumbnail, onBegun, onCompleting, progress, held,
-            editSession)
+        uploadProduced(Plain.InMemory(bytes, modified), name, mime, parentId, replacing, startedFrom, copy, attributes, thumbnail, onBegun, onCompleting, progress,
+            held, editSession)
 
     /*
      * A new file a tool streams as it makes it (an extracted file too large to hold, EntryStream), uploaded as a result is:
@@ -3985,21 +4004,21 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * never completed. It can't be sealed afresh once read: a key change that would need that fails it (EntryStreamFailure.Again).
      */
     fun uploadStreamed(stream: com.hushos.app.data.transfers.EntryStream, name: String, mime: String?, parentId: String, copy: Prior?,
-                       modified: Long = System.currentTimeMillis(), onBegun: (BegunIds) -> Unit = {}, onCompleting: (String) -> Unit = {},
+                       attributes: Map<String, String> = emptyMap(), modified: Long = System.currentTimeMillis(), onBegun: (BegunIds) -> Unit = {}, onCompleting: (String) -> Unit = {},
                        progress: (Float) -> Unit = {}, held: Opened? = null): Opened {
         if (stream.started) throw com.hushos.app.data.transfers.EntryStreamFailure.Again()
-        return uploadProduced(Plain.Streamed(stream, modified), name, mime, parentId, null, null, copy, null, onBegun, onCompleting, progress, held)
+        return uploadProduced(Plain.Streamed(stream, modified), name, mime, parentId, null, null, copy, attributes, null, onBegun, onCompleting, progress, held)
     }
 
     private fun uploadProduced(plain: Plain, name: String, mime: String?, parentId: String, replacing: Opened?, startedFrom: String?,
-                               copy: Prior?, thumbnail: ByteArray?, onBegun: (BegunIds) -> Unit, onCompleting: (String) -> Unit,
-                               progress: (Float) -> Unit, held: Opened?, editSession: EditSessionSave? = null): Opened {
+                               copy: Prior?, attributes: Map<String, String>, thumbnail: ByteArray?, onBegun: (BegunIds) -> Unit,
+                               onCompleting: (String) -> Unit, progress: (Float) -> Unit, held: Opened?, editSession: EditSessionSave? = null): Opened {
         // Whether `startedFrom` is still current is the server's to say, at begin and at completion: never this phone's row,
         // which may be behind a save it just made.
         try {
             return writing {
                 saying(plain, name, mime, null, "") { photo ->
-                    uploadInside(plain, photo, name, mime, parentId, replacing, thumbnail, copy, emptyMap(), "", null, progress,
+                    uploadInside(plain, photo, name, mime, parentId, replacing, thumbnail, copy, attributes, "", null, progress,
                         expected = replacing?.let { Expected(startedFrom) }, onBegun = onBegun, onCompleting = onCompleting, result = true, held = held,
                         editSession = if (replacing != null) editSession else null)
                 }

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import type { GroupContext } from './context';
 import type * as Outbox from './outbox';
+import type { AreaState } from './sync';
 
 const staged: string[][] = [];
 let answer: 'landed' | 'kept' = 'landed';
@@ -26,7 +27,7 @@ vi.mock('./outbox', async (original) => ({
     },
 }));
 
-const { foldIn, FOLD_IN_PER_CALL } = await import('./removal');
+const { foldIn, FOLD_IN_PER_CALL, runDue } = await import('./removal');
 const store = { removals: async () => [] };
 const ctx = { userId: 'someone-else', store } as unknown as GroupContext;
 
@@ -44,8 +45,51 @@ describe('folding in many people', () => {
 
     test('six people go in calls of at most five, each once the one before landed', async () => {
         const ids = Array.from({ length: 6 }, (_, at) => `user-${at}`);
-        expect(await foldIn(ctx, 'group', ids)).toEqual({ needsCheck: [], landed: true });
+        const told = vi.fn(() => staged.length);
+        expect(await foldIn(ctx, 'group', ids, told)).toEqual({ needsCheck: [], landed: true });
         expect(staged).toEqual([ids.slice(0, 5), ids.slice(5)]);
+        // Each told as it lands, not at the end.
+        expect(told.mock.results.map(({ value }) => value)).toEqual([1, 2]);
+    });
+
+    /* Fails if what the list took in is only told once everything after it could be read as well. */
+    test('what a due pass took in is told though the next look fails', async () => {
+        const group = vi
+            .fn()
+            .mockResolvedValueOnce({ due: { grants: [], foldIn: ['user-0'] } })
+            .mockRejectedValue(new Error('No answer.'));
+        const told = vi.fn();
+        const due = runDue({ ...ctx, api: { group } } as unknown as GroupContext, 'group', {
+            manager: true,
+            areas: [],
+            onLanded: told,
+        });
+        await expect(due).rejects.toThrow('No answer.');
+        expect(staged).toEqual([['user-0']]);
+        expect(told).toHaveBeenCalledTimes(1);
+    });
+
+    /* Fails if a folder's previous key is still put right, on what the answer before said. */
+    test('an answer that says nothing of what is due ends the pass', async () => {
+        const group = vi
+            .fn()
+            .mockResolvedValueOnce({ due: { grants: [], foldIn: ['user-0'] } })
+            .mockResolvedValue({});
+        const rpc = vi.fn(async () => ({ status: 'fine' }));
+        const area = {
+            workspaceId: 'w',
+            view: { rotation: { id: 'r' }, root: { prevKeyEnvelope: 'k' } },
+        };
+        const report = await runDue(
+            { ...ctx, api: { group }, rpc } as unknown as GroupContext,
+            'group',
+            {
+                manager: true,
+                areas: [area as unknown as AreaState],
+            },
+        );
+        expect(report.done).toEqual(['fold-in']);
+        expect(rpc).not.toHaveBeenCalled();
     });
 
     test('a call that did not land stages nothing more over it', async () => {

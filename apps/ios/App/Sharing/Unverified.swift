@@ -111,9 +111,9 @@ struct FileVerdict: View {
             .accessibilityElement(children: .combine))
         } else if version == nil, let seen = store.seenBy(of: item), seen.id.lowercased() != namedBelow?.lowercased() {
             quiet(ViewThatFits(in: .horizontal) {
-                Text("\(item.sentBy == nil ? "Added" : "Changed") by \(seen.shown) · \(SeenWriter.notVerified)").lineLimit(1)
+                Text("\(item.writerAdded ? "Added" : "Changed") by \(seen.shown) · \(SeenWriter.notVerified)").lineLimit(1)
                 VStack(spacing: 0) {
-                    Text("\(item.sentBy == nil ? "Added" : "Changed") by \(seen.shown)").lineLimit(2).truncationMode(.middle)
+                    Text("\(item.writerAdded ? "Added" : "Changed") by \(seen.shown)").lineLimit(2).truncationMode(.middle)
                     Text(SeenWriter.notVerified).fixedSize()
                 }
             }
