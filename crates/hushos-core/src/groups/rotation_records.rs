@@ -31,7 +31,8 @@ use crate::drive::drive::{
     OriginKeyContext, OriginRecord, VersionContext,
 };
 use crate::drive::links::{link_seal, link_secret_open, link_secret_seal, LinkContext, LINK_KDF_VERSION};
-use crate::drive::shares::{share_seal, ShareContext};
+use crate::drive::share_form::{share_seal_to, SealTo};
+use crate::drive::shares::ShareContext;
 use crate::groups::area_ledger::SHARED_IN_FAMILY;
 use crate::groups::family_shares::{link_grantee, CarryItem, GranteeKeys, SignedShareRecord};
 use crate::groups::replaced_look::{DueName, DueRecord, PutBack};
@@ -122,8 +123,11 @@ pub struct RotatingShare {
     pub grantee_user_id: String,
     /// X25519, 32 bytes.
     pub grantee_public_key: Vec<u8>,
-    /// ML-KEM-768, 1184 bytes; none for a grantee without one (never carried in a family folder).
+    /// ML-KEM-768 (1184 bytes) or ML-KEM-1024 (1568); none for a grantee without one (never carried in a family folder).
     pub grantee_kem_public_key: Option<Vec<u8>>,
+    /// The version of their keys, which a share names once one of the two is on identity version 3.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub grantee_key_version: Option<u64>,
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub record: Option<SignedShareRecord>,
 }
@@ -390,7 +394,7 @@ pub(crate) fn reseal_grants(
     for share in &node.shares {
         let kem = share.grantee_kem_public_key.clone().ok_or_else(|| input("Invalid grantee keys."))?;
         let seal_at = |key: &[u8], key_epoch: u64| {
-            share_seal(
+            share_seal_to(
                 ShareContext {
                     workspace_id: workspace_id.to_string(),
                     node_id: node.node_id.clone(),
@@ -400,8 +404,12 @@ pub(crate) fn reseal_grants(
                 },
                 key.to_vec(),
                 granter.clone(),
-                share.grantee_public_key.clone(),
-                kem.clone(),
+                SealTo {
+                    // None is refused where the form names it, and only there.
+                    key_version: share.grantee_key_version.unwrap_or(0),
+                    encryption_public_key: share.grantee_public_key.clone(),
+                    kem_public_key: kem.clone(),
+                },
             )
         };
         let share_envelope = seal_at(fresh, target_epoch)?;
@@ -930,4 +938,86 @@ fn rekey_name(
         return Ok((carried_record(&node.metadata_envelope), None));
     }
     Err(damaged())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::account::identity::{identity_create, identity_open, public_identity};
+    use crate::account::identity_v3::{identity_open_v3, identity_upgrade_v3};
+    use crate::drive::share_form::{share_granter_keys, share_open_with_any};
+    use crate::primitives::bytes::{decode, random};
+
+    /*
+     * Somebody a folder is shared with moved to version 3 keys: the walk seals to those, in the form
+     * the server takes from a walker on version 2, and names the version, without which it seals nothing.
+     */
+    #[test]
+    fn a_share_is_sealed_again_to_a_grantee_on_version_3() {
+        let (user, root) = ("maya".to_string(), random(32));
+        let old = identity_create(user.clone(), root.clone(), 1).unwrap();
+        let next = identity_upgrade_v3(user.clone(), root.clone(), old).unwrap().identity;
+        let maya = identity_open_v3(user.clone(), root.clone(), next).unwrap();
+        let jamies = identity_create("jamie".into(), root.clone(), 1).unwrap();
+        let jamie = identity_open("jamie".into(), root, jamies.clone()).unwrap();
+        let signer = public_identity(jamies).unwrap();
+        let kem = decode("k", maya.kem_public_key.as_ref().unwrap(), None).unwrap();
+        let share = RotatingShare {
+            id: "share".into(),
+            grantee_user_id: user,
+            grantee_public_key: decode("k", &maya.encryption_public_key, None).unwrap(),
+            grantee_kem_public_key: Some(kem),
+            grantee_key_version: Some(maya.key_version),
+            record: None,
+        };
+        let node = |share: RotatingShare| RotatingNode {
+            node_id: "node".into(),
+            parent_id: "ws".into(),
+            parent_key_epoch: 1,
+            key_epoch: 1,
+            wrapped_parent_key_epoch: 1,
+            key_envelope: vec![],
+            kind: NodeKind::Folder,
+            metadata_version: 1,
+            metadata_envelope: vec![],
+            metadata_signer: None,
+            metadata_signature: None,
+            metadata_rekey: None,
+            versions: vec![],
+            share_ids: vec![],
+            link_ids: vec![],
+            shares: vec![share],
+            links: vec![],
+            metadata_unopened: false,
+            again_at: None,
+            name_before: None,
+            parts: None,
+            change_seq: None,
+        };
+        let (present, fresh) = (random(32), random(32));
+        let reseal = |share: RotatingShare| {
+            reseal_grants("ws", &node(share), &OldKeys::only(&present), &fresh, 2, "jamie", &jamie)
+        };
+        let out = reseal(share.clone()).unwrap().shares.remove(0);
+        let granters =
+            share_granter_keys("jamie".into(), 1, signer.signing_public_key, signer.ml_dsa_public_key, None)
+                .unwrap();
+        for (envelope, key_epoch, key) in
+            [(out.share_envelope, 2, &fresh), (out.prev_share_envelope.unwrap(), 1, &present)]
+        {
+            assert_eq!(envelope.len(), 5045);
+            let ctx = ShareContext {
+                workspace_id: "ws".into(),
+                node_id: "node".into(),
+                key_epoch,
+                grantee_user_id: "maya".into(),
+                granter_user_id: "jamie".into(),
+            };
+            assert_eq!(
+                &share_open_with_any(envelope, granters.clone(), vec![maya.clone()], ctx).unwrap(),
+                key
+            );
+        }
+        assert!(reseal(RotatingShare { grantee_key_version: None, ..share }).is_err());
+    }
 }

@@ -2507,6 +2507,7 @@ fn a_removal_carries_the_root_s_listed_shares_and_ends_the_rest() {
         grantee_user_id: outsider.user_id.clone(),
         grantee_public_key: decode("k", &outsider.keys.encryption_public_key, None).unwrap(),
         grantee_kem_public_key: Some(outsider.kem()),
+        grantee_key_version: None,
         record: Some(record.clone()),
     };
     let mut all = rotations();

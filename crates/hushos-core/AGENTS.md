@@ -115,6 +115,7 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
 | `primitives/sealing_v3.rs`       | `packages/crypto/src/primitives/sealing-v3.ts`                                                                                 | `seal_v3`/`open_v3`: suite 4's construction for the other three pairs of identity versions                                                                |
 | `primitives/signature_batch.rs`  | `packages/crypto/src/primitives/signature-batch.ts`                                                                            | One ML-DSA-87 signature over up to 256 records, and the kinds of writer                                                                                   |
 | `primitives/signatures.rs`       | `packages/db/src/signatures.ts` (statement bytes)                                                                              | Hybrid signatures, record statements and integrity verdicts                                                                                               |
+| `drive/share_form.rs`            | `packages/crypto/src/drive/share-form.ts`                                                                                      | Which of the two suites a share takes between two people, and opening one with whichever identities and keys fit                                          |
 | `drive/shares.rs`                |                                                                                                                                | Share suite 4, `seal_hybrid`/`open_hybrid`                                                                                                                |
 | `drive/shares_v3.rs`             | `packages/crypto/src/drive/shares-v3.ts`                                                                                       | Share suite 5, for every pair with at least one of the two on identity version 3                                                                          |
 | `drive/links.rs`                 |                                                                                                                                | Link keys                                                                                                                                                 |
@@ -425,18 +426,18 @@ Design: docs/identity-pq-design.md.
 
 ## Shares, links, reports and recovery
 
-### Shares (`shares.rs`)
+### Shares (`share_form.rs`, `shares.rs`)
 
-- Suite 4 only (4565 bytes). Suite 3 is refused.
-- `share_seal` takes the granter's `IdentityKeys`.
-- `share_open(envelope, HybridPublicKey, grantee, ctx)`.
+- The apps seal with `share_seal_to` and open with `share_open_with_any`, never with the seal of one suite. The keys' lengths choose the form.
+- `share_granter_keys` gives the pinned keys, and the ones the person's own upgrade replaced when its link proves them. Nothing else counts as an earlier key.
+- `shares.rs` is suite 4 (4565 bytes). Suite 3 is refused.
 - `seal_hybrid`/`open_hybrid` are the suite 4 construction, with the payload, `info`, associated data and statement as parameters.
     - Shares and the group seals all go through them. Do not fork it.
     - `open_hybrid` takes a slice of signers.
 
 ### Seals with version 3 identities (`sealing_v3.rs`, `shares_v3.rs`, `reports_v3.rs`)
 
-- Built ahead of their use, like the identities: nothing calls them, and they have no UniFFI export.
+- Reached through `share_form.rs` and `report_seal_key`, with no UniFFI export of their own.
 - The envelope's length says which of the two is on version 3. Two people on version 2 have suite 4, and these refuse them.
 - A version 3 identity's seeds are as long as version 2's. What tells them apart is `IdentityKeys::identity_version`, so every seal and open checks it.
 - A share's granter version comes with the granter's keys and not from its context, so the two can't disagree.

@@ -409,7 +409,7 @@ class FakeDrive : AutoCloseable {
             .apply { thrown.drop(1).forEach(::addSuppressed) }
     }
 
-    /* The account's own items a link opens, as another of its devices made one: `shares/mine` lists them. */
+    /* The account's own items a link opens, as another of its devices made one: `shares/given` lists them. */
     val linked: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     // Seeding: records another client wrote, signed by the workspace's owner.
@@ -580,6 +580,10 @@ class FakeDrive : AutoCloseable {
     private data class Share(val id: String, val node: String, val envelope: String, val keyEpoch: Long, val granter: Person? = null,
         val before: Pair<String, Long>? = null)
     private val shares = ArrayList<Share>()
+    /* The lists of what is shared name each person once beside the rows; false: a server from before those, with the old lists alone. */
+    @Volatile var listsPeople = true
+    /* Runs before a share is made, with what was sent: an answer of its own in place of the server's. */
+    @Volatile var beforeShare: ((JSONObject) -> Pair<Int, JSONObject>?)? = null
     /* The role every share with the account is listed with. */
     @Volatile var shareRole = "editor"
     /* Grace shares `nodeId` (in her drive) with the account, sealed to its identity in suite 4. */
@@ -606,6 +610,14 @@ class FakeDrive : AutoCloseable {
         val at = shares.indexOfFirst { it.node == nodeId }
         shares[at] = shares[at].copy(envelope = sealed(node(nodeId).keyEpoch, keyOf(nodeId)), keyEpoch = node(nodeId).keyEpoch,
             before = from?.let { (bad?.let(::base64urlEncode) ?: sealed(it, keyAt(nodeId, it))) to it })
+    }
+
+    private fun received(): List<JSONObject> = shares.map { share ->
+        JSONObject().put("id", share.id).put("workspaceId", node(share.node).workspaceId).put("role", shareRole).put("createdAt", "2026-10-01T00:00:00Z")
+            .put("keyEpoch", share.keyEpoch).put("shareEnvelope", share.envelope)
+            .put("prevShareEnvelope", share.before?.first ?: JSONObject.NULL).put("prevKeyEpoch", share.before?.second ?: JSONObject.NULL)
+            .put("granter", (share.granter ?: grace).served.toJson().put("id", grace.id).put("name", "Grace").put("email", "grace@example.org"))
+            .put("node", node(share.node).json())
     }
 
     /* Another account the server can name: an identity of its own under Grace's id, as a server swapping her keys would serve. */
@@ -1022,6 +1034,7 @@ class FakeDrive : AutoCloseable {
             get && at("auth", "contacts", "*", "succession") -> ok(JSONObject().put("links", succession))
             // The plain route, or a cleaned photo's, held to the version in its path: refused once another is current.
             post && (at("drive", "nodes", "*", "shares") || at("drive", "nodes", "*", "versions", "*", "shares")) -> {
+                beforeShare?.invoke(body)?.let { return it }
                 if (segments.size == 6 && node(segments[2]).version?.id != segments[4])
                     return 409 to JSONObject().put("code", "stale").put("message", "This file changed.").put("data", JSONObject().put("versionMoved", true))
                 if (!seen(node(segments[2]), body)) return 409 to JSONObject().put("code", "stale").put("message", "This item changed since you last saw it.")
@@ -1479,17 +1492,22 @@ class FakeDrive : AutoCloseable {
                 if (send in loseRotationAnswers) return 500 to JSONObject().put("message", "The connection dropped")
                 ok(JSONObject().put("results", results))
             }
-            get && at("drive", "shares", "mine") -> ok(JSONObject().put("shares", JSONArray()).put("links", JSONArray(linked.map { id ->
+            get && ((listsPeople && at("drive", "shares", "given")) || at("drive", "shares", "mine")) -> ok(JSONObject().put("people", JSONArray()).put("shares", JSONArray()).put("links", JSONArray(linked.map { id ->
                 JSONObject().put("id", "link-$id").put("keyEpoch", 1).put("secretEnvelope", JSONObject.NULL).put("hasPassword", false).put("expiresAt", JSONObject.NULL)
                     .put("useCount", 0).put("lastUsedAt", JSONObject.NULL).put("createdAt", "2026-10-01T00:00:00Z").put("node", node(id).json())
             })))
-            get && at("drive", "shares") -> ok(JSONObject().put("shares", JSONArray(shares.map { share ->
-                JSONObject().put("id", share.id).put("workspaceId", node(share.node).workspaceId).put("role", shareRole).put("createdAt", "2026-10-01T00:00:00Z")
-                    .put("keyEpoch", share.keyEpoch).put("shareEnvelope", share.envelope)
-                    .put("prevShareEnvelope", share.before?.first ?: JSONObject.NULL).put("prevKeyEpoch", share.before?.second ?: JSONObject.NULL)
-                    .put("granter", (share.granter ?: grace).served.toJson().put("id", grace.id).put("name", "Grace").put("email", "grace@example.org"))
-                    .put("node", node(share.node).json())
-            })))
+            get && at("drive", "shares", "received") && listsPeople -> {
+                val people = LinkedHashMap<String, JSONObject>()
+                val rows = received().map { row ->
+                    val granter = row.remove("granter") as JSONObject
+                    people[granter.getString("id")] = granter
+                    row.put("granterId", granter.getString("id"))
+                }
+                ok(JSONObject().put("people", JSONArray(people.values.toList())).put("shares", JSONArray(rows)))
+            }
+            // A server from before those lists.
+            get && (at("drive", "shares", "given") || at("drive", "shares", "received")) -> 404 to JSONObject().put("message", "Not found")
+            get && at("drive", "shares") -> ok(JSONObject().put("shares", JSONArray(received())))
 
             // A visitor's link routes (PublicApi): no session, the token in its header.
             get && at("drive", "links", "open") -> {

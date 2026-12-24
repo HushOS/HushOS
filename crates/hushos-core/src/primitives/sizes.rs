@@ -76,16 +76,13 @@ pub(crate) const fn hybrid_seal_65(payload: usize) -> usize {
     hybrid_seal(&ML_KEM_768, payload, IDENTITY_2_SIGNATURE)
 }
 
-/// Share suite 4, the only one written or opened.
+/// Share suite 4, between two people on identity version 2.
 pub(crate) const SHARE_4: usize = hybrid_seal_65(KEY_BYTES);
 
 /// Share suite 5 (docs/identity-v3-design.md 3), by the sender's ML-DSA key and the recipient's ML-KEM key.
 /// Apart from the suites of `share` in the table until the database's columns take these lengths.
-#[cfg(test)]
 pub(crate) const SHARE_5_87_1024: usize = hybrid_seal(&ML_KEM_1024, KEY_BYTES, IDENTITY_3_SIGNATURE);
-#[cfg(test)]
 pub(crate) const SHARE_5_87_768: usize = hybrid_seal(&ML_KEM_768, KEY_BYTES, IDENTITY_3_SIGNATURE);
-#[cfg(test)]
 pub(crate) const SHARE_5_65_1024: usize = hybrid_seal(&ML_KEM_1024, KEY_BYTES, IDENTITY_2_SIGNATURE);
 
 /// Report key envelopes: the node key and the context's digest. 1 is a libsodium sealed box, opened by the web alone.

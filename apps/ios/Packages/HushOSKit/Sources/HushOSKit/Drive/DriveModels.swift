@@ -292,13 +292,15 @@ public struct SharedWithMeView: Codable, Sendable, Identifiable {
         public let name: String
         public let email: String
         public let encryptionPublicKey: String
-        /* The granter's current identity: the Ed25519 and ML-DSA keys a suite 4 share is checked against, and its version for the succession chain. */
+        /* The granter's current identity: the Ed25519 and ML-DSA keys a share is checked against, and its version for the succession chain. */
         public var signingPublicKey: String? = nil
         public var keyVersion: UInt64? = nil
         public var identityVersion: Int? = nil
         public var mlDsaPublicKey: String? = nil
         public var kemPublicKey: String? = nil
         public var keysSignature: String? = nil
+        /* The link of their own upgrade: a share signed with the keys it replaced still opens. */
+        public var upgrade: ServedUpgrade? = nil
     }
     public let id: String
     public let workspaceId: String
@@ -329,6 +331,59 @@ public struct SharedWithMeView: Codable, Sendable, Identifiable {
 }
 
 public struct SharesResponse: Codable, Sendable { public let shares: [SharedWithMeView] }
+
+/* Everybody a list of shares names, once, with their keys and the link of their own upgrade; a row holds the id. */
+struct SharePeople: Sendable {
+    private let byId: [String: SharedWithMeView.Granter]
+
+    init(_ people: [SharedWithMeView.Granter]) {
+        byId = Dictionary(people.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /* A list that names somebody it doesn't have is no list: nobody's share is left out unsaid. */
+    subscript(id: String) -> SharedWithMeView.Granter {
+        get throws {
+            guard let person = byId[id] else { throw ContactError.message("What’s shared couldn’t be read. Try again.") }
+            return person
+        }
+    }
+}
+
+/* GET /shares/received: what `GET /shares` lists, with its people beside the rows. */
+struct SharesReceived: Decodable, Sendable {
+    struct Row: Decodable, Sendable {
+        struct Family: Decodable, Sendable {
+            let name: String
+            let sharedById: String?
+            let record: SharedWithMeView.Record
+        }
+        let id: String
+        let workspaceId: String
+        let role: String
+        let keyEpoch: Int
+        let shareEnvelope: String
+        let prevShareEnvelope: String?
+        let prevKeyEpoch: Int?
+        let createdAt: String
+        let granterId: String
+        let node: NodeView
+        let family: Family?
+    }
+    let shares: [Row]
+    let people: [SharedWithMeView.Granter]
+
+    func views() throws -> [SharedWithMeView] {
+        let people = SharePeople(people)
+        return try shares.map { row in
+            SharedWithMeView(id: row.id, workspaceId: row.workspaceId, role: row.role, keyEpoch: row.keyEpoch, shareEnvelope: row.shareEnvelope,
+                             prevShareEnvelope: row.prevShareEnvelope, prevKeyEpoch: row.prevKeyEpoch, createdAt: row.createdAt,
+                             granter: try people[row.granterId], node: row.node,
+                             family: try row.family.map { family in
+                                 .init(name: family.name, sharedBy: try family.sharedById.map { try people[$0] }, record: family.record)
+                             })
+        }
+    }
+}
 
 /* The server writes ISO 8601 with fractional seconds; metadata dates may omit them. */
 public func parseDate(_ value: String?) -> Date? {

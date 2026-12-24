@@ -10,9 +10,11 @@
 #[cfg(test)]
 use crate::account::identity::KEM_CIPHERTEXT_BYTES;
 use crate::account::identity::{identity_verify_keys, kem_encapsulate, PublicIdentity, KEM_PUBLIC_KEY_BYTES};
+use crate::drive::reports_v3::{report_seal_key_v3, ReportContextV3};
 use crate::primitives::bytes::{decode, expect_len, random, KEY_BYTES, NONCE_BYTES};
 use crate::primitives::envelope::{context, seal_with_nonce};
 use crate::primitives::error::{input, CoreError, CoreResult};
+use crate::primitives::sizes::ML_DSA_87;
 #[cfg(test)]
 use blake2::digest::consts::U24;
 use blake2::digest::consts::U32;
@@ -101,7 +103,9 @@ fn hybrid_report_data(ctx: &ReportContext, ephemeral_public: &[u8]) -> Vec<u8> {
     data
 }
 
-/// Seals the node key to one operator for a report: 1224 bytes, hybrid. A
+/// Seals the node key to one operator for a report: 1224 bytes, hybrid, or
+/// 1704 to an operator on version 3 ([`crate::report_seal_key_v3`]), the only
+/// form the server takes for each. A
 /// version 2 operator's KEM key is used only once their keys statement holds,
 /// and refused otherwise. A version 1 operator (no ML-DSA key or keys
 /// signature) is sealed to the KEM key the server serves, unchecked: operator
@@ -128,6 +132,19 @@ pub fn report_seal_key(ctx: ReportContext, node_key: Vec<u8>, operator: Operator
             kem_public_key: kem.clone(),
             keys_signature: signature.clone(),
         };
+        if decode("mlDsaPublicKey", ml_dsa, None).is_ok_and(|key| key.len() == ML_DSA_87.public_key) {
+            return report_seal_key_v3(
+                ReportContextV3 {
+                    workspace_id: ctx.workspace_id,
+                    node_id: ctx.node_id,
+                    key_epoch: ctx.key_epoch,
+                    report_id: ctx.report_id,
+                    operator_user_id: operator.user_id,
+                },
+                node_key,
+                identity,
+            );
+        }
         if !identity_verify_keys(operator.user_id.clone(), identity) {
             return Err(CoreError::Sealed("An operator's key does not match their identity.".into()));
         }
@@ -308,6 +325,26 @@ pub(crate) mod tests {
         ] {
             assert!(matches!(report_seal_key(ctx(), random(32), swapped), Err(CoreError::Sealed(_))));
         }
+    }
+
+    /* The lengths are the server's: suite 3 to version 3 keys, and only once their statement holds. */
+    #[test]
+    fn an_operator_on_version_3_gets_the_form_the_server_takes_for_them() {
+        let root = random(32);
+        let made = crate::account::identity_v3::identity_create_v3("op".into(), root, 4).unwrap();
+        let public = crate::account::identity_v3::public_identity_v3(made).unwrap();
+        let operator = OperatorKeys {
+            user_id: "Op".into(),
+            key_version: public.key_version,
+            encryption_public_key: public.encryption_public_key,
+            signing_public_key: public.signing_public_key,
+            ml_dsa_public_key: Some(public.ml_dsa_public_key),
+            kem_public_key: Some(public.kem_public_key),
+            keys_signature: Some(public.keys_signature),
+        };
+        assert_eq!(report_seal_key(ctx(), random(32), operator.clone()).unwrap().len(), 1704);
+        let moved = OperatorKeys { key_version: 5, ..operator };
+        assert!(matches!(report_seal_key(ctx(), random(32), moved), Err(CoreError::Sealed(_))));
     }
 
     #[test]

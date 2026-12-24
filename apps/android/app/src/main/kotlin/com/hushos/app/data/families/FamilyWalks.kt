@@ -640,6 +640,7 @@ private fun rotatingShare(share: JSONObject): com.hushos.core.RotatingShare? {
     val kem = grantee?.takeIf { it.has("kemPublicKey") && !it.isNull("kemPublicKey") }?.optString("kemPublicKey")?.let { runCatching { base64urlDecode(it) }.getOrNull() }
     val id = share.optString("id").ifEmpty { return null }
     return com.hushos.core.RotatingShare(id, share.optString("granteeUserId"), x25519, kem,
+        grantee?.optLong("keyVersion")?.takeIf { it >= 1 }?.toULong(),
         shareRecordOf(share.optJSONObject("record")))
 }
 

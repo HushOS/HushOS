@@ -5,9 +5,7 @@ import com.hushos.app.data.account.SettingsRolledBack
 import com.hushos.app.data.drive.LinkView
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.Refused
-import com.hushos.app.data.drive.ShareRefused
 import com.hushos.app.data.vault.Opened
-import com.hushos.core.HybridPublicKey
 import com.hushos.core.IdentityKeys
 import com.hushos.core.IdentityLink
 import com.hushos.core.PinComparison
@@ -31,7 +29,9 @@ import com.hushos.core.pinOfServed
 import com.hushos.core.pinTrust
 import com.hushos.core.servedIdentityVerify
 import com.hushos.core.settingsOpen
-import com.hushos.core.shareOpen
+import com.hushos.core.GranterKeys
+import com.hushos.core.shareGranterKeys
+import com.hushos.core.shareOpenWithAny
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -592,40 +592,33 @@ sealed class GranterTrust(message: String) : Exception(message) {
 }
 
 /*
- * The keys a granter's share must be signed with: the pin's current Ed25519 key, and the served ML-DSA key only if its
- * digest is the pin's (packages/drive's granterKeysOf). Null when the pin has no ML-DSA digest or the served key is not
- * the pinned one.
+ * The keys a granter's share may be signed with: the pin's current Ed25519 key, and the served ML-DSA key only if its
+ * digest is the pin's (packages/drive's granterKeysOf); with the link of their own upgrade, the keys that one replaced too.
+ * Null when the pin has no ML-DSA digest or the served key is not the pinned one.
  */
-fun granterKeysOf(pin: ContactPin, served: ServedIdentity): HybridPublicKey? {
+fun granterKeysOf(pin: ContactPin, served: ServedIdentity): List<GranterKeys>? {
     val pinned = pin.mlDsaPublicKeyHash ?: return null
     val mlDsa = served.mlDsaPublicKey ?: return null
     if (digestOf(mlDsa) != pinned) return null
-    return runCatching { HybridPublicKey(base64urlDecode(pin.signingPublicKey), base64urlDecode(mlDsa)) }.getOrNull()
+    return runCatching { shareGranterKeys(pin.userId, pin.keyVersion ?: served.keyVersion ?: 0uL, pin.signingPublicKey, mlDsa, served.upgrade) }.getOrNull()
 }
 
 /* The keys a share from this granter opens under, and whether the pin followed keys they replaced (so an older share may wait for a re-seal). */
-class GranterKey(val keys: HybridPublicKey, val replacedKeys: Boolean) {
-    val signingPublicKey: ByteArray get() = keys.signingPublicKey
-}
+class GranterKey(val keys: List<GranterKeys>, val replacedKeys: Boolean)
 
 /*
  * A received share's node key: the granter's keys against each of this account's identities, the current one first.
  * A share row does not say which identity it was sealed to, and after a succession shares sealed to earlier keys open
- * only with them. Suite 4 checks both halves of the granter's signature before anything is decapsulated, so a share
+ * only with them. Both halves of the granter's signature are checked before anything is decapsulated, so a share
  * signed by anyone else, under a key the granter replaced, or in an older suite never opens; the first refusal is what
  * is said, unless the granter replaced keys, when the share is waiting for their re-seal.
  */
 fun openShare(envelope: ByteArray, granter: GranterKey, granterName: String, identities: List<IdentityKeys>, ctx: ShareContext): ByteArray {
-    var refusal: Exception? = null
-    for (identity in identities) {
-        try {
-            return shareOpen(envelope, granter.keys, identity, ctx)
-        } catch (error: Exception) {
-            if (refusal == null) refusal = error
-        }
+    try {
+        return shareOpenWithAny(envelope, granter.keys, identities, ctx)
+    } catch (refusal: Exception) {
+        throw if (granter.replacedKeys) GranterTrust.Reshare(granterName) else refusal
     }
-    if (granter.replacedKeys) throw GranterTrust.Reshare(granterName)
-    throw refusal ?: ShareRefused("This share could not be opened.")
 }
 
 fun settingsEnvelope(json: JSONObject) = SettingsEnvelope(

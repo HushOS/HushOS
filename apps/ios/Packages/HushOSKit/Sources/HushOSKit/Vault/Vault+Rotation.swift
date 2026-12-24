@@ -697,7 +697,7 @@ extension Vault {
         }
         // The identity, the pins and the ledger are only needed for shares and links: a subtree with none never asks for them.
         var sharing: (keys: IdentityKeys, pins: [String: ContactPin], ledger: SharingLedger)?
-        var granteeKeys: [String: (publicKey: Data, kem: Data)] = [:]
+        var granteeKeys: [String: SealTo] = [:]
         var epochs: [String: UInt64] = opened.values(in: ws).mapValues { $0.node.keyEpoch }
         var previous: [String: (epoch: UInt64, key: Data)] = [:]
         // What an earlier run of this rotation already had applied: those nodes are at their new epoch, and the keys
@@ -912,7 +912,7 @@ extension Vault {
                 for share in sharing.map({ entry.ledgerShares($0.ledger) }) ?? [] {
                     // Sealed only to the pinned keys: a grantee whose served keys moved on is left out until this person checks again.
                     guard let (keys, pins, _) = sharing else { continue }
-                    let sealing: (publicKey: Data, kem: Data)
+                    let sealing: SealTo
                     do {
                         guard let pin = pins[share.granteeUserId] ?? pins.first(where: { $0.key.lowercased() == share.granteeUserId.lowercased() })?.value
                         else { throw ContactError.unpinned }
@@ -932,7 +932,7 @@ extension Vault {
                         continue
                     }
                     let ctx = ShareContext(workspaceId: ws, nodeId: node.id, keyEpoch: target, granteeUserId: share.granteeUserId, granterUserId: session.userId)
-                    let sealed = try shareSeal(ctx: ctx, nodeKey: fresh, granter: keys, granteePublicKey: sealing.publicKey, granteeKemPublicKey: sealing.kem)
+                    let sealed = try shareSealTo(ctx: ctx, nodeKey: fresh, granter: keys, grantee: sealing)
                     shares.append(["id": share.id, "shareEnvelope": base64urlEncode(bytes: sealed)])
                 }
                 var links: [[String: Any]] = []

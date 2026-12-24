@@ -448,7 +448,12 @@ public final class DriveAPI: Sendable {
     }
 
     public func sharedWithMe() async throws -> [SharedWithMeView] {
-        try await perform(try request("/shares"), as: SharesResponse.self).shares
+        do {
+            return try await perform(try request("/shares/received"), as: SharesReceived.self).views()
+        } catch DriveAPIError.notFound {
+            // A server from before that list, where nobody has upgraded their keys.
+            return try await perform(try request("/shares"), as: SharesResponse.self).shares
+        }
     }
 
     /*

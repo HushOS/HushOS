@@ -34,13 +34,13 @@ extension OnFakeDrive {
         /* What the account shares, as the server lists it from now on: a link on each of `nodes`. */
         nonisolated private func link(_ nodes: [String], on server: FakeDrive, late: Late? = nil) {
             server.intercept = { method, parts, _ in
-                guard method == "GET", parts.suffix(2) == ["shares", "mine"] else { return nil }
+                guard method == "GET", parts.suffix(2) == ["shares", "given"] else { return nil }
                 late?.wait()
                 let rows: [Any] = try nodes.map { id in
                     ["id": "link-\(id)", "keyEpoch": 1, "hasPassword": false, "useCount": 0, "createdAt": "2026-12-01T00:00:00Z",
                      "node": try JSONSerialization.jsonObject(with: JSONEncoder().encode(server.nodes[id]!))] as [String: Any]
                 }
-                return (200, ["shares": [Any](), "links": rows])
+                return (200, ["shares": [Any](), "links": rows, "people": [Any]()])
             }
         }
 
@@ -227,7 +227,7 @@ extension OnFakeDrive {
         }
 
         /* A refusal of the session, to either question: thrown, so it is ended, and the edit is let go of with nothing decided. */
-        @Test(arguments: ["mine", "versions"]) func aRefusedSessionDecidesNothing(_ path: String) async throws {
+        @Test(arguments: ["given", "versions"]) func aRefusedSessionDecidesNothing(_ path: String) async throws {
             let server = try FakeDrive()
             let (vault, file) = try await ready(server)
             server.intercept = { @Sendable _, parts, _ in parts.last == path ? (401, ["message": "Sign in"]) : nil }
@@ -270,7 +270,7 @@ extension OnFakeDrive {
         @Test func noAnswerIsAskedAbout() async throws {
             let server = try FakeDrive()
             let (vault, file) = try await ready(server)
-            server.intercept = { @Sendable _, parts, _ in parts.suffix(2) == ["shares", "mine"] ? (500, ["message": "down"]) : nil }
+            server.intercept = { @Sendable _, parts, _ in parts.suffix(2) == ["shares", "given"] ? (500, ["message": "down"]) : nil }
             let editor = editor()
             var steps: [ImageDecisions.Step] = []
             editor.save(over: "opened", ask: now(vault, file)) { steps.append($0) }

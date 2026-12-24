@@ -289,7 +289,7 @@ data class WorkspaceGrants(val shares: List<GrantedTo>, val links: List<Pair<Str
 data class ShareView(
     val id: String, val workspaceId: String, val role: String, val createdAt: String, val keyEpoch: ULong, val shareEnvelope: String,
     val granterId: String, val granterName: String, val granterEmail: String, val node: NodeView,
-    /* The granter's identity as served now: the Ed25519 and ML-DSA keys a suite 4 share is checked against (by the pin), and where a succession chain starts. */
+    /* The granter's identity as served now: the Ed25519 and ML-DSA keys a share is checked against (by the pin), and where a succession chain starts. */
     val granter: ServedIdentity,
     /* A share made from a family folder (docs/family-sharing-design.md 5): the family, who made it, and their record. */
     val family: ShareFamily? = null,
@@ -601,7 +601,24 @@ class DriveApi(val session: Shared.Session) : RootApi {
         )
     }
 
-    fun sharedWithMe(): List<ShareView> = get("/shares").getJSONArray("shares").objects().map {
+    /*
+     * What is shared, received or given: everybody a list names once beside its rows, with their keys and the link of their
+     * own upgrade, and an id in each row. Here every row gets its people back. A list that names somebody it doesn't have is
+     * no list: nobody's share is left out unsaid. A server from before these lists, where nobody has upgraded their keys, is
+     * asked for the ones it has.
+     */
+    private fun shareList(path: String, before: String, fill: (row: JSONObject, person: (String) -> JSONObject) -> Unit): JSONObject {
+        val json = try { get(path) } catch (_: NotFound) { return get(before) }
+        val people = json.getJSONArray("people").objects().associateBy { it.getString("id") }
+        val person = { id: String -> people[id] ?: throw ApiError(502, "What’s shared couldn’t be read. Try again.") }
+        json.getJSONArray("shares").objects().forEach { fill(it, person) }
+        return json
+    }
+
+    fun sharedWithMe(): List<ShareView> = shareList("/shares/received", "/shares") { row, person ->
+        row.put("granter", person(row.getString("granterId")))
+        row.optJSONObject("family")?.let { family -> family.nullableString("sharedById")?.let { family.put("sharedBy", person(it)) } }
+    }.getJSONArray("shares").objects().map {
         val granter = it.getJSONObject("granter")
         ShareView(it.getString("id"), it.getString("workspaceId"), it.getString("role"), it.getString("createdAt"), it.getLong("keyEpoch").toULong(),
             it.getString("shareEnvelope"), granter.getString("id"), granter.optString("name"), granter.optString("email"),
@@ -648,7 +665,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
     fun fileReport(body: JSONObject): Boolean = send("/reports", body).optBoolean("duplicate")
 
     /* Everything this account shared out, with the nodes still sealed. */
-    fun sharedByMe(): Pair<List<Pair<OwnedShare, NodeView>>, List<Pair<LinkView, NodeView>>> = get("/shares/mine").let { json ->
+    fun sharedByMe(): Pair<List<Pair<OwnedShare, NodeView>>, List<Pair<LinkView, NodeView>>> = shareList("/shares/given", "/shares/mine") { row, person ->
+        row.put("grantee", person(row.getString("granteeId")))
+    }.let { json ->
         val shares = json.getJSONArray("shares").objects().map { OwnedShare.from(it) to NodeView.from(it.getJSONObject("node")) }
         val links = json.getJSONArray("links").objects().map { LinkView.from(it) to NodeView.from(it.getJSONObject("node")) }
         shares to links
@@ -734,7 +753,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             JSONObject().put("workspaceId", workspaceId).put("parentId", parentId).put("metadataVersion", metadataVersion), "DELETE")
     }
 
-    /* Replaces a live share's envelope at the node's current epoch with a suite 3 one (after this account's keys were replaced). */
+    /* Replaces a live share's envelope at the node's current epoch with a new one (after this account's keys were replaced). */
     fun resealShare(shareId: String, workspaceId: String, keyEpoch: ULong, envelope: String) {
         write(workspaceId, "/shares/$shareId/envelope", JSONObject().put("workspaceId", workspaceId).put("keyEpoch", keyEpoch.toLong()).put("shareEnvelope", envelope), "PUT")
     }

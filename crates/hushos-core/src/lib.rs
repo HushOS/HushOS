@@ -56,6 +56,7 @@ pub use drive::photo_timeline::*;
 pub use drive::replaced::*;
 pub use drive::reports::*;
 pub use drive::reports_v3::*;
+pub use drive::share_form::*;
 pub use drive::shares::*;
 pub use drive::shares_v3::*;
 pub use drive::signed_records::*;

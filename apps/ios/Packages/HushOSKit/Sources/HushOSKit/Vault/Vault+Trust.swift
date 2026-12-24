@@ -68,7 +68,7 @@ extension Contact {
         self.init(userId: granter.id, name: granter.name, email: granter.email, keyVersion: granter.keyVersion,
                   identityVersion: granter.identityVersion ?? 1, encryptionPublicKey: served.encryptionPublicKey,
                   signingPublicKey: served.signingPublicKey, mlDsaPublicKey: granter.mlDsaPublicKey, kemPublicKey: granter.kemPublicKey,
-                  keysSignature: granter.keysSignature,
+                  keysSignature: granter.keysSignature, upgrade: granter.upgrade,
                   upgraded: keysHold(userId: granter.id, served, identityVersion: granter.identityVersion, keysSignature: granter.keysSignature),
                   fingerprint: nil)
     }
@@ -605,9 +605,15 @@ extension Vault {
      * served keys must be the pinned ones, the pin must agree with this phone's guard, and a legacy
      * pin becomes first-seen first. Anything else shares nothing.
      */
-    func trustGrantee(_ contact: Contact, follow: Bool, sealUnsaved: Bool = false) async throws -> (publicKey: Data, kem: Data) {
+    func trustGrantee(_ contact: Contact, follow: Bool, sealUnsaved: Bool = false) async throws -> SealTo {
         try await withGuardTurn {
-            let standing = try await stand(contact, act: true, follow: follow, sealUnsaved: sealUnsaved)
+            var standing = try await stand(contact, act: true, follow: follow, sealUnsaved: sealUnsaved)
+            switch standing {
+            case .ok, .new: break
+            default:
+                guard contact.identityVersion == 3, contact.upgrade == nil else { break }
+                standing = try await stand(try await withUpgrade(contact), act: true, follow: follow, sealUnsaved: sealUnsaved)
+            }
             switch standing {
             case .new, .changed(nil, _, _):
                 throw ContactError.unpinned
@@ -620,9 +626,31 @@ extension Vault {
             case .ok(let pin, _, _):
                 // Same (or followed to them): the served ML-KEM key is the one the pin's digest names.
                 guard let kem = contact.kemPublicKey, let bytes = try? base64urlDecode(value: kem) else { throw ContactError.notUpgraded(pin.displayName) }
-                return (try base64urlDecode(value: pin.encryptionPublicKey), bytes)
+                return SealTo(keyVersion: pin.keyVersion ?? contact.keyVersion ?? 0, encryptionPublicKey: try base64urlDecode(value: pin.encryptionPublicKey),
+                              kemPublicKey: bytes)
             }
         }
+    }
+
+    /*
+     * Keys as a key change's work names them, which is without the link of the person's own upgrade: with that link, for
+     * somebody this phone holds at other keys. The server ends the share of whoever a key change leaves out, so nobody is, for
+     * a link it didn't bring. Asked for once a person and key version. A server that can't be asked is no answer: that throws,
+     * and the key change stops with nothing sent.
+     */
+    private func withUpgrade(_ contact: Contact) async throws -> Contact {
+        let asked = "\(contact.userId.lowercased())/\(contact.keyVersion ?? 0)"
+        if upgradesAsked[asked] == nil {
+            let links = try await Auth.succession(of: contact.userId, as: session)
+            try standing()
+            upgradesAsked[asked] = .some(links.lazy.compactMap { link -> ServedUpgrade? in
+                guard case .upgrade(let upgrade) = link, upgrade.newKeyVersion == contact.keyVersion else { return nil }
+                return ServedUpgrade(upgrade)
+            }.first)
+        }
+        var found = contact
+        found.upgrade = upgradesAsked[asked] ?? nil
+        return found
     }
 
     /* The changed-account check behind a share sheet's row: looks them up; nothing is written. */
@@ -712,7 +740,7 @@ extension Vault {
                 case .notUpgraded(let pin):
                     throw GranterTrust.unverified("\(pin.firstName) needs to sign in to HushOS once more before this opens.")
                 case .ok(let pin, _, _):
-                    guard let keys = pin.granterKeys(contact.served) else {
+                    guard let keys = pin.granterKeys(contact.served, upgrade: contact.upgrade) else {
                         throw GranterTrust.changed(note(AccountChange(contactId: contact.userId, name: pin.name, email: pin.email)))
                     }
                     return keys
@@ -804,12 +832,14 @@ extension Vault {
 extension ContactPin {
     /*
      * The granter's keys to open a share with (`granterKeysOf` in trust.ts): the pinned Ed25519
-     * key, and the served ML-DSA key only if its digest is the pin's. Nil otherwise.
+     * key, and the served ML-DSA key only if its digest is the pin's; with the link of their own
+     * upgrade, the keys that one replaced too. Nil otherwise.
      */
-    func granterKeys(_ served: ServedContactKeys) -> PinnedGranter? {
+    func granterKeys(_ served: ServedContactKeys, upgrade: ServedUpgrade?) -> PinnedGranter? {
         guard let mlDsa = served.mlDsaPublicKey, let hash = mlDsaPublicKeyHash, digestOf(mlDsa) == hash,
-              let signing = try? base64urlDecode(value: signingPublicKey), let ml = try? base64urlDecode(value: mlDsa) else { return nil }
-        return PinnedGranter(signingPublicKey: signing, mlDsaPublicKey: ml, replacedKeys: !(previousSigningKeys ?? []).isEmpty, name: displayName)
+              let keys = try? shareGranterKeys(userId: userId, keyVersion: keyVersion ?? served.keyVersion ?? 0, signingPublicKey: signingPublicKey,
+                                               mlDsaPublicKey: mlDsa, upgrade: upgrade?.core) else { return nil }
+        return PinnedGranter(keys: keys, replacedKeys: !(previousSigningKeys ?? []).isEmpty, name: displayName)
     }
 }
 
@@ -845,6 +875,7 @@ final class MountPass: @unchecked Sendable {
 
     static func key(_ granter: SharedWithMeView.Granter, explicit: Bool) -> String {
         [granter.id.lowercased(), granter.keyVersion.map(String.init) ?? "-", granter.encryptionPublicKey, granter.signingPublicKey ?? "-",
-         granter.mlDsaPublicKey ?? "-", granter.kemPublicKey ?? "-", granter.keysSignature ?? "-", explicit ? "open" : "list"].joined(separator: "|")
+         granter.mlDsaPublicKey ?? "-", granter.kemPublicKey ?? "-", granter.keysSignature ?? "-",
+         granter.upgrade?.signature ?? "-", explicit ? "open" : "list"].joined(separator: "|")
     }
 }
