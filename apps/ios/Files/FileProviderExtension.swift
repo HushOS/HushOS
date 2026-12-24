@@ -88,6 +88,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
     required init(domain: NSFileProviderDomain) {
         self.domain = domain
         family = FamilyFileIds.group(ofDomain: domain.identifier.rawValue)
+        NewInstallation.note()
         Unbacked.apply()
         // Copies of family folders no record names any more (let go of while this process was away) go before anything is answered.
         FamilyFilesDomains.shared.sweepUnrecorded()
@@ -118,8 +119,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         FamilyFilesDomains.shared.sweepUnrecorded()
     }
 
-    /* An account's wipe the app put off, or was stopped in: its data goes here too, off whichever thread Files called on. */
-    private static func finishOwedWipe() { Task.detached { await AccountWipe.finishOwed() } }
+    /* An account's wipe the app put off, or was stopped in, or never got to (`NewInstallation`): its data goes here too, off whichever thread Files called on. */
+    private static func finishOwedWipe() { Task.detached { if await NewInstallation.settle() { await AccountWipe.finishOwed() } } }
 
     static func translate(_ error: Error, domain: NSFileProviderDomainIdentifier = FilesDomain.identifier) -> Error {
         // An error's text can carry decrypted names and paths: only its type is public.

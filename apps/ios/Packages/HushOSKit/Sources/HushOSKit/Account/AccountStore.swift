@@ -56,6 +56,11 @@ public struct AccountStore: Sendable {
     public func owed() -> OwedWipe? { (try? Data(contentsOf: owedFile)).flatMap { try? JSONDecoder().decode(OwedWipe.self, from: $0) } }
     func settle() { try? FileManager.default.removeItem(at: owedFile) }
 
+    /* The word a new installation leaves until it is settled what the keychain holds (`NewInstallation`). It counts for nothing once somebody signed in. */
+    private var newFile: URL { root.appendingPathComponent(NewInstallation.word) }
+    var isNew: Bool { FileManager.default.fileExists(atPath: newFile.path) && !FileManager.default.fileExists(atPath: ownerFile.path) }
+    func isNoLongerNew() { try? FileManager.default.removeItem(at: newFile) }
+
     init(root: URL, temporary: URL, marksFloor: MarkFloor = MarkFloor(), guardGeneration: GuardGeneration = GuardGeneration(),
          copies: CopyEpoch = CopyEpoch(), tools: ToolWork = ToolWork(), owedChanges: RotationsOwed.Memory = .init(), archives: String = UUID().uuidString,
          forgetStores: @escaping @Sendable () -> Void = {}, emptyMirror: @escaping @Sendable () -> Bool = { true }) {
@@ -119,6 +124,7 @@ public struct AccountStore: Sendable {
             _ = Offline.changing { KeptOwed(root: root).clear() }
         }
         guard !other || put(owner, in: ownerFile) else { throw SessionBusy() }
+        isNoLongerNew()
         settle()
         return other
     }
