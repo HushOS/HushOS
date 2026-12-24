@@ -1,0 +1,87 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_ce613d3df485ff 573-575
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/FamilyMirror.kt
+  s_4677cab5ae2f49::t_ab90941f0a9944 139-140
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/LastAsked.kt
+  s_4677cab5ae2f49::t_1d5379856d989f 12-19,21-23
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Mirror.kt
+  s_4677cab5ae2f49::t_0572d95971887a 5,279,293-306
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/ThumbnailStore.kt
+  s_4677cab5ae2f49::t_b1404648b9c518 32-33,36,65-66,69-71,77-78,134-135,137-139,151
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_3ffe5644f464b2::t_4ad03d18d0fc5b 33,277-278,1933,4196-4198,4203
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_4677cab5ae2f49::t_e41077cb4bea7a 212,829
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/NodeRow.kt
+  s_4677cab5ae2f49::t_dbd8580bc29eb4 136-141,172
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/NodeTile.kt
+  s_4677cab5ae2f49::t_eb005035058e7f 93
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LinksUi.kt
+  s_4677cab5ae2f49::t_23465311a62efb 160,734
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/SharedScreen.kt
+  s_4677cab5ae2f49::t_a405fe2f8be16c 120,497,532
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImagesPdfSheet.kt
+  s_4677cab5ae2f49::t_db8afbf2d21b07 68,140
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/ThumbnailStoreTest.kt
+  s_4677cab5ae2f49::t_8980ab00c268b5 81-82,85,90,93,96-124,169-172,174,180-249
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_6193567048f16b 420-422
+apps/ios/App/Drive/ActionSheets.swift
+  s_4677cab5ae2f49::t_eb7e39ac99cf0e 703
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_f40ac08e3a8c3c 145,917,2159-2161,2184-2186,2191-2193,2197,2201
+apps/ios/App/Drive/NodeRow.swift
+  s_4677cab5ae2f49::t_77bc965831e26f 81,321
+apps/ios/App/Viewers/ImagesPdfSheet.swift
+  s_4677cab5ae2f49::t_abae9746640b96 60
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/AccountDatabase.swift
+  s_4677cab5ae2f49::t_b9e76aea3638d2 72-75,77,83
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/KeptLists.swift
+  s_4677cab5ae2f49::t_d5f6380b483948 264-268
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/LastAsked.swift
+  s_4677cab5ae2f49::t_bea175651c08f4 17-24,26-28
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Mirror.swift
+  s_4677cab5ae2f49::t_54e712eb78137a 24-36,44-45,534,538-558,576-577
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/ThumbnailStore.swift
+  s_4677cab5ae2f49::t_1d2c81a82d3725 53-56,69,112,115-117,122,126,128-129,135
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Catalogue.swift
+  s_3ffe5644f464b2::t_6d59d595ea838f 1015-1016
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/MirrorWipeTests.swift
+  s_4677cab5ae2f49::t_c0a131f0cb1d0e 3,64-123
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/ThumbnailStoreTests.swift
+  s_4677cab5ae2f49::t_5286a893d6a80e 96-97,99,106-145,196,204-226,228-230
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/ThumbnailOfTests.swift
+  s_82abef855267c3::t_1749dd107fba8d 146-166
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "830ef85bc79fd9914dc3179e7ee6bb58fdc16cdc",
+  "prompts": {},
+  "sessions": {
+    "s_3ffe5644f464b2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5c296612-d426-41ff-b9ad-246c0c9bceda",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_82abef855267c3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a1a08c1f2a8b7ab89",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
