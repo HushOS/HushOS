@@ -412,6 +412,28 @@ class BackupUploadsTest {
         assertEquals(emptySet<String>(), server.uploadsHeld)
     }
 
+    /*
+     * The person signs out while photos are begun or finished. Fails if that is taken for the photos' trouble or the folder's:
+     * the run would go on, or let go of what the next session finishes.
+     */
+    @Test
+    fun aSessionThatEndsEndsItAll() {
+        val sent = send(photo("one"), photo("two"))
+        fun endsAt(step: String, ask: () -> Unit) {
+            server.extraRoutes = { _, path, _, _ -> if (path.last() == step) vault.close(); null }
+            assertThrows(SessionEnded::class.java) { ask() }
+            server.extraRoutes = null
+            vault = Vault.fromShared(app)!!
+            vault.listChildren(server.root)
+        }
+        // Heard of nothing since: the folder isn't open here either.
+        endsAt("begin-batch") { begin(photo("three")) }
+        endsAt("complete-batch") { finish(sent) }
+        assertEquals(2, vault.keptBackups().size)
+        assertTrue(finish(vault.keptBackups()).all { it is BackupEnd.Landed })
+        assertEquals(2, there().size)
+    }
+
     /* The upload the server names is over already. Fails if bytes are sent for it. */
     @Test
     fun anUploadThatIsOverTakesNoBytes() {
