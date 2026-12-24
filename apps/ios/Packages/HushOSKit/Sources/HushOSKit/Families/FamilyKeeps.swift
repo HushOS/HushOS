@@ -63,7 +63,7 @@ extension Vault {
     func settledStanding(_ ref: NodeRef, isFolder: Bool) async throws -> KeptStanding {
         guard case .unnamed = keptStanding(ref) else { return keptStanding(ref) }
         do {
-            try await surely(served: { try await familyServed(ref.workspaceId) }) {
+            try await surely(inFamily: ref.workspaceId) {
                 if try await answersGone(ref, isFolder: isFolder) { throw DriveAPIError.itemGone }
             }
         } catch where DiskSaver<Vault>.gone(error) { return .gone }

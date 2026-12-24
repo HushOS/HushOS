@@ -2012,7 +2012,7 @@ extension Vault {
                 if listings[folder] == nil {
                     do {
                         // As in `changes(since:)`: of a family folder it refuses, the server says of everything in it that it is gone.
-                        let listing = try await surely(served: { try await familyServed(workspaceId, at: feed.nextCursor) }) { try await listChildren(of: folder, in: workspaceId) }
+                        let listing = try await surely(inFamily: workspaceId, at: feed.nextCursor) { try await listChildren(of: folder, in: workspaceId) }
                         var rows = FolderRows()
                         for row in [listing.folder] + listing.ancestors + listing.children {
                             rows.listed.insert(row.ref)

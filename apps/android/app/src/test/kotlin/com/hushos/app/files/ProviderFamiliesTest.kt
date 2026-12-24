@@ -727,34 +727,54 @@ class ProviderFamiliesTest {
     /*
      * A family folder Files shows doesn't answer the next poll: Files is told that it is gone only for the server's own word,
      * from a family folder it serves, and is told of nothing for any other answer. Fails if a refused family folder, one
-     * refused for a moment, a 404 from something in between, an error or no answer closes the folder in Files.
+     * refused for a moment or from the second question on, this account's own drive refused, a 404 from something in between,
+     * an error or no answer closes the folder in Files; if one let go of or signed out of meanwhile does, or asks anything more;
+     * or if Files isn't told of what changed in a folder that answers the second time.
      */
     @Test
     fun aPollTakesAFamilyFolderForGoneOnlyByTheServersWord() {
-        for (answer in listOf("refused", "no words", "other words", "busy", "no answer", "a moment", "gone")) {
-            var moment = answer == "a moment"
+        val answers = listOf("refused", "in between", "own drive refused", "no words", "other words", "busy", "no answer", "let go", "let go at last",
+            "session lost", "a moment", "a moment, changed", "signed out", "gone")
+        for (answer in answers) {
             val vault = Vault(app, DriveApi(Shared.session(app)!!))
             val families = ProviderFamilies(vault, FamilySync(vault, sweeps = false, tellsFiles = false)) { 0L }
             val top = FamilyDoc.Node(family.groupId, family.workspaceId, family.rootId)
             families.children(top)
             assertEquals(emptyList<FamilyDoc.Node>(), families.refreshShown(60_000L))
+            if (answer == "own drive refused") vault.dropDrive()
             val inner = server.extraRoutes!!
-            val gone = 404 to org.json.JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
+            fun said(status: Int, code: String?, message: String) = status to org.json.JSONObject().put("message", message).apply { code?.let { put("code", it) } }
+            val gone = said(404, "not-found", "This item no longer exists.")
+            val asked = java.util.Collections.synchronizedList(ArrayList<String>())
             server.extraRoutes = { method, segments, query, body ->
+                val ours = segments == listOf("drive", "nodes", family.rootId, "children")
+                if (ours || segments.last() == "changes") asked.add(segments.last())
+                val time = asked.count { it == "children" }
                 when {
-                    segments.last() == "changes" && answer == "refused" -> gone
-                    segments != listOf("drive", "nodes", family.rootId, "children") -> inner(method, segments, query, body)
-                    answer == "a moment" && !moment -> inner(method, segments, query, body)
+                    segments == listOf("drive", "workspace") && answer == "own drive refused" -> gone
+                    segments.last() == "changes" -> {
+                        if (answer == "signed out") vault.close()
+                        if (answer == "let go" || (answer == "let go at last" && time == 2))
+                            vault.familyEpochs.compute(family.workspaceId.lowercase()) { _, old -> ((old?.first ?: 0L) + 1) to "Let go." }
+                        if (answer == "refused" || (answer == "in between" && time == 2)) gone
+                        else if (answer == "session lost") said(401, null, "Sign in.")
+                        else inner(method, segments, query, body)
+                    }
+                    !ours -> inner(method, segments, query, body)
+                    answer == "a moment" && time == 2 -> inner(method, segments, query, body)
+                    answer == "a moment, changed" && time == 2 -> inner(method, segments, query, body)!!.also { it.second.put("children", org.json.JSONArray()) }
                     answer == "no words" -> 404 to org.json.JSONObject()
-                    answer == "other words" -> 404 to org.json.JSONObject().put("message", "Not found.")
-                    answer == "busy" -> 503 to org.json.JSONObject().put("message", "Try again.")
+                    answer == "other words" -> said(404, null, "Not found.")
+                    answer == "busy" -> said(503, null, "Try again.")
                     answer == "no answer" -> throw java.io.IOException("dropped")
-                    else -> gone.also { moment = false }
+                    else -> gone
                 }
             }
-            val told = try { families.refreshShown(60_000L) } finally { server.extraRoutes = inner }
-            assertEquals(answer, if (answer == "gone") listOf(top) else emptyList(), told)
-            assertEquals(answer, answer != "gone", vault.item(family.workspaceId, family.rootId) != null)
+            val told = try { runCatching { families.refreshShown(60_000L) } } finally { server.extraRoutes = inner }
+            if (answer == "session lost") assertTrue(answer, told.exceptionOrNull() is com.hushos.app.data.drive.NotAuthenticated)
+            else assertEquals(answer, if (answer == "gone" || answer == "a moment, changed") listOf(top) else emptyList(), told.getOrThrow())
+            if (answer != "signed out") assertEquals(answer, answer != "gone", vault.item(family.workspaceId, family.rootId) != null)
+            if (answer == "let go" || answer == "signed out") assertEquals(answer, listOf("children", "changes"), asked.toList())
         }
     }
 

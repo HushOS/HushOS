@@ -1450,24 +1450,35 @@ extension OnFakeDrive {
         /*
          * The folder of a file that changed doesn't answer, twice over: the file leaves the location only for the server's own
          * word that the folder is gone, from a family folder it serves. Then the folder answers again, and the file is there.
-         * Fails if a refused family folder, one refused for a moment, a 404 from something in between, an error or no answer takes the file out of Files.
+         * Fails if a refused family folder, one refused for a moment or from the second question on, one
+         * another process heard refused, a session that ended, a 404 from something in between, an error or no answer takes the file out of Files.
          */
-        @Test(arguments: ["gone", "refused", "a moment", "no words", "other words", "busy", "no answer"])
+        @Test(arguments: ["gone", "refused", "a moment", "in between", "heard elsewhere", "ended", "no words", "other words", "busy", "no answer"])
         func aFileLeavesOnlyForTheServersWordAboutItsFolder(answer: String) async throws {
-            let s = try await Self.source()
+            let account = CopyEpoch()
+            let s = try await Self.source(account: account)
             defer { s.phone.done() }
+            let disk = s.temporary.appendingPathExtension("sqlite")
+            await s.phone.vault.useMirror(try #require(Mirror(url: disk)), page: 100)
             _ = try await s.source.folders()
             let f = s.family
             let anchor = FamilyAnchor(folders: [f.workspaceId: .init(root: f.rootId, cursor: 0)])
             let photo = FamilyFileIds.item(f.photo.ref)
             let gone: (Int, Any) = (404, ["code": "not-found", "message": "This item no longer exists."])
             let refusing = OSAllocatedUnfairLock(initialState: false)
+            let asks = OSAllocatedUnfairLock(initialState: 0)
             let moment = OSAllocatedUnfairLock(initialState: answer == "a moment")
             s.server.keptRoute = { method, rest, _, _ in
                 // The feed that names the file is served, and refused from then on.
                 if rest.last == "changes" { return refusing.withLock { $0 } ? gone : nil }
                 guard method == "GET", rest == ["nodes", f.rootId, "children"] else { return nil }
                 refusing.withLock { $0 = answer == "refused" }
+                // The second time, the server refuses the folder as a whole, another process has heard that, or the session has ended.
+                if asks.withLock({ $0 += 1; return $0 }) == 2 {
+                    if answer == "in between" { refusing.withLock { $0 = true } }
+                    if answer == "heard elsewhere" { #expect(Mirror(url: disk)?.letGo(of: [f.workspaceId], rows: false) == true) }
+                    if answer == "ended" { TemporaryCopies.endAccount(account) }
+                }
                 switch answer {
                 case "no words": return (404, [String: Any]())
                 case "other words": return (404, ["message": "Not found."])
@@ -1479,12 +1490,14 @@ extension OnFakeDrive {
             }
             for time in 1 ... 2 {
                 refusing.withLock { $0 = false }
+                asks.withLock { $0 = 0 }
                 let changes = try? await s.source.changes(since: anchor)
                 // Refused for a moment only, the folder answers the second question of the same batch.
                 let expected: Bool? = answer == "a moment" ? false : answer == "gone" && time == 2 ? true : nil
                 #expect(changes?.deleted.contains(photo) == expected, "\(answer), asked for the \(time). time")
             }
             s.server.keptRoute = nil
+            if answer == "ended" { return }
             #expect(try #require(try await s.source.changes(since: anchor)).updated.contains { $0.ref == f.photo.ref })
         }
 
