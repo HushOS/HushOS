@@ -163,7 +163,7 @@ struct BackupFolderView: View {
             VStack(spacing: Alpine.Space.s2) {
                 ForEach(BackupWords.notes(at), id: \.self) { Text($0).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center) }
                 Button(action: onUse) { Text("Use this folder").frame(maxWidth: .infinity) }.buttonStyle(PrimaryCapsuleStyle()).padding(.top, Alpine.Space.s2)
-                    .disabled(!at.usable).opacity(at.usable ? 1 : 0.45)
+                    .disabled(!at.usable)
             }
             .padding(.horizontal, Alpine.Space.s4).padding(.top, Alpine.Space.s3).padding(.bottom, Alpine.Space.s2).background(Alpine.ground)
         }
