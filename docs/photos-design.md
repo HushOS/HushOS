@@ -382,7 +382,7 @@ Today the whole tree is on the device, sealed, and is opened in the background. 
 - They exist, sealed inside each file, at most 64 KiB, and are fetched by range, 100 addresses at a time. A phone's screen needs about 40.
 - What is on screen comes first, and a fast scroll drops what it passed. A photo not yet loaded shows a plain tile, never a spinner each.
 - They are kept on the device still sealed, up to **500 MB on a phone and 200 MB in a browser**, the longest unseen going first. Sign-out deletes them.
-- The phones start making thumbnails for videos.
+- The phones make thumbnails for videos too, as the web does: the frame a second in, or halfway through a shorter one. A video the phone can't decode in 30 seconds goes up without one.
 - **HEIC and RAW:** the thumbnail is made by the phone that has the photo, so the grid works everywhere. Opening a HEIC in Chrome or Firefox shows the thumbnail and Download, as today. RAW does the same everywhere the system can't show it.
 
 **Budgets** (to be measured on the oldest phone each app supports, E4): first rows from the index within 1 second at 50,000; no dropped rows while scrolling by hand; a jump of ten years shows its months at once and its pictures within a second on Wi-Fi. For the web's index: the first photos within 2 seconds where there is no index yet, all 50,000 within 30, and no work of its own that holds the page for more than 100 ms with the processor slowed to a quarter.

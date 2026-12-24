@@ -118,6 +118,19 @@ public final class FilesGate<Value>: @unchecked Sendable {
         }
         throw NSFileProviderError(.serverUnreachable)
     }
+
+    /*
+     * For a write whose picture is made first, which can take half a minute: whose the location is and who is signed in is asked
+     * before it and again after. Another account by then gets nothing of a request that was made of this one's location.
+     */
+    public func open(making picture: () async -> Data?) async throws -> (value: Value, picture: Data?) {
+        let asked = owner()
+        _ = try open()
+        let made = await picture()
+        let value = try open()
+        guard owner() == asked else { throw NSFileProviderError(.notAuthenticated) }
+        return (value, made)
+    }
 }
 
 /* The HushOS location in the Files app: one replicated domain, added at sign-in for that account and removed at sign-out. */

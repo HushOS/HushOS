@@ -1859,6 +1859,77 @@ class DriveViewModelTest {
     }
 
     /*
+     * One file is asked about while another still comes down, and the phone is turned. Fails if the other one's tap goes on because
+     * a question is up that isn't its own: it would open over the next screen, whatever was answered.
+     */
+    @Test
+    fun aQuestionKeepsOnlyTheTapThatAskedIt() {
+        servesFiles()
+        val app = RuntimeEnvironment.getApplication()
+        val (asks, reads) = runsAndReads()
+        val fetching = java.util.concurrent.CountDownLatch(1)
+        val turned = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate + kotlinx.coroutines.SupervisorJob())
+        server.beforeAnswer = { method, path -> if (method == "GET" && "store/objects" in path) fetching.await() }
+        try {
+            turned.launch { model.open(app, reads) }
+            eventually("it comes down") { reads.id in model.state.value.opening }
+            turned.launch { model.open(app, asks) }
+            eventually("asked") { model.addLinks.running != null }
+            turned.cancel()
+            main()
+        } finally { fetching.countDown(); server.beforeAnswer = null }
+        eventually("nothing comes down any more") { model.state.value.opening.isEmpty() }
+        settle()
+        assertEquals(null to null, model.state.value.reading?.file?.name to shadowOf(app).nextStartedActivity)
+        model.addLinks.answerRun(model.addLinks.running!!, true)
+        eventually("the one asked about went") { shadowOf(app).nextStartedActivity != null }
+    }
+
+    /*
+     * Asked from the viewer, whose phone may be turned meanwhile, and then something else is opened (a link, a notice). Fails if the
+     * question stays for a viewer that is gone, a yes to it opens its file, or another viewer closes for it.
+     */
+    @Test
+    fun aViewersQuestionEndsWithItsViewer() {
+        servesFiles()
+        val app = RuntimeEnvironment.getApplication()
+        val (asks, reads) = runsAndReads()
+        for (turned in listOf(false, true)) {
+            fun shown(file: Opened) = com.hushos.app.ui.viewers.Viewing(listOf(file), 0).also { v -> stateFlow().value = model.state.value.copy(viewing = v) }
+            shown(asks)
+            val screen = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate + kotlinx.coroutines.SupervisorJob())
+            screen.launch { model.openFromViewer(app, asks, null) }
+            eventually("asked") { model.addLinks.running != null }
+            val question = model.addLinks.running!!
+            if (turned) { screen.cancel(); main(); assertEquals(question, model.addLinks.running) }
+            val next = shown(reads)
+            eventually("the question went") { model.addLinks.running == null }
+            model.addLinks.answerRun(question, true)
+            settle()
+            assertEquals(next.token to null, model.state.value.viewing?.token to shadowOf(app).nextStartedActivity)
+            screen.cancel()
+        }
+        // Its own viewer still there: it closes, and the file goes.
+        stateFlow().value = model.state.value.copy(viewing = com.hushos.app.ui.viewers.Viewing(listOf(asks), 0))
+        model.viewModelScope.launch { model.openFromViewer(app, asks, null) }
+        eventually("asked") { model.addLinks.running != null }
+        model.addLinks.answerRun(model.addLinks.running!!, true)
+        eventually("it went") { shadowOf(app).nextStartedActivity != null }
+        assertEquals(null, model.state.value.viewing)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun stateFlow() = DriveViewModel::class.java.getDeclaredField("_state").apply { isAccessible = true }.get(model) as kotlinx.coroutines.flow.MutableStateFlow<DriveState>
+
+    /* Trips' two files as listed: one that can run, sent through a link, and one HushOS shows itself. */
+    private fun runsAndReads(): Pair<Opened, Opened> {
+        val setup = server.file(trips, "Setup.exe", "runs".toByteArray(), mapOf("sent-link" to "a link"), mime = "application/x-msdownload")
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 2 }
+        return model.state.value.folders.getValue(trips).partition { it.id == setup }.let { it.first.single() to it.second.single() }
+    }
+
+    /*
      * A folder that doesn't open here holds a folder one of this account's links is on. Fails if its deletion for good is asked
      * about without the files that wait there, or if files sent elsewhere are counted with it.
      */

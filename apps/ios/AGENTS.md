@@ -1123,7 +1123,7 @@ A change doesn't wait for good for something nothing opens (`Vault+Looks.swift`;
 ## Files app (File Provider)
 
 - `FileProviderExtension` is replicated (`NSFileProviderReplicatedExtension`).
-    - Writes: folders, renames, moves, trash, uploads with thumbnails.
+    - Writes: folders, renames, moves, trash, uploads with thumbnails (`Thumbnails`: a picture, or a video's frame a second in, at most 30 seconds). Made before anything is looked up, through `FilesGate.open(making:)`, which keeps the request with its account.
     - Thumbnails, and the change feed as sync anchor.
 - `FileProviderUIController` shows the OPAQUE sign-in inside Files when the session is gone.
 - `documentStorageURL` asserts in a replicated extension. Decrypt into the temp directory and let Files move the file.
@@ -1159,7 +1159,7 @@ A change doesn't wait for good for something nothing opens (`Vault+Looks.swift`;
 
 - Never map an unknown error to `noSuchItem`: Files deletes the item locally.
 - Only the server's "This item no longer exists." and its `trashed` code are `noSuchItem`.
-    - The server says the same of every item in a drive it refuses, where they all still are. So a folder is gone only when the server then serves the same drive, workspace and feed, and says it a second time, in the same session and with no refusal heard in between by any process (`Vault.surely`). Kept copies (`saidGone`) and an older app's uploads (`ownsOlderUpload`) go by the same function: don't write the question a second time.
+    - The server says the same of every item in a drive it refuses, where they all still are. So a folder is gone only when the server then serves the same drive, workspace and feed, says it a second time, and serves the drive still, in the same session and with no refusal heard in between by any process (`Vault.surely`). Kept copies (`saidGone`) and an older app's uploads (`ownsOlderUpload`) go by the same function, and so do a family folder's feed and its kept files, with the family folder in the drive's place and its own count of refusals (`letGoes(of:)`): don't write the question a second time.
     - Every error of the extension goes through `FileProviderExtension.said`: an item is gone only when `Vault.now` finds it nowhere, which asks its last folder and then the feed. A deletion counts as done by the same rule. Otherwise the system asks again. A thumbnail's request never says gone, as that would take several questions for each.
     - A 404 without the server's words is from something in between and says nothing of the item.
     - `DriveAPIError.trashed`: the item or a folder above it is in the trash, which this location doesn't show.

@@ -233,7 +233,14 @@ class AddLinksModel(private val model: DriveViewModel) {
     /* The question on screen, and the versions agreed to for as long as the app runs with this session. */
     var running by mutableStateOf<RunAsk?>(null)
         private set
+    /* The tap that asked it, when it was one (DriveViewModel.withItsScreen). */
+    private var askedBy: Tap? = null
     private val agreed = HashSet<String>()
+
+    /* One tap that may ask before its file goes: only its own question keeps it going when its screen is made again. */
+    class Tap : kotlin.coroutines.AbstractCoroutineContextElement(Tap) { companion object Key : kotlin.coroutines.CoroutineContext.Key<Tap> }
+
+    fun asks(tap: Tap): Boolean = running != null && askedBy === tap
 
     /*
      * The one way out of HushOS for a file: `go` hands these to another app once the person said yes to those that ask. They are
@@ -249,11 +256,12 @@ class AddLinksModel(private val model: DriveViewModel) {
         // One question at a time: a newer one takes the place of the last, which goes no further.
         running?.answer?.complete(false)
         running = question
+        askedBy = kotlin.coroutines.coroutineContext[Tap]
         try {
             if (!question.answer.await()) return false
             asked.mapTo(agreed) { it.key }
             return true
-        } finally { if (running === question) running = null }
+        } finally { if (running === question) { running = null; askedBy = null } }
     }
 
     fun answerRun(ask: RunAsk, yes: Boolean) { ask.answer.complete(yes) }
