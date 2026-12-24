@@ -498,8 +498,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /* The drive a refusal took out of this vault (`dropDrive`), by its id alone: what lands of it late goes too. */
     @Volatile private var droppedDrive: String? = null
-    /* A refused drive the disk didn't let go of: tried again before the copy is read (`refusedCopyGone`). */
-    @Volatile private var refusedCopy: Pair<String?, Exception>? = null
+    /* A refused drive the disk didn't let go of, with `Mirror.forgets` as it was: tried again before the copy is read (`refusedCopyGone`). */
+    @Volatile private var refusedCopy: Triple<String?, Exception, Int>? = null
     /* Told once a refusal took the drive out of this vault, with its id and its items': the screens let go of its rows. */
     @Volatile internal var onDriveRefused: ((workspaceId: String, items: Set<String>) -> Unit)? = null
 
@@ -865,13 +865,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     private fun forgetRefused(workspaceId: String?, because: Exception) {
-        refusedCopy = workspaceId to because
+        refusedCopy = Triple(workspaceId, because, mirror.forgets)
         refusedCopyGone()
     }
 
     /* Whether nothing is left on disk of a drive the server refused, tried again here when the disk failed. */
     private fun refusedCopyGone(): Boolean {
-        val (workspaceId, because) = refusedCopy ?: return true
+        val (workspaceId, because, heard) = refusedCopy ?: return true
+        // Another vault of this app took it since: what is there is a newer copy.
+        if (mirror.forgets != heard) return true.also { refusedCopy = null }
         try {
             mirror.forgetDrive(workspaceId, "workspace:${api.session.userId}", because)
         } catch (_: NotAuthenticated) {
@@ -3146,6 +3148,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val item = if (workspaceId == null) resolve(id) else nodes.row(workspaceId, id) ?: return null
         // The folder's invalidation count before anything is asked: a picture a removal overtook is not kept.
         val epoch = familyEpoch(item.node.workspaceId)
+        val since = mirror.refusals.takeIf { !isFamilyWorkspace(item.node.workspaceId) }
         if (isFamilyWorkspace(item.node.workspaceId) && !nodes.viaLedger(item.node.workspaceId, item.id)) return null
         if (!item.hasThumbnail) return null
         val v = openVersion(item)
@@ -3157,7 +3160,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             window.copyOfRange(maxOf(0, window.size - v.content.thumbnailBytes.toInt() - 16), window.size).also {
                 synchronized(familyCopiesLock) {
                     requireFamilyEpoch(item.node.workspaceId, epoch)
-                    mirror.putThumbnail(v.versionId, item.node.workspaceId, it)
+                    mirror.putThumbnail(v.versionId, item.node.workspaceId, it, since)
                 }
             }
         }

@@ -261,10 +261,10 @@ final class Mirror {
     }
 
     /*
-     * The workspace that opens the drive's rows. Not kept once the drive was refused, whichever process heard it, since the
-     * answer was asked for: `asked` is `driveRefusals` from before that.
+     * The workspace that opens the drive's rows, or the drive's tags. Not kept once the drive was refused, whichever process
+     * heard it, since the answer was asked for: `asked` is `driveRefusals` from before that.
      */
-    func putWorkspace(_ key: String, _ json: Data, gate: FamilyCopyGate, asked: Int?) throws {
+    func putDriveDocument(_ key: String, _ json: Data, gate: FamilyCopyGate, asked: Int?) throws {
         try gate.perform {
             try writing {
                 guard let asked, driveRefusals == asked else { return false }
@@ -294,6 +294,12 @@ final class Mirror {
             Int(String(decoding: blob(statement, 1), as: UTF8.self)).map { (String(text(statement, 0).dropFirst(prefix.count)), $0) }
         }
         return read.map { Dictionary($0, uniquingKeysWith: { first, _ in first }) }
+    }
+
+    /* How often thumbnails of `workspaceId` went from here: with a let-go of it, or with a refused drive. For `putThumbnail`. */
+    func thumbnailsGone(of workspaceId: String) -> Int? {
+        guard let letGoes = letGoes(of: workspaceId), let driveRefusals else { return nil }
+        return letGoes + driveRefusals
     }
 
     private static func letGoesKey(_ workspaceId: String) -> String { "let-goes:\(workspaceId.lowercased())" }
@@ -625,9 +631,10 @@ final class Mirror {
     }
 
     /*
-     * The drive kept here goes: its rows, where they stood, and the workspace document `key` that opens them, all of it or
-     * none; whether none of it is left. `workspaceId` is the drive the server refused, whose document stays when it is of
-     * another by now; nil is whichever drive the document names. Counted (`driveRefusals`), so that what any process asked for
+     * The drive kept here goes: its rows, where they stood, its thumbnails and tags, and the workspace document `key` that opens
+     * them, all of it or none; whether none of it is left. `workspaceId` is the drive the server refused, whose document stays
+     * when it is of another by now; nil is whichever this account had: the one the document names, or without one (the disk was
+     * busy when it came) everything here that is no family's. Counted (`driveRefusals`), so that what any process asked for
      * before isn't written after. Nothing of it is left where another process wiped the store.
      */
     func forgetDrive(_ workspaceId: String?, document key: String) -> Bool {
@@ -641,11 +648,28 @@ final class Mirror {
             if workspaceId == nil || named == nil || named?.lowercased() == workspaceId?.lowercased() {
                 guard run("DELETE FROM documents WHERE key = ?", bind: [key]) else { return false }
             }
-            guard let drive = workspaceId ?? named else { return true }
-            return run("DELETE FROM feed_rows WHERE workspace_id = ? COLLATE NOCASE", bind: [drive])
-                && run("DELETE FROM feed_states WHERE workspace_id = ? COLLATE NOCASE", bind: [drive])
+            addWhose()
+            guard let drives = (workspaceId ?? named).map({ [$0] }) ?? ofNoFamily() else { return false }
+            return drives.allSatisfy { drive in
+                run("DELETE FROM feed_rows WHERE workspace_id = ? COLLATE NOCASE", bind: [drive])
+                    && run("DELETE FROM feed_states WHERE workspace_id = ? COLLATE NOCASE", bind: [drive])
+                    && run("DELETE FROM documents WHERE key = ? COLLATE NOCASE", bind: [Self.tagsKey(drive)])
+                    && run("DELETE FROM thumbnails WHERE workspace_id = ? OR workspace_id IS NULL", bind: [drive.lowercased()])
+            }
         }
     }
+
+    /* Every workspace something is kept of here, except the families' folders: those have a count (`isFamily`). Nil when it couldn't be read. */
+    private func ofNoFamily() -> [String]? {
+        guard let families = letGoes() else { return nil }
+        let all = checkedQuery("""
+            SELECT workspace_id FROM feed_states UNION SELECT workspace_id FROM feed_rows UNION SELECT workspace_id FROM thumbnails WHERE workspace_id IS NOT NULL
+            UNION SELECT substr(key, ?) FROM documents WHERE key LIKE ?
+            """, bind: [Self.tagsKey("").count + 1, Self.tagsKey("") + "%"]) { text($0, 0) }
+        return all?.filter { families[$0.lowercased()] == nil }
+    }
+
+    static func tagsKey(_ workspaceId: String) -> String { "tags:\(workspaceId)" }
 
     /*
      * An account leaving the phone: every row goes, and no mirror opened before, in any process, writes again (`writing`). The
@@ -680,16 +704,21 @@ final class Mirror {
     }
 
     /*
-     * Refused once the session it was asked for in ended, or the family whose folder `workspaceId` is was let go of. `asked`:
-     * `letGoes(of:)` from before it was: another process let go of the folder since, and it isn't kept.
+     * Refused once the session it was asked for in ended, the family whose folder `workspaceId` is was let go of, or the drive
+     * was refused. `asked`: `thumbnailsGone(of:)` from before it was: another process heard so since, and it is neither kept nor
+     * the caller's to show. One the disk doesn't take is only not kept.
      */
     func putThumbnail(_ versionId: String, of workspaceId: String, _ sealed: Data, gate: FamilyCopyGate, asked: Int?) throws {
         try gate.perform {
+            var overtaken = false
             try writing {
-                guard let asked, letGoes(of: workspaceId) == asked else { return false }
+                guard let asked, let gone = thumbnailsGone(of: workspaceId) else { return false }
+                overtaken = gone != asked
+                guard !overtaken else { return false }
                 addWhose()
                 return run("INSERT OR REPLACE INTO thumbnails (version_id, bytes, workspace_id) VALUES (?, ?, ?)", bind: [versionId, sealed, workspaceId.lowercased()])
             }
+            if overtaken { throw CancellationError() }
         }
     }
 

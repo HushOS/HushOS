@@ -301,4 +301,27 @@ import Testing
         TemporaryCopies.claim(alice, in: temporary, account: CopyEpoch())
         #expect(!FileManager.default.fileExists(atPath: copy.path))
     }
+
+    #if os(macOS)
+    /*
+     * What HushOS can't take leaves the list the window reads together with the file (seen on a Mac, 2026-12-23: its name stayed
+     * until the sign-out). Fails if a name outlives its file, or if one goes whose folder can't be looked into just now.
+     */
+    @Test func whatHushOSCantTakeLeavesTheListWithItsFile() async throws {
+        let top = base.appendingPathComponent("refused", isDirectory: true)
+        try FileManager.default.createDirectory(at: top.appendingPathComponent("Notes.rtfd"), withIntermediateDirectories: true)
+        let list = DiskRefusals(file: base.appendingPathComponent("refusals.json"))
+        list.note("a", name: "Notes.rtfd", folder: "top", why: "A folder of files.")
+        list.note("b", name: "Plan.rtfd", folder: "away", why: "A folder of files.")
+        let away = base.appendingPathComponent("not there", isDirectory: true)
+        func shown() async -> [String] {
+            await FilesDomain.refused(list) { $0.folder == "top" ? top : away }.map(\.name)
+        }
+        #expect(await shown() == ["Notes.rtfd"])
+        #expect(list.read().map(\.id) == ["a", "b"])
+        try FileManager.default.removeItem(at: top.appendingPathComponent("Notes.rtfd"))
+        #expect(await shown() == [])
+        #expect(list.read().map(\.id) == ["b"])
+    }
+    #endif
 }

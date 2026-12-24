@@ -32,12 +32,12 @@ import Testing
         #expect(next.document("tags") == Data([2]) && next.commit("w", batch) == .committed)
     }
 
-    /* Fails if a thumbnail the extension asked for before the app let go of its family is kept after. */
+    /* Fails if a thumbnail the extension asked for before the app let go of its family is kept after, or is the caller's to show. */
     @Test func aThumbnailOfAFamilyAnotherProcessLetGoOfIsntKept() throws {
         let files = try #require(Mirror(url: file))
         let asked = files.letGoes(of: "w")
         try #require(Mirror(url: file)).letGo(of: ["w"])
-        try files.putThumbnail("v", of: "w", Data([1]), gate: gate, asked: asked)
+        #expect(throws: CancellationError.self) { try files.putThumbnail("v", of: "w", Data([1]), gate: gate, asked: asked) }
         #expect(files.thumbnail("v") == nil)
         try files.putThumbnail("v", of: "w", Data([1]), gate: gate, asked: files.letGoes(of: "w"))
         #expect(files.thumbnail("v") != nil)

@@ -1323,4 +1323,29 @@ class DeviceFirstTest {
         assertEquals(0, Mirror.shared(context).rows(server.workspace).size)
         answeringAgain()
     }
+
+    /*
+     * The thumbnails and the tags kept of a refused drive go with its rows; what is kept of a family's folder stays, and an
+     * answer asked for before the refusal isn't kept after it. Fails if either is left behind, or the family's goes too.
+     */
+    @Test
+    fun thumbnailsAndTagsGoWithARefusedDrive() {
+        oneFolder()
+        drawn()
+        val mirror = Mirror.shared(context)
+        val since = mirror.refusals
+        mirror.putThumbnail("own", server.workspace, byteArrayOf(1))
+        mirror.putThumbnail("family", "a family's", byteArrayOf(2))
+        mirror.putDocument(Mirror.tagsKey(server.workspace), "own")
+        mirror.putDocument(Mirror.tagsKey("a family's"), "family")
+        mirror.forgetDrive(server.workspace, "workspace:${server.userId}", NotFound("refused", said = true))
+        assertNull(mirror.thumbnail("own"))
+        assertNull(mirror.document(Mirror.tagsKey(server.workspace)))
+        assertNotNull(mirror.thumbnail("family"))
+        assertNotNull(mirror.document(Mirror.tagsKey("a family's")))
+        assertTrue(runCatching { mirror.putThumbnail("late", server.workspace, byteArrayOf(3), since) }.isFailure)
+        assertTrue(runCatching { mirror.putDocument(Mirror.tagsKey(server.workspace), "late", since) }.isFailure)
+        assertNull(mirror.thumbnail("late"))
+        assertNull(mirror.document(Mirror.tagsKey(server.workspace)))
+    }
 }
