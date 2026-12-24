@@ -1,0 +1,167 @@
+package com.hushos.app.ui.photos
+
+import java.text.NumberFormat
+
+/*
+ * What photo backup's screens show (docs/photos-design.md 3), and every word of it, in one place: the iPhone's
+ * BackupState.swift says the same. Nothing here knows how backup works; whoever runs it says which of these it is.
+ */
+sealed interface BackupStatus {
+    /* Nothing is outstanding: said only then. */
+    data class Done(val last: String, val photos: Int) : BackupStatus
+    /*
+     * It ended, and some photos aren't in HushOS or no longer are. `maybe`: not sent, since a file there that doesn't open on this
+     * phone may be the very photo.
+     */
+    data class Partly(val done: Int, val photos: Int, val lost: List<BackupLoss>, val maybe: Int = 0) : BackupStatus
+    /* `reopened`: the last run was cut off and has just begun again, `last` being the day of the one before. */
+    data class Sending(val done: Int, val photos: Int, val reopened: String? = null, val wasClosed: Boolean = false) : BackupStatus
+    /* The older photos on this phone are compared with HushOS; nothing of them is sent meanwhile. */
+    data class Checking(val done: Int, val photos: Int) : BackupStatus
+    /* The older ones that aren't in HushOS, once that is known, and the question about them was put away. */
+    data class Older(val photos: Int) : BackupStatus
+    data class WaitingForWifi(val photos: Int, val size: String) : BackupStatus
+    /* App lock is on, and HushOS is locked. */
+    data object Locked : BackupStatus
+    data class Full(val photos: Int) : BackupStatus
+    /* Only the photos the person chose may be seen. */
+    data class SomePhotos(val photos: Int) : BackupStatus
+    /* The folder new photos go to needs an answer, or word of who can open it. */
+    data class Folder(val name: String, val matter: BackupMatter) : BackupStatus
+}
+
+/* Why new photos for the folder wait; all but `Joined`, which only tells. */
+sealed interface BackupMatter {
+    /* Somebody can open it whom the person hasn't said yes to. `by`: who shared it, when that is known. */
+    data class MorePeople(val with: String, val by: String?) : BackupMatter
+    /* This phone has just met what the others keep: asked once, naming everyone who can open it. */
+    data class NewPhone(val who: String) : BackupMatter
+    data class Joined(val name: String, val family: String) : BackupMatter
+    data object InTrash : BackupMatter
+    data object Gone : BackupMatter
+    /* Still there to look at, and nothing can be added. */
+    data object CannotAdd : BackupMatter
+    data object CannotOpen : BackupMatter
+    /* Who can open it couldn't be read: nobody's fault, and nothing to press. */
+    data object Unchecked : BackupMatter
+    /* The person's other devices keep it in a form this version can't read. */
+    data object NeedsUpdate : BackupMatter
+}
+
+/* Photos that were in HushOS and no longer are as they were sent. `onPhone`: this phone still has them. */
+sealed interface BackupLoss {
+    data class Removed(val photos: Int, val folder: String, val onPhone: Boolean) : BackupLoss
+    /* Their files are lost or damaged there. */
+    data class Unreadable(val photos: Int, val onPhone: Boolean) : BackupLoss
+}
+
+enum class BackupMark { DONE, SENDING, WAITING, PEOPLE, TRASH, PROBLEM, FULL }
+
+data class BackupCard(
+    val mark: BackupMark, val title: String, val line: String? = null, val progress: Float? = null,
+    /* The folder a question is about, and who can open it. */
+    val folder: Pair<String, String>? = null,
+    val reasons: List<String> = emptyList(),
+    /* Only tells: it stays until the person closes it. */
+    val closes: Boolean = false,
+    /* Whether anything can be said now of who sees new photos: the row that says so goes when not. */
+    val whoKnown: Boolean = true,
+)
+
+/* `quiet`: never the blue button, where keeping on is what most people want. */
+data class BackupAction(val label: String, val act: () -> Unit, val quiet: Boolean = false)
+
+data class BackupPerson(val name: String, val can: String?)
+
+/* A folder new photos could go to. `also`: the person's other phones that use it. `takes`: false where nothing can be added. */
+data class BackupFolder(val id: String, val name: String, val also: String? = null, val picked: Boolean = false, val takes: Boolean = true)
+
+/*
+ * The folder picker at one place: `name` is null at the top, where the folders stand under whose they are. `family`: whose
+ * folder it is, where everyone in it sees what goes there. `lock`: App lock is on, and this folder's photos wait for it.
+ */
+data class BackupFolders(val name: String?, val groups: List<Pair<String?, List<BackupFolder>>>, val usable: Boolean, val family: String? = null, val lock: Boolean = false)
+
+/* The settings as they stand. `who`: who can see the folder's photos, "Only you" only when that is known. `others`: the same while others can. */
+data class BackupRows(
+    val what: String, val where: String, val who: String, val others: String? = null, val on: Boolean = true,
+    val fromToday: Boolean = false, val videos: Boolean = true, val mobileData: Boolean = false,
+)
+
+/* What a press on the rows does. */
+class BackupPresses(
+    val onBackup: (Boolean) -> Unit = {}, val onWhat: () -> Unit = {}, val onFolder: () -> Unit = {}, val onStart: () -> Unit = {},
+    val onWho: () -> Unit = {}, val onVideos: (Boolean) -> Unit = {}, val onMobileData: (Boolean) -> Unit = {},
+)
+
+/* What it takes, against the room there is. `room`: how many new photos fit, where all of them don't. */
+data class BackupSize(val photos: Int, val size: String, val free: String, val fits: Boolean, val room: Int? = null) {
+    /* Each line's label, its value, and whether it falls short. */
+    fun lines(): List<Triple<String, String, Boolean>> =
+        if (fits) listOf(Triple("Photos and videos", count(photos), false), Triple("Size", "About $size", false), Triple("Space left", free, false))
+        else listOfNotNull(Triple("All your photos", "About $size", false), Triple("Space left", free, true), room?.let { Triple("Room for", "About ${count(it)} new photos", false) })
+}
+
+/* "8,412", as this phone writes numbers. */
+private fun count(number: Int): String = NumberFormat.getIntegerInstance().format(number)
+
+object BackupWords {
+    private const val WAITING = "New photos are waiting."
+
+    fun older(photos: Int) = if (photos == 1) "1 photo isn’t in HushOS" else "${count(photos)} photos aren’t in HushOS"
+
+    fun card(status: BackupStatus): BackupCard = when (status) {
+        is BackupStatus.Done -> BackupCard(BackupMark.DONE, "Backed up", "${status.last} · ${items(status.photos)}")
+        is BackupStatus.Partly -> BackupCard(
+            // Only photos that may be there already: nothing went wrong with them.
+            if (status.lost.isEmpty() && status.maybe > 0) BackupMark.WAITING else BackupMark.PROBLEM, "${count(status.done)} of ${count(status.photos)} backed up",
+            reasons = status.lost.map(::loss) + listOfNotNull(status.maybe.takeIf { it > 0 }?.let(::maybe)),
+        )
+        is BackupStatus.Sending -> BackupCard(BackupMark.SENDING, "Backing up", listOfNotNull(
+            "${count(status.done)} of ${count(status.photos)} · " + (status.reopened?.let { "last backed up $it" } ?: "newest first"),
+            "HushOS was closed. Open it now and then.".takeIf { status.wasClosed },
+        ).joinToString("\n"), part(status.done, status.photos))
+        is BackupStatus.Checking -> BackupCard(BackupMark.SENDING, "Checking older photos", "${count(status.done)} of ${count(status.photos)}", part(status.done, status.photos))
+        is BackupStatus.Older -> BackupCard(BackupMark.WAITING, older(status.photos), "Some may be photos you deleted there.")
+        is BackupStatus.WaitingForWifi -> BackupCard(BackupMark.WAITING, "Waiting for Wi-Fi", "${count(status.photos)} waiting, ${status.size}")
+        BackupStatus.Locked -> BackupCard(BackupMark.WAITING, "Waiting until you unlock HushOS")
+        is BackupStatus.Full -> BackupCard(BackupMark.FULL, "HushOS is full", if (status.photos == 1) "1 photo or video isn’t backed up." else "${items(status.photos)} aren’t backed up.")
+        is BackupStatus.SomePhotos -> BackupCard(BackupMark.PROBLEM, "Only the photos you chose", "New photos won’t be backed up.")
+        is BackupStatus.Folder -> folder(status.name, status.matter)
+    }
+
+    /* What the person should know before new photos go to this folder: nothing for one only they can open. */
+    fun notes(at: BackupFolders): List<String> = listOfNotNull(
+        at.family?.let { "Everyone in $it, now or later, will see new photos, with location and time." },
+        at.family?.let { "Anyone in the family can delete them." },
+        "Backs up here only while HushOS is unlocked.".takeIf { at.lock },
+    )
+
+    private fun folder(name: String, matter: BackupMatter): BackupCard = when (matter) {
+        is BackupMatter.MorePeople -> BackupCard(BackupMark.PEOPLE, "More people can see $name", "${matter.by ?: "Someone"} shared it with ${matter.with}. $WAITING")
+        is BackupMatter.NewPhone -> BackupCard(BackupMark.PEOPLE, "Keep backing up to this folder?", "$WAITING The people below will see them, with location and time.", folder = name to matter.who)
+        is BackupMatter.Joined -> BackupCard(BackupMark.PEOPLE, "${matter.name} can now see $name", "New in ${matter.family}.", closes = true)
+        BackupMatter.InTrash -> BackupCard(BackupMark.TRASH, "Your backup folder is in the Trash", WAITING)
+        BackupMatter.Gone -> BackupCard(BackupMark.PROBLEM, "Your backup folder is gone", WAITING, whoKnown = false)
+        BackupMatter.CannotAdd -> BackupCard(BackupMark.PROBLEM, "You can’t add to $name any more", WAITING)
+        BackupMatter.CannotOpen -> BackupCard(BackupMark.PROBLEM, "You can’t open $name any more", WAITING, whoKnown = false)
+        BackupMatter.Unchecked -> BackupCard(BackupMark.WAITING, "Couldn’t check who can open $name", "New photos wait until HushOS can.", whoKnown = false)
+        BackupMatter.NeedsUpdate -> BackupCard(BackupMark.WAITING, "Update HushOS", "To keep backing up to $name.")
+    }
+
+    private fun loss(loss: BackupLoss): String = when (loss) {
+        is BackupLoss.Removed -> "${if (loss.photos == 1) "1 backed-up photo was" else "${count(loss.photos)} backed-up photos were"} deleted or changed in ${loss.folder}. ${still(loss.photos, loss.onPhone)}"
+        is BackupLoss.Unreadable -> "HushOS can’t open ${if (loss.photos == 1) "1 backed-up photo" else "${count(loss.photos)} backed-up photos"}. ${still(loss.photos, loss.onPhone)}"
+    }
+
+    private fun maybe(photos: Int) =
+        if (photos == 1) "1 photo may already be in HushOS, in a file that can’t be opened here."
+        else "${count(photos)} photos may already be in HushOS, in files that can’t be opened here."
+
+    private fun still(photos: Int, onPhone: Boolean) =
+        if (onPhone) if (photos == 1) "It’s still on this phone." else "They’re still on this phone."
+        else if (photos == 1) "It’s no longer on this phone." else "They’re no longer on this phone."
+
+    private fun items(photos: Int) = if (photos == 1) "1 photo or video" else "${count(photos)} photos and videos"
+    private fun part(done: Int, all: Int) = if (all <= 0) 0f else done.toFloat() / all
+}
