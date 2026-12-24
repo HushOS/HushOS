@@ -39,7 +39,7 @@ import Testing
         nonisolated(unsafe) var stored = false
         let opened = Mirror(url: file, stands: { stored })
         let mirror = try #require(opened)
-        try mirror.putDocument("tags", Data([1]), gate: gate)
+        #expect(throws: Mirror.PhotosUnkept.self) { try mirror.putDocument("tags", Data([1]), gate: gate) }
         #expect(mirror.document("tags") == nil && mirror.commit("w", batch) == .failed)
         stored = true
         try mirror.putDocument("tags", Data([1]), gate: gate)

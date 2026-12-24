@@ -2722,6 +2722,11 @@ extension Vault {
         feedPage = page
     }
 
+    /* For a test that saves over a file: what its record is owed is noted in the mirror, and nothing lands without. */
+    func useMirrorOfItsOwn() throws {
+        mirror = try #require(Mirror(url: FileManager.default.temporaryDirectory.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")))
+    }
+
     func mirroredIds(_ workspaceId: String) -> Set<String> {
         Set(mirror?.shapes(workspaceId)?.rows.filter { $0.kind != .gone }.map(\.id) ?? [])
     }

@@ -1338,12 +1338,11 @@ extension Vault {
         // The file is on the server from here: a row this process won't keep now (its family let go of meanwhile) is an upload
         // that landed, never one that failed (for a move, its source is already deleted).
         if let known {
+            landed(node.currentVersion?.id, of: nodeId, withRecord: name?.holds(node) == true)
             // A tool's new version under the record it brought. Otherwise the server left the one there: as this upload found it,
             // or changed by another device meanwhile, which is opened as it is served (its signature checked), never kept with
             // the name this upload began from.
             if let name, name.holds(node) {
-                // Nothing is owed any more, for this version or one before.
-                if owedPhotos().contains(where: { $0.nodeId == nodeId }) { change { $0.filter { $0.nodeId != nodeId } } }
                 do { return try adopt(node, nodeKey: known.key, metadata: name.metadata, in: workspaceId) } catch {
                     throw UploadLanded(landed: Opened(node: node, metadata: name.metadata, nodeKey: nil))
                 }
@@ -1484,6 +1483,9 @@ extension Vault {
         // Its completion goes out from here: what a save run's clean-up may then find landed. A run that stopped
         // meanwhile refuses it: nothing is completed, and the reservation goes.
         do {
+            // On record before it can land, so an app that ends right after still pays it. Where the disk refuses the note,
+            // nothing lands: the record would go on speaking of the bytes before, and nobody would know.
+            if let owed = begun.owedPhoto { try owe(owed) }
             try onCompleting(begun.uploadId)
         } catch {
             await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
@@ -1493,8 +1495,6 @@ extension Vault {
             // A move's completion is asked again when no answer came: the server may have deleted the source already, and a
             // repeated completion is answered with the node as it landed. Taken for a failure, the move would say it failed.
             var attempt = 0
-            // On record before it can land, so an app that ends right after still pays it.
-            if let owed = begun.owedPhoto { owe(owed) }
             while true {
                 do {
                     return try await complete(uploadId: begun.uploadId, workspaceId: begun.workspaceId, nodeId: begun.nodeId, parentId: begun.parentId,

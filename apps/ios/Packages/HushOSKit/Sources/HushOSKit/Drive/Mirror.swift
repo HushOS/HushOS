@@ -361,16 +361,17 @@ final class Mirror: AccountDatabase {
 
     /*
      * `change` made to what is there, in one transaction: another process writes here too. Refused once the session it was asked
-     * for in ended. That the disk didn't take it, nobody is told.
+     * for in ended, and thrown where the disk didn't take it.
      */
     func changeDocument(_ key: String, gate: FamilyCopyGate, _ change: (Data?) -> Data?) throws {
-        try gate.perform {
+        let kept = try gate.perform {
             try writing {
                 let old = document(key)
                 guard let new = change(old), new != old else { return true }
                 return run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [key, new])
             }
         }
+        if !kept { throw PhotosUnkept() }
     }
 
     /*
