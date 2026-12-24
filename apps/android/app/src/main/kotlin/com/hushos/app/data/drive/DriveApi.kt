@@ -343,7 +343,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
      * `CUT_BODY_MAX` bytes, so a server that trickles its answer can't hold the caller.
      */
     private fun finish(connection: HttpURLConnection, call: RangeCall? = null): JSONObject =
-        answer(connection, call).let { text -> if (text.isEmpty()) JSONObject() else JSONObject(text) }
+        // Every route answers with JSON. A page in its place (a Wi-Fi sign-in), or nothing, is no answer.
+        answer(connection, call).let { text -> try { JSONObject(text) } catch (_: JSONException) { throw Unreachable() } }
 
     /* The body as it came, once the status said it is an answer. */
     private fun answer(connection: HttpURLConnection, call: RangeCall? = null): String {
@@ -728,9 +729,10 @@ class DriveApi(val session: Shared.Session) : RootApi {
         }
     }
 
-    fun thumbnailUrl(versionId: String, workspaceId: String): String? {
-        val urls = get("/thumbnails" + q("workspaceId" to workspaceId, "versions" to versionId)).getJSONArray("urls")
-        return if (urls.length() > 0) urls.getJSONObject(0).getString("url") else null
+    /* By version, for at most a hundred (ThumbnailAddresses). */
+    fun thumbnailUrls(workspaceId: String, versionIds: List<String>): Map<String, String> {
+        val urls = get("/thumbnails" + q("workspaceId" to workspaceId, "versions" to versionIds.joinToString(","))).getJSONArray("urls")
+        return (0 until urls.length()).map { urls.getJSONObject(it) }.associate { it.getString("versionId") to it.getString("url") }
     }
 
     /*

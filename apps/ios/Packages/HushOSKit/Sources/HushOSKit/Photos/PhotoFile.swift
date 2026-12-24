@@ -26,5 +26,10 @@ struct PhotoFile {
         return true
     }
 
-    static func wipe(_ folder: URL) { try? FileManager.default.removeItem(at: folder) }
+    /* Whether nothing is left of it. */
+    @discardableResult
+    static func wipe(_ folder: URL) -> Bool {
+        do { try FileManager.default.removeItem(at: folder) } catch CocoaError.fileNoSuchFile {} catch { return false }
+        return true
+    }
 }

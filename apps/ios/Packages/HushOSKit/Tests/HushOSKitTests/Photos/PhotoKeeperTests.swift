@@ -363,6 +363,31 @@ extension OnFakeDrive {
         #expect(await !vault.keepPhotoIndex(phone.drive.workspace, Data([1]), life: 0))
     }
 
+    /* The disk doesn't let go of the index just then. Fails if the drive's own copy goes without it: nothing would try again. */
+    @Test func aRefusedDriveWhoseIndexDidntGoIsOwedWhole() async throws {
+        let phone = try Phone()
+        let one = try phone.picture("one.jpg", in: phone.drive.a, taken: Self.noon)
+        let vault = try await phone.start()
+        let keeper = await keeper(vault, phone)
+        #expect(await vault.buildCatalogue())
+        #expect(await settles(keeper, on: [one]) == [one])
+        #expect(await isKept(phone) != nil)
+        await keeper.stop()
+        func hold(_ held: Bool) throws { try FileManager.default.setAttributes([.posixPermissions: held ? 0o500 : 0o700], ofItemAtPath: phone.folder.path) }
+        func copied() throws -> Bool { try !#require(Mirror(url: phone.mirror)).workspaces().isEmpty }
+        try hold(true)
+        defer { try? hold(false) }
+        phone.feed.refusing = true
+        await #expect(throws: DriveAPIError.self) { try await vault.sync() }
+        #expect(FileManager.default.fileExists(atPath: phone.kept.path))
+        #expect(try copied())
+        try hold(false)
+        #expect(await vault.workspaceFromDevice() == nil)
+        #expect(await vault.refusedCopyGone())
+        #expect(!FileManager.default.fileExists(atPath: phone.kept.path))
+        #expect(try !copied())
+    }
+
     @Test func photosAreKeptOnlyWhereTheServerHasThemSwitchedOn() async throws {
         let phone = try Phone()
         let one = try phone.picture("one.jpg", in: phone.drive.a, taken: Self.noon)

@@ -387,6 +387,32 @@ extension OnFakeDrive {
         }
 
         /*
+         * Another page answers the completion (a Wi-Fi sign-in, with a 200), or nothing does: the upload waits for the
+         * connection, says so, and lands when it goes on. Fails if it is taken for done, or ends as a failure.
+         */
+        @Test(arguments: ["<!doctype html><title>Sign in</title>", ""]) func aCompletionAnsweredByAnotherPageGoesOnByItself(answered: String) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            _ = try await phone.vault.children(of: family.rootId)
+            let directory = try queued(Data("boarding pass".utf8))
+            var upload = FamilyUpload(family: .init(groupId: family.groupId, workspaceId: family.workspaceId), folderId: family.rootId,
+                                      name: "boarding.txt", mime: "text/plain", replacingId: nil, replacingVersionId: nil)
+            let uploads = queue(phone)
+            guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed"); return }
+            try await send(&upload, from: directory, with: phone.vault)
+            server.lock.withLock { server.completePage = Data(answered.utf8) }
+            guard case .retry(let waits) = await uploads.finish(&upload, in: directory, asked: false) else { Issue.record("doesn't wait"); return }
+            #expect(waits.localizedDescription == AuthError.unreachable)
+            #expect(FileManager.default.fileExists(atPath: FamilyUpload.content(in: directory).path))
+            server.lock.withLock { server.completePage = nil }
+            guard case .landed = await uploads.finish(&upload, in: directory, asked: false) else { Issue.record("not landed"); return }
+            #expect(server.allBegins.count == 1)
+        }
+
+        /*
          * The app is killed after the server completed an upload but before the queue saved it: the
          * relaunch completes it again from the record it had. The server answers `completed` with the
          * node as it is; the upload lands, once, with one node and one begin. Fails if a second

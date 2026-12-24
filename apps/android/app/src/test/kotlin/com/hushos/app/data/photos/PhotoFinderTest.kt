@@ -66,6 +66,8 @@ class PhotoFinderTest {
     /* What the server answers instead of the address of a version's bytes. */
     @Volatile private var noAddress: Pair<Int, JSONObject>? = null
     @Volatile private var whileAsked: () -> Unit = {}
+    /* Whether the network and the battery let the phone read files from HushOS. */
+    @Volatile private var may: () -> Boolean = { true }
     private val asked = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
 
     /* A library that can do what the real ones do. */
@@ -137,7 +139,7 @@ class PhotoFinderTest {
 
     private fun items(body: JSONObject) = body.getJSONArray("items").let { all -> (0 until all.length()).map { all.getJSONObject(it) } }.map { it.getString("id") to it.getString("versionId") }
 
-    private fun finder(at: PhotoTarget = place) = PhotoFinder(vault, phone, at) { clock }
+    private fun finder(at: PhotoTarget = place) = PhotoFinder(vault, phone, at, { may() }) { clock }
     private fun look(photo: PhotoRef = one, at: PhotoTarget = place, all: Boolean = false): PhotoFound { vault.sync(); return finder(at).find(listOf(photo), all).single() }
     private fun goes(step: PhotoStep, found: PhotoFound): PhotoFound.Goes = (found as PhotoFound.Goes).also { assertEquals(step, it.step) }
 
@@ -374,6 +376,140 @@ class PhotoFinderTest {
         codedBefore(other.id, "g|home")
         phone.take("10", "f|home", "7")
         goes(PhotoStep.SEND, look(PhotoRef("10")))
+    }
+
+    /*
+     * Reading a file to compare it goes by the rule for uploads. Fails if gigabytes come down over mobile data, before the look
+     * began or once the phone left its Wi-Fi, or if a photo whose file wasn't read passes for one that is there or has to go up.
+     */
+    @Test
+    fun nothingIsReadToBeComparedWhereNothingMayGoUp() {
+        fun fetched() = server.requests.count { "/store/objects/" in it }
+        phone.take("1", "a|home", "7")
+        val sent = back(PhotoStep.SEND)
+        server.file(camera, "IMG_2.HEIC", "b|home".toByteArray())
+        val (two, three) = PhotoRef("2") to PhotoRef("3")
+        phone.take("2", "b|home", "7")
+        val (before, questions) = fetched() to asked.size
+        may = { false }
+        assertEquals(PhotoFound.Compares(two), look(two))
+        assertEquals("nor asked about", before to questions, fetched() to asked.size)
+        // A favourite, and a photo that is there by its own file's word: neither needs the file nobody has read.
+        phone.marks["1"] = "8"
+        assertEquals(PhotoFound.Settled(one), look())
+        phone.take("4", "a|home", "7")
+        assertEquals(PhotoFound.Settled(PhotoRef("4")), look(PhotoRef("4")))
+        assertEquals(sent, row(PhotoRef("4"))!!.copy)
+        // Nor does a favourite the phone sees without its place, whose file no longer tells it that it is there.
+        phone.take("5", "bb|home", "7")
+        back(PhotoStep.SEND, PhotoRef("5"))
+        server.file(camera, "IMG_5.HEIC", "cc".toByteArray())
+        phone.shows = false
+        phone.marks["5"] = "8"
+        assertEquals(PhotoFound.Hidden(PhotoRef("5")), look(PhotoRef("5")))
+        phone.shows = true
+        // Two pieces, and no Wi-Fi any more after the first.
+        val big = "q".repeat(9_000_000)
+        server.file(camera, "IMG_3.HEIC", big.toByteArray())
+        phone.take("3", big, "7")
+        may = { fetched() == before }
+        assertEquals(PhotoFound.Compares(three), look(three))
+        assertEquals("the first piece alone", before + 1, fetched())
+        // It broke off, and what came instead isn't to be used.
+        server.storeStatus = { _, _ -> 500 }
+        may = { fetched() == before + 1 }
+        assertEquals(PhotoFound.Compares(three), look(three))
+        assertEquals("not tried again", before + 2, fetched())
+        server.storeStatus = null
+        may = { true }
+        assertEquals(PhotoFound.Settled(two), look(two))
+        assertEquals(PhotoFound.Settled(three), look(three))
+    }
+
+    /*
+     * One look reads a few files and leaves the rest for the next, or new photos would wait behind a whole library. Fails if
+     * everything is read at once, if a large one is never read, or if what was read is read again.
+     */
+    @Test
+    fun oneLookReadsAFewFilesAndTheNextGoesOn() {
+        fun fetched() = server.requests.count { "/store/objects/" in it }
+        val two = PhotoRef("2")
+        for ((at, photo) in listOf(one, two).withIndex()) {
+            val bytes = ByteArray(33 * (1 shl 20) + at) { 7 }
+            phone.bytes[photo.id] = bytes
+            phone.marks[photo.id] = "7"
+            server.file(camera, "IMG_$at.DNG", bytes)
+        }
+        vault.sync()
+        assertEquals(listOf(PhotoFound.Settled(one), PhotoFound.Compares(two)), finder().find(listOf(one, two)))
+        val before = fetched()
+        assertEquals(listOf(PhotoFound.Settled(one), PhotoFound.Settled(two)), finder().find(listOf(one, two)))
+        assertEquals("the second alone", before * 2, fetched())
+    }
+
+    /*
+     * A file that is broken at the server uses up what one look may read. Fails if it does so at every look, so that the photo's
+     * own file behind it is never read and the photo never settled.
+     */
+    @Test
+    fun aBrokenFileHoldsUpNoOther() {
+        val bytes = ByteArray(33 * (1 shl 20)) { 7 }
+        phone.bytes["1"] = bytes
+        phone.marks["1"] = "7"
+        repeat(2) { server.file(camera, "IMG_$it.DNG", bytes) }
+        // Whichever is read first comes with its last piece spoiled.
+        val pieces = java.util.Collections.synchronizedList(ArrayList<String>())
+        server.storeStatus = { _, path -> pieces += path; null }
+        server.storeSends = { piece -> if (pieces.last() == pieces.first() && pieces.count { it == pieces.first() } % 5 == 0) piece.apply { this[0] = (this[0] + 1).toByte() } else piece }
+        assertEquals(PhotoFound.Compares(one), look())
+        assertEquals("the broken one alone", 5, pieces.size)
+        assertEquals(PhotoFound.Settled(one), look())
+        assertEquals("and only once", 10, pieces.size)
+    }
+
+    /*
+     * Of the photo's own file nobody could say anything, so another as long as it wasn't looked at. Fails if a later answer in the
+     * same look, that the first is gone, sends the photo though the second has its very bytes.
+     */
+    @Test
+    fun anAnswerThatComesTooLateSendsNothing() {
+        phone.take("1", "a|home", "7")
+        val sent = back(PhotoStep.SEND)
+        val other = server.file(camera, "IMG_2.HEIC", "a|home".toByteArray())
+        said[sent.id] = "gone" to false
+        val two = PhotoRef("2")
+        phone.take("2", "a|home", "7")
+        vault.sync()
+        asked.clear()
+        whileAsked = { refuses = if (asked.size == 1) 503 else null }
+        assertEquals(listOf(PhotoFound.Waits(two)), finder().find(listOf(two)))
+        assertEquals("one question", 1, asked.size)
+        assertEquals(PhotoFound.Settled(two), look(two))
+        assertEquals(other, row(two)!!.copy.id)
+    }
+
+    /*
+     * Hundreds of files as long as one photo, as raw ones are. Fails if all are asked about or read though the first is the photo,
+     * or if one that doesn't count anywhere keeps the photo from going up.
+     */
+    @Test
+    fun manyFilesOfOneLengthAreLookedAtAsFarAsNeeded() {
+        val files = (0 until 201).map { server.file(camera, "IMG_$it.DNG", "a|home".toByteArray()) }
+        phone.take("1", "a|home", "7")
+        for (id in files) said[id] = "gone" to false
+        goes(PhotoStep.SEND, look())
+        assertEquals("every one of them", files.toSet(), asked.flatMap(::items).map { it.first }.toSet())
+        asked.clear()
+        refuses = 503
+        assertEquals(PhotoFound.Waits(one), look())
+        assertEquals("a server that is down is asked once", 1, asked.size)
+        refuses = null
+        asked.clear()
+        said.clear()
+        fun fetched() = server.requests.count { "/store/objects/" in it }
+        val before = fetched()
+        assertEquals(PhotoFound.Settled(one), look())
+        assertEquals("one question, one file", 1 to before + 1, asked.size to fetched())
     }
 
     /*

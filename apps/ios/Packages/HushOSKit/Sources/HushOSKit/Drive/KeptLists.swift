@@ -261,6 +261,11 @@ extension Vault {
     /* The same for the app to ask, behind its first screen: whether it could be done. */
     public func checkKept() async -> Bool { (try? await startKept()) != nil }
 
+    /* The small pictures an earlier HushOS kept in the mirror (`Mirror.dropOldPictures`), behind the first screen too. */
+    public nonisolated static func dropOldPictures() async {
+        if AppGroup.container != nil { await Mirror.dropOldPictures(at: Unbacked.local.appendingPathComponent("mirror.sqlite")) }
+    }
+
     /*
      * What an earlier HushOS kept readable is sealed (`Offline.sealReadable`), behind the first screen too, and one run of it at a
      * time. The ids of those to be fetched again, as any missing one is.

@@ -9,6 +9,7 @@ import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Places
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.ThumbnailStore
 import com.hushos.app.data.editor.DraftStore
 import com.hushos.app.data.families.FamilyRecords
 import com.hushos.app.data.photos.PhotoFile
@@ -195,6 +196,7 @@ class AccountStore(
             TransferNotices.clear(context)
             // The folder last added to (Save to HushOS and the shortcuts start there).
             Places.forget(context)
+            ThumbnailStore.shared(context).clear()
             Mirror.shared(context).clear()
             // The device key belongs to this account's device row; another account makes its own.
             Shared.clearDeviceIdentity(context)

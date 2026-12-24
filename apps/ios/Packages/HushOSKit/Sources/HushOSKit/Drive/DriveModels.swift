@@ -51,7 +51,7 @@ public struct VersionView: Codable, Sendable, Equatable, Hashable {
     public let plaintextSize: String?
     public let ciphertextSize: String?
     public let readyAt: String?
-    /* When it was made; absent from an older server. */
+    /* When it was sent: the day a photo that tells none of its own stands at (`Vault.photoRow`). Absent from an older server. */
     public var createdAt: String? = nil
     /* The account that sealed the content-key envelope and its signature (base64url); null before signatures, absent on link routes. */
     public var signer: Signer? = nil

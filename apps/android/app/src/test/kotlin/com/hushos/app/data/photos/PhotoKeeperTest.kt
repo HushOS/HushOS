@@ -362,6 +362,35 @@ class PhotoKeeperTest {
         assertFalse(kept.exists())
     }
 
+    /* The disk doesn't let go of the index just then. Fails if the drive's own copy goes without it: nothing would try again. */
+    @Test
+    fun aRefusedDriveWhoseIndexDidntGoIsOwedWhole() {
+        val one = picture("one.jpg", a, noon)
+        val vault = start()
+        val keeper = keeper(vault)
+        vault.buildCatalogue()
+        settles(keeper, one)
+        keptBytes()
+        keeper.stop()
+        val folder = kept.parentFile!!
+        val copy = { Mirror.shared(context).document("workspace:${server.userId}") }
+        val other = server.extraRoutes!!
+        server.extraRoutes = { method, path, query, body ->
+            if (path.lastOrNull() == "changes") 404 to JSONObject().put("code", "not-found").put("message", "Gone.") else other(method, path, query, body)
+        }
+        assertTrue(folder.setWritable(false))
+        try {
+            assertNotNull(runCatching { vault.sync() }.exceptionOrNull())
+            assertTrue(kept.exists())
+            assertNotNull(copy())
+        } finally {
+            folder.setWritable(true)
+        }
+        assertNotNull(runCatching { vault.sync() }.exceptionOrNull())
+        assertFalse(kept.exists())
+        assertNull(copy())
+    }
+
     @Test
     fun photosAreKeptOnlyWhereTheServerHasThemSwitchedOn() {
         val one = picture("one.jpg", a, noon)

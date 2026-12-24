@@ -89,9 +89,12 @@ internal fun Vault.closePhotos() {
 
 /* The drive was refused: its photos go with the rest of its copy, from the disk too, and the keeper begins again. */
 internal fun Vault.forgetPhotos() {
-    PhotoFile.letGo(photoFolder)
+    dropPhotoIndex()
     photos.news.everything()
 }
+
+/* Whether none is left on the disk. What is still to be written of the one there was, isn't. */
+internal fun Vault.dropPhotoIndex(): Boolean = PhotoFile.letGo(photoFolder)
 
 /* The keeper's index: as this phone kept it, or an empty one. Throws where that can't be told just now. */
 internal fun Vault.openPhotoIndex(space: String): Pair<PhotoIndex, PhotoFile> {
