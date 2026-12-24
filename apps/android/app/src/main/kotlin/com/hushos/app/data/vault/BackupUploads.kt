@@ -330,43 +330,52 @@ internal fun Vault.finishBackup(photos: List<BackupSent>, audience: List<String>
 /* Of the photos the server holds for new keys: each as a new file in its folder as that is now, of the bytes that are there. */
 private fun Vault.rekeySome(photos: List<BackupSent>, digest: String, list: PhotoList): List<BackupEnd> {
     val ends = arrayOfNulls<BackupEnd>(photos.size)
+    val ws = photos.first().space
+    val asked = ArrayList<Pair<Int, BackupSent>>()
     try {
-        val ws = photos.first().space
         writing {
             val family = backupTarget(ws)
             val from = if (family) api.allocateEpochs(ws, photos.size) else null
-            val asked = ArrayList<Pair<Int, BackupSent>>()
             val attaches = ArrayList<JSONObject>()
             photos.forEachIndexed { at, photo ->
-                val parent = item(ws, photo.folder) ?: return@forEachIndexed run { ends[at] = BackupEnd.Stopped(BackupRefused(BackupStop.KEYS, true)) }
-                // The account's key changed since, and this was under the old one: nothing opens it, so the photo goes from its beginning.
-                val whole = try { waitingPhotoOpen(unlockAccount(), waitingPlace(ws, photo.copy.versionId), base64urlDecode(photo.sealed)) } catch (_: CoreException) {
-                    return@forEachIndexed run { ends[at] = BackupEnd.Stopped(BackupRefused(BackupStop.AGAIN, false)) }
+                var node: ScopedId? = null
+                try {
+                    val parent = item(ws, photo.folder) ?: return@forEachIndexed run { ends[at] = BackupEnd.Stopped(BackupRefused(BackupStop.KEYS, true)) }
+                    // The account's key changed since, and this was under the old one: nothing opens it, so the photo goes from its beginning.
+                    val whole = try { waitingPhotoOpen(unlockAccount(), waitingPlace(ws, photo.copy.versionId), base64urlDecode(photo.sealed)) } catch (_: CoreException) {
+                        return@forEachIndexed run { ends[at] = BackupEnd.Stopped(BackupRefused(BackupStop.AGAIN, false)) }
+                    }
+                    node = photo.seed?.let { ScopedId(IdField.NODE, photo.copy.id, it) } ?: IdField.NODE.mint(ws)
+                    val now = photo.copy(copy = photo.copy.copy(id = node.id), seed = node.seed)
+                    val (body, _) = sealFile(whole, node, photo.copy.versionId, parent, from?.plus(at.toULong()) ?: Vault.OWN_DRIVE_EPOCH, family)
+                    body.put("mode", "sibling").getJSONObject("node").put("parentId", parent.id)
+                    // On the list before it is asked: with no answer, the file may be there under this id.
+                    list.wait(now)
+                    if (family && photo.copy.id != node.id) areaLedger.forgetNodeKey(ws, photo.copy.id)
+                    asked += at to now
+                    attaches += body
+                } catch (error: Exception) {
+                    // Its folder can't be written to now, or the phone's list can't take it: the others go on. It waits as it was.
+                    if (family) node?.let { areaLedger.forgetNodeKey(ws, it.id) }
+                    ends[at] = BackupEnd.Stopped(BackupRefused(stopsAll(error), kept = true))
                 }
-                val node = photo.seed?.let { ScopedId(IdField.NODE, photo.copy.id, it) } ?: IdField.NODE.mint(ws)
-                val now = photo.copy(copy = photo.copy.copy(id = node.id), seed = node.seed)
-                val (body, _) = sealFile(whole, node, photo.copy.versionId, parent, from?.plus(at.toULong()) ?: Vault.OWN_DRIVE_EPOCH, family)
-                body.put("mode", "sibling").getJSONObject("node").put("parentId", parent.id)
-                // On the list before it is asked: with no answer, the file may be there under this id.
-                list.wait(now)
-                if (family && photo.copy.id != node.id) areaLedger.forgetNodeKey(ws, photo.copy.id)
-                asked += at to now
-                attaches += body
             }
             if (asked.isEmpty()) return@writing
             val answers = untilAnswered { api.attachUploads(ws, digest, asked.zip(attaches) { (_, photo), body -> photo.uploadId to body }) }
-            asked.zip(answers) { (at, photo), answer -> ends[at] = ended(photo, answer, ::backupNotRekeyed) }
+            asked.zip(answers) { (at, photo), answer -> ends[at] = ended(photo, answer) { backupNotRekeyed(it.code, it.conflicted, it.finishing) } }
         }
     } catch (error: Exception) {
         val why = stopsAll(error)
         for (at in ends.indices) if (ends[at] == null) ends[at] = BackupEnd.Stopped(BackupRefused(why, kept = why != BackupStop.FOLDER_GONE))
     }
+    // A key made for a file that will never be goes from the ledger again.
+    if (isFamilyWorkspace(ws)) for ((at, photo) in asked) ends[at].let { if (it is BackupEnd.Stopped && !it.refused.kept) areaLedger.forgetNodeKey(ws, photo.copy.id) }
     return ends.map { it!! }
 }
 
 /* What the server's answer makes of one whose bytes are all there. */
-private fun ended(photo: BackupSent, answer: UploadSaid, refused: (String, Boolean) -> BackupRefused): BackupEnd = when {
-    answer is UploadSaid.Refused -> BackupEnd.Stopped(refused(answer.code, answer.conflicted))
+private fun ended(photo: BackupSent, answer: UploadSaid, refused: (UploadSaid.Refused) -> BackupRefused): BackupEnd = when {
+    answer is UploadSaid.Refused -> BackupEnd.Stopped(refused(answer))
     answer is UploadSaid.Landed && isThere(photo, answer) -> BackupEnd.Landed(photo.copy)
     else -> BackupEnd.Stopped(BackupRefused(BackupStop.LATER, true))
 }
@@ -377,7 +386,7 @@ private fun Vault.finishSome(photos: List<BackupSent>, digest: String): List<Bac
         backupTarget(ws)
         untilAnswered { api.completeUploads(ws, digest, photos.map { UploadToFinish(it.uploadId, it.parts()) }) }
     }
-    photos.zip(answers) { photo, answer -> ended(photo, answer, ::backupNotLanded) }
+    photos.zip(answers) { photo, answer -> ended(photo, answer) { backupNotLanded(it.code, it.conflicted) } }
 } catch (error: Exception) {
     // Every byte is there, so none is given up for an answer that didn't come, or for a drive that can't be written to now.
     val why = stopsAll(error)

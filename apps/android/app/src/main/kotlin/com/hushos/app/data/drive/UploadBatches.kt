@@ -13,8 +13,8 @@ internal sealed interface UploadSaid {
      * null for one that went for good since.
      */
     data class Landed(val node: NodeView?, val published: Boolean) : UploadSaid
-    /* `conflicted`: the upload is held for new keys. */
-    data class Refused(val code: String, val conflicted: Boolean) : UploadSaid
+    /* `conflicted`: the upload is held for new keys. `finishing`: it was given some while the completion before is still under way. */
+    data class Refused(val code: String, val conflicted: Boolean, val finishing: Boolean) : UploadSaid
     /* No answer to what was asked: a word this app doesn't know, or one about another file. Nothing is taken from it. */
     data object Unclear : UploadSaid
 }
@@ -65,7 +65,7 @@ private fun DriveApi.answers(reply: JSONObject, ids: List<String>, word: String,
     if (results.map { it.getString("id").lowercase() } != ids.map { it.lowercase() }) throw Unreachable()
     return results.mapIndexed { at, it ->
         when (it.optString("status")) {
-            "refused" -> UploadSaid.Refused(it.getString("code"), it.optJSONObject("data")?.optBoolean("conflicted") == true)
+            "refused" -> it.optJSONObject("data").let { data -> UploadSaid.Refused(it.getString("code"), data?.optBoolean("conflicted") == true, data?.optString("status") == "completing") }
             word -> good(at, it)
             else -> UploadSaid.Unclear
         }

@@ -123,8 +123,6 @@ final class BatchRoutes: @unchecked Sendable {
         let again = single("uploads", one)
         guard again.0 == 200, let made = ((again.1 as? [String: Any])?["upload"] as? [String: Any])?["id"] as? String else { return refused(id, "bad-signature") }
         takesPlace(made, id)
-        let said = answered(id, "completed", single("uploads/\(id)/complete", ["parts": [Any]()]))
-        if said["status"] as? String == "completed" { (held[id], landed[id]) = (nil, said) }
-        return said
+        return lands(id, single("uploads/\(id)/complete", ["parts": [Any]()]))
     }
 }

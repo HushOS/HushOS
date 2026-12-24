@@ -113,22 +113,27 @@ pub fn backup_not_landed(code: &str, conflicted: bool) -> BackupRefused {
 
 /// What the server said of one that was given new keys, as it was to be published. Read as [`backup_not_landed`] does, but for
 /// what only this request meets: the folder's keys changed once more, or the change isn't through, and nothing of the upload
-/// is lost for that.
+/// is lost for that. `finishing`: the server is still at the completion asked for before, and nobody cancelled anything.
 ///
 /// ```
 /// use hushos_core::{backup_not_rekeyed, BackupRefused, BackupStop};
 ///
 /// let kept = |why| BackupRefused { why, kept: true };
-/// assert_eq!(backup_not_rekeyed("stale", false), kept(BackupStop::Keys));
-/// assert_eq!(backup_not_rekeyed("rotating", false), kept(BackupStop::Keys));
-/// assert_eq!(backup_not_rekeyed("audience-changed", false), kept(BackupStop::Audience));
+/// assert_eq!(backup_not_rekeyed("stale", false, false), kept(BackupStop::Keys));
+/// assert_eq!(backup_not_rekeyed("rotating", false, false), kept(BackupStop::Keys));
+/// assert_eq!(backup_not_rekeyed("audience-changed", false, false), kept(BackupStop::Audience));
+/// assert_eq!(backup_not_rekeyed("conflict", false, true), kept(BackupStop::Later));
+/// assert_eq!(backup_not_rekeyed("conflict", true, false), kept(BackupStop::NewKeys));
+/// // Without either word somebody cancelled it.
+/// assert_eq!(backup_not_rekeyed("conflict", false, false), BackupRefused { why: BackupStop::Again, kept: false });
 /// // Moved too deep since it was begun: nothing may be added there.
-/// assert_eq!(backup_not_rekeyed("policy", false), BackupRefused { why: BackupStop::FolderGone, kept: false });
-/// assert_eq!(backup_not_rekeyed("not-found", false), BackupRefused { why: BackupStop::Again, kept: false });
+/// assert_eq!(backup_not_rekeyed("policy", false, false), BackupRefused { why: BackupStop::FolderGone, kept: false });
+/// assert_eq!(backup_not_rekeyed("not-found", false, false), BackupRefused { why: BackupStop::Again, kept: false });
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn backup_not_rekeyed(code: &str, conflicted: bool) -> BackupRefused {
+pub fn backup_not_rekeyed(code: &str, conflicted: bool, finishing: bool) -> BackupRefused {
     match code {
+        "conflict" if finishing => BackupRefused { why: BackupStop::Later, kept: true },
         "stale" | "rotating" | "key-changed" => BackupRefused { why: BackupStop::Keys, kept: true },
         "policy" | "too-deep" => BackupRefused { why: BackupStop::FolderGone, kept: false },
         _ => backup_not_landed(code, conflicted),

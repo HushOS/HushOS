@@ -451,6 +451,42 @@ extension OnFakeDrive {
         #expect(Set(asked) == Set(ends.map(\.id)), "one id for each")
     }
 
+    /*
+     * New keys come while the server still puts a long video together. Fails if the phone takes that for an upload somebody
+     * cancelled: it would let go of the video and send every byte again.
+     */
+    @Test func newKeysThatComeTooEarlyCostNoByte() async throws {
+        let here = try await Here()
+        let before = here.there
+        let photos = try await here.sent(here.photo("a long video"))
+        try await here.keysChange()
+        here.routes.instead = { step, _ in
+            step != "attach-batch" ? nil : (200, ["results": [["id": photos[0].upload.id, "status": "refused", "code": "conflict", "message": "This upload is completing.",
+                                                              "data": ["status": "completing"]] as [String: Any]]])
+        }
+        #expect(try await here.finish(photos) == [Self.stopped(.later, true)])
+        here.routes.instead = { _, _ in nil }
+        let end = try Self.landed(try await here.finish(photos.compactMap { here.kept[$0.upload.id] })[0])
+        #expect(try await here.read(end) == "IMG_1.HEIC: a long video")
+        #expect(here.there == before.union([end.id]) && here.routes.count("begin-batch") == 1)
+    }
+
+    /* The list can't take one photo's new place. Fails if the others wait for that, or if a run that is stopped goes on. */
+    @Test func oneThatGetsNoNewKeysHoldsUpNoOther() async throws {
+        let here = try await Here()
+        let before = here.there
+        let photos = try await here.sent(here.photo("one"), here.photo("two"))
+        try await here.keysChange()
+        await #expect(throws: CancellationError.self) { try await here.vault.finishBackup(photos, audience: []) { _ in throw CancellationError() } }
+        #expect(here.routes.count("attach-batch") == 0)
+        let first = photos[0].upload.id
+        let ends = try await here.vault.finishBackup(photos, audience: []) { if $0.upload.id == first { throw CocoaError(.fileWriteOutOfSpace) } }
+        #expect(ends[0] == Self.stopped(.later, true))
+        #expect(here.there == before.union([try Self.landed(ends[1]).id]))
+        #expect(try await here.finish([photos[0]]).map(Self.landed).count == 1)
+        #expect(here.there.count == before.count + 2 && here.routes.count("begin-batch") == 1)
+    }
+
     /* Somebody is let into the folder with the new keys. Fails if a photo shows there unasked, or is given up. */
     @Test func newKeysAskWhoMayOpenTheFolderToo() async throws {
         let here = try await Here()
@@ -560,6 +596,17 @@ extension OnFakeDrive {
         var keys: [Bool] = []
         for id in ids { keys.append(phone.vault.areaLedger.nodeKey(workspaceId: family.workspaceId, nodeId: id) != nil) }
         #expect(keys == [false, true, false])
+        // Held for new keys, and then refused for good; or not even on the list. No key stays of the file that isn't made.
+        let waiting = try await Here.send(try await phone.vault.beginBackup(in: place, audience: [], [photo("new keys")])[0], phone.vault, into: files.appendingPathComponent("more"))
+        routes.instead = { step, _ in
+            let said: [String: Any] = step == "complete-batch" ? ["code": "conflict", "data": ["conflicted": true]] : ["code": "frozen"]
+            return step.hasSuffix("-batch") ? (200, ["results": [said.merging(["id": waiting.upload.id, "status": "refused", "message": "No."]) { $1 }]]) : nil
+        }
+        nonisolated(unsafe) var made: [String] = []
+        #expect(try await phone.vault.finishBackup([waiting], audience: []) { made.append($0.upload.nodeId); throw CocoaError(.fileWriteOutOfSpace) } == [Self.stopped(.later, true)])
+        _ = try await phone.vault.finishBackup([waiting], audience: []) { made.append($0.upload.nodeId) }
+        #expect(made.count == 2 && !made.contains(waiting.upload.nodeId))
+        for id in made { #expect(await phone.vault.areaLedger.nodeKey(workspaceId: family.workspaceId, nodeId: id) == nil) }
         _ = try await other.vault.listChildren(of: family.rootId, in: family.workspaceId)
         let item = try #require(await other.vault.item(copy.id))
         #expect(item.name == "IMG_1.HEIC")

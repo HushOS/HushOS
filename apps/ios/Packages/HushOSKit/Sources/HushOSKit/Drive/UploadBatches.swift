@@ -10,8 +10,8 @@ enum UploadSaid: Sendable {
      * for one that went for good since.
      */
     case landed(NodeView?, published: Bool)
-    /* `conflicted`: the upload is held for new keys. */
-    case refused(code: String, conflicted: Bool)
+    /* `conflicted`: the upload is held for new keys. `finishing`: it was given some while the completion before is still under way. */
+    case refused(code: String, conflicted: Bool, finishing: Bool)
     /* No answer to what was asked: a word this app doesn't know, or one about another file. Nothing is taken from it. */
     case unclear
 }
@@ -29,7 +29,7 @@ struct UploadAsked: Sendable {
  */
 extension DriveAPI {
     private struct Answer: Decodable {
-        struct Data: Decodable { let conflicted: Bool? }
+        struct Data: Decodable { let conflicted: Bool?, status: String? }
         let id: String
         let status: String
         let code: String?
@@ -97,7 +97,7 @@ extension DriveAPI {
         guard results.map({ $0.id.lowercased() }) == ids.map({ $0.lowercased() }) else { throw DriveAPIError.transport(DriveAPIError.noReply) }
         return results.enumerated().map { at, answer in
             switch answer.status {
-            case "refused": .refused(code: answer.code ?? "", conflicted: answer.data?.conflicted == true)
+            case "refused": .refused(code: answer.code ?? "", conflicted: answer.data?.conflicted == true, finishing: answer.data?.status == "completing")
             case word: good(at, answer)
             default: .unclear
             }

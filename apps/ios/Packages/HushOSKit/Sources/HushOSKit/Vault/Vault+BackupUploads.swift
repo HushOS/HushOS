@@ -154,8 +154,8 @@ extension Vault {
             for ((at, one), answer) in zip(zip(asked, now), answers) {
                 switch answer {
                 // The store failed for it. It goes as it was sealed: under new ids the server might hold room for both.
-                case .refused("unavailable", _) where tries < 3: again.append(at)
-                case .refused(let code, _): begun[at] = .stopped(backupNotBegun(code: code))
+                case .refused("unavailable", _, _) where tries < 3: again.append(at)
+                case .refused(let code, _, _): begun[at] = .stopped(backupNotBegun(code: code))
                 case .landed, .unclear: begun[at] = .stopped(.later)
                 case .begun(_, _, _, open: false): begun[at] = .stopped(.again)
                 case .begun(let id, let urls, let expiresAt, open: true):
@@ -288,7 +288,7 @@ extension Vault {
                     return try await api.completeUploads(workspaceId: space, audience: digest, uploads: photos.map { ($0.upload.id, $0.etags) })
                 }
             }
-            return zip(photos, answers).map { ended($0.upload, $1) { backupNotLanded(code: $0, conflicted: $1) } }
+            return zip(photos, answers).map { ended($0.upload, $1) { code, conflicted, _ in backupNotLanded(code: code, conflicted: conflicted) } }
         } catch {
             // Every byte is there, so none is given up for an answer that didn't come, or for a drive that can't be written to now.
             let why = try stopsAll(error)
@@ -297,9 +297,9 @@ extension Vault {
     }
 
     /* What the server's answer makes of one whose bytes are all there. */
-    private func ended(_ upload: BackupUpload, _ answer: UploadSaid, refused: (String, Bool) -> BackupRefused) -> BackupEnd {
+    private func ended(_ upload: BackupUpload, _ answer: UploadSaid, refused: (String, Bool, Bool) -> BackupRefused) -> BackupEnd {
         switch answer {
-        case .refused(let code, let conflicted): .stopped(refused(code, conflicted))
+        case .refused(let code, let conflicted, let finishing): .stopped(refused(code, conflicted, finishing))
         case .landed(let node, let published) where Self.isThere(upload, node, published): .landed(upload.copy)
         default: .stopped(BackupRefused(why: .later, kept: true))
         }
@@ -319,41 +319,55 @@ extension Vault {
     private func rekeySome(_ photos: [BackupSent], digest: String, keep: @Sendable (BackupSent) async throws -> Void) async throws -> [BackupEnd] {
         let space = photos[0].upload.space
         var ends: [BackupEnd?] = photos.map { _ in nil }
+        var asked: [(at: Int, upload: BackupUpload)] = []
         do {
             try await writing {
                 let family = try await backupTarget(space)
                 let from = family ? try await api.allocateEpochs(workspaceId: space, count: photos.count).from : nil
-                var asked: [(at: Int, upload: BackupUpload, attach: [String: Any])] = []
+                var attaches: [[String: Any]] = []
                 for (at, photo) in photos.enumerated() {
-                    guard let parent = opened[NodeRef(workspaceId: space, nodeId: photo.upload.folder)] else { ends[at] = .stopped(BackupRefused(why: .keys, kept: true)); continue }
-                    // The account's key changed since, and this was under the old one: nothing opens it, so the photo goes from its beginning.
-                    let key = try unlockAccount()
-                    guard let whole = try? waitingPhotoOpen(accountKey: key, at: waitingPlace(space, photo.upload.versionId), sealed: photo.upload.sealed)
-                    else { ends[at] = .stopped(BackupRefused(why: .again, kept: false)); continue }
-                    let node = try photo.upload.seed.map { NewId(id: photo.upload.nodeId, seed: $0) } ?? mint(.node, in: space)
-                    var attach = try await sealFile(whole, as: node, versionId: photo.upload.versionId, under: parent, keyEpoch: from.map { $0 + UInt64(at) } ?? 1, family: family)
-                    var wire = attach["node"] as? [String: Any] ?? [:]
-                    wire["parentId"] = parent.id
-                    (attach["node"], attach["mode"]) = (wire, "sibling")
-                    var now = photo
-                    (now.upload.nodeId, now.upload.seed) = (node.id, node.seed)
-                    // On the list before it is asked: with no answer, the file may be there under this id.
-                    try await keep(now)
-                    if family, photo.upload.nodeId != node.id { areaLedger.forgetNodeKey(workspaceId: space, nodeId: photo.upload.nodeId) }
-                    asked.append((at, now.upload, attach))
+                    var made: NewId?
+                    do {
+                        guard let parent = opened[NodeRef(workspaceId: space, nodeId: photo.upload.folder)] else { ends[at] = .stopped(BackupRefused(why: .keys, kept: true)); continue }
+                        // The account's key changed since, and this was under the old one: nothing opens it, so the photo goes from its beginning.
+                        let key = try unlockAccount()
+                        guard let whole = try? waitingPhotoOpen(accountKey: key, at: waitingPlace(space, photo.upload.versionId), sealed: photo.upload.sealed)
+                        else { ends[at] = .stopped(BackupRefused(why: .again, kept: false)); continue }
+                        let node = try photo.upload.seed.map { NewId(id: photo.upload.nodeId, seed: $0) } ?? mint(.node, in: space)
+                        made = node
+                        var attach = try await sealFile(whole, as: node, versionId: photo.upload.versionId, under: parent, keyEpoch: from.map { $0 + UInt64(at) } ?? 1, family: family)
+                        var wire = attach["node"] as? [String: Any] ?? [:]
+                        wire["parentId"] = parent.id
+                        (attach["node"], attach["mode"]) = (wire, "sibling")
+                        var now = photo
+                        (now.upload.nodeId, now.upload.seed) = (node.id, node.seed)
+                        // On the list before it is asked: with no answer, the file may be there under this id.
+                        try await keep(now)
+                        if family, photo.upload.nodeId != node.id { areaLedger.forgetNodeKey(workspaceId: space, nodeId: photo.upload.nodeId) }
+                        asked.append((at, now.upload))
+                        attaches.append(attach)
+                    } catch {
+                        // Its folder can't be written to now, or the caller's list can't take it: the others go on. It waits as it was.
+                        if family, let made { areaLedger.forgetNodeKey(workspaceId: space, nodeId: made.id) }
+                        ends[at] = .stopped(BackupRefused(why: try stopsAll(error), kept: true))
+                    }
                 }
                 if asked.isEmpty { return }
-                let request = try api.attachBatchRequest(workspaceId: space, audience: digest, uploads: asked.map { ($0.upload.id, $0.attach) })
+                let request = try api.attachBatchRequest(workspaceId: space, audience: digest, uploads: zip(asked, attaches).map { ($0.upload.id, $1) })
                 let ids = asked.map(\.upload.id)
                 let answers = try await untilAnswered {
                     try await sendingIntoFamily(space)
                     return try await api.attachUploads(request, ids)
                 }
-                for (one, answer) in zip(asked, answers) { ends[one.at] = ended(one.upload, answer) { backupNotRekeyed(code: $0, conflicted: $1) } }
+                for (one, answer) in zip(asked, answers) { ends[one.at] = ended(one.upload, answer) { backupNotRekeyed(code: $0, conflicted: $1, finishing: $2) } }
             }
         } catch {
             let why = try stopsAll(error)
-            return ends.map { $0 ?? .stopped(BackupRefused(why: why, kept: why != .folderGone)) }
+            ends = ends.map { $0 ?? .stopped(BackupRefused(why: why, kept: why != .folderGone)) }
+        }
+        // A key made for a file that will never be goes from the ledger again.
+        if isFamilyWorkspace(space) {
+            for one in asked { if case .stopped(let refused) = ends[one.at], !refused.kept { areaLedger.forgetNodeKey(workspaceId: space, nodeId: one.upload.nodeId) } }
         }
         return ends.map { $0 ?? .stopped(BackupRefused(why: .later, kept: true)) }
     }

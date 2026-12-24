@@ -504,6 +504,43 @@ class BackupUploadsTest {
         assertEquals("one id for each", ends.toSet(), asked.toSet())
     }
 
+    /*
+     * New keys come while the server still puts a long video together. Fails if the phone takes that for an upload somebody
+     * cancelled: it would let go of the video and send every byte again.
+     */
+    @Test
+    fun newKeysThatComeTooEarlyCostNoByte() {
+        val sent = send(photo("a long video"))
+        keysChange()
+        heard()
+        val stored = server.requests.count { it.startsWith("PUT") }
+        server.extraRoutes = { _, path, _, _ ->
+            if (path.last() != "attach-batch") null else 200 to JSONObject().put("results", JSONArray().put(JSONObject().put("id", sent.single().uploadId)
+                .put("status", "refused").put("code", "conflict").put("message", "This upload is completing.").put("data", JSONObject().put("status", "completing"))))
+        }
+        assertEquals(listOf(stopped(BackupStop.LATER, true)), finish(sent))
+        server.extraRoutes = null
+        val end = finish(vault.keptBackups()).single() as BackupEnd.Landed
+        assertEquals(mapOf(end.copy.id to "IMG_1.HEIC: a long video"), there())
+        assertEquals("sent again", listOf(stored, 1), listOf(server.requests.count { it.startsWith("PUT") }, server.begins.size))
+    }
+
+    /* The phone's list can't take one photo's new place. Fails if the others wait for that, or if that one is lost or sent again. */
+    @Test
+    fun oneThatGetsNoNewKeysHoldsUpNoOther() {
+        val (one, two) = send(photo("one"), photo("two"))
+        keysChange()
+        heard()
+        vault.mirror.photoRows { it.execSQL("CREATE TRIGGER stuck BEFORE INSERT ON photos_waiting WHEN NEW.upload_id = '${one.uploadId}' BEGIN SELECT RAISE(ABORT, 'stuck'); END") }
+        val ends = finish(listOf(one, two))
+        vault.mirror.photoRows { it.execSQL("DROP TRIGGER stuck") }
+        assertEquals(stopped(BackupStop.LATER, true), ends[0])
+        assertEquals(mapOf((ends[1] as BackupEnd.Landed).copy.id to "IMG_1.HEIC: two"), there())
+        assertTrue(finish(vault.keptBackups()).single() is BackupEnd.Landed)
+        assertEquals(listOf("IMG_1.HEIC: one", "IMG_1.HEIC: two"), there().values.sorted())
+        assertEquals(1, posts("begin-batch"))
+    }
+
     /* Somebody is let into the folder with the new keys, or it goes to the Trash. Fails if a photo shows there unasked, or is given up. */
     @Test
     fun newKeysAskWhoMayOpenTheFolderToo() {
@@ -653,5 +690,36 @@ class BackupUploadsTest {
         val other = family.phone().also { it.sync.sync(family.summary) }.vault
         look(other)
         assertEquals(listOf("one", "two"), ends.map { id -> File(app.cacheDir, "family-${System.nanoTime()}/it").also { other.download(id, it, workspaceId = family.workspaceId) }.readText() })
+    }
+
+    /*
+     * Photos wait for new keys in three of a family's folders. One of those can't be written to now, and the server refuses a
+     * photo in another for good. Fails if the third one's photo waits for either, or if the ledger keeps the key of a file that
+     * will never be.
+     */
+    @Test
+    fun aFamilyFolderThatIsShutHoldsUpNoOther() {
+        val family = FamilyFixture(server)
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val folders = listOf("Shut", "Refused", "Camera").map { server.folder(family.rootId, it) }
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        fun look() = phone.vault.run { (listOf(family.rootId) + folders).forEach { listChildren(it, family.workspaceId) } }
+        look()
+        val sent = folders.map { phone.vault.sendBackup(phone.vault.beginBackup(BackupPlace(family.workspaceId, it), emptyList(), listOf(photo("one"))).single() as BackupBegun.Ready) }
+        folders.forEach(::keysChange)
+        look()
+        phone.vault.areaLedger.forgetNodeKey(family.workspaceId, folders[0])
+        val asked = attached()
+        server.refusesInBatch = { if (it == sent[1].uploadId && posts("attach-batch") > 0) "frozen" else null }
+        val ends = phone.vault.finishBackup(sent, emptyList())
+        assertEquals(listOf(true, false), ends.take(2).map { (it as BackupEnd.Stopped).refused.kept })
+        assertEquals((ends[2] as BackupEnd.Landed).copy.id, asked[1])
+        assertEquals("only what is there has a key", listOf(false, true), asked.map { phone.vault.areaLedger.nodeKey(family.workspaceId, it) != null })
+        // Its folder opens again under its next keys.
+        keysChange(folders[0])
+        look()
+        val then = phone.vault.finishBackup(phone.vault.keptBackups(), emptyList()).single()
+        assertTrue("$then", then is BackupEnd.Landed)
     }
 }

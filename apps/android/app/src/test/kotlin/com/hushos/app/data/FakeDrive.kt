@@ -1033,7 +1033,8 @@ class FakeDrive : AutoCloseable {
         return ok(JSONObject().put("results", JSONArray(asked.map { one ->
             val id = one.getString("id")
             fun refused(code: String) = JSONObject().put("id", id).put("status", "refused").put("code", code).put("message", "No.").put("data", JSONObject())
-            fun completed(node: Node) = JSONObject().put("id", id).put("status", "completed").put("published", true).put("node", node.json())
+            val again = id in completedUploads
+            fun completed(node: Node) = JSONObject().put("id", id).put("status", "completed").put("published", !again).put("node", node.json())
             refusesInBatch(id)?.let { return@map refused(it) }
             completedUploads[id]?.let { return@map completed(node(it)) }
             val upload = uploads[id] ?: return@map refused("not-found")
