@@ -5787,6 +5787,7 @@ pub(crate) mod tests {
             grantee_user_id: grantee.user_id.clone(),
             grantee_public_key: grantee_public.clone(),
             grantee_kem_public_key: Some(grantee.kem()),
+            grantee_key_version: None,
             record: Some(record.clone()),
         };
         let shared_node = RotatingNode {

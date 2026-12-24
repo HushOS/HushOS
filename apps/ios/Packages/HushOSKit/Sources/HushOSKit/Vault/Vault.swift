@@ -210,6 +210,8 @@ public actor Vault {
      * shared with them would read them and fail to save them again.
      */
     var upgradesWithoutRoom: [String: UInt64] = [:]
+    /* The upgrade links asked for on their own (`withUpgrade`), by contact and served key version, and when; no link for none yet. */
+    var upgradesAsked: [String: (link: ServedUpgrade?, at: Date)] = [:]
     /* Contacts looked up for display, by lowercased email, with when (`cachedLookup`). */
     var lookedUp: [String: (contact: Contact, at: Date)] = [:] { didSet { if emptied { lookedUp = [:] } } }
     /* People found changed this session (`accountChanges`), by lowercased id. */
@@ -684,6 +686,7 @@ public actor Vault {
         (identity, earlierIdentities, identityEnvelope, openingIdentity) = (nil, nil, nil, nil)
         (workspace, savedWorkspace, settingsCopy, latestSettings) = (nil, nil, nil, nil)
         (lookedUp, lastPins, trustedSigners, noticedChanges) = ([:], [:], nil, [:])
+        (upgradesWithoutRoom, upgradesAsked) = ([:], [:])
         (feedClient, catalogueClosed, areaIndexes) = (nil, [:], [:])
         (photosRead, keptWalks, replacedWalks, backupHeld) = ([:], [:], [:], nil)
         (sentProven, sentAsked, shareRoles, sharesTaken, unopenedIdentities) = ([], [:], [:], nil, [])

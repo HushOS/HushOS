@@ -95,12 +95,12 @@ class SharedTextEditTest {
 
     /* The look at what is shared, as the app makes it every half a minute, waited for until the server was asked and answered. */
     private fun look() {
-        val before = synchronized(server.requests) { server.requests.count { it.endsWith("drive/shares") } }
+        val before = synchronized(server.requests) { server.requests.count { it.endsWith("drive/shares/received") } }
         repeat(3) {
             val round = model.viewModelScope.launch { model.liveSync() }
             eventually("a round is over") { round.isCompleted }
         }
-        eventually("the shares were asked for") { synchronized(server.requests) { server.requests.count { it.endsWith("drive/shares") } } > before }
+        eventually("the shares were asked for") { synchronized(server.requests) { server.requests.count { it.endsWith("drive/shares/received") } } > before }
         repeat(20) { main(); Thread.sleep(10) }
     }
 
@@ -129,7 +129,7 @@ class SharedTextEditTest {
         assertEquals("it stays while it is shared", 0, screen.closed)
 
         server.extraRoutes = { method, segments, _, _ ->
-            if (method == "GET" && segments == listOf("drive", "shares")) 200 to JSONObject().put("shares", JSONArray()) else null
+            if (method == "GET" && segments == listOf("drive", "shares", "received")) 200 to JSONObject().put("people", JSONArray()).put("shares", JSONArray()) else null
         }
         look()
         eventually("the folder closed") { screen.closed > 0 }

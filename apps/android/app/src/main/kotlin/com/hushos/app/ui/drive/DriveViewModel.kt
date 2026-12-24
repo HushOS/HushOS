@@ -3817,7 +3817,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun sharedByMe(): List<SharedByMe>? = io { it.sharedByMe() }
         ?.also { rows -> listed = listingOf(rows.mapNotNull { it.share }, rows.mapNotNull { it.link }) }
     suspend fun share(item: Opened, pin: ContactPin, role: String): Result<OwnedShare> = withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).share(item, pin, role) } }
-        .onSuccess { if (it.trustChanged) trustMoved(); if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }.map { it.share }
+        .also(::trustMovedBy).onSuccess { if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }.map { it.share }
+    /* A share whose checks moved whom this phone trusts: judged again, also where it was made and only its note failed. */
+    private fun trustMovedBy(outcome: Result<*>) {
+        val made = outcome.getOrNull() ?: (outcome.exceptionOrNull() as? com.hushos.app.data.vault.GrantUnrecorded)?.granted
+        if ((made as? com.hushos.app.data.vault.ShareResult)?.trustChanged == true) trustMoved()
+    }
     /*
      * The checks before a share, made first (before a photo is cleaned or replaced for it): a changed account fails here, and
      * so does an item this account may not share, before anyone is looked up.
@@ -3827,12 +3832,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* A share to someone checked first. */
     suspend fun share(item: Opened, grantee: com.hushos.app.data.vault.CheckedGrantee, role: String): Result<OwnedShare> =
         withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).share(item, grantee, role) } }
-            .onSuccess { if (it.trustChanged) trustMoved(); if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }.map { it.share }
+            .also(::trustMovedBy).onSuccess { if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }.map { it.share }
     /* A cleaned photo shared with someone checked first, held to its cleaned version by the server; `closed` as linkCleaned's. */
     suspend fun shareCleaned(cleaned: com.hushos.app.data.transfers.ImageClean.Cleaned, grantee: com.hushos.app.data.vault.CheckedGrantee, role: String,
                              closed: () -> Unit): OwnedShare =
         granting(cleaned, "Couldn’t share. Check your connection and try again.",
-            made = { if (it.trustChanged) trustMoved(); if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }, closed = { closed() }) { vault, onSend ->
+            made = { if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }, closed = { closed() }) { vault, onSend ->
             vault.share(cleaned.item, grantee, role, cleaned.versionId, onSend)
         }.share
 
@@ -3847,6 +3852,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // What stayed or went in the folder shows there.
             if (outcome.isFailure) cleaned.item.node.parentId?.let { refresh(it) }
             if (vault === opening) {
+                trustMovedBy(outcome)
                 outcome.onSuccess(made)
                 if (gone) outcome.fold(closed) { failure -> com.hushos.app.ui.sharing.cleanedFailure(failure, otherwise)?.let { notifyUntilRead(it) } }
             }

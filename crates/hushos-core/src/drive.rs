@@ -32,6 +32,7 @@ pub(crate) mod replaced;
 pub(crate) mod reports;
 pub(crate) mod reports_v3;
 pub(crate) mod ring;
+pub(crate) mod share_form;
 pub(crate) mod shares;
 pub(crate) mod shares_v3;
 pub(crate) mod short_text;

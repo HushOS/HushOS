@@ -193,7 +193,6 @@ import com.hushos.core.versionOpen
 import com.hushos.core.IdentityKeys
 import com.hushos.core.ShareContext
 import com.hushos.core.identityOpen
-import com.hushos.core.shareOpen
 import com.hushos.core.LinkContext
 import com.hushos.core.linkCreate
 import com.hushos.core.linkSecretOpen
@@ -201,7 +200,7 @@ import com.hushos.core.linkUrl
 import com.hushos.core.recoveryPhrase
 import com.hushos.core.settingsOpen
 import com.hushos.core.settingsSeal
-import com.hushos.core.shareSeal
+import com.hushos.core.shareSealTo
 import com.hushos.core.versionReseal
 import com.hushos.core.ContentKey
 import com.hushos.core.MetadataStatement
@@ -414,8 +413,7 @@ data class ShareResult(val share: OwnedShare, val trustChanged: Boolean, val unl
  */
 class CheckedGrantee internal constructor(
     internal val contact: com.hushos.app.data.trust.Contact,
-    internal val publicKey: ByteArray,
-    internal val kem: ByteArray,
+    internal val keys: com.hushos.core.SealTo,
     val trustChanged: Boolean,
 )
 
@@ -1043,7 +1041,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * upgraded to version 2 here, before anything is signed with it, since the server refuses signed writes from a
      * version 1 identity. One served as current with a lower key version than this device already opened, or in its
      * version 1 form once this device has seen version 2, is refused. After this device's own upgrade the re-seal pass
-     * runs at the next Drive open, to seal the ledger's shares in suite 4 where pins allow.
+     * runs at the next Drive open, to seal the ledger's older shares again where pins allow.
      */
     internal fun identityKeys(): IdentityKeys = ownIdentities.current()
 
@@ -1116,22 +1114,28 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /*
      * A share or a link of `item` as it was shown. The server refuses one that names a row it has moved past (`changeSeq`).
      * The item is then listed again, and sent again only while its name and contents are still the ones shown: someone else
-     * sharing it, or a key change, moves the number too. A refusal that listing it again doesn't explain is the answer.
+     * sharing it, or a key change, moves the number too. A refusal that listing it again doesn't explain is the answer, unless
+     * `unexplained` (never asked about an item that isn't as it was shown) finds what else to send, which counts as one of the
+     * three. A look that fails carries the refusal it follows (`addSuppressed`): nothing was granted (ImageClean.grant).
      */
-    private fun <T> asShown(item: Opened, send: (Opened) -> T): T {
+    private fun <T> asShown(item: Opened, unexplained: () -> Boolean = { false }, send: (Opened) -> T): T {
         val ws = item.node.workspaceId
         var now = item
         var again = 3
         while (true) {
             try { return send(now) } catch (refused: ApiError) {
                 if (refused.status != 409 || refused.code != "stale" || again-- == 0) throw refused
-                // A family folder's next key opens only once the family was checked again, as a move's retry has it.
-                familyOf(ws)?.let { group -> catchUpFamily(group) }
-                list(item.node.parentId ?: item.id, ws, fresh = true)
-                val found = nodes.row(ws, item.id)
-                if (found == null || found.name != item.name || found.node.currentVersion?.id != item.node.currentVersion?.id ||
-                    (found.node.changeSeq == now.node.changeSeq && found.node.keyEpoch == now.node.keyEpoch)) throw refused
-                now = found
+                now = try {
+                    // A family folder's next key opens only once the family was checked again, as a move's retry has it.
+                    familyOf(ws)?.let { group -> catchUpFamily(group) }
+                    list(item.node.parentId ?: item.id, ws, fresh = true)
+                    nodes.row(ws, item.id)?.takeIf { found ->
+                        found.name == item.name && found.node.currentVersion?.id == item.node.currentVersion?.id &&
+                            (found.node.changeSeq != now.node.changeSeq || found.node.keyEpoch != now.node.keyEpoch || unexplained())
+                    }
+                } catch (failed: Exception) {
+                    throw failed.apply { addSuppressed(refused) }
+                } ?: throw refused
             }
         }
     }
@@ -1488,7 +1492,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * Shares an item with a contact: the served keys must be the ones the pin (verified or first-seen) holds and agree
-     * with this phone's guard (`trustGrantee`), then the node key is sealed to them in suite 4 (hybrid, signed with both
+     * with this phone's guard (`trustGrantee`), then the node key is sealed to them (hybrid, signed with both
      * halves of this account's identity), and the share goes in the ledger once the server took it. A changed account
      * throws AccountChanged: nothing is shared.
      */
@@ -1511,23 +1515,33 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* The contact's served keys checked against the pin and the guard; a changed account throws AccountChanged. */
-    fun checkGrantee(pin: ContactPin): CheckedGrantee {
-        val contact = Auth.lookupContact(context, pin.email, api.session)
-        if (!contact.userId.equals(pin.userId, ignoreCase = true)) throw ContactProblem.otherAccount()
+    fun checkGrantee(pin: ContactPin): CheckedGrantee = checked(pin.userId, pin.email)
+
+    private fun checked(userId: String, email: String): CheckedGrantee {
+        val contact = Auth.lookupContact(context, email, api.session)
+        if (!contact.userId.equals(userId, ignoreCase = true)) throw ContactProblem.otherAccount()
         // Every guard write and settings save moves the generation: one during the check (a legacy pin made first-seen,
         // a succession followed, a first guard entry) is a change in trust, which the caller refreshes for.
         val generation = memory.generation.get()
-        val (publicKey, kem) = trustGrantee(contact, follow = true)
-        return CheckedGrantee(contact, publicKey, kem, memory.generation.get() != generation)
+        val keys = trustGrantee(contact, follow = true)
+        return CheckedGrantee(contact, keys, memory.generation.get() != generation)
     }
 
     /*
      * Shares `item` with someone already checked. With `expectedVersionId` (a cleaned photo's), the server grants it only
      * while that is the file's current and only readable version, under the same lock every save takes; a server from
      * before refuses it outright. A share made whose note in the ledger then failed throws GrantUnrecorded with it.
+     * Refused as out of date over an item that is as it was shown, it may be the person's keys that moved, by an upgrade just
+     * now: they are looked up and checked again, and it goes again if they did (`asShown`).
      */
     fun share(item: Opened, grantee: CheckedGrantee, role: String, expectedVersionId: String? = null, onSend: () -> Unit = {}): ShareResult = writing {
-        asShown(item) { now -> shareOnce(now, grantee, role, expectedVersionId, onSend) }
+        var to = grantee
+        asShown(item, unexplained = {
+            val now = checked(to.contact.userId, to.contact.email)
+            val moved = !now.keys.kemPublicKey.contentEquals(to.keys.kemPublicKey)
+            to = CheckedGrantee(now.contact, now.keys, to.trustChanged || now.trustChanged)
+            moved
+        }) { now -> shareOnce(now, to, role, expectedVersionId, onSend) }
     }
 
     private fun shareOnce(item: Opened, grantee: CheckedGrantee, role: String, expectedVersionId: String?, onSend: () -> Unit): ShareResult {
@@ -1539,12 +1553,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // In a family folder: a record its maker signs over the grantee's checked keys, sent beside the share and then put
         // on the folder's list.
         val record = if (family) try {
-            areaLedger.familyShareRecord(item.node.workspaceId, item.id, com.hushos.core.ShareGrantee.User(contact.userId.lowercase(), grantee.publicKey, grantee.kem),
+            areaLedger.familyShareRecord(item.node.workspaceId, item.id, com.hushos.core.ShareGrantee.User(contact.userId.lowercase(), grantee.keys.encryptionPublicKey, grantee.keys.kemPublicKey),
                 com.hushos.app.data.families.shareRole(role), keys)
         } catch (refused: com.hushos.core.CoreException) {
             throw com.hushos.app.data.families.familyShareRefused(refused)
         } else null
-        val envelope = shareSeal(ctx, nodeKey, keys, grantee.publicKey, grantee.kem)
+        val envelope = shareSealTo(ctx, nodeKey, keys, grantee.keys)
         // The server compares the record's grantee with this id as written: the same lowercase id on both.
         val body = JSONObject().put("workspaceId", item.node.workspaceId).put("granteeUserId", if (family) contact.userId.lowercase() else contact.userId).put("role", role)
             .put("keyEpoch", item.node.keyEpoch.toLong()).put("shareEnvelope", base64urlEncode(envelope))
@@ -1588,7 +1602,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * (docs/integrity-design.md, section 4): people who checked the old words follow it without comparing again. The
      * settings move to their own key first if they are still sealed under the identity, the new identity is stored,
      * opened (the old one joins the history, which still opens what was shared to it), and every share in the ledger
-     * is sealed again in suite 4 under the new keys. Returns how many shares were sealed again and who was left out.
+     * is sealed again under the new keys. Returns how many shares were sealed again and who was left out.
      */
     fun replaceSharingKeys(progress: (done: Int, total: Int) -> Unit = { _, _ -> }): RotationResult {
         val userId = api.session.userId
@@ -1624,7 +1638,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * The re-seal pass: every share in the ledger that needs it (see needsReseal) is sealed again with this account's
-     * current identity, in suite 4, only to version 3 pins that vouch for the keys served now, never to X25519 alone. It finishes
+     * current identity, only to version 3 pins that vouch for the keys served now, never to X25519 alone. It finishes
      * a key replacement that failed or was cut short, upgrades older suites, and seals to grantees whose replaced keys
      * the person checked again. It follows nobody on its own, and looks up only the grantees of shares it seals. What
      * it sealed is recorded (ShareSeals); a pass with no failures clears the waiting replacement and is not run again
@@ -1688,7 +1702,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 wire.forEach { share -> share.getString("granteeUserId").lowercase().let { if (it !in sealedTo) failedFor.add(it) } }
                 for (share in plan.shares) {
                     val ctx = ShareContext(item.node.workspaceId, item.id, item.node.keyEpoch, share.granteeUserId, api.session.userId)
-                    api.resealShare(share.id, item.node.workspaceId, item.node.keyEpoch, base64urlEncode(shareSeal(ctx, nodeKey, keys, share.publicKey, share.kemPublicKey)))
+                    api.resealShare(share.id, item.node.workspaceId, item.node.keyEpoch, base64urlEncode(shareSealTo(ctx, nodeKey, keys, share.to)))
                     // Sealed to the pinned keys, which are the ones served at this version.
                     seals.record(mapOf(share.id to ShareSeals.Seal(keys.keyVersion, served[share.granteeUserId]?.keyVersion)))
                     done++

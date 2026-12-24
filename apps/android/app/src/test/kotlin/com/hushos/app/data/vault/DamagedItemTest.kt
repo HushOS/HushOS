@@ -417,7 +417,8 @@ class DamagedItemTest {
                 server.extraRoutes = null
             }
             val drive = listOf("drive", "workspace")
-            val shares = listOf("drive", "shares")
+            // What is shared with this account, in whichever of its two lists.
+            fun shares(path: List<String>) = path == listOf("drive", "shares") || path == listOf("drive", "shares", "received")
             gone("the drive refused", false) { path, _ -> refusal.takeIf { path == item || path == drive } }
             gone("no answer for the drive", null) { path, _ -> if (path == drive) silence else refusal.takeIf { path == item } }
             gone("back at the second look", false) { path, time -> refusal.takeIf { path == item && time == 1 } }
@@ -434,18 +435,18 @@ class DamagedItemTest {
                 if (path == drive) 200 to JSONObject().put("workspaceId", server.workspace).put("changeSeq", 1).put("grant", JSONObject()) else refusal.takeIf { path == item }
             }
             gone("another drive than the one opened, and no shares", false) { path, _ ->
-                when (path) {
-                    drive -> 200 to JSONObject().put("workspaceId", UUID.randomUUID().toString()).put("changeSeq", 1).put("grant", WebFixture.json.getJSONObject("workspace").getJSONObject("grant"))
-                    shares -> 200 to JSONObject().put("shares", org.json.JSONArray())
+                when {
+                    path == drive -> 200 to JSONObject().put("workspaceId", UUID.randomUUID().toString()).put("changeSeq", 1).put("grant", WebFixture.json.getJSONObject("workspace").getJSONObject("grant"))
+                    shares(path) -> 200 to JSONObject().put("people", org.json.JSONArray()).put("shares", org.json.JSONArray())
                     else -> refusal.takeIf { path == item }
                 }
             }
             gone("its own 404", true) { path, _ -> refusal.takeIf { path == item } }
             if (!shared) continue
-            gone("the shares refused", false) { path, _ -> refusal.takeIf { path == item || path == shares } }
-            gone("a proxy's 404 for the shares", null) { path, _ -> if (path == shares) foreign else refusal.takeIf { path == item } }
-            gone("no answer for the shares", null) { path, _ -> if (path == shares) silence else refusal.takeIf { path == item } }
-            gone("the share ended", true) { path, _ -> if (path == shares) 200 to JSONObject().put("shares", org.json.JSONArray()) else refusal.takeIf { path == item } }
+            gone("the shares refused", false) { path, _ -> refusal.takeIf { path == item || shares(path) } }
+            gone("a proxy's 404 for the shares", null) { path, _ -> if (shares(path)) foreign else refusal.takeIf { path == item } }
+            gone("no answer for the shares", null) { path, _ -> if (shares(path)) silence else refusal.takeIf { path == item } }
+            gone("the share ended", true) { path, _ -> if (shares(path)) 200 to JSONObject().put("people", org.json.JSONArray()).put("shares", org.json.JSONArray()) else refusal.takeIf { path == item } }
         }
     }
 

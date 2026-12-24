@@ -971,6 +971,10 @@ struct FamilyPerson {
         keys = try identityOpen(userId: userId, accountKey: root, envelope: envelope)
     }
 
+    init(userId: String, root: Data, keys: IdentityKeys, envelope: IdentityEnvelope) {
+        (self.userId, self.root, self.keys, self.envelope) = (userId, root, keys, envelope)
+    }
+
     var served: ServedKeys {
         ServedKeys(keyVersion: keys.keyVersion, encryptionPublicKey: keys.encryptionPublicKey, signingPublicKey: keys.signingPublicKey,
                    mlDsaPublicKey: keys.mlDsaPublicKey!, kemPublicKey: keys.kemPublicKey!)
