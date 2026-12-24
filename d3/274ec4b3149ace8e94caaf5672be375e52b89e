@@ -1,0 +1,47 @@
+apps/web/src/components/drive/account-changed.tsx
+  s_4677cab5ae2f49::t_441f5e0a5a05c2 14,45,65,72
+apps/web/src/components/drive/sharing/check-contact.tsx
+  s_4677cab5ae2f49::t_2142921ffc37ce 18,53-54,85
+apps/web/src/components/drive/sharing/contact-flow.tsx
+  s_4677cab5ae2f49::t_9c9c82daea5f2a 14,46,120
+apps/web/src/components/families/members.test.tsx
+  s_4677cab5ae2f49::t_4c7510cd2acefc 42-48,71,79,167,393,447,479,524,543-577
+apps/web/src/lib/families/continue.test.ts
+  s_4677cab5ae2f49::t_a567c075c84d44 9-10,59-61,101-113,155-160,248-383
+apps/web/src/lib/families/family-trust.ts
+  s_4677cab5ae2f49::t_a6e66de36edb70 3,8,14,22,307-309,322-326,330-353,357-389,395-405,416
+apps/web/src/lib/groups/outbox.ts
+  s_4677cab5ae2f49::t_a1fb29af8372e5 895-896,975,995-996
+apps/web/src/lib/trust/contacts.ts
+  s_4677cab5ae2f49::t_d5ce0cbbdb60e7 1493-1502
+docs/optional-verification.md
+  s_4677cab5ae2f49::t_92ec3de7a2b655 423
+apps/web/src/components/families/members.tsx
+  s_82abef855267c3::t_056988e02e0a03 31,49,890-892,894,907-908,1175,1178,1335-1340,1343,1345-1349
+apps/web/src/lib/groups/removal.ts
+  s_82abef855267c3::t_0ed70ae0f86116 2,1004-1017,1020-1021,1024,1034,1045-1049,1061-1062,1069,1083-1089
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d3274ec4b3149ace8e94caaf5672be375e52b89e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_82abef855267c3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a1a08c1f2a8b7ab89",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
