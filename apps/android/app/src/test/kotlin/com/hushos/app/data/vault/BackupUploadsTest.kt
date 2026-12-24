@@ -460,7 +460,7 @@ class BackupUploadsTest {
 
     /*
      * What the phone kept of a photo doesn't open: the account's key changed since, or it is another's. Fails if a file is made
-     * that nobody can open, or if the photo waits for ever; it goes from its beginning, and nobody else's does.
+     * that nobody can open, if the photo waits for ever, or if it is there twice once it went from its beginning; nobody else's does.
      */
     @Test
     fun oneWhoseKeyIsLostGoesFromItsBeginning() {
@@ -473,6 +473,26 @@ class BackupUploadsTest {
         assertEquals(listOf((ends[1] as BackupEnd.Landed).copy.id), there().keys.toList())
         assertEquals(emptySet<String>(), server.uploadsHeld)
         assertEquals(emptyList<BackupSent>(), vault.keptBackups())
+        assertTrue(finish(send(photo("one"))).single() is BackupEnd.Landed)
+        assertEquals(listOf("IMG_1.HEIC: one", "IMG_1.HEIC: two"), there().values.sorted())
+        assertEquals(emptySet<String>(), server.uploadsHeld)
+    }
+
+    /*
+     * A photo became a file under its new keys, the answer was lost, and then the account's key changed. Fails if the phone calls
+     * it lost because it can't open what it kept: sent again, it would be there twice.
+     */
+    @Test
+    fun oneThatIsThereAlreadyNeedsNoKey() {
+        val (one, other) = send(photo("one"), photo("two"))
+        keysChange()
+        heard()
+        server.dropReply = { _, path -> path.endsWith("attach-batch") }
+        assertEquals(listOf(stopped(BackupStop.LATER, true)), finish(listOf(one)))
+        server.dropReply = null
+        val kept = vault.keptBackups().single { it.uploadId == one.uploadId }
+        val end = finish(listOf(kept.copy(sealed = other.sealed))).single() as BackupEnd.Landed
+        assertEquals(mapOf(end.copy.id to "IMG_1.HEIC: one"), there())
     }
 
     /* Fails if the phone's list says a photo's name or its key to whoever reads the phone's storage. */

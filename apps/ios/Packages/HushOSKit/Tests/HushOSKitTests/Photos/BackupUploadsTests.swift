@@ -396,7 +396,7 @@ extension OnFakeDrive {
 
     /*
      * The account's key was changed on another device while a photo waited, so what the phone kept of it doesn't open. Fails if a
-     * file is made that nobody can open, or if the photo waits for ever: it goes from its beginning.
+     * file is made that nobody can open, if the photo waits for ever, or if it is there twice once it went from its beginning.
      */
     @Test func oneWhoseKeyIsLostGoesFromItsBeginning() async throws {
         let here = try await Here()
@@ -407,6 +407,26 @@ extension OnFakeDrive {
         _ = try await next.listChildren(of: here.server.a)
         #expect(try await here.finish(photos, by: next) == [Self.stopped(.again, false)])
         #expect(here.there == before && here.routes.held.isEmpty)
+        #expect(try await here.finish(here.sent(here.photo("one"))).map(Self.landed).count == 1)
+        #expect(here.there.count == before.count + 1 && here.routes.held.isEmpty)
+    }
+
+    /*
+     * A photo became a file under its new keys, the answer was lost, and then the account's key changed. Fails if the phone calls
+     * it lost because it can't open what it kept: sent again, it would be there twice.
+     */
+    @Test func oneThatIsThereAlreadyNeedsNoKey() async throws {
+        let here = try await Here()
+        let before = here.there
+        let photos = try await here.sent(here.photo("one"))
+        try await here.keysChange()
+        here.routes.loses = { $0 == "attach-batch" }
+        #expect(try await here.finish(photos) == [Self.stopped(.later, true)])
+        here.routes.loses = { _ in false }
+        let next = try await here.started(accountKey: Data(repeating: 8, count: 32))
+        _ = try await next.listChildren(of: here.server.a)
+        let end = try await here.finish(photos.compactMap { here.kept[$0.upload.id] }, by: next).map(Self.landed)
+        #expect(here.there == before.union(end.map(\.id)) && end.count == 1)
     }
 
     /* Fails if the app's list says a photo's name to whoever reads the phone's storage. */
