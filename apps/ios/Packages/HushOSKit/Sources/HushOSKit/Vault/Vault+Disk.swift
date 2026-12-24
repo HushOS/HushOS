@@ -21,23 +21,36 @@ extension Vault: DiskDrive {
     /*
      * `ask`, whose word that an item is gone takes it off the disk, ends a kept copy, or lets a deletion count as done. The
      * server says that of every item in a drive it refuses as well, where they all still are. So it counts only when what the
-     * item is in is `served` then, and it is said a second time: in this vault's session, with no refusal of the drive heard
-     * meanwhile, here or in another process.
+     * item is in is `served` then, it is said a second time, and what it is in is served still: in this vault's session, with
+     * no refusal `heard` meanwhile, here or in another process (nil: that can't be told).
      */
-    func surely<T>(served: () async throws -> Void, _ ask: () async throws -> T) async throws -> T {
-        let heard = refusalsHeard()
+    func surely<T>(heard: () -> [UInt64]?, served: () async throws -> Void, _ ask: () async throws -> T) async throws -> T {
+        let before = heard()
         do { return try await ask() } catch where DiskSaver<Vault>.gone(error) {}
         try refuseEndedSession()
         try await served()
         do { return try await ask() } catch where DiskSaver<Vault>.gone(error) {
             try refuseEndedSession()
-            throw heard != nil && heard == refusalsHeard() ? error : Self.askAgain
+            try await served()
+            try refuseEndedSession()
+            throw before != nil && before == heard() ? error : Self.askAgain
         }
     }
 
-    /* The same, of an item in this account's drive `workspaceId`. */
+    /* The same, of an item in this account's drive, or in a share's while that drive is served. */
+    func surely<T>(served: () async throws -> Void, _ ask: () async throws -> T) async throws -> T {
+        try await surely(heard: refusalsHeard, served: served, ask)
+    }
+
     func surely<T>(in workspaceId: String, _ ask: () async throws -> T) async throws -> T {
         try await surely(served: { try await driveServed(workspaceId) }, ask)
+    }
+
+    /* The same, of an item in a family folder, whose refusals are counted by themselves. */
+    func surely<T>(inFamily workspaceId: String, at cursor: Int = 0, _ ask: () async throws -> T) async throws -> T {
+        let folder = workspaceId.lowercased()
+        return try await surely(heard: { refusalsKept([folder]) ? areaMirror()?.letGoes(of: folder).map { [UInt64($0)] } : nil },
+                                served: { try await familyServed(workspaceId, at: cursor) }, ask)
     }
 
     /* Throws unless the server serves the drive, workspace and feed, asked now. Another drive by now says nothing of what is in this one. */
@@ -45,6 +58,13 @@ extension Vault: DiskDrive {
         let now = try await askWorkspace().view
         guard now.workspaceId.lowercased() == workspaceId.lowercased() else { throw Self.askAgain }
         _ = try await ownChanges(now.workspaceId, since: now.changeSeq ?? 0, limit: 1)
+    }
+
+    /* The same of a family folder. Only the server's own no says that it is refused; either way nothing is known of what is in it. */
+    private func familyServed(_ workspaceId: String, at cursor: Int) async throws {
+        do { _ = try await api.changes(workspaceId: workspaceId, since: cursor, limit: 1, certain: true) } catch DriveAPIError.notFound, DriveAPIError.trashed {
+            throw DriveAPIError.transport(DriveAPIError.noReply)
+        }
     }
 
     /* How often the drive was refused, as heard by this vault and by every process; nil when the shared count can't be read. */

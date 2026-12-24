@@ -319,6 +319,64 @@ class PhotoFinderTest {
     }
 
     /*
+     * The account key was replaced, so no file's code counts any more: the phone goes by what it sent itself. Fails if it fetches
+     * its own files to compare them with every new photo of their size, if a file another device changed still passes for the
+     * photo that was sent, or if one that went up without its place, or changed on its way, passes for what it isn't.
+     */
+    @Test
+    fun whatThisPhoneSentIsntFetchedToBeCompared() {
+        val (two, three) = PhotoRef("2") to PhotoRef("3")
+        fun fetched() = server.requests.count { "/store/objects/" in it }
+        /* The record's own word, coded under a key this account has no more. */
+        fun codedBefore(id: String, text: String) {
+            vault.sync()
+            val content = vault.openVersion(vault.item(id)!!).content
+            val print = base64urlEncode(java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray()))
+            server.renameAs(id, "IMG_1.HEIC", mapOf(photoAttribute() to photoSeal(com.hushos.core.photoUnread("IMG_1.HEIC", "image/heic").copy(fingerprint = print),
+                content.key, com.hushos.core.PhotoContext(server.workspace, content.objectId), com.hushos.core.PhotoOwner(server.userId, com.hushos.core.randomBytes(32u)))))
+        }
+        phone.take("1", "a|home", "7")
+        val sent = back(PhotoStep.SEND)
+        codedBefore(sent.id, "a|home")
+        val before = fetched()
+        phone.take("2", "b|home", "7")
+        goes(PhotoStep.SEND, look(two))
+        phone.take("3", "a|home", "7")
+        assertEquals(PhotoFound.Settled(three), look(three))
+        assertEquals("nothing of its own fetched", before, fetched())
+        // Uploaded by hand, and found by its code while that still counted.
+        phone.take("7", "d|home", "7")
+        val hand = send(goes(PhotoStep.SEND, look(PhotoRef("7"))))
+        assertEquals(PhotoFound.Settled(PhotoRef("7")), look(PhotoRef("7")))
+        codedBefore(hand.id, "d|home")
+        phone.take("8", "e|home", "7")
+        goes(PhotoStep.SEND, look(PhotoRef("8")))
+        assertEquals("nor what it found there", before, fetched())
+        // Another device put other bytes of the same length over it.
+        server.newVersion(sent.id, "z|home".toByteArray())
+        phone.take("4", "a|home", "7")
+        goes(PhotoStep.SEND, look(PhotoRef("4")))
+        assertEquals("compared again", before + 1, fetched())
+        // Sent without its place, which is shown since: the row has the photo as it is, the file hasn't.
+        phone.shows = false
+        phone.take("5", "c|home", "7")
+        val blanked = back(PhotoStep.SEND, PhotoRef("5"))
+        codedBefore(blanked.id, "c")
+        phone.shows = true
+        assertEquals(PhotoFound.Settled(PhotoRef("5")), look(PhotoRef("5")))
+        phone.take("6", "c|home", "7")
+        goes(PhotoStep.SEND, look(PhotoRef("6")))
+        // Changed on its way: the file has other bytes than the photo was decided by, and nobody may say it has those.
+        phone.take("9", "f|home", "7")
+        val decided = goes(PhotoStep.SEND, look(PhotoRef("9")))
+        phone.take("9", "g|home", "8")
+        val other = send(decided).also { finder().landed(decided, it, asRead = false) }
+        codedBefore(other.id, "g|home")
+        phone.take("10", "f|home", "7")
+        goes(PhotoStep.SEND, look(PhotoRef("10")))
+    }
+
+    /*
      * Files the phone has twice over, or HushOS has: each is asked about once, however many photos wait for the answer, and
      * in as many questions as it takes. Fails if the server refuses, or if one of the copies is never asked about.
      */

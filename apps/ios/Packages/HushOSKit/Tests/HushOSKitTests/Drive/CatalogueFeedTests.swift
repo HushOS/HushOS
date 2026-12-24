@@ -2350,10 +2350,10 @@ extension OnFakeDrive {
 
     /*
      * A folder is said to be gone twice, and what else is known makes that say nothing: the account has another drive by then,
-     * another process hears the drive refused, how often one did can't be read, or the session ends, before the second question
-     * or while it is out. Fails if the folder is taken for gone all the same, or if a session that ended asks anything more.
+     * another process hears the drive refused, the server refuses it from the second question on, how often one did can't be
+     * read, or the session ends, before the second question, while it is out or after it. Fails if the folder is taken for gone all the same, or if a session that ended asks anything more.
      */
-    @Test(arguments: ["another drive", "refused elsewhere", "unread count", "ended at first", "ended at last"])
+    @Test(arguments: ["another drive", "refused elsewhere", "refused at last", "unread count", "ended at first", "ended at last", "ended after"])
     func twiceSaidIsNotAlwaysGone(meanwhile: String) async throws {
         let drive = try await openable()
         answers(drive, refusedBy: nil)
@@ -2363,6 +2363,8 @@ extension OnFakeDrive {
         if meanwhile == "unread count" {
             try #require(Mirror(url: drive.file)).putDocument("drive-refusals", Data("?".utf8), gate: TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch()))
         }
+        let feed = drive.feed
+        let held = meanwhile == "ended after" ? feed.hold(request: feed.asked.count + 2) : nil
         let (served, file, asked) = (server.intercept, drive.file, HookLog<String>())
         let (own, saved) = (server.workspace, "workspace:\(server.session.userId)")
         server.intercept = { method, parts, body in
@@ -2374,12 +2376,20 @@ extension OnFakeDrive {
             }
             guard parts.last == "children" else { return try served?(method, parts, body) }
             let last = asked.all.filter { $0 == "children" }.count == 2
+            if meanwhile == "refused at last", last { feed.refusal = 404 }
             if meanwhile == "refused elsewhere", last { #expect(Mirror(url: file)?.forgetDrive(own, document: saved) == true) }
             if meanwhile == (last ? "ended at last" : "ended at first") { TemporaryCopies.endAccount(account) }
             return Self.itemGone
         }
-        await #expect(throws: (any Error).self) { _ = try await vault.list(server.a) }
+        let asking = Task { try await vault.list(server.a) }
+        if let held {
+            await held.arrived()
+            TemporaryCopies.endAccount(account)
+            held.release()
+        }
+        await #expect(throws: (any Error).self) { _ = try await asking.value }
         if meanwhile == "ended at first" { #expect(asked.all == ["children"]) }
+        if meanwhile == "ended at last" { #expect(asked.all == ["children", "workspace", "children"]) }
     }
 
     /*

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import HushOSCore
 import SQLite3
@@ -376,6 +377,74 @@ extension OnFakeDrive {
         let item = try #require(await here.vault.item(big.id))
         await here.vault.setBeforeChunk { [epoch = here.epoch] _ in TemporaryCopies.endAccount(epoch) }
         await #expect(throws: CancellationError.self) { try await here.vault.readThrough(item, versionId: big.versionId) { _ in Issue.record("handed over after the sign-out") } }
+    }
+
+    /*
+     * The account key was replaced, so no file's code counts any more: the phone goes by what it sent itself. Fails if it fetches
+     * its own files to compare them with every new photo of their size, if a file another device changed still passes for the
+     * photo that was sent, or if one that went up without its place, or changed on its way, passes for what it isn't.
+     */
+    @Test func whatThisPhoneSentIsntFetchedToBeCompared() async throws {
+        let here = try await Here()
+        let two = PhotoRef(id: "2"), three = PhotoRef(id: "3"), four = PhotoRef(id: "4"), five = PhotoRef(id: "5"), six = PhotoRef(id: "6")
+        /* The record's own word, coded under a key this account has no more. */
+        func codedBefore(_ id: String, _ text: String) async throws {
+            _ = try await here.vault.sync()
+            let content = try await here.vault.openVersion(try #require(await here.vault.item(id))).content
+            var says = photoUnread(name: "IMG_1.HEIC", mime: "image/heic")
+            says.fingerprint = base64urlEncode(bytes: Data(SHA256.hash(data: Data(text.utf8))))
+            try here.says(id, [photoAttribute(): try photoSeal(details: says, contentKey: content.key, ctx: PhotoContext(workspaceId: here.server.workspace, objectId: content.objectId),
+                                                               owner: PhotoOwner(userId: here.server.session.userId, accountKey: try randomBytes(length: 32)))])
+        }
+        here.phone.take("1", "a|home", "7")
+        let sent = try await here.back(.send)
+        try await codedBefore(sent.id, "a|home")
+        let before = Store.fetched
+        here.phone.take("2", "b|home", "7")
+        _ = try here.goes(.send, try await here.look(two))
+        here.phone.take("3", "a|home", "7")
+        #expect(try await here.look(three) == .settled(three))
+        #expect(Store.fetched == before, "nothing of its own fetched")
+        // Uploaded by hand, and found by its code while that still counted.
+        let seven = PhotoRef(id: "7"), eight = PhotoRef(id: "8")
+        here.phone.take("7", "d|home", "7")
+        let hand = try await here.send(try here.goes(.send, try await here.look(seven)))
+        #expect(try await here.look(seven) == .settled(seven))
+        try await codedBefore(hand.id, "d|home")
+        here.phone.take("8", "e|home", "7")
+        _ = try here.goes(.send, try await here.look(eight))
+        #expect(Store.fetched == before, "nor what it found there")
+        // Another device put other bytes of the same length over it.
+        let url = AppGroup.temporary.appendingPathComponent(UUID().uuidString)
+        try Data("z|home".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let over = try #require(await here.vault.item(sent.id))
+        let changed = try await here.vault.upload(fileURL: url, name: "IMG_1.HEIC", mime: "image/heic", in: here.server.a, replacing: over)
+        #expect(changed.id == sent.id && changed.photoCopy != sent)
+        here.changed(sent.id)
+        try await codedBefore(sent.id, "z|home")
+        here.phone.take("4", "a|home", "7")
+        _ = try here.goes(.send, try await here.look(four))
+        #expect(Store.fetched == before + 1, "compared again")
+        // Sent without its place, which is shown since: the row has the photo as it is, the file hasn't.
+        here.phone.shows = false
+        here.phone.take("5", "c|home", "7")
+        let blanked = try await here.back(.send, five)
+        try await codedBefore(blanked.id, "c")
+        here.phone.shows = true
+        #expect(try await here.look(five) == .settled(five))
+        here.phone.take("6", "c|home", "7")
+        _ = try here.goes(.send, try await here.look(six))
+        // Changed on its way: the file has other bytes than the photo was decided by, and nobody may say it has those.
+        let nine = PhotoRef(id: "9"), ten = PhotoRef(id: "10")
+        here.phone.take("9", "f|home", "7")
+        let decided = try here.goes(.send, try await here.look(nine))
+        here.phone.take("9", "g|home", "8")
+        let other = try await here.send(decided)
+        try await here.finder().landed(decided, as: other, asRead: false)
+        try await codedBefore(other.id, "g|home")
+        here.phone.take("10", "f|home", "7")
+        _ = try here.goes(.send, try await here.look(ten))
     }
 
     /*
