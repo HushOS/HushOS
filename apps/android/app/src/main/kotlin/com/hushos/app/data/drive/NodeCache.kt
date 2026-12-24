@@ -59,7 +59,7 @@ class NodeCache(private val ownWorkspace: () -> String?) {
     fun unread(workspaceId: String, nodeId: String): NodeView? { open(); return unread[entry(workspaceId, nodeId)] }
 
     fun putUnread(node: NodeView) = kept {
-        unread[entry(node.workspaceId, node.id)] = node
+        unread[entry(node.workspaceId, node.id)] = node.light()
         gone[node.id]?.remove(canonical(node.workspaceId))
     }
 
@@ -147,6 +147,9 @@ class NodeCache(private val ownWorkspace: () -> String?) {
         unread.remove(entry(row.node.workspaceId, row.id))
         gone[row.id]?.remove(canonical(row.node.workspaceId))
     }
+
+    /* The same row held another way, its key and where it came from as they are; not once another took its place. */
+    fun replace(was: Opened, now: Opened) = kept { rows[was.id]?.replace(canonical(was.node.workspaceId), was, now) }
 
     /* Drops the row to be read again (its key stays, for children still wrapped under it). */
     fun forget(workspaceId: String, nodeId: String) {

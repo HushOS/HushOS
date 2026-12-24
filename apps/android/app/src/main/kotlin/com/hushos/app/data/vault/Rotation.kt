@@ -1,5 +1,6 @@
 package com.hushos.app.data.vault
 
+import com.hushos.app.data.drive.whole
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.DriveRefused
@@ -446,7 +447,8 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
     // batch won it, this one's coming back stale, or another device's run got there first), or one whose name nothing opens, which
     // `open` keeps nothing of. The key before stays beside it for the children still wrapped under that: the one this device held,
     // or the one served.
-    fun adoptServedKey(row: NodeView) {
+    fun adoptServedKey(served: NodeView) {
+        val row = served.whole()
         val parentId = row.id
         val held = keyOf(parentId)
         val heldEpoch = epochs[parentId]

@@ -15,6 +15,8 @@ import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.UploadWorker
 import com.hushos.app.data.account.AccountStore
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.buildCatalogue
+import com.hushos.app.data.drive.sync
 import com.hushos.app.data.families.FamilyUploads
 import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.freshMirror
@@ -138,6 +140,65 @@ class UploadWorkerTest {
         assertEquals("nothing was begun", 0, begins())
     }
 
+    /* A job queued into My files, as WorkManager would start it. */
+    private fun ownWorker(folder: String): UploadWorker {
+        val id = UUID.randomUUID()
+        val request = TransferQueue.uploadRequest(id, staged(id), "text/plain", folder, null, session = TransferQueue.accountTag(Shared.session(app)!!))
+        JobNames.of(app).put(id.toString(), "Notes.txt")
+        return TestListenableWorkerBuilder<UploadWorker>(app).setId(id).setInputData(request.workSpec.input).setTags(request.tags.toList()).build()
+    }
+
+    private fun landedAs(result: ListenableWorker.Result) = (result as ListenableWorker.Result.Success).outputData.getString(com.hushos.app.data.UploadOutput.NODE)!!
+
+    /*
+     * With the app open, a job goes by the app's tree instead of a copy of the drive of its own, at the server's head: into a folder
+     * another device made since, which the screens are told of with the app's next sync. Fails if the job builds the drive again, if
+     * it goes by the tree as the app last read it, or if the screens never hear what the job's reading brought.
+     */
+    @Test
+    fun aJobGoesByTheOpenAppsTreeBroughtUpToDate() {
+        freshMirror()
+        val open = Vault.fromShared(app)!!.also { it.buildCatalogue() }
+        com.hushos.app.data.LiveVaults.app = open
+        try {
+            val made = server.folder(server.root, "Made elsewhere")
+            val node = landedAs(run(ownWorker(made)))
+            assertEquals("Notes.txt", open.item(node)?.name)
+            assertTrue(open.sync()!!.containsAll(setOf(made, node)))
+            // A family's job checks the family itself, never as the app: the app's vault takes no word of it.
+            val id = UUID.randomUUID()
+            assertTrue(run(worker(id, staged(id))) is ListenableWorker.Result.Success)
+            assertEquals(null, open.familyJudge)
+        } finally {
+            com.hushos.app.data.LiveVaults.app = null
+        }
+    }
+
+    /* The app's tree can't be brought up to date now: the job reads the drive itself, and never uploads by what the app last read. */
+    @Test
+    fun aJobNeverGoesByAnOpenAppsTreeThatIsBehind() {
+        freshMirror()
+        val open = Vault.fromShared(app)!!.also { it.buildCatalogue() }
+        com.hushos.app.data.LiveVaults.app = open
+        val made = server.folder(server.root, "Made elsewhere")
+        val before = server.requests.size
+        var refused = 0
+        val inner = server.extraRoutes!!
+        // No changes until somebody opens the drive afresh.
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments.lastOrNull() == "changes" && server.requests.drop(before).none { it.endsWith("/drive/workspace") }) 500.also { refused++ } to org.json.JSONObject().put("message", "Not now.")
+            else inner(method, segments, query, body)
+        }
+        try {
+            val node = landedAs(run(ownWorker(made)))
+            assertTrue("the app's reading was refused", refused > 0)
+            assertEquals(null, open.item(node))
+        } finally {
+            server.extraRoutes = inner
+            com.hushos.app.data.LiveVaults.app = null
+        }
+    }
+
     /*
      * An upload reads this account's keys to sign with, and gets no answer, or a busy server's: it is tried again with its copy kept,
      * and lands once they are answered. Fails if that is taken for a refusal, which ends the upload and leaves it to the person; or if
@@ -174,6 +235,31 @@ class UploadWorkerTest {
         assertEquals("nobody is asked", asked, server.requests.size)
         Shared.writeSession(app, session)
         assertTrue(job() is ListenableWorker.Result.Success)
+    }
+
+    /*
+     * The app's session ends while a job waits for the app's tree: the job stops with it, its copy kept, and sends nothing. Fails if
+     * the job opens the drive again by itself, under a session the app has just closed.
+     */
+    @Test
+    fun aJobEndsWithTheAppsSession() {
+        freshMirror()
+        val open = Vault.fromShared(app)!!.also { it.buildCatalogue() }
+        com.hushos.app.data.LiveVaults.app = open
+        val inner = server.extraRoutes!!
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments.lastOrNull() == "changes" && !open.closed) open.close()
+            inner(method, segments, query, body)
+        }
+        val before = server.requests.size
+        try {
+            assertEquals(ListenableWorker.Result.retry(), run(ownWorker(server.root)))
+            assertEquals("nothing was begun", 0, begins())
+            assertTrue("nor the drive opened again", server.requests.drop(before).none { it.endsWith("/drive/workspace") })
+        } finally {
+            server.extraRoutes = inner
+            com.hushos.app.data.LiveVaults.app = null
+        }
     }
 
     /*

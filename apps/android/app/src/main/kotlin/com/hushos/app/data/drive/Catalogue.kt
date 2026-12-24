@@ -1,5 +1,6 @@
 package com.hushos.app.data.drive
 
+import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.Listed
 import com.hushos.app.data.vault.OpenThreads
 import com.hushos.app.data.vault.Opened
@@ -72,7 +73,9 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
         mirror.apply(workspaceId, page.changes, page.nextCursor, since)
         // What came is not in the catalogue yet.
         if (page.changes.isNotEmpty()) catalogueFiled = null
-        arrived.addAll(page.changes)
+        // In the mirror by now. What an ordinary sync brings stays in full until it is filed; the rest of a long one is read back
+        // from there as it is opened. A build reads everything from there: a list of the whole drive beside it would only take room.
+        if (own != null) page.changes.mapTo(arrived) { it.copy(node = it.node?.keptBy(mirror.unbound)?.let { row -> if (arrived.size < syncInFull) row else row.light() }) }
         first = false
         cursor = page.nextCursor
         if (!page.hasMore) break
@@ -84,10 +87,51 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
     Pulled(arrived, reset)
 }
 
-/* All the feed brought is filed, by a pull begun when `emptyings` said `since`: the catalogue answers for the Trash, unless some of it was emptied meanwhile. */
+/*
+ * All the feed brought is filed, by a pull begun when `emptyings` said `since`: the catalogue answers for the Trash, unless some of
+ * it was emptied meanwhile, or a row that couldn't be read back is still to be filed.
+ */
 private fun Vault.filedWhole(since: Int) {
     catalogueFiled = Any()
-    if (emptyings.get() != since) catalogueFiled = null
+    if (emptyings.get() != since || rowsMissed.isNotEmpty()) catalogueFiled = null
+}
+
+/* A row of this drive the feed brought that couldn't be read back to be filed: the next sync asks for it again. */
+internal fun Vault.missed(row: NodeView) {
+    if (row.workspaceId == ownWorkspaceId) rowsMissed[row.id] = row.light()
+}
+
+/*
+ * Of the rows earlier syncs missed (`owed`), those this pull brought nothing of, as the mirror has them by now: each the very row that
+ * was missed, or one changed since. Never another, an older one it was left with above all: the feed is past the change, and it
+ * would be filed for good.
+ */
+private fun Vault.missedThere(workspaceId: String, owed: Set<String>, brought: List<NodeChange>): List<NodeChange> {
+    val ids = owed - brought.mapNotNull { it.node?.id ?: it.nodeId }.toSet()
+    if (ids.isEmpty()) return emptyList()
+    val there = try { mirror.kept(workspaceId, ids) } catch (_: Exception) { return emptyList() }
+    fun isIt(row: NodeView, missed: NodeView) = row.sealed == missed.sealed || (row.changeSeq ?: 0) > (missed.changeSeq ?: 0)
+    return there.values.filter { row -> rowsMissed[row.id]?.let { isIt(row, it) } == true }.map { NodeChange("node", it.changeSeq ?: 0, it, null) }
+}
+
+/*
+ * What even the mirror doesn't have, from the feed again, from before the change that was missed: it writes the mirror's rows afresh
+ * too. After what the sync itself brought is filed (`touched`), which is told whatever happens here: a failure leaves these rows
+ * to the next sync, or the catalogue to be built again by it. Returns `touched` with what this filed.
+ */
+private fun Vault.pullMissed(workspaceId: String, owed: Set<String>, touched: Set<String>, emptied: Int): Set<String> {
+    val from = (owed.mapNotNull(rowsMissed::get).minOfOrNull { it.changeSeq ?: 0 } ?: return touched) - 1
+    if (catalogueState != CatalogueState.READY) return touched
+    return try {
+        // From nothing it would be a first fill: built again then, as when the mirror started over.
+        val again = if (from > 0) try { pullFeed(workspaceId, from) } catch (_: StaleCursor) { null } else null
+        touched + if (again == null || again.reset) rebuildCatalogue(workspaceId).orEmpty() else fileOrRebuild(workspaceId, again.changes, emptied)
+    } catch (error: Exception) {
+        error.rethrowIfCancelled()
+        if (error is NotAuthenticated || error is DriveRefused || error is com.hushos.app.data.vault.SessionEnded) throw error
+        android.util.Log.w("HushOSSync", "a missed row's question failed: ${error.javaClass.name}")
+        touched
+    }
 }
 
 /* Rows in an order every parent precedes its children; rows whose parent is missing come back separately. */
@@ -125,7 +169,7 @@ private fun Vault.file(rows: List<NodeView>, workspaceId: String, into: MutableM
     // Where each was found, written to the index on disk once for them all.
     val found = HashMap<String, String>()
     val mine = rows.filter { it.workspaceId == workspaceId }
-    val early = mine.filter { row -> row.id in catalogueEarly && nodes.row(workspaceId, row.id)?.node?.rawJson == row.rawJson }.mapTo(HashSet()) { it.id }
+    val early = mine.filter { row -> row.id in catalogueEarly && nodes.row(workspaceId, row.id)?.node?.sealed == row.sealed }.mapTo(HashSet()) { it.id }
     val before = mine.associate { it.id to parents[it.id] }
     // In place of a row held meanwhile: an early open (`wantFolder`) may put the device's older copy back between the
     // forget and here, and the feed's row must win over it, or the cursor moves past a change never filed. Each is forgotten
@@ -334,14 +378,15 @@ private fun Vault.openEarly(rows: Collection<NodeView>, workspaceId: String) {
 /*
  * Of the rows chosen to be replaced in `folderId` (a same-name upload's Replace, chosen from the rows on screen, which may be
  * the device's own from before the feed was read), the ids no longer there as chosen once the feed is read to its head
- * (requireAtHead): moved, renamed, trashed or gone. A replacement goes by id, so it would follow the file wherever it went.
+ * (requireAtHead): moved, renamed, trashed or gone, or one whose newer row is still to be read (`rowsMissed`), so where it is
+ * now isn't known. A replacement goes by id, so it would follow the file wherever it went.
  */
 fun Vault.notReplaceableIn(folderId: String, chosen: List<Opened>): Set<String> {
     requireAtHead()
     val ws = workspaceId
     return chosen.filter { row ->
         val now = nodes.row(ws, row.id)
-        now == null || now.node.trashedAt != null || !now.node.parentId.equals(folderId, ignoreCase = true) || now.name != row.name
+        now == null || rowsMissed.containsKey(row.id) || now.node.trashedAt != null || !now.node.parentId.equals(folderId, ignoreCase = true) || now.name != row.name
     }.mapTo(HashSet()) { it.id }
 }
 
@@ -415,6 +460,7 @@ private fun Vault.buildInTurn(atHead: Boolean): Boolean {
         // Filed apart and put in place at the end: a folder that opened early from the device's copy keeps answering meanwhile.
         val filed = HashMap<String, MutableSet<String>>()
         nodes.forgetUnread(workspaceId)
+        rowsMissed.clear()
         file(ordered, workspaceId, filed)
         catalogueHeldBack = emptySet()
         holdBack(held, ordered, atHead = pulled && !at.refilling, workspaceId)
@@ -450,9 +496,13 @@ private fun Vault.buildInTurn(atHead: Boolean): Boolean {
                                     id !in placed -> forget(workspaceId, id)
                                     // Only an early copy older than the build's is opened again: a row held newer (a listing that re-keyed
                                     // it while the build opened) stays, as the build's batch kept it and opened what is under it under its key.
-                                    nodes.row(workspaceId, id)?.node.let { held -> held?.rawJson != row.rawJson && (held == null || !row.olderThan(held)) } -> {
-                                        forget(workspaceId, id)
-                                        runCatching { open(row, replace = true) }.onFailure { nodes.putUnread(row) }
+                                    // One that can't be read back says nothing yet: what opened early stays until the next sync.
+                                    nodes.row(workspaceId, id)?.node.let { held -> held?.sealed != row.sealed && (held == null || !row.olderThan(held)) } -> {
+                                        val now = row.wholeOrNull()
+                                        if (now == null) missed(row) else {
+                                            forget(workspaceId, id)
+                                            runCatching { open(now, replace = true) }.onFailure { nodes.putUnread(row) }
+                                        }
                                     }
                                 }
                             }
@@ -524,13 +574,22 @@ private fun Vault.pullAndFile(): Set<String>? {
     val pulled = try { pullFeed(workspaceId, catalogueCursor) } catch (stale: StaleCursor) { null }
     // The mirror was cleared (by this pull's resync or another vault's) or is mid-refill: the catalogue starts again from it.
     if (pulled == null || pulled.reset) return rebuildCatalogue(workspaceId)
-    val changes = pulled.changes
-    if (changes.isEmpty()) {
+    val owed = rowsMissed.keys.toSet()
+    val changes = missedThere(workspaceId, owed, pulled.changes) + pulled.changes
+    if (changes.isEmpty() && owed.isEmpty()) {
         if (catalogueFiled == null) filedWhole(emptied)
         return emptySet()
     }
-    // The cursor is past them already: any of them left unfiled, the catalogue is built again rather than answered from.
-    return try { fileChanges(workspaceId, changes, emptied) } catch (error: Throwable) { catalogueState = CatalogueState.IDLE; throw error }
+    return pullMissed(workspaceId, owed, if (changes.isEmpty()) emptySet() else fileOrRebuild(workspaceId, changes, emptied), emptied)
+}
+
+/* The cursor is past `changes` already: any of them left unfiled, the catalogue is built again rather than answered from. */
+private fun Vault.fileOrRebuild(workspaceId: String, changes: List<NodeChange>, emptied: Int): Set<String> = try {
+    for (change in changes) rowsMissed.remove(change.node?.id ?: change.nodeId ?: continue)
+    fileChanges(workspaceId, changes, emptied)
+} catch (error: Throwable) {
+    catalogueState = CatalogueState.IDLE
+    throw error
 }
 
 /* What a sync's pull, begun at `emptied` (emptyings), brought, filed: the ids that changed, as `sync` says. */

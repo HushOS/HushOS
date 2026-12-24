@@ -1,5 +1,6 @@
 package com.hushos.app.data.vault
 
+import com.hushos.app.data.drive.versionInFull
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.NodeView
@@ -593,7 +594,7 @@ private fun Vault.folderNow(id: String, ws: String): Opened {
  */
 private fun Vault.takeAgain(node: NodeView, was: NodeView) {
     // A row read since the server answered (a sync, another device's change) stays, with its key: `open` leaves a newer one be.
-    val row = if (node.currentVersion != null || node.kind != "file") node else node.copy(currentVersion = was.currentVersion)
+    val row = if (node.currentVersion != null || node.kind != "file") node else node.copy(currentVersion = was.versionInFull())
     if (runCatching { open(row, replace = true) }.isFailure) synchronized(familyCopiesLock) {
         if (nodes.row(row.workspaceId, row.id)?.node?.let(row::olderThan) != true) {
             nodes.forget(row.workspaceId, row.id)

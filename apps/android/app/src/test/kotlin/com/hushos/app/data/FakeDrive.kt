@@ -1026,7 +1026,10 @@ class FakeDrive : AutoCloseable {
                     if (folder == null) { uploads.remove(id); return@map refused("not-found") }
                     if (upload.parts.size != file.getJSONArray("parts").length()) return@map refused("invalid")
                     if (trashed) return@map refused("parent-trashed", kept)
-                    if (folder.keyEpoch != upload.body.getJSONObject("node").getLong("parentKeyEpoch")) return@map refused("conflict", kept.put("conflicted", true))
+                    if (folder.keyEpoch != upload.body.getJSONObject("node").getLong("parentKeyEpoch")) {
+                        forNewKeys += id
+                        return@map refused("conflict", kept.put("conflicted", true))
+                    }
                     if (!opens(folder.id, file.getString("audience"))) return@map refused("audience-changed", kept.put("audience", JSONArray(audiences[folder.id].orEmpty())))
                 }
                 batched -= id
@@ -1038,6 +1041,44 @@ class FakeDrive : AutoCloseable {
             answer.put("id", id).put("status", if (begins) "begun" else "completed").also { if (!begins) it.put("published", !again) }
         }
         return ok(JSONObject().put("results", JSONArray(results)))
+    }
+
+    /* The uploads whose folder changed its keys since they were begun: they take new ones, and nothing else. */
+    private val forNewKeys = HashSet<String>()
+
+    /* As packages/db attachUpload has it for a new file: the same version and object under a node of a new id, signed over that. */
+    private fun attachBatch(body: JSONObject): Pair<Int, JSONObject> {
+        val asked = body.getJSONArray("uploads").let { all -> (0 until all.length()).map(all::getJSONObject) }
+        if (asked.isEmpty() || asked.size > 50) return 400 to JSONObject().put("code", "invalid").put("message", "Send between 1 and 50 files at a time.")
+        return ok(JSONObject().put("results", JSONArray(asked.map { one ->
+            val id = one.getString("id")
+            fun refused(code: String) = JSONObject().put("id", id).put("status", "refused").put("code", code).put("message", "No.").put("data", JSONObject())
+            val again = id in completedUploads
+            fun completed(node: Node) = JSONObject().put("id", id).put("status", "completed").put("published", !again).put("node", node.json())
+            refusesInBatch(id)?.let { return@map refused(it) }
+            completedUploads[id]?.let { return@map completed(node(it)) }
+            val upload = uploads[id] ?: return@map refused("not-found")
+            if (id !in forNewKeys) return@map refused("conflict")
+            val attach = one.getJSONObject("attach")
+            val wire = attach.getJSONObject("node")
+            val folder = nodes[wire.getString("parentId")] ?: return@map refused("not-found")
+            if ((listOf(folder) + above(folder)).any { it.trashedAt != null }) return@map refused("parent-trashed")
+            if (folder.keyEpoch != wire.getLong("parentKeyEpoch")) return@map refused("stale")
+            if (com.hushos.core.uploadAudienceDigest(audiences[folder.id].orEmpty()) != one.getString("audience")) return@map refused("audience-changed")
+            val nodeId = wire.getString("id")
+            if (attach.getString("mode") != "sibling" || nodeId in nodes || nodeId == upload.body.getJSONObject("node").getString("id")) return@map refused("conflict")
+            val signer = com.hushos.core.signingPublicKey(me.keys.signingSeed)
+            val version = com.hushos.core.VersionStatement(upload.ws, nodeId, upload.body.getString("versionId"), upload.body.getString("objectId"), upload.body.getInt("contentSuite").toUInt())
+            if (!com.hushos.core.versionVerify(signer, version, base64urlDecode(attach.getString("contentKeyEnvelope")), base64urlDecode(attach.getString("versionSignature"))) ||
+                !com.hushos.core.metadataVerify(signer, MetadataStatement(upload.ws, nodeId, NodeKind.FILE, 1uL), base64urlDecode(wire.getString("metadataEnvelope")), base64urlDecode(wire.getString("metadataSignature"))))
+                return@map refused("bad-signature")
+            for (field in listOf("contentKeyEnvelope", "versionSignature")) upload.body.put(field, attach.getString(field))
+            upload.body.put("node", JSONObject(wire.toString()).put("existing", false))
+            batched -= id
+            val parts = JSONArray((1..upload.parts.size).map { JSONObject().put("partNumber", it) })
+            val (status, answer) = route("POST", "drive/uploads/$id/complete", emptyMap(), JSONObject().put("parts", parts), null)!!
+            if (status == 200) completed(node(completedUploads.getValue(id))) else refused(answer.optString("code").ifEmpty { "not-found" })
+        })))
     }
 
     private fun route(method: String, path: String, query: Map<String, String>, body: JSONObject, linkToken: String?): Pair<Int, JSONObject>? {
@@ -1325,6 +1366,7 @@ class FakeDrive : AutoCloseable {
                     .put("parts", JSONArray((1..count).map { JSONObject().put("partNumber", it).put("url", "$origin/store/parts/$id/$it") })))
             }
             post && (at("drive", "uploads", "begin-batch") || at("drive", "uploads", "complete-batch")) -> uploadBatch(segments.last(), body, linkToken)
+            post && at("drive", "uploads", "attach-batch") -> attachBatch(body)
             get && at("drive", "uploads", "*", "parts") -> {
                 val from = query.getValue("from").toInt()
                 val last = minOf(uploads.getValue(segments[2]).body.getLong("chunkCount").toInt(), from + 63)

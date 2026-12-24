@@ -846,7 +846,7 @@ class DeviceFirstTest {
         val a = server.folder(server.root, "A")
         val file = server.file(a, "old.txt", "1".toByteArray())
         val before = vault().also { it.buildCatalogue() }
-        val older = before.nodes.row(before.workspaceId, file)!!.node
+        val older = before.nodes.row(before.workspaceId, file)!!.node.whole()
         server.renameAs(file, "new.txt")
         lastStart()
         val vault = vault()
@@ -932,6 +932,34 @@ class DeviceFirstTest {
         val touched = vault.sync()
         assertTrue("the rename is named: $touched", touched != null && file in touched && folder in touched)
         assertEquals(listOf("new.txt"), names(vault, folder))
+    }
+
+    /*
+     * A write's answer that comes after the app read what happened to the file since: moved and renamed by another device, it stays
+     * as it is now; deleted for good, it stays gone. Fails if the late answer is filed over either: the feed is past them, and the
+     * file would stand where it was until it changed again.
+     */
+    @Test
+    fun aWritesLateAnswerNeverPutsTheFileBack() {
+        val folder = server.folder(server.root, "Folder")
+        val other = server.folder(server.root, "Other")
+        val file = server.file(folder, "old.txt", "1".toByteArray())
+        val vault = vault()
+        vault.buildCatalogue()
+        val then = vault.item(file)!!
+        val answer = then.node.whole()
+        val key = vault.nodes.key(then)!!
+        fun late() = vault.adoptWritten(answer, key, then.metadata, vault.workspaceId, file)
+        server.moveAs(file, other)
+        server.renameAs(file, "new.txt")
+        vault.sync()
+        assertEquals("new.txt", late().name)
+        assertEquals(emptyList<String>() to listOf("new.txt"), names(vault, folder) to names(vault, other))
+        server.bury(file)
+        vault.sync()
+        late()
+        assertNull(vault.item(file))
+        assertEquals(emptyList<String>() to emptyList<String>(), names(vault, folder) to names(vault, other))
     }
 
     /*

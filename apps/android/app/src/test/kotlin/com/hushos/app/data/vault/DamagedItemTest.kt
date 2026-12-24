@@ -183,6 +183,8 @@ class DamagedItemTest {
 
     // Kept copies.
 
+    private fun onMirror(sql: String) =
+        android.database.sqlite.SQLiteDatabase.openDatabase(app.getDatabasePath("mirror.db").path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use { it.execSQL(sql) }
     private fun kept() = Offline.entries(app).map { it.id }.toSet()
 
     /*
@@ -262,6 +264,68 @@ class DamagedItemTest {
             }
             assertEquals(setOf(had, deep, added, never), kept().intersect(setOf(had, deep, added, never, moves)))
             assertEquals(emptyList<String>(), Offline.failures(app).filter { it.folderId == folder }.map { it.fileId })
+        }
+    }
+
+    /*
+     * A sync files a file's move while a kept folder is walked, from a folder in it that is still to be walked to one that was
+     * already: the walk finds it nowhere. It is still in the kept folder, and so is its copy. Moved out, it goes. Fails if a copy is
+     * deleted because a walk missed the file.
+     */
+    @Test
+    fun aFileMovedWithinAKeptFolderWhileItIsWalkedStays() {
+        val folder = server.folder(server.root, "Kept")
+        val first = server.folder(folder, "A")
+        val last = server.folder(folder, "B")
+        val file = server.file(last, "file.txt", text("file"))
+        vault.buildCatalogue()
+        vault.keepFolder(vault.resolve(folder))
+        assertEquals(setOf(file), kept())
+        var moved = false
+        vault.beforeListed = { id -> if (id == last) { moved = true; server.moveAs(file, first); vault.sync() } }
+        vault.keepFolder(vault.resolve(folder))
+        assertTrue(moved)
+        assertEquals(setOf(file), kept())
+        vault.beforeListed = null
+        assertFalse(vault.keptFolderStale(folder))
+        // The folder above it out of the kept one, not the file itself.
+        server.moveAs(first, server.root)
+        vault.sync()
+        assertTrue(vault.keptFolderStale(folder))
+        vault.keepFolder(vault.resolve(folder))
+        assertEquals(emptySet<String>(), kept())
+    }
+
+    /*
+     * A new version of a kept file couldn't be read back by the app, and still can't: the job that keeps it, started while the app
+     * is open, doesn't say the version from before is what there is. Fails if a job goes by the app's tree while a row of it is still
+     * to be read.
+     */
+    @Test
+    fun aKeepNeverTakesAVersionTheAppKnowsIsReplaced() {
+        androidx.work.testing.WorkManagerTestInitHelper.initializeTestWorkManager(app)
+        val file = server.file(server.root, "file.txt", text("one"))
+        vault.buildCatalogue()
+        vault.keepDownloaded(vault.resolve(file))
+        fun job(): ListenableWorker.Result = runBlocking {
+            val id = UUID.randomUUID()
+            val request = TransferQueue.keepRequest(file, folder = false, shareRoot = null, session = TransferQueue.accountTag(Shared.session(app)!!), family = null)
+            JobNames.of(app).put(id.toString(), "file.txt")
+            TestListenableWorkerBuilder<KeepWorker>(app).setId(id).setInputData(request.workSpec.input).setTags(request.tags.toList()).build().doWork()
+        }
+        com.hushos.app.data.LiveVaults.app = vault
+        try {
+            vault.syncInFull = 0
+            onMirror("CREATE TRIGGER broken AFTER INSERT ON nodes BEGIN UPDATE nodes SET json = '{' WHERE id = NEW.id; END")
+            server.newVersion(file, text("two"))
+            vault.sync()
+            assertEquals(setOf(file), vault.rowsMissed.keys.toSet())
+            assertFalse("said as kept", job() is ListenableWorker.Result.Success)
+            onMirror("DROP TRIGGER broken")
+            assertTrue(job() is ListenableWorker.Result.Success)
+            assertEquals("two", Offline.bytes(app, Offline.entries(app).single())?.decodeToString())
+        } finally {
+            com.hushos.app.data.LiveVaults.app = null
         }
     }
 
