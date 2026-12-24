@@ -19,6 +19,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -1372,5 +1373,43 @@ class DeviceFirstTest {
         assertTrue(refuse().isSuccess)
         assertNull(pictures.sealed("other"))
         assertNull(mirror.document(key))
+    }
+
+    /*
+     * The app's vault and the one Files uses, of one session in one process: a drive of thousands of files fits in the phone's
+     * memory once, not twice. So both hold the same object for a row, after both opened it, and build one after the other.
+     * Fails if the second keeps its own, or if it goes by the first one's row where the server's has changed or doesn't open.
+     */
+    @Test
+    fun theVaultsOfASessionHoldARowOnce() {
+        val folder = server.folder(server.root, "Trips")
+        val same = server.file(folder, "same.txt", "1".toByteArray())
+        val renamed = server.file(folder, "before.txt", "2".toByteArray())
+        val damaged = server.file(folder, "damaged.txt", "3".toByteArray())
+        val (app, files) = vault() to vault()
+        app.whileBatchOpens = {
+            app.whileBatchOpens = null
+            val second = Thread { files.buildCatalogue() }.apply { start() }
+            second.join(500)
+            assertEquals("waits for the first one's build", CatalogueState.IDLE, files.catalogueState)
+        }
+        app.buildCatalogue()
+        files.buildCatalogue()
+        for (id in listOf(folder, same, renamed, damaged)) {
+            assertNotNull(app.item(id))
+            assertSame(app.item(id), files.item(id))
+        }
+
+        server.renameAs(renamed, "after.txt")
+        server.damage(damaged)
+        files.sync()
+        assertEquals(listOf("after.txt", "same.txt"), names(files, folder))
+        assertEquals(listOf("before.txt", "damaged.txt", "same.txt"), app.catalogueChildren(folder)?.map { it.name })
+        val job = vault()
+        job.buildCatalogue()
+        assertEquals("what the app holds of it is no answer", listOf("after.txt", "same.txt"), names(job, folder))
+        assertSame(files.item(renamed), job.item(renamed))
+        app.sync()
+        assertSame(files.item(renamed), app.item(renamed))
     }
 }

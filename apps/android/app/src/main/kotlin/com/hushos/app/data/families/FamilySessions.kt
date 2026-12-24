@@ -66,6 +66,13 @@ class FamilySessionState internal constructor(val userId: String) {
         synchronized(vaults) { vaults.add(vault) }
         if (closed) vault.letGo()
     }
+    /* The other vaults of the session, for a row one of them holds already (`Vault.oneCopy`). */
+    internal fun others(vault: Vault): List<Vault> = synchronized(vaults) { vaults.filter { it !== vault } }
+    /*
+     * Held through a build of a whole tree, so the vaults of the session build one after the other: two at once would each
+     * have read every row before either holds one for the other to share. Taken after a vault's `syncLock`, before any other.
+     */
+    internal val buildTurn = Any()
     /* The end, under FamilyCopies.LOCK: every vault refuses first, then lets go of what it opened. */
     internal fun close() {
         closed = true
