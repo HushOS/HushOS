@@ -2795,7 +2795,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             }.getOrNull()
         }
         val metadata = metadataOpen(MetadataContext(node.workspaceId, node.id, node.metadataVersion), key, base64urlDecode(node.metadataEnvelope))
-        val result = openedRow(node, metadata, key)
+        val result = oneCopy(openedRow(node, metadata, key))
         if (family) {
             // Kept under the lock a forget clears the cache under, and only while the folder stands: a stale open keeps nothing.
             synchronized(familyCopiesLock) {
@@ -2823,6 +2823,20 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
         return result
     }
+
+    /*
+     * The session has a vault for the app, one for Files and one for each transfer job, in one process: a row that another of
+     * them (`others`) holds just as this one read or opened it is kept once, as the same object. Only an equal one, all of it,
+     * and only in place of what this vault made itself: it took no less to get there. Its key, and what this vault knows of
+     * where it came from, stay its own. An `Opened` and what is in it are never changed once made, but for its name's place
+     * (`NameOrder`), the same for every vault.
+     */
+    internal fun oneCopy(row: Opened, others: List<Vault> = familyState.others(this)): Opened =
+        others.firstNotNullOfOrNull { other -> other.nodes.row(row.node.workspaceId, row.id)?.takeIf { it == row } } ?: row
+
+    /* The same for a row as the mirror has it, not opened yet. */
+    internal fun oneCopy(node: NodeView, others: List<Vault>): NodeView =
+        others.firstNotNullOfOrNull { other -> other.nodes.row(node.workspaceId, node.id)?.node?.takeIf { it == node } } ?: node
 
     /* A node whose key this device made or already held (a write), kept under its own workspace. */
     private fun adopt(node: NodeView, key: ByteArray, metadata: NodeMetadata): Opened {
