@@ -13,8 +13,8 @@ internal sealed interface UploadSaid {
      * null for one that went for good since.
      */
     data class Landed(val node: NodeView?, val published: Boolean) : UploadSaid
-    /* `conflicted`: the upload is held for new keys. */
-    data class Refused(val code: String, val conflicted: Boolean) : UploadSaid
+    /* `conflicted`: the upload is held for new keys. `finishing`: it was given some while the completion before is still under way. */
+    data class Refused(val code: String, val conflicted: Boolean, val finishing: Boolean) : UploadSaid
     /* No answer to what was asked: a word this app doesn't know, or one about another file. Nothing is taken from it. */
     data object Unclear : UploadSaid
 }
@@ -23,7 +23,7 @@ internal sealed interface UploadSaid {
 internal data class UploadToFinish(val uploadId: String, val parts: JSONArray)
 
 /*
- * Photos' uploads in batches: begun in one folder, and finished. Each file is answered for itself, and the same request may be
+ * Photos' uploads in batches: begun in one folder, finished, and given new keys. Each file is answered for itself, and the same request may be
  * sent again when its answer was lost. `audience`: who may open the folder, as the person agreed to it (`uploadAudienceDigest`).
  */
 internal fun DriveApi.beginUploads(workspaceId: String, folderId: String, audience: String, files: List<JSONObject>): List<UploadSaid> =
@@ -43,6 +43,12 @@ internal fun DriveApi.completeUploads(workspaceId: String, audience: String, upl
         JSONArray(uploads.map { JSONObject().put("id", it.uploadId).put("audience", audience).put("parts", it.parts) }))),
         uploads.map { it.uploadId }, "completed", ::landed)
 
+/* New keys, and what makes a file of it, by the upload held for them (`UploadSaid.Refused.conflicted`). */
+internal fun DriveApi.attachUploads(workspaceId: String, audience: String, uploads: List<Pair<String, JSONObject>>): List<UploadSaid> =
+    answers(write(workspaceId, "/uploads/attach-batch", JSONObject().put("workspaceId", workspaceId).put("uploads",
+        JSONArray(uploads.map { (id, attach) -> JSONObject().put("id", id).put("audience", audience).put("attach", attach) }))),
+        uploads.map { it.first }, "completed", ::landed)
+
 /* Only a file that can be read, or `null` in so many words. Anything else in its place says nothing of the file. */
 private fun landed(at: Int, said: JSONObject): UploadSaid {
     val published = said.opt("published") as? Boolean ?: return UploadSaid.Unclear
@@ -59,7 +65,7 @@ private fun DriveApi.answers(reply: JSONObject, ids: List<String>, word: String,
     if (results.map { it.getString("id").lowercase() } != ids.map { it.lowercase() }) throw Unreachable()
     return results.mapIndexed { at, it ->
         when (it.optString("status")) {
-            "refused" -> UploadSaid.Refused(it.getString("code"), it.optJSONObject("data")?.optBoolean("conflicted") == true)
+            "refused" -> it.optJSONObject("data").let { data -> UploadSaid.Refused(it.getString("code"), data?.optBoolean("conflicted") == true, data?.optString("status") == "completing") }
             word -> good(at, it)
             else -> UploadSaid.Unclear
         }

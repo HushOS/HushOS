@@ -91,7 +91,8 @@ class ResealTest {
     fun theNameAndTheContentAreJudgedApart() {
         // An honest name over content the intruder re-keyed: only the content is re-sealed.
         val own = sourceNode(me, mySeed)
-        val mixed = own.copy(currentVersion = own.currentVersion!!.copy(signer = Signer(intruder), signature = base64urlEncode(versionSign(intruderSeed, sourceVersion, keyEnvelope))))
+        val mixed = own.copy(currentVersion = own.currentVersion!!.copy(signer = Signer(intruder), sealed =
+            com.hushos.app.data.drive.Sealed(own.sealed.parts.copy(contentSignature = base64urlEncode(versionSign(intruderSeed, sourceVersion, keyEnvelope))))))
         assertEquals(Integrity.VERIFIED to Integrity.RESEALED, readBack(Prior.of(mixed, trust())))
     }
 
@@ -112,7 +113,7 @@ class ResealTest {
         val enc = randomBytes(32u)
         val pin = TestPins.verified(maya, "maya@example.org", "Maya", base64urlEncode(enc), base64urlEncode(mayaKey))
         val relocked = sourceNode(maya, mayaSeed).let { node ->
-            node.copy(metadataSignature = base64urlEncode(com.hushos.core.metadataResealedSign(mayaSeed, source, envelope)))
+            node.copy(sealed = com.hushos.app.data.drive.Sealed(node.sealed.parts.copy(metadataSignature = base64urlEncode(com.hushos.core.metadataResealedSign(mayaSeed, source, envelope)))))
         }
         val prior = Prior.of(relocked, Trust.of(me, myKey, emptyList(), listOf(pin)))
         assertEquals(Integrity.RESEALED, prior.metadata)

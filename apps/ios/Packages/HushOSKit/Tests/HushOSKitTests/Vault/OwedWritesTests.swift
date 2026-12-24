@@ -1320,8 +1320,8 @@ extension OnFakeDrive {
         let served = account.identity
         let node = try JSONSerialization.jsonObject(with: JSONEncoder().encode(try #require(server.nodes[server.a])))
         server.intercept = { method, parts, body in
-            if method == "GET", parts.suffix(2) == ["shares", "mine"] {
-                return (200, ["links": [Any](), "shares": [[
+            if method == "GET", parts.suffix(2) == ["shares", "given"] {
+                return (200, byPerson(["links": [Any](), "shares": [[
                     "id": "share-1", "role": "viewer", "keyEpoch": 1, "createdAt": "2026-10-30T00:00:00Z", "suite": 3,
                     "grantee": ["id": account.maya, "name": "Maya Lind", "email": "maya@example.com"], "node": node,
                     "granteeIdentity": [
@@ -1329,7 +1329,7 @@ extension OnFakeDrive {
                         "signingPublicKey": served.signingPublicKey, "mlDsaPublicKey": served.mlDsa!.publicKey, "kemPublicKey": served.kem!.publicKey,
                         "keysSignature": served.keysSignature!,
                     ] as [String: Any],
-                ] as [String: Any]]])
+                ] as [String: Any]]]))
             }
             if method == "PUT", parts.suffix(3) == ["shares", "share-1", "envelope"] {
                 sent.add((body["keyEpoch"] as? NSNumber)?.uint64Value ?? 0)

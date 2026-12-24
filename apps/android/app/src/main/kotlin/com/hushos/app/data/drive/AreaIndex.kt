@@ -273,7 +273,7 @@ private fun Vault.openArea(index: AreaIndex, handed: Map<String, ULong>) {
             val kept = familyMirror.bodies(index.workspaceId, part.map { it.key })
             for ((id, change) in part) runCatching {
                 val body = kept[id]?.takeIf { it.first == change }?.second ?: throw FamilyIndexStale()
-                NodeView.from(JSONObject(body)).also { open(it) }
+                familyMirror.row(body).also { open(it) }
             }
                 .onSuccess { row ->
                     val added = index.ids.put(row.id, row.workspaceId) == null
@@ -303,7 +303,7 @@ internal fun Vault.areaHeld(workspaceId: String, groupId: String): AreaHeld? = s
     val kept = familyMirror.bodies(index.workspaceId, shut)
     AreaHeld(
         open.map { nodes.row(index.workspaceId, it) ?: return null },
-        shut.map { id -> kept[id]?.let { NodeView.from(JSONObject(it.second)) } ?: return null },
+        shut.map { id -> kept[id]?.let { familyMirror.row(it.second) } ?: return null },
     )
 }
 
@@ -311,7 +311,7 @@ internal fun Vault.areaHeld(workspaceId: String, groupId: String): AreaHeld? = s
 internal fun Vault.unopened(index: AreaIndex): List<NodeView> {
     val changes = index.pending.mapNotNull { id -> index.feed.place(id)?.takeIf { it.standing == Standing.LIVE }?.let { id to it.changeSeq } }.toMap()
     return familyMirror.bodies(index.workspaceId, changes.keys).mapNotNull { (id, kept) ->
-        kept.second.takeIf { kept.first == changes[id] }?.let { runCatching { NodeView.from(JSONObject(it)) }.getOrNull() }
+        kept.second.takeIf { kept.first == changes[id] }?.let { runCatching { familyMirror.row(it) }.getOrNull() }
     }
 }
 

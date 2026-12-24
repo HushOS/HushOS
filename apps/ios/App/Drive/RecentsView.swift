@@ -125,7 +125,7 @@ struct HomeView: View {
                 } else {
                     if !kept.isEmpty {
                         Section {
-                            NavigationLink { OnThisPhoneView() } label: { onThisPhone(kept) }.itemRow()
+                            NavigationLink { OnThisPhoneView().environment(store) } label: { onThisPhone(kept) }.itemRow()
                         } header: {
                             // Only with something in it: an empty header would push the first card down past the
                             // list's own first-section margin, which Files, Shared and Settings start at.
@@ -153,10 +153,10 @@ struct HomeView: View {
             .listSectionSpacing(Alpine.Space.s4)
             .screenChrome(title: "Home", root: true) { addMenu }
             .navigationDestination(for: Opened.self) { folder in
-                FolderView(folderId: folder.id, title: folder.name, opened: folder)
+                FolderView(folderId: folder.id, title: folder.name, opened: folder).environment(store)
             }
             // A tap on "“Lisbon” is on this phone".
-            .navigationDestination(isPresented: $showingPhone) { OnThisPhoneView() }
+            .navigationDestination(isPresented: $showingPhone) { OnThisPhoneView().environment(store) }
             .onChange(of: appeared ? TransferNotices.shared.opening : nil, initial: true) { _, target in
                 // Never under an open editor: the shell holds it until the editor answers (MainView, DriveStore.whenEditorAllows).
                 guard target == .phone, !store.editorOpen else { return }
@@ -173,7 +173,7 @@ struct HomeView: View {
             .nodeActionSheets(action: $action, store: store)
             .fileViewer($viewing, among: rows, store: store)
             .uploadFlow(into: store.rootId, importer: $showingImporter, folder: $showingFolder, photos: $showingPhotos, camera: $showingCamera, scan: $showingScanner)
-            .navigationDestination(isPresented: $managingTags) { TagsView() }
+            .navigationDestination(isPresented: $managingTags) { TagsView().environment(store) }
             // The filter's place gone (its family cleared, or the session over): the filter and what it found go too.
             .onChange(of: store.tagPlaces.map(\.workspace)) {
                 if let key = tagFilter, !tagPlaceOpen(key) { tagFilter = nil; tagged = [] }
@@ -837,7 +837,7 @@ struct OnThisPhoneView: View {
         .navigationTitle("On this phone")
         .screenChrome(title: "On this phone")
         .navigationDestination(item: $showing) { folder in
-            FolderView(folderId: folder.id, title: folder.id == store.rootId ? "Files" : folder.name, isRoot: folder.id == store.rootId, opened: folder)
+            FolderView(folderId: folder.id, title: folder.id == store.rootId ? "Files" : folder.name, isRoot: folder.id == store.rootId, opened: folder).environment(store)
         }
         .nodeActionSheets(action: $action, store: store)
         .fileViewer($viewing, among: entries.compactMap { items[$0.keptID] }, store: store)

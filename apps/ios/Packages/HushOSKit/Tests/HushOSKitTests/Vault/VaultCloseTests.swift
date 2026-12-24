@@ -173,6 +173,7 @@ extension OnFakeDrive {
                                     "node": try JSONSerialization.jsonObject(with: JSONEncoder().encode(row))]
         let late = Tally()
         server.keptRoute = { _, rest, _, _ in
+            if rest == ["shares", "received"] { return noSuchList }
             if rest == ["shares"] { return (200, ["shares": [share]]) }
             guard rest == ["add-links", "waiting", "take-in"] else { return nil }
             if late.count > 0 { vault.close() }

@@ -7,6 +7,8 @@ import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.UploadWorker
 import com.hushos.app.data.account.AccountStore
+import com.hushos.app.data.drive.Alike
+import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Shared
@@ -210,6 +212,35 @@ class SessionEndTest {
     }
 
     /*
+     * One step of the end fails, in the first of the session's vaults. Fails if anything after it is left out: the rest of that vault,
+     * the other vault, whoever is told of the end, the families' folders; or if nobody hears of the fault.
+     */
+    @Test
+    fun aStepThatFailsKeepsNoOtherFromTheEnd() {
+        val file = server.file(server.root, "zebra.txt", "one".toByteArray())
+        val (one, two) = vault() to vault()
+        for (open in listOf(one, two)) { assertTrue(open.buildCatalogue()); open.identityKeys() }
+        val all = wanted(file)
+        val told = ArrayList<String>()
+        one.whenEnded { told.add("one"); throw IllegalStateException("whoever was told") }
+        two.whenEnded { told.add("two") }
+        one.familyEpochs["folder"] = 1L to "open"
+        val revoked = one.familyState.revocations.value
+        // The first thing each lets go of fails, in both: whichever goes first keeps the other from nothing.
+        for (open in listOf(one, two)) {
+            val held = Vault::class.java.getDeclaredField("allHeld").apply { isAccessible = true }.get(open)
+            @Suppress("UNCHECKED_CAST") (held as ArrayList<Any?>).add(0, null)
+        }
+
+        val fault = assertThrows(NullPointerException::class.java) { one.close() }
+        assertEquals("the others are said with the first", 2, fault.suppressed.size)
+        for (open in listOf(one, two)) assertEquals(emptySet<String>(), reached(open, all))
+        assertEquals(setOf("one", "two"), told.toSet())
+        assertEquals(2L, one.familyEpochs["folder"]?.first)
+        assertEquals(revoked + 1, one.familyState.revocations.value)
+    }
+
+    /*
      * The end comes while a batch of rows opens. Fails if what the call opened is filed in the closed vault, or if the call
      * answers.
      */
@@ -222,6 +253,36 @@ class SessionEndTest {
         assertThrows(SessionEnded::class.java) { vault.buildCatalogue() }
         assertTrue(ended)
         assertEquals(emptySet<String>(), reached(vault, wanted(file)))
+    }
+
+    /*
+     * What the session's rows say alike is held once for all of them, a file's type among it. Fails if any of it outlives the
+     * session, or if a row still being opened as it ends, or after, puts its own there.
+     */
+    @Test
+    fun nothingItsRowsSayAlikeOutlivesIt() {
+        fun kept(alike: Alike) = (Alike::class.java.getDeclaredField("held").apply { isAccessible = true }.get(alike) as java.util.concurrent.atomic.AtomicReferenceArray<*>)
+            .let { held -> (0 until held.length()).mapNotNull(held::get) }
+        server.file(server.root, "zebra.txt", "one".toByteArray())
+        val vault = vault()
+        assertTrue(vault.buildCatalogue())
+        val alike = vault.familyState.alike
+        assertTrue("its rows share what they say alike", server.workspace.lowercase() in kept(alike).map { it.toString().lowercase() })
+        vault.close()
+        assertEquals(emptyList<Any?>(), kept(alike))
+        val late = NodeView(UUID.randomUUID().toString(), server.workspace, server.root, "folder", 1uL, 1uL, "", 1uL, "", null, null, null, null)
+        com.hushos.app.data.vault.openedRow(late, com.hushos.core.NodeMetadata("late", "zebra/late", null, null, mapOf("zebra" to "late")), randomBytes(32u), alike)
+        assertEquals("a row opened after the end", emptyList<Any?>(), kept(alike))
+
+        repeat(200) { round ->
+            val ending = Alike()
+            val begun = CountDownLatch(1)
+            val opening = kotlin.concurrent.thread { for (n in 0 until 20_000) { ending.of("zebra $n"); if (n == 200) begun.countDown() } }
+            begun.await()
+            ending.shut()
+            opening.join()
+            assertEquals("round $round", emptyList<Any?>(), kept(ending))
+        }
     }
 
     /*

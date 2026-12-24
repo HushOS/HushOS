@@ -1,5 +1,8 @@
 package com.hushos.app.data.photos
 
+import com.hushos.app.data.drive.RowUnread
+import com.hushos.app.data.drive.readInParts
+import com.hushos.app.data.drive.whole
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.NotAuthenticated
@@ -15,6 +18,7 @@ import com.hushos.app.data.families.GroupsApiError
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.whole
 import com.hushos.app.data.vault.familyOf
 import com.hushos.app.data.vault.ownPhoto
 import com.hushos.core.CopySaid
@@ -154,9 +158,8 @@ class PhotoFinder internal constructor(
         val known = HashMap<String, MutableList<Copy>>()
         val silent = HashMap<Long, MutableList<Opened>>()
         val shut = ArrayList(there.shut)
-        for (file in there.files) {
+        for (part in there.files.chunked(500)) for ((file, print) in part.zip(printsOf(part, check))) {
             check()
-            val print = printOf(file)
             if (print != null) known.getOrPut(print) { ArrayList() } += file.here()
             // Its record doesn't say what its bytes are: compared by reading it once, if one of the same exact size comes up.
             else file.size?.let { silent.getOrPut(it) { ArrayList() } += file } ?: shut.add(file.node)
@@ -204,7 +207,10 @@ class PhotoFinder internal constructor(
         // Asked of the core once for all of them: a first backup has thousands, and each file here is read only once for it.
         val going = looks.filter { found[it.photo] is PhotoFound.Goes }
         if (going.isEmpty() || shut.isEmpty()) return
-        photosMayBe(going.map { it.reading.size.toULong() }, shut.map(::length).distinct())
+        val lengths = shut.readInParts(::length)
+        // Of one that can't be read back just now not even its length is known, and it may be any of them.
+        if (null in lengths) return going.forEach { found[it.photo] = PhotoFound.Waits(it.photo) }
+        photosMayBe(going.map { it.reading.size.toULong() }, lengths.filterNotNull().distinct())
             .forEachIndexed { at, mayBe -> if (mayBe) found[going[at].photo] = PhotoFound.MayBeThere(going[at].photo) }
     }
 
@@ -324,8 +330,13 @@ class PhotoFinder internal constructor(
         val there = if (group != null) inFamily(group) else inOwnDrive()
         // Where others can add photos only what this account put there: a copy somebody else has is theirs to delete.
         val mineOnly = group != null || place.open
-        fun counts(file: NodeView) = !file.isFolder && file.currentVersion != null && (!mineOnly || mine(file))
-        there?.run { There(files.filter { counts(it.node) }, shut.filter(::counts)) }
+        fun <T> List<T>.counted(row: (T) -> NodeView): List<T> {
+            val files = filter { val file = row(it); !file.isFolder && file.currentVersion != null }
+            if (!mineOnly) return files
+            val mine = files.map(row).readInParts(::mine)
+            return files.filterIndexed { at, _ -> mine[at] ?: throw RowUnread() }
+        }
+        there?.run { There(files.counted { it.node }, shut.counted { it }) }
     } catch (error: Exception) {
         error.rethrowIfCancelled()
         if (endsAll(error)) throw error
@@ -364,11 +375,17 @@ class PhotoFinder internal constructor(
     private fun length(file: NodeView): ShutFile = JSONObject(file.rawJson).getJSONObject("currentVersion")
         .let { ShutFile(it.getInt("contentSuite").toUInt(), it.optString("ciphertextSize").toULongOrNull()) }
 
-    /* What the file's bytes are, by this account's own word alone: whoever can edit a file can write any fingerprint into its record. */
-    private fun printOf(file: Opened): String? {
-        val version = file.node.currentVersion!!.id
-        return prints.getOrPut(version to file.metadata.attributes[ATTRIBUTE]) { vault.ownPhoto(file)?.fingerprint?.let(list::keyed) ?: NONE }
-            .takeIf { it != NONE } ?: list.read(version)
+    /*
+     * What each file's bytes are, by this account's own word alone: whoever can edit a file can write any fingerprint into its
+     * record. Those that need their envelopes for it are read back together.
+     */
+    private fun printsOf(files: List<Opened>, check: () -> Unit): List<String?> {
+        fun key(file: Opened) = file.node.currentVersion!!.id to file.metadata.attributes[ATTRIBUTE]
+        for (file in files.filter { it.metadata.attributes[ATTRIBUTE] != null && key(it) !in prints }.whole()) {
+            check()
+            prints[key(file)] = vault.ownPhoto(file)?.fingerprint?.let(list::keyed) ?: NONE
+        }
+        return files.map { file -> prints[key(file)]?.takeIf { it != NONE } ?: list.read(file.node.currentVersion!!.id) }
     }
 
     /*
@@ -465,11 +482,11 @@ class PhotoFinder internal constructor(
         }
     }
 
-    /* Where the tree has the file; null when it hasn't, or has a newer row of it, or of a folder above it, that doesn't open. */
+    /* Where the tree has the file; null when it hasn't, or has a newer row of it, or of a folder above it, that doesn't open, or its row can't be read back. */
     private fun stands(copy: Copy): PhotoStands? {
         if (vault.unplaced(place.space, copy.id) || vault.nodes.unread(place.space, copy.id) != null) return null
         val file = vault.nodes.row(place.space, copy.id) ?: return null
-        return PhotoStands(inFolder(file), file.node.currentVersion?.id.equals(copy.versionId, ignoreCase = true), mine(file.node))
+        return PhotoStands(inFolder(file), file.node.currentVersion?.id.equals(copy.versionId, ignoreCase = true), mine(try { file.node.whole() } catch (_: RowUnread) { return null }))
     }
 
     private fun inFolder(file: Opened): Boolean {

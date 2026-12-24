@@ -8,15 +8,21 @@ import UIKit
  * screen's bar was laid out before the tab had its safe area and was drawn over the status bar.
  */
 struct AppearedSignal: UIViewControllerRepresentable {
+    var appearing: () -> Void = {}
     let appeared: () -> Void
 
-    func makeUIViewController(context: Context) -> Controller { Controller(appeared: appeared) }
-    func updateUIViewController(_ controller: Controller, context: Context) { controller.appeared = appeared }
+    func makeUIViewController(context: Context) -> Controller { Controller(appearing: appearing, appeared: appeared) }
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.appearing = appearing
+        controller.appeared = appeared
+    }
 
     final class Controller: UIViewController {
+        var appearing: () -> Void
         var appeared: () -> Void
 
-        init(appeared: @escaping () -> Void) {
+        init(appearing: @escaping () -> Void, appeared: @escaping () -> Void) {
+            self.appearing = appearing
             self.appeared = appeared
             super.init(nibName: nil, bundle: nil)
         }
@@ -28,6 +34,11 @@ struct AppearedSignal: UIViewControllerRepresentable {
             view.isUserInteractionEnabled = false
         }
 
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            appearing()
+        }
+
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             appeared()
@@ -37,7 +48,10 @@ struct AppearedSignal: UIViewControllerRepresentable {
 
 extension View {
     /* Runs once this screen has finished appearing, each time it does. */
-    func onFinishedAppearing(_ action: @escaping () -> Void) -> some View {
-        background { AppearedSignal(appeared: action).frame(width: 0, height: 0).accessibilityHidden(true) }
+    func onFinishedAppearing(_ action: @escaping () -> Void) -> some View { onAppearing({}, finished: action) }
+
+    /* UIKit's viewWillAppear for this screen, and its viewDidAppear. */
+    func onAppearing(_ began: @escaping () -> Void, finished: @escaping () -> Void) -> some View {
+        background { AppearedSignal(appearing: began, appeared: finished).frame(width: 0, height: 0).accessibilityHidden(true) }
     }
 }

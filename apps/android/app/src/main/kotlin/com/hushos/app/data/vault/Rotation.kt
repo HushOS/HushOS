@@ -1,5 +1,6 @@
 package com.hushos.app.data.vault
 
+import com.hushos.app.data.drive.whole
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.DriveRefused
@@ -44,7 +45,7 @@ import com.hushos.core.metadataWordsSeal
 import com.hushos.core.nodeOpen
 import com.hushos.core.nodeWrap
 import com.hushos.core.randomBytes
-import com.hushos.core.shareSeal
+import com.hushos.core.shareSealTo
 import com.hushos.core.versionRekey
 import org.json.JSONArray
 import org.json.JSONObject
@@ -83,8 +84,8 @@ class RotationOutdated : Exception(com.hushos.app.data.families.WALK_OUTDATED)
  */
 data class RotationResult(val done: Int, val skipped: List<String>, val aside: Boolean = false)
 
-/* A share row the rotation re-seals: the grantee's pinned X25519 key and their checked ML-KEM key. */
-class ResealShare(val id: String, val granteeUserId: String, val publicKey: ByteArray, val kemPublicKey: ByteArray)
+/* A share row the rotation re-seals, to the grantee's pinned X25519 key and their checked ML-KEM key. */
+class ResealShare(val id: String, val granteeUserId: String, val to: com.hushos.core.SealTo)
 
 /* What one node's served shares and links come to: the share rows re-sealed, the links re-sealed, and why anyone was left out. */
 class ResealPlan(val shares: List<ResealShare>, val links: List<JSONObject>, val skipped: List<String>)
@@ -96,15 +97,14 @@ class ResealPlan(val shares: List<ResealShare>, val links: List<JSONObject>, val
  * else is left out of the batch and the server revokes it. A person the ledger holds but whose keys fail the check (a
  * changed account waits for Continue) is named in `skipped`; never sealed to X25519 alone.
  */
-fun planReseal(nodeId: String, shares: List<JSONObject>, links: List<JSONObject>, ledger: SharingLedger, sealTo: (granteeId: String, served: ServedIdentity) -> Pair<ByteArray, ByteArray>): ResealPlan {
+fun planReseal(nodeId: String, shares: List<JSONObject>, links: List<JSONObject>, ledger: SharingLedger, sealTo: (granteeId: String, served: ServedIdentity) -> com.hushos.core.SealTo): ResealPlan {
     val sealed = ArrayList<ResealShare>()
     val skipped = ArrayList<String>()
     for (share in shares) {
         val granteeId = share.getString("granteeUserId")
         if (!ledger.hasShare(nodeId, granteeId)) continue
         try {
-            val (publicKey, kem) = sealTo(granteeId, ServedIdentity.from(share.getJSONObject("grantee")))
-            sealed.add(ResealShare(share.getString("id"), granteeId, publicKey, kem))
+            sealed.add(ResealShare(share.getString("id"), granteeId, sealTo(granteeId, ServedIdentity.from(share.getJSONObject("grantee")))))
         } catch (verdict: Exception) {
             // Left out, the server revokes their share: only a verdict on them may do that (their account changed, they're
             // no longer in Contacts, they can't be sealed to). Anything else (the guard couldn't be read or written, the
@@ -124,8 +124,8 @@ fun planReseal(nodeId: String, shares: List<JSONObject>, links: List<JSONObject>
  * person and the full identity served, so another batch serving other keys for them is judged again, never sealed to
  * what was judged over these. Someone no longer in Contacts is left out.
  */
-internal fun Vault.granteeSealer(pins: Settings): (String, ServedIdentity) -> Pair<ByteArray, ByteArray> {
-    val judged = HashMap<String, Pair<ByteArray, ByteArray>>()
+internal fun Vault.granteeSealer(pins: Settings): (String, ServedIdentity) -> com.hushos.core.SealTo {
+    val judged = HashMap<String, com.hushos.core.SealTo>()
     return { granteeId, served ->
         val pin = pins.pinOf(granteeId) ?: throw SharingRefused("Someone no longer in Contacts lost access.")
         val grantee = Contact(granteeId, pin.name, pin.email, served)
@@ -447,7 +447,8 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
     // batch won it, this one's coming back stale, or another device's run got there first), or one whose name nothing opens, which
     // `open` keeps nothing of. The key before stays beside it for the children still wrapped under that: the one this device held,
     // or the one served.
-    fun adoptServedKey(row: NodeView) {
+    fun adoptServedKey(served: NodeView) {
+        val row = served.whole()
         val parentId = row.id
         val held = keyOf(parentId)
         val heldEpoch = epochs[parentId]
@@ -628,7 +629,7 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
                     val sealedHere = HashMap<String, ShareSeals.Seal>()
                     for (share in plan.shares) {
                         val ctx = ShareContext(ws, node.id, target, share.granteeUserId, api.session.userId)
-                        shares.put(JSONObject().put("id", share.id).put("shareEnvelope", base64urlEncode(shareSeal(ctx, fresh, keys, share.publicKey, share.kemPublicKey))))
+                        shares.put(JSONObject().put("id", share.id).put("shareEnvelope", base64urlEncode(shareSealTo(ctx, fresh, keys, share.to))))
                         val served = entry.shares.firstOrNull { it.optString("id") == share.id }?.optJSONObject("grantee")?.let { ServedIdentity.from(it) }
                         sealedHere[share.id] = ShareSeals.Seal(keys.keyVersion, served?.keyVersion)
                     }

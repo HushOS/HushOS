@@ -8,6 +8,7 @@ import com.hushos.core.GuardEntry
 import com.hushos.core.GuardState
 import com.hushos.core.GuardVerdict
 import com.hushos.core.IdentityLink
+import com.hushos.core.SealTo
 import com.hushos.core.PinComparison
 import com.hushos.core.PinKeys
 import com.hushos.core.PinTrust
@@ -86,17 +87,21 @@ class TrustMemory {
      * shared with them would read them and fail to save them again.
      */
     val upgradesWithoutRoom = ConcurrentHashMap<String, ULong>()
+    /* The upgrade links asked for on their own (`withUpgrade`), by contact and served key version, and when: null for none yet. */
+    val upgradesAsked = ConcurrentHashMap<String, Pair<com.hushos.core.UpgradeLink?, Long>>()
     /* Tests: runs right after each guard commit (a stop there, as a crash would); the clock; a guard of their own. */
     @Volatile var afterGuardCommit: (() -> Unit)? = null
     @Volatile var clock: () -> Long = System::currentTimeMillis
     @Volatile var guard: ContactGuard? = null
 
     /* The session ended: no name or address of anybody stays. */
-    internal fun letGo() { lookedUp.clear(); changes.clear(); upgradesWithoutRoom.clear() }
+    internal fun letGo() { lookedUp.clear(); changes.clear(); upgradesWithoutRoom.clear(); upgradesAsked.clear() }
 
     companion object {
         /* A lookup for display is kept this long: the server allows an account sixty lookups a minute. */
         const val LOOKUP_KEPT_MS = 60_000L
+        /* That somebody has no link to the keys served stands this long, as on the web. */
+        const val NO_UPGRADE_LASTS_MS = 10_000L
     }
 }
 
@@ -509,8 +514,10 @@ fun Vault.remove(contactId: String) {
  * agree with this phone's guard, and a legacy pin becomes first-seen first. Anything else shares nothing; a changed
  * account throws AccountChanged.
  */
-fun Vault.trustGrantee(contact: Contact, follow: Boolean, sealUnsaved: Boolean = false): Pair<ByteArray, ByteArray> = GuardTurn.run {
-    when (val standing = stand(contact, act = true, follow = follow, sealUnsaved = sealUnsaved)) {
+fun Vault.trustGrantee(contact: Contact, follow: Boolean, sealUnsaved: Boolean = false): SealTo = GuardTurn.run {
+    val first = stand(contact, act = true, follow = follow, sealUnsaved = sealUnsaved)
+    val bare = first !is Standing.Ok && first !is Standing.New && contact.served.identityVersion == 3 && contact.served.upgrade == null
+    when (val standing = if (bare) stand(withUpgrade(contact), act = true, follow = follow, sealUnsaved = sealUnsaved) else first) {
         is Standing.New -> throw ContactProblem.unpinned()
         is Standing.Changed -> {
             val pin = standing.pin ?: throw ContactProblem.unpinned()
@@ -521,9 +528,25 @@ fun Vault.trustGrantee(contact: Contact, follow: Boolean, sealUnsaved: Boolean =
         is Standing.Ok -> {
             // Same (or followed to them): the served ML-KEM key is the one the pin's digest names.
             val kem = contact.served.kemPublicKey?.let { runCatching { base64urlDecode(it) }.getOrNull() } ?: throw ContactProblem.notUpgraded(standing.pin.displayName)
-            base64urlDecode(standing.pin.encryptionPublicKey) to kem
+            SealTo(standing.pin.keyVersion ?: contact.served.keyVersion ?: 0uL, base64urlDecode(standing.pin.encryptionPublicKey), kem)
         }
     }
+}
+
+/*
+ * Keys as a key change's work names them, which is without the link of the person's own upgrade: with that link, for
+ * somebody this phone holds at other keys. The server ends the share of whoever a key change leaves out, so nobody is, for a
+ * link it didn't bring. Asked for once a person and key version; that there is none stands for ten seconds, since the link can
+ * come a moment after the keys. A server that can't be asked is no answer: that throws, and the key change stops with nothing
+ * sent.
+ */
+private fun Vault.withUpgrade(contact: Contact): Contact {
+    val key = "${contact.userId.lowercase()}/${contact.served.keyVersion}"
+    val (link, _) = memory.upgradesAsked[key]?.takeIf { (link, at) -> link != null || memory.clock() - at in 0 until TrustMemory.NO_UPGRADE_LASTS_MS }
+        ?: (Auth.succession(context, contact.userId, api.session).filterIsInstance<IdentityLink.Upgrade>()
+            .map { it.v1 }.firstOrNull { it.newKeyVersion == contact.served.keyVersion } to memory.clock())
+            .also { answer -> holding { memory.upgradesAsked[key] = answer } }
+    return link?.let { contact.copy(served = contact.served.copy(upgrade = it)) } ?: contact
 }
 
 /* The changed-account check behind a share sheet's row: looks them up (kept a minute); nothing is written. */

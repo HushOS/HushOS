@@ -85,6 +85,7 @@ import com.hushos.app.data.drive.openFromDevice
 import com.hushos.app.data.drive.openRecentFromDevice
 import com.hushos.app.data.drive.tagsFromDevice
 import com.hushos.app.data.drive.notReplaceableIn
+import com.hushos.app.data.drive.atHand
 import com.hushos.app.data.drive.requireAtHead
 import com.hushos.app.data.platform.WriteMarks
 import com.hushos.app.data.UploadOutput
@@ -554,6 +555,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private var sharesEnded: Set<ShareCopies.Place> = emptySet()
     /* Those of them the app has told of, and what it named: whatever else was open through that share closes without a second notice. */
     private var endedTold: Set<ShareCopies.Place> = emptySet()
+    internal val photos = com.hushos.app.ui.photos.PhotosHolder(viewModelScope)
     /* The person's own pictures opened last; they go with the vault or the drive, and when the app leaves the screen. */
     private val lastPictures = com.hushos.app.ui.viewers.LastPictures<androidx.compose.ui.graphics.ImageBitmap>()
     /* Out of sight, or short of memory: of the small pictures all but some screens' go too. */
@@ -576,6 +578,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 sharesEnded = emptySet()
                 endedTold = emptySet()
                 endQuestions = EndQuestions()
+                photos.leave(field)
                 lastPictures.clear()
                 _state.update { it.copy(adding = emptyList(), creating = emptyList(), ahead = emptyMap()) }
             }
@@ -803,6 +806,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         families.reset()
         addLinks.reset()
         trustJoins.clear()
+        forgetJudged()
         notices.clear()
         saidRemoved.clear()
         looseWaits.clear()
@@ -1196,6 +1200,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         families.reset()
         addLinks.reset()
         trustJoins.clear()
+        forgetJudged()
         notices.clear()
         link = null
         endArchive()
@@ -1549,6 +1554,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         families.reset()
         addLinks.reset()
         trustJoins.clear()
+        forgetJudged()
         notices.clear()
         endArchive()
         endTextEdit()
@@ -1665,6 +1671,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         families.reset()
         addLinks.reset()
         trustJoins.clear()
+        forgetJudged()
         notices.clear()
         link = null
         endArchive()
@@ -1885,6 +1892,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (vault !== from) return
         saved?.let { (id, ws) -> _state.update { it.copy(rootId = id, ownWorkspace = ws) } }
         folders.complete(Unit)
+        // Photos as this phone kept them, whether the server answers or not.
+        if (saved != null) photos.follow(from)
         if (saved != null) load(from) { it.openRecentFromDevice() }
         recent.complete(Unit)
         if (vault !== from) return
@@ -1944,6 +1953,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* Builds the catalogue once, then redraws every list from it. */
     private suspend fun buildCatalogue() {
+        vault?.let(photos::follow)
         val ready = load { vault -> vault.buildCatalogue(); vault.catalogueState == CatalogueState.READY } ?: false
         // Behind the first screen, off the main thread: thousands of kept files take seconds. Without a connection it may have to
         // wait. It reads no list, so what it runs into isn't said here: a refused drive was said by `load`, in the list's place.
@@ -2032,6 +2042,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val touched = if (quiet) quietly { it.sync() } else load { it.sync() }
         if (touched != null) {
             if (vault === from) pendingUploads.pulled(asked)
+            if (vault === from) from?.let(photos::follow)
             // The feed answered: whatever the last request said, the server is reachable now.
             if (state.value.unreachable) _state.update { it.copy(unreachable = false) }
             servedAgain()
@@ -3552,9 +3563,27 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private val trustLoads = com.hushos.app.data.trust.TrustLoads()
 
     /* The mark's Try again. */
-    fun retryTrust() = viewModelScope.launch { refreshTrust() }
+    fun retryTrust() = viewModelScope.launch {
+        readBack.retry()
+        integrityTrust = null
+        refreshTrust()
+    }
 
-    private val integrity = java.util.concurrent.ConcurrentHashMap<String, java.util.Optional<com.hushos.app.data.trust.Unverified>>()
+    private val readBack = ReadBack(viewModelScope) { vault?.readRow(it) }
+
+    /* The session is over: nothing that was read back or judged of its rows stays. */
+    private fun forgetJudged() {
+        readBack.forget()
+        integrity = HashMap()
+        integrityBefore = HashMap()
+    }
+
+    /* A row in full, for what Info and the viewers say of who made it: null while its envelopes are read back. */
+    fun inFull(item: Opened): com.hushos.app.data.drive.NodeView? = readBack.of(item.node)
+
+    private var integrity = HashMap<List<Any?>, com.hushos.app.data.trust.Unverified?>()
+    /* As it was judged under the trusted keys before these: what a row shows while it is read back to be judged again. */
+    private var integrityBefore = HashMap<List<Any?>, com.hushos.app.data.trust.Unverified?>()
     private var integrityTrust: com.hushos.app.data.trust.TrustState? = null
 
     /*
@@ -3566,12 +3595,21 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // A family folder's item is judged by its family's member list (families.verdict), never by the personal trust set.
         if (families.isFamilyItem(item)) return null
         val trust = state.trust
-        if (integrityTrust !== trust) { integrity.clear(); integrityTrust = trust }
+        if (integrityTrust !== trust) {
+            if (integrity.isNotEmpty()) integrityBefore = integrity
+            integrity = HashMap()
+            integrityTrust = trust
+        }
         val node = item.node
         val version = node.currentVersion
-        val key = listOf(node.workspaceId, node.id, node.metadataVersion, node.metadataSigner?.id, node.metadataSignature, node.metadataEnvelope.hashCode(),
-            version?.id, version?.signer?.id, version?.signature).joinToString("|")
-        return integrity.getOrPut(key) { java.util.Optional.ofNullable(com.hushos.app.data.trust.markOf(node, trust)) }.orElse(null)
+        val key = listOf(node.workspaceId, node.id, node.metadataVersion, node.metadataSigner?.id, node.sealed.digest, version?.id, version?.signer?.id, version?.sealed?.digest)
+        if (key in integrity) return integrity[key]
+        // Only a check asks for its envelopes; without the trusted keys there is none.
+        val whole = if (trust is com.hushos.app.data.trust.TrustState.Ready) readBack.of(node) ?: return integrityBefore[key] else node
+        return com.hushos.app.data.trust.markOf(whole, trust).also {
+            // Not remembered of one that couldn't be read: a row the server served since says more.
+            if (whole === node || whole.atHand) integrity[key] = it
+        }
     }
 
     /* Whether a row carries a mark: its writer unverified by the personal trust set, or by its family's member list. */
@@ -3789,7 +3827,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun openWaiting(share: ShareView): Result<Unit> = act { it.openWaiting(share) }.also { trustMoved() }
 
     /* Info's "Added by" for an item whose writer was first seen and not checked; null otherwise. */
-    fun seenBy(item: Opened, state: DriveState): com.hushos.app.data.trust.SeenBy? = com.hushos.app.data.trust.seenByOf(item.node, state.trust)
+    fun seenBy(item: Opened, state: DriveState): com.hushos.app.data.trust.SeenBy? = inFull(item)?.let { com.hushos.app.data.trust.seenByOf(it, state.trust) }
 
     suspend fun shares(item: Opened): List<OwnedShare>? = io { it.shares(item) }
 
@@ -3817,7 +3855,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun sharedByMe(): List<SharedByMe>? = io { it.sharedByMe() }
         ?.also { rows -> listed = listingOf(rows.mapNotNull { it.share }, rows.mapNotNull { it.link }) }
     suspend fun share(item: Opened, pin: ContactPin, role: String): Result<OwnedShare> = withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).share(item, pin, role) } }
-        .onSuccess { if (it.trustChanged) trustMoved(); if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }.map { it.share }
+        .also(::trustMovedBy).onSuccess { if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }.map { it.share }
+    /* A share whose checks moved whom this phone trusts: judged again, also where it was made and only its note failed. */
+    private fun trustMovedBy(outcome: Result<*>) {
+        val made = outcome.getOrNull() ?: (outcome.exceptionOrNull() as? com.hushos.app.data.vault.GrantUnrecorded)?.granted
+        if ((made as? com.hushos.app.data.vault.ShareResult)?.trustChanged == true) trustMoved()
+    }
     /*
      * The checks before a share, made first (before a photo is cleaned or replaced for it): a changed account fails here, and
      * so does an item this account may not share, before anyone is looked up.
@@ -3827,12 +3870,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* A share to someone checked first. */
     suspend fun share(item: Opened, grantee: com.hushos.app.data.vault.CheckedGrantee, role: String): Result<OwnedShare> =
         withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).share(item, grantee, role) } }
-            .onSuccess { if (it.trustChanged) trustMoved(); if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }.map { it.share }
+            .also(::trustMovedBy).onSuccess { if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }.map { it.share }
     /* A cleaned photo shared with someone checked first, held to its cleaned version by the server; `closed` as linkCleaned's. */
     suspend fun shareCleaned(cleaned: com.hushos.app.data.transfers.ImageClean.Cleaned, grantee: com.hushos.app.data.vault.CheckedGrantee, role: String,
                              closed: () -> Unit): OwnedShare =
         granting(cleaned, "Couldn’t share. Check your connection and try again.",
-            made = { if (it.trustChanged) trustMoved(); if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }, closed = { closed() }) { vault, onSend ->
+            made = { if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }, closed = { closed() }) { vault, onSend ->
             vault.share(cleaned.item, grantee, role, cleaned.versionId, onSend)
         }.share
 
@@ -3847,6 +3890,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // What stayed or went in the folder shows there.
             if (outcome.isFailure) cleaned.item.node.parentId?.let { refresh(it) }
             if (vault === opening) {
+                trustMovedBy(outcome)
                 outcome.onSuccess(made)
                 if (gone) outcome.fold(closed) { failure -> com.hushos.app.ui.sharing.cleanedFailure(failure, otherwise)?.let { notifyUntilRead(it) } }
             }
@@ -4163,6 +4207,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         families.reset()
         addLinks.reset()
         trustJoins.clear()
+        forgetJudged()
         notices.clear()
         endArchive()
         endExtract()
@@ -4219,7 +4264,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* The app's time on screen (MainActivity), and in which of them new words were asked for. */
-    internal val foreground = com.hushos.app.data.account.Foreground()
+    internal val foreground = com.hushos.app.data.account.Foreground().also { it.onLeave { photos.keepNow(vault) } }
     private var phraseMade: com.hushos.app.data.account.Foreground.Stay? = null
 
     /*

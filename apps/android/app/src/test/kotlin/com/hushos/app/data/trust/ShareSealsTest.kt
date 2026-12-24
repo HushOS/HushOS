@@ -23,6 +23,8 @@ class ShareSealsTest {
         assertFalse(needsReseal(4, seal(3uL, 2uL), current, 2uL))
         // A pin from before successions has no version to compare: left alone.
         assertFalse(needsReseal(4, seal(3uL, 2uL), current, null))
+        // The larger keys' form is as current as the smaller's: sealed again, a share would only lose what it has.
+        assertFalse(needsReseal(5, seal(3uL, 2uL), current, 2uL))
     }
 
     @Test

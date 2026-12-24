@@ -450,6 +450,7 @@ extension OnFakeDrive {
             await vault.owe(OwedPhoto(photo))
             server.intercept = { method, path, _ in
                 if path.last == "metadata" { return (403, ["code": "forbidden", "message": "You can only view this."]) }
+                if path.last == "received" { return noSuchList }
                 guard method == "GET", path.last == "shares" else { return nil }
                 return (200, ["shares": [["id": "s", "workspaceId": server.workspace, "role": role, "keyEpoch": 1, "shareEnvelope": "", "createdAt": "", "node": folder,
                                           "granter": ["id": "sam", "name": "Sam", "email": "sam@example.org", "encryptionPublicKey": ""]] as [String: Any]]])

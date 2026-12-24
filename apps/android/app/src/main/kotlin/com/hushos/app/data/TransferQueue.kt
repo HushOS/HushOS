@@ -17,6 +17,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.FamilyCopies
 import com.hushos.app.data.drive.FamilyKeeps
 import com.hushos.app.data.drive.NotAuthenticated
@@ -26,6 +27,8 @@ import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.StillKept
 import com.hushos.app.data.drive.buildCatalogue
+import com.hushos.app.data.drive.pullForWrite
+import com.hushos.app.data.drive.requireAtHead
 import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilySessions
 import com.hushos.app.data.families.FamilyUploads
@@ -1462,8 +1465,24 @@ object TransferQueue {
     }
 }
 
-/* A vault for a job: the tree opened from the mirror, so a folder or file can be found without the app. */
-private fun jobVault(context: Context): Vault? = Vault.fromShared(context)?.also { runCatching { it.buildCatalogue() } }
+/*
+ * A vault for a job, with the drive's tree at the server's head, so a folder or file is found without the app. The app's own
+ * while the app is open (LiveVaults), brought up to date first as before a write of the app's (what that files is owed to the
+ * screens): a phone's heap has no room for one more copy of a large drive. One of the job's own where the app isn't open or its
+ * tree can't be brought up to date now, a row of it still to be read (`rowsMissed`) included, since a job never goes by a tree
+ * that may be behind. A family's job always has one of its
+ * own, for its own check of the family (Vault.jobFamilies), and without the drive's tree: it finds everything in the family's folder.
+ */
+private fun jobVault(context: Context, family: Boolean): Vault? {
+    if (family) return Vault.fromShared(context)?.also { runCatching { it.loadWorkspace() } }
+    val open = Shared.session(context)?.let(LiveVaults::of)
+    if (open != null) {
+        val atHead = runCatching { open.requireAtHead(); open.pullForWrite() != null && open.catalogueState == CatalogueState.READY && open.rowsMissed.isEmpty() }.getOrDefault(false)
+        // Its session ended meanwhile: it refuses everything, and the job ends by it, as by one of its own. None afresh for a session that is over.
+        if (atHead || open.closed) return open
+    }
+    return Vault.fromShared(context)?.also { runCatching { it.buildCatalogue() } }
+}
 
 /*
  * What to do after a failure: try again later for anything the network caused, give up otherwise.
@@ -1564,8 +1583,8 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
      * stop leaves it for the next run, and nothing is cleared or said once the account left (forItsAccount).
      */
     private suspend fun slotWork(slot: String, generation: Long): Result {
-        var vault = jobVault(applicationContext) ?: return outcome(NotAuthenticated(), inputData, generation)
         val familyOf = inputData.getString("family")
+        var vault = jobVault(applicationContext, familyOf != null) ?: return outcome(NotAuthenticated(), inputData, generation)
         var first = true
         // Whether this run landed anything (and so said so).
         var sentHere = false
@@ -1595,10 +1614,11 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                     runCatching { FamilyUploads.open(vault, familyOf, workspace, target.folder) }.exceptionOrNull()?.let(FamilyUploads::removed) == true) return removed()
                 return Result.retry()
             }
-            // A save after the first in a run, or after an earlier save of the file was settled, goes out from a vault opened
-            // afresh (its catalogue pulled again, after the settling): it replaces the version the server holds now, never
+            // A save after the first in a run, or after an earlier save of the file was settled, goes out from a tree brought up
+            // to date afresh (its catalogue pulled again, after the settling): it replaces the version the server holds now, never
             // the one this vault held before an earlier save landed (its answer perhaps lost).
-            if (!first || earlier) vault = jobVault(applicationContext) ?: return Result.retry()
+            if (vault.closed) return Result.retry()
+            if (!first || earlier) vault = jobVault(applicationContext, familyOf != null) ?: return Result.retry()
             first = false
             // Its own copy to send (a full disk, say, can stop it): a failure of its own, with a row for the save kept, which
             // a Retry sends; the partial copy gone (WriteBacks.take).
@@ -1741,7 +1761,7 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         if (!file.exists()) return failed("The file isn’t there any more. Pick it again.", generation = generation)
         // Refused from the background (Android denies it there): the job runs as an ordinary one. A stop goes on.
         attempt { setForeground(getForegroundInfo()) }
-        val vault = jobVault(applicationContext) ?: return outcome(NotAuthenticated(), inputData, generation)
+        val vault = jobVault(applicationContext, inputData.getString("family") != null) ?: return outcome(NotAuthenticated(), inputData, generation)
         val family = inputData.getString("family")
         val familyWorkspace = inputData.getString("familyWorkspace")
         return withContext(Dispatchers.IO) {
@@ -1828,7 +1848,7 @@ class KeepWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         if (!TransferQueue.sessionCurrent(applicationContext, tags)) return Result.failure(inputData)
         // Refused from the background (Android denies it there): the job runs as an ordinary one. A stop goes on.
         attempt { setForeground(getForegroundInfo()) }
-        val vault = jobVault(applicationContext) ?: return failed("Sign in again to finish this.", generation = generation)
+        val vault = jobVault(applicationContext, inputData.getString("family") != null) ?: return failed("Sign in again to finish this.", generation = generation)
         val family = inputData.getString("family")?.let { group -> inputData.getString("familyWorkspace")?.let { TransferQueue.Family(group, it) } }
         return withContext(Dispatchers.IO) {
             // Done(null): kept, and said; Done(a result): ended another way (the folder or share went), said by that result.

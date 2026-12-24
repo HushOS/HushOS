@@ -733,7 +733,8 @@ extension Vault {
             shares: entry.shares.compactMap { share in
                 guard let key = try? base64urlDecode(value: share.grantee.encryptionPublicKey) else { return nil }
                 return RotatingShare(id: share.id, granteeUserId: share.granteeUserId, granteePublicKey: key,
-                                     granteeKemPublicKey: share.grantee.kemPublicKey.flatMap { try? base64urlDecode(value: $0) }, record: share.record?.signed)
+                                     granteeKemPublicKey: share.grantee.kemPublicKey.flatMap { try? base64urlDecode(value: $0) },
+                                     granteeKeyVersion: share.grantee.keyVersion, record: share.record?.signed)
             },
             links: entry.links.map { link in
                 RotatingLink(id: link.id, hasPassword: link.hasPassword, secretEnvelope: link.secretEnvelope.flatMap { try? base64urlDecode(value: $0) },

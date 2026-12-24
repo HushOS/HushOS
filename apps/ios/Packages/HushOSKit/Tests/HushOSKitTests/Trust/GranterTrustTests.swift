@@ -20,9 +20,11 @@ struct GranterTrustTests {
 
     @Test func aMatchingPinOpensWithThePinnedEd25519AndTheServedMlDsaKey() throws {
         for pin in [try pinned(ana, identity.keys, name: "Ana Lima"), try firstSeenPin()] {
-            let opened = try #require(pin.granterKeys(servedOf(identity.envelope)))
-            #expect(opened.signingPublicKey == (try base64urlDecode(value: identity.keys.signingPublicKey)))
-            #expect(opened.mlDsaPublicKey == (try base64urlDecode(value: identity.keys.mlDsaPublicKey!)))
+            let opened = try #require(pin.granterKeys(servedOf(identity.envelope), upgrade: nil))
+            #expect(opened.keys == [GranterKeys(keyVersion: 1, keys: HybridPublicKey(
+                signingPublicKey: try base64urlDecode(value: identity.keys.signingPublicKey),
+                mlDsaPublicKey: try base64urlDecode(value: identity.keys.mlDsaPublicKey!)
+            ))])
             #expect(!opened.replacedKeys)
         }
     }
@@ -36,10 +38,10 @@ struct GranterTrustTests {
         let pin = try firstSeenPin()
         let swapped = HushOSKit.ServedContactKeys(keyVersion: 1, encryptionPublicKey: identity.keys.encryptionPublicKey, signingPublicKey: identity.keys.signingPublicKey,
                                                   mlDsaPublicKey: other.keys.mlDsaPublicKey, kemPublicKey: identity.keys.kemPublicKey)
-        #expect(pin.granterKeys(swapped) == nil)
+        #expect(pin.granterKeys(swapped, upgrade: nil) == nil)
         // No ML-DSA key at all (the version 1 form served again): nothing, not a pass.
-        #expect(pin.granterKeys(servedOf(identity.envelope, mlDsa: false)) == nil)
-        #expect(pinnedBeforeTheRelease(try pinned(ana, identity.keys)).granterKeys(servedOf(identity.envelope)) == nil)
+        #expect(pin.granterKeys(servedOf(identity.envelope, mlDsa: false), upgrade: nil) == nil)
+        #expect(pinnedBeforeTheRelease(try pinned(ana, identity.keys)).granterKeys(servedOf(identity.envelope), upgrade: nil) == nil)
     }
 }
 

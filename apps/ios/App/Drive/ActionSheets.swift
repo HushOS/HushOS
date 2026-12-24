@@ -691,9 +691,9 @@ struct InfoSheet: View {
             .navigationTitle("Info")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .navigationDestination(isPresented: $photo) { PhotoDetailsView(item: item) }
+            .navigationDestination(isPresented: $photo) { PhotoDetailsView(item: item).environment(store) }
             .onChange(of: "\(item.node.workspaceId)/\(item.id)/\(item.node.currentVersion?.id ?? "")") { _, _ in photo = false }
-            .contactSteps($step) { Task { await store.refreshSigners() } }
+            .contactSteps($step, store: store) { Task { await store.refreshSigners() } }
             .sheet(item: $familyCheck) { check in
                 MemberCheckSheet(check: check.check, summary: check.summary, me: check.me, organizer: check.organizer,
                                  checked: { _ in Task { await store.refreshSigners(); await store.rejudgeFamilies(check.summary.id) } },

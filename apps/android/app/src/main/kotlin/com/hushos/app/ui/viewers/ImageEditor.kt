@@ -105,6 +105,7 @@ import com.hushos.app.data.transfers.VaultSaveWriter
 import com.hushos.app.data.transfers.toolReader
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.whole
 import com.hushos.app.ui.Button
 import com.hushos.app.ui.sharing.sharingNow
 import com.hushos.app.ui.Alpine
@@ -748,7 +749,8 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                                 val (name, namer) = ImageEditing.copyName(signedBy, file, kind, plan.mark, photo)
                                 val made = ImageSave.newFile(rendered.bytes, rendered.thumbnail, name, mime, folder,
                                     writer.copySources(signedBy, named = namer), start, stillOn)
-                                Result(ImageSaved(TextSaved.Saved(made.file, made.versionId)), made.file.name, made.file)
+                                // In full, as the row opened is: the next new file may be signed as this one.
+                                Result(ImageSaved(TextSaved.Saved(made.file, made.versionId)), made.file.name, listOf(made.file).whole().single())
                             }
                             is ImageEditing.Plan.ReplaceAndPurge -> {
                                 if (listed == null) Result(ImageSaved(TextSaved.Stale(null)), null, null)

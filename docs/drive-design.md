@@ -571,7 +571,7 @@ drive_uploads
   expires_at      timestamptz
   status          'open' | 'completing' | 'conflicted' | 'completed' | 'aborted'
   audience        bytea null        32 bytes: who may open the folder, as its uploader agreed (batches)
-  begun_by        uuid null         who began it (batches), also once it ended; not a FK
+  begun_by        uuid null         who began it (batches), also once it ended, until their account is deleted; not a FK
   refused_for     text null         'audience' | 'parent-trashed' | 'held' | 'changed': why it is kept
   refused_at      timestamptz null  its first refusal: kept 72 hours from then
   completing_at   timestamptz null

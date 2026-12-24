@@ -52,10 +52,17 @@ struct HushOSApp: App {
 /* The gate: a session shows the drive, none shows sign-in, a deleted account says so. */
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    /*
+     * The window is appearing and began to with nothing to show yet: what comes before it has finished waits for that. Tabs put
+     * up in between lost their top safe area at the first page pushed, and the page's title was drawn before the page had its
+     * stack's environment ("On this phone" crashed). A stored session is decided before the window begins to appear
+     * (`AppModel.start`) and its tabs go up with it, waiting for nothing.
+     */
+    @State private var appearing = false
 
     var body: some View {
         Group {
-            switch model.state {
+            switch appearing ? .checking : model.state {
             case .checking:
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Alpine.ground)
             case .signedOut:
@@ -68,6 +75,13 @@ struct RootView: View {
             case .deleted:
                 AccountDeletedView()
             }
+        }
+        // Not over within viewDidAppear, which UIKit calls from the middle of it: once that call has returned.
+        .onAppearing { appearing = model.state == .checking } finished: { DispatchQueue.main.async { appearing = false } }
+        // A window that never says so gets its screens too. Long enough for a slow phone: too soon is the fault itself.
+        .task {
+            try? await Task.sleep(for: .seconds(5))
+            appearing = false
         }
         .task {
             #if DEBUG

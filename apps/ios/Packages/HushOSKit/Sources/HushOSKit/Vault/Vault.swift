@@ -7,6 +7,8 @@ public struct Opened: Sendable, Identifiable, Hashable {
     public let metadata: NodeMetadata
     /* The current version's size from its own envelope (suite 2) or row (suite 1). */
     public var contentSize: UInt64?
+    /* Whether that version carries a small picture, by its envelope. */
+    public private(set) var hasPicture = false
     /* In Recent: when it sorts there (`collapsedRecents`), which a folder takes from the newest of what it stands in for. */
     public var recentAt: Date?
     public var id: String { node.id }
@@ -19,7 +21,13 @@ public struct Opened: Sendable, Identifiable, Hashable {
     init(node: NodeView, metadata: NodeMetadata, nodeKey: Data?) {
         self.node = node
         self.metadata = metadata
-        self.contentSize = nodeKey.flatMap { Opened.contentSize(of: node, nodeKey: $0) }
+        let content = nodeKey.flatMap { Opened.content(of: node, nodeKey: $0) }
+        (self.contentSize, self.hasPicture) = (content?.size, content?.picture ?? false)
+    }
+
+    /* A row the batch opened, with what its version's envelope gave (`content(of:nodeKey:)` one at a time). */
+    init(node: NodeView, metadata: NodeMetadata, contentSize: UInt64?, picture: Bool) {
+        (self.node, self.metadata, self.contentSize, self.hasPicture) = (node, metadata, contentSize, picture)
     }
 
     /*
@@ -48,15 +56,16 @@ public struct Opened: Sendable, Identifiable, Hashable {
     /* When it last changed in HushOS (an upload, a rename, a move), whatever the file's own date: what Recent goes by, as on the web. */
     public var changed: Date? { parseDate(node.updatedAt) }
 
-    static func contentSize(of node: NodeView, nodeKey: Data) -> UInt64? {
+    /* A row of before the envelopes said it (suite 1) has its size beside it, and never a small picture. */
+    private static func content(of node: NodeView, nodeKey: Data) -> (size: UInt64, picture: Bool)? {
         guard let current = node.currentVersion else { return nil }
-        if let text = current.plaintextSize, let value = UInt64(text) { return value }
+        if let text = current.plaintextSize, let value = UInt64(text) { return (value, false) }
         guard let envelope = try? base64urlDecode(value: current.contentKeyEnvelope) else { return nil }
         let opened = try? HushOSCore.versionOpen(
             ctx: VersionContext(workspaceId: node.workspaceId, nodeId: node.id, versionId: current.id, objectId: current.objectId),
             suite: current.contentSuite, nodeKey: nodeKey, envelope: envelope, rowSize: nil
         )
-        return opened?.plaintextSize
+        return opened.map { ($0.plaintextSize, $0.thumbnailBytes > 0) }
     }
     /* Suites 2 and 3 carry the thumbnail as a trailer of the object; suite 1 never had one. */
     public var hasThumbnail: Bool { !isFolder && (node.currentVersion?.contentSuite ?? 0) >= 2 }
@@ -210,6 +219,8 @@ public actor Vault {
      * shared with them would read them and fail to save them again.
      */
     var upgradesWithoutRoom: [String: UInt64] = [:]
+    /* The upgrade links asked for on their own (`withUpgrade`), by contact and served key version, and when; no link for none yet. */
+    var upgradesAsked: [String: (link: ServedUpgrade?, at: Date)] = [:]
     /* Contacts looked up for display, by lowercased email, with when (`cachedLookup`). */
     var lookedUp: [String: (contact: Contact, at: Date)] = [:] { didSet { if emptied { lookedUp = [:] } } }
     /* People found changed this session (`accountChanges`), by lowercased id. */
@@ -254,6 +265,15 @@ public actor Vault {
     var shutHere: [NodeRef: UInt64] = [:]
     /* What this phone keeps of the backup record, as last read or written here (Vault+Backup). */
     var backupHeld: BackupKept? { didSet { if emptied { backupHeld = nil } } }
+    /* What keeps this account's photos (Vault+Photos), and what it hasn't heard of yet. */
+    public internal(set) var photoKeeper: PhotoKeeper?
+    let photoNews = PhotoNews()
+    /* Another number since the keeper opened its index: that drive was refused, or this account's is another one. */
+    var photoLife: UInt64 = 0
+    let photoName = photoAttribute()
+    /* The folders the account's devices back up to, once known, and for each folder asked about whether it stands in one. */
+    var backupFolders: Set<String>?
+    var photoBackedUp: [String: Bool] = [:]
     /* This device's id in the account, in place of the keychain's: a test's own. */
     var backupDeviceId: String?
     /* A yes is written right after the share it is for, so a look in between finds the share alone: the rest before the second. */
@@ -284,6 +304,8 @@ public actor Vault {
         // Whoever waits for rows to open (`whileOpening`) looks again: the build is done with this device's copy, or stopped.
         didSet {
             if catalogueState != oldValue { tellOpening() }
+            // What changed while it couldn't be asked is known to nobody.
+            if catalogueState == .ready, oldValue != .ready { photoNews.everything() }
             // Stopped after the screens may have drawn from it (this device's copy, then a refusal, a sign-out, a server too
             // old): they let go of what they drew (`takeCatalogueWithdrawn`).
             if case .failed = catalogueState, oldValue == .ready || oldValue == .building {
@@ -380,7 +402,9 @@ public actor Vault {
      * The tree holds the whole workspace as of its cursor: false while it was opened from a mirror cut off mid-refill. A
      * folder isn't listed from a tree that may lack some of it: a kept folder's walk would take what is missing for gone.
      */
-    var catalogueWhole = false
+    var catalogueWhole = false {
+        didSet { if catalogueWhole, !oldValue { photoNews.everything() } }
+    }
     /* The build in flight, so a second caller waits for it rather than returning before it is done. */
     var catalogueBuilding: Task<Bool, Never>?
     /* Which workspace a node not opened yet lives in, when the caller knows (a kept folder in a share, after a relaunch). */
@@ -684,8 +708,10 @@ public actor Vault {
         (identity, earlierIdentities, identityEnvelope, openingIdentity) = (nil, nil, nil, nil)
         (workspace, savedWorkspace, settingsCopy, latestSettings) = (nil, nil, nil, nil)
         (lookedUp, lastPins, trustedSigners, noticedChanges) = ([:], [:], nil, [:])
+        (upgradesWithoutRoom, upgradesAsked) = ([:], [:])
         (feedClient, catalogueClosed, areaIndexes) = (nil, [:], [:])
         (photosRead, keptWalks, replacedWalks, backupHeld) = ([:], [:], [:], nil)
+        letGoOfPhotos()
         (sentProven, sentAsked, shareRoles, sharesTaken, unopenedIdentities) = ([], [:], [:], nil, [])
     }
 
@@ -807,6 +833,7 @@ public actor Vault {
     private func letGoOfOpened(_ workspaceId: String?, because error: Error) {
         driveRefusals &+= 1
         lastRefusal = error
+        beginPhotosAgain()
         func of(_ other: String?) -> Bool { workspaceId == nil || other?.lowercased() == workspaceId?.lowercased() }
         if of(savedWorkspace?.workspaceId) { (savedWorkspace, savedWorkspaceKey) = (nil, nil) }
         if of(workspace?.workspaceId) { (workspace, workspaceKey) = (nil, nil) }
@@ -830,7 +857,9 @@ public actor Vault {
         return true
     }
 
-    /* Whether nothing is left on disk of a drive the server refused, tried again here when the disk was busy. */
+    /*
+     * Whether nothing is left on disk of a drive the server refused, tried again here when the disk was busy.
+     */
     func refusedCopyGone() -> Bool {
         guard let mirror else { return true }
         let key = "workspace:\(session.userId)"
@@ -893,6 +922,7 @@ public actor Vault {
             workspaceKeyChanges &+= 1
             feedHasTree = false
             catalogueWhole = false
+            beginPhotosAgain()
             if catalogueState == .ready { catalogueState = .idle }
             return
         }

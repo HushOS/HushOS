@@ -430,9 +430,9 @@ struct VerifiedLabel: View {
 
 extension View {
     /* A contact step pushed in this stack, taking the place of what it was met in. */
-    func contactSteps(_ step: Binding<ContactStep?>, resolved: @escaping () -> Void = {}) -> some View {
+    func contactSteps(_ step: Binding<ContactStep?>, store: DriveStore, resolved: @escaping () -> Void = {}) -> some View {
         navigationDestination(item: step) { shown in
-            ContactStepView(step: shown, resolved: resolved) { step.wrappedValue = nil }
+            ContactStepView(step: shown, resolved: resolved) { step.wrappedValue = nil }.environment(store)
         }
     }
 
