@@ -9,7 +9,7 @@
 //! length says nothing of the name's.
 //!
 //! Under the account key and not one that outlives it: after "Rotate account key" it doesn't open, and
-//! that photo is sent again. It waits three days at most, so few ever are.
+//! that photo is sent again. It waits three days at most, a large video a week, so few ever are.
 
 use crate::drive::drive::{content_layout, Content, NodeMetadata};
 use crate::primitives::bytes::{expect_len, KEY_BYTES, NONCE_BYTES, TAG_BYTES};
@@ -57,26 +57,52 @@ fn refused() -> CoreError {
     CoreError::Sealed("This photo's keys could not be opened.".into())
 }
 
-/* The key, what the seal is bound to, and the drive's id as it is written. */
-fn place(account_key: &[u8], at: &WaitingPlace) -> CoreResult<(Zeroizing<[u8; KEY_BYTES]>, Vec<u8>, String)> {
-    expect_len("accountKey", account_key, KEY_BYTES)?;
-    let lower = |id: &str, what: &str| {
-        let id = id.to_lowercase();
-        uuid(&id, what)?;
-        Ok::<_, CoreError>(id)
-    };
-    let user = lower(&at.user_id, "user id")?;
-    let workspace = lower(&at.workspace_id, "workspace id")?;
-    let version = lower(&at.version_id, "version id")?;
-    let info = encode_statement(&[json!("hushos/waiting-photo/v1"), json!(user)])?;
-    let context = encode_statement(&[
-        json!("hushos/waiting-photo"),
-        json!(VERSION),
-        json!(user),
-        json!(workspace),
-        json!(version),
-    ])?;
-    Ok((hkdf(account_key, &info)?, context, workspace))
+/* The key of one kind of record, what a record is bound to, and the drive's id as it is written. */
+pub(crate) struct WaitingKey {
+    key: Zeroizing<[u8; KEY_BYTES]>,
+    context: Vec<u8>,
+    workspace: String,
+}
+
+impl WaitingKey {
+    fn photo(account_key: &[u8], at: &WaitingPlace) -> CoreResult<Self> {
+        Self::of("hushos/waiting-photo", account_key, at)
+    }
+    /* Of a large one's parts (`LargeBackup`). */
+    pub(crate) fn parts(account_key: &[u8], at: &WaitingPlace) -> CoreResult<Self> {
+        Self::of("hushos/waiting-parts", account_key, at)
+    }
+
+    fn of(kind: &str, account_key: &[u8], at: &WaitingPlace) -> CoreResult<Self> {
+        expect_len("accountKey", account_key, KEY_BYTES)?;
+        let lower = |id: &str, what: &str| {
+            let id = id.to_lowercase();
+            uuid(&id, what)?;
+            Ok::<_, CoreError>(id)
+        };
+        let user = lower(&at.user_id, "user id")?;
+        let workspace = lower(&at.workspace_id, "workspace id")?;
+        let version = lower(&at.version_id, "version id")?;
+        let info = encode_statement(&[json!(format!("{kind}/v1")), json!(user)])?;
+        let context =
+            encode_statement(&[json!(kind), json!(VERSION), json!(user), json!(workspace), json!(version)])?;
+        Ok(Self { key: hkdf(account_key, &info)?, context, workspace })
+    }
+
+    pub(crate) fn seal(&self, plaintext: &[u8]) -> CoreResult<Vec<u8>> {
+        let mut out = vec![VERSION];
+        out.extend(seal(self.key.as_slice(), plaintext, &self.context)?);
+        Ok(out)
+    }
+
+    /* None for one that is another's, damaged, or of a later version. */
+    pub(crate) fn open(&self, sealed: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+        let (version, sealed) = sealed.split_first()?;
+        if *version != VERSION || sealed.len() < NONCE_BYTES + TAG_BYTES {
+            return None;
+        }
+        open(self.key.as_slice(), sealed, &self.context).ok().map(Zeroizing::new)
+    }
 }
 
 /// `photo` for the phone's own list, so that only this account opens it, and only as this photo.
@@ -124,9 +150,9 @@ pub fn waiting_photo_seal(
     photo: WaitingPhoto,
 ) -> CoreResult<Vec<u8>> {
     let account_key = Zeroizing::new(account_key);
-    let (key, context, workspace) = place(&account_key, &at)?;
+    let key = WaitingKey::photo(&account_key, &at)?;
     check(&photo.content)?;
-    if photo.content.workspace_id.to_lowercase() != workspace {
+    if photo.content.workspace_id.to_lowercase() != key.workspace {
         return Err(input("Invalid workspace id."));
     }
     let text = Zeroizing::new(
@@ -145,9 +171,7 @@ pub fn waiting_photo_seal(
     plaintext.extend_from_slice(&photo.content.key);
     plaintext.extend_from_slice(&text);
     plaintext.resize(length, b' ');
-    let mut out = vec![VERSION];
-    out.extend(seal(key.as_slice(), &plaintext, &context)?);
-    Ok(out)
+    key.seal(&plaintext)
 }
 
 /// What [`waiting_photo_seal`] was given. An error is one that is another photo's or damaged, or from
@@ -159,15 +183,12 @@ pub fn waiting_photo_open(
     sealed: Vec<u8>,
 ) -> CoreResult<WaitingPhoto> {
     let account_key = Zeroizing::new(account_key);
-    let (key, context, workspace_id) = place(&account_key, &at)?;
-    if sealed.first() != Some(&VERSION) || sealed.len() < 1 + NONCE_BYTES + KEY_BYTES + TAG_BYTES {
-        return Err(refused());
-    }
-    let plaintext = Zeroizing::new(open(key.as_slice(), &sealed[1..], &context).map_err(|_| refused())?);
+    let key = WaitingKey::photo(&account_key, &at)?;
+    let plaintext = key.open(&sealed).ok_or_else(refused)?;
     let (content_key, text) = plaintext.split_at_checked(KEY_BYTES).ok_or_else(refused)?;
     let text: WaitingText = serde_json::from_slice(text).map_err(|_| refused())?;
     let content = Content {
-        workspace_id,
+        workspace_id: key.workspace,
         object_id: text.object_id,
         suite: text.suite,
         key: content_key.to_vec().into(),
