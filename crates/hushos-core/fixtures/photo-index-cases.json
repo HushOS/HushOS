@@ -372,6 +372,75 @@
             "sealedSha256": "eb23adf0c1ce85eb09bc785dc8dfcbf30e6a62d0dca6cd26ada8f9f882ddfb73"
         }
     ],
+    "refused": [
+        {
+            "name": "one photo twice",
+            "entries": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "versionId": "b0000000-0000-4000-8000-000000000001",
+                    "detailsVersion": 4294967295,
+                    "kind": "picture",
+                    "marks": 15,
+                    "taken": {
+                        "state": "local",
+                        "at": 1718390520000,
+                        "offsetMinutes": 60
+                    },
+                    "place": {
+                        "state": "at",
+                        "latitudeE6": 38711900,
+                        "longitudeE6": -9130400
+                    },
+                    "lengthMs": null,
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "versionId": "b0000000-0000-4000-8000-000000000002",
+                    "detailsVersion": 1,
+                    "kind": "picture",
+                    "marks": 0,
+                    "taken": {
+                        "state": "unknown",
+                        "at": 1734000000123
+                    },
+                    "place": {
+                        "state": "unknown"
+                    },
+                    "lengthMs": null,
+                    "pair": {
+                        "state": "unknown"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "versionId": "b0000000-0000-4000-8000-000000000003",
+                    "detailsVersion": 1,
+                    "kind": "picture",
+                    "marks": 1,
+                    "taken": {
+                        "state": "local",
+                        "at": -86400000,
+                        "offsetMinutes": -570
+                    },
+                    "place": {
+                        "state": "at",
+                        "latitudeE6": -90000000,
+                        "longitudeE6": 180000000
+                    },
+                    "lengthMs": null,
+                    "pair": {
+                        "state": "raw",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                }
+            ]
+        }
+    ],
     "files": [
         {
             "name": "no value: it stands at the day it was changed",
@@ -1666,11 +1735,20 @@
                                 "offsetMinutes": 0
                             },
                             "marks": 1
+                        },
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000005",
+                            "taken": {
+                                "state": "local",
+                                "at": -3600000,
+                                "offsetMinutes": 0
+                            },
+                            "marks": 1
                         }
                     ]
                 }
             ],
-            "order": [1, 2, 3, 4],
+            "order": [1, 2, 5, 3, 4],
             "months": [
                 {
                     "year": 2024,
@@ -1685,15 +1763,110 @@
                     "count": 1
                 },
                 {
+                    "year": 1969,
+                    "month": 12,
+                    "first": 2,
+                    "count": 1
+                },
+                {
                     "year": 1901,
                     "month": 1,
-                    "first": 2,
+                    "first": 3,
                     "count": 1
                 },
                 {
                     "year": 1,
                     "month": 4,
-                    "first": 3,
+                    "first": 4,
+                    "count": 1
+                }
+            ]
+        },
+        {
+            "name": "before this device's clock is known, it is the part without a beginning, wherever that stands",
+            "zone": [
+                [1717198200000, 120],
+                [null, 60]
+            ],
+            "indexes": [
+                {
+                    "wanted": 1,
+                    "photos": [
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000001",
+                            "taken": {
+                                "state": "utc",
+                                "at": 1717198199999
+                            },
+                            "marks": 1
+                        },
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000002",
+                            "taken": {
+                                "state": "utc",
+                                "at": 1717198200000
+                            },
+                            "marks": 1
+                        },
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000003",
+                            "taken": {
+                                "state": "local-no-offset",
+                                "at": 1717201800000
+                            },
+                            "marks": 1
+                        }
+                    ]
+                }
+            ],
+            "order": [2, 3, 1],
+            "months": [
+                {
+                    "year": 2024,
+                    "month": 6,
+                    "first": 0,
+                    "count": 3
+                }
+            ]
+        },
+        {
+            "name": "and UTC where there is none",
+            "zone": [[1717198200000, 120]],
+            "indexes": [
+                {
+                    "wanted": 1,
+                    "photos": [
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000001",
+                            "taken": {
+                                "state": "utc",
+                                "at": 1717198199999
+                            },
+                            "marks": 1
+                        },
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000002",
+                            "taken": {
+                                "state": "utc",
+                                "at": 1717198200000
+                            },
+                            "marks": 1
+                        }
+                    ]
+                }
+            ],
+            "order": [2, 1],
+            "months": [
+                {
+                    "year": 2024,
+                    "month": 6,
+                    "first": 0,
+                    "count": 1
+                },
+                {
+                    "year": 2024,
+                    "month": 5,
+                    "first": 1,
                     "count": 1
                 }
             ]
@@ -1709,6 +1882,781 @@
             ],
             "order": [],
             "months": []
+        }
+    ],
+    "halves": [
+        {
+            "name": "the file hidden behind it, whatever it is called, and nothing of any other",
+            "reading": false,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "name": "Beach.HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "name": "IMG_1.MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000003",
+                    "name": "DSC_9.JPG",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "raw-jpeg",
+                        "id": "00112233445566778899aabbccddeeff"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000004",
+                    "name": "DSC_9.ARW",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "raw",
+                        "id": "00112233445566778899aabbccddeeff"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000006",
+                    "name": "IMG_1.MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "99999999999999999999999999999999"
+                    }
+                }
+            ],
+            "along": [
+                ["a0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000002"],
+                ["a0000000-0000-4000-8000-000000000003", "a0000000-0000-4000-8000-000000000004"]
+            ]
+        },
+        {
+            "name": "a Live Photo's number and a RAW's are two, also where they are the same",
+            "reading": false,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "name": "IMG_1.HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "name": "IMG_1.DNG",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "raw",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                }
+            ],
+            "along": []
+        },
+        {
+            "name": "of two pairs that were one before they were copied, each its own",
+            "reading": false,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "name": "IMG_1.HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "name": "IMG_1.MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000003",
+                    "name": "IMG_1 (copy).HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000004",
+                    "name": "IMG_1 (copy).MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                }
+            ],
+            "along": [
+                ["a0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000002"],
+                ["a0000000-0000-4000-8000-000000000003", "a0000000-0000-4000-8000-000000000004"]
+            ]
+        },
+        {
+            "name": "a copy of the picture alone has none: the video is the first one's",
+            "reading": false,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "name": "IMG_1.HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "name": "IMG_1.MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000003",
+                    "name": "IMG_1 (copy).HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                }
+            ],
+            "along": [
+                ["a0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000002"]
+            ]
+        },
+        {
+            "name": "nor does a copy of the video alone go along",
+            "reading": false,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "name": "IMG_1.HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "name": "IMG_1.MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000004",
+                    "name": "IMG_1 (copy).MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                }
+            ],
+            "along": [
+                ["a0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000002"]
+            ]
+        },
+        {
+            "name": "none where two pictures have one name",
+            "reading": false,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "name": "IMG_1.HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "name": "IMG_1.MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000005",
+                    "name": "img_1.heic",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                }
+            ],
+            "along": []
+        },
+        {
+            "name": "none where two videos have one name",
+            "reading": false,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "name": "IMG_1.HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "name": "IMG_1.MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000006",
+                    "name": "IMG_1.MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                }
+            ],
+            "along": []
+        },
+        {
+            "name": "two alone in a folder need no name in common",
+            "reading": false,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000003",
+                    "name": "IMG_1 (copy).HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "name": "IMG_1.MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                }
+            ],
+            "along": [
+                ["a0000000-0000-4000-8000-000000000003", "a0000000-0000-4000-8000-000000000002"]
+            ]
+        },
+        {
+            "name": "while photos are still to be read they do: the first one may be among them",
+            "reading": true,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000003",
+                    "name": "IMG_1 (copy).HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "name": "IMG_1.MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                }
+            ],
+            "along": []
+        },
+        {
+            "name": "and with it they are a pair before all is read",
+            "reading": true,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "name": "IMG_1.HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "name": "IMG_1.MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                }
+            ],
+            "along": [
+                ["a0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000002"]
+            ]
+        },
+        {
+            "name": "none while a file of the pair isn't known here: it may be beside them",
+            "reading": false,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "name": "IMG_1.HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "name": "IMG_1.MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000003",
+                    "name": "IMG_1 (copy).HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    },
+                    "unknown": true
+                }
+            ],
+            "along": []
+        },
+        {
+            "name": "a copy of the video that is shown somewhere else is no reason to leave it behind",
+            "reading": false,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "name": "IMG_1.HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "name": "IMG_1.MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000004",
+                    "name": "IMG_1.MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000100",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    },
+                    "unknown": true,
+                    "shown": true
+                }
+            ],
+            "along": [
+                ["a0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000002"]
+            ]
+        },
+        {
+            "name": "a copy in another folder is no reason to leave it behind",
+            "reading": false,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "name": "IMG_1.HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "name": "IMG_1.MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000003",
+                    "name": "IMG_1.HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000100",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                }
+            ],
+            "along": [
+                ["a0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000002"]
+            ]
+        },
+        {
+            "name": "none from another folder",
+            "reading": false,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "name": "IMG_1.HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "name": "IMG_1.MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000100",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    },
+                    "shown": true
+                }
+            ],
+            "along": []
+        },
+        {
+            "name": "none of another version by now",
+            "reading": false,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "name": "IMG_1.HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "name": "IMG_1.MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    },
+                    "now": "version"
+                }
+            ],
+            "along": []
+        },
+        {
+            "name": "none with other details by now",
+            "reading": false,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "name": "IMG_1.HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "name": "IMG_1.MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    },
+                    "now": "details"
+                }
+            ],
+            "along": []
+        },
+        {
+            "name": "none for a picture replaced meanwhile",
+            "reading": false,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "name": "IMG_1.HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    },
+                    "now": "version"
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "name": "IMG_1.MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                }
+            ],
+            "along": []
+        },
+        {
+            "name": "none for a picture with other details by now",
+            "reading": false,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "name": "IMG_1.HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    },
+                    "now": "details"
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "name": "IMG_1.MOV",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                }
+            ],
+            "along": []
+        },
+        {
+            "name": "one half alone is a photo, or a video, like any other",
+            "reading": false,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "name": "IMG_1.HEIC",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000004",
+                    "name": "DSC_9.ARW",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "raw",
+                        "id": "00112233445566778899aabbccddeeff"
+                    }
+                }
+            ],
+            "along": []
+        },
+        {
+            "name": "an ending so long that little is left of the name is none",
+            "reading": true,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "name": "a.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "name": "a.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                }
+            ],
+            "along": []
+        },
+        {
+            "name": "one a letter shorter is one",
+            "reading": true,
+            "files": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "name": "a.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "name": "a.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "folderId": "c0000000-0000-4000-8000-000000000099",
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                }
+            ],
+            "along": [
+                ["a0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000002"]
+            ]
+        }
+    ],
+    "rereads": [
+        {
+            "name": "a JPEG without a date is a PNG now: drawn until it's read, and then not",
+            "was": {
+                "name": "a.jpg",
+                "taken": null,
+                "backedUp": false
+            },
+            "now": {
+                "name": "a.png",
+                "taken": null,
+                "backedUp": false
+            },
+            "waits": true,
+            "meanwhile": null,
+            "last": null,
+            "ends": null
+        },
+        {
+            "name": "a PNG in a backup, moved out of it",
+            "was": {
+                "name": "a.png",
+                "taken": null,
+                "backedUp": true
+            },
+            "now": {
+                "name": "a.png",
+                "taken": null,
+                "backedUp": false
+            },
+            "waits": true,
+            "meanwhile": null,
+            "last": null,
+            "ends": null
+        },
+        {
+            "name": "and one that was in no timeline isn't before it's read",
+            "was": {
+                "name": "a.png",
+                "taken": null,
+                "backedUp": false
+            },
+            "now": {
+                "name": "a.jpg",
+                "taken": 1718390520000,
+                "backedUp": false
+            },
+            "waits": false,
+            "meanwhile": null,
+            "last": null,
+            "ends": 1718390520000
+        },
+        {
+            "name": "a photo deleted while it's read stays away",
+            "was": {
+                "name": "a.jpg",
+                "taken": 1718390520000,
+                "backedUp": false
+            },
+            "now": {
+                "name": "a.jpg",
+                "taken": 1718390520001,
+                "backedUp": false
+            },
+            "waits": true,
+            "meanwhile": "gone",
+            "last": null,
+            "ends": null
+        },
+        {
+            "name": "one that changes while it's read is what it is at last",
+            "was": {
+                "name": "a.jpg",
+                "taken": 1718390520000,
+                "backedUp": false
+            },
+            "now": {
+                "name": "a.jpg",
+                "taken": 1718390520001,
+                "backedUp": false
+            },
+            "waits": true,
+            "meanwhile": "again",
+            "last": {
+                "name": "a.jpg",
+                "taken": 1718390520002,
+                "backedUp": false
+            },
+            "ends": 1718390520002
+        },
+        {
+            "name": "one that changes twice stands as it was when it was read",
+            "was": {
+                "name": "a.png",
+                "taken": null,
+                "backedUp": true
+            },
+            "now": {
+                "name": "a.png",
+                "taken": null,
+                "backedUp": false
+            },
+            "waits": true,
+            "meanwhile": "again",
+            "last": {
+                "name": "a.jpg",
+                "taken": 1718390520000,
+                "backedUp": false
+            },
+            "ends": 1718390520000
         }
     ]
 }

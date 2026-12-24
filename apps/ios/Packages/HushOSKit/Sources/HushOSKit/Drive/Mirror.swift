@@ -9,45 +9,43 @@ import SQLite3
  * section 4): where a workspace stands (`state`), one batch at a time that is refused unless the mirror is where the batch
  * expects (`commit`), and every row's shape with the state it stands at, read together (`shapes`). The shape is kept in
  * columns beside the server's JSON, so building the tree reads no JSON back, and so is the server's plain `updatedAt`, so
- * Recent's rows are found without opening any (`recentIds`). Thumbnail trailers are kept beside the rows, still sealed,
- * so a list draws its pictures without a round trip and nothing readable sits on disk.
+ * Recent's rows are found without opening any (`recentIds`). The small pictures are in a store of their own (`ThumbnailStore`).
  *
- * Nothing fetched is written once what it is of went from the phone: a document or a thumbnail is kept through the gate
+ * Nothing fetched is written once what it is of went from the phone: a document is kept through the gate
  * taken before it was asked for (`Vault.copyGate`), under the lock a sign-out, another account's sign-in and a family's
  * let-go move under, and the feed's batches the same way (`CopySession.whileOpen`). Those locks are the process's own. Between
- * processes the store says it: a wipe moves its generation in the transaction that empties it, and every write first reads, in
- * its own transaction, that nobody wiped it since this mirror was opened (`writing`).
+ * processes the store says it (`AccountDatabase`).
  *
  * A family's folders are workspaces of their own beside this account's drive, named in lowercase. Each has a count that a
  * let-go moves in the transaction that empties it (`letGo`): what was asked for before is refused after, in any process.
  */
-final class Mirror {
-    private(set) var db: OpaquePointer?
-    /* The wipes the store had seen as this mirror was opened; nil until that is read, and `stands` said so after. */
-    private var opened: Int?
-    /* Whether the session this mirror is for is still the one stored. */
-    let stands: @Sendable () -> Bool
-    let path: String
+final class Mirror: AccountDatabase {
+    private let inMemory: Bool
+    private var pictures: ThumbnailStore?
 
-    convenience init?(url: URL, stands: @escaping @Sendable () -> Bool = { true }) {
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        self.init(path: url.path, stands: stands)
+    /*
+     * The small pictures, in a file of their own beside this one; nil while it can't be opened. Asked for at every use: one that
+     * didn't open is opened again, one found damaged is begun again, and one another process began again is changed for that.
+     */
+    var thumbnails: ThumbnailStore? {
+        guard !inMemory else { return nil }
+        if let pictures {
+            if pictures.broken { pictures.throwAway() } else if !pictures.moved { return pictures }
+        }
+        pictures = ThumbnailStore.beside(URL(fileURLWithPath: path), stands: stands)
+        return pictures
     }
 
-    /* `path`: a file, or SQLite's own ":memory:". */
-    init?(path: String, stands: @escaping @Sendable () -> Bool = { true }) {
-        self.path = path
-        self.stands = stands
-        // The database and the side files SQLite makes, under the same class as the rest of the group (see `Unbacked.protection`):
-        // the Files extension and background refresh read it while the phone is locked, after the first unlock.
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION
-        guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK else { return nil }
-        exec("PRAGMA journal_mode = WAL")
-        // The Files extension writes here too (thumbnails, documents): a write waits its turn rather than failing at once.
-        sqlite3_busy_timeout(db, 1000)
-        _ = unwiped()
+    convenience init?(url: URL, stands: @escaping @Sendable () -> Bool = { true }) { self.init(path: url.path, stands: stands) }
+
+    /* `path`: a file, or SQLite's own ":memory:", which keeps no small pictures. */
+    override init?(path: String, stands: @escaping @Sendable () -> Bool = { true }) {
+        inMemory = path == ":memory:"
+        super.init(path: path, stands: stands)
+        // Now, so that a sign-out from here on is known to it.
+        _ = thumbnails
         // The mirror before the shared crate kept rows without their shape and folders deleted for good apart: gone, and the
-        // tree fetched again once (docs/client-design.md section 3). Its thumbnails and documents stay.
+        // tree fetched again once (docs/client-design.md section 3). Its documents stay.
         exec("DROP TABLE IF EXISTS nodes")
         exec("DROP TABLE IF EXISTS cursors")
         exec("DROP TABLE IF EXISTS purged")
@@ -70,8 +68,6 @@ final class Mirror {
                 cursor INTEGER NOT NULL, whole INTEGER NOT NULL, filling_from INTEGER)
             """)
         addConfirmed()
-        exec("CREATE TABLE IF NOT EXISTS thumbnails (version_id TEXT PRIMARY KEY, bytes BLOB NOT NULL)")
-        addWhose()
         // Sealed documents the app needs before it can ask the server: the workspace view, the tags registry.
         exec("CREATE TABLE IF NOT EXISTS documents (key TEXT PRIMARY KEY, json BLOB NOT NULL)")
         makePhotos()
@@ -231,13 +227,7 @@ final class Mirror {
         try keepingPhotos(gate) { run("INSERT OR REPLACE INTO photos_read (version_id, print) VALUES (?, ?)", bind: [versionId, print]) }
     }
 
-    /*
-     * Whose each thumbnail is, so a family's go with it; one kept before this column says nothing, and goes with any. Asked for
-     * before every write that names it: another process's long write refuses the ALTER, which a start that tried once never made
-     * up for. Where the column is, this fails at once.
-     */
-    private func addWhose() { exec("ALTER TABLE thumbnails ADD COLUMN workspace_id TEXT") }
-    /* `confirm`'s mark. Tried again where it is written, for the same reason. */
+    /* `confirm`'s mark. Tried again where it is written: another process's long write refuses the ALTER. Where the column is, this fails at once. */
     private func addConfirmed() { exec("ALTER TABLE feed_states ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0") }
 
     func document(_ key: String) -> Data? {
@@ -296,7 +286,7 @@ final class Mirror {
         return read.map { Dictionary($0, uniquingKeysWith: { first, _ in first }) }
     }
 
-    /* How often thumbnails of `workspaceId` went from here: with a let-go of it, or with a refused drive. For `putThumbnail`. */
+    /* How often the small pictures of `workspaceId` went: with a let-go of it, or with a refused drive. For `Vault.thumbnail`. */
     func thumbnailsGone(of workspaceId: String) -> Int? {
         guard let letGoes = letGoes(of: workspaceId), let driveRefusals else { return nil }
         return letGoes + driveRefusals
@@ -315,110 +305,6 @@ final class Mirror {
     }
     private func setCount(_ key: String, _ count: Int) -> Bool {
         run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [key, Data(String(count).utf8)])
-    }
-
-    /* A number kept in the database's header, which a transaction reads and moves with its rows; nil when it couldn't be read. */
-    private func number(_ pragma: String) -> Int? { checkedQuery("PRAGMA \(pragma)") { Int(sqlite3_column_int64($0, 0)) }?.first }
-
-    /*
-     * Whether nobody wiped the store since this mirror was opened; nil when that can't be told, and asked again at the next
-     * write. The count first, then the session: one still stored after it hasn't had its wipe, which would move the count.
-     */
-    private func unwiped() -> Bool? {
-        guard let now = number("user_version") else { return nil }
-        if opened == nil, stands() { opened = now }
-        return opened.map { $0 == now }
-    }
-
-    /* `body` in one transaction, the write lock from its start; whether all of it was kept. */
-    private func transaction(_ body: () throws -> Bool) rethrows -> Bool {
-        guard exec("BEGIN IMMEDIATE") else { return false }
-        do {
-            if try body(), exec("COMMIT") { return true }
-        } catch {
-            exec("ROLLBACK")
-            throw error
-        }
-        exec("ROLLBACK")
-        return false
-    }
-
-    /* The same (whether it was kept), refused once any process wiped the store since this mirror was opened, and not kept while that can't be told. */
-    @discardableResult
-    private func writing(_ body: () -> Bool) throws -> Bool {
-        try transaction {
-            guard let unwiped = unwiped() else { return false }
-            guard unwiped else { throw CancellationError() }
-            return body()
-        }
-    }
-
-    deinit { sqlite3_close(db) }
-
-    @discardableResult
-    private func exec(_ sql: String) -> Bool { sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK }
-
-    private func query<T>(_ sql: String, bind: [Any] = [], row: (OpaquePointer) -> T) -> [T] {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { return [] }
-        defer { sqlite3_finalize(statement) }
-        bindAll(statement, bind)
-        var out: [T] = []
-        while sqlite3_step(statement) == SQLITE_ROW { out.append(row(statement)) }
-        return out
-    }
-
-    /*
-     * Every row, or nil when the statement didn't prepare, stopped before its end, or `row` refused one: never the rows read
-     * before an error, taken for all of them.
-     */
-    private func checkedQuery<T>(_ sql: String, bind: [Any] = [], row: (OpaquePointer) -> T?) -> [T]? {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { return nil }
-        defer { sqlite3_finalize(statement) }
-        bindAll(statement, bind)
-        var out: [T] = []
-        while true {
-            switch sqlite3_step(statement) {
-            case SQLITE_ROW:
-                guard let value = row(statement) else { return nil }
-                out.append(value)
-            case SQLITE_DONE: return out
-            default: return nil
-            }
-        }
-    }
-
-    @discardableResult
-    private func run(_ sql: String, bind: [Any] = []) -> Bool {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { return false }
-        defer { sqlite3_finalize(statement) }
-        bindAll(statement, bind)
-        return sqlite3_step(statement) == SQLITE_DONE
-    }
-
-    private func bindAll(_ statement: OpaquePointer, _ values: [Any]) {
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        for (index, value) in values.enumerated() {
-            let slot = Int32(index + 1)
-            switch value {
-            case let text as String: sqlite3_bind_text(statement, slot, text, -1, transient)
-            case let number as Int: sqlite3_bind_int64(statement, slot, Int64(number))
-            case let data as Data: _ = data.withUnsafeBytes { sqlite3_bind_blob(statement, slot, $0.baseAddress, Int32(data.count), transient) }
-            default: sqlite3_bind_null(statement, slot)
-            }
-        }
-    }
-
-    private func blob(_ statement: OpaquePointer, _ column: Int32) -> Data {
-        guard let bytes = sqlite3_column_blob(statement, column) else { return Data() }
-        return Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, column)))
-    }
-
-    private func text(_ statement: OpaquePointer, _ column: Int32) -> String {
-        guard let bytes = sqlite3_column_text(statement, column) else { return "" }
-        return String(cString: bytes)
     }
 
     /*
@@ -631,8 +517,9 @@ final class Mirror {
     }
 
     /*
-     * The drive kept here goes: its rows, where they stood, its thumbnails and tags, and the workspace document `key` that opens
-     * them, all of it or none; whether none of it is left. `workspaceId` is the drive the server refused, whose document stays
+     * The drive kept here goes: its rows, where they stood, its small pictures and tags, and the workspace document `key` that
+     * opens them; whether none of it is left. The pictures first, in a file of their own: when they don't go nothing here does,
+     * so whoever asks again still finds whose they are, and the count hasn't moved. `workspaceId` is the drive the server refused, whose document stays
      * when it is of another by now; nil is whichever this account had: the one the document names, or without one (the disk was
      * busy when it came) everything here that is no family's. Counted (`driveRefusals`), so that what any process asked for
      * before isn't written after. Nothing of it is left where another process wiped the store.
@@ -648,50 +535,56 @@ final class Mirror {
             if workspaceId == nil || named == nil || named?.lowercased() == workspaceId?.lowercased() {
                 guard run("DELETE FROM documents WHERE key = ?", bind: [key]) else { return false }
             }
-            addWhose()
-            guard let drives = (workspaceId ?? named).map({ [$0] }) ?? ofNoFamily() else { return false }
+            guard let drives = (workspaceId ?? named).map({ [$0] }) ?? ofNoFamily(),
+                  inMemory || thumbnails?.letGo(of: Set(drives)) == true,
+                  // Those from before `ThumbnailStore` don't all say whose they are.
+                  exec("DROP TABLE IF EXISTS thumbnails") else { return false }
             return drives.allSatisfy { drive in
                 run("DELETE FROM feed_rows WHERE workspace_id = ? COLLATE NOCASE", bind: [drive])
                     && run("DELETE FROM feed_states WHERE workspace_id = ? COLLATE NOCASE", bind: [drive])
                     && run("DELETE FROM documents WHERE key = ? COLLATE NOCASE", bind: [Self.tagsKey(drive)])
-                    && run("DELETE FROM thumbnails WHERE workspace_id = ? OR workspace_id IS NULL", bind: [drive.lowercased()])
             }
         }
     }
 
     /* Every workspace something is kept of here, except the families' folders: those have a count (`isFamily`). Nil when it couldn't be read. */
     private func ofNoFamily() -> [String]? {
-        guard let families = letGoes() else { return nil }
-        let all = checkedQuery("""
-            SELECT workspace_id FROM feed_states UNION SELECT workspace_id FROM feed_rows UNION SELECT workspace_id FROM thumbnails WHERE workspace_id IS NOT NULL
+        guard let families = letGoes(), let pictures = inMemory ? [] : thumbnails?.workspaces() else { return nil }
+        let rows = checkedQuery("""
+            SELECT workspace_id FROM feed_states UNION SELECT workspace_id FROM feed_rows
             UNION SELECT substr(key, ?) FROM documents WHERE key LIKE ?
             """, bind: [Self.tagsKey("").count + 1, Self.tagsKey("") + "%"]) { text($0, 0) }
-        return all?.filter { families[$0.lowercased()] == nil }
+        return rows.map { Set($0 + pictures).filter { families[$0.lowercased()] == nil } }
     }
 
     static func tagsKey(_ workspaceId: String) -> String { "tags:\(workspaceId)" }
 
-    /*
-     * An account leaving the phone: every row goes, and no mirror opened before, in any process, writes again (`writing`). The
-     * file is compacted so none lingers in free pages or the WAL. All of it or none, and whether it did: another process may
-     * be writing, and is waited for longer than by a write, though for five seconds at most (`AccountWipe` runs on the main
-     * thread, in time the system gave).
-     */
+    /* An account leaving the phone: every row and every small picture goes; whether all of it did. */
     @discardableResult
     func wipe() -> Bool {
-        sqlite3_busy_timeout(db, 2500)
-        defer { sqlite3_busy_timeout(db, 1000) }
-        let gone = (0 ..< 2).contains { _ in
-            transaction {
-                guard let wipes = number("user_version") else { return false }
-                return (["feed_rows", "feed_states", "thumbnails", "documents"] + Self.photoTables.keys.sorted()).allSatisfy { exec("DELETE FROM \($0)") }
-                    && exec("PRAGMA user_version = \(wipes + 1)")
+        guard empty(["feed_rows", "feed_states", "documents"] + Self.photoTables.keys.sorted(), dropping: "thumbnails") else { return false }
+        return thumbnails?.wipe() ?? false
+    }
+
+    /*
+     * The small pictures were in this file until they got one of their own (`ThumbnailStore`): hundreds of MB, fetched again as
+     * they are drawn. SQLite walks all of it to let go of it, so that is never done as a mirror opens but behind the first
+     * screen, a few at a time, on a connection of its own: no write here or in another process waits for more than those few,
+     * and nothing is held between them, when the system may suspend this one. Cut short anywhere, the next start goes on; a
+     * sign-out and a family's end take what is left (`wipe`, `letGo`). The room they leave is the tree's to use.
+     */
+    static func dropOldPictures(at url: URL) async {
+        guard FileManager.default.fileExists(atPath: url.path), let store = AccountDatabase(path: url.path) else { return }
+        var more = true
+        while more, store.number("table_info(thumbnails)") != nil {
+            FileLock.whileRunning(.system) { granted in
+                more = granted && store.transaction {
+                    store.run("DELETE FROM thumbnails WHERE rowid IN (SELECT rowid FROM thumbnails LIMIT 200)")
+                        && (sqlite3_changes(store.db) > 0 || store.exec("DROP TABLE thumbnails"))
+                }
             }
+            try? await Task.sleep(for: .milliseconds(10))
         }
-        guard gone else { return false }
-        exec("VACUUM")
-        exec("PRAGMA wal_checkpoint(TRUNCATE)")
-        return true
     }
 
     /* Every workspace with rows or a state here. */
@@ -699,48 +592,26 @@ final class Mirror {
         query("SELECT workspace_id FROM feed_states UNION SELECT DISTINCT workspace_id FROM feed_rows") { text($0, 0) }
     }
 
-    func thumbnail(_ versionId: String) -> Data? {
-        query("SELECT bytes FROM thumbnails WHERE version_id = ?", bind: [versionId]) { blob($0, 0) }.first
-    }
-
     /*
-     * Refused once the session it was asked for in ended, the family whose folder `workspaceId` is was let go of, or the drive
-     * was refused. `asked`: `thumbnailsGone(of:)` from before it was: another process heard so since, and it is neither kept nor
-     * the caller's to show. One the disk doesn't take is only not kept.
-     */
-    func putThumbnail(_ versionId: String, of workspaceId: String, _ sealed: Data, gate: FamilyCopyGate, asked: Int?) throws {
-        try gate.perform {
-            var overtaken = false
-            try writing {
-                guard let asked, let gone = thumbnailsGone(of: workspaceId) else { return false }
-                overtaken = gone != asked
-                guard !overtaken else { return false }
-                addWhose()
-                return run("INSERT OR REPLACE INTO thumbnails (version_id, bytes, workspace_id) VALUES (?, ?, ?)", bind: [versionId, sealed, workspaceId.lowercased()])
-            }
-            if overtaken { throw CancellationError() }
-        }
-    }
-
-    /*
-     * A family's folders let go of: their thumbnails go, and nothing asked for before is kept after, in any process. Their rows
-     * go too, unless the family is only refused (`rows` false): what this phone holds of it stays, no longer confirmed, until a
-     * check accepts it again. All of it or none, and whether none of it is left. Nothing is touched where another process
-     * wiped the store: what it holds since is the next account's.
+     * A family's folders let go of: their small pictures go, and nothing asked for before is kept after, in any process. Their
+     * rows go too, unless the family is only refused (`rows` false): what this phone holds of it stays, no longer confirmed,
+     * until a check accepts it again. Whether none of it is left. Nothing is touched where another process wiped the store:
+     * what it holds since is the next account's.
      */
     @discardableResult
     func letGo(of workspaces: Set<String>, rows: Bool = true) -> Bool {
-        transaction {
+        let pictures = inMemory || thumbnails?.letGo(of: workspaces) == true
+        return transaction {
             guard let unwiped = unwiped() else { return false }
             guard unwiped else { return true }
-            addWhose()
+            // Those from before `ThumbnailStore` say nothing of whose they are, so all of them go where any are still here.
+            guard exec("DROP TABLE IF EXISTS thumbnails") else { return false }
             addConfirmed()
             return Set(workspaces.map { $0.lowercased() }).allSatisfy { id in
-                guard let before = letGoes(of: id), setCount(Self.letGoesKey(id), before + 1),
-                      run("DELETE FROM thumbnails WHERE workspace_id = ? OR workspace_id IS NULL", bind: [id]) else { return false }
+                guard let before = letGoes(of: id), setCount(Self.letGoesKey(id), before + 1) else { return false }
                 guard rows else { return run("UPDATE feed_states SET confirmed = 0 WHERE workspace_id = ?", bind: [id]) }
                 return run("DELETE FROM feed_rows WHERE workspace_id = ?", bind: [id]) && run("DELETE FROM feed_states WHERE workspace_id = ?", bind: [id])
             }
-        }
+        } && pictures
     }
 }

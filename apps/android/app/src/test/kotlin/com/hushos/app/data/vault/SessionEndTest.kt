@@ -38,6 +38,8 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -281,6 +283,23 @@ class SessionEndTest {
         }
         assertEquals(kept to forgets, vault.mirror.document(key) to vault.mirror.forgets)
         assertEquals("nor is what the next session has just read held to be older than it", refusals, vault.mirror.refusals)
+    }
+
+    /*
+     * The same person is signed in again. Fails if the ended session's vault still takes small pictures off the phone, or puts one
+     * there that it fetched before.
+     */
+    @Test
+    fun anEndedVaultLeavesTheSmallPicturesAlone() {
+        val vault = vault()
+        val ws = vault.loadWorkspace().workspaceId
+        vault.thumbnails.keep("one", ws, byteArrayOf(1))
+        vault.close()
+        val next = signedInAgain()
+        assertFalse(vault.thumbnails.letGo(listOf(ws)))
+        assertThrows(SessionEnded::class.java) { vault.thumbnails.keep("late", ws, byteArrayOf(2)) }
+        assertArrayEquals(byteArrayOf(1), next.thumbnails.sealed("one"))
+        assertNull(next.thumbnails.sealed("late"))
     }
 
     /*

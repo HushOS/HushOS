@@ -748,9 +748,10 @@ class DriveApi(val session: Shared.Session) : RootApi {
         }
     }
 
-    fun thumbnailUrl(versionId: String, workspaceId: String): String? {
-        val urls = get("/thumbnails" + q("workspaceId" to workspaceId, "versions" to versionId)).getJSONArray("urls")
-        return if (urls.length() > 0) urls.getJSONObject(0).getString("url") else null
+    /* By version, for at most a hundred (ThumbnailAddresses). */
+    fun thumbnailUrls(workspaceId: String, versionIds: List<String>): Map<String, String> {
+        val urls = get("/thumbnails" + q("workspaceId" to workspaceId, "versions" to versionIds.joinToString(","))).getJSONArray("urls")
+        return (0 until urls.length()).map { urls.getJSONObject(it) }.associate { it.getString("versionId") to it.getString("url") }
     }
 
     /*

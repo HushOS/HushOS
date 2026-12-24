@@ -112,9 +112,9 @@ extension OnFakeDrive {
 
         /*
          * The picture is on its way from the store when the account leaves the phone (a sign-out, another account signing in:
-         * AccountStore.wipe ends the session, then empties the mirror), when another process hears the drive refused, or when its family does: between the vault letting its
-         * folders go and the rest of the removal, or after it whole. Nothing of it is in the mirror once it lands. Fails if a
-         * fetch begun before writes after, or is shown.
+         * AccountStore.wipe ends the session, then empties the mirror), when another process hears the drive refused, or when
+         * its family does: between the vault letting its folders go and the rest of the removal, or after it whole. Nothing of
+         * it is on the phone once it lands. Fails if a fetch begun before writes after, or is shown.
          */
         enum Leaving: CaseIterable { case account, drive, family, familyFolders }
         @Test(arguments: Leaving.allCases) func aPictureThatLandsAfterItWentFromThePhoneIsNotKept(leaving: Leaving) async throws {
@@ -141,7 +141,28 @@ extension OnFakeDrive {
             server.heldRelease.signal()
             let answer = await late.result
             #expect(throws: (any Error).self) { try answer.get() }
-            #expect(try #require(Mirror(url: file)).thumbnail(version) == nil, "the picture is back on the phone")
+            #expect(try #require(Mirror(url: file)?.thumbnails).sealed(version) == nil, "the picture is back on the phone")
+        }
+
+        /* The store of small pictures doesn't open, so nothing is kept. Fails if a picture asked for before a sign-out is handed on after it. */
+        @Test func aPictureThatLandsAfterASignOutIsNotHandedOnWithNoStoreEither() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let id = try Self.photo(family, server, thumbnail: Data(repeating: 9, count: 400))
+            let (file, account) = (CatalogueFeedTests.newMirror(), CopyEpoch())
+            try FileManager.default.createDirectory(at: ThumbnailStore.file(beside: file), withIntermediateDirectories: true)
+            let (phone, row, _) = try await listed(family, server, id, mirror: file, account: account)
+            defer { phone.done() }
+            let vault = phone.vault
+            #expect(try #require(Mirror(url: file)).thumbnails == nil)
+            #expect(try await vault.thumbnail(of: row) == Data(repeating: 9, count: 400))
+            server.lock.withLock { server.holds = { $0.url?.host == "store.test" } }
+            let late = Task { try await vault.thumbnail(of: row) }
+            #expect(await server.arrived())
+            TemporaryCopies.endAccount(account)
+            server.heldRelease.signal()
+            let answer = await late.result
+            #expect(throws: (any Error).self) { try answer.get() }
         }
 
         /*
@@ -156,33 +177,32 @@ extension OnFakeDrive {
             let (before, row, version) = try await listed(family, server, id, mirror: file)
             defer { before.done() }
             #expect(try await before.vault.thumbnail(of: row) != nil)
-            let mirror = try #require(Mirror(url: file))
-            #expect(mirror.thumbnail(version) != nil)
-            try mirror.putThumbnail("mine", of: family.personal, Data([1]), gate: TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch()), asked: mirror.letGoes(of: family.personal))
+            let store = try #require(Mirror(url: file)?.thumbnails)
+            #expect(store.sealed(version) != nil)
+            try store.keep("mine", of: family.personal, Data([1]), gate: TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch()), asked: store.letGoes)
 
             let phone = try await family.phone(server, records: before.records, guards: before.guards)
             await phone.vault.useMirror(try #require(Mirror(url: file)), page: 2)
             server.lock.withLock { server.notMember = true }
             #expect(await phone.sync.sync(family.summary) == .wiped)
-            #expect(mirror.thumbnail(version) == nil)
-            #expect(mirror.thumbnail("mine") != nil)
+            #expect(store.sealed(version) == nil)
+            #expect(store.sealed("mine") != nil)
         }
 
-        /*
-         * A mirror an earlier version wrote never said whose each picture was: they are drawn still, and go with the first
-         * family that goes. Fails if one outlives its family, or the update loses them all.
-         */
-        @Test func picturesKeptBeforeTheyWereSaidWhoseGoWithAnyFamily() throws {
+        /* The bytes kept on the phone were damaged. Fails if the picture stays away for good, though the server has it. */
+        @Test func aKeptPictureThatDoesntOpenIsFetchedAgain() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let id = try Self.photo(family, server, thumbnail: Data(repeating: 9, count: 400))
             let file = CatalogueFeedTests.newMirror()
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            var db: OpaquePointer?
-            #expect(sqlite3_open(file.path, &db) == SQLITE_OK)
-            #expect(sqlite3_exec(db, "CREATE TABLE thumbnails (version_id TEXT PRIMARY KEY, bytes BLOB NOT NULL); INSERT INTO thumbnails VALUES ('old', x'01')", nil, nil, nil) == SQLITE_OK)
-            sqlite3_close(db)
-            let mirror = try #require(Mirror(url: file))
-            #expect(mirror.thumbnail("old") == Data([1]))
-            mirror.letGo(of: [UUID().uuidString])
-            #expect(mirror.thumbnail("old") == nil)
+            let (phone, row, version) = try await listed(family, server, id, mirror: file)
+            defer { phone.done() }
+            let store = try #require(Mirror(url: file)?.thumbnails)
+            try store.keep(version, of: family.workspaceId, Data(repeating: 1, count: 416), gate: TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch()), asked: store.letGoes)
+            #expect(try await phone.vault.thumbnail(of: row) == Data(repeating: 9, count: 400))
+            server.clearRequests()
+            #expect(try await phone.vault.thumbnail(of: row) == Data(repeating: 9, count: 400))
+            #expect(server.count("/api/drive/thumbnails") == 0, "the good bytes weren't kept in the place of the damaged ones")
         }
     }
 }

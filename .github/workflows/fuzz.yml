@@ -200,6 +200,7 @@ jobs:
                     - kept
                     - recovery_phrase
                     - photo
+                    - photo_index
                     - look
                     - replaced
                     # Its "TypeScript" run is the web's zip reader against the core (differential.ts).
