@@ -111,8 +111,8 @@ private struct UploadFlow: ViewModifier {
             }
             .sheet(item: Binding(get: { questions.asking }, set: { questions.asking = $0 })) { asked in
                 ClashSheet(
-                    name: asked.file.name, folderName: asked.folderName,
-                    others: questions.clashes.filter { $0.id != asked.id && questions.answers[$0.id] == nil }.map(\.file.name),
+                    name: asked.there, video: asked.replaces == nil ? nil : asked.replacesVideo?.name, folderName: asked.folderName,
+                    others: questions.clashes.filter { $0.id != asked.id && questions.answers[$0.id] == nil }.map(\.there),
                     cancel: cancelQuestions
                 ) { choice, same in decide(asked, choice, same: same) }
                 // Each file starts from the defaults, not from the answer given for the one before.
@@ -189,6 +189,8 @@ private struct UploadFlow: ViewModifier {
         var taken = (store.folders[folderId] ?? []).map(\.name)
         let (free, clashing) = Self.sort(files, into: folderId, named: folderName, holding: store.folders[folderId] ?? [], taken: &taken)
         if !free.isEmpty { Task { await store.upload(free, to: folderId, picked: picked, in: session) } }
+        // The session ended while they were copied: there is no screen left to ask on.
+        if store.closed, !clashing.isEmpty { return store.sayStopped(dropping: clashing.flatMap(\.file.copies), in: session) }
         questions.start(clashing, taken: [folderId: taken], in: session)
     }
 
@@ -476,7 +478,7 @@ private final class UploadQuestions {
     var keeping: [KeepBothSheet.Entry] {
         clashes.compactMap { clash in
             guard let answer = answers[clash.id], answer.choice == .keepBoth else { return nil }
-            return KeepBothSheet.Entry(id: clash.id, original: clash.file.name, folderId: clash.folderId, folderName: clash.folderName, suggested: answer.name, live: clash.live)
+            return KeepBothSheet.Entry(id: clash.id, original: clash.there, folderId: clash.folderId, folderName: clash.folderName, suggested: answer.name, live: clash.live)
         }
     }
 
@@ -501,11 +503,15 @@ private struct UploadClash: Identifiable {
     let replaces: Opened?
     let replacesVideo: Opened?
     var live: Bool { file.video != nil }
+    /* What is there already, by name: the video's when only that is. */
+    var there: String { replaces == nil ? replacesVideo?.name ?? file.name : file.name }
 }
 
 /* One clashing file: what should happen to the one being added, and whether the rest follow. */
 private struct ClashSheet: View {
     let name: String
+    /* A Live Photo's video that is there as well: the answer is for both. */
+    let video: String?
     let folderName: String
     let others: [String]
     let cancel: () -> Void
@@ -520,6 +526,8 @@ private struct ClashSheet: View {
                     option(.replace, "Replace")
                     option(.keepBoth, "Keep both")
                     option(.skip, "Skip")
+                } footer: {
+                    if let video { Text("\(DriveStore.names([video])) is already here too.") }
                 }
                 if !others.isEmpty {
                     Section {
@@ -769,8 +777,8 @@ private struct PickedPhoto: Transferable {
             guard let live = try await item.loadTransferable(type: PHLivePhoto.self) else { return file }
             file.video = try await video(of: live, beside: file)
         } catch {
-            // With room for both it can be added again whole.
-            if UploadFlow.outOfSpace(error) {
+            // Not fetched, or no room for both: added again, it can still come whole.
+            guard LivePhoto.isLost(error) else {
                 file.discard()
                 throw error
             }

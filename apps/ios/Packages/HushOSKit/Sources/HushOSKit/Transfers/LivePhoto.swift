@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import HushOSCore
+import Photos
 
 /*
  * A Live Photo goes up as two files of one folder, its picture and its video, which carry one number in their `photo` values
@@ -25,6 +26,13 @@ public struct PhotoHalf: Codable, Equatable, Sendable {
     }
 }
 
+/* A queued transfer, which may be one half of a Live Photo. */
+public protocol QueuedHalf {
+    var id: UUID { get }
+    var half: PhotoHalf? { get }
+    var hasLanded: Bool { get }
+}
+
 public enum LivePhoto {
     /* The video's name beside its picture: `IMG_4021.HEIC` and `IMG_4021.mov`. */
     public static func videoName(beside picture: String) -> String {
@@ -47,18 +55,70 @@ public enum LivePhoto {
     }
 
     /*
-     * Whether `error` says that a Live Photo's video can never be sent: it can't be read, or it was refused for what it is. Then
-     * its picture goes without it. Anything else may still work out (Retry), or stops the picture as much: both wait or fail together.
+     * Whether `error` says that the video itself is the reason it can't come: it can't be read, or it was refused for what it is.
+     * Then its picture goes without it. Named one by one, so that an answer nobody thought of never costs a photo its video:
+     * anything else may still work out (Retry), or stops the picture as much.
      */
     public static func isLost(_ error: Error) -> Bool {
-        if Resumable.retryable(error) { return false }
         switch error {
-        case DriveAPIError.server(let status, let said):
-            let passing = [KeyChangeWait.gaveUp, KeyChangeWait.gaveUpOwn, DriveAPIError.uploadExpired, UploadSetback.unsureWords.localizedDescription]
-            return (400 ..< 500).contains(status) && ![402, 413].contains(status) && !passing.contains(said)
-        case let error as CocoaError: return error.isFileError && error.code != .fileWriteOutOfSpace && !(512 ..< 768).contains(error.code.rawValue)
+        case DriveAPIError.server(let status, _): return [400, 422].contains(status)
+        // Not for want of permission: the file is the app's own, so that only means the phone is locked.
+        case let error as CocoaError: return [.fileNoSuchFile, .fileReadNoSuchFile, .fileReadCorruptFile, .fileReadUnknown].contains(error.code)
+        case let error as PHPhotosError: return [.invalidResource, .missingResource, .requestNotSupportedForAsset].contains(error.code)
         default: return false
         }
+    }
+
+    /* The other half of `record`'s Live Photo among `records`, until it has landed. */
+    public static func other<R: QueuedHalf>(of record: R, in records: [R]) -> R? {
+        guard let half = record.half else { return nil }
+        return records.first { $0.id != record.id && $0.half?.pair == half.pair && !$0.hasLanded }
+    }
+
+    /* Takes a record out of `records`, and the other half of its Live Photo with it: neither is left if the app ends right after. */
+    public static func takeOut<R: QueuedHalf>(_ id: UUID, of records: inout [R]) -> [R] {
+        guard let record = records.first(where: { $0.id == id }) else { return [] }
+        let gone = [record] + [other(of: record, in: records)].compactMap { $0 }
+        records.removeAll { record in gone.contains { $0.id == record.id } }
+        return gone
+    }
+
+    /* Called by an upload once all its bytes are at the server: it lands when this returns, and is given up when it throws. */
+    public typealias Ready = @Sendable () async throws -> Void
+
+    /*
+     * Both halves sent from here, not by the queue, as `mayFinish` says: the picture's bytes, then the video's, then the picture
+     * lands, then the video. A video that stops before that stops the picture, unless it `isLost`. Returns what stopped the video
+     * though the picture is there; nil when both are.
+     */
+    @MainActor public static func send(picture: (@escaping Ready) async throws -> Void, video: @escaping @MainActor (@escaping Ready) async throws -> Void) async throws -> (any Error)? {
+        let (wanted, sayWanted) = AsyncStream.makeStream(of: Result<Void, any Error>.self)
+        let (sent, saySent) = AsyncStream.makeStream(of: Result<Void, any Error>.self)
+        let (landed, sayLanded) = AsyncStream.makeStream(of: Result<Void, any Error>.self)
+        let clip = Task { () -> (any Error)? in
+            do {
+                try await first(of: wanted)
+                try await video { saySent.yield(.success(())); try await first(of: landed) }
+                return nil
+            } catch {
+                saySent.yield(isLost(error) ? .success(()) : .failure(error))
+                return error
+            }
+        }
+        do {
+            try await picture { sayWanted.yield(.success(())); try await first(of: sent) }
+        } catch {
+            for say in [sayWanted, sayLanded] { say.yield(.failure(error)) }
+            _ = await clip.value
+            throw error
+        }
+        for say in [sayWanted, sayLanded] { say.yield(.success(())) }
+        return await clip.value
+    }
+
+    private static func first(of answers: AsyncStream<Result<Void, any Error>>) async throws {
+        for await answer in answers { return try answer.get() }
+        throw CancellationError()
     }
 
     public static func withoutVideo(_ count: Int) -> String {

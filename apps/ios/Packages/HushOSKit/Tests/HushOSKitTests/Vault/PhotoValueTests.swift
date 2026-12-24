@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import HushOSCore
 import SQLite3
+import Synchronization
 import Testing
 @testable import HushOSKit
 
@@ -134,6 +135,39 @@ extension OnFakeDrive {
         #expect(server.begins.count == begun + 2)
         #expect(try await said(picture.id, server, relaunched)?.pair == .liveStill(id: halves.picture.pair))
         #expect(try await said(made.id, server, relaunched)?.pair == .liveVideo(id: halves.picture.pair))
+    }
+
+    /*
+     * Sent from here into somebody's shared folder: the picture lands only once its video is at the server too, then the video.
+     * A drive with room for the picture alone gets neither, and what the picture reserved is let go; a video refused for what it
+     * is doesn't keep its picture out.
+     */
+    @Test(arguments: [(nil, 2, 0), (402, 0, 1), (422, 1, 0)] as [(Int?, Int, Int)])
+    func aLivePhotoSentFromHereLandsWholeOrNotAtAll(refused: Int?, landed: Int, aborted: Int) async throws {
+        let server = try FakeDrive()
+        let vault = try await ready(server)
+        let halves = PhotoHalf.both(), video = try file("IMG_1.mov", try Data(contentsOf: Checkout.file("e2e/fixtures/media/clip.mov")))
+        let begun = server.begins.count, completed = Mutex<[Int]>([])
+        server.intercept = { method, path, _ in
+            guard method == "POST" else { return nil }
+            // How many were begun as each landed: the picture may not land before the video is there.
+            if path.last == "complete" { completed.withLock { $0.append(server.begins.count - begun) } }
+            guard path.last == "uploads", server.begins.count == begun + 1, let refused else { return nil }
+            return (refused, ["code": "refused", "message": "No."])
+        }
+        let folder = server.a
+        var stopped: Int?
+        do {
+            let left = try await LivePhoto.send { ready in
+                _ = try await vault.upload(fileURL: Self.photo, name: "IMG_1.jpg", mime: "image/jpeg", in: folder, replacing: nil, half: halves.picture, ready: ready)
+            } video: { ready in
+                _ = try await vault.upload(fileURL: video, name: "IMG_1.mov", mime: "video/quicktime", in: folder, replacing: nil, half: halves.video, ready: ready)
+            }
+            #expect((left == nil) == (refused == nil))
+        } catch DriveAPIError.server(let status, _) { stopped = status }
+        #expect(stopped == (refused == 402 ? 402 : nil))
+        #expect(completed.withLock { $0 } == Array(repeating: refused == nil ? 2 : 1, count: landed))
+        #expect(server.aborted.count == aborted)
     }
 
     @Test func aCopyInTheSameDriveKeepsAValueThatStillOpens() async throws {

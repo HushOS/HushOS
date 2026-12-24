@@ -31,12 +31,20 @@ public enum UploadNames {
     /* The same with Live Photos among them (`live`): one name for the picture and its video, asked about once if either is taken. */
     public static func place(_ picks: [(name: String, live: Bool)], existingFiles: [String], taken: inout [String]) -> [Placement] {
         let files = Set(existingFiles.map(key))
+        let asked = picks.map { name, live in both(name, live).contains { files.contains(key($0)) } }
         // Only another pick moves a name on: a file may still share its name with a folder there.
         var picked: Set<String> = []
+        // First what a Live Photo that is asked about would add: Replace keeps its name, so no other pick may have it.
+        for (pick, isAsked) in zip(picks, asked) where isAsked {
+            let adds = both(pick.name, pick.live).filter { !files.contains(key($0)) }
+            picked.formUnion(adds.map(key))
+            taken += adds
+        }
         // Handed to the core once, at the first name that is another pick's.
         var given: FreeNames?
-        return picks.map { name, live in
-            if both(name, live).contains(where: { files.contains(key($0)) }) { return .clash }
+        return zip(picks, asked).map { pick, isAsked in
+            if isAsked { return .clash }
+            let (name, live) = pick
             let free: String
             if both(name, live).contains(where: { picked.contains(key($0)) }) {
                 let held = given ?? FreeNames(taken: taken)

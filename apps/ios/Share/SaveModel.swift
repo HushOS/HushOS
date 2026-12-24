@@ -184,8 +184,14 @@ final class SaveModel {
     static func name(_ suggested: String?, type: UTType) -> String {
         let base = suggested?.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/", with: " ") ?? ""
         let stem = base.isEmpty ? "Shared file" : base
-        guard (stem as NSString).pathExtension.isEmpty, let ext = type.preferredFilenameExtension else { return stem }
-        return stem + "." + ext
+        guard let ext = type.preferredFilenameExtension else { return stem }
+        let said = (stem as NSString).pathExtension
+        if said.isEmpty { return stem + "." + ext }
+        // Named for the JPEG offered first, though the HEIC was taken.
+        if type.conforms(to: .heif) || type.conforms(to: .heic), UTType(filenameExtension: said)?.conforms(to: .jpeg) == true {
+            return (stem as NSString).deletingPathExtension + "." + ext
+        }
+        return stem
     }
 
     /* Copies the provider's file into the staging folder, on disk; nil when it couldn't be read. */

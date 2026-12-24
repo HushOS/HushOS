@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import Photos
 import Testing
 @testable import HushOSKit
 
@@ -18,6 +19,42 @@ struct LivePhotoTests {
         #expect(UploadNames.freeName("IMG_1.HEIC", live: true, among: ["IMG_1.HEIC", "img_1 (2).MOV"]) == "IMG_1 (3).HEIC")
     }
 
+    /* Asked about for its picture, it still brings its video under that name if the answer is Replace: no other pick may take it, in either order. */
+    @Test func whatALivePhotoThatIsAskedAboutWouldAddIsHeldForIt() {
+        for (picks, expected) in [
+            ([("IMG_1.HEIC", true), ("IMG_1.JPG", true)], [UploadNames.Placement.clash, .free("IMG_1 (2).JPG")]),
+            ([("IMG_1.JPG", true), ("IMG_1.HEIC", true)], [.free("IMG_1 (2).JPG"), .clash]),
+        ] {
+            var taken = ["IMG_1.HEIC"]
+            #expect(UploadNames.place(picks, existingFiles: taken, taken: &taken) == expected)
+        }
+    }
+
+    /* A Cancel takes both off the queue at once, or the app ending right after leaves half a photo that goes on alone. A landed half stays. */
+    @Test func aHalfTakenOffTheQueueTakesTheOtherWithIt() {
+        struct Queued: QueuedHalf { let id = UUID(); var half: PhotoHalf?; var hasLanded = false }
+        let halves = PhotoHalf.both(), others = PhotoHalf.both()
+        let picture = Queued(half: halves.picture), video = Queued(half: halves.video), plain = Queued(), other = Queued(half: others.video)
+        for half in [picture, video] {
+            var queue = [picture, plain, video, other]
+            #expect(Set(LivePhoto.takeOut(half.id, of: &queue).map(\.id)) == [picture.id, video.id])
+            #expect(queue.map(\.id) == [plain.id, other.id])
+        }
+        var queue = [Queued(half: halves.picture, hasLanded: true), video, plain]
+        #expect(LivePhoto.takeOut(video.id, of: &queue).map(\.id) == [video.id] && queue.count == 2)
+        #expect(LivePhoto.takeOut(plain.id, of: &queue).count == 1 && queue.count == 1)
+    }
+
+    /* The folder and the file it was to replace are gone: a new file in My files, never a version of what isn't there, which is refused for ever. */
+    @Test func aPhotoWhoseFolderIsGoneGoesIntoMyFilesAsANewOne() {
+        let family = FamilyUpload.Family(groupId: "g", workspaceId: "w")
+        let picture = UploadGoal(folderId: "gone", family: family, name: "IMG_1.HEIC", replacingId: "p", replacingVersionId: "p1")
+        let video = UploadGoal(folderId: "gone", family: family, name: "IMG_1.mov", replacingId: "v", replacingVersionId: "v1")
+        #expect(FolderGone.inFiles([picture, video], root: "root", among: ["IMG_1.mov"])
+            == [UploadGoal(folderId: "root", name: "IMG_1 (2).HEIC"), UploadGoal(folderId: "root", name: "IMG_1 (2).mov")])
+        #expect(FolderGone.inFiles([video], root: "root", among: []) == [UploadGoal(folderId: "root", name: "IMG_1.mov")])
+    }
+
     @Test func thePictureWaitsForAVideoThatCanStillGoAndTheVideoForThePicture() {
         for stage in [QueuedUpload.Stage.waiting, .sending, .failed] {
             #expect(!LivePhoto.mayFinish(.picture, other: stage) && !LivePhoto.mayFinish(.video, other: stage))
@@ -30,13 +67,15 @@ struct LivePhotoTests {
     @Test func onlyAVideoThatCanNeverBeSentIsLeftBehind() throws {
         let gone = FileManager.default.temporaryDirectory.appendingPathComponent("gone-" + UUID().uuidString)
         let unreadable = try #require(throws: (any Error).self) { try FileHandle(forReadingFrom: gone) }
-        for error in [unreadable, DriveAPIError.server(400, "Bad size."), DriveAPIError.server(422, "No.")] {
+        for error in [unreadable, DriveAPIError.server(400, "Bad size."), DriveAPIError.server(422, "No."), PHPhotosError(.missingResource)] as [any Error] {
             #expect(LivePhoto.isLost(error), "\(error) would keep the picture out for good")
         }
-        // No network, a full drive, a full phone, signed out, a key change, a pause, access gone, a check of the folder: these pass, or stop the picture as much.
+        // No network, a full drive, a full phone, a locked one, signed out, a key change, an app too old, a pause, access gone, a check of the folder, a
+        // video still in iCloud, and an answer nobody thought of: these pass, or stop the picture as much.
         let passing: [Error] = [
             DriveAPIError.transport("offline"), DriveAPIError.server(503, "busy"), DriveAPIError.server(402, "full"), DriveAPIError.server(413, "full"),
-            CocoaError(.fileWriteOutOfSpace), DriveAPIError.notAuthenticated(), DriveAPIError.server(409, KeyChangeWait.gaveUp), DriveAPIError.held("Paused."),
+            CocoaError(.fileWriteOutOfSpace), CocoaError(.fileReadNoPermission), DriveAPIError.notAuthenticated(), DriveAPIError.server(409, KeyChangeWait.versionMoved),
+            DriveAPIError.server(426, "Update the app."), DriveAPIError.server(418, "New."), PHPhotosError(.networkError), PHPhotosError(.networkAccessRequired), DriveAPIError.server(409, KeyChangeWait.gaveUp), DriveAPIError.held("Paused."),
             DriveAPIError.forbidden("No."), DriveAPIError.trashed("Gone."), UploadSetback.unsureWords, FolderGone(), GuardError.late, CancellationError(),
         ]
         for error in passing { #expect(!LivePhoto.isLost(error), "\(error) would cost the photo its video") }
