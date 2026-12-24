@@ -1,0 +1,23 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/AreaIndexTest.kt
+  s_d5c4a065cbc63e::t_7baca5aebd504d 524
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/DeviceFirstTest.kt
+  s_d5c4a065cbc63e::t_4f32057854aec0 855
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/KeptRowsTest.kt
+  s_d5c4a065cbc63e::t_7e8e69cc74c8dc 164-183
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fd21e1a33cb8af5a71abab17afeaacf971acce89",
+  "prompts": {},
+  "sessions": {
+    "s_d5c4a065cbc63e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a85422d6495a60b10",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
