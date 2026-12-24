@@ -194,8 +194,9 @@ object FamilyWalkWork {
             } catch (_: Exception) {
                 // Still owed: the app's next sync, or the next check.
             }
+            // The last family's check says of a session that ended under it only that no answer came.
+            if (!current(context, session)) return Outcome.SIGNED_OUT
             // Nothing left to check only once no family is listed and none is kept on this phone.
-            // Reached only while the session still stands: the pass returned at the first check after it ended.
             if (listed.isEmpty() && unsettled.isEmpty() && !again) stop()
             if (again) Outcome.RETRY else Outcome.DONE
         } catch (_: NotAuthenticated) {
@@ -204,7 +205,8 @@ object FamilyWalkWork {
             // Stopped by WorkManager: nothing more is sent, nothing is concluded; it runs again when WorkManager says.
             Outcome.STOPPED
         } catch (error: Exception) {
-            if (FamilySync.transient(error)) Outcome.RETRY else Outcome.DONE
+            // Cut off by the session's end, which reads as an answer that didn't come: nothing is left to try again under it.
+            if (!current(context, session)) Outcome.SIGNED_OUT else if (FamilySync.transient(error)) Outcome.RETRY else Outcome.DONE
         }
     }
 }

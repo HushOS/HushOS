@@ -412,6 +412,18 @@ class FamilyWalksTest {
     }
 
     /*
+     * The session ends while the last family is checked, which hears only that no answer came. Fails if the pass asks to run
+     * again: the ended session's check would come back for ever.
+     */
+    @Test
+    fun aPassWhoseSessionEndsInItsLastFamilyDoesNotComeBack() {
+        val vault = Vault.fromShared(app)!!
+        server.beforeAnswer = { _, path -> if (path.startsWith("groups/")) vault.close() }
+        assertEquals(FamilyWalkWork.Outcome.SIGNED_OUT, FamilyWalkWork.run(app, vault, stop = {}))
+        assertTrue(vault.closed)
+    }
+
+    /*
      * The hourly check finds the app's own vault open behind it, and a file of My files owed new keys: they change then. Fails
      * if they wait until the app is next on screen. A check with a vault of its own leaves them to the app.
      */

@@ -119,3 +119,8 @@ private extension Dictionary {
         if let value { updateValue(value, forKey: key) } else { removeValue(forKey: key) }
     }
 }
+
+extension NodeTable where Value == Data {
+    /* Every key's bytes overwritten, but for the copies somebody else holds (`Data.wipe`). */
+    mutating func wipe() { for ref in Array(entries.keys) { entries[ref]?.wipe() } }
+}

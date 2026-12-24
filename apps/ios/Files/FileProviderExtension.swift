@@ -28,6 +28,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         },
         // The drive's location is another account's (before the app replaces it): copies not of the account signed in go.
         refusedForeign: { owner in TemporaryCopies.claim(owner) },
+        over: { $0.close() },
         make: { Vault(api: DriveAPI(session: $0), session: $0) }
     )
 
@@ -53,6 +54,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 TemporaryCopies.claim(owner)
                 FamilyFilesDomains.shared.dropForeign(groupId, current: owner)
             },
+            over: { Vault.letGo(ofShared: $0.vault, signedIn: SharedKeychain.sessionInUse) },
             make: { session in
                 let vault = Vault.shared(for: session)
                 guard let sync = FamilySync.shared(for: vault) else { return nil }
@@ -136,7 +138,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         case DriveAPIError.notAuthenticated:
             SignInPrompt.ask(domain)
             return NSFileProviderError(.notAuthenticated)
-        case DriveAPIError.transport, is CatchingUp:
+        // Or of a session that ended under it: Files asks again, under the next one or to be told to sign in.
+        case DriveAPIError.transport, is CatchingUp, is SessionOver:
             // Out of reach, or catching up with the server before a write: Files tries again, and nothing was lost.
             return NSFileProviderError(.serverUnreachable)
         case is CancellationError:
@@ -205,7 +208,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 let opened: Opened
                 if identifier == .rootContainer {
                     _ = try await vault.listChildren(of: rootId)
-                    guard let rootItem = await vault.item(rootId) else { throw NSFileProviderError(.noSuchItem) }
+                    guard let rootItem = try await vault.heldItem(rootId) else { throw NSFileProviderError(.noSuchItem) }
                     opened = rootItem
                 } else {
                     opened = try await vault.resolve(identifier.rawValue)

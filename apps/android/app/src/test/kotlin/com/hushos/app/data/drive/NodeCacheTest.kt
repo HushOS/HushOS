@@ -53,6 +53,27 @@ class NodeCacheTest {
         assertEquals(own, cache.row(other, nodeId)?.node?.workspaceId)
     }
 
+    /*
+     * Shut while another thread files what it opened, some hundred times over. Fails if a key or a row that comes just then
+     * stays in the cache of a session that is over.
+     */
+    @Test
+    fun whatIsFiledAsItIsShutGoesToo() {
+        repeat(400) { round ->
+            val cache = NodeCache { own }
+            val filing = java.util.concurrent.CountDownLatch(1)
+            val opened = kotlin.concurrent.thread {
+                try { for (n in 0 until 100_000) { cache.put(row(own, "node-$n"), ownKey); if (n == 20) filing.countDown() } }
+                catch (_: com.hushos.app.data.vault.SessionEnded) {}
+            }
+            filing.await()
+            cache.shut()
+            opened.join()
+            val held = NodeCache::class.java.declaredFields.map { it.isAccessible = true; it.get(cache) }.filterIsInstance<Map<*, *>>().filter { it.isNotEmpty() }
+            assertEquals("round $round", emptyList<Map<*, *>>(), held)
+        }
+    }
+
     @Test
     fun aShareWhoseNodeIsInAnotherWorkspaceIsRefused() {
         val cache = cacheWithOwnNode()

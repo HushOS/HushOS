@@ -29,9 +29,10 @@ public enum ErrorWords {
      * that waits for it is cancelled. URLSession also says "cancelled" when the system ends a
      * request or a session is torn down; with the task still running that is a failure (no
      * answer, retried or reported), never a cancellation, or a failed upload looks finished.
+     * Asked of a session that is over (`SessionOver`), nobody waits for it either.
      */
     public static func isCancellation(_ error: Error, taskCancelled: Bool = Task.isCancelled) -> Bool {
-        if error is CancellationError { return true }
+        if error is CancellationError || error is SessionOver { return true }
         let ns = error as NSError
         if ns.domain == NSCocoaErrorDomain && ns.code == NSUserCancelledError { return true }
         let urlCancelled = (error as? URLError)?.code == .cancelled || (ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled)

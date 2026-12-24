@@ -111,9 +111,14 @@ internal class OpenedIdentities(private val open: () -> IdentityKeys, private va
     /* What the last answer for this identity held that didn't open: the same again in the next one is there to stay. */
     @Volatile private var unopened: Set<Any> = emptySet()
     private val lock = Any()
+    /* The session ended: nothing is held, and nobody is given one again. */
+    @Volatile private var over = false
+    fun shut() { over = true; identity = null; earlier = null; unopened = emptySet() }
+    private fun standing() { if (over) { identity = null; earlier = null; throw com.hushos.app.data.vault.SessionEnded() } }
+    private fun opened(): IdentityKeys { standing(); return identity ?: open().also { identity = it; standing() } }
 
     /* The identity in use (see openOwnIdentity). */
-    fun current(): IdentityKeys = identity ?: synchronized(lock) { identity ?: open().also { identity = it } }
+    fun current(): IdentityKeys { standing(); return identity ?: synchronized(lock) { opened() } }
 
     /*
      * The identity in use, checked against the one the server serves now: when that is another (the keys were replaced
@@ -141,7 +146,7 @@ internal class OpenedIdentities(private val open: () -> IdentityKeys, private va
     fun all(strict: Boolean = false): List<IdentityKeys> {
         while (true) {
             // The identity and the history kept beside it, taken together: never a cached history from after a forget.
-            val (current, kept) = synchronized(lock) { (identity ?: open().also { identity = it }) to earlier }
+            val (current, kept) = synchronized(lock) { opened() to earlier }
             val read = if (kept != null) null else if (strict) history() else runCatching(history).getOrNull()
             val shut = read?.filter { it.keys.isFailure }.orEmpty()
             // Kept only when every one opened: the next caller asks again.
@@ -149,8 +154,9 @@ internal class OpenedIdentities(private val open: () -> IdentityKeys, private va
             val loaded = kept ?: opened?.takeIf { it.size == read?.size }
             // Forgotten while it was read (and perhaps opened again since): it may be the history before a succession.
             val lasting = synchronized(lock) {
+                standing()
                 if (identity !== current) return@synchronized null
-                if (kept == null && loaded != null) earlier = loaded
+                if (kept == null && loaded != null) { earlier = loaded; standing() }
                 shut.any { it.stored in unopened }.also { if (read != null) unopened = shut.map { it.stored }.toSet() }
             } ?: continue
             if (strict) shut.firstOrNull()?.let { throw AccountPartUnopened(lasting, it.keys.exceptionOrNull()!!) }

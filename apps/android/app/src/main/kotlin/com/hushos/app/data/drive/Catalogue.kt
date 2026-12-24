@@ -378,6 +378,7 @@ private fun <T> Vault.unlessRefused(body: () -> T): T {
 
 /* `atHead`: the caller's pull just reached the head, so the build files from the mirror as it stands rather than asking again. */
 private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLock) {
+    standing()
     if (catalogueState == CatalogueState.READY) return false
     val workspaceId = loadWorkspace().workspaceId
     val refusals = mirror.refusals
@@ -705,6 +706,7 @@ internal fun Vault.catalogueUnreadTrash(): List<UnreadTrash> = workspaceId.let {
  * read again is climbed past, by where it was last seen. Answers are remembered for the one call.
  */
 fun Vault.catalogueAll(): List<Opened> {
+    standing()
     if (catalogueState != CatalogueState.READY) return emptyList()
     val ws = workspaceId
     return nodes.rowsIn(ws).filter(liveRule(ws))
@@ -763,7 +765,7 @@ private fun Vault.earlyRecents(limit: Int, keep: (Opened) -> Boolean, families: 
  * Whether this account's folder, or one above it, is confirmed gone (`removed`): a listing that got no answer goes by it.
  * Any answer of the server's comes first, which may know of a restore this phone hasn't heard of.
  */
-fun Vault.confirmedGone(folderId: String): Boolean = ownWorkspaceId?.let { isGone(folderId, it) } == true
+fun Vault.confirmedGone(folderId: String): Boolean = standing().let { ownWorkspaceId }?.let { isGone(folderId, it) } == true
 
 /* Whether this folder, or one above it, is confirmed gone (`removed`). */
 private fun Vault.isGone(folder: String, workspaceId: String): Boolean {

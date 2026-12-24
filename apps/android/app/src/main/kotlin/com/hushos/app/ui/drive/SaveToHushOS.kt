@@ -192,8 +192,8 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
         val result = withContext(Dispatchers.IO) {
             // attempt, not runCatching: the block suspends (withContext), and a cancelled screen is not "no folder".
             com.hushos.app.data.transfers.attempt {
-                val vault = vault ?: Vault.fromShared(context)?.also { runCatching { it.buildCatalogue() }; vault = it } ?: throw IllegalStateException("Signed out")
-                val saving = targets ?: com.hushos.app.data.transfers.SaveTargets(vault, vault.jobFamilies) { Shared.session(context) }.also { targets = it }
+                val vault = vault?.takeUnless { it.closed } ?: Vault.fromShared(context)?.also { runCatching { it.buildCatalogue() }; vault = it } ?: throw IllegalStateException("Signed out")
+                val saving = targets?.takeIf { it.stands() } ?: com.hushos.app.data.transfers.SaveTargets(vault, vault.jobFamilies) { Shared.session(context) }.also { targets = it }
                 val top = Places.Folder(vault.rootId, "Files")
                 withContext(Dispatchers.Main) { root = top }
                 if (last?.family != null) {
@@ -217,13 +217,16 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun loadFamilies() {
         val saving = targets ?: return
         val found = withContext(Dispatchers.IO) { com.hushos.app.data.transfers.attempt { saving.families() } }
-        found.onSuccess { families.clear(); families.addAll(it) }.onFailure { if (it is com.hushos.app.data.transfers.SaveTargets.SessionEnded) phase = Phase.SIGNED_OUT }
+        found.onSuccess { families.clear(); families.addAll(it) }.onFailure { if (over(it)) phase = Phase.SIGNED_OUT }
     }
 
     /* The folders in a folder, for the picker: none in the trash, by name; a family folder's once its family is checked again. */
     suspend fun folders(folder: Places.Folder): Result<List<Opened>> = withContext(Dispatchers.IO) {
         runCatching { (targets ?: throw IllegalStateException("Signed out")).folders(folder) }
     }
+
+    /* The session this sheet began under is over: signed out, or another one in its place, which may have closed its vault too. */
+    private fun over(error: Throwable) = error is com.hushos.app.data.transfers.SaveTargets.SessionEnded || error is com.hushos.app.data.vault.SessionEnded
 
     /* A family folder's refusal in the family's words; anything else as the drive says it. */
     private fun words(error: Throwable): String = when (error) {
@@ -256,7 +259,7 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
             }
             saved.exceptionOrNull()?.let { error ->
                 // Signed out or another account mid-sheet: nothing was queued, and nothing is offered.
-                if (error is com.hushos.app.data.transfers.SaveTargets.SessionEnded) { phase = Phase.SIGNED_OUT; return@launch }
+                if (over(error)) { phase = Phase.SIGNED_OUT; return@launch }
                 // A family that's gone or refused: nothing queued, said in its words, and it isn't offered again.
                 if (error is com.hushos.app.data.families.FamilyFailure && error.message == com.hushos.app.data.families.FamilyWords.NOT_IN_FAMILY) {
                     families.removeAll { it.groupId.equals(target.groupId, ignoreCase = true) }

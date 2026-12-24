@@ -427,6 +427,22 @@ class PhotoFinderTest {
     }
 
     /*
+     * The session ends before a file is read, and in the middle of one. Fails if the look comes back as if the photo only had to
+     * wait: nobody would hear that the session is over.
+     */
+    @Test
+    fun aLookEndsWithItsSession() {
+        fun fetched() = server.requests.count { "/store/objects/" in it }
+        val big = "q".repeat(9_000_000)
+        phone.take("1", big, "7")
+        server.file(camera, "IMG_1.HEIC", big.toByteArray())
+        val before = fetched()
+        may = { if (fetched() > before) vault.close(); true }
+        assertThrows(com.hushos.app.data.vault.SessionEnded::class.java) { look() }
+        assertEquals("the first piece alone", before + 1, fetched())
+    }
+
+    /*
      * One look reads a few files and leaves the rest for the next, or new photos would wait behind a whole library. Fails if
      * everything is read at once, if a large one is never read, or if what was read is read again.
      */

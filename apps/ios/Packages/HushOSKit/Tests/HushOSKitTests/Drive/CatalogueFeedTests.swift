@@ -2214,6 +2214,21 @@ extension OnFakeDrive {
     }
 
     /*
+     * The server refuses the drive, and the session ends before the vault acts on it. Fails if it counts as a refusal still: the
+     * copy the same person's next session starts from would go.
+     */
+    @Test func aRefusalHeardAsItEndsTakesNothing() async throws {
+        let drive = try await openable()
+        answers(drive, refusedBy: nil)
+        let vault = try await launched(drive)
+        #expect(await vault.buildCatalogue())
+        let (disk, key) = (try #require(Mirror(url: drive.file)), "workspace:\(drive.feed.drive.session.userId)")
+        vault.close()
+        await vault.letGoOfRefused(nil, because: DriveAPIError.notFound(DriveAPIError.unloaded))
+        #expect(disk.document(key) != nil && disk.driveRefusals == 0)
+    }
+
+    /*
      * The same, and the app syncs before it lists anything again: before that sync, or with a page of it out, so that it reads
      * where this device's copy stands a second time. The feed is out of reach by then. Fails if the sync takes the count of
      * refusals for its own without letting go, and the app goes on showing the drive; or if it takes the copy away once more,
