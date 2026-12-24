@@ -99,11 +99,26 @@ fn nth(n: usize) -> PhotoRow {
 fn valued(row: PhotoRow, said: &PhotoDetails, own: Option<PhotoOwner>) -> PhotoValue {
     let ctx = PhotoContext { workspace_id: space(&cases()), object_id: OBJECT.into() };
     PhotoValue {
+        turn: 0,
         row: PhotoRow { has_value: true, ..row },
         object_id: OBJECT.into(),
         value: photo_seal(said.clone(), KEY.to_vec(), ctx, own).unwrap(),
         content_key: Some(SecretBytes::new(KEY.to_vec())),
     }
+}
+/* As a phone does it: the files, and then the value of each. */
+fn read(index: &PhotoIndex, values: Vec<PhotoValue>) {
+    index.rows(values.iter().map(|value| value.row.clone()).collect()).unwrap();
+    index.opened(asked(index, values)).unwrap();
+}
+/* The values, to the rows that ask for them now. */
+fn asked(index: &PhotoIndex, values: Vec<PhotoValue>) -> Vec<PhotoValue> {
+    let due = index.due(u32::MAX);
+    let turn = |id: &str| due.iter().find(|due| due.id == id).map_or(0, |due| due.turn);
+    values.into_iter().map(|value| PhotoValue { turn: turn(&value.row.id), ..value }).collect()
+}
+fn due(index: &PhotoIndex) -> Vec<String> {
+    index.due(9).into_iter().map(|due| due.id).collect()
 }
 fn dated(at: i64) -> PhotoDetails {
     details(&json!({"taken": {"state": "local-no-offset", "at": at}}))
@@ -192,7 +207,7 @@ fn a_file_s_entry_says_what_the_cases_say() {
             index.rows(vec![row]).unwrap();
         } else {
             let own = said["own"].as_bool().unwrap().then(|| owner(&cases));
-            index.opened(vec![valued(row, &details(&said["details"]), own)]).unwrap();
+            read(&index, vec![valued(row, &details(&said["details"]), own)]);
         }
         let mut made = index.inner().table[0];
         made.0[MARKS] &= !SHOWN;
@@ -214,7 +229,7 @@ fn the_timeline_has_the_photos_the_cases_say() {
                 backed_up: stands["backedUp"].as_bool().unwrap(),
                 ..nth(n)
             };
-            index.opened(vec![valued(row, &details(&photo["entry"]), None)]).unwrap();
+            read(&index, vec![valued(row, &details(&photo["entry"]), None)]);
             if let Some(later) = photo["laterTime"].as_u64() {
                 let mut inner = index.inner();
                 let slot = inner.table.len() - 1;
@@ -291,8 +306,7 @@ fn what_goes_along_with_a_photo_is_what_the_cases_say() {
             })
             .collect();
         let before = empty();
-        let read = files.iter().map(|(row, said, _)| valued(row.clone(), said, None)).collect();
-        before.opened(read).unwrap();
+        read(&before, files.iter().map(|(row, said, _)| valued(row.clone(), said, None)).collect());
         // The next start, whose tree lacks what the case says isn't known here.
         let index = photo_index(owner(&cases), space(&cases), Some(before.seal().unwrap().bytes)).unwrap();
         let known =
@@ -312,13 +326,26 @@ fn what_goes_along_with_a_photo_is_what_the_cases_say() {
             index.halves(all).unwrap().iter().map(|two| json!([two.photo.id, two.behind.id])).collect()
         };
         if case["reading"] == true {
-            // Not all is read before the tree was gone through, nor while one photo is still to be.
-            index.inner().whole = false;
+            // Not all is read before the tree was gone through, nor while it is once more, nor while one photo
+            // is still to be.
+            index.walk_begins();
             assert_eq!(along(), case["along"], "{}", case["name"]);
             index.inner().whole = true;
             index.rows(vec![PhotoRow { has_value: true, ..nth(99) }]).unwrap();
         }
         assert_eq!(along(), case["along"], "{}", case["name"]);
+    }
+}
+
+#[test]
+fn an_index_the_cases_refuse_is_an_empty_one() {
+    let cases = cases();
+    let place = Place::new(&owner(&cases), &space(&cases)).unwrap();
+    for case in list(&cases["refused"]) {
+        let entries: Vec<Entry> = list(&case["entries"]).iter().map(entry).collect();
+        let sealed = place.seal(&pack(&entries, 0), &[7; NONCE_BYTES]).unwrap();
+        let index = photo_index(owner(&cases), space(&cases), Some(sealed)).unwrap();
+        assert!(index.inner().table.is_empty(), "{}", case["name"]);
     }
 }
 
@@ -359,7 +386,6 @@ fn what_must_not_open_is_an_empty_index() {
         (&longer[..], "longer than its photos make"),
         (&more[..], "more photos than it holds"),
         (&whole[..15], "no whole head"),
-        (&pack(&[entry, entry], 0)[..], "one photo twice"),
         (&pack(&[entry], 1)[..], "made with an earlier key"),
     ] {
         let sealed = place.seal(body, &[7; NONCE_BYTES]).unwrap();
@@ -380,29 +406,30 @@ fn a_photo_is_read_once_for_each_version_and_details() {
     let due = || index.due(10).len();
     index.rows(vec![has(1, &first)]).unwrap();
     assert_eq!((due(), drawn(&index)), (1, vec![]), "one never seen is drawn once it was read");
-    index.opened(vec![valued(has(1, &first), &dated(1), None)]).unwrap();
+    index.opened(asked(&index, vec![valued(has(1, &first), &dated(1), None)])).unwrap();
     index.rows(vec![has(1, &first)]).unwrap();
     assert_eq!((due(), drawn(&index)), (0, vec![1]));
     for changed in [has(2, &first), has(2, &second)] {
         index.rows(vec![changed.clone()]).unwrap();
         assert_eq!((due(), drawn(&index)), (1, vec![1]), "and one that is stays while it's read again");
-        index.opened(vec![valued(changed, &dated(1), None)]).unwrap();
+        index.opened(asked(&index, vec![valued(changed, &dated(1), None)])).unwrap();
         assert_eq!(due(), 0);
     }
     // Without its key it isn't asked for again in this run; after the next start it is.
     let shut = PhotoValue { content_key: None, ..valued(has(3, &second), &dated(1), None) };
     index.rows(vec![has(3, &second)]).unwrap();
-    index.opened(vec![shut]).unwrap();
+    index.opened(asked(&index, vec![shut])).unwrap();
     index.rows(vec![has(3, &second)]).unwrap();
     assert_eq!((due(), drawn(&index)), (0, vec![1]));
     index.rows(vec![has(4, &second)]).unwrap();
     assert_eq!(due(), 1, "with other details it is");
-    index.opened(vec![PhotoValue { content_key: None, ..valued(has(3, &second), &dated(1), None) }]).unwrap();
+    let shut = PhotoValue { content_key: None, ..valued(has(4, &second), &dated(1), None) };
+    index.opened(asked(&index, vec![shut])).unwrap();
     let cases = cases();
     let kept = index.seal().unwrap().bytes;
     let next = photo_index(owner(&cases), space(&cases), Some(kept)).unwrap();
-    next.rows(vec![has(3, &second)]).unwrap();
-    assert_eq!(next.due(10), [photo_id(1)]);
+    next.rows(vec![has(4, &second)]).unwrap();
+    assert_eq!(self::due(&next), [photo_id(1)]);
 }
 
 #[test]
@@ -410,11 +437,12 @@ fn the_newest_are_read_first_and_one_whose_day_changed_waits_once() {
     let index = empty();
     let has = |n, changed_at| PhotoRow { changed_at, has_value: true, ..nth(n) };
     index.rows(vec![has(1, 10), has(2, 30), has(3, 20)]).unwrap();
-    assert_eq!(index.due(2), [photo_id(2), photo_id(3)]);
+    assert_eq!(due(&index)[..2], [photo_id(2), photo_id(3)]);
+    assert_eq!(index.due(1).len(), 1);
     index.rows(vec![has(1, 40)]).unwrap();
-    assert_eq!(index.due(9), [photo_id(1), photo_id(2), photo_id(3)]);
+    assert_eq!(due(&index), [photo_id(1), photo_id(2), photo_id(3)]);
     index.gone(vec![photo_id(1), photo_id(2)]).unwrap();
-    assert_eq!(index.due(9), [photo_id(3)]);
+    assert_eq!(due(&index), [photo_id(3)]);
     assert_eq!(index.progress().to_read, 1);
 }
 
@@ -424,7 +452,7 @@ fn a_value_that_says_nothing_here_leaves_the_photo_at_the_day_it_was_changed() {
     let wrong = valued(nth(1), &dated(1), None);
     let elsewhere = PhotoValue { object_id: OTHER.into(), ..wrong.clone() };
     let later = PhotoValue { value: "2.abc".into(), ..valued(nth(2), &dated(1), None) };
-    index.opened(vec![elsewhere, later]).unwrap();
+    read(&index, vec![elsewhere, later]);
     assert!(index.due(9).is_empty());
     let made = photo_timeline(vec![PhotoSpace { index, own_only: false }], vec![]);
     let said: Vec<(i64, bool)> = made.photos(0, 9).iter().map(|photo| (photo.clock, photo.dated)).collect();
@@ -468,8 +496,108 @@ fn a_photo_that_changed_isn_t_settled_until_it_was_read_again() {
     let changed = PhotoRow { details_version: 2, has_value: true, ..nth(1) };
     index.rows(vec![changed.clone()]).unwrap();
     assert!(!index.progress().settled);
-    index.opened(vec![valued(changed, &dated(1), None)]).unwrap();
+    index.opened(asked(&index, vec![valued(changed, &dated(1), None)])).unwrap();
     assert!(index.progress().settled);
+    // Nor while the tree is gone through once more, also where that is broken off.
+    index.walk_begins();
+    index.rows(vec![nth(2)]).unwrap();
+    assert!(!index.progress().settled);
+    index.rows(vec![PhotoRow { details_version: 2, has_value: true, ..nth(1) }]).unwrap();
+    index.walk_ends();
+    assert!(index.progress().settled);
+}
+
+/* A photo that was read, and changes: what is drawn meanwhile, and what becomes of a value that comes too late. */
+#[test]
+fn a_photo_that_changes_is_drawn_and_read_again_as_the_cases_say() {
+    let cases = cases();
+    for case in list(&cases["rereads"]) {
+        let name = &case["name"];
+        let file = |given: &Value, details_version| {
+            let row = PhotoRow {
+                name: text(&given["name"]),
+                backed_up: given["backedUp"].as_bool().unwrap(),
+                details_version,
+                ..nth(1)
+            };
+            let taken = given["taken"]
+                .as_i64()
+                .map_or(json!({"state": "none"}), |at| json!({"state": "utc", "at": at}));
+            valued(row, &details(&json!({ "taken": taken })), None)
+        };
+        let index = empty();
+        index.walk_begins();
+        read(&index, vec![file(&case["was"], 1)]);
+        index.walk_ends();
+        let stands = || {
+            let made = photo_timeline(vec![PhotoSpace { index: index.clone(), own_only: false }], vec![]);
+            made.photos(0, 1).first().map(|photo| photo.clock)
+        };
+        let before = stands();
+        let mut now = file(&case["now"], 2);
+        index.rows(vec![now.row.clone()]).unwrap();
+        assert_eq!(stands(), before, "{name}: before it's read");
+        assert_eq!(before.is_some(), case["waits"].as_bool().unwrap(), "{name}");
+        let on_its_way = asked(&index, vec![now.clone()]);
+        match case["meanwhile"].as_str() {
+            Some("gone") => index.gone(vec![photo_id(1)]).unwrap(),
+            Some("again") => {
+                now = file(&case["last"], 3);
+                index.rows(vec![now.row.clone()]).unwrap();
+                assert_eq!(stands(), before, "{name}: before that is read");
+            }
+            _ => {}
+        }
+        let left = stands();
+        index.opened(on_its_way).unwrap();
+        if !case["meanwhile"].is_null() {
+            assert_eq!(stands(), left, "{name}: what comes too late");
+        }
+        index.opened(asked(&index, vec![now])).unwrap();
+        assert_eq!(json!(stands()), case["ends"], "{name}");
+        assert!(index.progress().settled && index.due(1).is_empty(), "{name}");
+    }
+}
+
+/* Asked for before the walk, read during it, and gone from the tree by then: the walk is what says so. */
+#[test]
+fn a_value_doesn_t_say_that_the_tree_has_the_file() {
+    let index = empty();
+    let there = PhotoRow { has_value: true, ..nth(1) };
+    index.rows(vec![there.clone()]).unwrap();
+    let value = asked(&index, vec![valued(there, &dated(1), None)]);
+    index.walk_begins();
+    index.opened(value).unwrap();
+    index.walk_ends();
+    assert!(drawn(&index).is_empty());
+}
+
+/* An older version put back keeps the details' number: only the version tells it. And the row that is handed over with a value may be a newer one than the index knew. */
+#[test]
+fn a_value_counts_for_the_row_that_asked_for_it() {
+    let index = empty();
+    let has = |version: usize, folder: &str| PhotoRow {
+        version_id: photo_id(version),
+        folder_id: folder.into(),
+        has_value: true,
+        ..nth(1)
+    };
+    index.rows(vec![has(11, OTHER)]).unwrap();
+    let late = asked(&index, vec![valued(has(11, OTHER), &dated(1), None)]);
+    index.rows(vec![has(12, OTHER)]).unwrap();
+    index.opened(late).unwrap();
+    assert_eq!((drawn(&index), due(&index)), (vec![], vec![photo_id(1)]));
+    // Moved: the late one's row still says the folder it was in.
+    let late = asked(&index, vec![valued(has(12, OTHER), &dated(1), None)]);
+    index.rows(vec![has(12, &photo_id(99))]).unwrap();
+    index.opened(late).unwrap();
+    assert_eq!((drawn(&index), due(&index)), (vec![], vec![photo_id(1)]));
+    let newer = asked(&index, vec![valued(has(13, OTHER), &dated(2), None)]);
+    index.opened(newer.clone()).unwrap();
+    index.opened(newer).unwrap();
+    assert_eq!((drawn(&index), due(&index)), (vec![1], vec![]));
+    index.rows(vec![has(13, OTHER)]).unwrap();
+    assert!(due(&index).is_empty(), "read already, before its news came");
 }
 
 #[test]

@@ -292,11 +292,23 @@ pub struct PhotoRow {
     pub has_value: bool,
 }
 
+/// A file whose `photo` value is to be opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PhotoDue {
+    pub id: String,
+    /// Which of its rows asks: given back with the value ([`PhotoValue`]).
+    pub turn: u64,
+}
+
 /// A file [`PhotoIndex::due`] named, with its `photo` value.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PhotoValue {
-    /// As the tree has it now, which may be more than the index knew when it asked.
+    /// The one it was named with. The index heard of the file since (it changed, or it is gone): then the value
+    /// says of what it was, and is dropped.
+    pub turn: u64,
+    /// As the tree has it now, read after it was named: that may be more than the index knew when it asked.
     pub row: PhotoRow,
     /// The stored object of its version.
     pub object_id: String,
@@ -344,6 +356,15 @@ pub struct PhotoHalves {
     pub behind: PhotoFileRef,
 }
 
+/* What of a file's place in the tree says whether it's in the timeline. */
+#[derive(Clone, Copy)]
+struct Standing {
+    folder: Id,
+    /* A camera's own format, which is a photo without a date too. */
+    camera: bool,
+    backed_up: bool,
+}
+
 /* A file as the tree last had it. */
 struct Row {
     id: Id,
@@ -352,12 +373,14 @@ struct Row {
     video: bool,
     changed_at: i64,
     thumbnail: bool,
-    folder: Id,
     /* Its name before the ending, in lower case. */
     stem: Box<str>,
-    /* A camera's own format, which is a photo without a date too. */
-    camera: bool,
-    backed_up: bool,
+    now: Standing,
+    /* As it stood when its entry was made, which is drawn until the new value is read; `None` for one kept
+     * from an earlier start that the tree has changed since: that stays as it was kept. */
+    drawn: Option<Standing>,
+    /* Which handing over it came with (`Inner::turn`). */
+    turn: u64,
     /* Asked for without its key: not again in this run. */
     asked: bool,
     /* The walk it was last handed over in. */
@@ -392,10 +415,14 @@ impl Row {
             video,
             changed_at: row.changed_at,
             thumbnail: row.thumbnail,
-            folder: id_of(&row.folder_id, "folder id")?,
             stem: split_name(&row.name).0.to_lowercase().into(),
-            camera: is_cameras(&row.name, &mime),
-            backed_up: row.backed_up,
+            now: Standing {
+                folder: id_of(&row.folder_id, "folder id")?,
+                camera: is_cameras(&row.name, &mime),
+                backed_up: row.backed_up,
+            },
+            drawn: None,
+            turn: 0,
             asked: false,
             walk,
         };
@@ -417,6 +444,8 @@ struct Inner {
     rows: HashMap<Id, Row>,
     /* Those, by when they were changed. */
     due: BTreeSet<(i64, Id)>,
+    /* The last row's that was handed over: no two have one. */
+    turn: u64,
     revision: u64,
     /* What is shown was worked out since the last change. */
     judged: bool,
@@ -469,23 +498,35 @@ impl Inner {
         if let Some(before) = self.rows.get(&id) {
             self.due.remove(&(before.changed_at, id));
             row.asked = before.asked && before.version == row.version && before.details == row.details;
+            row.drawn = before.drawn;
         }
-        if !self.slots.get(&id).is_some_and(|slot| row.made(&self.table[*slot])) {
-            if has_value {
-                // Drawn as it was until it's read; one never seen comes then.
-                self.due.insert((row.changed_at, id));
-            } else {
-                self.put(entry_of(&row, row.details, None));
-            }
+        if self.slots.get(&id).is_some_and(|slot| row.made(&self.table[*slot])) {
+            row.drawn = Some(row.now);
+        } else if has_value {
+            // Drawn as it was until it's read; one never seen comes then.
+            self.due.insert((row.changed_at, id));
+        } else {
+            row.drawn = Some(row.now);
+            self.put(entry_of(&row, row.details, None));
         }
-        self.rows.insert(id, row);
+        self.keep(row);
+    }
+
+    fn keep(&mut self, mut row: Row) {
+        self.turn += 1;
+        row.turn = self.turn;
+        self.rows.insert(row.id, row);
         self.judged = false;
     }
 
-    fn opened(&mut self, mut row: Row, said: Option<OpenedPhoto>) {
-        if let Some(before) = self.rows.get(&row.id) {
-            self.due.remove(&(before.changed_at, row.id));
-        }
+    /* What the value of the row of `turn` says; nothing where another was handed over since, or it's gone. */
+    fn opened(&mut self, id: Id, turn: u64, row: Option<Row>, said: Option<OpenedPhoto>) {
+        let Some(before) = self.rows.get(&id).filter(|before| before.turn == turn) else { return };
+        // No picture any more: its news is on its way.
+        let Some(mut row) = row else { return self.lose(&id) };
+        self.due.remove(&(before.changed_at, id));
+        row.walk = before.walk;
+        row.drawn = Some(row.now);
         row.asked = said.is_none();
         let entry = match &said {
             // No details have the number 0: the next start asks again.
@@ -494,40 +535,42 @@ impl Inner {
             Some(_) => entry_of(&row, row.details, None),
         };
         self.put(entry);
-        self.rows.insert(row.id, row);
+        self.keep(row);
     }
 
     /*
      * Which photos are in the timeline, as the tree now has them. Of a Live Photo's two files, and of a RAW
      * and its JPEG, the picture every app can show stands for both, where both are in one folder: the same
-     * id in another folder is no pair. One whose row isn't here yet stays as it was kept.
+     * id in another folder is no pair. One whose row isn't here yet stays as it was kept, and one that is still
+     * to be read again as it stood when it was read: what the tree says of it now and what its entry says are
+     * of two files.
      */
     fn judge(&mut self) {
         if self.judged {
             return;
         }
-        let known: Vec<(usize, &Entry, &Row)> = self
+        let known: Vec<(usize, &Entry, Standing)> = self
             .table
             .iter()
             .enumerate()
-            .filter_map(|(slot, entry)| Some((slot, entry, self.rows.get(&entry.id())?)))
+            .filter_map(|(slot, entry)| Some((slot, entry, self.rows.get(&entry.id())?.drawn?)))
             .collect();
         let pictures: HashSet<(u8, Id, Id)> = known
             .iter()
             .filter(|(_, entry, _)| is_picture(entry))
-            .map(|(_, entry, row)| (entry.role(), row.folder, entry.pair()))
+            .map(|(_, entry, stood)| (entry.role(), stood.folder, entry.pair()))
             .collect();
-        let shown = |entry: &Entry, row: &Row| {
+        let shown = |entry: &Entry, stood: &Standing| {
             let hidden = match entry.role() {
-                LIVE_VIDEO => pictures.contains(&(LIVE_STILL, row.folder, entry.pair())),
-                RAW => pictures.contains(&(RAW_JPEG, row.folder, entry.pair())),
+                LIVE_VIDEO => pictures.contains(&(LIVE_STILL, stood.folder, entry.pair())),
+                RAW => pictures.contains(&(RAW_JPEG, stood.folder, entry.pair())),
                 _ => false,
             };
-            !hidden && (entry.is_video() || entry.is_dated() || row.backed_up || row.camera)
+            !hidden && (entry.is_video() || entry.is_dated() || stood.backed_up || stood.camera)
         };
         let turned: Vec<usize> = known
             .iter()
-            .filter(|(_, entry, row)| shown(entry, row) != (entry.marks() & SHOWN != 0))
+            .filter(|(_, entry, stood)| shown(entry, stood) != (entry.marks() & SHOWN != 0))
             .map(|(slot, _, _)| *slot)
             .collect();
         if !turned.is_empty() {
@@ -573,7 +616,7 @@ impl Inner {
         let own = self.rows.get(id)?;
         let (mut pictures, mut behind): (Vec<_>, Vec<_>) = of_pair
             .into_iter()
-            .filter(|(_, row)| row.folder == own.folder)
+            .filter(|(_, row)| row.now.folder == own.now.folder)
             .partition(|(entry, _)| is_picture(entry));
         if !self.whole || !self.due.is_empty() || pictures.len() > 1 || behind.len() > 1 {
             // Names are one where only their case tells them apart: then neither says whose it is.
@@ -706,8 +749,11 @@ impl PhotoIndex {
     }
 
     /// The whole tree follows, every file of it ([`PhotoIndex::rows`]), up to [`PhotoIndex::walk_ends`].
+    /// Until then the index isn't settled, as at the start: what the tree has now isn't known yet.
     pub fn walk_begins(&self) {
-        self.inner().walk += 1;
+        let mut inner = self.inner();
+        inner.walk += 1;
+        inner.whole = false;
     }
 
     /// The whole tree was handed over: what it didn't have goes from the index. Never after a walk that
@@ -726,27 +772,28 @@ impl PhotoIndex {
 
     /// The next files whose `photo` value is to be opened ([`PhotoIndex::opened`]), the newest first, at
     /// most `limit`. One that is no longer in the tree is [`PhotoIndex::gone`].
-    pub fn due(&self, limit: u32) -> Vec<String> {
-        self.inner().due.iter().rev().take(limit as usize).map(|(_, id)| id_text(id)).collect()
+    pub fn due(&self, limit: u32) -> Vec<PhotoDue> {
+        let inner = self.inner();
+        let next = inner.due.iter().rev().take(limit as usize);
+        next.map(|(_, id)| PhotoDue { id: id_text(id), turn: inner.rows[id].turn }).collect()
     }
 
     /// What the values of these say. A value of somebody else's counts like one's own, but for being in
-    /// Yours; one that doesn't open leaves the photo at the day its file was changed.
+    /// Yours; one that doesn't open leaves the photo at the day its file was changed. One that was overtaken
+    /// while it was read changes nothing, and the file is named again where it's still there.
     pub fn opened(&self, values: Vec<PhotoValue>) -> CoreResult<()> {
         // The ciphers first, with nobody kept waiting.
         let mut said = Vec::with_capacity(values.len());
-        for PhotoValue { row, object_id, value, content_key } in values {
+        for PhotoValue { turn, row, object_id, value, content_key } in values {
             let ctx = PhotoContext { workspace_id: self.workspace_id.clone(), object_id };
             let opened =
                 content_key.map(|key| photo_open_tagged(&value, &key, &ctx, &self.tag_key)).transpose()?;
-            said.push((row, opened));
+            said.push((turn, row, opened));
         }
         let mut inner = self.inner();
-        for (row, opened) in said {
-            match Row::of(&row, inner.walk)? {
-                (_, Some(row)) => inner.opened(row, opened),
-                (id, None) => inner.lose(&id),
-            }
+        for (turn, row, opened) in said {
+            let (id, row) = Row::of(&row, inner.walk)?;
+            inner.opened(id, turn, row, opened);
         }
         Ok(())
     }
@@ -788,6 +835,34 @@ impl PhotoIndex {
         }
         Ok(found)
     }
+}
+
+/// What an index's bytes say, before they are sealed: for the fuzz crate, which holds the web's reader to it.
+#[cfg(feature = "fuzzing")]
+pub(crate) fn read_for_fuzzing(body: &[u8]) -> Option<serde_json::Value> {
+    let (entries, earlier_keys) = unpack(body)?;
+    let table = Inner::holding(entries)?.table;
+    let again = unpack(&pack(&table, earlier_keys)).expect("what was read packs");
+    assert!(again.0 == *table && again.1 == earlier_keys, "packed, it reads the same");
+    let photos: Vec<_> = table
+        .iter()
+        .map(|entry| {
+            let role = (LIVE_STILL..=RAW_JPEG).contains(&entry.role()).then(|| entry.role());
+            json!({
+                "id": id_text(&entry.id()),
+                "versionId": id_text(&entry.version()),
+                "detailsVersion": entry.details(),
+                "video": entry.is_video(),
+                "marks": entry.marks(),
+                "local": entry.is_local(),
+                "dated": entry.is_dated(),
+                "at": entry.time(),
+                "lengthMs": entry.length_ms(),
+                "pair": role.map(|role| json!([role, id_text(&entry.pair())])),
+            })
+        })
+        .collect();
+    Some(json!({ "earlierKeys": earlier_keys, "photos": photos }))
 }
 
 #[cfg(test)]

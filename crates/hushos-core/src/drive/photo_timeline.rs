@@ -94,12 +94,17 @@ fn month_of(day: i64) -> (i32, u8) {
 
 /// The photos of `spaces` in order. A photo stands at what the camera's clock said where it was taken; at
 /// what this phone's clock said then, where only the moment itself is known. `zone`: this phone's, by the
-/// moments its clock was changed, the earliest first.
+/// moments its clock was changed. Before the first of them it is the part without one's, or UTC.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn photo_timeline(spaces: Vec<PhotoSpace>, zone: Vec<PhotoZone>) -> Arc<PhotoTimeline> {
+    let ahead = |part: &PhotoZone| i64::from(part.offset_minutes) * MINUTE;
+    let first = zone.iter().find(|part| part.from.is_none()).map_or(0, ahead);
+    let mut changes: Vec<(i64, i64)> =
+        zone.iter().filter_map(|part| Some((part.from?, ahead(part)))).collect();
+    changes.sort_by_key(|(from, _)| *from);
     let offset = |at: i64| {
-        let after = zone.partition_point(|part| part.from.is_none_or(|from| from <= at));
-        zone.get(after.saturating_sub(1)).map_or(0, |part| i64::from(part.offset_minutes) * MINUTE)
+        let passed = changes.partition_point(|(from, _)| *from <= at);
+        changes[..passed].last().map_or(first, |(_, ahead)| *ahead)
     };
     let tables: Vec<Arc<Vec<Entry>>> = spaces.iter().map(|space| space.index.shown_now()).collect();
     let mut order = Vec::new();
@@ -134,7 +139,7 @@ impl PhotoTimeline {
     /* As many as there are from `first` on. */
     fn some(&self, first: u32, count: u32) -> &[Placed] {
         let first = self.order.len().min(first as usize);
-        let end = self.order.len().min(first + count as usize);
+        let end = self.order.len().min(first.saturating_add(count as usize));
         &self.order[first..end]
     }
 }

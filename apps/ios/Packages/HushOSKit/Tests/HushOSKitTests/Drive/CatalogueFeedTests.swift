@@ -2,6 +2,7 @@ import Foundation
 import HushOSClient
 import HushOSCore
 import SQLite3
+import os
 import Testing
 @testable import HushOSKit
 
@@ -2260,6 +2261,240 @@ extension OnFakeDrive {
         #expect((disk.document("workspace:\(server.session.userId)") != nil) == letsGoFirst)
     }
 
+    /* What the server says of an item that is gone, and of every item in a drive it refuses. */
+    private static var itemGone: (Int, Any) { (404, ["message": "This item no longer exists.", "code": "not-found"]) }
+    private struct Unexpected: Error {}
+
+    /*
+     * The server says of every item in a drive it refuses that it no longer exists, while the system asks for one, lists a
+     * folder, or sends what was changed in it. Fails if any of these is answered with the item or its folder being gone, as
+     * the system then lets go of it, or takes what was asked for done.
+     */
+    @Test(arguments: ["feed", "workspace", "no key"]) func whatIsInARefusedDriveIsNotCalledGone(refusedBy: String) async throws {
+        let drive = try await openable()
+        let server = drive.feed.drive
+        // Each by a vault that still holds the workspace, as each hears the refusal first.
+        func answer<T>(_ ask: (Vault) async throws -> T) async throws -> Error? {
+            answers(drive, refusedBy: nil)
+            let vault = try await launched(drive)
+            _ = try await vault.listChildren(of: server.a)
+            answers(drive, refusedBy: refusedBy)
+            let refusing = server.intercept
+            server.intercept = { method, parts, body in parts.last == "workspace" ? try refusing?(method, parts, body) : Self.itemGone }
+            do { _ = try await ask(vault) } catch { return error }
+            return nil
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("new-\(UUID().uuidString).txt")
+        try Data("New".utf8).write(to: file)
+        let contents = DiskContents(file: file, mime: nil, thumbnail: nil)
+        let said = [
+            try await answer { try await $0.list(server.a) },
+            try await answer { try await $0.placeFromDisk(server.f, in: server.b, name: "Mine.txt") },
+            try await answer { try await $0.addFromDisk("one", contents, name: "New.txt", in: server.a) },
+            try await answer { try await $0.addFolderFromDisk("two", name: "New", in: server.a) },
+            try await answer { try await $0.saveFromDisk(server.f, contents, base: "older", name: "f.txt", in: server.a) },
+            try await answer { try await $0.trashFromDisk(server.f, withContents: true) },
+            // As the extension passes them on (`FileProviderExtension.said`).
+            try await answer { vault in
+                do { _ = try await vault.listChildren(of: server.a) } catch { throw await vault.verdict(of: error, on: server.a) }
+            },
+            try await answer { vault in
+                do { _ = try await vault.listChildren(of: server.root) } catch { throw await vault.verdict(of: error, on: nil) }
+            },
+        ]
+        for (number, answer) in said.enumerated() {
+            guard let error = answer else { Issue.record("\(number): answered as if the drive were served"); continue }
+            #expect(!(error is DiskFolderGone) && !DiskSaver<Vault>.gone(error), "\(number)")
+        }
+        #expect(server.nodes[server.f]?.trashedAt == nil)
+    }
+
+    /*
+     * The drive is refused for a moment and served again, which is when the system asks for everything. Fails if the answer from
+     * before counts for a folder that is there, if one said twice counts though the drive was refused in between, or if a folder
+     * that is gone is never said to be.
+     */
+    @Test func anItemIsGoneOnlyWhenAServedDriveSaysSoAgain() async throws {
+        let drive = try await openable()
+        answers(drive, refusedBy: nil)
+        let (feed, server) = (drive.feed, drive.feed.drive)
+        let vault = try await launched(drive)
+        _ = try await vault.listChildren(of: server.a)
+        // Nothing new of the file in the feed, so only its folder's answer says anything of it.
+        feed.hide([server.f])
+        let served = server.intercept
+        let left = OSAllocatedUnfairLock(initialState: 0)
+        server.intercept = { method, parts, body in
+            guard parts.last == "children", left.withLock({ $0 -= 1; return $0 >= 0 }) else { return try served?(method, parts, body) }
+            return Self.itemGone
+        }
+        for ask in [{ try await vault.list(server.a) == nil }, { try await vault.now(server.f) == nil }] as [() async throws -> Bool] {
+            left.withLock { $0 = 1 }
+            #expect(try await ask() == false)
+            #expect(left.withLock { $0 } < 0)
+        }
+
+        left.withLock { $0 = 2 }
+        let held = feed.hold(answerTo: "children")
+        let asking = Task { try await vault.list(server.a) == nil }
+        await held.arrived()
+        feed.refusal = 404
+        await #expect(throws: DriveAPIError.self) { _ = try await vault.ownChanges(server.workspace, since: 0) }
+        feed.refusal = nil
+        held.release()
+        await #expect(throws: DriveAPIError.self) { _ = try await asking.value }
+
+        left.withLock { $0 = 2 }
+        #expect(try await vault.list(server.a) == nil)
+    }
+
+    /*
+     * A folder is said to be gone twice, and what else is known makes that say nothing: the account has another drive by then,
+     * another process hears the drive refused, the server refuses it from the second question on, how often one did can't be
+     * read, or the session ends, before the second question, while it is out or after it. Fails if the folder is taken for gone all the same, or if a session that ended asks anything more.
+     */
+    @Test(arguments: ["another drive", "refused elsewhere", "refused at last", "unread count", "ended at first", "ended at last", "ended after"])
+    func twiceSaidIsNotAlwaysGone(meanwhile: String) async throws {
+        let drive = try await openable()
+        answers(drive, refusedBy: nil)
+        let (server, account) = (drive.feed.drive, CopyEpoch())
+        let vault = try await launched(drive, account: account)
+        _ = try await vault.listChildren(of: server.a)
+        if meanwhile == "unread count" {
+            try #require(Mirror(url: drive.file)).putDocument("drive-refusals", Data("?".utf8), gate: TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch()))
+        }
+        let feed = drive.feed
+        let held = meanwhile == "ended after" ? feed.hold(request: feed.asked.count + 2) : nil
+        let (served, file, asked) = (server.intercept, drive.file, HookLog<String>())
+        let (own, saved) = (server.workspace, "workspace:\(server.session.userId)")
+        server.intercept = { method, parts, body in
+            asked.add(parts.last ?? "")
+            if parts.last == "workspace", meanwhile == "another drive" {
+                var other = try #require(try served?(method, parts, body)?.1 as? [String: Any])
+                other["workspaceId"] = "another"
+                return (200, other)
+            }
+            guard parts.last == "children" else { return try served?(method, parts, body) }
+            let last = asked.all.filter { $0 == "children" }.count == 2
+            if meanwhile == "refused at last", last { feed.refusal = 404 }
+            if meanwhile == "refused elsewhere", last { #expect(Mirror(url: file)?.forgetDrive(own, document: saved) == true) }
+            if meanwhile == (last ? "ended at last" : "ended at first") { TemporaryCopies.endAccount(account) }
+            return Self.itemGone
+        }
+        let asking = Task { try await vault.list(server.a) }
+        if let held {
+            await held.arrived()
+            TemporaryCopies.endAccount(account)
+            held.release()
+        }
+        await #expect(throws: (any Error).self) { _ = try await asking.value }
+        if meanwhile == "ended at first" { #expect(asked.all == ["children"]) }
+        if meanwhile == "ended at last" { #expect(asked.all == ["children", "workspace", "children"]) }
+    }
+
+    /*
+     * A folder is said to be gone, and the workspace asked for then is refused. Fails if that isn't heard as any refusal of the
+     * drive is: another question under way would take what it is told for true, and the next start without a network would show
+     * the drive.
+     */
+    @Test(arguments: ["workspace", "no key"]) func aRefusalHeardWhileMakingSureCounts(refusedBy: String) async throws {
+        let drive = try await openable()
+        answers(drive, refusedBy: nil)
+        let server = drive.feed.drive
+        let vault = try await launched(drive)
+        _ = try await vault.listChildren(of: server.a)
+        let disk = try #require(Mirror(url: drive.file))
+        let before = await vault.driveRefusals
+        answers(drive, refusedBy: refusedBy)
+        let refusing = server.intercept
+        server.intercept = { method, parts, body in parts.last == "children" ? Self.itemGone : try refusing?(method, parts, body) }
+        await #expect(throws: DriveAPIError.self) { _ = try await vault.list(server.a) }
+        #expect(await vault.driveRefusals > before)
+        #expect(disk.workspaces().isEmpty && disk.document("workspace:\(server.session.userId)") == nil)
+    }
+
+    /*
+     * A file deleted on disk, of which the server says that no such file exists. Fails if one that is still there counts as
+     * deleted, since it would be on the server and never on this device again; or if one that is really gone is asked to be
+     * deleted for ever.
+     */
+    @Test func aDeletionIsDoneOnlyWhenTheFileIsGone() async throws {
+        let drive = try await openable()
+        answers(drive, refusedBy: nil)
+        let server = drive.feed.drive
+        let vault = try await launched(drive)
+        for folder in [server.a, server.b] { _ = try await vault.listChildren(of: folder) }
+        let other = try await launched(drive)
+        for folder in [server.root, server.b] { _ = try await other.listChildren(of: folder) }
+        try await other.trash(server.g)
+        let served = server.intercept
+        server.intercept = { method, parts, body in method == "POST" && parts.last == "trash" ? Self.itemGone : try served?(method, parts, body) }
+        do {
+            try await vault.trashFromDisk(server.f, withContents: true)
+            Issue.record("said to be deleted")
+        } catch { #expect(!DiskSaver<Vault>.gone(error)) }
+        try await vault.trashFromDisk(server.g, withContents: true)
+    }
+
+    /*
+     * An extension that just started knows only the folder a file was last in. Another device moved the file since, or that
+     * folder's listing leaves it out. Fails if the system hears that the file is gone, which takes it off the disk, or if it
+     * never hears so of one that is in the trash.
+     */
+    @Test func aFileMissingFromItsLastFolderIsntGone() async throws {
+        let drive = try await openable()
+        answers(drive, refusedBy: nil)
+        let server = drive.feed.drive
+        // As the extension answers for one item, by a process that has met nothing yet.
+        func gone(lastIn folder: String) async throws -> Bool {
+            let vault = try await launched(drive)
+            await vault.rememberParent(server.f, parent: folder)
+            do { _ = try await vault.resolve(server.f) } catch { return DiskSaver<Vault>.gone(await vault.verdict(of: error, on: server.f)) }
+            throw Unexpected()
+        }
+        #expect(try await !gone(lastIn: server.root))
+        // The listing leaves it out, and the feed says it is in there.
+        server.trashed.insert(server.f)
+        #expect(try await !gone(lastIn: server.a))
+        drive.feed.trash(server.f, at: 9)
+        #expect(try await gone(lastIn: server.a))
+    }
+
+    /*
+     * A file changed, and its folder can't be listed, twice, while the change feed answers in between. Fails if anything but
+     * the server's own word that the folder is gone takes the file out of the location: the feed has moved on by then, so it
+     * would stay away. Or if that word, said twice, never does, as the location would ask for ever.
+     */
+    @Test(arguments: ["gone", "refused", "no words", "other words", "busy", "no answer"]) func onlyTheServersWordTakesAFileFromTheLocation(_ answer: String) async throws {
+        let drive = try await openable()
+        answers(drive, refusedBy: nil)
+        let (feed, server) = (drive.feed, drive.feed.drive)
+        let vault = try await launched(drive)
+        let served = server.intercept
+        server.intercept = { method, parts, body in
+            guard parts.last == "children", parts.contains(server.a) else { return try served?(method, parts, body) }
+            switch answer {
+            case "no words": return (404, ["error": "nothing here"])
+            case "other words": return (404, ["message": "Not found.", "code": "not-found"])
+            case "busy": return (503, ["message": "Busy."])
+            case "no answer": throw URLError(.networkConnectionLost)
+            case "refused": feed.refusal = 404
+            default: break
+            }
+            return Self.itemGone
+        }
+        for time in 1 ... 3 {
+            feed.refusal = nil
+            let changes = try? await vault.changes(since: 0)
+            if answer == "gone", time > 1 { #expect(changes?.deleted.contains(server.f) == true) } else { #expect(changes == nil, "\(time)") }
+            if answer == "gone", time == 2 { return }
+        }
+        feed.refusal = nil
+        server.intercept = served
+        let changes = try #require(try await vault.changes(since: 0))
+        #expect(changes.updated.contains { $0.id == server.f } && !changes.deleted.contains(server.f))
+    }
+
     /* How the server answers for the drive from here on: whole, or refusing it as `refusedBy` says. */
     func answers(_ drive: Granted, refusedBy: String?) {
         drive.feed.refusal = refusedBy == "feed" ? 404 : nil
@@ -2521,7 +2756,7 @@ final class FeedServer: @unchecked Sendable {
     }
 }
 
-final class FeedServerProtocol: URLProtocol {
+class FeedServerProtocol: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 

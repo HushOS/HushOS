@@ -71,6 +71,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "video_info"
+path = "fuzz_targets/video_info.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "canonical"
 path = "fuzz_targets/canonical.rs"
 test = false
@@ -150,6 +157,13 @@ bench = false
 [[bin]]
 name = "photo"
 path = "fuzz_targets/photo.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "photo_index"
+path = "fuzz_targets/photo_index.rs"
 test = false
 doc = false
 bench = false

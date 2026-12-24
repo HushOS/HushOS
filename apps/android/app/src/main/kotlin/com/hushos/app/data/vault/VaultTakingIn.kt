@@ -69,18 +69,27 @@ data class WaitingFile internal constructor(internal val file: WaitingPage.File,
 }
 
 /* A file a link brought, as its record says it: `name` is what its sender typed, and proves nothing. */
-data class SentBy(val name: String?) {
-    val words: String get() = name?.let { it + BY_LINK } ?: "Someone with the link"
+data class SentBy(val name: String?, /* Nobody sent this one: a tool made it from one somebody sent. */ val made: Boolean = false) {
+    /* Whom Info names: who added it, or where what it was made from is from. */
+    val words: String get() = name?.let { it + BY_LINK } ?: if (made) "A link" else "Someone with the link"
+    /* The same on a line of its own, where nothing else says which of the two it is. */
+    val line: String get() = if (made) "From ${if (name == null) "a link" else words}" else words
 
     companion object {
         /* What says that nobody checked the name: never cut off (SentLine). */
         const val BY_LINK = ", by link"
         internal const val LINK = "sent-link"
         internal const val NAME = "sent-name"
+        internal const val MADE = "sent-made"
 
         /* Whoever may change the file could have written anything there. */
-        fun of(attributes: Map<String, String>): SentBy? = if (attributes[LINK].isNullOrEmpty()) null else typed(attributes[NAME])
-        fun typed(name: String?) = SentBy(name?.let(::shownName))
+        fun of(attributes: Map<String, String>): SentBy? =
+            if (attributes[LINK].isNullOrEmpty()) null else typed(attributes[NAME], attributes[MADE] != null)
+        fun typed(name: String?, made: Boolean = false) = SentBy(name?.let(::shownName), made)
+
+        /* What a file made from this one says of the link too, as it is written; empty where it came through none. */
+        fun carried(attributes: Map<String, String>): Map<String, String> =
+            if (attributes[LINK].isNullOrEmpty()) emptyMap() else attributes.filterKeys { it == LINK || it == NAME }
     }
 }
 

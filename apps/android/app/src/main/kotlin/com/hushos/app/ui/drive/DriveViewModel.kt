@@ -168,8 +168,9 @@ internal object StartHooks {
 /*
  * `read`: called once the person closes it (OK, Undo, a swipe), for a notice kept on disk until it is read.
  * `whole`: every line of it shows, however long its names, as on iPhone: it stays until it is read.
+ * `counts`: it says how many, so the same words again are about others, and are shown too.
  */
-data class Notice(val id: Long, val text: String, val undo: (() -> Unit)? = null, val action: String = "Undo", val whole: Boolean = false, val read: (() -> Unit)? = null)
+data class Notice(val id: Long, val text: String, val undo: (() -> Unit)? = null, val action: String = "Undo", val whole: Boolean = false, val counts: Boolean = false, val read: (() -> Unit)? = null)
 
 /* A transfer in flight or just finished, with its own bar, as the web's panel shows them. */
 data class TransferItem(
@@ -318,7 +319,7 @@ data class DriveState(
     /* A Markdown file open in the app's own viewer (MarkdownViewer), over every screen. */
     val reading: Reading? = null,
     /* A kept copy older than its file is now that only another app can show: asked about before it goes there. */
-    val olderAsk: Reading? = null,
+    val olderAsk: Offline.Entry? = null,
     /* A zip open as its list (ArchiveScreen), over every screen: never decrypted to a file, nor handed to another app. */
     val archive: ArchiveSubject? = null,
     /* Images and PDFs open in the app's own viewer (ImageViewer), paged through the list they were opened from. */
@@ -603,7 +604,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
     override fun walkSoon() = com.hushos.app.data.FamilyWalkWork.soon(context)
     override fun notice(text: String, untilRead: Boolean) = if (untilRead) notifyUntilRead(text) else notify(text)
-    override fun noticeUntilRead(text: String, read: () -> Unit) = notifyUntilRead(text, read)
+    override fun noticeUntilRead(text: String, read: () -> Unit) = notifyUntilRead(text, read = read)
     override fun accountChanged() { forgetPlan(); refreshAccount(); refreshStorage() }
     override fun accountChangedFor(change: com.hushos.app.data.trust.AccountChange) { contactStep = ContactStep.Changed(change) }
     private val thumbnailTasks = HashSet<String>()
@@ -2441,7 +2442,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         refreshOffline()
         val untold = removed.filter { (_, item, share) -> item !in endedTold && share !in endedTold }
         endedTold = endedTold + removed.flatMap { listOfNotNull(it.second, it.third) }
-        if (untold.isNotEmpty()) notifyUntilRead(if (untold.size == 1) "“${untold[0].first}” is no longer shared with you, so this phone removed it." else "${untold.size} items are no longer shared with you, so this phone removed them.")
+        if (untold.isNotEmpty()) notifyUntilRead(if (untold.size == 1) "“${untold[0].first}” is no longer shared with you, so this phone removed it." else "${untold.size} items are no longer shared with you, so this phone removed them.", counts = true)
         closeRemovedReading()
     }
 
@@ -4482,9 +4483,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Open in another app, from a file's menu in a list: its copy, to whichever app Android picks. */
     fun openInAnotherApp(item: Opened) {
         viewModelScope.launch {
-            // Ahead of the fetch, as the row has it; as it goes, it is asked about again where it is another by then.
-            if (!addLinks.mayLeave(listOf(newest(item).leaving()), com.hushos.app.ui.sharing.RunAsk.Way.OPEN)) return@launch
-            downloadOpened(item)?.let { (uri, _, file) -> com.hushos.app.ui.openElsewhere(context, uri, file, this@DriveViewModel) }
+            downloadOpened(item, way = com.hushos.app.ui.sharing.RunAsk.Way.OPEN)?.let { (uri, _, file) -> com.hushos.app.ui.openElsewhere(context, uri, file, this@DriveViewModel) }
         }
     }
 
@@ -4557,14 +4556,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private suspend fun showOlder(entry: Offline.Entry, item: Opened, usual: () -> Unit) {
         older = item to usual
         if (showKeptArchive(entry, older = true) || showKeptViewer(entry, listOf(entry), older = true)) return
-        val uri = handOn(entry) ?: return
-        val reading = Reading(uri, leaving(entry), entry.workspaceId, older = true)
+        val file = leaving(entry)
         val markdown = com.hushos.app.data.editor.MarkdownDocument
-        // Another app's page can't say what it shows, so it is said before the copy goes there.
-        if (markdown.handles(reading.name, reading.mime) && (entry.size ?: Long.MAX_VALUE) <= markdown.LIMIT) _state.update { it.copy(reading = reading) }
-        else _state.update { it.copy(olderAsk = reading) }
+        // Another app's page can't say what it shows, so it is said before a copy is made to go there.
+        if (!markdown.handles(file.name, file.mime) || (entry.size ?: Long.MAX_VALUE) > markdown.LIMIT) return _state.update { it.copy(olderAsk = entry) }
+        val uri = handOn(entry, null) ?: return
+        _state.update { it.copy(reading = Reading(uri, file, entry.workspaceId, older = true)) }
     }
     fun closeOlderAsk() = _state.update { it.copy(olderAsk = null) }
+    fun openOlder(entry: Offline.Entry) {
+        closeOlderAsk()
+        viewModelScope.launch { handOn(entry, com.hushos.app.ui.sharing.RunAsk.Way.OPEN)?.let { com.hushos.app.ui.openElsewhere(context, it, leaving(entry), this@DriveViewModel) } }
+    }
 
     /* Back online: the file as it is now takes the older copy's place, unless that was closed meanwhile. */
     private suspend fun showNewest() {
@@ -4590,7 +4593,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun openKept(entry: Offline.Entry, among: List<Offline.Entry>) {
         if (!Offline.isHere(context, entry) || showKeptArchive(entry) || showKeptViewer(entry, among)) return
         viewModelScope.launch {
-            handOn(entry)?.let { com.hushos.app.ui.openWith(context, it, leaving(entry), this@DriveViewModel, entry.workspaceId) }
+            val way = if (com.hushos.app.ui.readsHere(leaving(entry), entry.size)) null else com.hushos.app.ui.sharing.RunAsk.Way.OPEN
+            handOn(entry, way)?.let { com.hushos.app.ui.openWith(context, it, leaving(entry), this@DriveViewModel, entry.workspaceId) }
         }
     }
 
@@ -5408,25 +5412,27 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /*
      * A kept file for another app, as a file it can read (Vault.openedCopy). Only while it may still leave (Vault.keptMayLeave:
      * its folder not proven a family's, let go of or purged since), asked again once its copy is made; refused in the family's
-     * words otherwise. Null, and said, when nothing is handed on.
+     * words otherwise. Null, and said, when nothing is handed on. `way`: how it leaves HushOS, asked about first where it should
+     * be, so that nothing readable is made of a file that stays (null: HushOS shows the copy itself).
      */
-    suspend fun handOn(entry: Offline.Entry): Uri? {
+    suspend fun handOn(entry: Offline.Entry, way: com.hushos.app.ui.sharing.RunAsk.Way?, file: Leaving = leaving(entry)): Uri? {
         val vault = vault ?: return null
+        if (way != null && !addLinks.mayLeave(listOf(file), way)) return null
         fun mayLeave() = vault.keptMayLeave(entry.workspaceId, entry.id)
         val copy = if (!mayLeave()) null else withContext(Dispatchers.IO) { com.hushos.app.data.transfers.attempt { vault.openedCopy(entry) } }
-        val file = copy?.getOrNull()
+        val made = copy?.getOrNull()
         if (this.vault !== vault) return null
-        if (file == null || !mayLeave()) {
+        if (made == null || !mayLeave()) {
             notify(if (mayLeave()) "Couldn’t open “${entry.name}”. ${(copy?.exceptionOrNull() as? com.hushos.app.data.drive.PhoneFull)?.message ?: "Try again."}" else com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
             return null
         }
-        return FileProvider.getUriForFile(context, "${context.packageName}.shared", file)
+        return FileProvider.getUriForFile(context, "${context.packageName}.shared", made)
     }
 
     /* The kept copy a viewer page or an archive shows, to another app (Send a copy): asked about first where it should be, and only while it may still leave and is still kept as it goes. */
     fun sendKept(entry: Offline.Entry) {
         viewModelScope.launch {
-            val uri = handOn(entry) ?: return@launch
+            val uri = handOn(entry, com.hushos.app.ui.sharing.RunAsk.Way.SEND) ?: return@launch
             com.hushos.app.ui.sendFiles(context, listOf(uri to leaving(entry)), this@DriveViewModel) {
                 (vault?.keptMayLeave(entry.workspaceId, entry.id) == true && Offline.isHere(context, entry)).also { if (!it) notify(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN) }
             }
@@ -5464,7 +5470,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* A notice that stays until it is read: something left the phone without being asked to. OK closes it; the next waits. */
-    fun notifyUntilRead(text: String, read: (() -> Unit)? = null) = notices.untilRead(Notice(System.nanoTime(), text, {}, "OK", whole = true, read))
+    fun notifyUntilRead(text: String, counts: Boolean = false, read: (() -> Unit)? = null) = notices.untilRead(Notice(System.nanoTime(), text, {}, "OK", whole = true, counts, read))
 
     fun dismissNotice(id: Long? = null) = notices.dismiss(id)
 
@@ -6211,12 +6217,19 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private suspend fun uploadNow(file: File, name: String, mime: String?, folder: String, replacing: Opened?): Boolean {
         val ticket = begin("upload", name)
         var reason: String? = null
-        val ok = write(folder, { reason = it }) { vault ->
-            vault.upload(file, name, mime, folder, replacing, vault.makeThumbnail(file, mime)) { fraction -> progress(ticket, fraction) }
+        val pick = Pick(vault)
+        val thumbnail = withContext(Dispatchers.IO) { pick.from?.makeThumbnail(file, name, mime) }
+        // A video's picture can take half a minute: signed out or in again meanwhile, nothing is sent.
+        val ok = current(pick) && write(folder, { reason = it }) { vault ->
+            vault.upload(file, name, mime, folder, replacing, thumbnail) { fraction -> progress(ticket, fraction) }
         }
         if (ok) {
             dropStaged(file)
             finish(ticket)
+        } else if (pick.from != null && !current(pick)) {
+            // Its session's rows are gone (`letGoCopies`): a picked file is the other app's still, a taken one the only copy.
+            drop(ticket)
+            if (file.parentFile?.parentFile == stagedRoot) dropStaged(file) else leaveTaken(file, pick.from)
         } else {
             stagedCopies[ticket] = file
             finish(ticket, failed = true, message = reason, retry = {
@@ -6422,15 +6435,60 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     private suspend fun openNewest(item: Opened) {
-        com.hushos.app.ui.openWith(context, downloadOpened(item, mayBeOlder = false) ?: return, this)
+        com.hushos.app.ui.openWith(context, fetchToOpen(item, mayBeOlder = false) ?: return, this)
     }
+
+    /* A tapped file, or an earlier version of it: fetched and opened (openWith). */
+    suspend fun open(from: Context, tapped: Opened, version: VersionListView? = null) = withItsScreen {
+        fetchToOpen(tapped, version)?.let { com.hushos.app.ui.openWith(from, it, this) }
+    }
+
+    /*
+     * Open in another app, from the viewer. `kept`: the copy its page shows, opened from On this phone. It ends with that viewer:
+     * closed by going elsewhere, its question goes too, and no other viewer is closed for it.
+     */
+    suspend fun openFromViewer(from: Context, item: Opened, kept: com.hushos.app.ui.viewers.KeptCopy?) {
+        val viewer = state.value.viewing?.token ?: return
+        withItsScreen(viewer) { handOverFrom(from, item, kept) }
+    }
+
+    private suspend fun handOverFrom(from: Context, item: Opened, kept: com.hushos.app.ui.viewers.KeptCopy?) {
+        val way = com.hushos.app.ui.sharing.RunAsk.Way.OPEN
+        val (uri, file) = if (kept != null) (handOn(kept.entry, way, kept.leaving) ?: return) to kept.leaving
+        else downloadOpened(item, way = way)?.let { it.uri to it.file } ?: return
+        // Out of the viewer first: with no app for the type, the notice offering Send a copy is drawn beneath it. That ends this
+        // job too, so nothing after it may wait.
+        closeViewer()
+        com.hushos.app.ui.openElsewhere(from, uri, file, this)
+    }
+
+    /*
+     * What a tap began ends with the screen it was tapped on; not while its own question is up, which a turned or unfolded phone still
+     * shows. `viewer`: the one it was tapped in, which it never outlives.
+     */
+    private suspend fun withItsScreen(viewer: Long? = null, work: suspend () -> Unit) {
+        val tap = com.hushos.app.ui.sharing.AddLinksModel.Tap()
+        val job = viewModelScope.launch(tap) { work() }
+        if (viewer != null) viewModelScope.launch { state.first { it.viewing?.token != viewer }; job.cancel() }.let { ends -> job.invokeOnCompletion { ends.cancel() } }
+        try { job.join() } catch (gone: kotlinx.coroutines.CancellationException) {
+            if (!addLinks.asks(tap)) job.cancel()
+            throw gone
+        }
+    }
+
+    /* The copy a tapped file opens from (openWith). */
+    suspend fun fetchToOpen(tapped: Opened, version: VersionListView? = null, mayBeOlder: Boolean = version == null): Fetched? =
+        downloadOpened(tapped, version, mayBeOlder = mayBeOlder, way = com.hushos.app.ui.sharing.RunAsk.Way.OPEN, unlessRead = true)
 
     /*
      * The copy and the row it was made from, which may be newer than the one tapped (a family file another member
      * replaced): its name and type are the ones an app is handed, never the tapped row's. `quiet`: a caller that says itself what
-     * went wrong (Send a copy) gets no offline notice.
+     * went wrong (Send a copy) gets no offline notice. `way`: how it leaves HushOS, asked about first where it should be: once the
+     * version is settled, which is the one fetched then, and before anything readable is made of it; `unlessRead`: one HushOS shows
+     * itself goes nowhere. `stays`: the answer was no.
      */
-    suspend fun downloadOpened(tapped: Opened, version: VersionListView? = null, quiet: Boolean = false, mayBeOlder: Boolean = !quiet && version == null): Fetched? {
+    suspend fun downloadOpened(tapped: Opened, version: VersionListView? = null, quiet: Boolean = false, mayBeOlder: Boolean = !quiet && version == null,
+        way: com.hushos.app.ui.sharing.RunAsk.Way? = null, unlessRead: Boolean = false, stays: () -> Unit = {}): Fetched? {
         // Never the version before one saved here, though a list still shows it.
         var lost: String? = null
         val asked = if (version != null) tapped else io({ lost = it }) { it.asSaved(newest(tapped)) } ?: run {
@@ -6443,7 +6501,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // folder is listed again first (another member may have replaced it); then whichever is newer, the row or what the
         // vault holds, names the version and the path. A retry after "It changed meanwhile" so reads the newer one.
         // One kept sealed is the version asked for, network or not.
-        val kept = if (version == null) withContext(Dispatchers.IO) { currentVault?.keptCopy(asked) } else null
+        var kept = if (version == null) withContext(Dispatchers.IO) { currentVault?.keptCopy(asked) } else null
         val item = if (version != null || kept != null) asked else currentOpened(asked)
         // Keyed by the version itself, so a file replaced elsewhere is fetched again rather than served from an old copy.
         // A family file's copy goes in its family folder's own, which a removal deletes whole (none without one).
@@ -6455,13 +6513,24 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val epoch = opening.familyEpoch(item.node.workspaceId)
         // A received share's goes in its workspace's own (opened/share/<workspace>), which a proof deletes whole.
         val folder = opening.openedCopyFolder(item) ?: return null
-        val file = withContext(Dispatchers.IO) { opening.inPlace(kept) } ?: File(folder, "${item.id}/$versionId/${item.name}")
+        val going = item.leaving(versionId)
+        if (way != null && going.asks) {
+            // An earlier version's size is in its sealed envelope, as the Versions sheet reads it.
+            val size = if (version == null) item.size else versionSizes(item, listOf(version))[version.id]
+            if (!unlessRead || !com.hushos.app.ui.readsHere(going, size)) {
+                if (!addLinks.mayLeave(listOf(going), way)) { stays(); return null }
+                // Removed from this phone while it was asked: fetched then.
+                if (kept != null) kept = withContext(Dispatchers.IO) { opening.keptCopy(item) }
+            }
+        }
+        val held = kept
+        val file = withContext(Dispatchers.IO) { opening.inPlace(held) } ?: File(folder, "${item.id}/$versionId/${item.name}")
         // Opening a file is not a transfer to announce: the row shows a small ring while it comes down.
         _state.update { it.copy(opening = it.opening + (item.id to 0f)) }
         var reason: String? = null
         val ok = try {
-            com.hushos.app.data.drive.OneCopy.at(file) { if (file.exists() && (kept == null || file.length() == kept.size)) true else ioOn(opening, { reason = it }) { vault ->
-                if (vault.copyKept(kept, file, item.node.workspaceId, epoch)) return@ioOn true
+            com.hushos.app.data.drive.OneCopy.at(file) { if (file.exists() && (held == null || file.length() == held.size)) true else ioOn(opening, { reason = it }) { vault ->
+                if (vault.copyKept(held, file, item.node.workspaceId, epoch)) return@ioOn true
                 vault.download(item.id, file, version, expectedVersionId = versionId.takeIf { it != "current" }, workspaceId = item.node.workspaceId, familyEpochAt = epoch) { fraction -> _state.update { it.copy(opening = it.opening + (item.id to fraction)) } }
                 true
             } ?: false }
@@ -6480,7 +6549,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (!ok && !quiet && state.value.unreachable) notify("You’re offline. Files kept on this phone still open.", action = "Show") { _state.update { it.copy(request = "phone", viewing = null) } }
         if (!ok) return null
         // One given in its own place goes under the name it was kept by, which is the one another app sees.
-        val leaving = item.leaving(versionId).let { if (it.name == file.name) it else it.copy(name = file.name, mime = mimeFor(file.name, item.metadata.mime)) }
+        val leaving = going.let { if (it.name == file.name) it else it.copy(name = file.name, mime = mimeFor(file.name, item.metadata.mime)) }
         return Fetched(FileProvider.getUriForFile(context, "${context.packageName}.shared", file), item, leaving)
     }
 

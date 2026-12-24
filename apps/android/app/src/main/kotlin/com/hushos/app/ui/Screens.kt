@@ -132,20 +132,17 @@ import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.trust.SharedByMe
 import kotlinx.coroutines.launch
 
+/*
+ * Whether a file opens in HushOS's own viewers, whatever app claims its type. Markdown does, as on the web and iPhone: Android has
+ * no viewer of its own, and a text editor shows the raw marks. Text, code and tables too (an earlier version, a file behind a
+ * link): few phones have an app for them. Past the web's limit, or of a size nobody knows, it goes to another app.
+ */
+fun readsHere(file: Leaving, size: Long?): Boolean = size != null &&
+    (com.hushos.app.data.editor.MarkdownDocument.let { it.handles(file.name, file.mime) && size <= it.LIMIT } || com.hushos.app.ui.viewers.Reader.takes(file.name, file.mime, size))
+
 /* Opens a decrypted file with whatever app handles its type. */
 fun openWith(context: android.content.Context, uri: android.net.Uri, file: Leaving, model: DriveViewModel, workspace: String? = null) {
-    val (name, type) = file
-    // Markdown opens in HushOS's own viewer, as on the web and iPhone: Android has no viewer of its own, and a
-    // text editor shows the raw marks. Past the web's limit it goes to another app as before.
-    if (com.hushos.app.data.editor.MarkdownDocument.handles(name, type) && sizeOf(context, uri)?.let { it <= com.hushos.app.data.editor.MarkdownDocument.LIMIT } == true) {
-        model.read(uri, file, workspace)
-        return
-    }
-    // Text, code and tables too (an earlier version, a file behind a link): few phones have an app for them.
-    if (sizeOf(context, uri)?.let { com.hushos.app.ui.viewers.Reader.takes(name, type, it) } == true) {
-        model.read(uri, file, workspace)
-        return
-    }
+    if (readsHere(file, sizeOf(context, uri))) return model.read(uri, file, workspace)
     openElsewhere(context, uri, file, model)
 }
 

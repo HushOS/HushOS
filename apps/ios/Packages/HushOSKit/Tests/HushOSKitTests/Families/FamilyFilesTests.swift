@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import HushOSKit
 
@@ -1217,6 +1218,23 @@ extension OnFakeDrive {
         }
 
         /*
+         * A file is being looked at (the photo backup compares its bytes) when its family is let go of: not one piece of it is
+         * handed over after. Fails if only downloads ask.
+         */
+        @Test func aFileReadThroughStopsWithItsFamily() async throws {
+            let s = try await Self.source()
+            defer { s.phone.done() }
+            _ = try await s.source.children(of: NodeRef(workspaceId: s.family.workspaceId, nodeId: s.family.rootId))
+            let (vault, space) = (s.phone.vault, s.family.workspaceId)
+            let item = try #require(await vault.item(s.family.photo.ref)), version = try #require(item.node.currentVersion).id
+            let whole = AccountWipeTests.Flag()
+            try await vault.readThrough(item, versionId: version) { _ in whole.raise() }
+            #expect(whole.isSet)
+            await vault.setBeforeChunk { _ in TemporaryCopies.forgetLock.withLock { TemporaryCopies.letGo([space]) } }
+            await #expect(throws: FamilyFailure.self) { try await vault.readThrough(item, versionId: version) { _ in Issue.record("handed over after the family was let go of") } }
+        }
+
+        /*
          * A key change lands in the family's folder while Files reads its feed: nothing is called
          * deleted and the batch fails with the anchor where it was; the next read checks the family
          * first and brings the items back. Fails if a key change mid-feed is taken for a deletion.
@@ -1427,6 +1445,60 @@ extension OnFakeDrive {
             s.server.put(try #require(s.server.node(f.photo.id)).with(parentId: f.rootId))
             let trashed = try #require(try await s.source.changes(since: anchor), "a child of a folder trashed in the batch was retried")
             #expect(trashed.deleted.contains(FamilyFileIds.item(NodeRef(workspaceId: f.workspaceId, nodeId: childId))))
+        }
+
+        /*
+         * The folder of a file that changed doesn't answer, twice over: the file leaves the location only for the server's own
+         * word that the folder is gone, from a family folder it serves. Then the folder answers again, and the file is there.
+         * Fails if a refused family folder, one refused for a moment or from the second question on, one
+         * another process heard refused, a session that ended, a 404 from something in between, an error or no answer takes the file out of Files.
+         */
+        @Test(arguments: ["gone", "refused", "a moment", "in between", "heard elsewhere", "ended", "no words", "other words", "busy", "no answer"])
+        func aFileLeavesOnlyForTheServersWordAboutItsFolder(answer: String) async throws {
+            let account = CopyEpoch()
+            let s = try await Self.source(account: account)
+            defer { s.phone.done() }
+            let disk = s.temporary.appendingPathExtension("sqlite")
+            await s.phone.vault.useMirror(try #require(Mirror(url: disk)), page: 100)
+            _ = try await s.source.folders()
+            let f = s.family
+            let anchor = FamilyAnchor(folders: [f.workspaceId: .init(root: f.rootId, cursor: 0)])
+            let photo = FamilyFileIds.item(f.photo.ref)
+            let gone: (Int, Any) = (404, ["code": "not-found", "message": "This item no longer exists."])
+            let refusing = OSAllocatedUnfairLock(initialState: false)
+            let asks = OSAllocatedUnfairLock(initialState: 0)
+            let moment = OSAllocatedUnfairLock(initialState: answer == "a moment")
+            s.server.keptRoute = { method, rest, _, _ in
+                // The feed that names the file is served, and refused from then on.
+                if rest.last == "changes" { return refusing.withLock { $0 } ? gone : nil }
+                guard method == "GET", rest == ["nodes", f.rootId, "children"] else { return nil }
+                refusing.withLock { $0 = answer == "refused" }
+                // The second time, the server refuses the folder as a whole, another process has heard that, or the session has ended.
+                if asks.withLock({ $0 += 1; return $0 }) == 2 {
+                    if answer == "in between" { refusing.withLock { $0 = true } }
+                    if answer == "heard elsewhere" { #expect(Mirror(url: disk)?.letGo(of: [f.workspaceId], rows: false) == true) }
+                    if answer == "ended" { TemporaryCopies.endAccount(account) }
+                }
+                switch answer {
+                case "no words": return (404, [String: Any]())
+                case "other words": return (404, ["message": "Not found."])
+                case "busy": return (503, ["message": "Try again."])
+                case "no answer": return (0, [String: Any]())
+                case "a moment": return moment.withLock { defer { $0 = false }; return $0 } ? gone : nil
+                default: return gone
+                }
+            }
+            for time in 1 ... 2 {
+                refusing.withLock { $0 = false }
+                asks.withLock { $0 = 0 }
+                let changes = try? await s.source.changes(since: anchor)
+                // Refused for a moment only, the folder answers the second question of the same batch.
+                let expected: Bool? = answer == "a moment" ? false : answer == "gone" && time == 2 ? true : nil
+                #expect(changes?.deleted.contains(photo) == expected, "\(answer), asked for the \(time). time")
+            }
+            s.server.keptRoute = nil
+            if answer == "ended" { return }
+            #expect(try #require(try await s.source.changes(since: anchor)).updated.contains { $0.ref == f.photo.ref })
         }
 
         /*

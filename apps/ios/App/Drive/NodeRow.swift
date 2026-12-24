@@ -140,7 +140,7 @@ struct NodeRow: View {
         }
         // Who sent it through a link, as they typed it.
         if let sent = item.sentBy {
-            lead = Self.join([lead, Text(sent.words).foregroundStyle(muted)].compactMap { $0 })
+            lead = Self.join([lead, Text(sent.line).foregroundStyle(muted)].compactMap { $0 })
         }
         var when: Text?
         if note == nil, !item.isFolder, store.keepFailure(item) != nil {

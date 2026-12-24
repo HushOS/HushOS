@@ -225,12 +225,11 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
         })
     }
     state.olderAsk?.let { copy ->
-        val context = LocalContext.current
         AlertDialog(
             onDismissRequest = model::closeOlderAsk,
             title = { Text("Open “${copy.name}”?") },
             text = { Text(OLDER_COPY) },
-            confirmButton = { TextButton(onClick = { model.closeOlderAsk(); openElsewhere(context, copy.uri, copy.file, model) }) { Text("Open") } },
+            confirmButton = { TextButton(onClick = { model.openOlder(copy) }) { Text("Open") } },
             dismissButton = { TextButton(onClick = model::closeOlderAsk) { Text("Cancel") } },
         )
     }
@@ -247,6 +246,8 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
         LaunchedEffect(may, why, edit.target) { edit.mayChange(may, why) }
         com.hushos.app.ui.viewers.ImageEditorScreen(edit, close = model::closeImageEditor, marks = { row -> EditorMarks(model, state, row) })
     } }
+    // After the viewers too: asked from one, it lies above it on a phone turned meanwhile.
+    if (state.gate == Gate.SIGNED_IN) com.hushos.app.ui.sharing.RunQuestion(model)
     // What happened and what to do, in plain words. The exception's own text went to the log (DriveViewModel.io).
     state.error?.let { problem ->
         AlertDialog(
@@ -510,7 +511,6 @@ private fun Main(model: DriveViewModel, state: DriveState) {
         }
     }
     if (transfersOpen) TransferSheet(model, state.queued + state.transfers, state.unreachable, makeRoom = { transfersOpen = false; makingRoom = true }) { transfersOpen = false }
-    com.hushos.app.ui.sharing.RunQuestion(model)
     if (makingRoom) StorageFullSheet(model, state, (state.queued + state.transfers).filter { it.noRoom }) { makingRoom = false }
     // Its window must lie above People's when asked from there: after a re-creation (a rotation) it is made a frame
     // late, so it comes after the People sheet's again instead of beneath it.

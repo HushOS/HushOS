@@ -8,6 +8,7 @@ import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.BackupState
+import com.hushos.core.PhotoDue
 import com.hushos.core.PhotoIndex
 import com.hushos.core.PhotoOwner
 import com.hushos.core.PhotoRow
@@ -123,17 +124,17 @@ internal fun Vault.photoRows(ids: List<String>, life: Int): PhotoRows? {
 }
 
 /* What the index asked for next, with the keys of their contents. */
-internal fun Vault.photoValues(ids: List<String>, life: Int): PhotoValues? {
+internal fun Vault.photoValues(due: List<PhotoDue>, life: Int): PhotoValues? {
     val look = PhotoLook(this, photoSpace(life) ?: return null)
     val values = ArrayList<PhotoValue>()
     val gone = ArrayList<String>()
-    for (id in ids) {
+    for ((id, turn) in due) {
         val item = look.at(id, gone) ?: continue
         // Without a value now: it changed, and its row is on its way.
         val value = item.metadata.attributes[photos.name] ?: continue
         val row = look.row(item) ?: continue
         val key = try { openVersion(item).content.key } catch (error: Exception) { error.rethrowIfCancelled(); null }
-        values.add(PhotoValue(row, item.node.currentVersion!!.objectId, value, key))
+        values.add(PhotoValue(turn, row, item.node.currentVersion!!.objectId, value, key))
     }
     return photoSpace(life)?.let { PhotoValues(values, gone) }
 }

@@ -4,7 +4,10 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewModelScope
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.hushos.app.data.FakeDrive
@@ -73,7 +76,7 @@ class SharedTextEditTest {
         }
     }
 
-    /* Grace's folder S, opened as the screens open it; `closed` says how often it asked to be closed. */
+    /* Grace's folder S, opened as the screens open it, and gone once it asks to be closed, as theirs are; `closed` says how often it did. */
     private class OnScreen(var closed: Int = 0)
     private fun opened(folder: String): OnScreen {
         model.refresh(folder)
@@ -83,7 +86,8 @@ class SharedTextEditTest {
         val stack = FolderStack(model::openedThrough).apply { open(row) }
         Robolectric.buildActivity(ComponentActivity::class.java).setup().get().setContent {
             val state by produceState(model.state.value) { model.state.collect { value = it } }
-            ClosesWithShare(model, state, stack) { screen.closed++ }
+            var open by remember { mutableStateOf(true) }
+            if (open) ClosesWithShare(model, state, stack) { screen.closed++; open = false }
         }
         eventually("it is on screen") { model.foldersOnScreen === stack }
         return screen

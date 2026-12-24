@@ -98,6 +98,213 @@ extension OnFakeDrive {
         }
 
         /*
+         * Grace replaced her keys on her own device: a manager's phone takes them into the member list along the link her old
+         * keys signed, with every folder's key under them, and seals the family's key to them when she manages it too. Fails if
+         * she is left out of the folders until somebody opens the web, or a folder gets new keys for it.
+         */
+        @Test(arguments: [false, true])
+        func aMembersNewKeysAreTaken(manages: Bool) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            let id = m.grace.userId.lowercased()
+            if manages { try m.server.creatorSetsRoles([id: [.members]]) }
+            let grace = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            m.server.lock.withLock { m.server.manage.rosterCalls = [] }
+            #expect(try await Self.due(m) == FamilySync.DueDone(changed: true))
+            let entry = try #require(try m.server.lock.withLock { try m.server.creatorChain() }.roster().members.first { $0.userId.lowercased() == id })
+            #expect(entry.signingPublicKey == grace.keys.signingPublicKey && entry.status == .active)
+            let sent = try #require(m.server.lock.withLock { m.server.manage.rosterCalls }.first)
+            let body = try #require(try JSONSerialization.jsonObject(with: sent) as? [String: Any])
+            let grants = try #require(body["grants"] as? [[String: Any]])
+            #expect(grants.map { ($0["granteeUserId"] as? String)?.lowercased() } == [id])
+            #expect((grants.first?["granteeKeyVersion"] as? NSNumber)?.uint64Value == grace.keys.keyVersion)
+            #expect(body["rotations"] == nil)
+            let seals = m.server.lock.withLock { m.server.manage.keySealPuts }.flatMap { $0 }
+            #expect(seals.map { ($0["holderUserId"] as? String)?.lowercased() } == (manages ? [id] : []))
+            #expect(seals.allSatisfy { ($0["holderKeyVersion"] as? NSNumber)?.uint64Value == grace.keys.keyVersion })
+            #expect(try await Self.due(m) == FamilySync.DueDone())
+        }
+
+        /*
+         * Grace, a manager, left, and this account has new keys of its own: one member list marks her left and takes them,
+         * with a new family key sealed to them, and the folder opens after. Fails if the phone can't sign it, the folder's
+         * new key goes to the account's old keys, or the family's key is sealed to it a second time.
+         */
+        @Test func aDepartureAndTheManagersOwnNewKeysAreOneMemberList() async throws {
+            let m = try await Self.left()
+            defer { m.phone.done() }
+            try m.server.creatorSetsRoles([m.grace.userId.lowercased(): [.members]])
+            let own = try m.server.replaceOwnKeys()
+            let phone = try await m.family.phone(m.server, renewed: own)
+            defer { phone.done() }
+            let before = Self.length(m)
+            let done = try await Self.due(m, on: phone)
+            #expect(done == FamilySync.DueDone(changed: true), "\(done)")
+            #expect(try Self.marked(m) == [m.grace.userId.lowercased()] && Self.length(m) == before + 1)
+            let entry = try #require(try m.server.lock.withLock { try m.server.creatorChain() }.roster().members.first { $0.userId.lowercased() == own.userId.lowercased() })
+            #expect(entry.signingPublicKey == own.keys.signingPublicKey)
+            #expect(try await Self.view(m, on: phone).areas.first?.opened == true)
+            #expect(try Self.calls(m).last?["succession"] != nil)
+            #expect(m.server.lock.withLock { m.server.manage.keySealPuts }.isEmpty)
+        }
+
+        /*
+         * The account's keys were replaced on another device while this phone stayed unlocked with the earlier ones: it opens
+         * the new ones and takes them into the member list. Fails if it signs with what it had open, or needs unlocking again.
+         */
+        @Test func anOpenPhoneTakesTheAccountsOwnNewKeys() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.view(m)
+            let own = try m.server.replaceOwnKeys()
+            #expect(try await Self.due(m) == FamilySync.DueDone(changed: true))
+            let entry = try #require(try m.server.lock.withLock { try m.server.creatorChain() }.roster().members.first { $0.userId.lowercased() == own.userId.lowercased() })
+            #expect(entry.signingPublicKey == own.keys.signingPublicKey)
+            #expect(try await Self.view(m).areas.first?.opened == true)
+        }
+
+        /*
+         * The account's own new keys, and the question for the ones before them fails: no answer, a server error, or a page
+         * that isn't HushOS's (a Wi-Fi's). Nothing is sent, and the check after the server is back takes the keys. Fails if
+         * any of these is read as "there were none", or is still remembered as that once the server answers.
+         */
+        @Test(arguments: [(0, false), (503, false), (200, false), (200, true)])
+        func earlierKeysNobodyAnsweredForAreNotNone(status: Int, open: Bool) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let own = try m.server.replaceOwnKeys()
+            // Unlocked with the new keys, or open since before they were replaced.
+            let phone = open ? m.phone : try await m.family.phone(m.server, renewed: own)
+            defer { if !open { phone.done() } }
+            m.server.lock.withLock {
+                m.server.manage.rosterCalls = []
+                m.server.historyAnswer = (status, [:])
+            }
+            _ = try? await Self.due(m, on: phone)
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+            m.server.lock.withLock { m.server.historyAnswer = nil }
+            #expect(try await Self.due(m, on: phone) == FamilySync.DueDone(changed: true))
+            let entry = try #require(try m.server.lock.withLock { try m.server.creatorChain() }.roster().members.first { $0.userId.lowercased() == own.userId.lowercased() })
+            #expect(entry.signingPublicKey == own.keys.signingPublicKey)
+            #expect(try await Self.view(m, on: phone).areas.first?.opened == true)
+        }
+
+        /*
+         * One of the account's earlier keys comes back damaged. The same damage in a second answer sends the person to
+         * support, on the family's page and for a rename; damage that differs from answer to answer, or a single bad one,
+         * doesn't. Fails if the page shows the core's sentence, or if support is named before it is sure.
+         */
+        @Test func aPartOfTheAccountThatStaysShutIsSaid() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let own = try m.server.replaceOwnKeys()
+            let phone = try await m.family.phone(m.server, renewed: own)
+            defer { phone.done() }
+            // Sealed under another account key: well formed, and not this account's to open.
+            func damage() async throws {
+                let envelope = try await onLargeStack { try identityCreate(userId: own.userId, accountKey: randomBytes(length: 32), keyVersion: 1) }
+                m.server.lock.withLock { m.server.historyAnswer = (200, ["identities": [Auth.json(envelope)]]) }
+            }
+            func said() async -> String? {
+                guard case .failed(let words) = await phone.sync.sync(m.summary) else { return nil }
+                return words
+            }
+            func rename() async -> String? {
+                do { _ = try await phone.vault.changeSigners(); return nil } catch { return error.localizedDescription }
+            }
+            let support = "Part of your account couldn’t be opened. If this stays, contact support."
+            try await damage()
+            #expect(await said() == "Something went wrong. Try again.")
+            try await damage()
+            #expect(await rename() == "HushOS couldn’t check who wrote this, so nothing was changed. Try again later.")
+            #expect(await said() == support)
+            #expect(await rename() == support)
+            m.server.lock.withLock { m.server.historyAnswer = nil }
+            #expect(await rename() == nil)
+        }
+
+        /*
+         * Six people's new keys, this account's last on the server's list: five a call, its own in the first. Fails if they go
+         * in one call, whose folder keys wouldn't fit, or if its own wait for a call it can't sign without them.
+         */
+        @Test func onesOwnNewKeysGoInTheFirstCall() {
+            let others = (1...5).map { "00000000-0000-4000-8000-00000000000\($0)" }
+            let me = "00000000-0000-4000-8000-000000000009"
+            #expect(FamilySync.newKeysCalls(others + [me], me: me) == [[me] + others.prefix(4), [others[4]]])
+        }
+
+        /*
+         * Grace started her account over: no link leads to her keys, so they never go on the list, and aren't tried at every
+         * check. A departure beside it says why it waits, and nothing else is sent before it: not this account's own new keys
+         * either. Fails if the server's word alone changes an entry, or a list goes out that doesn't mark who left.
+         */
+        @Test func keysNoLinkLeadsToAreNeverTaken() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            m.server.lock.withLock {
+                m.server.manage.links = [:]
+                m.server.manage.rosterCalls = []
+                m.server.dueRotations = [m.family.workspaceId]
+            }
+            #expect(try await Self.due(m) == FamilySync.DueDone())
+            let view = try await Self.view(m)
+            #expect(await m.phone.sync.hasDue(view, try await m.phone.sync.members(m.family.groupId)) == false)
+            _ = try m.server.replaceOwnKeys()
+            m.server.lock.withLock { m.server.dueMarkLeft = [m.family.creator.userId.lowercased()] }
+            let said = try await Self.due(m).said
+            #expect(said == ["Grace’s account changed. Open the family on the web to let them back in."], "\(said)")
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls.isEmpty && m.server.manage.areaRotationCalls.isEmpty })
+        }
+
+        /*
+         * The account's keys were replaced on another device, and the creator took them into the member list before this phone,
+         * open with the earlier ones, looked again: the page never says the account is wrong there, now or after a restart.
+         * With no answer about its keys nothing is accepted. Fails if the list is judged, for good, by the keys the phone
+         * happened to have open.
+         */
+        @Test func aListNamingOnesOwnNewKeysIsRightFromTheStart() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let own = try m.server.replaceOwnKeys()
+            try m.server.creatorEdits(own.userId) { $0 = try own.entry($0.roles, since: $0.sinceVersion) }
+            m.server.lock.withLock {
+                m.server.dueFoldIn = []
+                m.server.identityAnswer = (503, ["message": "No."])
+            }
+            let unsure = await m.phone.sync.syncRevised(m.summary)
+            #expect(unsure.cause == .noAnswer, "\(unsure.state)")
+            m.server.lock.withLock { m.server.identityAnswer = nil }
+            #expect(try await Self.view(m).ownEntryWrong == false)
+            let next = try await m.family.phone(m.server, renewed: own, records: m.phone.records, guards: m.phone.guards)
+            #expect(try await Self.view(m, on: next).ownEntryWrong == false)
+        }
+
+        /*
+         * This phone found no link to Grace's keys. A manager let her back in on the web, and she then replaced those keys,
+         * which this phone never saw in between: they are taken in. Fails if what was found about one entry is held against
+         * the next.
+         */
+        @Test func anotherEntryIsLookedAtAnew() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            let changed = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            m.server.lock.withLock { m.server.manage.links = [:] }
+            #expect(try await Self.due(m) == FamilySync.DueDone())
+            #expect(await !m.phone.sync.hasDue(try await Self.view(m), try await m.phone.sync.members(m.family.groupId)))
+            try m.server.creatorEdits(changed.userId) { $0 = try changed.entry($0.roles, since: $0.sinceVersion) }
+            m.server.lock.withLock { m.server.dueFoldIn = [] }
+            let again = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            #expect(await m.phone.sync.hasDue(try await Self.view(m), try await m.phone.sync.members(m.family.groupId)))
+            #expect(try await Self.due(m) == FamilySync.DueDone(changed: true))
+            let entry = try #require(try m.server.lock.withLock { try m.server.creatorChain() }.roster().members.first { $0.userId.lowercased() == again.userId.lowercased() })
+            #expect(entry.signingPublicKey == again.keys.signingPublicKey)
+        }
+
+        /*
          * Another manager's device marks her left first: this one reads the family again and says nothing. Fails if the one who
          * lost is told a refusal, or marks her again over it.
          */

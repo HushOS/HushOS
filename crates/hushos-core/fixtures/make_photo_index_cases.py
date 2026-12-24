@@ -103,6 +103,9 @@ for name, entries, earlier in [
         "sealedSha256": hashlib.sha256(sealed(plain)).hexdigest(),
     })
 
+# Whole by its length, and thrown away all the same.
+refused = [{"name": "one photo twice", "entries": [FULL[0], FULL[1], {**FULL[2], "id": FULL[0]["id"]}]}]
+
 # A file in the tree, and what its entry says. `said`: its opened `photo` value.
 UNKNOWN = {"kind": "unknown", "edited": False, "taken": {"state": "unknown"}, "place": {"state": "unknown"}, "lengthMs": None, "pair": {"state": "unknown"}, "fingerprint": None}
 
@@ -294,6 +297,27 @@ timeline = [
             {"year": 1, "month": 4, "first": 4, "count": 1},
         ],
     },
+    {
+        "name": "before this device's clock is known, it is the part without a beginning, wherever that stands",
+        "zone": [[MAY_31_2330_UTC, 120], [None, 60]],
+        "indexes": [{"wanted": 1, "photos": [
+            at(1, {"state": "utc", "at": MAY_31_2330_UTC - 1}),
+            at(2, {"state": "utc", "at": MAY_31_2330_UTC}),
+            at(3, {"state": "local-no-offset", "at": MAY_31_2330_UTC + 3600000}),
+        ]}],
+        "order": [2, 3, 1],
+        "months": [{"year": 2024, "month": 6, "first": 0, "count": 3}],
+    },
+    {
+        "name": "and UTC where there is none",
+        "zone": [[MAY_31_2330_UTC, 120]],
+        "indexes": [{"wanted": 1, "photos": [
+            at(1, {"state": "utc", "at": MAY_31_2330_UTC - 1}),
+            at(2, {"state": "utc", "at": MAY_31_2330_UTC}),
+        ]}],
+        "order": [2, 1],
+        "months": [{"year": 2024, "month": 6, "first": 0, "count": 1}, {"year": 2024, "month": 5, "first": 1, "count": 1}],
+    },
     {"name": "nothing", "zone": [[None, 0]], "indexes": [{"wanted": 1, "photos": []}], "order": [], "months": []},
 ]
 
@@ -357,6 +381,27 @@ halves = [
     goes("one a letter shorter is one", [pair_file(1, "a." + "b" * 126, half("live-still")), pair_file(2, "a." + "c" * 126, half("live-video"))], [(1, 2)], reading=True),
 ]
 
+# A photo that was read, and then changed: other details, or another content too. `waits`: whether it's in the
+# timeline while the new value is on its way. `meanwhile`: what happens while it's opened, `gone` (into the
+# Trash) or `again` (it changes once more, to `last`). `ends`: when it stands at once all is read; None for not
+# in the timeline.
+def file_as(name, taken=None, backed=False):
+    return {"name": name, "taken": taken, "backedUp": backed}
+
+
+def turns(name, was, now, waits, ends, meanwhile=None, last=None):
+    return {"name": name, "was": was, "now": now, "waits": waits, "meanwhile": meanwhile, "last": last, "ends": ends}
+
+
+rereads = [
+    turns("a JPEG without a date is a PNG now: drawn until it's read, and then not", file_as("a.jpg"), file_as("a.png"), True, None),
+    turns("a PNG in a backup, moved out of it", file_as("a.png", backed=True), file_as("a.png"), True, None),
+    turns("and one that was in no timeline isn't before it's read", file_as("a.png"), file_as("a.jpg", JUNE), False, JUNE),
+    turns("a photo deleted while it's read stays away", file_as("a.jpg", JUNE), file_as("a.jpg", JUNE + 1), True, None, meanwhile="gone"),
+    turns("one that changes while it's read is what it is at last", file_as("a.jpg", JUNE), file_as("a.jpg", JUNE + 1), True, JUNE + 2, meanwhile="again", last=file_as("a.jpg", JUNE + 2)),
+    turns("one that changes twice stands as it was when it was read", file_as("a.png", backed=True), file_as("a.png"), True, JUNE, meanwhile="again", last=file_as("a.jpg", JUNE)),
+]
+
 out = {
     "about": "Written by make_photo_index_cases.py; photo-index-cases.md says what each part is.",
     "root": b64(ROOT),
@@ -365,9 +410,11 @@ out = {
     "nonce": b64(NONCE),
     "entries": [{"name": name, "entry": e, "hex": packed(e).hex()} for name, e in ENTRIES],
     "index": index,
+    "refused": refused,
     "files": files,
     "shown": shown,
     "timeline": timeline,
     "halves": halves,
+    "rereads": rereads,
 }
 pathlib.Path(__file__).with_name("photo-index-cases.json").write_text(json.dumps(out, indent=4) + "\n")

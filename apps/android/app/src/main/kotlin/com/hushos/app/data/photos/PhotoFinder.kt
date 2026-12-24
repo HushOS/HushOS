@@ -1,0 +1,479 @@
+package com.hushos.app.data.photos
+
+import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.CatalogueState
+import com.hushos.app.data.drive.NotAuthenticated
+import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.drive.NotFound
+import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.drive.areaHeld
+import com.hushos.app.data.drive.pullForWrite
+import com.hushos.app.data.drive.shutRows
+import com.hushos.app.data.drive.unplaced
+import com.hushos.app.data.families.FamilyState
+import com.hushos.app.data.families.GroupsApiError
+import com.hushos.app.data.transfers.rethrowIfCancelled
+import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.familyOf
+import com.hushos.app.data.vault.ownPhoto
+import com.hushos.core.CopySaid
+import com.hushos.core.CoreException
+import com.hushos.core.PhotoAnswer
+import com.hushos.core.PhotoCompared
+import com.hushos.core.PhotoLoss
+import com.hushos.core.PhotoRead
+import com.hushos.core.PhotoStands
+import com.hushos.core.PhotoStep
+import com.hushos.core.ShutFile
+import com.hushos.core.base64urlEncode
+import com.hushos.core.photoAnswered
+import com.hushos.core.photoAttribute
+import com.hushos.core.photoChecked
+import com.hushos.core.photoCompare
+import com.hushos.core.photoLanded
+import com.hushos.core.photoLook
+import com.hushos.core.photoQuestions
+import com.hushos.core.photosMayBe
+import java.io.IOException
+import java.io.InputStream
+import java.security.MessageDigest
+import org.json.JSONObject
+
+/* Where photos go. `open`: others can open it, so only a copy in this very folder counts. */
+data class PhotoTarget(val space: String, val folder: String, val open: Boolean)
+
+/* What is to be done about one photo now. */
+sealed interface PhotoFound {
+    val photo: PhotoRef
+
+    /* Backed up, or deleted in HushOS by the person. */
+    data class Settled(override val photo: PhotoRef) : PhotoFound
+    /* Changed while the phone hides places: not backed up until it shows them. */
+    data class Hidden(override val photo: PhotoRef) : PhotoFound
+    /* Nothing could be decided: it changed while it was read, or HushOS didn't answer. The next look asks again. */
+    data class Waits(override val photo: PhotoRef) : PhotoFound
+    /*
+     * It would go up, but HushOS has a file that doesn't open on this phone and may be this very photo. Not sent for as long as
+     * that lasts, which may be for good: a screen has to say so.
+     */
+    data class MayBeThere(override val photo: PhotoRef) : PhotoFound
+    /* No longer on the phone, or not the app's to see. */
+    data class Gone(override val photo: PhotoRef) : PhotoFound
+    /*
+     * It goes up as a file of its own, whatever `step` says (Send or Edited): backup never writes over, moves or deletes what is in
+     * HushOS. `era`: the library's when it was read.
+     */
+    data class Goes(
+        override val photo: PhotoRef, val step: PhotoStep, val fingerprint: String, internal val compared: PhotoCompared, internal val era: String,
+    ) : PhotoFound
+}
+
+/* HushOS says that this folder is closed to the person, though the phone's own list of families still has it: another one is needed. */
+class PhotoPlaceClosed : Exception("New photos can’t be added to this folder.")
+
+/*
+ * Which photos of the phone still have to go up to one place: never twice, and never left out for a copy that isn't there
+ * (docs/photos-design.md 3.5). The core decides (backup_photo.rs); here is where its questions are answered from: the phone's
+ * list, its library, the opened tree and the server.
+ *
+ * Asked right before a batch is sent, and `landed` as each of its files is in HushOS. Between the two the phone may stop: then
+ * the list knows nothing of the file, and the next look finds it by its fingerprint and asks the server for it, so it isn't
+ * sent a second time. That is why the tree is brought up to date each time.
+ */
+class PhotoFinder internal constructor(
+    private val vault: Vault, private val library: PhotoLibrary, private val place: PhotoTarget, private val now: () -> Long = System::currentTimeMillis,
+) {
+    private val list = PhotoList(vault.context, vault.mirror, vault.api.session.userId)
+
+    /* Fingerprints of files already opened here, by version and value, NONE where the record doesn't say. In memory alone. */
+    private val prints = HashMap<Pair<String, String?>, String>()
+
+    private class Reading(val read: PhotoRead, val fingerprint: String, val size: Long)
+    private class Look(val photo: PhotoRef, val listed: ListedPhoto?, val reading: Reading, val copies: List<Copy>)
+
+    /* What the place has. `shut`: what is there and says nothing of its contents here, so that it may be any photo of its length. */
+    private class There(val files: List<Opened>, val shut: List<NodeView>)
+
+    /*
+     * `compareAll`: read every photo again though nothing seems to have changed: once a month for a picked folder, and when the
+     * library no longer says what changed. `check`: throws to stop.
+     */
+    fun find(photos: List<PhotoRef>, compareAll: Boolean = false, check: () -> Unit = {}): List<PhotoFound> {
+        // Asked at every look, also of a finder that is kept: marks that began again mean nothing.
+        val era = library.era
+        list.follow(era)
+        val whole = library.whole()
+        val found = LinkedHashMap<PhotoRef, PhotoFound>()
+        val read = ArrayList<Triple<PhotoRef, ListedPhoto?, Reading>>()
+        for (photo in photos) {
+            check()
+            val listed = list.of(place, photo)
+            when (photoLook(listed?.sent, library.mark(photo), whole, compareAll)) {
+                PhotoStep.LEAVE -> found[photo] = PhotoFound.Settled(photo)
+                PhotoStep.HIDDEN -> found[photo] = PhotoFound.Hidden(photo)
+                else -> try {
+                    val reading = read(photo, whole, check)
+                    // It changed while it was read. Its mark goes now, whatever becomes of this look: the library may come back to it.
+                    if (reading.read.before != reading.read.after) found[photo] = settle(photo, listed, reading, photoCompare(listed?.sent, reading.read, false), era)
+                    else read += Triple(photo, listed, reading)
+                } catch (_: NoSuchPhoto) {
+                    found[photo] = PhotoFound.Gone(photo)
+                } catch (_: IOException) {
+                    // The phone couldn't read it now: that says nothing of what it is.
+                    found[photo] = PhotoFound.Waits(photo)
+                }
+            }
+        }
+        // The library began again under this look: nothing it said goes with a mark from before.
+        if (library.era != era) return photos.map { PhotoFound.Waits(it) }
+        if (read.isNotEmpty()) {
+            // Without the whole tree as it is now nobody knows what is there already: nothing is sent, and nothing left out.
+            val there = thereNow()
+            if (there == null) read.forEach { found[it.first] = PhotoFound.Waits(it.first) } else decide(read, there, found, era, check)
+        }
+        // The library has one photo twice: the second is found there once the first has landed.
+        val going = HashSet<String>()
+        return photos.map { photo ->
+            val its = found.getValue(photo)
+            if (its is PhotoFound.Goes && !going.add(its.fingerprint)) PhotoFound.Waits(photo) else its
+        }
+    }
+
+    private fun decide(read: List<Triple<PhotoRef, ListedPhoto?, Reading>>, there: There, found: MutableMap<PhotoRef, PhotoFound>, era: String, check: () -> Unit) {
+        val known = HashMap<String, MutableList<Copy>>()
+        val silent = HashMap<Long, MutableList<Opened>>()
+        val shut = ArrayList(there.shut)
+        for (file in there.files) {
+            check()
+            val print = printOf(file)
+            if (print != null) known.getOrPut(print) { ArrayList() } += file.here()
+            // Its record doesn't say what its bytes are: compared by reading it once, if one of the same exact size comes up.
+            else file.size?.let { silent.getOrPut(it) { ArrayList() } += file } ?: shut.add(file.node)
+        }
+        // All of them asked about at once, and each answer used to the end: one at a time they would use up what the server answers
+        // in a minute, and the photo would never get to the last.
+        val said = HashMap(answers(read.mapTo(HashSet()) { it.third.size }.flatMapTo(LinkedHashSet()) { size ->
+            silent[size].orEmpty().map { it.here() }.filter { list.read(it.versionId) == null }
+        }, check))
+        val looks = ArrayList<Look>()
+        val asks = LinkedHashSet<Copy>()
+        for ((photo, listed, reading) in read) {
+            val copies = known[reading.read.fingerprint].orEmpty() + try {
+                silent[reading.size].orEmpty().mapNotNull { sameBytes(it, reading, said, check) }
+            } catch (_: NoAnswer) {
+                found[photo] = PhotoFound.Waits(photo)
+                continue
+            }
+            val look = Look(photo, listed, reading, copies)
+            looks += look
+            // What this photo's answers will be needed of, so that many are asked about at once.
+            if (compare(look, copies.isNotEmpty()).step == PhotoStep.ASK) asks += copies
+        }
+        // What is lost of an earlier picture of a photo may be back, too: out of the Trash, or from another phone.
+        val owed = list.owed(place).associateWith { known[it].orEmpty() }
+        said += answers(asks + owed.values.flatten() - said.keys, check)
+        val back = owed.filterValues { copies -> copies.any { said[it]?.run { placed && state == "there" } == true } }
+        if (back.isNotEmpty()) list.back(place, back.keys)
+        for (look in looks) {
+            check()
+            found[look.photo] = resolve(look, said, era)
+        }
+        // Asked of the core once for all of them: a first backup has thousands, and each file here is read only once for it.
+        val going = looks.filter { found[it.photo] is PhotoFound.Goes }
+        if (going.isEmpty() || shut.isEmpty()) return
+        photosMayBe(going.map { it.reading.size.toULong() }, shut.map(::length).distinct())
+            .forEachIndexed { at, mayBe -> if (mayBe) found[going[at].photo] = PhotoFound.MayBeThere(going[at].photo) }
+    }
+
+    private fun compare(look: Look, matched: Boolean) = photoCompare(look.listed?.sent, look.reading.read, matched)
+
+    /* One photo. `said`: the server's word on each copy, as far as it gave one. */
+    private fun resolve(look: Look, said: Map<Copy, CopySaid>, era: String): PhotoFound {
+        val compared = compare(look, look.copies.isNotEmpty())
+        if (compared.step != PhotoStep.ASK) return settle(look.photo, look.listed, look.reading, compared, era)
+        return when (val answer = photoAnswered(look.copies.size.toUInt(), look.copies.mapNotNull { said[it] })) {
+            is PhotoAnswer.Kept -> keep(look, look.copies[answer.copy.toInt()], compared, era, deleted = false)
+            is PhotoAnswer.Deleted -> keep(look, look.copies[answer.copy.toInt()], compared, era, deleted = true)
+            PhotoAnswer.Wait -> PhotoFound.Waits(look.photo)
+            // None of them counts.
+            PhotoAnswer.Send -> settle(look.photo, look.listed, look.reading, compare(look, false), era)
+        }
+    }
+
+    /* The copy that was found stands for the photo from now on. What the month's question found meanwhile is in the row as it is now. */
+    private fun keep(look: Look, copy: Copy, compared: PhotoCompared, era: String, deleted: Boolean): PhotoFound {
+        list.change(place, look.photo, era) { row -> inHushOS(compared, true, row, copy, deleted) }
+        holds(copy, look.reading.fingerprint)
+        return PhotoFound.Settled(look.photo)
+    }
+
+    private fun inHushOS(compared: PhotoCompared, asRead: Boolean, row: ListedPhoto?, copy: Copy, deleted: Boolean = false): ListedPhoto {
+        val sent = photoLanded(compared.list!!, compared.placeOnly, asRead, row?.sent)
+        // Only in the Trash: where others can change things nobody knows who put it there, so it is said at once as the month's question would.
+        return ListedPhoto(if (deleted) photoChecked(sent, "trashed", null, place.open)!! else sent, copy, now(), place.open)
+    }
+
+    private fun settle(photo: PhotoRef, listed: ListedPhoto?, reading: Reading, compared: PhotoCompared, era: String): PhotoFound {
+        // The list is taken from every answer, `Read` too: that one drops the mark of a photo that changed as it was read. Of what
+        // is lost and owed only the row as it is now speaks, and one that speaks of another file by now is left alone.
+        fun kept() {
+            val sent = compared.list ?: return
+            list.change(place, photo, era) { row -> row?.takeIf { it.copy == listed?.copy }?.let { it.copy(sent = sent.copy(lost = it.sent.lost, owed = it.sent.owed)) } }
+        }
+        return when (compared.step) {
+            PhotoStep.SAME, PhotoStep.LEAVE -> { kept(); PhotoFound.Settled(photo) }
+            PhotoStep.HIDDEN -> { kept(); PhotoFound.Hidden(photo) }
+            PhotoStep.READ, PhotoStep.ASK -> { kept(); PhotoFound.Waits(photo) }
+            PhotoStep.SEND, PhotoStep.EDITED -> PhotoFound.Goes(photo, compared.step, reading.fingerprint, compared, era)
+        }
+    }
+
+    /*
+     * `goes` is in HushOS as `copy`. `asRead`: the bytes sent were those it was decided by; if the photo changed on its way
+     * nobody knows them, and the next look reads it again.
+     */
+    fun landed(goes: PhotoFound.Goes, copy: Copy, asRead: Boolean) {
+        list.change(place, goes.photo, goes.era) { row -> inHushOS(goes.compared, asRead, row, copy) }
+        if (asRead) holds(copy, goes.fingerprint)
+    }
+
+    /*
+     * What this very version holds, for the day its record no longer says so to this account (a new account key): or every later
+     * photo of the same size would have it fetched. Not taken from the photo's row, which goes on to what the phone reads later.
+     */
+    private fun holds(copy: Copy, fingerprint: String) = list.keepRead(copy.versionId, list.keyed(fingerprint))
+
+    /*
+     * The month's question: whether what this phone sent is still there. At most `most` photos, those asked about longest ago
+     * first; how many got an answer. Nothing is changed without one. A photo whose stored file was lost is sent by the next
+     * look, and said to be lost until HushOS has the same bytes again.
+     */
+    fun recheck(most: Int = 200, check: () -> Unit = {}): Int {
+        val due = list.toAsk(place, now() - MONTH_MS, most)
+        if (due.isEmpty()) return 0
+        val copies = due.mapTo(LinkedHashSet()) { it.second.copy }
+        val said = try { ask(copies, check) } catch (_: NotFound) {
+            // The question itself is refused where the whole folder is closed, and also where the person may only look there now.
+            // The phone's own families say which, brought up to date first.
+            when (closed()) { true -> copies.associateWith { CopySaid("gone", false) }; false -> throw PhotoPlaceClosed(); null -> return 0 }
+        }
+        // Open to others now, or when it was last asked about: `gone` says nothing of where it was.
+        fun open(word: CopySaid) = place.open || word.state != "gone" && !word.placed
+        fun checked(row: ListedPhoto, word: CopySaid, file: PhotoStands?) =
+            photoChecked(row.sent, word.state, file, open(word) || row.shared)
+        // Where a lost file is, and whose a new version, only the tree says, and only as it is now. The rest need none.
+        val asksTree = due.any { (_, row) -> said[row.copy]?.let { checked(row, it, null) == null } == true }
+        val current = !asksTree || thereNow() != null
+        var answered = 0
+        for ((photo, row) in due) {
+            val word = said[row.copy] ?: continue
+            val sent = checked(row, word, if (current) stands(row.copy) else null)
+            if (sent == null) { list.undecided(place, photo, now()); continue }
+            list.checked(place, photo, row.copy, sent.lost, now(), shared = open(word) || word.state == "gone" && row.shared)
+            answered++
+        }
+        return answered
+    }
+
+    /* How many photos of this place aren't backed up any more, and why. */
+    fun lost(): Map<PhotoLoss, Int> = list.lost(place)
+
+    // The phone.
+
+    /* One reading of a photo's bytes, the library's mark taken before and after it. */
+    private fun read(photo: PhotoRef, whole: Boolean, check: () -> Unit): Reading {
+        val before = library.mark(photo)
+        val (print, size) = library.open(photo).use { hashed(it, check) }
+        // The person may have changed what the phone shows meanwhile: bytes read half with places would count as whole.
+        val shows = whole && library.whole()
+        return Reading(PhotoRead(before, library.mark(photo), library.exact, list.keyed(print), shows), print, size)
+    }
+
+    // HushOS.
+
+    /*
+     * Every file of the place's drive, those in the Trash too, or a photo the person deleted would come back, and what this phone
+     * can't look into; null unless the tree was brought up to date now and is whole, by keys that are open in this very vault.
+     * What the screens don't hear of is owed to them (pullForWrite).
+     */
+    private fun thereNow(): There? = try {
+        val group = family()
+        val there = if (group != null) inFamily(group) else inOwnDrive()
+        // Where others can add photos only what this account put there: a copy somebody else has is theirs to delete.
+        val mineOnly = group != null || place.open
+        fun counts(file: NodeView) = !file.isFolder && file.currentVersion != null && (!mineOnly || mine(file))
+        there?.run { There(files.filter { counts(it.node) }, shut.filter(::counts)) }
+    } catch (error: Exception) {
+        error.rethrowIfCancelled()
+        if (endsAll(error)) throw error
+        null
+    }
+
+    /* Whose folder it is; none for the own drive. Kept with the list once the family's own check said so. */
+    private fun family(): String? = vault.familyOf(place.space)?.also { list.keepFamily(place.space, it) } ?: list.family(place.space)
+
+    private fun inOwnDrive(): There? {
+        if (!place.space.equals(vault.workspaceId, ignoreCase = true) || vault.pullForWrite() == null || vault.catalogueState != CatalogueState.READY) return null
+        // `READY` alone doesn't say that it is whole: it opens what the phone has, half a first fill too.
+        val at = vault.mirror.state(vault.workspaceId)
+        if (at.refilling || at.generation != vault.catalogueGeneration || at.cursor != vault.catalogueCursor) return null
+        return There(vault.nodes.rowsIn(place.space), vault.shutRows())
+    }
+
+    /* A family's folder has a feed of its own, read only once its family was checked. */
+    private fun inFamily(group: String): There? {
+        // Another vault of this session may have checked it, but the keys are in each vault's own ledger: without them no row
+        // opens, and the folder would look empty.
+        fun opens() = vault.areaLedger.isArea(place.space.lowercase())
+        if ((vault.familyState.acceptedCheck(group) == null || !opens()) &&
+            (vault.families.list().none { it.id.equals(group, ignoreCase = true) && vault.families.sync(it) is FamilyState.Accepted } || !opens())) return null
+        return vault.areaHeld(place.space, group)?.let { There(it.open, it.shut) }
+    }
+
+    /* Whether this account made the version there now: after a key change that is who first wrote it, not who sealed it again. */
+    private fun mine(file: NodeView): Boolean {
+        val rekey = JSONObject(file.rawJson).optJSONObject("currentVersion")?.optJSONObject("rekey")
+        val writer = if (rekey == null) file.currentVersion?.signer?.id else rekey.optJSONObject("origin")?.optJSONObject("signer")?.optString("id")
+        return writer.equals(vault.api.session.userId, ignoreCase = true)
+    }
+
+    /* All that is known of the contents of a file that doesn't open here. */
+    private fun length(file: NodeView): ShutFile = JSONObject(file.rawJson).getJSONObject("currentVersion")
+        .let { ShutFile(it.getInt("contentSuite").toUInt(), it.optString("ciphertextSize").toULongOrNull()) }
+
+    /* What the file's bytes are, by this account's own word alone: whoever can edit a file can write any fingerprint into its record. */
+    private fun printOf(file: Opened): String? {
+        val version = file.node.currentVersion!!.id
+        return prints.getOrPut(version to file.metadata.attributes[ATTRIBUTE]) { vault.ownPhoto(file)?.fingerprint?.let(list::keyed) ?: NONE }
+            .takeIf { it != NONE } ?: list.read(version)
+    }
+
+    /*
+     * The file, if its bytes are the photo's: read from HushOS once, and what they are is kept. One in the Trash too, or a photo
+     * she threw away would come back. NoAnswer where that can't be told now.
+     */
+    private fun sameBytes(file: Opened, reading: Reading, said: Map<Copy, CopySaid>, check: () -> Unit): Copy? {
+        val copy = file.here()
+        val print = list.read(copy.versionId) ?: run {
+            // Only one that would count is worth fetching.
+            val word = said[copy] ?: throw NoAnswer()
+            if (!word.placed || word.state !in listOf("there", "trashed")) return null
+            fetched(file, copy, check) ?: return null
+        }
+        return copy.takeIf { print == reading.read.fingerprint }
+    }
+
+    /* Null for one HushOS hasn't got whole: the photo goes up, for a copy nobody can read is none. */
+    private fun fetched(file: Opened, copy: Copy, check: () -> Unit): String? {
+        val hash = MessageDigest.getInstance("SHA-256")
+        try {
+            vault.readThrough(file, copy.versionId) { check(); hash.update(it) }
+        } catch (error: Exception) {
+            error.rethrowIfCancelled()
+            when {
+                endsAll(error) -> throw error
+                // A piece came whole and isn't of the file; or the server's own word, or its store's, that there are no bytes.
+                error is CoreException || error is NotFound && error.said || error is ApiError && error.status in listOf(404, 409) -> return null
+                // Anything else says nothing of the copy: no network, half an answer, a phone that is full, a family that was closed.
+                else -> throw NoAnswer()
+            }
+        }
+        return list.keyed(base64urlEncode(hash.digest())).also { list.keepRead(copy.versionId, it) }
+    }
+
+    /* The session is over, or the server asks for a newer app: no look gets further, and the person has to hear of it. */
+    private fun endsAll(error: Exception) = error is NotAuthenticated || error is ApiError && error.status == 426 || error is GroupsApiError && error.outdated
+
+    /* The same as `ask` in a folder that is closed, too: the month's question about its photos says so (`recheck`). */
+    private fun answers(copies: Set<Copy>, check: () -> Unit) = try { ask(copies, check) } catch (_: NotFound) { emptyMap() }
+
+    /*
+     * The server's word on each of these, asked once however many photos wait for it; one it gave none on is left out. NotFound
+     * where the question itself is refused.
+     */
+    private fun ask(copies: Set<Copy>, check: () -> Unit): Map<Copy, CopySaid> {
+        val all = copies.toList()
+        val said = HashMap<Copy, CopySaid>()
+        for (question in photoQuestions(all.map { it.id })) {
+            check()
+            val asked = question.map { all[it.toInt()] }
+            val answers = try {
+                vault.api.checkCopies(place.space, place.folder.takeIf { place.open }, asked.map { it.id to it.versionId })
+            } catch (_: Unreachable) {
+                break
+            } catch (error: NotFound) {
+                // Not the server's own words: a hotel's sign-in page, say.
+                if (error.said) throw error else break
+            } catch (error: ApiError) {
+                // Too many questions this minute, or a server that is down: the next look asks again.
+                if (error.status == 429 || error.status >= 500) break else throw error
+            }
+            said += asked.zip(answers)
+        }
+        return said
+    }
+
+    /*
+     * Whether the family folder is closed to this person, by the family as the server has it now; null when that can't be told.
+     * Not by the folders this phone knows: it goes on knowing one that was deleted (`familyAreas`).
+     */
+    private fun closed(): Boolean? {
+        val group = family() ?: return null
+        return try {
+            val listed = vault.families.list().firstOrNull { it.id.equals(group, ignoreCase = true) }
+            // A list can leave a family out by mistake; only its own answer says that the person isn't in it.
+                ?: return if (vault.families.notMember(group)) true else null
+            when (val state = vault.families.sync(listed)) {
+                is FamilyState.Accepted -> state.view.areas.none { it.workspaceId.equals(place.space, ignoreCase = true) }
+                FamilyState.Wiped -> true
+                else -> null
+            }
+        } catch (error: Exception) {
+            error.rethrowIfCancelled()
+            if (endsAll(error)) throw error
+            null
+        }
+    }
+
+    /* Where the tree has the file; null when it hasn't, or has a newer row of it, or of a folder above it, that doesn't open. */
+    private fun stands(copy: Copy): PhotoStands? {
+        if (vault.unplaced(place.space, copy.id) || vault.nodes.unread(place.space, copy.id) != null) return null
+        val file = vault.nodes.row(place.space, copy.id) ?: return null
+        return PhotoStands(inFolder(file), file.node.currentVersion?.id.equals(copy.versionId, ignoreCase = true), mine(file.node))
+    }
+
+    private fun inFolder(file: Opened): Boolean {
+        var at = file.node.parentId
+        var steps = 0
+        while (at != null && steps++ < 256) {
+            if (at.equals(place.folder, ignoreCase = true)) return true
+            at = vault.nodes.row(place.space, at)?.node?.parentId
+        }
+        return false
+    }
+
+    private fun Opened.here() = Copy(id, node.currentVersion!!.id)
+
+    private fun hashed(from: InputStream, check: () -> Unit): Pair<String, Long> {
+        val hash = MessageDigest.getInstance("SHA-256")
+        val piece = ByteArray(1 shl 20)
+        var size = 0L
+        while (true) {
+            check()
+            val read = from.read(piece)
+            if (read < 0) break
+            hash.update(piece, 0, read)
+            size += read
+        }
+        return base64urlEncode(hash.digest()) to size
+    }
+}
+
+/* HushOS couldn't be asked now. */
+private class NoAnswer : Exception()
+
+private val ATTRIBUTE by lazy { photoAttribute() }
+/* In `prints`, for a file whose record doesn't say what its bytes are. */
+private const val NONE = ""
+private const val MONTH_MS = 30L * 24 * 60 * 60_000

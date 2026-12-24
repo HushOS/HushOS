@@ -22,6 +22,7 @@ on:
             - e2e/fixtures/images/convert/**
             - e2e/fixtures/images/edit/**
             - e2e/fixtures/images/info/**
+            - e2e/fixtures/media/**
             - .github/workflows/fuzz.yml
     schedule:
         # Nightly, at an hour nothing else runs.
@@ -74,7 +75,7 @@ jobs:
                           continue
                       fi
                       case "$file" in
-                          packages/crypto/* | crates/* | apps/web/src/lib/archives/* | e2e/fixtures/archives/* | apps/web/src/lib/images/heif*.ts | apps/web/src/lib/images/differential.ts | apps/web/src/lib/images/details.ts | apps/web/src/lib/images/location.ts | apps/web/src/lib/images/photo-info.ts | apps/web/src/lib/images/icc.ts | apps/web/src/lib/images-pdf/jpeg.ts | e2e/fixtures/images/*.jpg | e2e/fixtures/images/convert/* | e2e/fixtures/images/edit/* | e2e/fixtures/images/info/* | .github/workflows/fuzz.yml) fuzz=true ;;
+                          packages/crypto/* | crates/* | apps/web/src/lib/archives/* | e2e/fixtures/archives/* | apps/web/src/lib/images/heif*.ts | apps/web/src/lib/images/differential.ts | apps/web/src/lib/images/details.ts | apps/web/src/lib/images/location.ts | apps/web/src/lib/images/photo-info.ts | apps/web/src/lib/images/icc.ts | apps/web/src/lib/images-pdf/jpeg.ts | e2e/fixtures/images/*.jpg | e2e/fixtures/images/convert/* | e2e/fixtures/images/edit/* | e2e/fixtures/images/info/* | e2e/fixtures/media/* | .github/workflows/fuzz.yml) fuzz=true ;;
                       esac
                   done < "$RUNNER_TEMP/files"
                   echo "fuzz=$fuzz" >> "$GITHUB_OUTPUT"
@@ -199,6 +200,7 @@ jobs:
                     - kept
                     - recovery_phrase
                     - photo
+                    - photo_index
                     - look
                     - replaced
                     # Its "TypeScript" run is the web's zip reader against the core (differential.ts).
@@ -213,6 +215,8 @@ jobs:
                     - image_details
                     # What One PDF keeps of a JPEG: the web's images-pdf/jpeg.ts against the core.
                     - jpeg_cut
+                    # What a video's header says, the core's alone: it has no "TypeScript" run.
+                    - video_info
         steps:
             - uses: actions/checkout@v7
             - uses: oven-sh/setup-bun@v2
@@ -266,7 +270,7 @@ jobs:
             - name: Replay both corpora in the other twin
               id: differential
               # The web targets' replay is their "TypeScript" run (the web against the core).
-              if: matrix.target != 'archive' && matrix.target != 'tar' && matrix.target != 'heif_exif' && matrix.target != 'image_location' && matrix.target != 'image_details' && matrix.target != 'jpeg_cut'
+              if: matrix.target != 'archive' && matrix.target != 'tar' && matrix.target != 'heif_exif' && matrix.target != 'image_location' && matrix.target != 'image_details' && matrix.target != 'jpeg_cut' && matrix.target != 'video_info'
               continue-on-error: true
               timeout-minutes: 15
               # Anchored, so roster does not also run roster_build.

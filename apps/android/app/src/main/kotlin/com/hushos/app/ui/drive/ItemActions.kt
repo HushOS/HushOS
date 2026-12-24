@@ -27,7 +27,6 @@ import com.hushos.app.ui.PillField
 import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.Subheader
 import com.hushos.app.ui.TagDot
-import com.hushos.app.ui.openWith
 import com.hushos.app.ui.raised
 import com.hushos.app.ui.shareChooser
 import com.hushos.app.ui.sharing.ContactStep
@@ -644,7 +643,10 @@ fun SendCopy(model: DriveViewModel, state: DriveState, items: List<Opened>, dism
             // The rows the copies were made from: a file replaced meanwhile is sent as the type and name it is now.
             val sent = ArrayList<Pair<Uri, Leaving>>()
             for (item in items) {
-                val copy = model.downloadOpened(item, quiet = true) ?: run { failed = item; return@launch }
+                // Asked about again where it is another by now.
+                var stays = false
+                val copy = model.downloadOpened(item, quiet = true, way = com.hushos.app.ui.sharing.RunAsk.Way.SEND) { stays = true }
+                    ?: run { if (stays) dismiss() else failed = item; return@launch }
                 sent.add(copy.uri to copy.file)
                 done++
             }
@@ -736,7 +738,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
                         DropdownMenu(expanded = menu?.id == v.id, onDismissRequest = { menu = null }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
                             DropdownMenuItem(text = { Text("Preview") }, leadingIcon = { Icon(Icons.Outlined.Visibility, null) }, onClick = {
                                 menu = null
-                                scope.launch { model.downloadOpened(current, v)?.let { openWith(context, it, model) } }
+                                scope.launch { model.open(context, current, v) }
                             })
                             if (changes) DropdownMenuItem(text = { Text("Restore") }, leadingIcon = { Icon(Icons.Outlined.Restore, null) }, onClick = {
                                 menu = null; restoring = v.id
@@ -858,7 +860,12 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
             whenText(item.modifiedMillis)?.let { Fact("Changed", it) }
             created?.let { Fact("Added", it) }
             // Who sent it through a link, as they typed it.
-            item.sentBy?.let { Fact("Added by", it.words) }
+            val sent = item.sentBy
+            if (sent?.made == true) {
+                val maker = remember(item.node, state.trust) { com.hushos.app.data.trust.makerOf(item.node, state.trust) }
+                (if (familyName == null) maker else familyVerdict?.maker)?.let { Fact("Added by", it) }
+                Fact("From", sent.words)
+            } else sent?.let { Fact("Added by", it.words) }
             // What Recent goes by (a rename, a move), said only when neither date above is it.
             whenText(item.recentMillis ?: item.changedMillis)?.takeIf { it != whenText(item.modifiedMillis) && it != created }?.let { Fact("Changed in HushOS", it) }
             folder?.let { Fact("Folder", it, primary = true) }
@@ -922,7 +929,7 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
 }
 
 /* What a link brought was added by whoever sent it: its writer changed it since. */
-private fun writtenAs(item: Opened) = if (item.sentBy == null) "Added by" else "Changed by"
+private fun writtenAs(item: Opened) = if (item.sentBy?.made == false) "Changed by" else "Added by"
 
 /*
  * Info's "Added by" for a writer first seen and not checked (docs/optional-verification.md 6.4): their name, then "Not

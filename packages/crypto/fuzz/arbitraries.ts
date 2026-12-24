@@ -426,6 +426,7 @@ export function inputs(target: Target): fc.Arbitrary<{ target: Target; data: Uin
         case 'area_grant_open':
         case 'origin_open':
         case 'photo':
+        case 'photo_index':
             return flipped(target, seeds);
         case 'accept':
             // Histories only as the entry point builds them: an edit could break the shape the

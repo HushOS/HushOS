@@ -128,6 +128,29 @@ import Testing
         #expect(harness.made.isEmpty, "a vault was made for another account's location")
     }
 
+    /*
+     * A file saved into Alice's location, while Bob signs in and it is replaced by his as the file's picture is made. Fails if
+     * the write is given his vault: the file would land in his drive. The same account signed in again goes on.
+     */
+    @Test func aWriteWhosePictureTakesAWhileStaysWithItsAccount() async throws {
+        let harness = Harness()
+        (harness.owner, harness.session) = (alice, session(alice))
+        await #expect(throws: NSFileProviderError.self) {
+            try await harness.gate.open {
+                (harness.owner, harness.session) = (self.bob, self.session(self.bob))
+                return Data()
+            }
+        }
+
+        (harness.owner, harness.session) = (alice, session(alice))
+        let again = SharedKeychain.Session(origin: alice.origin, token: "token-2", userId: alice.userId)
+        let write = try await harness.gate.open {
+            harness.session = again
+            return Data([1])
+        }
+        #expect(write.value == "vault for \(alice.userId)" && write.picture == Data([1]) && harness.made.last == again)
+    }
+
     @Test func theExtensionRefusesTheSameUserIdOnAnotherServer() {
         let harness = Harness()
         harness.owner = alice

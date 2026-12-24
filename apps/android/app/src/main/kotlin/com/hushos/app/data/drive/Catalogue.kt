@@ -625,6 +625,14 @@ private fun Vault.holdBack(rows: List<NodeView>, ordered: List<NodeView>, atHead
     }
 }
 
+/*
+ * The own drive's rows the catalogue doesn't answer with: those that didn't open, and those that wait for a folder that isn't
+ * here even after the feed was read afresh. Not what was inside a folder deleted for good.
+ */
+internal fun Vault.shutRows(): List<NodeView> = nodes.unreadIn(workspaceId) + mirror.rowsWith(workspaceId, catalogueHeldBack).filter {
+    heldNode(workspaceId, it.id) == null && !removed(workspaceId, it.id) && !isPurged(it.parentId, workspaceId)
+}
+
 /* Whether any of these rows without a parent here is a page this device missed, not what was inside a folder deleted for good. */
 private fun Vault.missedPage(orphans: List<NodeView>): Boolean = orphans.any { row -> row.parentId?.let { it !in cataloguePurged } == true }
 
