@@ -133,9 +133,8 @@ object Compress {
         // Sources bottom up: every item after its folder, so the last first.
         val built = HashMap<UInt, SaveSource>()
         // One trust snapshot for the walk, never a settings read per item.
-        val priorOf = vault.copyPriors()
+        val priorOf = vault.copyPriors { context.ensureActive() }
         for (part in items.indices.reversed().chunked(500)) for ((index, prior) in part.zip(priorOf(part.map { nodes[it] }))) {
-            context.ensureActive()
             val node = nodes[index]
             built[index.toUInt()] = if (node.isFolder) {
                 SaveSource.OfFolder(prior.metadata, children[index.toUInt()].orEmpty().mapNotNull { built[it] }, prior.fromLink)

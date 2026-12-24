@@ -153,6 +153,29 @@ class KeptRowsTest {
     }
 
     /*
+     * The mirror was left with a file's row from before its rename, and says so again to the next sync: that isn't the row that was
+     * missed, so the feed is asked. Fails if the older row is filed for it: the feed is past the rename, and the old name would stay.
+     */
+    @Test
+    fun anOlderRowInTheMirrorIsNoAnswerForTheOneMissed() {
+        val id = server.file(server.root, "before.txt", "1".toByteArray())
+        val vault = vault()
+        vault.buildCatalogue()
+        vault.syncInFull = 0
+        onDisk("CREATE TABLE was AS SELECT id, json FROM nodes")
+        server.renameAs(id, "after.txt")
+        onDisk("CREATE TRIGGER older AFTER INSERT ON nodes BEGIN UPDATE nodes SET json = (SELECT json FROM was WHERE id = NEW.id) WHERE id = NEW.id; END")
+        vault.sync()
+        assertEquals("before.txt", vault.item(id)!!.name)
+        assertNull(vault.catalogueFiled)
+        onDisk("DROP TRIGGER older")
+        onDisk("DROP TABLE was")
+        vault.sync()
+        assertEquals("after.txt", vault.item(id)!!.name)
+        assertNotNull(vault.catalogueFiled)
+    }
+
+    /*
      * A row is still missed, another file is new, and the server answers the first question of the sync but not the one for the missed
      * row: the new file is there at once, the missed one waits, and the next sync has it. Fails if the first answer's changes are lost
      * with the second question's: the feed is past them, and the Trash would be answered as if all were filed.
@@ -234,7 +257,8 @@ class KeptRowsTest {
     /*
      * A file opened early from the phone's copy, renamed elsewhere since, whose newer row can't be read back as the whole tree takes
      * over: it stays as it opened, and the next sync has the new name. Fails if it is let go of before the newer row is in hand: a
-     * file that opened would turn into one that can't be read.
+     * file that opened would turn into one that can't be read. Nor is anything replaced over it until then: it is drawn where it was,
+     * and a replacement would follow it to where it is.
      */
     @Test
     fun aRowOpenedEarlyStaysUntilTheOneInItsPlaceIsRead() {
@@ -253,8 +277,10 @@ class KeptRowsTest {
         vault.buildCatalogue()
         assertEquals(listOf("before.txt"), vault.names(folder))
         assertNull(vault.nodes.unread(vault.workspaceId, id))
+        assertEquals(setOf(id), vault.notReplaceableIn(folder, listOf(vault.item(id)!!)))
         onDisk("DROP TRIGGER late")
         vault.sync()
+        assertEquals(emptySet<String>(), vault.notReplaceableIn(folder, listOf(vault.item(id)!!)))
         assertEquals(listOf("after.txt"), vault.names(folder))
     }
 

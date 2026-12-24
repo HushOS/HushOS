@@ -466,8 +466,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * page brings a change until that is filed, and another object after each filing, so a list read across one is told.
      */
     @Volatile internal var catalogueFiled: Any? = null
-    /* Rows the feed brought that couldn't be read back to be filed (`missed`), by id, each with its change number: asked for again by the next sync. */
-    internal val rowsMissed = ConcurrentHashMap<String, Int>()
+    /* Rows the feed brought that couldn't be read back to be filed (`missed`), by id, each as it came but for its envelopes: asked for again by the next sync. */
+    internal val rowsMissed = ConcurrentHashMap<String, NodeView>()
     /* The most rows of a sync held in full until they are filed: an ordinary one never reads back what it just had. */
     internal var syncInFull = 2_000
     /* The feed was read to its head once in this session. What came since may not be filed yet (`catalogueFiled`). */
@@ -2088,10 +2088,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /*
      * copyPrior for many items (Compress's walk): personal records judged under one trust snapshot, read once with its guard,
      * never a settings read per item; a family's as copyPrior does. A few hundred at a time: they are read back together.
+     * `check`: asked before each, so a closed sheet stops it.
      */
-    fun copyPriors(): (List<Opened>) -> List<Prior> {
+    fun copyPriors(check: () -> Unit = {}): (List<Opened>) -> List<Prior> {
         val trust by lazy { trustForWrite() }
-        return { sources -> sources.whole().map { source -> if (isFamilyWorkspace(source.node.workspaceId)) movePrior(source) else Prior.of(inFull(source).node, trust) } }
+        return { sources ->
+            sources.whole().map { source ->
+                check()
+                if (isFamilyWorkspace(source.node.workspaceId)) movePrior(source) else Prior.of(inFull(source).node, trust)
+            }
+        }
     }
 
     private fun movePrior(moved: Opened): Prior {

@@ -81,9 +81,10 @@ private object Nowhere : KeptRows {
     override fun kept(workspaceId: String, ids: Collection<String>) = emptyMap<String, NodeView>()
 }
 
-/* The row as one that couldn't be read back: asked for its envelopes it says so, and never looks for them again. */
-fun NodeView.unreadable(): NodeView = Sealed(null, Nowhere, workspaceId, id, sealed.digest).let { none ->
-    copy(sealed = none, currentVersion = currentVersion?.let { if (it.sealed == sealed) it.copy(sealed = none) else it })
+/* The row as one that couldn't be read back: asked for its envelopes, or its version's, it says so, and never looks for them again. */
+fun NodeView.unreadable(): NodeView {
+    fun Sealed.nowhere() = if (atHand) this else Sealed(null, Nowhere, workspaceId, id, digest)
+    return copy(sealed = sealed.nowhere(), currentVersion = currentVersion?.let { it.copy(sealed = it.sealed.nowhere()) })
 }
 
 /* The row with its parts in it, its version's too; throws RowUnread. */

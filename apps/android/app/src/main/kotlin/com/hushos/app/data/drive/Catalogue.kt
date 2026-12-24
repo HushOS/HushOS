@@ -98,15 +98,20 @@ private fun Vault.filedWhole(since: Int) {
 
 /* A row of this drive the feed brought that couldn't be read back to be filed: the next sync asks for it again. */
 internal fun Vault.missed(row: NodeView) {
-    if (row.workspaceId == ownWorkspaceId) rowsMissed[row.id] = row.changeSeq ?: 0
+    if (row.workspaceId == ownWorkspaceId) rowsMissed[row.id] = row.light()
 }
 
-/* Of the rows earlier syncs missed (`owed`), those this pull brought nothing of, as the mirror has them by now. */
+/*
+ * Of the rows earlier syncs missed (`owed`), those this pull brought nothing of, as the mirror has them by now: each the very row that
+ * was missed, or one changed since. Never another, an older one it was left with above all: the feed is past the change, and it
+ * would be filed for good.
+ */
 private fun Vault.missedThere(workspaceId: String, owed: Set<String>, brought: List<NodeChange>): List<NodeChange> {
     val ids = owed - brought.mapNotNull { it.node?.id ?: it.nodeId }.toSet()
     if (ids.isEmpty()) return emptyList()
     val there = try { mirror.kept(workspaceId, ids) } catch (_: Exception) { return emptyList() }
-    return there.values.map { NodeChange("node", it.changeSeq ?: 0, it, null) }
+    fun isIt(row: NodeView, missed: NodeView) = row.sealed == missed.sealed || (row.changeSeq ?: 0) > (missed.changeSeq ?: 0)
+    return there.values.filter { row -> rowsMissed[row.id]?.let { isIt(row, it) } == true }.map { NodeChange("node", it.changeSeq ?: 0, it, null) }
 }
 
 /*
@@ -115,7 +120,7 @@ private fun Vault.missedThere(workspaceId: String, owed: Set<String>, brought: L
  * to the next sync, or the catalogue to be built again by it. Returns `touched` with what this filed.
  */
 private fun Vault.pullMissed(workspaceId: String, owed: Set<String>, touched: Set<String>, emptied: Int): Set<String> {
-    val from = (owed.mapNotNull(rowsMissed::get).minOrNull() ?: return touched) - 1
+    val from = (owed.mapNotNull(rowsMissed::get).minOfOrNull { it.changeSeq ?: 0 } ?: return touched) - 1
     if (catalogueState != CatalogueState.READY) return touched
     return try {
         // From nothing it would be a first fill: built again then, as when the mirror started over.
@@ -373,14 +378,15 @@ private fun Vault.openEarly(rows: Collection<NodeView>, workspaceId: String) {
 /*
  * Of the rows chosen to be replaced in `folderId` (a same-name upload's Replace, chosen from the rows on screen, which may be
  * the device's own from before the feed was read), the ids no longer there as chosen once the feed is read to its head
- * (requireAtHead): moved, renamed, trashed or gone. A replacement goes by id, so it would follow the file wherever it went.
+ * (requireAtHead): moved, renamed, trashed or gone, or one whose newer row is still to be read (`rowsMissed`), so where it is
+ * now isn't known. A replacement goes by id, so it would follow the file wherever it went.
  */
 fun Vault.notReplaceableIn(folderId: String, chosen: List<Opened>): Set<String> {
     requireAtHead()
     val ws = workspaceId
     return chosen.filter { row ->
         val now = nodes.row(ws, row.id)
-        now == null || now.node.trashedAt != null || !now.node.parentId.equals(folderId, ignoreCase = true) || now.name != row.name
+        now == null || rowsMissed.containsKey(row.id) || now.node.trashedAt != null || !now.node.parentId.equals(folderId, ignoreCase = true) || now.name != row.name
     }.mapTo(HashSet()) { it.id }
 }
 

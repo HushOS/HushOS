@@ -40,7 +40,7 @@ class ReadBack(private val scope: CoroutineScope, private val again: (NodeView) 
         yield()
         while (asked.isNotEmpty()) {
             val rows = asked.values.toList()
-            val asking = retried.toSet()
+            val asking = rows.mapNotNullTo(HashSet()) { row -> row.sealed.takeIf { it in retried } }
             val whole = withContext(Dispatchers.IO) {
                 runCatching { rows.whole() }.getOrElse { rows.map { null } }.zip(rows) { read, row ->
                     // Its version may be another row's (`versionInFull`), read by itself.
