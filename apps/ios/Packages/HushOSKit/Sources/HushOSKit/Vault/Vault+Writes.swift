@@ -1501,13 +1501,13 @@ extension Vault {
      */
     public func uploadResult(
         _ bytes: Data, name: String, mime: String?, in parentId: String, replacing: Opened?, startedFrom: String?,
-        thumbnail: Data? = nil, signing: (metadata: Signing, version: Signing), modified: Date = Date(),
+        thumbnail: Data? = nil, signing: (metadata: Signing, version: Signing), attributes: [String: String] = [:], modified: Date = Date(),
         onBegun: @escaping @Sendable (BegunIds) throws -> Void = { _ in }, onCompleting: @escaping @Sendable (String) throws -> Void = { _ in },
         progress: @Sendable (Double) -> Void = { _ in }, held: NodeRef? = nil, editSession: EditSessionSave? = nil
     ) async throws -> Opened {
         try await uploadProduced(.memory(bytes, modified: modified), name: name, mime: mime, in: parentId, replacing: replacing, startedFrom: startedFrom,
-                                 thumbnail: thumbnail, signing: signing, onBegun: onBegun, onCompleting: onCompleting, progress: progress, held: held,
-                                 editSession: editSession)
+                                 thumbnail: thumbnail, signing: signing, attributes: attributes, onBegun: onBegun, onCompleting: onCompleting,
+                                 progress: progress, held: held, editSession: editSession)
     }
 
     /*
@@ -1518,17 +1518,18 @@ extension Vault {
      */
     public func uploadStreamed(
         _ stream: EntryStream, name: String, mime: String?, in parentId: String, signing: (metadata: Signing, version: Signing),
-        modified: Date = Date(), onBegun: @escaping @Sendable (BegunIds) throws -> Void = { _ in },
+        attributes: [String: String] = [:], modified: Date = Date(), onBegun: @escaping @Sendable (BegunIds) throws -> Void = { _ in },
         onCompleting: @escaping @Sendable (String) throws -> Void = { _ in }, progress: @Sendable (Double) -> Void = { _ in }, held: NodeRef? = nil
     ) async throws -> Opened {
         if stream.started { throw EntryStreamFailure.again }
         return try await uploadProduced(.stream(stream, modified: modified), name: name, mime: mime, in: parentId, replacing: nil, startedFrom: nil,
-                                        thumbnail: nil, signing: signing, onBegun: onBegun, onCompleting: onCompleting, progress: progress, held: held)
+                                        thumbnail: nil, signing: signing, attributes: attributes, onBegun: onBegun, onCompleting: onCompleting,
+                                        progress: progress, held: held)
     }
 
     private func uploadProduced(
         _ source: PlainSource, name: String, mime: String?, in parentId: String, replacing: Opened?, startedFrom: String?,
-        thumbnail: Data?, signing: (metadata: Signing, version: Signing),
+        thumbnail: Data?, signing: (metadata: Signing, version: Signing), attributes: [String: String],
         onBegun: @escaping @Sendable (BegunIds) throws -> Void, onCompleting: @escaping @Sendable (String) throws -> Void,
         progress: @Sendable (Double) -> Void, held: NodeRef?, editSession: EditSessionSave? = nil
     ) async throws -> Opened {
@@ -1537,7 +1538,7 @@ extension Vault {
         let begun = BegunBox()
         do {
             return try await upload(source: source, name: name, mime: mime, in: parentId, replacing: replacing,
-                                    thumbnail: thumbnail, signing: signing, attributes: [:], moveOf: nil,
+                                    thumbnail: thumbnail, signing: signing, attributes: attributes, moveOf: nil,
                                     expected: replacing == nil ? nil : .some(startedFrom), keepName: true,
                                     onBegun: { ids in begun.ids = ids; try onBegun(ids) }, onCompleting: onCompleting, progress: progress,
                                     held: held, editSession: replacing == nil ? nil : editSession)

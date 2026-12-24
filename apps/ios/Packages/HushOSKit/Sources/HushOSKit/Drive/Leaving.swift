@@ -42,6 +42,6 @@ public struct RunAgreed {
 
     public static func words(_ file: Leaving) -> String {
         file.byLink == nil ? "Someone with a link may have added this. Open it only if you expected it."
-            : "Someone with the link added this. Open it only if you expected it."
+            : "This came through a link. Open it only if you expected it."
     }
 }
