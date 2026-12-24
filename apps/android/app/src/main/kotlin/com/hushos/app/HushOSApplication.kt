@@ -16,6 +16,7 @@ class HushOSApplication : Application() {
         com.hushos.app.data.PushTokens.app(this)
         // A recovery the app was stopped in the middle of: a picker's sign-in waits until its new words are confirmed.
         com.hushos.app.data.account.RecoveryWords.load(this)
+        com.hushos.app.data.platform.AppUpdate.load(this)
         // Every start of the process (the app, a queued job, the Files app's provider): plaintext copies older than a day go.
         val cache = cacheDir
         Thread({
@@ -33,6 +34,8 @@ class HushOSApplication : Application() {
             // Saves another app closed that weren't kept before the process stopped get their rows (an edit never closed and
             // over a day old is an open nobody holds any more, and goes), and a kept save whose job was never queued gets one.
             runCatching { com.hushos.app.data.TransferQueue.startupSweep(this) }
+            // Updated since: what waited for the update goes on.
+            runCatching { com.hushos.app.data.TransferQueue.goOn(this) }
             // Relay handles a sign-out or a replaced token left to delete, until the relay confirms.
             runCatching { com.hushos.app.data.platform.PushNotifications.registrar(this).drain() }
         }, "HushOSSweep").start()

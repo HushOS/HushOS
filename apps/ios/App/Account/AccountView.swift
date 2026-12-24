@@ -116,13 +116,7 @@ struct SettingsView: View {
             // Evidence runs: -HushOSPeople YES opens Contacts (DebugStart).
             .task { if DebugStart.people { showingPeople = true } }
             #endif
-            .alert("Sign out of HushOS?", isPresented: $signingOut) {
-                Button("Cancel", role: .cancel) {}
-                Button("Sign out", role: .destructive) { Task { await model.signOut() } }
-            } message: {
-                // Signing out removes the kept copies; say so when there are some, or when that can't be told.
-                Text("You’ll need your email and password to get back in." + (Offline.isKnown() && Offline.entries().isEmpty && store.unopened.isEmpty ? "" : " Files kept on this iPhone are removed."))
-            }
+            .signOutQuestion($signingOut, model: model, store: store)
             // A link to the Trash pushes it once Settings has finished appearing, as a tap would (Appeared.swift).
             .onFinishedAppearing { onScreen = true }
             .refreshable {
@@ -1247,5 +1241,19 @@ struct PolicyLinks: View {
         let safari = SFSafariViewController(url: url)
         safari.preferredControlTintColor = UIColor(Alpine.primary)
         TextPrompt.topController()?.present(safari, animated: true)
+    }
+}
+
+extension View {
+    func signOutQuestion(_ asked: Binding<Bool>, model: AppModel, store: DriveStore) -> some View {
+        alert("Sign out of HushOS?", isPresented: asked) {
+            Button("Cancel", role: .cancel) {}
+            Button("Sign out", role: .destructive) { Task { await model.signOut() } }
+        } message: {
+            // Signing out removes the kept copies, and what is nowhere else yet: said when there are some, of kept ones also when that can't be told.
+            let lost = asked.wrappedValue ? ShareHandoff.lostWords(store.unsentFiles) : nil
+            Text("You’ll need your email and password to get back in." + (Offline.isKnown() && Offline.entries().isEmpty && store.unopened.isEmpty ? "" : " Files kept on this iPhone are removed.")
+                + (lost.map { "\n" + $0 } ?? ""))
+        }
     }
 }

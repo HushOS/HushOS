@@ -167,9 +167,12 @@ private struct UploadFlow: ViewModifier {
         guard !pages.isEmpty else { return }
         let ticket = store.begin(.upload, pages.count == 1 ? "Scan, 1 page" : "Scan, \(pages.count) pages")
         store.markWaiting(ticket)
+        // Nowhere else yet, and a sign-out says so.
+        store.making(1)
         let session = store.queueSession
         let place = placeNow()
         Task {
+            defer { store.making(-1) }
             let file = await Task.detached(priority: .userInitiated) { ScannedPDF.write(pages) }.value
             let picked = await place?.value
             store.dismiss(ticket)
@@ -241,7 +244,11 @@ private struct UploadFlow: ViewModifier {
             let picked = await Task.detached { Self.stageFolder(url) }.value
             guard session.keeps(picked?.files.flatMap(\.file.copies) ?? []) else { return store.dismiss(ticket) }
             if let picked {
+                // Copied, and nowhere else yet while its folders are looked up and made.
+                let count = picked.files.reduce(0) { $0 + $1.file.copies.count }
+                store.making(count)
                 await place(picked, into: folderId, settled: await settled?.value, in: session)
+                store.making(-count)
                 if session.stands { sayMissing(picked.unread, of: " in “\(url.lastPathComponent)”", full: picked.full) }
             } else {
                 store.notify("Couldn’t open “\(url.lastPathComponent)”. Try choosing it again.")
@@ -308,7 +315,7 @@ private struct UploadFlow: ViewModifier {
             }
             groups[place.id]?.files.append(entry.file)
         }
-        var ready: [(String, [DriveStore.Outgoing])] = []
+        var ready: [(folder: String, items: [DriveStore.Outgoing])] = []
         var clashing: [UploadClash] = []
         var taken: [String: [String]] = [:]
         for id in order {
@@ -321,7 +328,7 @@ private struct UploadFlow: ViewModifier {
         }
         // Before the questions too: asked about, they would wait on the phone for an answer nobody gives.
         guard session.stands, !store.closed else { return discard() }
-        Task { for (id, items) in ready { await store.upload(items, to: id, picked: settled, in: session) } }
+        store.upload(ready, picked: settled, in: session)
         questions.start(clashing, taken: taken, in: session)
     }
 
@@ -374,7 +381,7 @@ private struct UploadFlow: ViewModifier {
                 outgoing[clash.folderId]?.append(DriveStore.Outgoing(file: clash.file, name: renamed[clash.id] ?? answers[clash.id]?.name ?? clash.file.name))
             }
         }
-        Task { for id in order where !(outgoing[id] ?? []).isEmpty { await store.upload(outgoing[id] ?? [], to: id, in: session) } }
+        store.upload(order.map { (folder: $0, items: outgoing[$0] ?? []) }.filter { !$0.items.isEmpty }, in: session)
     }
 
     /* The session ended by itself under an open question: its files can't be asked about any more. */

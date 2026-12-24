@@ -196,6 +196,8 @@ data class TransferItem(
     val retry: (() -> Unit)? = null,
     /* The node a keep is fetching, so its menu can say so. */
     val node: String? = null,
+    /* An upload that failed only because the app needs an update, and goes on by itself after it (TransferQueue.goOn). */
+    val waitsForUpdate: Boolean = false,
 ) {
     /* Refused for want of room: the sheet offers Make room, not Retry. */
     val noRoom: Boolean get() = failed && com.hushos.app.data.TransferQueue.isNoRoom(message)
@@ -870,6 +872,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private var lastInfos: List<androidx.work.WorkInfo> = emptyList()
     /* Files a failed upload into a shared folder kept for its retry, by row. */
     private val stagedCopies = HashMap<String, File>()
+    /* The ones going up in this app now (`uploadNow`). */
+    private val sendingNow = HashSet<File>()
 
     // After the map above exists: initialisers and init blocks run in the order they are written.
     init { sweepStaged() }
@@ -903,20 +907,24 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 val said = withContext(Dispatchers.IO) {
                     val said = if (generation != null) com.hushos.app.data.TransferQueue.recordUnrecordedFailures(context, infos, hidden, generation, nameOf)
                         else infos.none { it.state == androidx.work.WorkInfo.State.FAILED }
+                    // One that began to wait for an update just as the server served this version again, its job over since.
+                    runCatching { com.hushos.app.data.TransferQueue.goOn(context) }
                     com.hushos.app.data.TransferQueue.sweep(context, infos)
                     jobNames.retain(infos.map { it.id.toString() }.toSet())
                     said
                 }
                 // Failed rows come from the app's own record, which outlives WorkManager's; its FAILED jobs are not shown twice.
                 // Whether each row's file is still there, read off the main thread (a slot's look reads the disk).
-                val failedRows = withContext(Dispatchers.IO) { records.all().map { it to it.sourceGone() } }.map { (failed, gone) ->
+                // One whose job runs again (TransferQueue.underWay) is that job's row until it ends.
+                val going = infos.filter { !it.state.isFinished }.mapTo(HashSet()) { it.id.toString() }
+                val failedRows = withContext(Dispatchers.IO) { records.all().filter { it.id !in going }.map { it to it.sourceGone() } }.map { (failed, gone) ->
                     TransferItem(
                         id = failed.id, kind = failed.kind, name = failed.name, fraction = 0f, done = true, failed = true,
                         // A family upload a removal ended says so (its copy went with it), never "pick it again".
                         message = if (gone && failed.reason != com.hushos.app.data.families.FamilyWords.NOT_IN_FAMILY) "The file isn’t there any more. Pick it again." else failed.reason,
                         dismiss = { viewModelScope.launch(Dispatchers.IO) { com.hushos.app.data.TransferQueue.dismiss(context, failed); failedChanged.value++ } },
                         retry = if (gone || failed.cancelled) null else ({ retryRecorded(failed) }),
-                        node = failed.node, folder = failed.isFolder,
+                        node = failed.node, folder = failed.isFolder, waitsForUpdate = failed.waits && !gone,
                     )
                 }
                 val shown = infos.filter { it.state != androidx.work.WorkInfo.State.CANCELLED && it.state != androidx.work.WorkInfo.State.FAILED && it.id !in hidden }
@@ -2499,9 +2507,33 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         closeRemovedReading()
     }
 
+    /*
+     * This version is no longer served (AppUpdate): only what is on this phone works.
+     */
+    val updateOwed: Boolean get() = vault?.api?.session?.origin?.let(com.hushos.app.data.platform.AppUpdate::owed) == true
+
+    /* What a stopped keep left finished is listed again before this phone's files are shown, with nothing asked of the server. */
+    suspend fun recoverKept() {
+        vault?.let { vault -> withContext(Dispatchers.IO) { runCatching { vault.startKept(asking = false) }.onFailure { android.util.Log.w("HushOSOffline", "kept files weren't checked: ${it.javaClass.name}") } } }
+        refreshOffline()
+    }
+
+    /*
+     * The app starts or comes to the front: a server that no longer served this version is asked again, and what waited for that
+     * goes on once it does (AppUpdate, TransferQueue.goOn).
+     */
+    suspend fun askAboutUpdate() {
+        val origin = vault?.api?.session?.origin ?: return
+        withContext(Dispatchers.IO) {
+            com.hushos.app.data.platform.AppUpdate.ask(origin)
+            runCatching { com.hushos.app.data.TransferQueue.goOn(context) }
+        }
+    }
+
     /* The app came to the front: changes are picked up now rather than at the next tick. */
     fun onForeground() = viewModelScope.launch {
         if (state.value.gate != Gate.SIGNED_IN || vault == null) return@launch
+        askAboutUpdate()
         sync(quiet = true)
         refreshKeptFolders(withShares = true)
         // Someone checked on another device counts here too once the app is back.
@@ -4670,7 +4702,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private var older: Pair<Opened, () -> Unit>? = null
 
     private suspend fun showOlder(entry: Offline.Entry, item: Opened, usual: () -> Unit) {
-        older = item to usual
+        // Not while the app waits for its update: nothing newer comes then.
+        older = (item to usual).takeUnless { updateOwed }
         if (showKeptArchive(entry, older = true) || showKeptViewer(entry, listOf(entry), older = true)) return
         val file = leaving(entry)
         val markdown = com.hushos.app.data.editor.MarkdownDocument
@@ -4678,6 +4711,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (!markdown.handles(file.name, file.mime) || (entry.size ?: Long.MAX_VALUE) > markdown.LIMIT) return _state.update { it.copy(olderAsk = entry) }
         val uri = handOn(entry, null) ?: return
         _state.update { it.copy(reading = Reading(uri, file, entry.workspaceId, older = true)) }
+    }
+    /* A kept file known to be older while the app waits for its update: from this phone all the same, and said. */
+    fun openKeptOlder(entry: Offline.Entry, item: Opened) {
+        if (Offline.isHere(context, entry)) viewModelScope.launch { showOlder(entry, item) {} }
     }
     fun closeOlderAsk() = _state.update { it.copy(olderAsk = null) }
     fun openOlder(entry: Offline.Entry) {
@@ -4689,7 +4726,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private suspend fun showNewest() {
         val (item, usual) = older ?: return
         fun shown() = state.value.run { archive?.older == true || viewing?.older == true || reading?.older == true || olderAsk != null }
-        if (shown() && unanswered(item)?.let(com.hushos.app.data.platform.Problems::offline) == true) return
+        if (shown() && (unanswered(item)?.let(com.hushos.app.data.platform.Problems::offline) == true || updateOwed)) return
         if (older?.first !== item) return
         older = null
         if (!shown()) return
@@ -6337,10 +6374,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val ticket = begin("upload", name)
         var reason: String? = null
         val pick = Pick(vault)
-        val thumbnail = withContext(Dispatchers.IO) { pick.from?.makeThumbnail(file, name, mime) }
-        // A video's picture can take half a minute: signed out or in again meanwhile, nothing is sent.
-        val ok = current(pick) && write(folder, { reason = it }) { vault ->
-            vault.upload(file, name, mime, folder, replacing, thumbnail) { fraction -> progress(ticket, fraction) }
+        sendingNow.add(file)
+        val ok = try {
+            val thumbnail = withContext(Dispatchers.IO) { pick.from?.makeThumbnail(file, name, mime) }
+            // A video's picture can take half a minute: signed out or in again meanwhile, nothing is sent.
+            current(pick) && write(folder, { reason = it }) { vault ->
+                vault.upload(file, name, mime, folder, replacing, thumbnail) { fraction -> progress(ticket, fraction) }
+            }
+        } finally {
+            sendingNow.remove(file)
         }
         if (ok) {
             dropStaged(file)
@@ -6359,6 +6401,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             })
         }
         return ok
+    }
+
+    /* How many files that aren't uploaded a sign-out takes (TransferQueue.unsent), those of the uploads this app runs itself among them. Null when it can't be told. */
+    suspend fun unsentFiles(): Int? {
+        val here = (stagedCopies.values + sendingNow).toSet().count { it.parentFile?.name != com.hushos.app.data.TransferQueue.TAKEN }
+        return withContext(Dispatchers.IO) {
+            runCatching { com.hushos.app.data.TransferQueue.unsent(context) }.onFailure { android.util.Log.w("HushOS", "what isn't uploaded couldn't be counted: ${it.javaClass.name}") }.getOrNull()
+        }?.let { it + here }
     }
 
     private val stagedRoot get() = File(context.cacheDir, "staged")

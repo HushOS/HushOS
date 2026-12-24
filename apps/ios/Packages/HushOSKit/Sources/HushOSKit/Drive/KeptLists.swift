@@ -239,12 +239,13 @@ extension Vault {
     /*
      * What is kept is ready to be kept in, once in a process and session, before the first file is and never before the first
      * screen: the kept key had or made, the lists in clear put into the sealed one, and what a stop left finished
-     * (KeptStore.recover). What it throws leaves everything as it was, and whoever comes next tries again.
+     * (KeptStore.recover). What it throws leaves everything as it was, and whoever comes next tries again. `asking` false: only
+     * what the phone can do by itself, for a server that serves this version no more.
      */
     @discardableResult
-    func startKept() async throws -> KeptLists.Sealed {
+    func startKept(asking: Bool = true) async throws -> KeptLists.Sealed {
         if keptStarted == nil {
-            let task = Task { try await self.prepareKept() }
+            let task = Task { try await self.prepareKept(asking: asking) }
             keptStarted = task
             do { try await task.value } catch {
                 if keptStarted == task { keptStarted = nil }
@@ -259,7 +260,7 @@ extension Vault {
     }
 
     /* The same for the app to ask, behind its first screen: whether it could be done. */
-    public func checkKept() async -> Bool { (try? await startKept()) != nil }
+    public func checkKept(asking: Bool = true) async -> Bool { (try? await startKept(asking: asking)) != nil }
 
     /* The small pictures an earlier HushOS kept in the mirror (`Mirror.dropOldPictures`), behind the first screen too. */
     public nonisolated static func dropOldPictures() async {
@@ -284,15 +285,15 @@ extension Vault {
         return KeptStore(userId: self.session.userId, within: { body in try session.whileOpen { try body(); return true } ?? false })
     }
 
-    private func prepareKept() async throws {
+    private func prepareKept(asking: Bool) async throws {
         let session = copySession
-        do { try await checkedKept() } catch let doubt as KeptDoubt where [.newer, .damaged, .missing].contains(doubt) {
+        do { try await checkedKept(asking: asking) } catch let doubt as KeptDoubt where [.newer, .damaged, .missing].contains(doubt) {
             session.whileOpen { KeptLists.found(.all(doubt)) }
             throw doubt
         }
     }
 
-    private func checkedKept() async throws {
+    private func checkedKept(asking: Bool) async throws {
         // While something of the last account's stays, the store refuses everything below (`KeptStore.locked`).
         try await KeptLists.apart {
             Offline.dropOwed()
@@ -302,6 +303,8 @@ extension Vault {
         let key: KeptFileKey
         switch keptStore.openKey(accountKey: accountKey) {
         case .there(let opened): key = opened
+        case .none where !asking: throw KeptDoubt.unreadable
+        case .cannotTell(let doubt) where !asking: throw doubt
         case .none: key = try keptStore.makeKey(accountKey: accountKey, served: try await servedSettingsKey())
         // With the last card gone it opened nothing any more.
         case .cannotTell(.damaged) where try keptStore.here().isEmpty: key = try keptStore.makeKey(accountKey: accountKey, served: try await servedSettingsKey())

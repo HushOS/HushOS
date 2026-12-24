@@ -2570,9 +2570,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * What is kept is ready to be kept in: its key, the lists of earlier versions sealed, and what a stop left finished
-     * (KeptLists.start). Once per process and session; the first time in an account it asks the server.
+     * (KeptLists.start). Once per process and session; the first time in an account it asks the server. Not with `asking` off:
+     * what needs its answer waits for a start that may ask.
      */
-    internal fun startKept(): KeptStore.Recovered? = KeptLists.start(context, api.session.userId, api.session.token, ledgerGeneration, unlockAccount(), served = {
+    internal fun startKept(asking: Boolean = true): KeptStore.Recovered? = KeptLists.start(context, api.session.userId, api.session.token, ledgerGeneration, unlockAccount(), served = {
+        if (!asking) throw Unreachable()
         try {
             // One gets made for an account that has none. Then as the server has it now, never the one held here.
             settingsKeyForSave()

@@ -270,6 +270,9 @@ public final class DriveAPI: Sendable {
         return code == "not-found" || (code == "forbidden" && status != 404)
     }
 
+    /* A 426's body: whether the app is too old for the server altogether (AppUpdate). Over with the session, which then says nothing. */
+    func heardTooOld(_ body: Data) async { await AppUpdate.heard(body, session.origin, asking: answer) }
+
     /* `perform` without the decoding: the body as it came, once the status said it is an answer. */
     private func performData(_ request: URLRequest, kept: Dispatch? = nil, certain: Bool = false) async throws -> Data {
         try await gate(request)
@@ -295,7 +298,10 @@ public final class DriveAPI: Sendable {
                status == 501 || (status == 404 && body?["code"] as? String != "not-found") {
                 throw HeldDeleteUnsupported()
             }
-            if status == 426 { throw DriveAPIError.server(426, AppUpdate.words) }
+            if status == 426 {
+                await heardTooOld(data)
+                throw DriveAPIError.server(426, AppUpdate.words)
+            }
             // One without the server's words is from something in between, and says nothing of the item (`DiskSaver.gone`).
             if status == 404 { throw DriveAPIError.notFound(message ?? DriveAPIError.noReply) }
             if status == 409, body?["code"] as? String == "trashed" { throw DriveAPIError.trashed(message ?? "This item is in the trash.") }

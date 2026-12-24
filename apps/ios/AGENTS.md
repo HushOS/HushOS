@@ -170,9 +170,13 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - A save or upload loop never takes a cancellation for success. Save to HushOS stages through `StagedSave`, which puts the shared copy back and always has words.
 - Store-wide state (trust, mounts) is never left to a view's task to finish.
 - A 426 (this version is below the server's minimum) is `AppUpdate`: the same words everywhere, and a button to the App Store, or to the releases on GitHub for a sideloaded build (`AppUpdate.page`). Never the session's end.
+    - Once the server itself says it serves this version no more (asked without a session, kept in `state/`), `UpdateView` takes the tabs' place. Every menu then offers only what works on the phone (`FolderCapabilities(_:updateOwed:)`).
 - A key change refused for it stays owed and is said until read (`KeysStillToChange`): `AppUpdate.toFinish`, since the app goes on otherwise, also for an item that doesn't open here. The app gives a server too old for it the same number (`AppUpdate.serverTooOld`): there the server needs the update, and the person isn't told to update the app.
     - `GroupsAPI`'s reads say it too. A family write's own 426 stays "Update HushOS to do this."
     - Every transfer waits for the update where it was, says so in the list, and keeps its files (`BackgroundTransfers.outdated`). The queue asks the server nothing more until the app comes on screen, gets background time or starts again.
+    - An upload into someone else's folder, which the app sends itself, lies beside the queue's with a note (`SharedUpload`) before its first byte goes: after a stop its row is back with Retry (`DriveStore.findUnsent`), and never goes by itself.
+        - `Vault.uploadKept` sends it, the first time and again: into the very folder noted, by `NodeRef` (another drive may have that id), and over the file it replaces only while the folder still lists that at the noted version. The file goes the moment it is there, so a Live Photo's picture is off the phone before its video lands; both come into the folder together (`SharedUpload.placing`), so a video alone always means that. The server isn't asked to put it there without the `.asked` mark on the disk.
+        - The sign-out count is unknown, never none, where a note is there and can't be read (`ShareHandoff.unsent`), and has what is still being made or placed (`DriveStore.onTheirWay`).
     - An upload already sealed must finish within `UPLOAD_TTL_HOURS` (24): past it the server has let go of it, and its file is gone from the phone.
 
 ## Design rules
@@ -1069,7 +1073,7 @@ A change doesn't wait for good for something nothing opens (`Vault+Looks.swift`;
 - Save to HushOS's plaintext is swept by owner, not by age alone.
 - A staging folder, and a `transfers/<id>` folder before the file goes in to be sealed (`StagedSave`), names the extension process that made it (`ShareHandoff.claim`, a marker, never a lock).
 - It stays while that process may run: only ESRCH counts as gone. A sheet suspended mid-seal, whose folder holds the only copy, is never swept for being quiet.
-- A queue folder with no note and no transfer goes when its claimant is gone, or after a day (`sweepOrphans`, run by the app's queue).
+- A queue folder with no note (`handoff.json`, `shared.json`) and no transfer goes when its claimant is gone, or after a day (`sweepOrphans`, run by the app's queue).
 - Adopting a note writes the queue's records first, and only then removes the note and the part files it read (`ShareHandoff.adopt`).
 
 ### File tools harness

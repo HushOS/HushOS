@@ -138,7 +138,13 @@ fun SignInScreen(model: DriveViewModel, state: DriveState) {
         if (custom) Text("Signing in to ${hostOf(state.origin)}", style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted)
         if (state.linkWaiting) Text("Sign in to open the link you followed.", style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted)
         Spacer(Modifier.height(AlpineSpace.S2))
-        error?.let { Text(it, color = alpine.danger, style = MaterialTheme.typography.bodyMedium) }
+        error?.let { said ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(said, color = alpine.danger, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f, fill = false))
+                // Said for the server's 426 alone (Auth.post).
+                if (said == com.hushos.app.data.platform.Problems.UPDATE) TextButton(onClick = model::openStore) { Text("Update") }
+            }
+        }
         OutlinedTextField(
             value = email, onValueChange = { email = it; emailError = null }, label = { Text("Email") }, placeholder = { Text("name@example.com") },
             singleLine = true, enabled = !pending, isError = emailError != null, supportingText = emailError?.let { { Text(it) } },
