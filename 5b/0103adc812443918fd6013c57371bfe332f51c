@@ -1,0 +1,19 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/PhotoKeeperTest.kt
+  s_82abef855267c3::t_1486083191b591 731-732,743,745,752-768
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5b0103adc812443918fd6013c57371bfe332f51c",
+  "prompts": {},
+  "sessions": {
+    "s_82abef855267c3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a1a08c1f2a8b7ab89",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
