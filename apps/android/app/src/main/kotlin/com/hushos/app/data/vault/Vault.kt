@@ -1,6 +1,7 @@
 package com.hushos.app.data.vault
 
 import com.hushos.app.data.drive.ItemKind
+import com.hushos.app.data.drive.Alike
 import com.hushos.app.data.drive.versionInFull
 import com.hushos.app.data.drive.atHand
 import com.hushos.app.data.drive.wholeOrNull
@@ -50,6 +51,7 @@ import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.NewerFormat
 import com.hushos.app.data.drive.NodeCache
 import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.drive.millisOf
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Offline
@@ -255,11 +257,12 @@ data class Opened(
      */
     val modifiedMillis: Long? get() {
         val stale = contentSize != null && metadata.size != null && metadata.size!!.toLong() != contentSize
-        val at = if (stale) node.updatedAt ?: metadata.modified else metadata.modified ?: node.updatedAt
-        return at?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+        // Its own date is the other version's: with none of the restore's, when it changed isn't known.
+        if (stale) return node.updatedMillis
+        return metadata.modified.let { if (it == null) node.updatedMillis else millisOf(it) }
     }
     /* When it last changed in HushOS (an upload, a rename, a move), whatever the file's own date: what Recent goes by, as on the web. */
-    val changedMillis: Long? get() = node.updatedAt?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+    val changedMillis: Long? get() = node.updatedMillis
     /* Suites 2 and 3 carry a thumbnail trailer when the sealed size says so; suite 1 never does. */
     val hasThumbnail get() = !isFolder && (node.currentVersion?.contentSuite ?: 0u) >= 2u
 }
@@ -332,7 +335,14 @@ class Recents(items: List<Opened>, limit: Int, keep: (Opened) -> Boolean, parent
  * still describes the newer upload; the envelope is what the file is now.
  */
 /* Its place among names is worked out here, off the main thread, so a list or a search of thousands sorts as it is drawn. */
-internal fun openedRow(node: NodeView, metadata: NodeMetadata, key: ByteArray) = Opened(node.light(), metadata, sealedSize(node, key)).also(com.hushos.app.data.drive.NameOrder::place)
+internal fun openedRow(node: NodeView, metadata: NodeMetadata, key: ByteArray, alike: Alike? = null) = Opened(if (alike == null) node.light() else node.light(alike), metadata.lean(alike), sealedSize(node, key)).also(com.hushos.app.data.drive.NameOrder::place)
+
+/* As the core opened it, with no map of its own for no attribute or one (a map to build in has room for more), and what many say alike once. */
+internal fun NodeMetadata.lean(alike: Alike?) = copy(mime = mime?.let { alike?.of(it) ?: it }, attributes = when (attributes.size) {
+    0 -> emptyMap()
+    1 -> attributes.entries.single().let { mapOf((alike?.of(it.key) ?: it.key) to it.value) }
+    else -> attributes
+})
 
 /* The current version's size from its own envelope, or null when it doesn't open with this key. */
 internal fun sealedSize(node: NodeView, key: ByteArray): Long? {
@@ -704,12 +714,17 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     internal val guard: ContactGuard
         get() = memory.guard ?: ContactGuard.of(context, api.session) { kept -> marksKey(kept, create = false, served = null) }
-    private val indexFile = File(context.filesDir, "files-parents.json")
+    private val indexFile = File(context.filesDir, PARENTS)
     internal val parents: ConcurrentHashMap<String, String> = ConcurrentHashMap<String, String>().also { map ->
+        // Read and written piece by piece, not as one text: a large drive's is megabytes. One that ends too early is none: kept as a
+        // part, it would be written back in place of a whole one.
         runCatching {
-            val json = JSONObject(indexFile.readText())
-            for (key in json.keys()) map[key] = json.getString(key)
-        }
+            android.util.JsonReader(indexFile.bufferedReader()).use { json ->
+                json.beginObject()
+                while (json.hasNext()) map[json.nextName()] = familyState.alike.of(json.nextString())
+                json.endObject()
+            }
+        }.onFailure { map.clear() }
     }
 
     init {
@@ -722,6 +737,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     companion object {
+        /* The node-to-parent index, and the one being written. */
+        const val PARENTS = "files-parents.json"
+        const val PARENTS_NEXT = "files-parents.json.next"
+
         fun fromShared(context: Context): Vault? = Shared.session(context)?.let { of(context, it) }
 
         /* Asks for what is shared with an account (listShares), one after another in this process. */
@@ -745,11 +764,22 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* Tests: each time the index of where rows sit is written. */
     internal var indexWritten: (() -> Unit)? = null
 
-    /* Written only while the account it is of is still on the phone, as the mirror is: a wipe deletes it after or not at all. */
+    /*
+     * Written only while the account it is of is still on the phone, as the mirror is: a wipe deletes it after or not at all. Beside the
+     * one there and then put in its place: a vault made meanwhile (the Files app's, a job's) reads the one before, whole.
+     */
     private fun saveIndex() {
-        val json = JSONObject()
-        for ((k, v) in parents) json.put(k, v)
-        runCatching { Reservations.whileAccount(ledgerGeneration) { indexFile.writeText(json.toString()) } }
+        runCatching {
+            Reservations.whileAccount(ledgerGeneration) {
+                val next = File(context.filesDir, PARENTS_NEXT)
+                android.util.JsonWriter(next.bufferedWriter()).use { json ->
+                    json.beginObject()
+                    for ((id, parent) in parents) json.name(id).value(parent)
+                    json.endObject()
+                }
+                check(next.renameTo(indexFile)) { "The index couldn't be put in place." }
+            }
+        }
         indexWritten?.invoke()
     }
 
@@ -2716,7 +2746,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 val metadata = metadataOpen(MetadataContext(share.node.workspaceId, share.node.id, share.node.metadataVersion), key, base64urlDecode(share.node.metadataEnvelope))
                 // Kept under the granter's workspace only (NodeCache.adoptShare). The root's parent is the granter's and
                 // opens nothing here: it stays out of the parents index, which a share naming one of this drive's ids would rewrite.
-                val row = openedRow(share.node, metadata, key)
+                val row = openedRow(share.node, metadata, key, familyState.alike)
                 beforeKept?.invoke(target)
                 // Checked again where it is kept, under the lock a family's proof, a forget and a session's end take: a
                 // family proven, let go of or held meanwhile (while the granter was judged) gets nothing of the share.
@@ -2846,7 +2876,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             }.getOrNull()
         }
         val metadata = metadataOpen(MetadataContext(node.workspaceId, node.id, node.metadataVersion), key, base64urlDecode(node.metadataEnvelope))
-        val result = oneCopy(openedRow(node, metadata, key))
+        val result = oneCopy(openedRow(node, metadata, key, familyState.alike))
         if (family) {
             // Kept under the lock a forget clears the cache under, and only while the folder stands: a stale open keeps nothing.
             synchronized(familyCopiesLock) {
@@ -2894,7 +2924,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         checkSuite(node.envelopeSuite)
         // Where the row was before this answer, read before it is replaced: afterwards the row already names the new folder.
         val previous = nodes.row(node.workspaceId, node.id)?.node?.parentId
-        val result = openedRow(node, metadata, key)
+        val result = openedRow(node, metadata, key, familyState.alike)
         // A write's answer into a folder proven a family's is kept only when the write decided at its entry to write as
         // the family's (its key the ledger's): then as the ledger's own row. One begun on another path is not kept: the
         // ledger opens it when listed.

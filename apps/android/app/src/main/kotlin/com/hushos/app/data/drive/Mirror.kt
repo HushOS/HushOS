@@ -269,11 +269,11 @@ class Mirror private constructor(private val store: Store, val accountGeneration
     }
 
     /* A row's place in the tree and what Recent picks by, without its envelopes (the device's copy, Catalogue.kt DeviceTree). */
-    data class Shape(val id: String, val parentId: String?, val kind: String, val trashed: Boolean, val updatedAt: String?, val versioned: Boolean) {
+    data class Shape(val id: String, val parentId: String?, val kind: String, val trashed: Boolean, val updatedMillis: Long?, val versioned: Boolean) {
         val isFolder get() = kind == "folder"
 
         companion object {
-            fun of(node: NodeView) = Shape(node.id, node.parentId, node.kind, node.trashedAt != null, node.updatedAt, node.currentVersion != null)
+            fun of(node: NodeView) = Shape(node.id, node.parentId, node.kind, node.trashedAt != null, node.updatedMillis, node.currentVersion != null)
         }
     }
 
@@ -290,7 +290,7 @@ class Mirror private constructor(private val store: Store, val accountGeneration
             val out = ArrayList<Shape>()
             while (cursor.moveToNext()) {
                 val kind = cursor.getString(2) ?: continue
-                out.add(Shape(cursor.getString(0), cursor.getString(1), kind, !cursor.isNull(3), cursor.getString(4), cursor.getString(5) == "object"))
+                out.add(Shape(cursor.getString(0), cursor.getString(1), kind, !cursor.isNull(3), cursor.getString(4)?.let(::millisOf), cursor.getString(5) == "object"))
             }
             out
         }
