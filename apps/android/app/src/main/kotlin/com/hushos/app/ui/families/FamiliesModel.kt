@@ -174,6 +174,8 @@ interface FamilyHost {
     fun accountChanged() {}
     /* Someone's account changed since this phone pinned them: the changed-account notice (ContactStep.Changed). */
     fun accountChangedFor(change: com.hushos.app.data.trust.AccountChange) {}
+    /* A pin moved: whom signatures count for is loaded again, and what was shared with them sealed again. */
+    fun trustMoved() {}
     /* A family's state was shown: the in-app viewer closes if what it read was overtaken by a proof or a forget. */
     fun recheckViewer() {}
 }
@@ -472,6 +474,22 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     var lettingBackIn by mutableStateOf(false)
         private set
 
+    /*
+     * A member's standing for their row and for which check opens: while they wait for Continue, that their account changed,
+     * whatever this phone's pin says of the keys they had.
+     */
+    fun standing(groupId: String, userId: String, read: com.hushos.app.data.families.MemberStanding?): com.hushos.app.data.families.MemberStanding? =
+        if (accountsChanged[groupId]?.contains(userId.lowercase()) == true) com.hushos.app.data.families.MemberStanding.CHANGED else read
+
+    /*
+     * They match on the words of someone whose account changed (the web's backIn): they go back in as on Continue when nobody
+     * else waits for it. With others, everyone waits for Continue.
+     */
+    fun checkedBack(groupId: String, person: com.hushos.app.data.families.FamilyMemberRef) {
+        val me = model.currentVault?.api?.session?.userId?.lowercase()
+        if (manages(groupId) && accountsChanged[groupId]?.minus(listOfNotNull(me).toSet()) == setOf(person.userId.lowercase())) letBackIn(groupId, listOf(person))
+    }
+
     private suspend fun showAccountsChanged(groupId: String, s: FamilySession) {
         val waiting = gate.run(s) { s.owner.families.accountsChanged(groupId) }?.getOrNull().orEmpty()
         if (!gate.current(s)) return
@@ -482,12 +500,11 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     fun letBackIn(groupId: String, people: List<com.hushos.app.data.families.FamilyMemberRef>) {
         val summary = list?.firstOrNull { it.id == groupId } ?: return
         if (lettingBackIn || people.isEmpty()) return
+        val s = begin() ?: return
         lettingBackIn = true
         model.familyScope.launch {
             try {
-                val s = begin() ?: return@launch
-                val result = gate.run(s) { s.owner.families.letBackIn(summary, people, ::memberName) } ?: return@launch
-                if (!gate.current(s)) return@launch
+                val result = gate.run(s) { s.owner.families.letBackIn(summary, people, ::memberName) { if (gate.current(s)) model.trustMoved() } } ?: return@launch
                 sayCleared(s)
                 val end = result.getOrElse { error ->
                     error.rethrowIfCancelled()
@@ -495,22 +512,22 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                     model.notice(FamilyWords.error(error), untilRead = true)
                     return@launch
                 }
+                showAccountsChanged(groupId, s)
+                if (end == com.hushos.app.data.families.LetBackIn.Wiped) return@launch refreshFamilies(force = true, session = s)
+                if (end !is com.hushos.app.data.families.LetBackIn.Said) {
+                    refreshFamily(summary, session = s)
+                    loadMembers(groupId, s)
+                }
+                // Each of those waits: names and words are only for the session that pressed it.
+                if (!gate.current(s)) return@launch
                 when (end) {
-                    is com.hushos.app.data.families.LetBackIn.Landed -> {
-                        showAccountsChanged(groupId, s)
-                        model.accountChanged()
-                        refreshFamily(summary, session = s)
-                        loadMembers(groupId, s)
+                    is com.hushos.app.data.families.LetBackIn.Landed ->
                         model.notice(letBackInWords(people - end.left.toSet(), end.lostRole, end.left), untilRead = false)
-                    }
-                    is com.hushos.app.data.families.LetBackIn.Said -> {
-                        showAccountsChanged(groupId, s)
-                        model.notice(end.words, untilRead = true)
-                    }
-                    com.hushos.app.data.families.LetBackIn.Wiped -> refreshFamilies(force = true, session = s)
+                    is com.hushos.app.data.families.LetBackIn.Said -> model.notice(end.words, untilRead = true)
+                    else -> model.notice(LET_BACK_IN_UNCONFIRMED, untilRead = false)
                 }
             } finally {
-                lettingBackIn = false
+                if (gate.current(s)) lettingBackIn = false
             }
         }
     }
@@ -715,7 +732,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /* A member's first name as route 3 or route 16 last named them, for a sentence about them. */
     internal fun memberName(userId: String): String? =
         (details.values.flatMap { it.members }.firstOrNull { it.userId.equals(userId, ignoreCase = true) }?.name
-            ?: waiting.values.flatten().firstOrNull { it.userId.equals(userId, ignoreCase = true) }?.name)?.let { com.hushos.app.data.trust.firstNameOf(it) }
+            ?: waiting.values.flatten().firstOrNull { it.userId.equals(userId, ignoreCase = true) }?.name)?.let { com.hushos.core.shownName(it) }?.let { com.hushos.app.data.trust.firstNameOf(it) }
 
     /* The confirmed change, in the families' scope: said once it lands, kept here when no answer came. */
     fun confirmRole() {
@@ -2405,7 +2422,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         saidEnds.clear()
         // A removal or deletion under way belongs to the session that ended: never left running, or asked, into the next one.
         removal = null; deletingFolder = null; creatingFolder = null; renamingFolder = null; renamingFamily = null; dueRunning.clear()
-        dueSettled.clear(); dueSaid.clear(); accountsChanged.clear()
+        dueSettled.clear(); dueSaid.clear(); accountsChanged.clear(); lettingBackIn = false
     }
 
     /*

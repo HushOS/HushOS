@@ -100,7 +100,6 @@ const STALE_ENTRY: &str =
     "Your entry on the family’s member list is not your current keys. Fold in your new keys first.";
 const EARLIER_KEYS_NEEDED: &str = "Your earlier keys are needed to sign this. Unlock again and retry.";
 /* The worker's words for RosterCall::OpenKeyFirst, where there is no other answer to give. */
-const NO_SEED: &str = "Open the family’s key first.";
 const TOO_MANY_AT_ONCE: &str = "Too many people to fold in at once. Try again.";
 /// Nobody's keys are other ones than the member list names, and nobody left: there is nothing to sign.
 pub const KEYS_UNCHANGED: &str = "Everyone’s keys are up to date.";
@@ -1198,7 +1197,7 @@ impl AreaLedger {
         // the folders get new ones. Each must be open here, before anything is signed.
         let receivers = match &route {
             ChainRoute::Admit { user_id } => vec![user_id.clone()],
-            _ if fresh.is_empty() => folded,
+            _ if fresh.is_empty() => folded.clone(),
             _ => vec![],
         };
         // Never cut: grants of a present key that a member's new identity is owed are named by no route 3.
@@ -1254,6 +1253,7 @@ impl AreaLedger {
         let body = parts(Parts {
             chain: &chain,
             staged: &staged,
+            folded: &folded,
             receivers: &receivers,
             areas: &state.areas,
             me: &me_id,
@@ -1542,7 +1542,7 @@ fn stage_chain(
     Ok(staged)
 }
 
-/* The family key at `chain`'s version sealed to `holder`, as routes 7, 9 and 18 take it. */
+/* The family key at `chain`'s version sealed to `holder`, as routes 7 and 18 take it. */
 fn key_seal_wire(
     chain: &Arc<AcceptedRosters>,
     seed: &[u8],
@@ -1574,6 +1574,7 @@ fn key_seal_wire(
 struct Parts<'a> {
     chain: &'a AcceptedRosters,
     staged: &'a Arc<AcceptedRosters>,
+    folded: &'a [String],
     receivers: &'a [String],
     areas: &'a [(String, Option<HeldArea>)],
     me: &'a str,
@@ -1587,9 +1588,11 @@ struct Parts<'a> {
 /*
  * The seals and grants a call carries, made against its staged chain (the
  * worker's partsOf): a succession's new seed to every holder on the new
- * roster, else the current seed to the one member it newly gives `members`;
- * and every live area's current key to each of `receivers` (someone let in, or
- * members under their new keys).
+ * roster, else the current seed to the one member it newly gives `members` and
+ * to each of `folded` who keeps it, for the keys the list names now (one call,
+ * and no seal for their earlier keys stays in use, though it opens too), but
+ * this account, whose own device holds it; and every live area's current key to
+ * each of `receivers` (someone let in, or members under their new keys).
  */
 fn parts(p: Parts<'_>) -> CoreResult<Vec<(String, Value)>> {
     let after = &p.staged.roster;
@@ -1627,6 +1630,15 @@ fn parts(p: Parts<'_>) -> CoreResult<Vec<(String, Value)>> {
         }
         if let Some(holder) = promoted.first() {
             out.push(("keySeal".to_string(), seal_to(p.seed, holder)?));
+        }
+        let mut seals = vec![];
+        for holder in after.members.iter().filter(|e| {
+            e.active_with(Some(GroupRole::Members)) && e.user_id != p.me && p.folded.contains(&e.user_id)
+        }) {
+            seals.push(seal_to(p.seed, holder)?);
+        }
+        if !seals.is_empty() {
+            out.push(("seals".to_string(), Value::Array(seals)));
         }
     }
     let mut grants = vec![];

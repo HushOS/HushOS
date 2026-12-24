@@ -541,9 +541,6 @@ class GroupsApi(private val session: Shared.Session) {
         return raw("/groups/${id(groupId)}/areas/${workspaceId.lowercase()}/grants", "POST", body)
     }
 
-    /* 9: the family's key sealed again to managers under their new keys, as the core made the seals. */
-    fun putKeySeals(groupId: String, body: String): CallAnswer = raw("/groups/${id(groupId)}/key-seals", "PUT", body)
-
     private fun raw(path: String, method: String, body: String): CallAnswer {
         val status: Int
         val text: String

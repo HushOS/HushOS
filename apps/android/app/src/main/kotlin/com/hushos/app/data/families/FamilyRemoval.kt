@@ -5,6 +5,7 @@ import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.trust.AccountChange
 import com.hushos.app.data.trust.Added
+import com.hushos.app.data.trust.ContactProblem
 import com.hushos.app.data.trust.addContact
 import com.hushos.app.data.trust.continueWith
 import com.hushos.app.data.trust.lookup
@@ -706,22 +707,20 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
             finishWalks()?.let { return it }
             return@repeat
         }
-        var sealAgain = emptyMap<String, String>()
         val left = if (others.together) others.departed else emptyList()
         val sent = try {
             rotatingCall(summary, named, ::link, goesOn = true) { signedOver, revision, identities ->
                 if (!inFamily(signedOver, userId)) throw NotConfirmed(present = false)
                 requireBound(signedOver)
-                val taken = takingKeys(groupId, signedOver, identities, left + userId) { members, history ->
+                val call = takingKeys(groupId, signedOver, identities, left + userId) { members, history ->
                     ledger.removalBody(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), groupId, revision, userId, gatherLive(groupId), endsLapsed,
                         AlsoOnList(left, members, history), vault.accountKeyVersion(), identities.kems())
                 }
-                if (taken.call is RosterCall.NeedsCheck) {
-                    keepForContinue(groupId, signedOver, taken.call.userIds)
-                    throw ContinueFirst(accountChanged(taken.call.userIds.singleOrNull()?.let(named)))
+                if (call is RosterCall.NeedsCheck) {
+                    keepForContinue(groupId, signedOver, call.userIds)
+                    throw ContinueFirst(accountChanged(call.userIds.singleOrNull()?.let(named)))
                 }
-                sealAgain = taken.sealAgain
-                taken.call
+                call
             }
         } catch (_: RemovalFirst) {
             return RemovalEnd.Pending(keptForLater(family))
@@ -733,10 +732,7 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
             is Rotated.Sent -> sent
         }
         when (val call = end.end) {
-            CallEnd.Landed -> {
-                sealAgain(groupId, sealAgain)
-                return RemovalEnd.Removed
-            }
+            CallEnd.Landed -> return RemovalEnd.Removed
             is CallEnd.Pending -> return RemovalEnd.Pending(keptForLater(family))
             CallEnd.Wiped -> return RemovalEnd.Wiped
             CallEnd.OtherKeys, CallEnd.Other, CallEnd.Withheld -> return turn.unsure("Nothing was changed.")
@@ -849,8 +845,8 @@ internal fun newKeysCalls(due: List<String>, me: String): List<List<String>> =
 
 /*
  * Members' new keys taken into the member list (route 7, the web's foldIn), each only where their own signed link leads from
- * the keys it names, or for one of `continued` where this account's own pin has the keys served (Continue). Once it landed,
- * the family's key is sealed again to the managers among them (route 9), unless the call replaced it for everyone.
+ * the keys it names, or for one of `continued` where this account's own pin has the keys served (Continue). The same call has
+ * the family's key for the managers among them.
  *
  * `some`: whose. Null takes those of everyone who stays, as a list that gives the folders new keys must, so each gets them
  * under the keys they have: one that marks `userIds` left (the web's markDepartedLeft: a 409 left-due, or route 3's
@@ -860,22 +856,19 @@ private fun FamilySync.takeNewKeys(summary: GroupSummary, some: List<String>?, u
     beforeKept: (String) -> Unit = {}, goesOn: Boolean = false, continued: List<String> = emptyList()): NewKeys {
     val left = userIds.map { it.lowercase() }
     var unlinked = emptyMap<String, String?>()
-    var sealAgain = emptyMap<String, String>()
     val sent = rotatingCall(summary, names, beforeKept, goesOn) { view, revision, identities ->
-        val taken = takingKeys(summary.id, view, identities, left, some, continued) { members, history ->
+        val call = takingKeys(summary.id, view, identities, left, some, continued) { members, history ->
             if (members.isEmpty() && left.isNotEmpty()) ledger.markLeftBody(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), summary.id, revision, left,
                 gatherLive(summary.id), vault.accountKeyVersion(), identities.kems())
             else ledger.newKeysBody(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), history, summary.id, revision, members, continued, left,
                 if (left.isEmpty() && continued.isEmpty()) emptyList() else gatherLive(summary.id), vault.accountKeyVersion(), identities.kems())
         }
-        if (taken.call is RosterCall.NeedsCheck) {
-            unlinked = keepForContinue(summary.id, view, taken.call.userIds)
-            throw ContinueFirst(accountChanged(taken.call.userIds.singleOrNull()?.let(names)))
+        if (call is RosterCall.NeedsCheck) {
+            unlinked = keepForContinue(summary.id, view, call.userIds)
+            throw ContinueFirst(accountChanged(call.userIds.singleOrNull()?.let(names)))
         }
-        sealAgain = taken.sealAgain
-        taken.call
+        call
     }
-    if (sent is Rotated.Sent && sent.end == CallEnd.Landed) sealAgain(summary.id, sealAgain)
     return NewKeys(sent, unlinked)
 }
 
@@ -891,6 +884,8 @@ fun FamilySync.accountsChanged(groupId: String): Set<String> = unlinkedKeys[grou
 /* What Continue on "Sam's account changed" came to; `lostRole`: whoever managed the family and doesn't now; `left`: who had left meanwhile. */
 sealed interface LetBackIn {
     data class Landed(val lostRole: List<FamilyMemberRef>, val left: List<FamilyMemberRef> = emptyList()) : LetBackIn
+    /* The list has their keys, and no answer to the read after it says who is on it. */
+    data object Unconfirmed : LetBackIn
     /* Saved here, or refused, with why. */
     data class Said(val words: String) : LetBackIn
     data object Wiped : LetBackIn
@@ -900,20 +895,26 @@ sealed interface LetBackIn {
  * Continue on the family page (the web's continueMembers): the keys HushOS serves for each of `people` now become this
  * account's own pin of them, unless it has those already, checked or not; then one member list takes them back in over those
  * pins, every folder's keys replaced. Everyone else's new keys that a signed link leads to go on it too, and whoever left.
- * A manager keeps the family only over a checked pin (the core's rule).
+ * A manager keeps the family only over a checked pin (the core's rule). `trustMoved` once a pin did, whatever the list comes to.
  */
-fun FamilySync.letBackIn(summary: GroupSummary, people: List<FamilyMemberRef>, names: (String) -> String? = { null }): LetBackIn {
-    // Outside the family's turn: it saves the settings.
-    for (person in people) {
-        val found = vault.lookup(person.email)
-        if (!found.contact.userId.equals(person.userId, ignoreCase = true)) return LetBackIn.Said("That address now belongs to a different account.")
-        val change = when {
-            found.changed -> AccountChange(found.contact.userId, person.name, person.email)
-            found.pinned == null -> (vault.addContact(person.email, writer = person.userId, firstSeen = "family") as? Added.Changed)?.change
-            else -> null
-        }
-        change?.let { vault.continueWith(it) }
+fun FamilySync.letBackIn(summary: GroupSummary, people: List<FamilyMemberRef>, names: (String) -> String? = { null }, trustMoved: () -> Unit = {}): LetBackIn {
+    val (back, stopped) = exclusive(summary.id) {
+        notMemberLetsGo(summary.id, { emptyList<FamilyMemberRef>() to LetBackIn.Wiped }) { comingBack(summary, people) }
     }
+    if (stopped != null) return stopped
+    // Outside the family's turn: it saves the settings. What fails for one person is said only if the list can't go without them.
+    var failed: Exception? = null
+    val trust = vault.memory.generation.get()
+    for (person in back) {
+        try {
+            pinServed(person)
+        } catch (error: Exception) {
+            if (error is NotAuthenticated || error is kotlinx.coroutines.CancellationException) throw error
+            failed = failed ?: error
+        }
+    }
+    // Every pin written moves it.
+    if (vault.memory.generation.get() != trust) trustMoved()
     val ids = people.map { it.userId.lowercase() }
     return exclusive(summary.id) {
         notMemberLetsGo(summary.id, { LetBackIn.Wiped }) {
@@ -926,12 +927,16 @@ fun FamilySync.letBackIn(summary: GroupSummary, people: List<FamilyMemberRef>, n
                 } catch (_: RemovalFirst) {
                     return@notMemberLetsGo LetBackIn.Said(earlierWaiting(summary.name))
                 }
-                // Said by the list as it is then: another manager may have changed it meanwhile.
+                // Said by the list as it is then, and by nothing else: another manager may have changed it meanwhile.
                 fun landed(): LetBackIn {
                     unlinkedKeys.computeIfPresent(summary.id) { _, held -> (held - ids.toSet()).takeIf { it.isNotEmpty() } }
-                    val after = (syncRevised(summary).state as? FamilyState.Accepted)?.view
-                    val (out, back) = people.partition { if (after == null) it.userId.lowercase() in left else !inFamily(after, it.userId) }
-                    return LetBackIn.Landed(back.filter { before != null && manages(before, it.userId) && (after == null || !manages(after, it.userId)) }, out)
+                    val after = when (val state = syncRevised(summary).state) {
+                        is FamilyState.Accepted -> state.view
+                        FamilyState.Wiped -> return LetBackIn.Wiped
+                        else -> return LetBackIn.Unconfirmed
+                    }
+                    val (stayed, out) = people.partition { inFamily(after, it.userId) }
+                    return LetBackIn.Landed(stayed.filter { before != null && manages(before, it.userId) && !manages(after, it.userId) }, out)
                 }
                 when (val sent = taken.sent) {
                     is Rotated.Sent -> when (val end = sent.end) {
@@ -941,8 +946,11 @@ fun FamilySync.letBackIn(summary: GroupSummary, people: List<FamilyMemberRef>, n
                         CallEnd.Wiped -> return@notMemberLetsGo LetBackIn.Wiped
                         else -> {}
                     }
-                    // Nobody's keys are other ones than the list names by now.
-                    is Rotated.Refused -> return@notMemberLetsGo if (sent.words == UNCHANGED) landed() else LetBackIn.Said(sent.words)
+                    is Rotated.Refused -> return@notMemberLetsGo when {
+                        // Nobody's keys are other ones than the list names by now.
+                        sent.words == UNCHANGED -> landed()
+                        else -> LetBackIn.Said(failed?.let(FamilyWords::error) ?: sent.words)
+                    }
                     Rotated.Wiped -> return@notMemberLetsGo LetBackIn.Wiped
                     Rotated.Waiting -> return@notMemberLetsGo LetBackIn.Said(earlierWaiting(summary.name))
                 }
@@ -950,6 +958,42 @@ fun FamilySync.letBackIn(summary: GroupSummary, people: List<FamilyMemberRef>, n
             LetBackIn.Said("${summary.name} keeps changing. Try again in a moment.")
         }
     }
+}
+
+/*
+ * Whom Continue can let back in, looked at before anybody's pin moves, or what it says instead: only a manager's Continue
+ * does, a removal waiting on this phone goes first, and whoever is out of the family keeps the pin this account has of them.
+ * The turn after it looks again, for what changed meanwhile.
+ */
+private fun FamilySync.comingBack(summary: GroupSummary, people: List<FamilyMemberRef>): Pair<List<FamilyMemberRef>, LetBackIn?> {
+    fun stop(end: LetBackIn) = emptyList<FamilyMemberRef>() to end
+    val view = when (val state = syncRevised(summary).state) {
+        is FamilyState.Accepted -> state.view
+        FamilyState.Wiped -> return stop(LetBackIn.Wiped)
+        else -> return stop(LetBackIn.Said(couldntCheck(summary, state)))
+    }
+    if (!manages(view, userId)) return stop(LetBackIn.Said(MANAGERS_ONLY))
+    val due = api.managersDue(summary.id)
+    val back = people.filter { person -> inFamily(view, person.userId) && due.markLeft.none { it.equals(person.userId, ignoreCase = true) } }
+    // The list takes everybody's new keys, so a removal of anybody who has some stops it.
+    val taken = (back.map { it.userId } + due.foldIn).mapTo(HashSet()) { it.lowercase() }
+    if (removing(summary.id).any { it in taken }) return stop(LetBackIn.Said(earlierWaiting(summary.name)))
+    return back to null
+}
+
+private fun couldntCheck(summary: GroupSummary, state: FamilyState) =
+    (state as? FamilyState.Failed)?.words ?: "Couldn’t check ${summary.name}. Try again."
+
+/* The keys HushOS serves for `person` now as this account's own pin of them, unless it has those already, checked or not. */
+private fun FamilySync.pinServed(person: FamilyMemberRef) {
+    val found = vault.lookup(person.email)
+    if (!found.contact.userId.equals(person.userId, ignoreCase = true)) throw ContactProblem.otherAccount()
+    val change = when {
+        found.changed -> AccountChange(found.contact.userId, person.name, person.email)
+        found.pinned == null -> (vault.addContact(person.email, writer = person.userId, firstSeen = "family") as? Added.Changed)?.change
+        else -> null
+    }
+    change?.let { vault.continueWith(it) }
 }
 
 /*
@@ -973,9 +1017,6 @@ private fun FamilySync.takeOwnKeys(summary: GroupSummary, turn: RemovalTurn, nam
     }
 }
 
-/* A call that takes members' new keys, and the ML-KEM keys to seal the family's key to again once it landed. */
-private class Taken(val call: RosterCall, val sealAgain: Map<String, String>)
-
 /*
  * A list would take in the keys of someone whose removal a manager confirmed on this phone (`people`): that removal goes
  * first, and nothing is staged. Their entry stays the one it was confirmed over.
@@ -992,7 +1033,7 @@ private fun FamilySync.removing(groupId: String): Set<String> = outbox.removals(
  * and missing in it is no answer.
  */
 private fun FamilySync.takingKeys(groupId: String, view: FamilyView, identities: Map<String, MemberIdentity>, going: List<String>, some: List<String>? = null,
-    continued: List<String> = emptyList(), build: (List<MemberKeys>, List<IdentityEnvelope>) -> RosterCall): Taken {
+    continued: List<String> = emptyList(), build: (List<MemberKeys>, List<IdentityEnvelope>) -> RosterCall): RosterCall {
     fun unanswered(): Nothing = throw FamilyFailure(GroupsApiError.NO_ANSWER, unanswered = true)
     val gone = going.mapTo(HashSet()) { it.lowercase() }
     val staying = view.members.filter { it.userId.lowercase() !in gone }.associate { it.userId.lowercase() to it.commitment }
@@ -1011,25 +1052,7 @@ private fun FamilySync.takingKeys(groupId: String, view: FamilyView, identities:
         vault.prepareLedger()
         Auth.identityHistory(vault.context, vault.api.session)
     }
-    val call = build(members, history)
-    return Taken(call, members.associate { it.userId to it.identity.kemPublicKey })
-}
-
-/*
- * Best effort, after a call that landed: a manager it didn't reach still opens the seal they had with their earlier keys.
- * Whatever stops it leaves that call landed; only a session that ended, a cancelled turn and a family this account is no
- * longer in go on as they would.
- */
-private fun FamilySync.sealAgain(groupId: String, kems: Map<String, String>) {
-    if (kems.isEmpty()) return
-    try {
-        val seals = ledger.keySealsBody(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), groupId, kems.keys.toList(), kems) ?: return
-        val answer = api.putKeySeals(groupId, seals)
-        if (answer.status == 404 && answer.code == "not-member") throw GroupsApiError(answer.status, answer.code, answer.message ?: "Please try again.")
-    } catch (failed: Exception) {
-        if (failed is NotAuthenticated || failed is kotlinx.coroutines.CancellationException || (failed is GroupsApiError && failed.isNotMember)) throw failed
-        runCatching { android.util.Log.w("HushOSFamilies", "the family’s key wasn’t sealed again: ${failed.javaClass.simpleName}") }
-    }
+    return build(members, history)
 }
 
 /* What a folder's deletion or key replacement came to. */

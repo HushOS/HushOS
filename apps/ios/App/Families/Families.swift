@@ -1060,15 +1060,19 @@ extension DriveStore {
         Task {
             defer { if current(session) { lettingBackIn = false } }
             do {
-                guard let end = try await inFamily(session, { try await $0.letBackIn(summary, people) }), current(session) else { return }
+                guard let end = try await inFamily(session, { families in
+                    try await families.letBackIn(summary, people) { Task { @MainActor in if self.current(session) { await self.trustMoved() } } }
+                }), current(session) else { return }
                 await sayKeptEnds(session)
-                accountsChanged[groupId] = try await inFamily(session) { await $0.accountsChanged(groupId) }
+                let waiting = try await inFamily(session) { await $0.accountsChanged(groupId) }
                 guard current(session) else { return }
+                accountsChanged[groupId] = waiting
                 switch end {
                 case .landed(let lostRole, let left):
                     notify(Self.letBackInWords(people.filter { !left.contains($0) }, lostRole: lostRole, left: left))
-                    await refreshSigners()
-                    await refreshMounts()
+                    await refreshFamily(summary, session: session)
+                case .unconfirmed:
+                    notify("Saved. HushOS is still checking the family.")
                     await refreshFamily(summary, session: session)
                 case .said(let words): manageNotices.untilRead(words)
                 case .wiped: await refreshFamilies(force: true, session: session)
@@ -1080,9 +1084,27 @@ extension DriveStore {
         }
     }
 
+    /* They match on someone whose account changed, begun on the family's page: back in when nobody else waits (goesBackIn). */
+    func checkedBack(_ groupId: String, _ person: FamilyMemberRef) {
+        guard manages(groupId), let me = beginSession()?.owner.api.session.userId, goesBackIn(person.userId, waiting: accountsChanged[groupId], me: me) else { return }
+        letBackIn(groupId, [person])
+    }
+
+    /* A pin moved: what was shared with them sealed again, then whom signatures count for, families and shares judged again. */
+    func trustMoved() async {
+        guard let session = beginSession() else { return }
+        _ = try? await session.owner.upgradeShares()
+        guard current(session) else { return }
+        await refreshSigners()
+        await refreshMounts()
+    }
+
+    /* A name from HushOS as a sentence says it: cleaned as every name is (shownName), then its first word. */
+    static func shownFirst(_ name: String) -> String { HushOS.firstName(shownName(name: name) ?? "Someone") }
+
     /* The web's title, and its line about whoever managed the family before. */
     static func letBackInWords(_ people: [FamilyMemberRef], lostRole: [FamilyMemberRef], left: [FamilyMemberRef] = []) -> String {
-        let names = { (some: [FamilyMemberRef]) in namesInWords(some.map { HushOS.firstName($0.name) }) }
+        let names = { (some: [FamilyMemberRef]) in namesInWords(some.map { shownFirst($0.name) }) }
         if people.isEmpty { return "\(names(left)) left the family" }
         let landed = "\(names(people)) \(people.count == 1 ? "has" : "have") the family folders again"
         return lostRole.isEmpty ? landed : "\(landed). You can let \(names(lostRole)) manage again from their \(lostRole.count == 1 ? "row" : "rows")."
@@ -1463,7 +1485,11 @@ struct FamilyPage: View {
         .sheet(item: $checking) { check in
             if let summary {
                 MemberCheckSheet(check: check, summary: summary, me: served(me).map { HushOS.firstName($0.name) } ?? "you", organizer: organizer,
-                                 checked: { checks += 1; Task { await store.refreshSigners(); await store.rejudgeFamilies(groupId) } },
+                                 checked: {
+                                     checks += 1
+                                     Task { await (check.personal ? store.trustMoved() : store.refreshSigners()); await store.rejudgeFamilies(groupId) }
+                                     if check.personal { store.checkedBack(groupId, check.member) }
+                                 },
                                  done: { checking = nil })
                     .environment(store)
             }
@@ -1539,7 +1565,7 @@ struct FamilyPage: View {
         let people = view.members.filter { waiting.contains($0.userId.lowercased()) && $0.userId.lowercased() != me }
             .compactMap { member in served(member.userId).flatMap { who in who.email.map { FamilyMemberRef(userId: member.userId, email: $0, name: who.name) } } }
         if store.manages(groupId), !people.isEmpty {
-            let firsts = people.map { firstName($0.name) }
+            let firsts = people.map { DriveStore.shownFirst($0.name) }
             notice(title: people.count == 1 ? "\(firsts[0])’s account changed" : "\(DriveStore.namesInWords(firsts.map { "\($0)’s" })) accounts changed",
                    message: "This happens when someone starts their account over. Continue to give \(DriveStore.namesInWords(firsts)) the family folders again.",
                    danger: false) {
@@ -1839,7 +1865,7 @@ struct FamilyPage: View {
 
     /* A member's label as the list on screen and the trust loaded now stand: none while it is read again (MemberLabels). */
     private func label(_ member: FamilyMember, in view: Accepted) -> MemberStanding? {
-        labels?.label(of: member, in: view, trust: store.trustGeneration)
+        memberStanding(member.userId, read: labels?.label(of: member, in: view, trust: store.trustGeneration), waiting: store.accountsChanged[groupId])
     }
 
     private func memberRow(_ member: FamilyMember, you: Bool) -> some View {

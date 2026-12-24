@@ -2793,6 +2793,16 @@ impl Moved {
             fork => panic!("{fork:?}"),
         }
     }
+    /* Whom the body seals the family's key to beside a list that keeps it, each opened with the keys they have now. */
+    fn sealed(&self, after: &Arc<AcceptedRosters>, body: &Value) -> Vec<usize> {
+        assert_eq!(after.group_key_version, 1);
+        let of = |seal: &Value| {
+            let who = self.now.p.iter().position(|p| json!(p.user_id) == seal["holderUserId"]).unwrap() + 1;
+            assert_eq!(open_seal(&self.now, after, seal, who).unwrap(), group_seed_at(1));
+            who
+        };
+        body["seals"].as_array().into_iter().flatten().map(of).collect()
+    }
     /* Who has which folder's key at which version by the body, each opened with the keys they have now. */
     fn granted(&self, after: &Arc<AcceptedRosters>, body: &Value) -> Vec<(usize, String, u64)> {
         let number = |user: &str| self.now.p.iter().position(|p| p.user_id == user).unwrap() + 1;
@@ -2830,21 +2840,8 @@ fn new_keys_go_into_the_list_with_every_folder_s_present_key_and_a_manager_s_wit
     // Nothing gets a new key, and nobody else is granted anything.
     assert!(body.get("rotations").is_none() && body.get("succession").is_none());
     assert_eq!(m.granted(&after, &body), each(&[2, 3], (1, 2)));
-    // Once it landed: the family's key to person 3, who manages it, and to nobody else.
-    m.accept(&ledger, Some(&body));
-    let (me, identity) = (m.me(), m.now.p[0].envelope.clone());
-    let ids: Vec<String> = m.now.p.iter().map(|p| p.user_id.clone()).collect();
-    let seals = |ids: &[String]| {
-        ledger
-            .key_seals_body(me.clone(), identity.clone(), GROUP.into(), ids.to_vec(), m.now.kems())
-            .unwrap()
-            .map(|body| serde_json::from_str::<Value>(&body).unwrap()["seals"].clone())
-    };
-    let sealed = seals(&ids).unwrap();
-    assert_eq!(sealed.as_array().unwrap().len(), 1);
-    assert_eq!(sealed[0]["holderUserId"], json!(m.now.p[2].user_id));
-    assert_eq!(open_seal(&m.now, &after, &sealed[0], 3).unwrap(), group_seed_at(1));
-    assert!(seals(&ids[..2]).is_none());
+    // With them the family's key to person 3, who manages it, and to nobody else.
+    assert_eq!(m.sealed(&after, &body), [3]);
 }
 
 #[test]
@@ -2914,22 +2911,8 @@ fn three_managers() -> Family {
 fn a_manager_whose_new_keys_did_not_go_in_keeps_nobody_else_from_the_family_s_key() {
     // A link leads to person 2's new keys, none to person 3's: only person 2's go into the list.
     let m = moved(three_managers(), &[2, 3], &[3]);
-    let ledger = m.ledger();
-    let body = body_of(&staged(m.call(&ledger, vec![], &[])).unwrap());
-    let after = m.after(&body);
-    m.accept(&ledger, Some(&body));
-    let ids: Vec<String> = m.now.p[1..3].iter().map(|p| p.user_id.clone()).collect();
-    let seals = |ids: &[String]| {
-        ledger
-            .key_seals_body(m.me(), m.now.p[0].envelope.clone(), GROUP.into(), ids.to_vec(), m.now.kems())
-            .unwrap()
-            .map(|body| serde_json::from_str::<Value>(&body).unwrap()["seals"].clone())
-    };
-    let sealed = seals(&ids).unwrap();
-    assert_eq!(sealed.as_array().unwrap().len(), 1);
-    assert_eq!(sealed[0]["holderUserId"], json!(ids[0]));
-    assert_eq!(open_seal(&m.now, &after, &sealed[0], 2).unwrap(), group_seed_at(1));
-    assert!(seals(&ids[1..]).is_none());
+    let body = body_of(&staged(m.call(&m.ledger(), vec![], &[])).unwrap());
+    assert_eq!(m.sealed(&m.after(&body), &body), [2]);
 }
 
 #[test]
@@ -2988,7 +2971,10 @@ fn a_manager_let_back_in_keeps_the_family_s_key_only_over_a_checked_pin() {
         assert_eq!(m.granted(&after, &body), each(&[1, 2, 3], (2, 3)));
         // Somebody who had the family's key and may not have it any more: it is replaced.
         assert_eq!(after.group_key_version, if checked { 1 } else { 2 });
-        if !checked {
+        if checked {
+            // One call: the list brings the family's key for the keys they have now, so no old seal stays in use.
+            assert_eq!(m.sealed(&after, &body), [3]);
+        } else {
             let seals = body["seals"].as_array().unwrap();
             assert_eq!(seals.len(), 1);
             assert_eq!(seals[0]["holderUserId"], json!(m.now.p[0].user_id));
@@ -3101,6 +3087,10 @@ fn somebody_is_removed_without_judging_their_new_keys_and_a_departure_marked_bes
     let seals = body["seals"].as_array().unwrap();
     assert_eq!(seals.len(), 1);
     assert!(open_seal(&m.now, &after, &seals[0], 1).is_ok());
+    // The family's key stays: a manager's new keys get it with the removal.
+    let m = moved(family(), &[3], &[]);
+    let body = body_of(&staged(m.remove(&m.ledger(), 2, &[])).unwrap());
+    assert_eq!(m.sealed(&m.after(&body), &body), [3]);
 }
 
 #[test]

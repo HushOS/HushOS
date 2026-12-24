@@ -99,7 +99,7 @@ extension OnFakeDrive {
 
         /*
          * Grace replaced her keys on her own device: a manager's phone takes them into the member list along the link her old
-         * keys signed, with every folder's key under them, and seals the family's key to them when she manages it too. Fails if
+         * keys signed, with every folder's key under them, and the family's key when she manages it too. Fails if
          * she is left out of the folders until somebody opens the web, or a folder gets new keys for it.
          */
         @Test(arguments: [false, true])
@@ -120,7 +120,7 @@ extension OnFakeDrive {
             #expect(grants.map { ($0["granteeUserId"] as? String)?.lowercased() } == [id])
             #expect((grants.first?["granteeKeyVersion"] as? NSNumber)?.uint64Value == grace.keys.keyVersion)
             #expect(body["rotations"] == nil)
-            let seals = m.server.lock.withLock { m.server.manage.keySealPuts }.flatMap { $0 }
+            let seals = body["seals"] as? [[String: Any]] ?? []
             #expect(seals.map { ($0["holderUserId"] as? String)?.lowercased() } == (manages ? [id] : []))
             #expect(seals.allSatisfy { ($0["holderKeyVersion"] as? NSNumber)?.uint64Value == grace.keys.keyVersion })
             #expect(try await Self.due(m) == FamilySync.DueDone())
@@ -146,7 +146,8 @@ extension OnFakeDrive {
             #expect(entry.signingPublicKey == own.keys.signingPublicKey)
             #expect(try await Self.view(m, on: phone).areas.first?.opened == true)
             #expect(try Self.calls(m).last?["succession"] != nil)
-            #expect(m.server.lock.withLock { m.server.manage.keySealPuts }.isEmpty)
+            let holders = (try Self.calls(m).last?["seals"] as? [[String: Any]] ?? []).map { ($0["holderUserId"] as? String)?.lowercased() }
+            #expect(holders.filter { $0 == own.userId.lowercased() }.count == 1 && Set(holders).count == holders.count)
         }
 
         /*

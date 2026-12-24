@@ -517,6 +517,19 @@ extension OnFakeDrive {
         #expect(labels.label(of: after.members[1], in: after, trust: 4) == .verified)
     }
 
+    /*
+     * Someone waits for Continue: their row says that their account changed, whatever was checked over the keys they had. They
+     * match on them takes them back in by itself only when nobody else but this account waits. Fails if an old check is
+     * shown for new keys, or one person is let in while another keeps the list from being signed.
+     */
+    @Test func whoeverWaitsForContinueIsShownAsChanged() {
+        #expect(memberStanding(sam.uppercased(), read: .verified, waiting: [sam]) == .changed)
+        #expect(memberStanding(ana, read: .verified, waiting: [sam]) == .verified)
+        #expect(goesBackIn(sam.uppercased(), waiting: [sam, "me"], me: "ME"))
+        #expect(!goesBackIn(sam, waiting: [sam, ana], me: "me"))
+        #expect(!goesBackIn(sam, waiting: nil, me: "me"))
+    }
+
     @Test func verifiedFromAnOlderTrustLoadIsNotShown() {
         let current = view("r2", sam: "sam-1", ana: "ana-1")
         let labels = MemberLabels([sam: .verified, ana: .notVerified], of: current, trust: 4)
