@@ -39,6 +39,8 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,18 +75,41 @@ import kotlinx.coroutines.withContext
 
 /*
  * The folder a picker, the camera or the scanner was opened in (null: Files' top folder, not known yet), kept until it answers:
- * Files may show another by then, and Android may have stopped the app meanwhile.
+ * Files may show another by then, and Android may have stopped the app meanwhile. Its `name` stays in memory (null after that).
  */
-private class AddingTo(val folder: String?, val name: String, val place: UploadPlace) {
+private class AddingTo(val folder: String?, val place: UploadPlace, val name: String?) {
     companion object {
         val Saver = androidx.compose.runtime.saveable.Saver<AddingTo?, ArrayList<String?>>(
-            save = { it?.run { ArrayList(listOf(folder, name) + place.saved()) } }, restore = { AddingTo(it[0], it[1]!!, UploadPlace.of(it.drop(2))) },
+            save = { it?.run { ArrayList(listOf(folder) + place.saved()) } }, restore = { AddingTo(it[0], UploadPlace.of(it.drop(1)), null) },
         )
     }
 }
 
+/* One launcher's own: another may be opened in another folder before it answers. */
+@Composable
+private fun rememberAddingTo() = rememberSaveable(stateSaver = AddingTo.Saver) { mutableStateOf<AddingTo?>(null) }
+
 /* What the + menu does in a folder: each starts its picker, the camera, the scanner or the New folder dialog. */
 class Adder(val pickFiles: () -> Unit, val pickFolder: () -> Unit, val pickPhotos: () -> Unit, val takePhoto: () -> Unit, val scan: () -> Unit, val newFolder: () -> Unit)
+
+/*
+ * Shows folders on `stack`, and runs a launcher shortcut's action, the + menu's own, in the last of them: once that is drawn,
+ * for until then `add` is of the folder before it.
+ */
+@Composable
+fun rememberShowing(stack: FolderStack, add: Adder): (List<Opened>, String?) -> Unit {
+    var shortcut by remember { mutableStateOf<Pair<String, OpenFolder?>?>(null) }
+    LaunchedEffect(shortcut, stack.top) {
+        val (action, folder) = shortcut ?: return@LaunchedEffect
+        shortcut = null
+        if (stack.top === folder) when (action) {
+            "UPLOAD_FILES" -> add.pickFiles()
+            "UPLOAD_PHOTOS" -> add.pickPhotos()
+            "NEW_FOLDER" -> add.newFolder()
+        }
+    }
+    return { folders, action -> stack.show(folders); shortcut = action?.let { it to stack.top } }
+}
 
 /*
  * Adding into a folder, for Files and Home alike: the pickers, the camera, the same-name
@@ -120,34 +145,31 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
         model.uploadAnswered(skipped(clashes))
         clashes = found; answers = emptyMap(); namesThere = names; claimed = names; renames = emptyMap()
     }
-    var adding by rememberSaveable(stateSaver = AddingTo.Saver) { mutableStateOf<AddingTo?>(null) }
-    fun here() = AddingTo(folderId, folderName, model.uploadPlace(folderId, opened))
-    fun startUpload(uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        val to = adding ?: here()
-        model.intoFolder(to.folder) { into ->
-            val children = model.state.value.folders[into].orEmpty()
-            val names = children.map { UploadNames.key(it.name) }.toMutableSet()
-            val pick = DriveViewModel.Pick(model.currentVault, to.place)
-            val (free, found) = model.sortPicked(uris.map { it to (model.displayName(it) ?: "file") }, into, to.name, children, names, pick)
-            ask(found, mapOf(into to names))
-            if (free.isNotEmpty()) model.upload(free, into, pick)
-        }
+    fun here() = AddingTo(folderId, model.uploadPlace(folderId, opened), folderName)
+    /* The note is used once. */
+    fun MutableState<AddingTo?>.take() = (value ?: here()).also { value = null }
+    fun nameOf(to: AddingTo) = to.name ?: folderName.takeIf { to.folder == folderId } ?: model.folderName(to.folder, to.place)
+    fun startUpload(uris: List<Uri>, to: AddingTo) {
+        if (uris.isNotEmpty()) model.intoFolder(to.folder) { into -> model.uploadPicked(uris, into, nameOf(to), to.place, ::ask) }
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { startUpload(it) }
+    val filesInto = rememberAddingTo()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { startUpload(it, filesInto.take()) }
     // A picked folder comes in whole, as on the web: its folders merge with any of the same name
     // already there, at every depth, and each file whose name is taken in its folder gets the same question.
+    val folderInto = rememberAddingTo()
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
-        val to = adding ?: here()
-        if (tree != null) model.intoFolder(to.folder) { into -> model.uploadFolder(tree, into, to.name, to.place) { found, names -> ask(found, names) } }
+        val to = folderInto.take()
+        if (tree != null) model.intoFolder(to.folder) { into -> model.uploadFolder(tree, into, nameOf(to), to.place, ::ask) }
     }
-    val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { startUpload(it) }
+    val photosInto = rememberAddingTo()
+    val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { startUpload(it, photosInto.take()) }
     var photoFile by rememberSaveable { mutableStateOf<String?>(null) }
+    val photoInto = rememberAddingTo()
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
         val file = photoFile?.let { File(it) }
         photoFile = null
         val from = model.currentVault
-        val to = adding ?: here()
+        val to = photoInto.take()
         if (saved && file != null && file.length() > 0) model.intoFolder(to.folder, dropped = { model.leaveTaken(file, from) }) { model.uploadTaken(file, it, to.place) } else file?.delete()
     }
     // HushOS holds the camera permission (for scanning a recovery kit), and Android refuses the
@@ -157,7 +179,7 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
         if (granted) openCamera() else model.notify("Allow camera access to take a photo.")
     }
     fun takePhoto() {
-        adding = here()
+        photoInto.value = here()
         if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             cameraAllowed.launch(android.Manifest.permission.CAMERA)
             return
@@ -177,16 +199,19 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
     // Scan document: Google's scanner (Play services draws it and needs no camera permission of
     // ours) finds the page edges, straightens and cleans each page and hands back one PDF.
     val activity = LocalActivity.current
+    val scanInto = rememberAddingTo()
     val scanner = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val pdf = GmsDocumentScanningResult.fromActivityResultIntent(result.data)?.pdf
-        val to = adding
-        if (result.resultCode == android.app.Activity.RESULT_OK && pdf != null && to?.folder != null) model.uploadScan(pdf.uri, to.folder, to.place)
+        val to = scanInto.take()
+        if (result.resultCode == android.app.Activity.RESULT_OK && pdf != null && to.folder != null) model.uploadScan(pdf.uri, to.folder, to.place)
     }
     // Play services may take a while to ready the scanner; by then this screen (and its launcher) may be gone.
     val shown = remember { java.util.concurrent.atomic.AtomicBoolean(true) }
     androidx.compose.runtime.DisposableEffect(Unit) { shown.set(true); onDispose { shown.set(false) } }
     fun scan() {
         if (activity == null || folderId == null) return
+        // Where Scan was pressed: Files may show another folder once the scanner is ready.
+        val pressed = here()
         // Phones without Google's services (some de-Googled ones) have no scanner to open.
         if (GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) != ConnectionResult.SUCCESS) {
             model.notify("This phone can’t scan. Choose Take photo instead.")
@@ -201,7 +226,7 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
         GmsDocumentScanning.getClient(options).getStartScanIntent(activity)
             .addOnSuccessListener { sender ->
                 if (!shown.get()) return@addOnSuccessListener
-                adding = here()
+                scanInto.value = pressed
                 runCatching { scanner.launch(IntentSenderRequest.Builder(sender).build()) }
                     .onFailure { model.notify("Couldn’t open the scanner. Try again.") }
             }
@@ -268,9 +293,9 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
         )
     }
     return Adder(
-        pickFiles = { adding = here(); picker.launch(arrayOf("*/*")) },
-        pickFolder = { adding = here(); folderPicker.launch(null) },
-        pickPhotos = { adding = here(); photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+        pickFiles = { filesInto.value = here(); picker.launch(arrayOf("*/*")) },
+        pickFolder = { folderInto.value = here(); folderPicker.launch(null) },
+        pickPhotos = { photosInto.value = here(); photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
         takePhoto = ::takePhoto,
         scan = ::scan,
         newFolder = { newFolder = "" },

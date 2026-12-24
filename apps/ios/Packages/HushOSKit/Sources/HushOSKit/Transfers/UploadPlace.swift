@@ -12,12 +12,12 @@ public enum UploadPlace: Equatable, Sendable {
     case shared(workspaceId: String?)
 
     /*
-     * `folder` as the screen has it. `root`: the own drive's top folder. `opened`: the row it was opened by, which says the drive
-     * exactly; else what is `drawn` of it (`FolderDrive`). `mine`: the own drive; `family`: the family writing to a drive here.
+     * `folder` as the screen has it. `opened`: the row it was opened by, which says the drive exactly; else `root`, the own drive's
+     * top folder, or what is `drawn` of it (`FolderDrive`). `mine`: the own drive; `family`: the family writing to a drive here.
      * Nil when that doesn't say whose it is.
      */
     public init?(_ folder: String, root: String?, opened: Opened?, drawn: String?, mine: String?, family: (String) -> String?) {
-        if folder == root { self = .own; return }
+        if folder == root, opened == nil || mine == nil { self = .own; return }
         guard let drive = (opened?.node.workspaceId ?? drawn)?.lowercased(), let mine = mine?.lowercased() else { return nil }
         if drive == mine { self = .own } else if let group = family(drive) { self = .family(.init(groupId: group, workspaceId: drive)) } else { self = .shared(workspaceId: drive) }
     }
@@ -29,5 +29,11 @@ public enum UploadPlace: Equatable, Sendable {
         case .family(let family): family.workspaceId
         case .shared(let workspaceId): workspaceId
         }
+    }
+
+    /* A folder's rows as `drawn`, where they are of this drive. Nil when they aren't, or there are none to say: then it is asked. */
+    public func rows(_ drawn: [Opened]?, mine: String?) -> [Opened]? {
+        guard let drive = drive(mine: mine) else { return drawn ?? [] }
+        return drawn?.first?.node.workspaceId.lowercased() == drive.lowercased() ? drawn : nil
     }
 }

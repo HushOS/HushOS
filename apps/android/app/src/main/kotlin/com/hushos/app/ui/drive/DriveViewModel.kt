@@ -473,7 +473,7 @@ data class DriveState(
         return copy(folders = folders - gone.keys, unread = unread - gone.keys, ahead = ahead - gone.keys, listedSince = listedSince + gone)
     }
 
-    private fun isOwn(workspaceId: String) = ownWorkspace != null && workspaceId.equals(ownWorkspace, ignoreCase = true)
+    internal fun isOwn(workspaceId: String) = ownWorkspace != null && workspaceId.equals(ownWorkspace, ignoreCase = true)
 
     /*
      * Without anything read from `workspaceId`, this account's own drive, which the server refused at `at` (stamp): its
@@ -1036,7 +1036,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // The session may have ended while its folder was read: its row waits for the account.
             if (!current(pressed)) return@launch
             // Nothing suspends between the name and its claim: two retried at once never settle on one.
-            row.copy(folder = root, family = null, familyWorkspace = null, name = nameNow(row.name, root, emptyList(), listed).also { pendingUploads.claim(job, root, it) })
+            row.copy(folder = root, family = null, familyWorkspace = null, name = nameNow(row.name, root, pressed.place, emptyList(), listed).also { pendingUploads.claim(job, root, it) })
         }
         // A ledger that couldn't hand the failed job's reservations over: nothing queued, the row stays.
         var listed = true
@@ -1101,6 +1101,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return com.hushos.app.data.transfers.UploadPlace.of(folderId, state.value.rootId, opened, drawn, mine) { drive ->
             vault?.takeIf { it.isFamilyWorkspace(drive) }?.familyOf(drive)
         }
+    }
+
+    /* `folder`'s name, by the row `place` says it is. */
+    fun folderName(folder: String?, place: com.hushos.app.data.transfers.UploadPlace): String {
+        if (folder == null || place.own && folder == state.value.rootId) return "Files"
+        return vault?.ownWorkspaceId?.let { itemIn(place.drive(it), folder) }?.name ?: "the folder"
     }
 
     fun setOrigin(origin: String) = _state.update { it.copy(origin = origin.trim().trimEnd('/')) }
@@ -4354,7 +4360,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* `restored`: the write takes something out of the trash (see sync). */
     /* `answered`: runs once the server took the write, before the feed is pulled (a new folder's row drawn from its answer). */
-    /* `drive`: whose `folder` is in where that is somebody else's: listed there, and only while it is open here. */
+    /* `drive`: the one `folder` is in, where the caller knows it: listed there, and somebody else's only while it is open here. */
     private suspend fun write(folder: String?, failure: ((String) -> Unit)? = null, restored: Boolean = false, answered: (() -> Unit)? = null,
                               refused: String? = null, drive: String? = null, block: (Vault) -> Unit): Boolean {
         _state.update { it.copy(busy = true) }
@@ -4378,7 +4384,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // The catalogue answers listings, so pull the feed first: the write is in it already.
         if (landed) sync(restored = restored)
         if (landed && folder != null) families.relist(listOf(folder)).forEach { plain ->
-            if (drive != null && vault?.nodes?.row(drive, plain) == null) return@forEach
+            if (drive != null && !drive.equals(vault?.ownWorkspaceId, ignoreCase = true) && vault?.nodes?.row(drive, plain) == null) return@forEach
             val since = DriveState.stamp()
             load { it.list(plain, drive) }?.let { listed -> _state.update { it.with(plain, listed, since) } }
         }
@@ -6109,7 +6115,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 try { stage(item.uri) } catch (error: java.io.IOException) { null } catch (error: SecurityException) { null }
             }
             if (staged == null) { notAdded(); continue }
-            val name = if (item.replacing != null) item.name else nameNow(item.name, folder, items, listed)
+            val name = if (item.replacing != null) item.name else nameNow(item.name, folder, pick.place, items, listed)
             // The session may have ended while the file was copied: its place says so once the account is back; without one it's said now.
             if (!current(pick)) { if (place !in open) pick.stopped = true; return dropStaged(staged.first) }
             val share = pick.place.share
@@ -6151,9 +6157,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /*
-     * Reads what changed since the last pull and lists `folders` again, for names chosen on rows that may be out of date (the
-     * device's own from before the feed); the ones on screen are drawn from it. It holds a pick up for CATCH_UP_MS at most:
-     * offline, failing or still going by then, the names are judged by the rows as drawn, and what it lists later isn't used.
+     * Reads what changed since the last pull and lists `folders`, of the own drive, again, for names chosen on rows that may be
+     * out of date (the device's own from before the feed); the ones on screen are drawn from it. It holds a pick up for
+     * CATCH_UP_MS at most: offline, failing or still going by then, the names are judged by the rows as drawn, and what it lists
+     * later isn't used.
      */
     private suspend fun catchUp(folders: List<String>): Map<String, List<Opened>> {
         val from = vault
@@ -6161,21 +6168,44 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             sync(quiet = true)
             folders.mapNotNull { folder ->
                 val since = DriveState.stamp()
-                quietly { it.list(folder) }?.let { Triple(folder, it, since) }
+                quietly { it.list(folder, it.workspaceId) }?.let { Triple(folder, it, since) }
             }
         }
         val listed = kotlinx.coroutines.withTimeoutOrNull(CATCH_UP_MS) { pull.await() }.orEmpty()
         if (vault !== from) return emptyMap()
-        _state.update { s -> listed.filter { it.first in s.folders }.fold(s) { now, (folder, rows, since) -> now.with(folder, rows, since) } }
+        _state.update { s -> listed.filter { s.folders[it.first]?.all { row -> s.isOwn(row.node.workspaceId) } == true }.fold(s) { now, (folder, rows, since) -> now.with(folder, rows, since) } }
         return listed.associate { (folder, rows) -> folder to rows.rows }
+    }
+
+    /* `folder`'s rows as drawn, where they are `drive`'s: another drive may have a folder of the same id. None drawn say nothing. */
+    private fun drawnIn(folder: String, drive: String): List<Opened>? =
+        state.value.folders[folder]?.takeIf { it.firstOrNull()?.node?.workspaceId.equals(drive, ignoreCase = true) }
+
+    /*
+     * Picked files for `folder`, compared with the names it holds in the drive `place` says: as drawn, else asked for, which
+     * holds them up as `catchUp` does at most. The free ones go at once; `ask` gets the others, with the names in use.
+     */
+    fun uploadPicked(uris: List<Uri>, folder: String, name: String, place: com.hushos.app.data.transfers.UploadPlace, ask: (List<Clash>, Map<String, Set<String>>) -> Unit) = viewModelScope.launch {
+        val pick = Pick(vault, place).also { it.hold() }
+        try {
+            val drive = place.drive(pick.from?.ownWorkspaceId.orEmpty())
+            val asked = if (drawnIn(folder, drive) != null) null else viewModelScope.async { quietly { it.list(folder, place.drive(it.workspaceId)) } }
+            val listed = asked?.let { kotlinx.coroutines.withTimeoutOrNull(CATCH_UP_MS) { it.await() } }?.rows
+            if (!current(pick)) { pick.stopped = true; return@launch }
+            val children = listed ?: drawnIn(folder, drive).orEmpty()
+            val names = children.mapTo(HashSet()) { com.hushos.app.data.transfers.UploadNames.key(it.name) }
+            val (free, found) = sortPicked(uris.map { it to (displayName(it) ?: "file") }, folder, name, children, names, pick)
+            ask(found, mapOf(folder to names))
+            if (free.isNotEmpty()) upload(free, folder, pick)
+        } finally { letGo(pick) }
     }
 
     /*
      * The name a new file goes into `folder` under: its own, or the next free one if a file there has it by now, or one on its
      * way there. A folder's name doesn't count, as in the question asked of a pick (UploadNames.place).
      */
-    private fun nameNow(name: String, folder: String, others: List<Outgoing>, listed: List<Opened>): String {
-        val drawn = state.value.folders[folder] ?: listed
+    private fun nameNow(name: String, folder: String, place: com.hushos.app.data.transfers.UploadPlace, others: List<Outgoing>, listed: List<Opened>): String {
+        val drawn = drawnIn(folder, place.drive(vault?.ownWorkspaceId.orEmpty())) ?: listed
         val coming = pendingUploads.namesInto(folder)
         val key = com.hushos.app.data.transfers.UploadNames::key
         if (key(name) !in coming && drawn.none { !it.isFolder && key(it.name) == key(name) }) return name
@@ -6267,7 +6297,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 val same = children.firstOrNull { it.isFolder && it.name == name }
                 if (same != null) { places[path] = same.id to same.name; continue }
                 var created: Opened? = null
-                if (!write(parent.first, refused = "Couldn’t create the folder. Try again.") { created = it.createFolder(parent.first, name, drive = place.drive(it.workspaceId)) }) return@launch
+                val drive = place.drive(pick.from?.ownWorkspaceId ?: return@launch)
+                if (!write(parent.first, refused = "Couldn’t create the folder. Try again.", drive = drive) { created = it.createFolder(parent.first, name, drive = drive) }) return@launch
                 val folder = created ?: return@launch
                 made.add(folder.id)
                 places[path] = folder.id to folder.name
@@ -6311,7 +6342,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 val from = pick.from?.takeIf { current(pick) } ?: return@launch leaveTaken(file, pick.from)
                 addedTo(folder, place)
                 val own = com.hushos.app.data.TransferQueue.capturedName(file)
-                val name = nameNow(own, folder, emptyList(), emptyList())
+                val name = nameNow(own, folder, place, emptyList(), emptyList())
                 val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase())
                 if (!current(pick)) return@launch leaveTaken(file, from)
                 val share = place.share

@@ -207,19 +207,14 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
         model.clearRequest()
     }
     val following = state.following?.takeIf { takesLinks }
+    val showing = rememberShowing(stack, add)
     LaunchedEffect(following?.request, following?.asked) {
         val place = model.linkedPlace(following ?: return@LaunchedEffect) ?: return@LaunchedEffect
-        stack.show(place.folders)
+        showing(place.folders, model.takeShortcut())
         // In the screen's scope: this effect ends with the link it followed.
         scope.launch {
             place.file?.let { file ->
                 if (!model.showArchive(file) && !model.showViewer(file, emptyList())) model.open(context, file)
-            }
-            // A launcher shortcut's action, in the folder just opened: the + menu's own.
-            when (model.takeShortcut()) {
-                "UPLOAD_FILES" -> add.pickFiles()
-                "UPLOAD_PHOTOS" -> add.pickPhotos()
-                "NEW_FOLDER" -> add.newFolder()
             }
         }
     }

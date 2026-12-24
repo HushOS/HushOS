@@ -1027,10 +1027,10 @@ object TransferQueue {
             val replacing = replacingId.let { id ->
                 val held = vault.item(into, id)
                 val over = record.replaces
-                // Where it was last. That may be another drive's folder, which says no drive: then the change feed has it.
-                val within = if (held != null) held.node.parentId else vault.parents[id] ?: folder
+                // Where it was last. That may be another drive's folder, which says no drive: then in the one it was chosen in.
+                val within = if (held != null) held.node.parentId else vault.parents[id]
                 if (held != null && !waited && over != null && held.node.currentVersion?.id == over) held
-                else FamilyUploads.served(vault, into, id, within)
+                else FamilyUploads.served(vault, into, id, within, folder)
             }.also(chosen)
             vault.upload(file, name, mime, folder, replacing, thumbnail, job = job, progress = progress, onBegun = onBegun)
         }

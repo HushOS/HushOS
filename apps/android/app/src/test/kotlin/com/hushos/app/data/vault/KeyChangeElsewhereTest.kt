@@ -197,7 +197,7 @@ class KeyChangeElsewhereTest {
 
     /*
      * The same for an edit of a file in a folder someone shared with this person, which names that person's drive. Fails if it is
-     * looked for in this account's own, which says it no longer exists.
+     * looked for in this account's own, or only where its id was last seen, which says it no longer exists.
      */
     @Test
     fun aFileNotHeldInASharedFolderIsLookedUpInItsOwnersDrive() {
@@ -207,6 +207,8 @@ class KeyChangeElsewhereTest {
         server.pinGrace()
         vault.mountShares()
         assertNull(vault.item(file))
+        // The id was last seen in a folder of another drive.
+        vault.parents[file] = plansId
         val first = current(file)
         TransferQueue.runUpload(context, vault, "job", File(context.cacheDir, "plan.md").apply { writeText("mine") }, "plan.md", "text/plain", folder, file, null,
             record("job"), pause = { clock += 60_000L }, waiting = {}, progress = {}, now = { clock }, drive = server.graceWorkspace)

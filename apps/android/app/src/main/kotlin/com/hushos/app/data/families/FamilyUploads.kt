@@ -128,12 +128,13 @@ object FamilyUploads {
 
     /*
      * `nodeId`, a file of this account's own (or a share's), as the server serves it now, never the row held here: in `folderId`,
-     * where it was last, else where the change feed has it since (another device moved it), at the version the feed says. A key
-     * change between two looks re-keys it, and the row held would be refused for good.
+     * where it was last, or in `chosenIn`, else where the change feed has it since (another device moved it), at the version the
+     * feed says. A key change between two looks re-keys it, and the row held would be refused for good.
      */
-    fun served(vault: Vault, workspaceId: String, nodeId: String, folderId: String?): Opened {
+    fun served(vault: Vault, workspaceId: String, nodeId: String, folderId: String?, chosenIn: String? = null): Opened {
         val gone = { NotFound("This item no longer exists.") }
         listedIn(vault, workspaceId, folderId, nodeId)?.let { return it }
+        if (chosenIn != folderId) listedIn(vault, workspaceId, chosenIn, nodeId)?.let { return it }
         if (!workspaceId.equals(vault.ownWorkspaceId, ignoreCase = true)) throw gone()
         // In the app's vault too: what it files is owed to the screens.
         vault.pullForWrite()

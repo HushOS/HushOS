@@ -3823,10 +3823,11 @@ final class DriveStore {
         holdBackground()
         defer { releaseBackground(); BackgroundTransfers.shared.sayLeftVideos() }
         for at in items.indices {
-            let rest = items[at...].flatMap(\.file.copies)
-            guard session.keeps(rest) else { return }
-            guard !closed, let upload = unbegun.removeValue(forKey: items[at].file.url) else { return sayStopped(dropping: rest, in: session) }
-            if !(await uploadNow(upload)), closed || !session.stands { return sayStopped(dropping: rest, in: session) }
+            // The files still to go, listed only when they don't: this runs for every one of them.
+            func rest() -> [URL] { items[at...].flatMap(\.file.copies) }
+            guard session.stands else { _ = session.keeps(rest()); return }
+            guard !closed, let upload = unbegun.removeValue(forKey: items[at].file.url) else { return sayStopped(dropping: rest(), in: session) }
+            if !(await uploadNow(upload)), closed || !session.stands { return sayStopped(dropping: rest(), in: session) }
         }
     }
 

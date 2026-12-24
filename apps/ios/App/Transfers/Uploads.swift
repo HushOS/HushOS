@@ -160,7 +160,7 @@ private struct UploadFlow: ViewModifier {
                     store.dismiss(ticket)
                     // Signed out while a photo was on its way: what came goes, and nobody is told.
                     guard session.keeps(staged.flatMap(\.copies)) else { return }
-                    if let into { queue(staged, into: into, in: session) }
+                    if let into { await queue(staged, into: into, in: session) }
                     sayMissing(items.count - staged.count, of: " from Photos", full: full)
                 }
             }
@@ -180,12 +180,12 @@ private struct UploadFlow: ViewModifier {
         let session = store.queueSession
         let place = noted()
         Task {
-            defer { store.making(-1) }
             let file = await Task.detached(priority: .userInitiated) { ScannedPDF.write(pages) }.value
             let into = await place?.value
+            store.making(-1)
             store.dismiss(ticket)
             guard session.keeps(file?.copies ?? []), let into else { return }
-            if let file { queue([file], into: into, in: session) } else { store.notify("Couldn’t make a PDF of the scan. Try scanning again.") }
+            if let file { await queue([file], into: into, in: session) } else { store.notify("Couldn’t make a PDF of the scan. Try scanning again.") }
         }
     }
 
@@ -197,15 +197,30 @@ private struct UploadFlow: ViewModifier {
         Task {
             let into = await place.value
             store.making(-count)
-            if session.keeps(files.flatMap(\.copies)) { queue(files, into: into, in: session) }
+            await queue(files, into: into, in: session)
         }
     }
 
+    /* What the folder holds in the drive noted: as drawn, else asked for, a few seconds at most. */
+    private func holding(_ folderId: String, in place: UploadPlace) async -> [Opened] {
+        if let drawn = place.rows(store.folders[folderId], mine: store.myWorkspace) { return drawn }
+        let asked = Task { try? await store.vault.contents(of: folderId, in: place.drive(mine: store.myWorkspace)).items }
+        let limit = Task { try? await Task.sleep(for: .seconds(5)); asked.cancel() }
+        defer { limit.cancel() }
+        return await asked.value ?? []
+    }
+
     /* Picked files for this folder: the free names go at once, each taken one is asked about. */
-    private func queue(_ files: [StagedFile], into place: UploadPlace, in session: QueueSession) {
+    private func queue(_ files: [StagedFile], into place: UploadPlace, in session: QueueSession) async {
         guard !files.isEmpty, let folderId else { return }
-        var taken = (store.folders[folderId] ?? []).map(\.name)
-        let (free, clashing) = Self.sort(files, into: folderId, named: folderName, holding: store.folders[folderId] ?? [], taken: &taken)
+        // Told by a sign-out while the names are asked for.
+        let count = files.reduce(0) { $0 + $1.copies.count }
+        store.making(count)
+        defer { store.making(-count) }
+        let children = await holding(folderId, in: place)
+        guard session.keeps(files.flatMap(\.copies)) else { return }
+        var taken = children.map(\.name)
+        let (free, clashing) = Self.sort(files, into: folderId, named: folderName, holding: children, taken: &taken)
         if !free.isEmpty { store.upload([(folderId, free)], into: place, in: session) }
         // The session ended while they were copied: there is no screen left to ask on.
         if store.closed, !clashing.isEmpty { return store.sayStopped(dropping: clashing.flatMap(\.file.copies), in: session) }

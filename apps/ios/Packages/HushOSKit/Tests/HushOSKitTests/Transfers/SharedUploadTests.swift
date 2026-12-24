@@ -118,11 +118,23 @@ struct SharedUploadTests {
             UploadPlace(folder, root: "root", opened: opened.map(row), drawn: drawn, mine: mine) { $0 == "ours" ? "family" : nil }
         }
         #expect(place("root", mine: nil) == .own)
+        // Sam's folder has the id of the own drive's top one.
+        #expect(place("root", opened: "sams") == .shared(workspaceId: "sams"))
         #expect(place(opened: "sams", drawn: "mine") == .shared(workspaceId: "sams"))
         #expect(place(opened: "mine", drawn: "sams") == .own)
         #expect(place(drawn: "MINE") == .own)
         #expect(place(drawn: "Ours") == .family(.init(groupId: "family", workspaceId: "ours")))
         #expect(place() == nil && place(opened: "sams", mine: nil) == nil)
+    }
+
+    /* Which names a pick is compared with. Fails if what is drawn by the folder's id is taken where it is another drive's, or says nothing. */
+    @Test func namesComeFromTheFolderFilesGoInto() throws {
+        let server = try FakeDrive(), f = try #require(server.nodes[server.f])
+        let drawn = [Opened(node: f, metadata: NodeMetadata(name: "f.txt", mime: nil, size: nil, modified: nil, attributes: [:]), nodeKey: Data())]
+        #expect(UploadPlace.own.rows(drawn, mine: server.workspace.uppercased())?.map(\.id) == [server.f])
+        #expect(UploadPlace.shared(workspaceId: "sams").rows(drawn, mine: server.workspace) == nil)
+        #expect(UploadPlace.own.rows([], mine: server.workspace) == nil && UploadPlace.own.rows(nil, mine: server.workspace) == nil)
+        #expect(UploadPlace.shared(workspaceId: nil).rows(drawn, mine: server.workspace)?.count == 1)
     }
 
     /* The sign-out question. Fails if a note that is there and says nothing is taken for no file. */

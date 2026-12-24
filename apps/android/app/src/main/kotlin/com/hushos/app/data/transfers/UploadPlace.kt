@@ -25,12 +25,12 @@ data class UploadPlace(val family: TransferQueue.Family? = null, val share: Stri
         fun of(saved: List<String?>): UploadPlace = UploadPlace(saved[0]?.let { TransferQueue.Family(it, saved[1]!!) }, saved[2])
 
         /*
-         * `folder` as the screen has it (null: Files' top folder, not known yet). `root`: the own drive's top folder. `opened`: the
-         * row it was opened by, which says the drive exactly; else what is `drawn` of it. `mine`: the own drive; `family`: the
+         * `folder` as the screen has it (null: Files' top folder, not known yet). `opened`: the row it was opened by, which says the
+         * drive exactly; else `root`, the own drive's top folder, or what is `drawn` of it. `mine`: the own drive; `family`: the
          * family a drive is of here.
          */
         fun of(folder: String?, root: String?, opened: Opened?, drawn: String?, mine: String?, family: (String) -> String?): UploadPlace {
-            if (folder == null || folder == root) return OWN
+            if (folder == null || folder == root && (opened == null || mine == null)) return OWN
             val drive = (opened?.node?.workspaceId ?: drawn)?.lowercase() ?: return OWN
             if (drive == mine?.lowercase()) return OWN
             return family(drive)?.let { UploadPlace(TransferQueue.Family(it, drive)) } ?: UploadPlace(share = drive)
