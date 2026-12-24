@@ -220,6 +220,10 @@ final class Mirror {
         if try photoFamily(of: space) != group { try keepingPhotos(gate) { says("family \(space)", group) } }
     }
 
+    /*
+     * What this version of a file holds, where its record doesn't say: this phone sent those bytes, or read them from HushOS, once
+     * and not at every look. A file that was changed since has another version, of which this says nothing.
+     */
     func photoRead(_ versionId: String) throws -> String? {
         try photos("SELECT print FROM photos_read WHERE version_id = ?", bind: [versionId]) { text($0, 0) }.first
     }
