@@ -10,9 +10,11 @@
 #[cfg(test)]
 use crate::account::identity::KEM_CIPHERTEXT_BYTES;
 use crate::account::identity::{identity_verify_keys, kem_encapsulate, PublicIdentity, KEM_PUBLIC_KEY_BYTES};
+use crate::drive::reports_v3::{report_seal_key_v3, ReportContextV3};
 use crate::primitives::bytes::{decode, expect_len, random, KEY_BYTES, NONCE_BYTES};
 use crate::primitives::envelope::{context, seal_with_nonce};
 use crate::primitives::error::{input, CoreError, CoreResult};
+use crate::primitives::sizes::ML_DSA_87;
 #[cfg(test)]
 use blake2::digest::consts::U24;
 use blake2::digest::consts::U32;
@@ -101,20 +103,27 @@ fn hybrid_report_data(ctx: &ReportContext, ephemeral_public: &[u8]) -> Vec<u8> {
     data
 }
 
-/// Seals the node key to one operator for a report: 1224 bytes, hybrid. A
+/// Seals the node key to one operator for a report: 1224 bytes, hybrid, or
+/// 1704 to an operator on version 3 ([`crate::report_seal_key_v3`]), the only
+/// form the server takes for each. A
 /// version 2 operator's KEM key is used only once their keys statement holds,
 /// and refused otherwise. A version 1 operator (no ML-DSA key or keys
 /// signature) is sealed to the KEM key the server serves, unchecked: operator
 /// keys come from the server and nobody pins them, so no binding could protect
 /// against the server. An operator with no KEM key at all is refused, since a
-/// classical seal is a harvest-now, decrypt-later target.
+/// classical seal is a harvest-now, decrypt-later target; so are keys served for
+/// anybody but the operator `ctx` names.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn report_seal_key(ctx: ReportContext, node_key: Vec<u8>, operator: OperatorKeys) -> CoreResult<Vec<u8>> {
     expect_len("node key", &node_key, KEY_BYTES)?;
+    // The keys of the operator the report names, whatever the form: another's would open it under a wrong name.
+    if !operator.user_id.eq_ignore_ascii_case(&ctx.operator_user_id) {
+        return Err(CoreError::Sealed("An operator's key does not match their identity.".into()));
+    }
     let operator_public = decode("operator encryptionPublicKey", &operator.encryption_public_key, Some(32))
         .map_err(|_| input("Invalid operator key."))?;
     // A version 2 identity (ML-DSA key, KEM key and keys signature all served) is used only once
-    // its keys statement holds. Anything else is a version 1 identity, whose KEM key is used as
+    // its keys statement holds for the operator the report is for. Anything else is a version 1 identity, whose KEM key is used as
     // served: operator keys come from the server and nobody pins them, so the Ed25519 binding it
     // once carried never protected against the server either.
     if let (Some(ml_dsa), Some(kem), Some(signature)) =
@@ -128,7 +137,20 @@ pub fn report_seal_key(ctx: ReportContext, node_key: Vec<u8>, operator: Operator
             kem_public_key: kem.clone(),
             keys_signature: signature.clone(),
         };
-        if !identity_verify_keys(operator.user_id.clone(), identity) {
+        if decode("mlDsaPublicKey", ml_dsa, None).is_ok_and(|key| key.len() == ML_DSA_87.public_key) {
+            return report_seal_key_v3(
+                ReportContextV3 {
+                    workspace_id: ctx.workspace_id,
+                    node_id: ctx.node_id,
+                    key_epoch: ctx.key_epoch,
+                    report_id: ctx.report_id,
+                    operator_user_id: ctx.operator_user_id,
+                },
+                node_key,
+                identity,
+            );
+        }
+        if !identity_verify_keys(ctx.operator_user_id.clone(), identity) {
             return Err(CoreError::Sealed("An operator's key does not match their identity.".into()));
         }
     }
@@ -307,6 +329,47 @@ pub(crate) mod tests {
             OperatorKeys { user_id: "someone-else".into(), ..good.clone() },
         ] {
             assert!(matches!(report_seal_key(ctx(), random(32), swapped), Err(CoreError::Sealed(_))));
+        }
+    }
+
+    /* The lengths are the server's: suite 3 to version 3 keys, and only once their statement holds. */
+    #[test]
+    fn an_operator_on_version_3_gets_the_form_the_server_takes_for_them() {
+        let root = random(32);
+        let made = crate::account::identity_v3::identity_create_v3("op".into(), root, 4).unwrap();
+        let public = crate::account::identity_v3::public_identity_v3(made).unwrap();
+        let operator = OperatorKeys {
+            user_id: "Op".into(),
+            key_version: public.key_version,
+            encryption_public_key: public.encryption_public_key,
+            signing_public_key: public.signing_public_key,
+            ml_dsa_public_key: Some(public.ml_dsa_public_key),
+            kem_public_key: Some(public.kem_public_key),
+            keys_signature: Some(public.keys_signature),
+        };
+        assert_eq!(report_seal_key(ctx(), random(32), operator.clone()).unwrap().len(), 1704);
+        let moved = OperatorKeys { key_version: 5, ..operator };
+        assert!(matches!(report_seal_key(ctx(), random(32), moved), Err(CoreError::Sealed(_))));
+    }
+
+    /* Whole and valid keys, of an operator other than the one the report names: refused in every form. */
+    #[test]
+    fn keys_of_another_operator_than_the_reports_are_refused_in_every_form() {
+        let made = crate::account::identity_v3::identity_create_v3("op".into(), random(32), 4).unwrap();
+        let public = crate::account::identity_v3::public_identity_v3(made).unwrap();
+        let version_3 = OperatorKeys {
+            user_id: "Op".into(),
+            key_version: public.key_version,
+            encryption_public_key: public.encryption_public_key,
+            signing_public_key: public.signing_public_key,
+            ml_dsa_public_key: Some(public.ml_dsa_public_key),
+            kem_public_key: Some(public.kem_public_key),
+            keys_signature: Some(public.keys_signature),
+        };
+        let other = ReportContext { operator_user_id: "another".into(), ..ctx() };
+        for keys in [operator(false).0, operator(true).0, version_3] {
+            assert!(report_seal_key(ctx(), random(32), keys.clone()).is_ok());
+            assert!(matches!(report_seal_key(other.clone(), random(32), keys), Err(CoreError::Sealed(_))));
         }
     }
 

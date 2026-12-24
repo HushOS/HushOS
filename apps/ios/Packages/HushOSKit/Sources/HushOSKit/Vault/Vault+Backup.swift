@@ -193,13 +193,26 @@ extension Vault {
         return .device(name: name, to: kept.to.map(\.core))
     }
 
-    /* The record as the server has it now, judged by what this phone saw before. No answer is that, and nothing else. */
-    func readBackup() async throws -> BackupReading {
+    /*
+     * Every device's folders, this drive's own; none where nothing was ever backed up, nil while the record can't be gone by.
+     * Only a look: that another device started the record again is left to whoever checks it (`backupCheck`).
+     */
+    func foldersBackedUpTo() async throws -> Set<String>? {
+        let reading = try await readBackup(noting: false)
+        switch reading.state() {
+        case .new: return []
+        case .ready: return Set(reading.devices().flatMap(\.to).map { $0.folder.lowercased() })
+        default: return nil
+        }
+    }
+
+    /* The record as the server has it now, judged by what this phone saw before. No answer is that, and nothing else. `noting`: this counts as seen from now on. */
+    func readBackup(noting: Bool = true) async throws -> BackupReading {
         guard let me = backupDevice() else { throw DriveAPIError.notAuthenticated(session: session.tag) }
         let reading = backupRecordRead(row: try await backupRow(), mark: backupKept().mark?.core, me: me)
         Self.backupKeeping.withLock {
             var kept = backupKept()
-            guard let mark = reading.mark().map(BackupKept.Mark.init), BackupKept.follows(kept.mark, mark) else { return }
+            guard noting, let mark = reading.mark().map(BackupKept.Mark.init), BackupKept.follows(kept.mark, mark) else { return }
             kept.mark = mark
             if let entry = backupEntry(in: reading) { (kept.name, kept.to) = (entry.name, entry.to.map(BackupKept.Place.init)) }
             keepBackup(kept)

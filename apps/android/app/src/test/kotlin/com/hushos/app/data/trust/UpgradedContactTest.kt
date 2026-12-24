@@ -3,15 +3,27 @@ package com.hushos.app.data.trust
 import android.content.Context
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.TestPins
+import com.hushos.app.data.WebFixture
+import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.transfers.ImageClean
+import com.hushos.app.data.vault.CopyRemoval
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.SessionEnded
+import com.hushos.app.data.vault.granteeSealer
+import com.hushos.app.data.vault.planReseal
 import com.hushos.core.PinTrust
 import com.hushos.core.ReplacedKeys
+import com.hushos.core.SealTo
+import com.hushos.core.ShareContext
 import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
 import com.hushos.core.deviceRemember
+import com.hushos.core.identityOpen
+import com.hushos.core.identityOpenV3
 import com.hushos.core.keyDigest
+import com.hushos.core.shareSealTo
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -72,7 +84,7 @@ class UpgradedContactTest {
 
     /* Whether something is sealed to Maya, and to which keys; not the person's own act unless `follow`. */
     private fun sealedTo(contact: Contact, follow: Boolean = false): Pair<String, String> =
-        vault.trustGrantee(contact, follow).let { base64urlEncode(it.first) to base64urlEncode(it.second) }
+        vault.trustGrantee(contact, follow).let { base64urlEncode(it.encryptionPublicKey) to base64urlEncode(it.kemPublicKey) }
 
     /* Her keys from before the upgrade, checked (or first-seen) and used once, so this phone's guard holds them. */
     private fun known(verified: Boolean = true) {
@@ -228,5 +240,264 @@ class UpgradedContactTest {
         // As the server hands the identity on inside the app: the link goes with it.
         val now = maya("third", upgrade = "upgrade").served
         assertEquals(now, ServedIdentity.from(now.toJson()))
+    }
+
+    /* Her identities, opened under her account key. */
+    private val held by lazy {
+        val key = base64urlDecode(fixture.getString("accountKey"))
+        fun envelope(name: String) = WebFixture.identity(fixture.getJSONObject("envelopes").getJSONObject(name))
+        mapOf("second" to identityOpen(maya, key, envelope("second")), "third" to identityOpenV3(maya, key, envelope("third")))
+    }
+
+    private fun person(contact: Contact) = contact.served.toJson().put("id", maya).put("name", "Maya Lind").put("email", "maya@example.com")
+
+    /* A folder of hers, shared under one of her identities, and listed with her keys as they are now. */
+    private fun shares(by: String, now: Contact, suite4: Boolean = true) {
+        val folder = server.node(shared)
+        val ctx = ShareContext(folder.workspaceId, shared, folder.keyEpoch.toULong(), server.userId, maya)
+        val to = SealTo(server.me.keys.keyVersion, base64urlDecode(server.me.keys.encryptionPublicKey), base64urlDecode(server.me.keys.kemPublicKey!!))
+        val envelope = shareSealTo(ctx, server.keyOf(shared), held.getValue(by), to)
+        assertEquals(if (suite4) 4565 else 5883, envelope.size)
+        server.extraRoutes = { _, segments, _, _ ->
+            if (segments != listOf("drive", "shares", "received")) null
+            else 200 to JSONObject().put("people", JSONArray().put(person(now))).put("shares", JSONArray().put(JSONObject()
+                .put("id", UUID.randomUUID().toString()).put("workspaceId", folder.workspaceId).put("role", "viewer").put("createdAt", "2026-12-20T00:00:00Z")
+                .put("keyEpoch", folder.keyEpoch).put("shareEnvelope", base64urlEncode(envelope)).put("prevShareEnvelope", JSONObject.NULL)
+                .put("prevKeyEpoch", JSONObject.NULL).put("granterId", maya).put("node", folder.json())))
+        }
+    }
+
+    private val shared by lazy { server.folder(server.graceRoot, "Hut weekend") }
+    private fun opens() = vault.mountShares().single().root != null
+
+    @Test
+    fun whatSheSharedBeforeHerUpgradeStillOpensByTheLinkAndByNothingElse() {
+        known()
+        shares(by = "second", now = maya("third", upgrade = "upgrade"))
+        assertTrue("her share from before is gone", opens())
+        // Her pin holds the larger keys now. Without the link nothing says whose the older signature is.
+        assertEquals(maya("third").commitment, stored()!!.commitment)
+        shares(by = "second", now = maya("third"))
+        assertFalse(opens())
+        // Nor by a link that isn't hers.
+        shares(by = "second", now = maya("third", upgrade = "strangerUpgrade"))
+        assertFalse(opens())
+        shares(by = "third", now = maya("third", upgrade = "upgrade"), suite4 = false)
+        assertTrue("what she shares with the larger keys doesn't open", opens())
+    }
+
+    @Test
+    fun aShareOfSomebodyTheListDoesntNameFailsTheListAndSaysNothingIsShared() {
+        known()
+        shares(by = "second", now = maya("second"))
+        val listed = server.extraRoutes!!
+        server.extraRoutes = { method, segments, query, body -> listed(method, segments, query, body)?.also { it.second.put("people", JSONArray()) } }
+        assertThrows(ApiError::class.java) { vault.mountShares() }
+    }
+
+    /* Fails if either list is left unread, or if any other failure is taken for "I don't have that list". */
+    @Test
+    fun aServerFromBeforeTheListsByPersonIsAskedForItsOwn() {
+        vault.addContact("grace@example.org")
+        val folder = server.folder(server.graceRoot, "Plans")
+        server.shareWithMe(folder)
+        server.listsPeople = false
+        assertEquals(listOf(folder), vault.mountShares().filter { it.root != null }.map { it.share.node.id })
+        assertEquals(emptyList<SharedByMe>(), vault.sharedByMe())
+        fun older() = synchronized(server.requests) { server.requests.count { it.endsWith("/drive/shares") || it.endsWith("/shares/mine") } }
+        val asked = older()
+        assertTrue(asked > 1)
+        for (answer in listOf(501 to JSONObject().put("message", "Not implemented"), 404 to JSONObject().put("message", "Not found"), 503 to JSONObject().put("message", "down"))) {
+            server.extraRoutes = { _, segments, _, _ -> answer.takeIf { segments.takeLast(2).let { it == listOf("shares", "received") || it == listOf("shares", "given") } } }
+            assertThrows("$answer", Exception::class.java) { vault.mountShares() }
+            assertThrows("$answer", Exception::class.java) { vault.sharedByMe() }
+        }
+        assertEquals(asked, older())
+    }
+
+    /* A key change's work names people without the link of their upgrade. The server ends the share of whoever it leaves out. */
+    @Test
+    fun aKeyChangeKeepsSomebodyWhoUpgradedByAskingForTheirLinkOnce() {
+        known()
+        val sealTo = vault.granteeSealer(vault.loadSettings())
+        server.succession = JSONArray().put(link("succession")).put(link("upgrade"))
+        fun asked() = synchronized(server.requests) { server.requests.count { it.contains("succession") } }
+        val now = maya("third")
+        val to = sealTo(maya, now.served)
+        assertEquals(now.encryptionPublicKey to now.served.kemPublicKey, base64urlEncode(to.encryptionPublicKey) to base64urlEncode(to.kemPublicKey))
+        assertEquals(now.served.keyVersion, to.keyVersion)
+        assertEquals(1, asked())
+        // Sealed in the form between a version 2 and a version 3 identity, which the server asks for.
+        val ctx = ShareContext(server.workspace, shared, 1uL, maya, server.userId)
+        assertEquals(5045, shareSealTo(ctx, ByteArray(32) { 1 }, server.me.keys, to).size)
+        // The next batch, and the next folder's walk, ask nothing more.
+        sealTo(maya, now.served)
+        vault.granteeSealer(vault.loadSettings())(maya, now.served)
+        assertEquals(1, asked())
+    }
+
+    @Test
+    fun aKeyChangeStopsWhenTheLinkCantBeAskedForAndLeavesOutWhoeverHasNone() {
+        known()
+        val ledger = SharingLedger(mapOf(shared to setOf(maya)), emptyMap())
+        val row = JSONObject().put("id", "share-1").put("granteeUserId", maya).put("grantee", maya("third").served.toJson())
+        fun plan() = planReseal(shared, listOf(row), emptyList(), ledger, vault.granteeSealer(vault.loadSettings()))
+        // No answer is no verdict on her: thrown, so nothing is sent, and it is asked again next time.
+        server.extraRoutes = { _, segments, _, _ -> if (segments.lastOrNull() == "succession") 503 to JSONObject().put("message", "down") else null }
+        assertThrows(Exception::class.java) { plan() }
+        server.extraRoutes = null
+        server.succession = JSONArray().put(link("strangerUpgrade"))
+        fun asked() = synchronized(server.requests) { server.requests.count { it.contains("succession") } }
+        val before = asked()
+        // Two items shared with her, and one question.
+        repeat(2) { plan().let { left -> assertEquals(0 to 1, left.shares.size to left.skipped.size) } }
+        // A link that came is an answer, and stands for the session.
+        vault.memory.clock = { System.currentTimeMillis() + 3_600_000 }
+        plan()
+        assertEquals(before + 1, asked())
+    }
+
+    /* Her new keys are served a moment before the link to them. Fails if "there is none" stands for the whole session, or a link found is asked for again. */
+    @Test
+    fun aLinkThatComesAfterTheKeysIsFoundInTheSameSession() {
+        known()
+        var now = 1_000_000L
+        vault.memory.clock = { now }
+        val row = JSONObject().put("id", "share-1").put("granteeUserId", maya).put("grantee", maya("third").served.toJson())
+        fun kept() = planReseal(shared, listOf(row), emptyList(), SharingLedger(mapOf(shared to setOf(maya)), emptyMap()), vault.granteeSealer(vault.loadSettings())).shares.size
+        fun asked() = synchronized(server.requests) { server.requests.count { it.contains("succession") } }
+        server.succession = JSONArray()
+        assertEquals(0, kept())
+        server.succession = JSONArray().put(link("succession")).put(link("upgrade"))
+        now += 9_999
+        assertEquals(0 to 1, kept() to asked())
+        now += 1
+        assertEquals(1 to 2, kept() to asked())
+        // Followed to: her pin holds them now, and what was found is kept.
+        now += 3_600_000
+        assertEquals(1 to 2, kept() to asked())
+    }
+
+    /*
+     * A folder shared with her gets new keys after her upgrade, and the question for her link comes back as a server error, as a
+     * page that isn't HushOS's (a Wi-Fi's), or with a link this app can't read. Nothing is sent, her share stays, and the next
+     * try carries it. Fails if any of these is read as "there is none", or is still remembered as that.
+     */
+    @Test
+    fun aKeyChangeWaitsForAnAnswerAboutSomebodysKeys() {
+        known()
+        var now = maya("second")
+        val unread = JSONObject().put("links", JSONArray().put(JSONObject().put("kind", "later")))
+        var links: Pair<Int, JSONObject>? = null
+        server.extraRoutes = { method, segments, _, _ ->
+            when {
+                method == "POST" && segments.takeLast(2) == listOf("contacts", "lookup") ->
+                    200 to JSONObject().put("contact", now.served.toJson().put("userId", maya).put("name", "Maya Lind").put("email", "maya@example.com"))
+                segments.lastOrNull() == "succession" -> links
+                else -> null
+            }
+        }
+        val folder = server.folder(server.root, "Trip")
+        val item = vault.list(server.root, server.workspace).rows.single { it.id == folder }
+        val made = vault.share(item, vault.checkGrantee(stored()!!), "viewer").share.id
+        now = maya("third")
+        server.rotationShares[folder] = mutableListOf(JSONObject().put("id", made).put("granteeUserId", maya).put("grantee", now.served.toJson()))
+        for (answer in listOf(503 to JSONObject().put("message", "down"), 200 to JSONObject(), 200 to unread)) {
+            links = answer
+            assertThrows("$answer", Exception::class.java) { vault.rotate(vault.item(folder) ?: vault.resolve(folder)) }
+            assertEquals("$answer", 0, server.rotationBatches.size)
+        }
+        links = 200 to JSONObject().put("links", JSONArray().put(link("succession")).put(link("upgrade")))
+        assertEquals(emptyList<String>(), vault.rotate(vault.item(folder) ?: vault.resolve(folder)).skipped)
+        val (envelope, epoch) = server.sharesNow.getValue(made)
+        assertEquals(5045 to server.node(folder).keyEpoch, base64urlDecode(envelope).size to epoch)
+    }
+
+    /* The session ends in the middle of a key change's plan. Fails if a link stays, or if she reads as somebody without keys. */
+    @Test
+    fun theLinksItAskedForGoWithTheSession() {
+        known()
+        server.succession = JSONArray().put(link("succession")).put(link("upgrade"))
+        val row = JSONObject().put("id", "share-1").put("granteeUserId", maya).put("grantee", maya("third").served.toJson())
+        vault.granteeSealer(vault.loadSettings())(maya, maya("third").served)
+        assertEquals(1, vault.memory.upgradesAsked.size)
+        val next = vault.granteeSealer(vault.loadSettings())
+        vault.close()
+        assertEquals(0, vault.memory.upgradesAsked.size)
+        assertThrows(SessionEnded::class.java) { planReseal(shared, listOf(row), emptyList(), SharingLedger(mapOf(shared to setOf(maya)), emptyMap()), next) }
+    }
+
+    /* What the server tells of her, then no answer at all (null); the size of each share sent; and a server that takes only her new form. */
+    private fun upgradesMeanwhile(now: () -> Contact?): MutableList<Int> {
+        val sent = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        server.extraRoutes = { method, segments, _, _ ->
+            if (method == "POST" && segments.takeLast(2) == listOf("contacts", "lookup"))
+                now()?.let { now -> 200 to JSONObject().put("contact", now.served.toJson().put("userId", maya).put("name", "Maya Lind").put("email", "maya@example.com")) }
+                    ?: (503 to JSONObject().put("message", "down"))
+            else null
+        }
+        val stale = 409 to JSONObject().put("code", "stale").put("message", "This changed since you last saw it.")
+        server.beforeShare = { body ->
+            sent.add(base64urlDecode(body.getString("shareEnvelope")).size)
+            stale.takeIf { sent.last() == 4565 }
+        }
+        return sent
+    }
+
+    @Test
+    fun aShareToSomebodyWhoUpgradedMeanwhileGoesOnceMoreToTheirNewKeys() {
+        known()
+        var now = maya("second")
+        val sent = upgradesMeanwhile { now }
+        val folder = server.folder(server.root, "Trip")
+        val item = vault.list(server.root, server.workspace).rows.single { it.id == folder }
+        val checked = vault.checkGrantee(stored()!!)
+        // Refused with her keys as they were: said, and not sent twice.
+        assertEquals("stale", assertThrows(ApiError::class.java) { vault.share(item, checked, "viewer") }.code)
+        assertEquals(listOf(4565), sent)
+        now = maya("third", upgrade = "upgrade")
+        vault.share(item, checked, "viewer")
+        assertEquals(listOf(4565, 4565, 5045), sent)
+        assertEquals(listOf(maya), server.sharesSent.map { it.getString("granteeUserId") })
+    }
+
+    /* Others share the item at the same moment, and then her keys are what moved. Fails if the look at her keys starts the item's tries over. */
+    @Test
+    fun aLookAtTheirKeysIsOneOfTheItemsTriesAndNotANewStart() {
+        known()
+        var now = maya("second")
+        val sent = upgradesMeanwhile { now }
+        val folder = server.folder(server.root, "Trip")
+        val item = vault.list(server.root, server.workspace).rows.single { it.id == folder }
+        val checked = vault.checkGrantee(stored()!!)
+        now = maya("third", upgrade = "upgrade")
+        // Which of the requests somebody else's share lands ahead of, and what each then carries.
+        for ((others, carried) in listOf(setOf(1, 2, 3) to List(4) { 4565 }, setOf(1, 2, 4, 5) to listOf(4565, 4565, 4565, 5045), setOf(1, 2) to listOf(4565, 4565, 4565, 5045))) {
+            sent.clear()
+            var request = 0
+            server.beforeAnswer = { method, path -> if (method == "POST" && path.endsWith("/shares") && ++request in others) server.touch(folder) }
+            val refused = runCatching { vault.share(item, checked, "viewer") }.exceptionOrNull()
+            assertEquals("$others", if (others.size == 2) null else "stale", (refused as ApiError?)?.code)
+            assertEquals("$others", carried, sent)
+        }
+    }
+
+    /*
+     * A copy made for the share, which the server refused; the look at her keys that follows gets no answer. Nothing was sent
+     * after the refusal, so nobody was given the copy: it goes. Fails if it is kept as one that may have been shared.
+     */
+    @Test
+    fun aRefusedShareStaysRefusedWhenHerKeysCantBeLookedUpAfterIt() {
+        known()
+        var now: Contact? = maya("second")
+        val sent = upgradesMeanwhile { now }
+        val folder = server.folder(server.root, "Trip")
+        val item = vault.list(server.root, server.workspace).rows.single { it.id == folder }
+        val checked = vault.checkGrantee(stored()!!)
+        now = null
+        val gone = ArrayList<String>()
+        val copy = ImageClean.Cleaned(item, "version") { gone.add(folder); CopyRemoval.REMOVED }
+        assertThrows(ImageClean.NotShared::class.java) { ImageClean.grant(copy, { true }) { onSend -> vault.share(item, checked, "viewer", onSend = onSend) } }
+        assertEquals(listOf(4565) to listOf(folder), sent to gone)
     }
 }

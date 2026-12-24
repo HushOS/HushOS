@@ -445,7 +445,7 @@ extension OnFakeDrive {
                     if answers.grant == nil { said["grant"] = nil } else if answers.grant == "null" { said["grant"] = NSNull() }
                     return try say(answers.drive, said)
                 case "changes": return try say(answers.feed, Self.quietFeed)
-                case "shares": return try say(answers.shares, ["shares": answers.listed ? [row] : []])
+                case "received": return try say(answers.shares, receivedByPerson(answers.listed ? [row] : []))
                 case "children":
                     let answer = askedDrive ? answers.folder : answers.first ?? answers.folder
                     return answer == .serves ? nil : try say(answer, [:])
@@ -589,7 +589,7 @@ extension OnFakeDrive {
             switch parts.last {
             case "workspace": return served ? (200, workspace) : (404, ["code": "not-found", "message": "x"])
             case "changes": return (200, Self.quietFeed)
-            case "shares": return (200, ["shares": [row]])
+            case "received": return (200, receivedByPerson([row]))
             case "versions", "children":
                 asked.append(parts[parts.count - 2])
                 return (status, ["code": status == 404 ? "not-found" : "busy", "message": "x"])

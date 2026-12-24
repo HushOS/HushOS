@@ -14,6 +14,7 @@ import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.signOutEnded
 import com.hushos.app.data.account.SessionUser
+import com.hushos.app.data.photos.photoKeeper
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.saveTags
@@ -111,6 +112,28 @@ class DriveViewModelTest {
         repeat(20) { main(); Thread.sleep(20) }
         val after = model.state.value
         assertEquals(emptyList<String>(), (after.recents + after.latest + after.folders.values.flatten()).map { it.name })
+    }
+
+    /*
+     * A start on a slow line, where the server had Photos switched on. Fails if the photos this phone kept wait for its answer
+     * about the drive.
+     */
+    @Test
+    fun aStartOpensTheKeptPhotosBeforeTheServerAnswers() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        com.hushos.app.data.drive.Mirror.shared(app).putPhotos(true, "photos-on:${server.userId}")
+        val let = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, asks -> if (!asks.startsWith("auth")) let.await(30, java.util.concurrent.TimeUnit.SECONDS) }
+        try {
+            model = DriveViewModel(app)
+            eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
+            model.loadRoot()
+            eventually("the photos are open") { model.currentVault?.photoKeeper?.index != null }
+        } finally {
+            let.countDown()
+            server.beforeAnswer = null
+        }
     }
 
     /*
@@ -1229,12 +1252,12 @@ class DriveViewModelTest {
 
     /* The look at what is shared, as the app makes it every half a minute, waited for until the server was asked and answered. */
     private fun look() {
-        val before = synchronized(server.requests) { server.requests.count { it.endsWith("drive/shares") } }
+        val before = synchronized(server.requests) { server.requests.count { it.endsWith("drive/shares/received") } }
         repeat(3) {
             val round = model.viewModelScope.launch { model.liveSync() }
             eventually("a round is over") { round.isCompleted }
         }
-        eventually("the shares were asked for") { synchronized(server.requests) { server.requests.count { it.endsWith("drive/shares") } } > before }
+        eventually("the shares were asked for") { synchronized(server.requests) { server.requests.count { it.endsWith("drive/shares/received") } } > before }
         repeat(20) { main(); Thread.sleep(10) }
     }
 
@@ -1255,10 +1278,10 @@ class DriveViewModelTest {
         eventually("the share is listed") { model.state.value.folders[s]?.size == 1 }
         val screen = opened(inner)
         fun shares(answer: Pair<Int, org.json.JSONObject>?) {
-            server.extraRoutes = { method, segments, _, _ -> answer.takeIf { method == "GET" && segments == listOf("drive", "shares") } }
+            server.extraRoutes = { method, segments, _, _ -> answer.takeIf { method == "GET" && segments == listOf("drive", "shares", "received") } }
         }
 
-        server.dropReply = { _, path -> path.endsWith("drive/shares") }
+        server.dropReply = { _, path -> path.endsWith("drive/shares/received") }
         look()
         assertEquals("a lost connection", 0, screen.closed)
         server.dropReply = null
@@ -1272,7 +1295,7 @@ class DriveViewModelTest {
         look()
         assertEquals("a folder not held here", 0, screen.closed)
 
-        shares(200 to org.json.JSONObject().put("shares", org.json.JSONArray()))
+        shares(200 to org.json.JSONObject().put("people", org.json.JSONArray()).put("shares", org.json.JSONArray()))
         look()
         eventually("the folder closed") { screen.closed == 1 }
     }

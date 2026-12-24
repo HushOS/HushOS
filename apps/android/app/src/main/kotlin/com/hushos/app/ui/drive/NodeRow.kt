@@ -319,7 +319,7 @@ internal fun UnreadableMark(node: NodeView, box: Dp = 36.dp) = if (node.isFolder
 @Composable
 internal fun UnreadableName() = Text(UNREADABLE_NAME, style = MaterialTheme.typography.bodyLarge, fontStyle = FontStyle.Italic, color = Alpine.colors.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
 
-private fun changedText(node: NodeView): String? = whenText(node.updatedAt?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() })
+private fun changedText(node: NodeView): String? = whenText(node.updatedMillis)
 
 /* Who can open it, on its line only when that differs from its folder: an item shared on its own. */
 fun shownWho(model: DriveViewModel, state: DriveState, item: Opened, note: String? = null): WhoCanOpen? =

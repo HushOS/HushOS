@@ -241,6 +241,30 @@ class DeviceFirstTest {
     }
 
     /*
+     * The index of where rows sit is written again and again while others begin with it (the Files app, a job). Fails if one of
+     * them finds a part of it: it would go by that, and write it back in place of the whole.
+     */
+    @Test
+    fun theIndexIsWholeWheneverItIsRead() {
+        val vault = vault()
+        vault.parents.putAll((0 until 5_000).associate { "file-$it" to "folder" })
+        vault.forgetParents(listOf("none"))
+        val index = java.io.File(context.filesDir, "files-parents.json")
+        var writing = true
+        val writer = kotlin.concurrent.thread { while (writing) vault.forgetParents(listOf("none")) }
+        try {
+            repeat(200) { assertEquals("read $it", 5_000, org.json.JSONObject(index.readText()).length()) }
+        } finally {
+            writing = false
+            writer.join()
+        }
+        assertEquals(5_000, vault().parents.size)
+        // Cut short by a full disk or a phone that went off, as one an earlier version wrote in place can be.
+        index.writeText(index.readText().dropLast(1_000))
+        assertEquals(0, vault().parents.size)
+    }
+
+    /*
      * A file held from an earlier listing is renamed on another device. Fails if Recent answers with the row held because
      * there is one: its old name.
      */
@@ -932,6 +956,34 @@ class DeviceFirstTest {
         val touched = vault.sync()
         assertTrue("the rename is named: $touched", touched != null && file in touched && folder in touched)
         assertEquals(listOf("new.txt"), names(vault, folder))
+    }
+
+    /*
+     * A write's answer that comes after the app read what happened to the file since: moved and renamed by another device, it stays
+     * as it is now; deleted for good, it stays gone. Fails if the late answer is filed over either: the feed is past them, and the
+     * file would stand where it was until it changed again.
+     */
+    @Test
+    fun aWritesLateAnswerNeverPutsTheFileBack() {
+        val folder = server.folder(server.root, "Folder")
+        val other = server.folder(server.root, "Other")
+        val file = server.file(folder, "old.txt", "1".toByteArray())
+        val vault = vault()
+        vault.buildCatalogue()
+        val then = vault.item(file)!!
+        val answer = then.node.whole()
+        val key = vault.nodes.key(then)!!
+        fun late() = vault.adoptWritten(answer, key, then.metadata, vault.workspaceId, file)
+        server.moveAs(file, other)
+        server.renameAs(file, "new.txt")
+        vault.sync()
+        assertEquals("new.txt", late().name)
+        assertEquals(emptyList<String>() to listOf("new.txt"), names(vault, folder) to names(vault, other))
+        server.bury(file)
+        vault.sync()
+        late()
+        assertNull(vault.item(file))
+        assertEquals(emptyList<String>() to emptyList<String>(), names(vault, folder) to names(vault, other))
     }
 
     /*

@@ -553,6 +553,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private var sharesEnded: Set<ShareCopies.Place> = emptySet()
     /* Those of them the app has told of, and what it named: whatever else was open through that share closes without a second notice. */
     private var endedTold: Set<ShareCopies.Place> = emptySet()
+    internal val photos = com.hushos.app.ui.photos.PhotosHolder(viewModelScope)
     /* The person's own pictures opened last; they go with the vault or the drive, and when the app leaves the screen. */
     private val lastPictures = com.hushos.app.ui.viewers.LastPictures<androidx.compose.ui.graphics.ImageBitmap>()
     /* Out of sight, or short of memory: of the small pictures all but some screens' go too. */
@@ -575,6 +576,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 sharesEnded = emptySet()
                 endedTold = emptySet()
                 endQuestions = EndQuestions()
+                photos.leave(field)
                 lastPictures.clear()
                 _state.update { it.copy(adding = emptyList(), creating = emptyList(), ahead = emptyMap()) }
             }
@@ -1882,6 +1884,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (vault !== from) return
         saved?.let { (id, ws) -> _state.update { it.copy(rootId = id, ownWorkspace = ws) } }
         folders.complete(Unit)
+        // Photos as this phone kept them, whether the server answers or not.
+        if (saved != null) photos.follow(from)
         if (saved != null) load(from) { it.openRecentFromDevice() }
         recent.complete(Unit)
         if (vault !== from) return
@@ -1941,6 +1945,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* Builds the catalogue once, then redraws every list from it. */
     private suspend fun buildCatalogue() {
+        vault?.let(photos::follow)
         val ready = load { vault -> vault.buildCatalogue(); vault.catalogueState == CatalogueState.READY } ?: false
         // Behind the first screen, off the main thread: thousands of kept files take seconds. Without a connection it may have to
         // wait. It reads no list, so what it runs into isn't said here: a refused drive was said by `load`, in the list's place.
@@ -2029,6 +2034,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val touched = if (quiet) quietly { it.sync() } else load { it.sync() }
         if (touched != null) {
             if (vault === from) pendingUploads.pulled(asked)
+            if (vault === from) from?.let(photos::follow)
             // The feed answered: whatever the last request said, the server is reachable now.
             if (state.value.unreachable) _state.update { it.copy(unreachable = false) }
             servedAgain()
@@ -3817,7 +3823,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun sharedByMe(): List<SharedByMe>? = io { it.sharedByMe() }
         ?.also { rows -> listed = listingOf(rows.mapNotNull { it.share }, rows.mapNotNull { it.link }) }
     suspend fun share(item: Opened, pin: ContactPin, role: String): Result<OwnedShare> = withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).share(item, pin, role) } }
-        .onSuccess { if (it.trustChanged) trustMoved(); if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }.map { it.share }
+        .also(::trustMovedBy).onSuccess { if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }.map { it.share }
+    /* A share whose checks moved whom this phone trusts: judged again, also where it was made and only its note failed. */
+    private fun trustMovedBy(outcome: Result<*>) {
+        val made = outcome.getOrNull() ?: (outcome.exceptionOrNull() as? com.hushos.app.data.vault.GrantUnrecorded)?.granted
+        if ((made as? com.hushos.app.data.vault.ShareResult)?.trustChanged == true) trustMoved()
+    }
     /*
      * The checks before a share, made first (before a photo is cleaned or replaced for it): a changed account fails here, and
      * so does an item this account may not share, before anyone is looked up.
@@ -3827,12 +3838,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* A share to someone checked first. */
     suspend fun share(item: Opened, grantee: com.hushos.app.data.vault.CheckedGrantee, role: String): Result<OwnedShare> =
         withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).share(item, grantee, role) } }
-            .onSuccess { if (it.trustChanged) trustMoved(); if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }.map { it.share }
+            .also(::trustMovedBy).onSuccess { if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }.map { it.share }
     /* A cleaned photo shared with someone checked first, held to its cleaned version by the server; `closed` as linkCleaned's. */
     suspend fun shareCleaned(cleaned: com.hushos.app.data.transfers.ImageClean.Cleaned, grantee: com.hushos.app.data.vault.CheckedGrantee, role: String,
                              closed: () -> Unit): OwnedShare =
         granting(cleaned, "Couldn’t share. Check your connection and try again.",
-            made = { if (it.trustChanged) trustMoved(); if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }, closed = { closed() }) { vault, onSend ->
+            made = { if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }, closed = { closed() }) { vault, onSend ->
             vault.share(cleaned.item, grantee, role, cleaned.versionId, onSend)
         }.share
 
@@ -3847,6 +3858,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // What stayed or went in the folder shows there.
             if (outcome.isFailure) cleaned.item.node.parentId?.let { refresh(it) }
             if (vault === opening) {
+                trustMovedBy(outcome)
                 outcome.onSuccess(made)
                 if (gone) outcome.fold(closed) { failure -> com.hushos.app.ui.sharing.cleanedFailure(failure, otherwise)?.let { notifyUntilRead(it) } }
             }
@@ -4220,7 +4232,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* The app's time on screen (MainActivity), and in which of them new words were asked for. */
-    internal val foreground = com.hushos.app.data.account.Foreground()
+    internal val foreground = com.hushos.app.data.account.Foreground().also { it.onLeave { photos.keepNow(vault) } }
     private var phraseMade: com.hushos.app.data.account.Foreground.Stay? = null
 
     /*

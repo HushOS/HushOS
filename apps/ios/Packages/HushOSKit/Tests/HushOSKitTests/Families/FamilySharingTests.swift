@@ -849,6 +849,10 @@ extension OnFakeDrive {
                                       granteeUserId: outsider.userId, identities: identities ?? [keys])
             }
             #expect(holds(record))
+            // Maya upgraded since: her larger key comes first, and the one this was signed with after it.
+            let larger = GranterKeys(keyVersion: 2, keys: HybridPublicKey(signingPublicKey: try base64urlDecode(value: granter.signingPublicKey),
+                                                                          mlDsaPublicKey: Data(repeating: 1, count: 2592)))
+            #expect(holds(record, sharer: PinnedGranter(keys: [larger] + maker.keys, replacedKeys: false, name: "Maya")), "a record from before her upgrade")
             #expect(!holds(record, node: m.family.rootId), "a record for another item")
             let other = try await onLargeStack { try FamilyPerson() }
             #expect(!holds(record, identities: [other.keys]), "a record for keys this account doesn't hold")
@@ -986,6 +990,21 @@ extension OnFakeDrive {
             #expect(m.server.lock.withLock { m.server.manage.grantsNamed.count } == sent.count)
         }
 
+        /* Made, and off the family's list: it says what it found of whom to trust, as one on the list does. Fails if that is lost with the error. */
+        @Test(arguments: [true, false]) func aShareOffTheListStillSaysWhetherTrustMoved(_ moved: Bool) async throws {
+            let (m, grace) = try await Self.sharing()
+            defer { m.phone.done() }
+            let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
+            let checked = try await m.phone.vault.checkGrantee(grace, for: file)
+            m.server.lock.withLock { m.server.manage.failDocumentPuts = 1 }
+            do {
+                _ = try await m.phone.vault.shareSaying(file, to: CheckedGrantee(contact: checked.contact, keys: checked.keys, trustChanged: moved), role: "viewer")
+                Issue.record("said as nothing")
+            } catch let partly as FamilySharesUnlisted {
+                #expect(partly.trustChanged == moved)
+            }
+        }
+
         /* The top folder is in no folder to list: its own listing brings its number. Fails if the row held stays, and Try again never goes. */
         @Test func aTopFolderSharedByAnotherMemberMeanwhileIsStillShared() async throws {
             let (m, grace) = try await Self.sharing()
@@ -1115,6 +1134,37 @@ extension OnFakeDrive {
             let carried = try await m.phone.vault.resumeItemRotation(try Self.fileRunWithLink(m, link))
             #expect(carried.carried == 1, "the listed link wasn't carried")
             #expect(try marks.read(m.family.workspaceId)?.seen.isEmpty == false, "the walker's mark didn't move")
+        }
+
+        /*
+         * A share to somebody on version 3 keys, carried by a key change: sealed again in the one form the server takes
+         * between the two (5045 bytes), which names the version of their keys. Fails if the walk drops that version, which
+         * would end the share, or seals the older form, which the server refuses.
+         */
+        @Test func aWalkSealsAShareToSomebodyOnVersion3AgainInTheFormTheServerTakes() async throws {
+            let (m, _) = try await Self.sharing()
+            defer { m.phone.done() }
+            let lena = try await onLargeStack { try IdentityV3Fixture().person("third") }
+            m.server.lock.withLock { m.server.manage.people["lena@example.com"] = (lena, "Lena Lind") }
+            _ = try await m.phone.vault.addContact(email: "lena@example.com")
+            let pin = try #require(try await m.phone.vault.contacts().first { $0.userId.lowercased() == lena.userId.lowercased() })
+            let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
+            _ = try await m.phone.vault.share(file, with: pin, role: "viewer")
+            let post = try #require(m.server.sent("/api/drive/nodes/\(file.id)/shares").last)
+            let served: [String: Any] = [
+                "id": UUID().uuidString.lowercased(), "granteeUserId": lena.userId.lowercased(), "record": post["record"] ?? NSNull(),
+                "grantee": try JSONSerialization.jsonObject(with: JSONEncoder().encode(IdentityV3Fixture().served("third"))),
+            ]
+            let epoch = try #require(m.server.node(file.id)).keyEpoch + 1
+            m.server.lock.withLock {
+                m.server.rotations.runs[file.id] = RotationStub.Run(id: UUID().uuidString.lowercased(), workspaceId: m.family.workspaceId, target: epoch, applied: [])
+                m.server.rotations.workShares[file.id] = [served]
+            }
+            let target = WalkTarget(workspaceId: m.family.workspaceId, rotationId: nil, nodeId: file.id, targetEpoch: epoch)
+            #expect(try await m.phone.vault.resumeItemRotation(target) == FamilyCarryTotals(carried: 1))
+            let batch = try #require(m.server.sent("/api/drive/nodes/\(file.id)/rotation/nodes").last?["nodes"] as? [[String: Any]])
+            let shares = try #require((batch.first { $0["id"] as? String == file.id }?["rotated"] as? [String: Any])?["shares"] as? [[String: Any]])
+            #expect(try shares.map { try base64urlDecode(value: try #require($0["shareEnvelope"] as? String)).count } == [5045])
         }
 
         /*

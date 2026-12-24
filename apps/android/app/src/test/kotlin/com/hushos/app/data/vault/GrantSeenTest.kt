@@ -48,6 +48,7 @@ class GrantSeenTest {
     fun close() = server.close()
 
     private fun share() { vault.share(shown, vault.contacts().single(), "viewer") }
+    private fun lookups() = synchronized(server.requests) { server.requests.count { it.endsWith("/contacts/lookup") } }
     private fun link() { vault.createLink(shown, null, null) }
 
     /* Fails if the number is left out of either, or a second one from the same sheet is refused first over this phone's own share. */
@@ -88,13 +89,18 @@ class GrantSeenTest {
         assertEquals(epoch, server.linksMade.single().getLong("keyEpoch"))
     }
 
-    /* Fails if a file someone renamed, or replaced, under the same key while the sheet was open is shared all the same. */
+    /*
+     * Fails if a file someone renamed, or replaced, under the same key while the sheet was open is shared all the same, or if the
+     * refusal over it sends the phone looking at the person instead.
+     */
     @Test
     fun anItemRenamedOrReplacedSinceIsNotShared() {
         for (change in listOf({ server.renameAs(g, "Everything.zip") }, { server.newVersion(g, ByteArray(60)) })) {
             shown = vault.list(server.root, fresh = true).rows.single()
             change()
+            val checks = lookups()
             for (grant in listOf(::share, ::link)) assertEquals("stale", assertThrows(ApiError::class.java) { grant() }.code)
+            assertEquals("the share's own check, before it was sent", checks + 1, lookups())
         }
         assertEquals(0, server.sharesMade.size)
         assertEquals(0, server.linksMade.size)

@@ -703,18 +703,15 @@ struct ShareItemSheet: View {
         workCleans = choice != .off
         work = Task {
             do {
+                var trustMoved = false
                 var unrecorded: String?
                 // Who it is for is checked before anything is cleaned or replaced: a changed account stops it before anything changes.
-                let (target, checked, unlisted) = try await onTarget(source, choice, before: { try await store.vault.checkGrantee(pin, for: source) }) { checked, target, version in
-                    do {
-                        _ = try await store.vault.share(target, to: checked, role: role, expectedVersionId: version)
-                    } catch let made as GrantUnrecorded<SharedWith> {
-                        // Shared: what it went to is kept, and the failure is said after.
-                        unrecorded = made.errorDescription
-                    }
+                let (target, _, unlisted) = try await onTarget(source, choice, before: { try await store.vault.checkGrantee(pin, for: source) }) { checked, target, version in
+                    // Shared though its note failed: what it went to is kept, and the failure is said after.
+                    (trustMoved, unrecorded) = try await store.vault.shareSaying(target, to: checked, role: role, expectedVersionId: version)
                 }
-                // The check moved trust (a legacy pin made first-seen, a succession followed): judged again.
-                if checked.trustChanged { Task { await store.refreshSigners(); await store.refreshMounts() } }
+                // A check moved trust (a legacy pin made first-seen, a succession followed): judged again.
+                if trustMoved || unlisted?.trustChanged == true { Task { await store.refreshSigners(); await store.refreshMounts() } }
                 if let unlisted {
                     // Shared, but not on the family's list: said, and the sheet shows the share.
                     store.notify(unlisted.localizedDescription, important: true)
@@ -750,8 +747,9 @@ struct ShareItemSheet: View {
         workCleans = choice != .off
         work = Task {
             do {
+                var trustMoved = false
                 var unrecorded: String?
-                let (target, (pin, checked), unlisted) = try await onTarget(source, choice, before: { () async throws -> (ContactPin, CheckedGrantee) in
+                let (target, (pin, _), unlisted) = try await onTarget(source, choice, before: { () async throws -> (ContactPin, CheckedGrantee) in
                     // Nobody is added for a share the family's setting doesn't allow.
                     try await store.vault.requireMayShare(source)
                     let pin: ContactPin
@@ -769,14 +767,10 @@ struct ShareItemSheet: View {
                     return (pin, try await store.vault.checkGrantee(pin, for: source))
                 }) { person, target, version in
                     let checked = person.1
-                    do {
-                        _ = try await store.vault.share(target, to: checked, role: role, expectedVersionId: version)
-                    } catch let made as GrantUnrecorded<SharedWith> {
-                        unrecorded = made.errorDescription
-                    }
+                    (trustMoved, unrecorded) = try await store.vault.shareSaying(target, to: checked, role: role, expectedVersionId: version)
                 }
-                // The check moved trust (a legacy pin made first-seen, a succession followed): judged again.
-                if checked.trustChanged { Task { await store.refreshSigners(); await store.refreshMounts() } }
+                // A check moved trust (a legacy pin made first-seen, a succession followed): judged again.
+                if trustMoved || unlisted?.trustChanged == true { Task { await store.refreshSigners(); await store.refreshMounts() } }
                 store.notify(unlisted?.localizedDescription ?? "Shared with \(pin.firstName)", important: unlisted != nil)
                 becomeCopy(target)
                 query = ""

@@ -265,15 +265,17 @@ class FamilySharingTest {
 
         // What Grace's phone sees of it: who made it in which family, and the record checked against Maya's pinned keys
         // and Grace's own. Unverified only when the core's check fails: for another item, or for someone else's keys.
-        val maya = com.hushos.core.HybridPublicKey(com.hushos.core.base64urlDecode(family.member.keys.signingPublicKey),
-            com.hushos.core.base64urlDecode(family.member.keys.mlDsaPublicKey!!))
+        val maya = com.hushos.core.shareGranterKeys(family.member.id, 1uL, family.member.keys.signingPublicKey, family.member.keys.mlDsaPublicKey!!, null)
         val holds = recordHoldsFor(record, family.member.id, maya, family.workspaceId, family.fileId, server.grace.id, listOf(server.grace.keys))
         assertTrue(holds)
         assertEquals(null, familyShareMark(holds))
+        // Maya upgraded since: her larger key comes first, and the one this was signed with after it.
+        val upgraded = listOf(com.hushos.core.GranterKeys(2uL, com.hushos.core.HybridPublicKey(maya.single().keys.signingPublicKey, ByteArray(2592) { 1 }))) + maya
+        assertTrue(recordHoldsFor(record, family.member.id, upgraded, family.workspaceId, family.fileId, server.grace.id, listOf(server.grace.keys)))
         val otherItem = recordHoldsFor(record, family.member.id, maya, family.workspaceId, family.rootId, server.grace.id, listOf(server.grace.keys))
         val otherKeys = recordHoldsFor(record, family.member.id, maya, family.workspaceId, family.fileId, server.grace.id, listOf(family.creator.keys))
-        val otherSharer = recordHoldsFor(record, family.member.id, com.hushos.core.HybridPublicKey(
-            com.hushos.core.base64urlDecode(family.creator.keys.signingPublicKey), com.hushos.core.base64urlDecode(family.creator.keys.mlDsaPublicKey!!)),
+        val otherSharer = recordHoldsFor(record, family.member.id, com.hushos.core.shareGranterKeys(family.creator.id, 1uL,
+            family.creator.keys.signingPublicKey, family.creator.keys.mlDsaPublicKey!!, null),
             family.workspaceId, family.fileId, server.grace.id, listOf(server.grace.keys))
         assertEquals(listOf(false, false, false), listOf(otherItem, otherKeys, otherSharer))
         assertEquals("Unverified", familyShareMark(otherItem))
@@ -549,6 +551,33 @@ class FamilySharingTest {
     /* A live share as rotation work serves it: its grantee's served keys and the record it was made with. */
     private fun rotating(shareId: String): JSONObject = JSONObject().put("id", shareId).put("granteeUserId", server.grace.id.lowercase())
         .put("grantee", server.grace.served.toJson()).put("record", server.liveShares.single { it.second.getString("id") == shareId }.second.getJSONObject("record"))
+
+    /*
+     * A share to somebody on version 3 keys, carried by a key change: sealed again in the one form the server takes between
+     * the two (5045 bytes), which names the version of their keys. Fails if the walk drops that version, which would end
+     * the share, or seals the older form, which the server refuses.
+     */
+    @Test
+    fun aWalkSealsAShareToSomebodyOnVersion3AgainInTheFormTheServerTakes() {
+        val (phone, file) = sharing()
+        val web = JSONObject(java.io.File("../../../crates/hushos-core/fixtures/web-identity-v3.json").readText())
+        val lena = web.getJSONObject("identities").getJSONObject("third").put("identityVersion", 3)
+        val lenaId = web.getString("userId").lowercase()
+        val served = server.extraRoutes
+        val sent = ArrayList<JSONObject>()
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "POST" && segments.joinToString("/") == "drive/nodes/${family.fileId}/rotation/nodes") sent.add(body)
+            if (method == "POST" && segments.takeLast(2) == listOf("contacts", "lookup") && body.getString("email") == "lena@example.org")
+                200 to JSONObject().put("contact", JSONObject(lena.toString()).put("userId", lenaId).put("name", "Lena Lind").put("email", "lena@example.org"))
+            else served?.invoke(method, segments, query, body)
+        }
+        val shared = phone.vault.share(file, (phone.vault.addContact("lena@example.org") as com.hushos.app.data.trust.Added.New).pin, "viewer")
+        server.rotationShares[family.fileId] = mutableListOf(rotating(shared.share.id).put("granteeUserId", lenaId).put("grantee", lena))
+        assertEquals(Rekey.REKEYED, phone.vault.rekeyFamilyItem(family.workspaceId, family.fileId))
+        val rotated = sent.flatMap { b -> (0 until b.getJSONArray("nodes").length()).map { b.getJSONArray("nodes").getJSONObject(it) } }.single { it.getString("id") == family.fileId }
+        val shares = rotated.getJSONObject("rotated").getJSONArray("shares")
+        assertEquals(listOf(5045), (0 until shares.length()).map { com.hushos.core.base64urlDecode(shares.getJSONObject(it).getString("shareEnvelope")).size })
+    }
 
     /*
      * A folder's list of shares that doesn't open (or verify): the walk carries none of its grants, and once the server

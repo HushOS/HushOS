@@ -17,7 +17,7 @@ SwiftUI app for iOS 26 and later, on the App Store (Android is on Google Play). 
 - HushOSKit sits over `Packages/HushOSCore`, the UniFFI bindings of the Rust crates, which are built into one library (`crates/hushos-native`).
     - `HushOSCore` is `crates/hushos-core`. `HushOSClient` is `crates/hushos-client`: the feed, the tree and the rules for saves (`docs/client-design.md`).
 - Feature folders:
-    - HushOSKit's `Sources/HushOSKit` and `Tests/HushOSKitTests`: `Account`, `Vault`, `Trust`, `Families`, `Drive`, `Transfers`, `Editor`, `Platform`. Each suite sits in its code's folder. `Resources/` holds the BIP-39 list.
+    - HushOSKit's `Sources/HushOSKit` and `Tests/HushOSKitTests`: `Account`, `Vault`, `Trust`, `Families`, `Drive`, `Transfers`, `Editor`, `Photos`, `Platform`. Each suite sits in its code's folder. `Resources/` holds the BIP-39 list.
     - `App/`: `Account`, `Drive`, `Sharing`, `Viewers`, `Transfers`, `Families`. The shell (`HushOSApp`, `AppModel`, `MainView`, `TabSidebar`, `Theme`, notices, the privacy cover, quick actions, push) stays at the root, beside the plist, entitlements and xcconfig.
     - Suites that read the checkout's fixtures go through `Checkout.file(_:)` (`Tests/HushOSKitTests/Platform/Checkout.swift`), never a walk up from `#filePath`.
 
@@ -492,6 +492,17 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - The Files extension never reads the mirror's feed. It reads the server's from its own anchor (`changes(since:)`), where `resync` on any page is right: it answers `syncAnchorExpired`, and the anchor after re-enumerating is the head. Whether it moves to the crate is still to be decided.
 - Tests: `CatalogueFeedTests` (the device-first ones use `setAfterOpenBatch`, which runs between two batches, and `pickRecent`). The family stub's sequence mode (`feedBySequence`) serves pages the crate accepts; its default mode, which pages by row index, does not.
 
+## The photos' index
+
+- `PhotoKeeper` (HushOSKit, `Photos/`) keeps this account's photos in step with the tree for Photos to draw from: the core's `PhotoIndex`, one for a space (docs/photos-design.md 4.2). Android's twin is `data/photos/PhotoKeeper.kt`, the web's `packages/drive/src/photos.ts`. What a photo is, its order and its sections are the core's; never decide them here.
+- `PhotosStore` (App/Photos) starts it with a session and stops it with it, and only where the server has Photos switched on (`/capabilities`, remembered in the mirror's documents for a start without a network). Switched off, nothing of it is kept.
+- The tree tells it what changed (`PhotoNews`, by the vault's table of opened rows and the feed's report), and it asks a few hundred rows at a time (`Vault+Photos.swift`). A folder that moved, was trashed or went is news of the whole tree, since no row below it changes; a folder read anew where it was is none. Its row may come with a listing before the tree has it there: the feed's report of the move says it once more.
+- A walk of the whole tree ends (`walkEnds`, which drops what it didn't name) only if the tree was whole and could answer all through it (`photoFeed`, which asks the feed itself: `catalogueWhole` says only after a sync that a refill began in it) and no row waited to be opened (`away`). Otherwise it is walked again after a while, later each time.
+- It is kept sealed in the mirror's database (`photo_index`, in parts of 1 MB), at most every ten seconds and as the app leaves the screen: what was read before a walk ended counts too, since every start walks the whole tree again. One that can't be read just now is tried again, never replaced: only a missing one begins an empty index.
+- It goes with the rest of the drive's copy, and the folders it goes by (`photo-folders:`) with it: a sign-out, a refused drive (`forgetDrive`) and Photos switched off (`putPhotos`) delete them in the transaction that says so, and `keepPhotoIndex` and `keepPhotoFolders` write only while the drive wasn't refused since it was opened, by any process, and Photos is on. Never keep any of it in a file beside: everything the mirror does would have to be done a second time.
+- Its look at the backup record (`foldersBackedUpTo`) notes nothing: that another device started the record again is said once, to whoever checks it.
+- Nothing is done with a photo on the index's word: an action asks the vault for the row.
+
 ### Which photos still have to go up
 
 `HushOSKit/Photos/PhotoFinder.swift` decides it with the core's rules (docs/photos-design.md 3.5; Android's `PhotoFinder.kt` is its twin). Nothing calls it yet. Its list of what this phone sent is in the mirror's `photos_*` tables, over a connection of its own (`Vault.photoStore`), so the reading of a large photo never holds up the vault; every write to them goes through the session's gate (`Vault.copyGate`). Fingerprints are kept there only under a random key made on this phone, in its Keychain. That key names its account and is made only while the account is signed in, under the wipe's own lock. What a file holds is kept by its version (`photos_read`), when it is read, sent or found: never taken from the photo's own row, which goes on to other bytes. Files read to compare them go through `Vault.readThrough` and are never written to disk, a few in one look and only while the finder's `mayRead` says so: it is the rule for uploads (the core's `backupHeld`), asked before each piece. A photo whose file wasn't read is `PhotoFound.compares`: never count it as backed up or as waiting to go up. `Vault.photoTree` is the one place that says what a folder has: nil unless it was brought up to date now and is whole by this vault's own keys. Rows that didn't open, or wait for a folder that never came, are in its `shut`, and a photo of about their length isn't sent (`PhotoFound.mayBeThere`): never leave such a row out in silence.
@@ -828,7 +839,7 @@ Contacts without comparing words: see `docs/optional-verification.md` 2, 6.2 to 
     - someone whose pin is gone while the guard holds them;
     - an unfollowed signed succession.
 - A change with no chain is "<name>’s account changed. Review to open this."
-- Shares open in suite 4 only, with the granter's current keys (`ShareOpener`). One signed with a key they replaced says "Ask <name> to share it again".
+- Shares open in suites 4 and 5 (the core picks: `shareOpenWithAny`), with the granter's current keys or the ones their proven upgrade replaced (`ShareOpener`). One signed with a key they replaced says "Ask <name> to share it again".
 
 ### Post-quantum identities
 
@@ -908,13 +919,13 @@ See `docs/identity-pq-design.md`.
 | `Contacts.swift`               | Pins in the settings document; seals shares to a pinned contact                                        |
 | `Account.swift`                | Rotates the master key, reads the recovery key                                                         |
 
-- Shares are suite 4 (4565 bytes). `ShareOpener` opens with `HybridPublicKey`: pinned Ed25519, served ML-DSA only if its digest is the pin's.
+- Shares are suite 4 (4565 bytes) between version 2 identities and suite 5 once either is version 3; the core picks the form (`shareSealTo`, crates/hushos-core/AGENTS.md). `ShareOpener` opens with `HybridPublicKey`: pinned Ed25519, served ML-DSA only if its digest is the pin's.
 - Shares are sealed only hybrid, to a verified or first-seen pin that agrees with the guard, with the KEM key whose digest the pin holds (`Vault.trustGrantee`).
     - Used by the share sheet, rotation and the upgrade pass.
     - Rotation leaves out anyone who fails that and says who (`RotationOutcome.skipped`), only once the server took that node from this phone (`ok`): one another device sealed first, or a refused batch, says nothing of them.
 - The upgrade pass re-seals any ledger share not in suite 4 once the grantee has a version 3 pin. It runs again right after a words check.
 - Link visitor routes send the token in `x-link-token`, never the path (`PublicAPI`).
-- A share or link names the item's change number (`changeSeq`) as the sheet showed it, and the server refuses another (409 `stale`). `Vault.asShown` then lists the item again (a family checked first, `lookAgain(_:changedIn:)`) and sends again, up to three times, only while its name and contents are still the ones shown; otherwise it is said. The answer gives the number the grant left, which the next from the same sheet names (`OwnGrants`). Tests: `GrantSeenTests`.
+- A share or link names the item's change number (`changeSeq`) as the sheet showed it, and the server refuses another (409 `stale`). `Vault.asShown` then lists the item again (a family checked first, `lookAgain(_:changedIn:)`) and sends again, up to three times, only while its name and contents are still the ones shown; otherwise it is said. A share refused though nothing about the item moved looks the person up again and goes once more if their keys did, as one of those three tries (`unexplained`), never over an item that isn't as it was shown. The answer gives the number the grant left, which the next from the same sheet names (`OwnGrants`). Tests: `GrantSeenTests`.
 - Writes land in the parent folder's workspace (a shared folder is the granter's).
 - The server copies within one workspace only. So the paste bar refuses a cross-drive paste, and pasting into another drive re-uploads (`copyAcross`).
 

@@ -165,7 +165,7 @@ class SharesListedTest {
      */
     @Test
     fun aListOvertakenByALaterOneIsDropped() {
-        val held = holding { it == "drive/shares" }
+        val held = holding { it == "drive/shares/received" }
         val slow = model.refreshShares()
         eventually("the first is asked") { held.asked.count == 0L }
         server.stopSharingWithMe(first)

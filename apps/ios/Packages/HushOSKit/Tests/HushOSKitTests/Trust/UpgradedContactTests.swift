@@ -1,6 +1,7 @@
 import Foundation
 import HushOSCore
 import Testing
+import os
 @testable import HushOSKit
 
 /* The web's version 3 identities (crates/hushos-core/fixtures/web-identity-v3.json): one person's four, and a stranger's. */
@@ -16,6 +17,22 @@ struct IdentityV3Fixture {
 
     func link(_ name: String) throws -> [String: Any] {
         try #require((json["links"] as? [String: Any])?[name] as? [String: Any])
+    }
+
+    func envelope(_ name: String) throws -> IdentityEnvelope {
+        Auth.identityEnvelope(from: try #require((json["envelopes"] as? [String: Any])?[name] as? [String: Any]))
+    }
+
+    /* One of the identities, opened under her account key. */
+    func keys(_ name: String) throws -> IdentityKeys {
+        let root = try base64urlDecode(value: json["accountKey"] as? String ?? "")
+        let envelope = try envelope(name)
+        return envelope.version == 3 ? try identityOpenV3(userId: userId, accountKey: root, envelope: envelope)
+            : try identityOpen(userId: userId, accountKey: root, envelope: envelope)
+    }
+
+    func person(_ name: String) throws -> FamilyPerson {
+        FamilyPerson(userId: userId, root: try base64urlDecode(value: json["accountKey"] as? String ?? ""), keys: try keys(name), envelope: try envelope(name))
     }
 
     /* One of the identities as the server serves it, with the link of an upgrade beside it. */
@@ -70,13 +87,15 @@ extension OnFakeDrive {
         }
 
         /* A phone that holds her keys from before the upgrade, checked (or first-seen) and used once, so its guard has them. */
-        func known(verified: Bool = true) async throws -> Vault {
-            let vault = await trust.phone(server).vault
+        func known(verified: Bool = true) async throws -> Vault { try await knownPhone(verified: verified).vault }
+
+        func knownPhone(verified: Bool = true) async throws -> ContactTrustTests.Phone {
+            let phone = await trust.phone(server)
             let before = try contact("second")
             let pin = try before.pin(verified: verified, firstSeen: "added")
             try edit { $0.setPin(pin) }
-            _ = try await vault.trustGrantee(before, follow: true)
-            return vault
+            _ = try await phone.vault.trustGrantee(before, follow: true)
+            return phone
         }
 
         func replaced(_ name: String) throws -> ReplacedIdentity {
@@ -90,8 +109,8 @@ extension OnFakeDrive {
             let vault = try await known()
             let now = try contact("third", upgrade: "upgrade")
             let sealing = try await vault.trustGrantee(now, follow: false)
-            #expect(base64urlEncode(bytes: sealing.publicKey) == now.encryptionPublicKey)
-            #expect(base64urlEncode(bytes: sealing.kem) == now.kemPublicKey)
+            #expect(base64urlEncode(bytes: sealing.encryptionPublicKey) == now.encryptionPublicKey)
+            #expect(base64urlEncode(bytes: sealing.kemPublicKey) == now.kemPublicKey)
             let pin = try #require(try stored())
             #expect(pin.trust == .verified && pin.commitment == now.commitment)
             #expect(pin.keysUpgradedAt != nil && pin.keysChangedAt != nil)
@@ -179,7 +198,7 @@ extension OnFakeDrive {
             }
             let before = try stored()
             let now = try contact("third", upgrade: "upgrade")
-            #expect(base64urlEncode(bytes: try await vault.trustGrantee(now, follow: false).publicKey) == now.encryptionPublicKey)
+            #expect(base64urlEncode(bytes: try await vault.trustGrantee(now, follow: false).encryptionPublicKey) == now.encryptionPublicKey)
             // For each further item the settings are read to judge by, and not a second time to fail at saving it again.
             let reads = server.settingsReads
             for _ in 0..<3 { _ = try await vault.trustGrantee(now, follow: false) }
@@ -197,13 +216,7 @@ extension OnFakeDrive {
             let vault = try await known()
             try edit { $0.document["contacts"] = [String: Any]() }
             let served = try contact("third")
-            let envelope = IdentityEnvelope(
-                version: 3, keyVersion: try #require(served.keyVersion), wrappingSalt: "", encryptionPublicKey: served.encryptionPublicKey,
-                encryptionPrivateKeyNonce: "", encryptedEncryptionPrivateKey: "", signingPublicKey: served.signingPublicKey, signingSeedNonce: "",
-                encryptedSigningSeed: "", kem: IdentityKem(publicKey: try #require(served.kemPublicKey), seedNonce: "", encryptedSeed: "", signature: nil),
-                mlDsa: IdentityMlDsa(publicKey: try #require(served.mlDsaPublicKey), seedNonce: "", encryptedSeed: ""), keysSignature: served.keysSignature
-            )
-            server.people["maya@example.com"] = (fixture.userId, "Maya Lind", envelope)
+            server.people["maya@example.com"] = (fixture.userId, "Maya Lind", try fixture.envelope("third"))
             // Without the link her keys are a change; with it they are what her own made of the ones this phone's guard holds.
             guard case .changed = try await vault.addContact(email: "maya@example.com") else { Issue.record("Added over other keys"); return }
             server.upgrades["maya@example.com"] = try fixture.link("upgrade")
@@ -232,5 +245,232 @@ extension OnFakeDrive {
             // What was shared with her is still sealed to the old keys.
             #expect(pin.keysUpgradedAt != nil && pin.resealShares == true)
         }
+
+        /*
+         * A folder of hers, shared under one of her identities and listed with her keys as they are now: whether it opens. `named`:
+         * whether the list names her at all.
+         */
+        func opens(_ vault: Vault, sharedBy name: String, now: Contact, upgrade: String?, bytes: Int, named: Bool = true) async throws -> Bool {
+            let (workspace, nodeId) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
+            let key = try randomBytes(length: 32)
+            let metadata = try metadataSeal(ctx: MetadataContext(workspaceId: workspace, nodeId: nodeId, metadataVersion: 1), nodeKey: key,
+                                            metadata: NodeMetadata(name: "Hut weekend", mime: nil, size: nil, modified: nil, attributes: [:]))
+            let me = try identityOpen(userId: trust.me, accountKey: trust.root, envelope: trust.own)
+            let envelope = try shareSealTo(
+                ctx: ShareContext(workspaceId: workspace, nodeId: nodeId, keyEpoch: 1, granteeUserId: trust.me, granterUserId: fixture.userId),
+                nodeKey: key, granter: try fixture.keys(name),
+                grantee: SealTo(keyVersion: me.keyVersion, encryptionPublicKey: try base64urlDecode(value: me.encryptionPublicKey),
+                                kemPublicKey: try base64urlDecode(value: try #require(me.kemPublicKey)))
+            )
+            #expect(envelope.count == bytes)
+            let person: [String: Any] = [
+                "id": fixture.userId, "name": "Maya Lind", "email": "maya@example.com", "keyVersion": try #require(now.keyVersion),
+                "identityVersion": now.identityVersion, "encryptionPublicKey": now.encryptionPublicKey, "signingPublicKey": now.signingPublicKey,
+                "mlDsaPublicKey": now.mlDsaPublicKey as Any, "kemPublicKey": now.kemPublicKey as Any, "keysSignature": now.keysSignature as Any,
+                "upgrade": try upgrade.map(fixture.link) as Any,
+            ]
+            let row: [String: Any] = [
+                "id": "share-1", "workspaceId": workspace, "role": "viewer", "keyEpoch": 1, "shareEnvelope": base64urlEncode(bytes: envelope),
+                "createdAt": "2026-12-20T00:00:00Z", "granterId": fixture.userId,
+                "node": ["id": nodeId, "workspaceId": workspace, "kind": "folder", "keyEpoch": 1, "parentKeyEpoch": 1, "keyEnvelope": "k",
+                         "metadataVersion": 1, "metadataEnvelope": base64urlEncode(bytes: metadata)],
+            ]
+            server.routes = { method, path, _ in
+                guard method == "GET", path == "/api/drive/shares/received" else { return nil }
+                return (200, ["people": named ? [person] : [], "shares": [row]])
+            }
+            await vault.adopt(workspace: WorkspaceView(workspaceId: UUID().uuidString.lowercased(), changeSeq: nil, grant: nil, root: nil), key: try randomBytes(length: 32))
+            return try await vault.mountShares().first?.root != nil
+        }
+
+        @Test func whatSheSharedBeforeHerUpgradeStillOpensByTheLinkAndByNothingElse() async throws {
+            defer { done() }
+            let vault = try await known()
+            let now = try contact("third")
+            #expect(try await opens(vault, sharedBy: "second", now: now, upgrade: "upgrade", bytes: 4565), "her share from before is gone")
+            // Her pin holds the larger keys now. Without the link nothing says whose the older signature is.
+            #expect(try stored()?.commitment == now.commitment)
+            #expect(try await !opens(vault, sharedBy: "second", now: now, upgrade: nil, bytes: 4565))
+            // Nor by a link that isn't hers.
+            #expect(try await !opens(vault, sharedBy: "second", now: now, upgrade: "strangerUpgrade", bytes: 4565))
+            #expect(try await opens(vault, sharedBy: "third", now: now, upgrade: "upgrade", bytes: 5883), "what she shares with the larger keys doesn't open")
+        }
+
+        @Test func aShareOfSomebodyTheListDoesntNameFailsTheListAndSaysNothingIsShared() async throws {
+            defer { done() }
+            let vault = try await known()
+            await #expect(throws: (any Error).self) {
+                _ = try await opens(vault, sharedBy: "second", now: try contact("second"), upgrade: nil, bytes: 4565, named: false)
+            }
+        }
+
+        /*
+         * A phone updated before the server it is signed in to: both lists come from the ones that server has. Fails if either is
+         * left empty or unread, or if any other failure is taken for "I don't have that list".
+         */
+        @Test func aServerFromBeforeTheListsByPersonIsAskedForItsOwn() async throws {
+            defer { done() }
+            let phone = try await knownPhone()
+            server.people["maya@example.com"] = (fixture.userId, "Maya Lind", try fixture.envelope("second"))
+            let (item, _) = try await trust.sharedFile(phone, server, with: fixture.userId)
+            let node = try JSONSerialization.jsonObject(with: JSONEncoder().encode(item.node))
+            let now = try fixture.served("second")
+            let person: [String: Any] = ["id": fixture.userId, "name": "Maya Lind", "email": "maya@example.com", "encryptionPublicKey": now.encryptionPublicKey]
+            server.sharesMine = [["id": "given", "role": "viewer", "keyEpoch": 1, "createdAt": "2026-10-30T00:00:00Z", "suite": 4, "grantee": person, "node": node]]
+            let received: [String: Any] = ["id": "received", "workspaceId": item.node.workspaceId, "role": "viewer", "keyEpoch": 1, "shareEnvelope": "",
+                                           "createdAt": "2026-10-30T00:00:00Z", "granter": person, "node": node]
+            let list = OSAllocatedUnfairLock<(Int, [String: Any])>(uncheckedState: noSuchList)
+            let older = HookLog<String>()
+            server.listsPeople = false
+            server.routes = { method, path, _ in
+                guard method == "GET" else { return nil }
+                switch path {
+                case "/api/drive/shares/received", "/api/drive/shares/given": return list.withLockUnchecked { $0 }
+                case "/api/drive/shares":
+                    older.add(path)
+                    return (200, ["shares": [received]])
+                default: return nil
+                }
+            }
+            let api = phone.vault.api
+            #expect(try await api.sharedWithMe().map(\.id) == ["received"])
+            #expect(try await api.sharedByMe().shares.map(\.id) == ["given"])
+            for answer: (Int, [String: Any]) in [(501, ["message": "Not implemented"]), (404, ["message": "Not found"]), (503, ["message": "Unavailable."])] {
+                list.withLockUnchecked { $0 = answer }
+                await #expect(throws: DriveAPIError.self, "\(answer)") { _ = try await api.sharedWithMe() }
+                await #expect(throws: DriveAPIError.self, "\(answer)") { _ = try await api.sharedByMe() }
+            }
+            #expect(older.all.count == 1)
+        }
+
+        /* A key change's work names people without the link of their upgrade. The server ends the share of whoever it leaves out. */
+        @Test func aKeyChangeKeepsSomebodyWhoUpgradedByAskingForTheirLinkOnce() async throws {
+            defer { done() }
+            let phone = try await knownPhone()
+            server.people["maya@example.com"] = (fixture.userId, "Maya Lind", try fixture.envelope("third"))
+            let (item, sent) = try await trust.sharedFile(phone, server, with: fixture.userId)
+            // No answer (a server error, a page that isn't HushOS's, a link this app can't read) is no verdict on her: nothing is
+            // sent, nobody is left out, and none of it is remembered.
+            for answer: (Int, [String: Any]) in [(503, ["message": "Try again."]), (200, [:]), (200, ["links": [["kind": "later"]]])] {
+                server.linksAnswer = answer
+                await #expect(throws: (any Error).self, "\(answer)") { _ = try await phone.vault.rotate(item) }
+                #expect(sent.nodes.isEmpty, "\(answer)")
+            }
+            server.linksAnswer = nil
+            server.links[fixture.userId.lowercased()] = [try fixture.link("succession"), try fixture.link("upgrade")]
+            let asked = server.linksAsked
+            let outcome = try await phone.vault.rotate(item)
+            #expect(trust.sealedShares(sent) == ["share-1"] && outcome.skipped.isEmpty)
+            let shares = try #require((sent.nodes.first?["rotated"] as? [String: Any])?["shares"] as? [[String: Any]])
+            // The form between a version 2 and a version 3 identity, which is the one the server takes.
+            #expect(try base64urlDecode(value: try #require(shares.first?["shareEnvelope"] as? String)).count == 5045)
+            #expect(try await phone.vault.trustGrantee(try contact("third"), follow: false).keyVersion == contact("third").keyVersion)
+            #expect(server.linksAsked == asked + 1)
+        }
+
+        @Test func aKeyChangeLeavesOutWhoeverHasNoLinkToTheirKeys() async throws {
+            defer { done() }
+            let phone = try await knownPhone()
+            server.people["maya@example.com"] = (fixture.userId, "Maya Lind", try fixture.envelope("third"))
+            let (item, sent) = try await trust.sharedFile(phone, server, with: fixture.userId)
+            server.links[fixture.userId.lowercased()] = [try fixture.link("strangerUpgrade")]
+            let asked = server.linksAsked
+            let outcome = try await phone.vault.rotate(item)
+            #expect(trust.sealedShares(sent).isEmpty && outcome.skipped.count == 1)
+            // The next item shared with her asks nothing more: a link that came is an answer, and stands for the session.
+            await phone.vault.ageUpgradesAsked(by: 3600)
+            await #expect(throws: (any Error).self) { _ = try await phone.vault.trustGrantee(try contact("third"), follow: false) }
+            #expect(server.linksAsked == asked + 1)
+        }
+
+        /* Her new keys are served a moment before the link to them. Fails if "there is none" stands for the whole session, or a link found is asked for again. */
+        @Test func aLinkThatComesAfterTheKeysIsFoundInTheSameSession() async throws {
+            defer { done() }
+            let vault = try await known()
+            let third = try contact("third")
+            let asked = server.linksAsked
+            await #expect(throws: (any Error).self) { _ = try await vault.trustGrantee(third, follow: false) }
+            server.links[fixture.userId.lowercased()] = [try fixture.link("succession"), try fixture.link("upgrade")]
+            // Whatever was asked for, as if that many seconds ago.
+            await vault.ageUpgradesAsked(by: 5)
+            await #expect(throws: (any Error).self) { _ = try await vault.trustGrantee(third, follow: false) }
+            #expect(server.linksAsked == asked + 1)
+            await vault.ageUpgradesAsked(by: 5)
+            #expect(try await vault.trustGrantee(third, follow: false).keyVersion == third.keyVersion)
+            #expect(server.linksAsked == asked + 2)
+            await vault.ageUpgradesAsked(by: 3600)
+            _ = try await vault.trustGrantee(third, follow: false)
+            #expect(server.linksAsked == asked + 2)
+        }
+
+        /* The session ends after a key change asked for her link. Fails if the link stays, or if she reads as somebody without keys. */
+        @Test func theLinksItAskedForGoWithTheSession() async throws {
+            defer { done() }
+            let vault = try await known()
+            server.links[fixture.userId.lowercased()] = [try fixture.link("succession"), try fixture.link("upgrade")]
+            _ = try await vault.trustGrantee(try contact("third"), follow: false)
+            #expect(await vault.upgradesAsked.count == 1)
+            vault.close()
+            for _ in 0 ..< 500 {
+                if await vault.upgradesAsked.isEmpty { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(await vault.upgradesAsked.isEmpty)
+            await #expect(throws: SessionOver.self) { _ = try await vault.trustGrantee(try contact("third"), follow: false) }
+        }
+
+        @Test func aShareToSomebodyWhoUpgradedMeanwhileGoesOnceMoreToTheirNewKeys() async throws {
+            defer { done() }
+            let phone = try await knownPhone()
+            server.people["maya@example.com"] = (fixture.userId, "Maya Lind", try fixture.envelope("second"))
+            let (item, _) = try await trust.sharedFile(phone, server, with: fixture.userId)
+            let sent = HookLog<Int>()
+            let listed = try JSONSerialization.jsonObject(with: JSONEncoder().encode(item.node))
+            server.routes = { method, path, body in
+                // The item as it was shown, listed again after a refusal.
+                if method == "GET", path == "/api/drive/nodes/\(item.id)/children" {
+                    return (200, ["folder": listed, "ancestors": [Any](), "children": [Any](), "nextCursor": NSNull()])
+                }
+                guard method == "POST", path == "/api/drive/nodes/\(item.id)/shares" else { return nil }
+                let bytes = (try? base64urlDecode(value: body["shareEnvelope"] as? String ?? ""))?.count ?? 0
+                sent.add(bytes)
+                guard bytes != 4565 else { return (409, ["code": "stale", "message": "This changed since you last saw it."]) }
+                return (200, ["share": ["id": UUID().uuidString, "role": "viewer", "keyEpoch": 1, "createdAt": "2026-12-20T00:00:00Z", "suite": 5,
+                                        "grantee": ["id": body["granteeUserId"] as? String ?? "", "name": "Maya Lind", "email": "maya@example.com"]]])
+            }
+            let checked = try await phone.vault.checkGrantee(try #require(try stored()), for: item)
+            // Refused with her keys as they were: said, and not sent twice.
+            await #expect(throws: DriveAPIError.self) { _ = try await phone.vault.share(item, to: checked, role: "viewer") }
+            #expect(sent.all == [4565])
+            server.people["maya@example.com"]?.identity = try fixture.envelope("third")
+            server.upgrades["maya@example.com"] = try fixture.link("upgrade")
+            #expect(!checked.trustChanged)
+            // The look at her keys on the way moved whom this phone trusts, which the share says and the check before it didn't.
+            #expect(try await phone.vault.shareSaying(item, to: checked, role: "viewer").trustChanged)
+            #expect(sent.all == [4565, 4565, 5045])
+        }
+
+        /* Between somebody on the larger keys and somebody on the smaller, a share is in another form, and as good. */
+        @Test func aShareInTheLargerKeysFormIsNotSealedAgainOnSight() async throws {
+            defer { done() }
+            let phone = try await knownPhone()
+            server.people["maya@example.com"] = (fixture.userId, "Maya Lind", try fixture.envelope("second"))
+            let (item, _) = try await trust.sharedFile(phone, server, with: fixture.userId)
+            let served = try fixture.served("second")
+            func listed(_ suite: Int) throws -> [String: Any] {
+                ["id": "share-\(suite)", "role": "viewer", "keyEpoch": 1, "createdAt": "2026-12-20T00:00:00Z", "suite": suite,
+                 "grantee": ["id": fixture.userId, "name": "Maya Lind", "email": "maya@example.com"],
+                 "granteeIdentity": try JSONSerialization.jsonObject(with: JSONEncoder().encode(served)),
+                 "node": try JSONSerialization.jsonObject(with: JSONEncoder().encode(item.node))]
+            }
+            server.sharesMine = [try listed(3), try listed(5)]
+            _ = try await phone.vault.upgradeShares()
+            #expect(Array(server.resealed.keys) == ["share-3"])
+        }
     }
+}
+
+extension Vault {
+    /* What `withUpgrade` was told, as if that much longer ago. */
+    fileprivate func ageUpgradesAsked(by seconds: TimeInterval) { upgradesAsked = upgradesAsked.mapValues { ($0.link, $0.at.addingTimeInterval(-seconds)) } }
 }

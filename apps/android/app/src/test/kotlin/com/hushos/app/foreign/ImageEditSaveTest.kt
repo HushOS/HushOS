@@ -57,7 +57,7 @@ class ImageEditSaveTest {
 
         init {
             server.beforeAnswer = { _, path ->
-                if (path == "drive/shares/mine") {
+                if (path == "drive/shares/given") {
                     reached.countDown()
                     answer.await(20, TimeUnit.SECONDS)
                 }
@@ -71,7 +71,7 @@ class ImageEditSaveTest {
     /* Everything the editor started has ended, the request held above with it: what was going to happen has. */
     private fun ended() = eventually("the editor's work never ended") { scope.coroutineContext.job.children.none() }
 
-    private val asked get() = synchronized(server.requests) { server.requests.count { it.endsWith("/shares/mine") } }
+    private val asked get() = synchronized(server.requests) { server.requests.count { it.endsWith("/shares/given") } }
 
     @Before
     fun signIn() {
@@ -311,7 +311,7 @@ class ImageEditSaveTest {
     /* No answer is said as an incomplete one is: the confirmation never reads like a file only this person can open. */
     @Test
     fun noAnswerNamesThePeopleOfTheFolder() {
-        server.extraRoutes = { _, segments, _, _ -> if (segments.takeLast(2) == listOf("shares", "mine")) 500 to org.json.JSONObject().put("message", "down") else null }
+        server.extraRoutes = { _, segments, _, _ -> if (segments.takeLast(2) == listOf("shares", "given")) 500 to org.json.JSONObject().put("message", "down") else null }
         val edit = editing()
         edit.save()
         eventually("the save never asked") { edit.question != null }
@@ -332,7 +332,7 @@ class ImageEditSaveTest {
     @Test
     fun aRefusalEndsOnlyTheSessionThatAsked() {
         val before = version()
-        gone("shares/mine")
+        gone("shares/given")
         val edit = editing()
         edit.save()
         eventually("the refusal was never said") { refused == 1 && !edit.busy }
@@ -348,7 +348,7 @@ class ImageEditSaveTest {
         assertEquals(1, listed)
         assertNull(second.question)
 
-        gone("shares/mine")
+        gone("shares/given")
         val late = editing()
         val answer = Held()
         late.save()

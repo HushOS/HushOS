@@ -33,11 +33,13 @@ extension Auth {
     /*
      * A contact's whole chain of links, from their first identity to the current one. Always
      * the whole chain: asking from the pinned version would tell the server which version this
-     * person pinned. The checker finds where the pin's keys join it.
+     * person pinned. The checker finds where the pin's keys join it. An answer without the list (a Wi-Fi sign-in page's)
+     * isn't the server's, and never means there are none.
      */
     static func succession(of userId: String, as owner: SharedKeychain.Session? = nil) async throws -> [IdentityLink] {
-        let reply = try await call("/api/auth/contacts/\(userId.lowercased())/succession?from=1", as: owner)
-        return try identityLinksRead(json: String(decoding: JSONSerialization.data(withJSONObject: reply["links"] as? [Any] ?? []), as: UTF8.self))
+        let reply = try await read("/api/auth/contacts/\(userId.lowercased())/succession?from=1", as: owner)
+        guard let links = reply["links"] as? [Any] else { throw noAnswer }
+        return try identityLinksRead(json: String(decoding: JSONSerialization.data(withJSONObject: links), as: UTF8.self))
     }
 }
 
@@ -201,7 +203,7 @@ extension Vault {
      * signing key (docs/integrity-design.md, "Identity succession"): people who checked the
      * old keys follow the chain instead of comparing words from scratch. The old identity
      * stays openable through the history, so shares sealed to it still open; every share
-     * the ledger holds is sealed again in suite 4 under the new signing keys.
+     * the ledger holds is sealed again under the new signing keys.
      */
     public func replaceSharingKeys() async throws -> RotationOutcome {
         // Settings sealed under the identity (version 1) would be stranded with it: sealed under the settings key first.
@@ -234,7 +236,7 @@ extension Vault {
 
     /*
      * The upgrade pass, run when Drive opens, after a words check and right after a succession:
-     * every share the ledger holds in an older suite is sealed again in suite 4 (once a version
+     * every share the ledger holds in a suite before 4 is sealed again (once a version
      * 3 pin vouches for the grantee), and every one is under the identity in use when this device's own
      * succession left re-sealing unfinished, or when this person followed the grantee's
      * succession ("Check again") and their shares still hold the old keys. Sealed only to keys
@@ -284,17 +286,17 @@ extension Vault {
         let owed = pending || !requested.isEmpty
         let reply = try await sharedByMeAnswer(join: !owed)
         if reply.shares.isEmpty && requested.isEmpty { ResealPending.clear(for: keys.signingPublicKey); return (outcome, nil) }
-        let settings = owed || reply.shares.contains { $0.suite != 4 } ? try await loadSettings() : try await settingsToLook()
+        let settings = owed || reply.shares.contains { $0.retired } ? try await loadSettings() : try await settingsToLook()
         let ledger = settings.ledger
         var looked: [String: Contact] = [:]
-        var sealed: [String: (publicKey: Data, kem: Data)] = [:]
+        var sealed: [String: SealTo] = [:]
         var unfinished = false
         var resealedTo: Set<String> = []
         var failedFor: Set<String> = []
         for share in reply.shares where ledger.holdsShare(node: share.node.id, grantee: share.grantee.id) {
             let grantee = share.grantee.id.lowercased()
             let followed = requested[grantee] != nil
-            guard pending || share.suite != 4 || followed else { continue }
+            guard pending || share.retired || followed else { continue }
             guard let pin = settings.pin(of: share.grantee.id) else {
                 outcome.note(ContactError.unpinned)
                 continue
@@ -312,7 +314,7 @@ extension Vault {
                     looked[grantee] = contact
                 }
                 // Checked before anything is opened: only keys the pin holds, agreeing with this phone's guard, are sealed to.
-                let sealing: (publicKey: Data, kem: Data)
+                let sealing: SealTo
                 // Reused only for these very keys: a share serving other keys for them is judged again (a change pauses it).
                 if let known = sealed[contact.trustKey] { sealing = known } else {
                     sealing = try await trustGrantee(contact, follow: false)
@@ -324,7 +326,7 @@ extension Vault {
                         throw notThere("A shared item couldn’t be opened to seal it again.")
                     }
                     let ctx = ShareContext(workspaceId: item.node.workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, granteeUserId: pin.userId, granterUserId: session.userId)
-                    let envelope = try shareSeal(ctx: ctx, nodeKey: nodeKey, granter: keys, granteePublicKey: sealing.publicKey, granteeKemPublicKey: sealing.kem)
+                    let envelope = try shareSealTo(ctx: ctx, nodeKey: nodeKey, granter: keys, grantee: sealing)
                     try await api.resealShare(share.id, workspaceId: item.node.workspaceId, keyEpoch: item.node.keyEpoch, envelope: envelope)
                 }
                 outcome.rotated += 1
@@ -420,7 +422,7 @@ extension RotationOutcome {
 }
 
 extension DriveAPI {
-    /* Replaces a live share's envelope at the node's current epoch; suite 4 only. */
+    /* Replaces a live share's envelope at the node's current epoch. */
     func resealShare(_ shareId: String, workspaceId: String, keyEpoch: UInt64, envelope: Data) async throws {
         struct Resealed: Decodable {}
         _ = try await performPublic(try mutationPublic("/shares/\(shareId)/envelope", method: "PUT", body: [

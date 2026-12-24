@@ -400,6 +400,8 @@ extension OnFakeDrive {
         let again = try unread.change(changes: [.start(id: Self.tablet), .device(name: "Tablet", to: [phone.place(phone.drive.b)])])
         try phone.served.store(try #require(again.document))
 
+        // Photos looked at its folders first: that says nothing to anybody, and leaves it to be said.
+        #expect(try await phone.vault.foldersBackedUpTo() == [phone.drive.b])
         let check = try await phone.vault.backupCheck([BackupSpot(place: phone.summer)])
         #expect(check.restartedBy == "Tablet" && check.decisions.values.first == .ask)
         #expect(try phone.served.reading().devices().first { $0.id == Self.phone }?.to == [phone.summer])

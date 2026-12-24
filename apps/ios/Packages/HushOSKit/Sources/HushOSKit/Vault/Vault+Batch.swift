@@ -243,8 +243,8 @@ extension Vault {
                 case .failed:
                     catalogueClosed[node.ref] = node
                     failed.append(wanted.id)
-                case let .opened(key, metadata, contentSize, previous):
-                    keepOpened(node, key: key, metadata: metadata, contentSize: contentSize, previous: previous)
+                case let .opened(key, metadata, contentSize, picture, previous):
+                    keepOpened(node, key: key, metadata: metadata, contentSize: contentSize, picture: picture, previous: previous)
                     filed.append(node)
                 }
             }
@@ -253,7 +253,7 @@ extension Vault {
     }
 
     /* A row the batch opened, kept as `open` keeps one of the own drive's: its key, its key from before, the row. */
-    private func keepOpened(_ node: NodeView, key: Data, metadata: NodeMetadata, contentSize: UInt64?, previous: PreviousAfter) {
+    private func keepOpened(_ node: NodeView, key: Data, metadata: NodeMetadata, contentSize: UInt64?, picture: Bool, previous: PreviousAfter) {
         if let held = opened[node.ref], node.isOlder(than: held.node) { return }
         nodeKeys[node.ref] = key
         switch previous {
@@ -263,7 +263,7 @@ extension Vault {
             rotatedKeys[node.ref] = RotatedKey(root: node.id, epoch: epoch, previousEpoch: previousEpoch, previousKey: before)
         }
         let plaintextSize = node.currentVersion?.plaintextSize.flatMap { UInt64($0) }
-        opened[node.ref] = Opened(node: node, metadata: metadata, contentSize: node.currentVersion == nil ? nil : plaintextSize ?? contentSize)
+        opened[node.ref] = Opened(node: node, metadata: metadata, contentSize: node.currentVersion == nil ? nil : plaintextSize ?? contentSize, picture: picture)
         ledgerOpened.remove(node.ref)
         catalogueClosed[node.ref] = nil
         removedRows.remove(node.ref)
@@ -297,14 +297,5 @@ extension Vault {
             return false
         }
         return true
-    }
-}
-
-extension Opened {
-    /* A row the batch opened, with the size its version's envelope gave (`contentSize(of:nodeKey:)` one at a time). */
-    init(node: NodeView, metadata: NodeMetadata, contentSize: UInt64?) {
-        self.node = node
-        self.metadata = metadata
-        self.contentSize = contentSize
     }
 }

@@ -329,7 +329,7 @@ extension Vault {
      * another process heard the server refuse the drive. The first read after it withdraws what was drawn
      * (`withdrawCatalogue`), so the screens let go of it (docs/fast-open-design.md, rule 9).
      */
-    private func catalogueStands() -> Bool {
+    func catalogueStands() -> Bool {
         guard let ended = sessionEnded() else {
             return !((catalogueState == .ready || catalogueState == .building) && refusedElsewhere())
         }
@@ -537,12 +537,19 @@ extension Vault {
             let ref = NodeRef(workspaceId: workspaceId, nodeId: change.id)
             guard let now = change.now, now.standing.isShown else {
                 opened[ref] = nil
+                photoNews.gone(ref.nodeId)
                 catalogueClosed[ref] = nil
                 // Deleted, or under a folder deleted for good: Info closes on it (`removedRows`). One only waiting may come back.
                 if change.now?.standing != .waiting { removedRows.insert(ref) }
                 // No longer held: deleted, or left out by a refill. Only says the id was this drive's (`Offline`), never that it is gone.
                 if change.now == nil { feedDeleted.insert(ref.nodeId) }
                 continue
+            }
+            // A folder's own row may have come before, with a listing: only now does the tree have it where it is, with what is inside.
+            if let was = change.was, was.parent != now.parent || was.standing != now.standing, opened[ref]?.isFolder != false {
+                photoNews.everything()
+            } else {
+                photoNews.file(ref.nodeId)
             }
             if !now.opened, let have = opened[ref]?.node.changeSeq, have < 0 || UInt64(have) <= now.changeSeq { opened[ref] = nil }
         }
@@ -566,6 +573,7 @@ extension Vault {
         for id in refused {
             let ref = NodeRef(workspaceId: node.workspaceId, nodeId: id)
             opened[ref] = nil
+            photoNews.gone(id.lowercased())
             removedRows.insert(ref)
         }
     }
@@ -576,6 +584,7 @@ extension Vault {
      */
     func hideWrite(_ ref: NodeRef, as hiding: Hiding) {
         guard let feed = feedClient, ref.workspaceId == feedClientWorkspace?.lowercased() else { return }
+        defer { photoMoved(ref) }
         switch hiding {
         case .trashed: feed.trash(ids: [ref.nodeId])
         case .gone: feed.hide(ids: [ref.nodeId])
@@ -587,6 +596,7 @@ extension Vault {
     func unhideWrite(_ ref: NodeRef) {
         guard let feed = feedClient, ref.workspaceId == feedClientWorkspace?.lowercased() else { return }
         feed.unhide(ids: [ref.nodeId])
+        photoMoved(ref)
     }
 
     /*
@@ -757,6 +767,7 @@ extension Vault {
         // Withdrawn meanwhile (the workspace's read refused): not caught up with anything.
         guard catalogueWithdrawals == withdrawals else { return false }
         catalogueCaughtUp = true
+        photoNews.wake?()
         return true
     }
 
@@ -801,6 +812,8 @@ extension Vault {
             throw failed
         }
         if feedClient === feed { catalogueCaughtUp = true }
+        // The feed says nothing of the backup record, which the photos' keeper asks for again in its own time.
+        photoNews.wake?()
         // Given up meanwhile: its answer is dropped, so what changed stays owed to the next.
         if Task.isCancelled {
             catalogueOwed.formUnion(touched)

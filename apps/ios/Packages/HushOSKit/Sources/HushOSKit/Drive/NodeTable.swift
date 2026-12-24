@@ -46,6 +46,8 @@ struct NodeTable<Value> {
         didSet { own = own?.lowercased() }
     }
     private var entries: [NodeRef: Value] = [:]
+    /* Hears of each entry of the own workspace that was set or let go of: its id, what was there and what is. */
+    var changed: ((_ id: String, _ was: Value?, _ now: Value?) -> Void)?
     /* Every workspace an id has an entry in. */
     private var workspaces: [String: Set<String>] = [:]
     /*
@@ -65,7 +67,8 @@ struct NodeTable<Value> {
     subscript(ref: NodeRef) -> Value? {
         get { entries[ref] }
         set {
-            entries[ref] = newValue
+            let was = entries.updateOrRemove(newValue, for: ref)
+            if let changed, ref.workspaceId == own { changed(ref.nodeId, was, newValue) }
             if newValue == nil {
                 workspaces[ref.nodeId]?.remove(ref.workspaceId)
                 if workspaces[ref.nodeId]?.isEmpty == true { workspaces[ref.nodeId] = nil }
@@ -97,8 +100,7 @@ struct NodeTable<Value> {
     /* Every entry under `id`, in any workspace. */
     mutating func remove(id: String) {
         let nodeId = id.lowercased()
-        for workspace in workspaces[nodeId] ?? [] { entries[NodeRef(workspaceId: workspace, nodeId: nodeId)] = nil }
-        workspaces[nodeId] = nil
+        for workspace in workspaces[nodeId] ?? [] { self[NodeRef(workspaceId: workspace, nodeId: nodeId)] = nil }
     }
 
     func values(in workspaceId: String) -> [String: Value] {
@@ -109,6 +111,13 @@ struct NodeTable<Value> {
     }
 
     var values: Dictionary<NodeRef, Value>.Values { entries.values }
+}
+
+private extension Dictionary {
+    /* Sets it, or takes it away; what was there. */
+    mutating func updateOrRemove(_ value: Value?, for key: Key) -> Value? {
+        if let value { updateValue(value, forKey: key) } else { removeValue(forKey: key) }
+    }
 }
 
 extension NodeTable where Value == Data {

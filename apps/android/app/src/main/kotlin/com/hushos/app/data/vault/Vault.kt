@@ -1,6 +1,7 @@
 package com.hushos.app.data.vault
 
 import com.hushos.app.data.drive.ItemKind
+import com.hushos.app.data.drive.Alike
 import com.hushos.app.data.drive.versionInFull
 import com.hushos.app.data.drive.atHand
 import com.hushos.app.data.drive.wholeOrNull
@@ -50,6 +51,7 @@ import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.NewerFormat
 import com.hushos.app.data.drive.NodeCache
 import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.drive.millisOf
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Offline
@@ -110,6 +112,7 @@ import com.hushos.core.CopyCard
 import com.hushos.core.CoreException
 import com.hushos.core.RunControl
 import com.hushos.core.linkGrantee
+import com.hushos.app.data.families.eachStep
 import com.hushos.app.data.families.familyRecordHolds
 import com.hushos.app.data.families.noteFamilyShare
 import com.hushos.app.data.families.requireMayShare
@@ -118,6 +121,7 @@ import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.families.catchUpFamily
 import com.hushos.app.data.families.GuardDebt
 import com.hushos.app.data.families.pending
+import com.hushos.app.data.photos.closePhotos
 import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.Resumable
 import com.hushos.app.data.transfers.UploadFinish
@@ -190,7 +194,6 @@ import com.hushos.core.versionOpen
 import com.hushos.core.IdentityKeys
 import com.hushos.core.ShareContext
 import com.hushos.core.identityOpen
-import com.hushos.core.shareOpen
 import com.hushos.core.LinkContext
 import com.hushos.core.linkCreate
 import com.hushos.core.linkSecretOpen
@@ -198,7 +201,7 @@ import com.hushos.core.linkUrl
 import com.hushos.core.recoveryPhrase
 import com.hushos.core.settingsOpen
 import com.hushos.core.settingsSeal
-import com.hushos.core.shareSeal
+import com.hushos.core.shareSealTo
 import com.hushos.core.versionReseal
 import com.hushos.core.ContentKey
 import com.hushos.core.MetadataStatement
@@ -240,6 +243,8 @@ data class Opened(
     val contentSize: Long? = null,
     /* In Recent: when it sorts there (`collapseRecents`), which a folder takes from the newest of what it stands in for. */
     val recentMillis: Long? = null,
+    /* Whether the current version carries a small picture, by its envelope. */
+    val hasPicture: Boolean = false,
 ) {
     /* Where its name sorts in the phone's language, made once for the row (NameOrder). */
     @Volatile internal var nameKey: com.hushos.app.data.drive.NameOrder.Key? = null
@@ -254,11 +259,12 @@ data class Opened(
      */
     val modifiedMillis: Long? get() {
         val stale = contentSize != null && metadata.size != null && metadata.size!!.toLong() != contentSize
-        val at = if (stale) node.updatedAt ?: metadata.modified else metadata.modified ?: node.updatedAt
-        return at?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+        // Its own date is the other version's: with none of the restore's, when it changed isn't known.
+        if (stale) return node.updatedMillis
+        return metadata.modified.let { if (it == null) node.updatedMillis else millisOf(it) }
     }
     /* When it last changed in HushOS (an upload, a rename, a move), whatever the file's own date: what Recent goes by, as on the web. */
-    val changedMillis: Long? get() = node.updatedAt?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+    val changedMillis: Long? get() = node.updatedMillis
     /* Suites 2 and 3 carry a thumbnail trailer when the sealed size says so; suite 1 never does. */
     val hasThumbnail get() = !isFolder && (node.currentVersion?.contentSuite ?: 0u) >= 2u
 }
@@ -331,15 +337,26 @@ class Recents(items: List<Opened>, limit: Int, keep: (Opened) -> Boolean, parent
  * still describes the newer upload; the envelope is what the file is now.
  */
 /* Its place among names is worked out here, off the main thread, so a list or a search of thousands sorts as it is drawn. */
-internal fun openedRow(node: NodeView, metadata: NodeMetadata, key: ByteArray) = Opened(node.light(), metadata, sealedSize(node, key)).also(com.hushos.app.data.drive.NameOrder::place)
+internal fun openedRow(node: NodeView, metadata: NodeMetadata, key: ByteArray, alike: Alike? = null) = sealedVersion(node, key).let {
+    Opened(if (alike == null) node.light() else node.light(alike), metadata.lean(alike), it?.plaintextSize?.toLong(), hasPicture = (it?.thumbnailBytes ?: 0u) > 0u)
+}.also(com.hushos.app.data.drive.NameOrder::place)
+
+/* As the core opened it, with no map of its own for no attribute or one (a map to build in has room for more), and what many say alike once. */
+internal fun NodeMetadata.lean(alike: Alike?) = copy(mime = mime?.let { alike?.of(it) ?: it }, attributes = when (attributes.size) {
+    0 -> emptyMap()
+    1 -> attributes.entries.single().let { mapOf((alike?.of(it.key) ?: it.key) to it.value) }
+    else -> attributes
+})
 
 /* The current version's size from its own envelope, or null when it doesn't open with this key. */
-internal fun sealedSize(node: NodeView, key: ByteArray): Long? {
+internal fun sealedSize(node: NodeView, key: ByteArray): Long? = sealedVersion(node, key)?.plaintextSize?.toLong()
+
+private fun sealedVersion(node: NodeView, key: ByteArray): ContentKey? {
     val version = node.currentVersion ?: return null
     if (node.isFolder) return null
     return runCatching {
         versionOpen(VersionContext(node.workspaceId, node.id, version.id, version.objectId), version.contentSuite, key,
-            base64urlDecode(version.contentKeyEnvelope), version.plaintextSize?.toULongOrNull()).plaintextSize.toLong()
+            base64urlDecode(version.contentKeyEnvelope), version.plaintextSize?.toULongOrNull())
     }.getOrNull()
 }
 
@@ -403,8 +420,7 @@ data class ShareResult(val share: OwnedShare, val trustChanged: Boolean, val unl
  */
 class CheckedGrantee internal constructor(
     internal val contact: com.hushos.app.data.trust.Contact,
-    internal val publicKey: ByteArray,
-    internal val kem: ByteArray,
+    internal val keys: com.hushos.core.SealTo,
     val trustChanged: Boolean,
 )
 
@@ -459,6 +475,23 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* Family folders let go of whose sealed rows or small pictures couldn't be deleted yet (`rowsGone`). Under `familyCopiesLock`. */
     internal val rowsOwed = HashSet<String>()
     @Volatile internal var catalogueState: CatalogueState = CatalogueState.IDLE
+        set(value) {
+            val was = field
+            field = value
+            // What changed while it couldn't be asked is known to nobody.
+            if (value == CatalogueState.READY && was != value) photos.news.everything()
+        }
+    /* How often the drive had been refused (`Mirror.refusals`) when the catalogue was built: another number since, and it is of a drive that is gone. */
+    @Volatile internal var catalogueUnder = -1
+    /* The catalogue holds the whole drive as of its cursor: not one built from a mirror cut off mid-refill. */
+    @Volatile internal var catalogueWhole = false
+        set(value) {
+            val was = field
+            field = value
+            if (value && !was) photos.news.everything()
+        }
+    /* What this vault holds for Photos (data/photos). */
+    internal val photos = com.hushos.app.data.photos.PhotosHere()
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
     internal var rotationPartBytes = ROTATION_REQUEST_BYTES
     /*
@@ -703,12 +736,17 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     internal val guard: ContactGuard
         get() = memory.guard ?: ContactGuard.of(context, api.session) { kept -> marksKey(kept, create = false, served = null) }
-    private val indexFile = File(context.filesDir, "files-parents.json")
+    private val indexFile = File(context.filesDir, PARENTS)
     internal val parents: ConcurrentHashMap<String, String> = ConcurrentHashMap<String, String>().also { map ->
+        // Read and written piece by piece, not as one text: a large drive's is megabytes. One that ends too early is none: kept as a
+        // part, it would be written back in place of a whole one.
         runCatching {
-            val json = JSONObject(indexFile.readText())
-            for (key in json.keys()) map[key] = json.getString(key)
-        }
+            android.util.JsonReader(indexFile.bufferedReader()).use { json ->
+                json.beginObject()
+                while (json.hasNext()) map[json.nextName()] = familyState.alike.of(json.nextString())
+                json.endObject()
+            }
+        }.onFailure { map.clear() }
     }
 
     init {
@@ -721,6 +759,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     companion object {
+        /* The node-to-parent index, and the one being written. */
+        const val PARENTS = "files-parents.json"
+        const val PARENTS_NEXT = "files-parents.json.next"
+
         fun fromShared(context: Context): Vault? = Shared.session(context)?.let { of(context, it) }
 
         /* Asks for what is shared with an account (listShares), one after another in this process. */
@@ -744,11 +786,22 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* Tests: each time the index of where rows sit is written. */
     internal var indexWritten: (() -> Unit)? = null
 
-    /* Written only while the account it is of is still on the phone, as the mirror is: a wipe deletes it after or not at all. */
+    /*
+     * Written only while the account it is of is still on the phone, as the mirror is: a wipe deletes it after or not at all. Beside the
+     * one there and then put in its place: a vault made meanwhile (the Files app's, a job's) reads the one before, whole.
+     */
     private fun saveIndex() {
-        val json = JSONObject()
-        for ((k, v) in parents) json.put(k, v)
-        runCatching { Reservations.whileAccount(ledgerGeneration) { indexFile.writeText(json.toString()) } }
+        runCatching {
+            Reservations.whileAccount(ledgerGeneration) {
+                val next = File(context.filesDir, PARENTS_NEXT)
+                android.util.JsonWriter(next.bufferedWriter()).use { json ->
+                    json.beginObject()
+                    for ((id, parent) in parents) json.name(id).value(parent)
+                    json.endObject()
+                }
+                check(next.renameTo(indexFile)) { "The index couldn't be put in place." }
+            }
+        }
         indexWritten?.invoke()
     }
 
@@ -918,7 +971,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* Whether nothing is left on disk of a drive the server refused, tried again here when the disk failed. */
-    private fun refusedCopyGone(): Boolean {
+    internal fun refusedCopyGone(): Boolean {
         val (workspaceId, because, heard) = refusedCopy ?: return true
         // Another vault of this app took it since: what is there is a newer copy.
         if (mirror.forgets != heard) return true.also { refusedCopy = null }
@@ -985,6 +1038,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 }
             }
         }
+        photos.news.everything()
         // Refused again with nothing of it left here (each sync asks): nobody has anything to let go of.
         if (!held && items.isEmpty()) return
         FilesRoots.foldersChanged(context, folders, top)
@@ -1012,7 +1066,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * upgraded to version 2 here, before anything is signed with it, since the server refuses signed writes from a
      * version 1 identity. One served as current with a lower key version than this device already opened, or in its
      * version 1 form once this device has seen version 2, is refused. After this device's own upgrade the re-seal pass
-     * runs at the next Drive open, to seal the ledger's shares in suite 4 where pins allow.
+     * runs at the next Drive open, to seal the ledger's older shares again where pins allow.
      */
     internal fun identityKeys(): IdentityKeys = ownIdentities.current()
 
@@ -1085,22 +1139,28 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /*
      * A share or a link of `item` as it was shown. The server refuses one that names a row it has moved past (`changeSeq`).
      * The item is then listed again, and sent again only while its name and contents are still the ones shown: someone else
-     * sharing it, or a key change, moves the number too. A refusal that listing it again doesn't explain is the answer.
+     * sharing it, or a key change, moves the number too. A refusal that listing it again doesn't explain is the answer, unless
+     * `unexplained` (never asked about an item that isn't as it was shown) finds what else to send, which counts as one of the
+     * three. A look that fails carries the refusal it follows (`addSuppressed`): nothing was granted (ImageClean.grant).
      */
-    private fun <T> asShown(item: Opened, send: (Opened) -> T): T {
+    private fun <T> asShown(item: Opened, unexplained: () -> Boolean = { false }, send: (Opened) -> T): T {
         val ws = item.node.workspaceId
         var now = item
         var again = 3
         while (true) {
             try { return send(now) } catch (refused: ApiError) {
                 if (refused.status != 409 || refused.code != "stale" || again-- == 0) throw refused
-                // A family folder's next key opens only once the family was checked again, as a move's retry has it.
-                familyOf(ws)?.let { group -> catchUpFamily(group) }
-                list(item.node.parentId ?: item.id, ws, fresh = true)
-                val found = nodes.row(ws, item.id)
-                if (found == null || found.name != item.name || found.node.currentVersion?.id != item.node.currentVersion?.id ||
-                    (found.node.changeSeq == now.node.changeSeq && found.node.keyEpoch == now.node.keyEpoch)) throw refused
-                now = found
+                now = try {
+                    // A family folder's next key opens only once the family was checked again, as a move's retry has it.
+                    familyOf(ws)?.let { group -> catchUpFamily(group) }
+                    list(item.node.parentId ?: item.id, ws, fresh = true)
+                    nodes.row(ws, item.id)?.takeIf { found ->
+                        found.name == item.name && found.node.currentVersion?.id == item.node.currentVersion?.id &&
+                            (found.node.changeSeq != now.node.changeSeq || found.node.keyEpoch != now.node.keyEpoch || unexplained())
+                    }
+                } catch (failed: Exception) {
+                    throw failed.apply { addSuppressed(refused) }
+                } ?: throw refused
             }
         }
     }
@@ -1457,7 +1517,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * Shares an item with a contact: the served keys must be the ones the pin (verified or first-seen) holds and agree
-     * with this phone's guard (`trustGrantee`), then the node key is sealed to them in suite 4 (hybrid, signed with both
+     * with this phone's guard (`trustGrantee`), then the node key is sealed to them (hybrid, signed with both
      * halves of this account's identity), and the share goes in the ledger once the server took it. A changed account
      * throws AccountChanged: nothing is shared.
      */
@@ -1480,23 +1540,33 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* The contact's served keys checked against the pin and the guard; a changed account throws AccountChanged. */
-    fun checkGrantee(pin: ContactPin): CheckedGrantee {
-        val contact = Auth.lookupContact(context, pin.email, api.session)
-        if (!contact.userId.equals(pin.userId, ignoreCase = true)) throw ContactProblem.otherAccount()
+    fun checkGrantee(pin: ContactPin): CheckedGrantee = checked(pin.userId, pin.email)
+
+    private fun checked(userId: String, email: String): CheckedGrantee {
+        val contact = Auth.lookupContact(context, email, api.session)
+        if (!contact.userId.equals(userId, ignoreCase = true)) throw ContactProblem.otherAccount()
         // Every guard write and settings save moves the generation: one during the check (a legacy pin made first-seen,
         // a succession followed, a first guard entry) is a change in trust, which the caller refreshes for.
         val generation = memory.generation.get()
-        val (publicKey, kem) = trustGrantee(contact, follow = true)
-        return CheckedGrantee(contact, publicKey, kem, memory.generation.get() != generation)
+        val keys = trustGrantee(contact, follow = true)
+        return CheckedGrantee(contact, keys, memory.generation.get() != generation)
     }
 
     /*
      * Shares `item` with someone already checked. With `expectedVersionId` (a cleaned photo's), the server grants it only
      * while that is the file's current and only readable version, under the same lock every save takes; a server from
      * before refuses it outright. A share made whose note in the ledger then failed throws GrantUnrecorded with it.
+     * Refused as out of date over an item that is as it was shown, it may be the person's keys that moved, by an upgrade just
+     * now: they are looked up and checked again, and it goes again if they did (`asShown`).
      */
     fun share(item: Opened, grantee: CheckedGrantee, role: String, expectedVersionId: String? = null, onSend: () -> Unit = {}): ShareResult = writing {
-        asShown(item) { now -> shareOnce(now, grantee, role, expectedVersionId, onSend) }
+        var to = grantee
+        asShown(item, unexplained = {
+            val now = checked(to.contact.userId, to.contact.email)
+            val moved = !now.keys.kemPublicKey.contentEquals(to.keys.kemPublicKey)
+            to = CheckedGrantee(now.contact, now.keys, to.trustChanged || now.trustChanged)
+            moved
+        }) { now -> shareOnce(now, to, role, expectedVersionId, onSend) }
     }
 
     private fun shareOnce(item: Opened, grantee: CheckedGrantee, role: String, expectedVersionId: String?, onSend: () -> Unit): ShareResult {
@@ -1508,12 +1578,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // In a family folder: a record its maker signs over the grantee's checked keys, sent beside the share and then put
         // on the folder's list.
         val record = if (family) try {
-            areaLedger.familyShareRecord(item.node.workspaceId, item.id, com.hushos.core.ShareGrantee.User(contact.userId.lowercase(), grantee.publicKey, grantee.kem),
+            areaLedger.familyShareRecord(item.node.workspaceId, item.id, com.hushos.core.ShareGrantee.User(contact.userId.lowercase(), grantee.keys.encryptionPublicKey, grantee.keys.kemPublicKey),
                 com.hushos.app.data.families.shareRole(role), keys)
         } catch (refused: com.hushos.core.CoreException) {
             throw com.hushos.app.data.families.familyShareRefused(refused)
         } else null
-        val envelope = shareSeal(ctx, nodeKey, keys, grantee.publicKey, grantee.kem)
+        val envelope = shareSealTo(ctx, nodeKey, keys, grantee.keys)
         // The server compares the record's grantee with this id as written: the same lowercase id on both.
         val body = JSONObject().put("workspaceId", item.node.workspaceId).put("granteeUserId", if (family) contact.userId.lowercase() else contact.userId).put("role", role)
             .put("keyEpoch", item.node.keyEpoch.toLong()).put("shareEnvelope", base64urlEncode(envelope))
@@ -1557,7 +1627,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * (docs/integrity-design.md, section 4): people who checked the old words follow it without comparing again. The
      * settings move to their own key first if they are still sealed under the identity, the new identity is stored,
      * opened (the old one joins the history, which still opens what was shared to it), and every share in the ledger
-     * is sealed again in suite 4 under the new keys. Returns how many shares were sealed again and who was left out.
+     * is sealed again under the new keys. Returns how many shares were sealed again and who was left out.
      */
     fun replaceSharingKeys(progress: (done: Int, total: Int) -> Unit = { _, _ -> }): RotationResult {
         val userId = api.session.userId
@@ -1593,7 +1663,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * The re-seal pass: every share in the ledger that needs it (see needsReseal) is sealed again with this account's
-     * current identity, in suite 4, only to version 3 pins that vouch for the keys served now, never to X25519 alone. It finishes
+     * current identity, only to version 3 pins that vouch for the keys served now, never to X25519 alone. It finishes
      * a key replacement that failed or was cut short, upgrades older suites, and seals to grantees whose replaced keys
      * the person checked again. It follows nobody on its own, and looks up only the grantees of shares it seals. What
      * it sealed is recorded (ShareSeals); a pass with no failures clears the waiting replacement and is not run again
@@ -1657,7 +1727,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 wire.forEach { share -> share.getString("granteeUserId").lowercase().let { if (it !in sealedTo) failedFor.add(it) } }
                 for (share in plan.shares) {
                     val ctx = ShareContext(item.node.workspaceId, item.id, item.node.keyEpoch, share.granteeUserId, api.session.userId)
-                    api.resealShare(share.id, item.node.workspaceId, item.node.keyEpoch, base64urlEncode(shareSeal(ctx, nodeKey, keys, share.publicKey, share.kemPublicKey)))
+                    api.resealShare(share.id, item.node.workspaceId, item.node.keyEpoch, base64urlEncode(shareSealTo(ctx, nodeKey, keys, share.to)))
                     // Sealed to the pinned keys, which are the ones served at this version.
                     seals.record(mapOf(share.id to ShareSeals.Seal(keys.keyVersion, served[share.granteeUserId]?.keyVersion)))
                     done++
@@ -2149,6 +2219,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
             links.map { (link, node) -> SharedByMe("link-" + link.id, openAnywhere(node), node, null, link) }
     }
 
+    /* Tests: runs before a walk lists each folder. */
+    internal var beforeListed: ((String) -> Unit)? = null
+
     /*
      * Every file in a folder and its subfolders, not counting what is in the Trash, and what there didn't open: a folder among
      * those may hold more files, so nothing missing from `rows` is then known to have left.
@@ -2161,6 +2234,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         while (pending.isNotEmpty()) {
             val id = pending.removeFirst()
             if (!seen.add(id)) continue
+            beforeListed?.invoke(id)
             val listed = list(id)
             unread.addAll(listed.unread)
             for (child in listed.rows) {
@@ -2365,7 +2439,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             recordingKept(folder, family, epoch) { Offline.recordFailure(context, failed) }
         }
         if (family != null) return
-        val left = leftFolder(folder.node.workspaceId, listed)
+        val left = leftFolder(folder, listed)
         for (entry in Offline.entries(context).filter { key.brought(it) && left(it) }) Offline.forget(context, entry.key)
         val ids = (files.map { it.id } + listed.unread.map { it.id }).toSet()
         for (gone in Offline.failures(context).filter { key.brought(it) && it.fileId !in ids }) Offline.clearFailure(context, Offline.Key(gone.fileId, gone.workspaceId))
@@ -2373,15 +2447,35 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * Whether a file kept with a folder is no longer in it (moved out, trashed or deleted), by what the folder holds now. Never
-     * one that only doesn't open; and while a folder in it doesn't, which may hold the file, only one that is itself gone.
-     * `workspaceId`: the folder's, whose answer alone is asked. The sets are built once, for every entry of the walk.
+     * one that only doesn't open; and while a folder in it doesn't, which may hold the file, only one that is itself gone. In
+     * this account's own drive not by the walk alone either: a sync or a write may have moved the file from a folder still to be
+     * walked to one walked already (`isElsewhere`). The sets are built once, for every entry of the walk.
      */
-    private fun leftFolder(workspaceId: String, listed: Listed, ask: Boolean = true): (Offline.Entry) -> Boolean {
+    private fun leftFolder(folder: Opened, listed: Listed, ask: Boolean = true): (Offline.Entry) -> Boolean {
+        val workspaceId = folder.node.workspaceId
+        val own = workspaceId.equals(ownWorkspaceId, ignoreCase = true)
         val there = HashSet<String>(listed.rows.size + listed.unread.size)
         listed.rows.mapTo(there) { it.id }
         listed.unread.mapTo(there) { it.id }
         val whole = listed.unread.none { it.isFolder }
-        return { entry -> entry.id !in there && (whole || keptGone(workspaceId, entry.id, folder = false, ask = ask)) }
+        return { entry -> entry.id !in there && ((whole && (!own || isElsewhere(entry.id, folder.id))) || keptGone(workspaceId, entry.id, folder = false, ask = ask)) }
+    }
+
+    /*
+     * Whether this account's drive has an item in the Trash, or outside `folderId` at any depth, by the rows' own words for where
+     * they are: a row is never between two folders, as it is in their lists while a move is filed. Under the lock a sync files
+     * under, which may bring a file's move and one of the folder it left. Not said of an item with no row here.
+     */
+    private fun isElsewhere(id: String, folderId: String): Boolean = synchronized(syncLock) {
+        if (catalogueState != CatalogueState.READY) return false
+        var at = heldNode(workspaceId, id) ?: return false
+        repeat(256) {
+            if (at.trashedAt != null) return true
+            val parent = at.parentId ?: return true
+            if (parent == folderId) return false
+            at = heldNode(workspaceId, parent) ?: return false
+        }
+        false
     }
 
     /* What in a kept folder doesn't open here, with neither an earlier copy kept nor the failure recorded: still to be said. */
@@ -2406,7 +2500,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val listed = runCatching { filesUnder(id) }.getOrElse { return false }
         val key = Offline.Key(id, folder.node.workspaceId)
         if (keptDiffers(key, listed.rows) || unsaid(key, listed.unread).isNotEmpty()) return true
-        val left = leftFolder(folder.node.workspaceId, listed, ask = false)
+        val left = leftFolder(folder, listed, ask = false)
         return Offline.entries(context).any { key.brought(it) && left(it) }
     }
 
@@ -2691,7 +2785,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 val metadata = metadataOpen(MetadataContext(share.node.workspaceId, share.node.id, share.node.metadataVersion), key, base64urlDecode(share.node.metadataEnvelope))
                 // Kept under the granter's workspace only (NodeCache.adoptShare). The root's parent is the granter's and
                 // opens nothing here: it stays out of the parents index, which a share naming one of this drive's ids would rewrite.
-                val row = openedRow(share.node, metadata, key)
+                val row = openedRow(share.node, metadata, key, familyState.alike)
                 beforeKept?.invoke(target)
                 // Checked again where it is kept, under the lock a family's proof, a forget and a session's end take: a
                 // family proven, let go of or held meanwhile (while the granter was judged) gets nothing of the share.
@@ -2821,7 +2915,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             }.getOrNull()
         }
         val metadata = metadataOpen(MetadataContext(node.workspaceId, node.id, node.metadataVersion), key, base64urlDecode(node.metadataEnvelope))
-        val result = oneCopy(openedRow(node, metadata, key))
+        val result = oneCopy(openedRow(node, metadata, key, familyState.alike))
         if (family) {
             // Kept under the lock a forget clears the cache under, and only while the folder stands: a stale open keeps nothing.
             synchronized(familyCopiesLock) {
@@ -2869,7 +2963,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         checkSuite(node.envelopeSuite)
         // Where the row was before this answer, read before it is replaced: afterwards the row already names the new folder.
         val previous = nodes.row(node.workspaceId, node.id)?.node?.parentId
-        val result = openedRow(node, metadata, key)
+        val result = openedRow(node, metadata, key, familyState.alike)
         // A write's answer into a folder proven a family's is kept only when the write decided at its entry to write as
         // the family's (its key the ledger's): then as the ledger's own row. One begun on another path is not kept: the
         // ledger opens it when listed.
@@ -2878,7 +2972,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // The answer is the row as the server has it now, which another device may have re-keyed since this write read its
             // key. That key is never filed as the new row's: the next write would seal under it and name it as the new one.
             // What is held stays, until a listing or the feed brings the row and its key.
-            if (!isFamilyWorkspace(node.workspaceId)) opensUnder(node, key).also { if (it) nodes.put(result, key) }
+            // Nor one that came late, over a row read since or for an item deleted for good since: the feed is past both, and
+            // the item would stand in the folder it left until it changed again.
+            if (!isFamilyWorkspace(node.workspaceId)) {
+                val held = nodes.row(node.workspaceId, node.id)
+                if (held != null && node.olderThan(held.node)) newer = held
+                newer == null && !(held == null && node.id in cataloguePurged) && opensUnder(node, key).also { if (it) nodes.put(result, key) }
+            }
             else if (WriteIntent.decision(node.workspaceId) == true) run {
                 // The family write's reply gate first (its own count, then the session), then the newer-row rule, then kept.
                 requireWriteStands(node.workspaceId)
@@ -3206,13 +3306,18 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * writes again, and every family folder it knew is let go of.
      */
     fun close() {
-        synchronized(familyCopiesLock) {
-            // The session's end for every vault of it (the Files app's, a job's): the next vault of the session starts afresh.
-            familyState.close()
-            for (ws in familyAreas.keys + familyNodes.values.map { it.lowercase() } + familyEpochs.keys)
-                familyEpochs.compute(ws) { _, old -> ((old?.first ?: 0L) + 1) to FamilyWords.OPEN_AGAIN }
-        }
-        familyState.revoked()
+        eachStep(listOf({
+            synchronized(familyCopiesLock) {
+                eachStep(listOf(
+                    // The session's end for every vault of it (the Files app's, a job's): the next vault of the session starts afresh.
+                    { familyState.close() },
+                    {
+                        for (ws in familyAreas.keys + familyNodes.values.map { it.lowercase() } + familyEpochs.keys)
+                            familyEpochs.compute(ws) { _, old -> ((old?.first ?: 0L) + 1) to FamilyWords.OPEN_AGAIN }
+                    },
+                ))
+            }
+        }, { familyState.revoked() }))
     }
 
     /*
@@ -3220,19 +3325,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * vault, whoever still holds it, and its requests end. What a call under way opened itself it finishes with, and files nowhere.
      */
     internal fun letGo() {
-        allHeld.forEach { it.drop() }
-        latestSettings.set(null)
-        sentAsked.clear()
-        sentProven.clear()
-        nodes.shut()
-        rotatedKeys.clear()
-        ownIdentities.shut()
-        areaLedger.clear()
-        areaIndexes.clear()
-        catalogueDevice = null
-        catalogueRecent = null
-        memory.letGo()
-        api.calls.end()
+        eachStep(allHeld.map { { it.drop() } } + listOf(
+            { latestSettings.set(null) }, { sentAsked.clear() }, { sentProven.clear() }, { nodes.shut() }, { rotatedKeys.clear() },
+            { ownIdentities.shut() }, { areaLedger.clear() }, { areaIndexes.clear() }, { catalogueDevice = null; catalogueRecent = null },
+            { closePhotos() }, { memory.letGo() }, { api.calls.end() },
+        ))
     }
 
     fun thumbnail(id: String, workspaceId: String? = null): ByteArray? {
