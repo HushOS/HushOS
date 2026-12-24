@@ -596,10 +596,12 @@ struct SavedCopyTests {
         let byMe = try savedFile(by: mine, as: Signer(id: me))
         #expect(trusted.provenance(of: byMe) == nil)
         #expect(trusted.savedCopy(of: byMe)?.line == "Saved from a link by you. HushOS can’t confirm who made the original.")
+        #expect(trusted.maker(of: byMe) == "You")
 
         let byMaya = try savedFile(by: mayas, as: Signer(id: maya))
         #expect(trusted.provenance(of: byMaya) == nil)
         #expect(trusted.savedCopy(of: byMaya)?.line == "Saved from a link by Maya. HushOS can’t confirm who made the original.")
+        #expect(trusted.maker(of: byMaya) == "Maya")
     }
 
     /* Their name is their own words: it can't turn the sentence it is in, nor leave only itself on the screen. */
@@ -627,6 +629,7 @@ struct SavedCopyTests {
         let forged = try savedFile(by: try makeIdentity(me).keys, as: Signer(id: me))
         #expect(trusted.provenance(of: forged) == .badSignature(.you))
         #expect(trusted.savedCopy(of: forged) == nil)
+        #expect(trusted.maker(of: forged) == nil)
     }
 
     @Test func aMarkOnEitherRecordWinsOverSaved() throws {

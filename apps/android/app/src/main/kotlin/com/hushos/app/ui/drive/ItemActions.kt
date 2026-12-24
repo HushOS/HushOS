@@ -858,7 +858,12 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
             whenText(item.modifiedMillis)?.let { Fact("Changed", it) }
             created?.let { Fact("Added", it) }
             // Who sent it through a link, as they typed it.
-            item.sentBy?.let { Fact("Added by", it.words) }
+            val sent = item.sentBy
+            if (sent?.made == true) {
+                val maker = remember(item.node, state.trust) { com.hushos.app.data.trust.makerOf(item.node, state.trust) }
+                (if (familyName == null) maker else familyVerdict?.maker)?.let { Fact("Added by", it) }
+                Fact("From", sent.words)
+            } else sent?.let { Fact("Added by", it.words) }
             // What Recent goes by (a rename, a move), said only when neither date above is it.
             whenText(item.recentMillis ?: item.changedMillis)?.takeIf { it != whenText(item.modifiedMillis) && it != created }?.let { Fact("Changed in HushOS", it) }
             folder?.let { Fact("Folder", it, primary = true) }
@@ -922,7 +927,7 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
 }
 
 /* What a link brought was added by whoever sent it: its writer changed it since. */
-private fun writtenAs(item: Opened) = if (item.sentBy == null) "Added by" else "Changed by"
+private fun writtenAs(item: Opened) = if (item.sentBy?.made == false) "Changed by" else "Added by"
 
 /*
  * Info's "Added by" for a writer first seen and not checked (docs/optional-verification.md 6.4): their name, then "Not

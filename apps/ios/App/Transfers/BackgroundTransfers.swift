@@ -496,6 +496,15 @@ final class BackgroundTransfers {
         scheduleRetry()
     }
 
+    /*
+     * The vault of whoever just signed in: what waited for them goes at once, as it does when the app comes on screen, which
+     * a sign-in in the open app isn't. Another account's is dropped by the pass before anything is sent (`dropOthers`).
+     */
+    func signedIn(_ vault: Vault) {
+        self.vault = vault
+        Task { await look() }
+    }
+
     /* On screen again, or given time by iOS: the server is asked again, whatever it said before. */
     func look() async {
         pause.end()

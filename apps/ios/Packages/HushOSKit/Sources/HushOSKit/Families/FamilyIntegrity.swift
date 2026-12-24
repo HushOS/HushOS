@@ -317,6 +317,17 @@ enum FamilyLines {
         }
     }
 
+    /* integrity-lines.ts changedSince for a made file: who wrote its content, with no mark or new keys speaking instead. */
+    static func maker(_ records: [FamilyJudged], issues: [FamilyIssue], names: FamilyNames) -> String? {
+        guard issues.isEmpty, let content = records.first(where: { $0.record == .version }), content.note == nil,
+              content.verdict == .verified || content.verdict == .savedFromLink else { return nil }
+        return switch name(content.signer, names) {
+        case .you: "You"
+        case .unknown: nil
+        case let named: memberWords(named, fallback: "")
+        }
+    }
+
     /* integrity-lines.ts rekeyedLines: who wrote a re-keyed item and who locked it again. */
     static func rekeyed(_ records: [FamilyJudged], _ names: FamilyNames) -> (writtenBy: String?, replacedBy: [String]) {
         guard records.contains(where: { $0.note != nil }) else { return (nil, []) }

@@ -293,6 +293,7 @@ describe('a result’s signature, from its sources', () => {
         return {
             node: {
                 kind: 'file' as const,
+                metadata: null,
                 integrity: { metadata: integrity, version: integrity },
             },
             source: 'drive' as const,
@@ -350,11 +351,19 @@ describe('a result’s signature, from its sources', () => {
     test('each record takes its own weakest: a verified name never covers unverified content', () => {
         const forms = sourcesSignatureForms([
             {
-                node: { kind: 'file', integrity: { metadata: 'verified', version: 'unsigned' } },
+                node: {
+                    kind: 'file',
+                    metadata: null,
+                    integrity: { metadata: 'verified', version: 'unsigned' },
+                },
                 source: 'drive',
             },
             {
-                node: { kind: 'file', integrity: { metadata: 'verified', version: 'verified' } },
+                node: {
+                    kind: 'file',
+                    metadata: null,
+                    integrity: { metadata: 'verified', version: 'verified' },
+                },
                 source: 'drive',
             },
         ]);
@@ -365,6 +374,7 @@ describe('a result’s signature, from its sources', () => {
                 {
                     node: {
                         kind: 'file',
+                        metadata: null,
                         integrity: { metadata: 'verified', version: 'verified' },
                     },
                     source: 'link',
@@ -377,6 +387,7 @@ describe('a result’s signature, from its sources', () => {
         const verifiedFolder = {
             node: {
                 kind: 'folder' as const,
+                metadata: null,
                 integrity: { metadata: 'verified' as const, version: null },
             },
             source: 'drive' as const,
@@ -384,6 +395,7 @@ describe('a result’s signature, from its sources', () => {
         const plantedFile = {
             node: {
                 kind: 'file' as const,
+                metadata: null,
                 integrity: { metadata: 'verified' as const, version: 'unknown-signer' as const },
             },
             source: 'drive' as const,
@@ -822,6 +834,7 @@ describe('a save run', () => {
         const verified = {
             node: {
                 kind: 'file' as const,
+                metadata: null,
                 integrity: { metadata: 'verified' as const, version: 'verified' as const },
             },
             source: 'drive' as const,
@@ -829,6 +842,7 @@ describe('a save run', () => {
         const planted = {
             node: {
                 kind: 'file' as const,
+                metadata: null,
                 integrity: {
                     metadata: 'unknown-signer' as const,
                     version: 'unknown-signer' as const,
@@ -852,6 +866,57 @@ describe('a save run', () => {
         await expect(
             run.file({ name: 'd', bytes: bytes(), mime: null, sources: [] }),
         ).rejects.toThrow();
+        await run.cancel();
+    });
+
+    test('what is made from a file that came through a link says so too', async () => {
+        const w = world();
+        const run = await startRun(w.deps, { targets: [folder('f')], results: [] });
+        const of = (attributes: Record<string, string>) => ({
+            node: {
+                kind: 'file' as const,
+                integrity: { metadata: 'verified' as const, version: 'verified' as const },
+                metadata: { attributes },
+            },
+            source: 'drive' as const,
+        });
+        const erik = of({ 'sent-link': 'l1', 'sent-name': 'Erik', 'x-other': '1' });
+        const mia = of({ 'sent-link': 'l1', 'sent-name': 'Mia' });
+        const again = of({ 'sent-link': 'l2', 'sent-name': 'Erik' });
+        const own = of({ 'x-other': '1' });
+        const inside = (...within: ReturnType<typeof of>[]) => ({
+            node: { ...own.node, kind: 'folder' as const },
+            source: 'drive' as const,
+            within,
+        });
+        const [zip, pdf] = ['application/zip', 'application/pdf'];
+        const nameless = { 'sent-link': 'l1', 'sent-made': '1' };
+        const whole = { ...nameless, 'sent-name': 'Erik' };
+        const cases = [
+            // Out of a marked archive, whatever it is; and out of one that was made itself.
+            [[erik], null, whole],
+            [[of({ ...whole })], null, whole],
+            [[own], null, undefined],
+            // A zip can hold a program: one marked file in it is enough, however deep.
+            [[own, erik], zip, nameless],
+            [[inside(own, erik)], zip, nameless],
+            [[inside(erik), erik], zip, whole],
+            [[erik, again], zip, nameless],
+            [[inside()], zip, undefined],
+            // A PDF of somebody's own photos and one that was sent is theirs.
+            [[erik, own], pdf, undefined],
+            [[erik, mia], pdf, nameless],
+            // Of two links neither is the one it came through.
+            [[erik, again], pdf, undefined],
+        ] as const;
+        for (const [at, [sources, mime]] of cases.entries())
+            void run
+                .file({ name: String(at), bytes: bytes(), mime, sources: [...sources] })
+                .catch(() => {});
+        await tick();
+        expect([...w.queued.values()].map(({ input }) => input.attributes)).toEqual(
+            cases.map(([, , attributes]) => attributes),
+        );
         await run.cancel();
     });
 
@@ -1666,6 +1731,7 @@ describe('a save run', () => {
         const planted = {
             node: {
                 kind: 'file' as const,
+                metadata: null,
                 integrity: { metadata: 'unsigned' as const, version: 'unsigned' as const },
             },
             source: 'drive' as const,

@@ -117,12 +117,12 @@ struct SentLine: View {
     var body: some View {
         if let name = sent.name {
             HStack(spacing: 0) {
-                Text(name).lineLimit(1)
+                Text(sent.made ? "From \(name)" : name).lineLimit(1)
                 Text(SentBy.byLink).lineLimit(1).fixedSize().layoutPriority(1)
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(sent.words)
-        } else { Text(sent.words) }
+            .accessibilityLabel(sent.line)
+        } else { Text(sent.line) }
     }
 }
 

@@ -2,7 +2,9 @@ import type { DriveNode } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, expect, test, vi } from 'vitest';
+import { EditorView } from '@codemirror/view';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
+import type * as Toast from '@/components/ui/toast';
 import type * as EditRun from '@/lib/images/edit-run';
 import type * as Previews from '@/lib/viewers/previews';
 import type * as TextSave from '@/lib/editor/text-save';
@@ -24,7 +26,7 @@ vi.mock('@/lib/drive/runs/save-runs', () => ({ SaveRefused: Error, startSaveRun:
 vi.mock('@/components/drive/dialogs/storage-full-dialog', () => ({ openStorageFull: () => {} }));
 /* The picture on screen: its canvas isn't what this is about. */
 vi.mock('@/components/drive/viewers/image-stage', () => ({ ImageStage: () => <p>The photo</p> }));
-const photo = new Uint8Array([1, 2, 3]);
+const photo = new Uint8Array([97, 98, 99]);
 vi.mock('@/lib/viewers/previews', async (original) => ({
     ...(await original<typeof Previews>()),
     openReader: () => ({ size: 3, read: async () => photo, close: async () => {} }),
@@ -39,14 +41,23 @@ const saves = vi.hoisted(() => ({
     ) => void,
     refuse: (() => {}) as (error: Error) => void,
 }));
+/* A copy into My files, once the test lets it go on. */
+const copies = vi.hoisted(() => ({ made: [] as string[], wait: Promise.resolve() }));
+const said = vi.hoisted(() => ({ toasts: [] as string[] }));
+vi.mock('@/components/ui/toast', async (original) => ({
+    ...(await original<typeof Toast>()),
+    toast: { add: ({ title }: { title: string }) => said.toasts.push(title) },
+}));
 const opened = vi.hoisted(() => ({ bytes: [] as Uint8Array[], wait: Promise.resolve() }));
 /* What answers for a folder waits for. */
 const listing = { wait: Promise.resolve() };
 const gate = () => {
     let open = () => {};
+    let fail: (error: Error) => void = () => {};
     return {
-        wait: new Promise<void>((done) => (open = done)),
+        wait: new Promise<void>((done, refuse) => ([open, fail] = [done, refuse])),
         open: () => act(async () => open()),
+        fail: () => act(async () => fail(new Error('offline'))),
     };
 };
 vi.mock('@/lib/images/edit-run', async (original) => ({
@@ -74,7 +85,16 @@ vi.mock('@/lib/images/edit-run', async (original) => ({
 }));
 vi.mock('@/lib/editor/text-save', async (original) => ({
     ...(await original<typeof TextSave>()),
-    saveCopy: async () => ({ node: { id: 'copy' }, versionId: 'v-copy' }),
+    saveCopy: async (
+        _: unknown,
+        { file }: { file: { name: string } },
+        { stillOn }: { stillOn: () => boolean },
+    ) => {
+        await copies.wait;
+        if (!stillOn()) throw new Error('stopped');
+        copies.made.push(file.name);
+        return { node: { id: 'copy' }, versionId: 'v-copy' };
+    },
     saveVersion: (_: unknown, { startedFrom }: { startedFrom: string | null }) => {
         saves.from.push(startedFrom);
         return new Promise((land, refuse) => Object.assign(saves, { land, refuse }));
@@ -99,6 +119,11 @@ const row = (id: string, workspaceId: string, parentId: string) =>
         currentVersion: { id: `v-${id}`, contentSuite: 3, plaintextSize: null },
     }) as unknown as DriveNode;
 const theirs = row('theirs', 'family', 'summer');
+const plan = {
+    ...row('plan', 'family', 'summer'),
+    name: 'Porto plan.txt',
+    metadata: { name: 'Porto plan.txt', mime: 'text/plain', size: 3, modified: null },
+} as unknown as DriveNode;
 /* My files as the server lists them. */
 const mine: DriveNode[] = [];
 const folder = (id: string, workspaceId: string) => ({ id, workspaceId, kind: 'folder' });
@@ -106,7 +131,8 @@ const folder = (id: string, workspaceId: string) => ({ id, workspaceId, kind: 'f
 beforeEach(() => {
     opened.bytes.length = 0;
     opened.wait = listing.wait = Promise.resolve();
-    saves.from.length = 0;
+    saves.from.length = copies.made.length = said.toasts.length = 0;
+    copies.wait = Promise.resolve();
     mine.length = 0;
     mine.push(row('copy', 'mine', 'top'));
     globalThis.createImageBitmap = async () => ({ close: () => {} }) as ImageBitmap;
@@ -122,12 +148,12 @@ async function turn() {
 }
 
 /* A family's photo Maya may only look at now, turned, and saved to her own files if she did that. */
-async function editing(copied: boolean) {
+async function editing(copied: boolean, file = theirs, change = turn) {
     const client = new QueryClient();
     client.fetchQuery = (async ({ queryKey }: { queryKey: readonly unknown[] }) => {
         await listing.wait;
         return queryKey.includes('summer')
-            ? { folder: folder('summer', 'family'), children: [theirs] }
+            ? { folder: folder('summer', 'family'), children: [file] }
             : {
                   folder: folder('top', 'mine'),
                   children: [...mine],
@@ -137,8 +163,8 @@ async function editing(copied: boolean) {
         <QueryClientProvider client={client}>
             {page && (
                 <Preview
-                    files={[theirs]}
-                    current={theirs}
+                    files={[file]}
+                    current={file}
                     onChange={() => {}}
                     onDownload={() => {}}
                     editable={() => true}
@@ -150,7 +176,7 @@ async function editing(copied: boolean) {
     );
     const { rerender } = render(app(true));
     await userEvent.click(await screen.findByRole('button', { name: 'Edit' }));
-    await turn();
+    await change();
     if (copied) {
         await userEvent.click(screen.getByRole('button', { name: 'Save to My files' }));
         await screen.findByText('Saved as “Harbour.jpg”');
@@ -320,4 +346,47 @@ test.each([
     // The same person again changes nothing: the session it was edited in is over.
     await act(async () => authClient.store.setState({ unlockedUserId: 'maya' }));
     expect(viewer()).toBeNull();
+});
+
+async function type() {
+    const at = await screen.findByRole('textbox', {}, { timeout: 10_000 });
+    const view = EditorView.findFromDOM(at)!;
+    await act(async () => view.dispatch({ changes: { from: 0, insert: 'Harbour first. ' } }));
+}
+/*
+ * The first copy into My files, of a photo or a text, still on its way as the family lets go. Fails if the
+ * page going is what stops it, if a copy that fails is lost without a word, or if either outlives a lock.
+ */
+describe.each([
+    ['photo', theirs, turn],
+    ['text', plan, type],
+] as const)('a first copy of a %s on its way', (_, file, change) => {
+    const leaving = async (then?: () => Promise<unknown>) => {
+        const copy = gate();
+        copies.wait = copy.wait;
+        const { familyLetsGo } = await editing(false, file, change);
+        await userEvent.click(screen.getByRole('button', { name: 'Save to My files' }));
+        await familyLetsGo();
+        await then?.();
+        return copy;
+    };
+    test('lands, and nothing is said', async () => {
+        await (await leaving()).open();
+        expect(copies.made).toEqual([file.name]);
+        expect(said.toasts).toEqual([]);
+        expect(viewer()).toBeNull();
+    });
+    test('that fails says so', async () => {
+        await (await leaving()).fail();
+        expect(said.toasts).toEqual([`Couldn’t save “${file.name}” to My files`]);
+    });
+    test('ends with a lock, without a word', async () => {
+        const copy = await leaving(async () => {
+            await act(async () => authClient.store.setState({ unlockedUserId: null }));
+            await act(async () => authClient.store.setState({ unlockedUserId: 'maya' }));
+        });
+        await copy.open();
+        expect(copies.made).toEqual([]);
+        expect(said.toasts).toEqual([]);
+    });
 });

@@ -23,7 +23,7 @@ import {
     type UploadItem,
 } from './transfers';
 import { abandonRuns, liveRuns, lockGeneration, lockRuns, resultsWaiting } from './save-runs-live';
-import { sourcesSignatureForms, type ResultSource } from './trust';
+import { sentThrough, sourcesSignatureForms, type ResultSource } from './trust';
 import { KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
 import { isUnsent } from './write-gate';
 import { UploadFeed } from './upload-feed';
@@ -1122,6 +1122,11 @@ function createRun(
                     replaces: extra.replaces,
                     origin: 'result',
                     signAs: resultSignatures(sources),
+                    // A new version keeps its file's.
+                    ...(kind === 'file' &&
+                        sources !== OWN_WRITING && {
+                            attributes: sentThrough(sources, file.type || null),
+                        }),
                     produced: {
                         ...(extra.replaces ? { startedFrom: extra.startedFrom ?? null } : {}),
                         ...(extra.replaces && extra.editSession
