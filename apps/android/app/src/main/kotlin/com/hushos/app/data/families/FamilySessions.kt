@@ -73,11 +73,13 @@ class FamilySessionState internal constructor(val userId: String) {
      * have read every row before either holds one for the other to share. Taken after a vault's `syncLock`, before any other.
      */
     internal val buildTurn = Any()
+    /* What the session's rows say alike, one copy for all its vaults. */
+    internal val alike = com.hushos.app.data.drive.Alike()
     /* The end, under FamilyCopies.LOCK: every vault refuses first, then lets go of what it opened. One that fails keeps no other from it. */
     internal fun close() {
         closed = true
         val told = synchronized(vaults) { vaults.stillHeld() }
-        eachStep(told.map { { it.letGo() } } + told.map { { it.onEnded?.invoke() } })
+        eachStep(listOf({ alike.shut() }) + told.map { { it.letGo() } } + told.map { { it.onEnded?.invoke() } })
     }
     /*
      * Moves with every revocation any vault of the session records (a proof, a forget, the session's end), after it is

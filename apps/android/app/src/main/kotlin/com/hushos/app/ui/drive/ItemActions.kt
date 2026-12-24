@@ -837,7 +837,7 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
     val familyName = model.families.familyOf(item)?.let { model.families.name(it) }
     LaunchedEffect(item.node) { if (familyName != null) model.families.judge(listOf(item)) }
     val familyVerdict = model.families.verdict(item)
-    val created = item.node.createdAt?.let { runCatching { whenText(Instant.parse(it).toEpochMilli()) }.getOrNull() }
+    val created = whenText(item.node.createdMillis)
     val folder = item.node.parentId?.let { parent -> if (parent == state.rootId) "Files" else model.itemIn(item.node.workspaceId, parent)?.name }
     // Its photo's details, in Info's place once their row is pressed: nothing of the file is read before that.
     var photo by remember(item.node.workspaceId, item.id, item.node.currentVersion?.id) { mutableStateOf(false) }

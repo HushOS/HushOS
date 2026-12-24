@@ -7,6 +7,8 @@ import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.UploadWorker
 import com.hushos.app.data.account.AccountStore
+import com.hushos.app.data.drive.Alike
+import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Shared
@@ -251,6 +253,36 @@ class SessionEndTest {
         assertThrows(SessionEnded::class.java) { vault.buildCatalogue() }
         assertTrue(ended)
         assertEquals(emptySet<String>(), reached(vault, wanted(file)))
+    }
+
+    /*
+     * What the session's rows say alike is held once for all of them, a file's type among it. Fails if any of it outlives the
+     * session, or if a row still being opened as it ends, or after, puts its own there.
+     */
+    @Test
+    fun nothingItsRowsSayAlikeOutlivesIt() {
+        fun kept(alike: Alike) = (Alike::class.java.getDeclaredField("held").apply { isAccessible = true }.get(alike) as java.util.concurrent.atomic.AtomicReferenceArray<*>)
+            .let { held -> (0 until held.length()).mapNotNull(held::get) }
+        server.file(server.root, "zebra.txt", "one".toByteArray())
+        val vault = vault()
+        assertTrue(vault.buildCatalogue())
+        val alike = vault.familyState.alike
+        assertTrue("its rows share what they say alike", server.workspace.lowercase() in kept(alike).map { it.toString().lowercase() })
+        vault.close()
+        assertEquals(emptyList<Any?>(), kept(alike))
+        val late = NodeView(UUID.randomUUID().toString(), server.workspace, server.root, "folder", 1uL, 1uL, "", 1uL, "", null, null, null, null)
+        com.hushos.app.data.vault.openedRow(late, com.hushos.core.NodeMetadata("late", "zebra/late", null, null, mapOf("zebra" to "late")), randomBytes(32u), alike)
+        assertEquals("a row opened after the end", emptyList<Any?>(), kept(alike))
+
+        repeat(200) { round ->
+            val ending = Alike()
+            val begun = CountDownLatch(1)
+            val opening = kotlin.concurrent.thread { for (n in 0 until 20_000) { ending.of("zebra $n"); if (n == 200) begun.countDown() } }
+            begun.await()
+            ending.shut()
+            opening.join()
+            assertEquals("round $round", emptyList<Any?>(), kept(ending))
+        }
     }
 
     /*

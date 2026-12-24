@@ -203,7 +203,7 @@ private class PhotoLook(private val vault: Vault, private val space: String) {
         val folder = item.node.parentId ?: return null
         if (item.isFolder) return null
         // Never the row's own time, which a move changes too.
-        val changed = item.metadata.modified?.let(::millisOf) ?: version.createdMillis ?: version.readyMillis ?: item.node.createdAt?.let(::millisOf) ?: 0L
+        val changed = item.metadata.modified?.let(::millisOf) ?: version.createdMillis ?: version.readyMillis ?: item.node.createdMillis ?: 0L
         return PhotoRow(
             id = item.id, versionId = version.id, detailsVersion = item.node.metadataVersion.coerceAtMost(UInt.MAX_VALUE.toULong()).toUInt(),
             name = item.name, mime = item.metadata.mime, folderId = folder, backedUp = isBackedUp(folder), changedAt = changed,

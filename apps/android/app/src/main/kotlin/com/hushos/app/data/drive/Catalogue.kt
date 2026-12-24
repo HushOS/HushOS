@@ -184,10 +184,12 @@ private fun Vault.file(rows: List<NodeView>, workspaceId: String, into: MutableM
         if (result != null) opened[row.id] = result
     }
     // Filed where the row kept says it is: a newer one kept over the feed's copy may be in another folder.
-    for (row in mine) (opened[row.id]?.node ?: row).parentId?.let { parent ->
-        catalogueParents[row.id] = parent
-        if (before[row.id] != parent) found[row.id] = parent
-        into.getOrPut(parent) { ConcurrentHashMap.newKeySet() }.add(row.id)
+    for (row in mine) (opened[row.id]?.node ?: row).let { kept ->
+        val parent = kept.parentId ?: return@let
+        // Under the id the row kept holds, not the feed's copy of it.
+        catalogueParents[kept.id] = parent
+        if (before[kept.id] != parent) found[kept.id] = parent
+        into.getOrPut(parent) { ConcurrentHashMap.newKeySet() }.add(kept.id)
     }
     rememberParents(found)
 }
@@ -237,12 +239,9 @@ internal class DeviceTree(shapes: List<Mirror.Shape>, private val load: (Collect
             value
         }
         return byId.values.filter { it.parentId != null && (it.isFolder || it.versioned) && isLive(it.id, 0) }
-            .map { it to updatedMillis(it.updatedAt) }.sortedByDescending { it.second }
+            .map { it to (it.updatedMillis ?: 0L) }.sortedByDescending { it.second }
     }
 }
-
-/* As `Opened.changedMillis` reads it, and as `newestFirst` sorts it: 0 when there is none. */
-internal fun updatedMillis(updatedAt: String?): Long = updatedAt?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0L
 
 /* Recent's rows picked from the device's copy (`ids`), every candidate updated at or after `from` (null: all of them). */
 internal class RecentCut(val ids: Set<String>, val from: Long?)

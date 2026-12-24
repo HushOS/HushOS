@@ -230,7 +230,7 @@ data class PreviousKey(val envelope: String, val epoch: ULong, val parentEpoch: 
 data class NodeView(
     val id: String, val workspaceId: String, val parentId: String?, val kind: String,
     val keyEpoch: ULong, val parentKeyEpoch: ULong, val metadataVersion: ULong, val currentVersion: VersionView?,
-    val trashedAt: String?, val createdAt: String?, val updatedAt: String?, val changeSeq: Int?,
+    val trashedAt: String?, val createdMillis: Long?, val updatedMillis: Long?, val changeSeq: Int?,
     /* How its key and metadata are sealed; rows from before servers said so are suite 1. */
     val envelopeSuite: Int,
     /* Who wrote the metadata envelope; null before signatures, and on link routes. */
@@ -248,7 +248,7 @@ data class NodeView(
         metadataVersion: ULong, metadataEnvelope: String, currentVersion: VersionView?, trashedAt: String?, createdAt: String?, updatedAt: String?, changeSeq: Int? = null,
         rawJson: String = "", envelopeSuite: Int = ENVELOPE_SUITE, metadataSigner: Signer? = null, metadataSignature: String? = null, previousKey: PreviousKey? = null,
         metadataUnopened: Boolean = false, frozen: Boolean = false,
-    ) : this(id, workspaceId, parentId, kind, keyEpoch, parentKeyEpoch, metadataVersion, currentVersion, trashedAt, createdAt, updatedAt, changeSeq, envelopeSuite, metadataSigner,
+    ) : this(id, workspaceId, parentId, kind, keyEpoch, parentKeyEpoch, metadataVersion, currentVersion, trashedAt, createdAt?.let(::millisOf), updatedAt?.let(::millisOf), changeSeq, envelopeSuite, metadataSigner,
         metadataUnopened, frozen,
         Sealed(SealedParts(rawJson, keyEnvelope, metadataEnvelope, metadataSignature, previousKey, currentVersion?.contentKeyEnvelope.orEmpty(), currentVersion?.contentNonce.orEmpty(), currentVersion?.signature)))
 

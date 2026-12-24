@@ -48,6 +48,14 @@ class RestoredVersionTest {
         assertEquals(Instant.parse(restored).toEpochMilli(), row.modifiedMillis)
     }
 
+    /* The date of the restore can't be read. Fails if the upload it replaced lends the file its own. */
+    @Test
+    fun aRestoredVersionWithNoDateOfItsOwnHasNone() {
+        val key = randomBytes(32u)
+        val row = openedRow(node(key, 4_000).copy(updatedMillis = null), NodeMetadata("notes.txt", "text/plain", 160_000uL, uploaded, emptyMap()), key)
+        assertEquals(null, row.modifiedMillis)
+    }
+
     @Test
     fun aFileThatWasNeverRestoredKeepsItsOwnDate() {
         val key = randomBytes(32u)
