@@ -95,6 +95,17 @@ class SessionCalls {
     /* What a request that got no answer ends with: the network's doing, or the session's end, which cut it off. */
     fun noAnswer(): Exception = if (over) com.hushos.app.data.vault.SessionEnded() else Unreachable()
 
+    /*
+     * A request as it is sent and read (`body`). Cut off from another thread (`end`, or `call` by itself), a connection may answer
+     * with a RuntimeException where it would otherwise have an IOException: it is the request cut off all the same, and said as one.
+     * With nothing cut off it is a fault, and stays one.
+     */
+    internal inline fun <T> sent(call: RangeCall? = null, body: () -> T): T = try {
+        body()
+    } catch (error: RuntimeException) {
+        throw if (over || call?.isCut == true) java.io.IOException("Cut off.", error) else error
+    }
+
     fun end() {
         over = true
         for (connection in synchronized(open) { open.toList().also { open.clear() } }) RangeCall(connection).cut()
@@ -382,11 +393,10 @@ class DriveApi(val session: Shared.Session) : RootApi {
         val text: String
         try {
             if (call?.isCut == true || calls.over) throw calls.noAnswer()
-            status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            text = when {
-                stream == null -> ""
-                else -> stream.use { input ->
+            status = calls.sent(call) { connection.responseCode }
+            text = calls.sent(call) {
+                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+                stream?.use { input ->
                     val out = java.io.ByteArrayOutputStream()
                     val buffer = ByteArray(8 * 1024)
                     while (true) {
@@ -397,7 +407,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
                         out.write(buffer, 0, read)
                     }
                     out.toString(Charsets.UTF_8.name())
-                }
+                } ?: ""
             }
         } catch (error: java.io.IOException) {
             throw calls.noAnswer()
@@ -426,7 +436,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
         sentOnce(connection, bytes.size)
         // Writing the body is the first thing to touch the network: no network there is Unreachable too, not
         // a raw "unable to resolve host" for the error dialog.
-        try { connection.outputStream.use { it.write(bytes) } } catch (error: java.io.IOException) { throw calls.noAnswer() }
+        try { calls.sent { connection.outputStream.use { it.write(bytes) } } } catch (error: java.io.IOException) { throw calls.noAnswer() }
         return finish(connection)
     }
 
@@ -778,7 +788,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
         val call = RangeCall(connection)
         return guard(call) {
             if (call.isCut || calls.over) throw calls.noAnswer()
-            val status = try { connection.responseCode } catch (error: java.io.IOException) { throw calls.noAnswer() }
+            val status = try { calls.sent(call) { connection.responseCode } } catch (error: java.io.IOException) { throw calls.noAnswer() }
             if (status != 206 && status != 200) throw ApiError(status, "Range request failed")
             // Streamed and counted: a store that ignores the Range and sends the whole object is cut off as soon
             // as it says so or passes the length asked for, never read whole.
@@ -787,22 +797,24 @@ class DriveApi(val session: Shared.Session) : RootApi {
                 throw ApiError(status, "The store sent more than was asked for")
             }
             try {
-                connection.inputStream.use { input ->
-                    val out = java.io.ByteArrayOutputStream(minOf(wanted, 16L shl 20).toInt())
-                    val buffer = ByteArray(64 * 1024)
-                    var total = 0L
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (call.isCut || calls.over) throw calls.noAnswer()
-                        if (read < 0) break
-                        total += read
-                        if (total > wanted) {
-                            connection.disconnect()
-                            throw ApiError(status, "The store sent more than was asked for")
+                calls.sent(call) {
+                    connection.inputStream.use { input ->
+                        val out = java.io.ByteArrayOutputStream(minOf(wanted, 16L shl 20).toInt())
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (call.isCut || calls.over) throw calls.noAnswer()
+                            if (read < 0) break
+                            total += read
+                            if (total > wanted) {
+                                connection.disconnect()
+                                throw ApiError(status, "The store sent more than was asked for")
+                            }
+                            out.write(buffer, 0, read)
                         }
-                        out.write(buffer, 0, read)
+                        out.toByteArray()
                     }
-                    out.toByteArray()
                 }
             } catch (error: java.io.IOException) {
                 throw calls.noAnswer()
@@ -818,7 +830,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
         connection.connectTimeout = 30_000
         connection.readTimeout = 300_000
         // A connection that drops mid-part is the network's doing: say so, so the part is sent again.
-        val status = try { connection.outputStream.use { it.write(data) }; connection.responseCode } catch (error: java.io.IOException) { throw calls.noAnswer() }
+        val status = try { calls.sent { connection.outputStream.use { it.write(data) }; connection.responseCode } } catch (error: java.io.IOException) { throw calls.noAnswer() }
         if (status !in 200..299) throw ApiError(status, "Part upload failed")
         return connection.getHeaderField("ETag") ?: throw ApiError(500, "The store returned no ETag")
     }
@@ -961,13 +973,12 @@ class DriveApi(val session: Shared.Session) : RootApi {
         val connection = open(path, "POST")
         val body = sent.toString().toByteArray()
         sentOnce(connection, body.size)
-        try { connection.outputStream.use { it.write(body) } } catch (error: java.io.IOException) { throw calls.noAnswer() }
+        try { calls.sent { connection.outputStream.use { it.write(body) } } } catch (error: java.io.IOException) { throw calls.noAnswer() }
         val status: Int
         val text: String
         try {
-            status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            status = calls.sent { connection.responseCode }
+            text = calls.sent { (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: "" }
         } catch (error: java.io.IOException) {
             // Sent and no answer: what moved isn't known, as for any lost response.
             throw calls.noAnswer()
