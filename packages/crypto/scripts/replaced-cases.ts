@@ -109,6 +109,22 @@ async function add(
             items: input.page.items.map((item) => ({
                 ...item,
                 keys: item.keys.map(wrapped),
+                // As the server has them: the past names its versions, and their records are the item's.
+                versions: item.versions.map((version) => {
+                    const { signer, signature, rekey } =
+                        item.past?.versions.find(({ id }) => id === version.id) ?? {};
+                    return signer === undefined
+                        ? version
+                        : { ...version, signer, signature, ...(rekey ? { rekey } : {}) };
+                }),
+                ...(item.past
+                    ? {
+                          past: {
+                              ...item.past,
+                              versions: item.past.versions.map(({ id, keyId }) => ({ id, keyId })),
+                          },
+                      }
+                    : {}),
                 replaced: { ...item.replaced, keys: item.replaced.keys.map(wrapped) },
             })),
         },

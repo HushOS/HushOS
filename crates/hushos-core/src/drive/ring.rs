@@ -26,7 +26,9 @@ use crate::primitives::bytes::{expect_len, SecretBytes};
 use crate::primitives::envelope::open;
 use crate::primitives::error::{input, CoreResult};
 use crate::primitives::signature_batch::RecordWriter;
+use crate::primitives::signatures::NodeKind;
 use sha2::{Digest as _, Sha256};
+use std::collections::HashSet;
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
@@ -368,6 +370,7 @@ pub(crate) struct RingSigner<'a> {
 
 pub(crate) struct RingChange<'a> {
     pub(crate) at: FileAt<'a>,
+    pub(crate) kind: NodeKind,
     pub(crate) entries: &'a [PastKeyEntry],
     pub(crate) open: &'a [EndingKey],
     pub(crate) unnamed: &'a [RotatingVersion],
@@ -392,6 +395,20 @@ pub(crate) struct RingChange<'a> {
 pub(crate) fn rekey_ring(change: RingChange) -> CoreResult<PastKeyRing> {
     let RingChange { at, entries, open, unnamed, keys, key_epoch, fresh, target_epoch, .. } = change;
     let (back, leave, signer) = (change.back, change.leave, &change.signer);
+    // Only a file has past keys.
+    if change.kind != NodeKind::File {
+        return Err(input(INVALID_LIST));
+    }
+    // More than the server takes with one file, before any work on them: what is here goes into the ring whole, but
+    // for the versions somebody else settles, and that adds to it (counted again below).
+    let names = back.map_or(&[][..], |back| &back.names);
+    let elsewhere: HashSet<&str> =
+        names.iter().map(|(other, _)| other).chain(leave).map(|other| &other.version_id[..]).collect();
+    let settled = |version: &RotatingVersion| elsewhere.contains(&version.version_id[..]);
+    let to_name = names.len() + unnamed.iter().filter(|version| !settled(version)).count();
+    if entries.len() + open.len() > MOST || to_name > MOST {
+        return Err(input(INVALID_LIST));
+    }
     // A key is ended once. Said twice, the second word would stand in for what its entry holds.
     let mut said: Vec<&[u8]> =
         entries.iter().map(|entry| &entry.key_id[..]).chain(open.iter().map(|key| &key.key_id[..])).collect();
@@ -400,8 +417,7 @@ pub(crate) fn rekey_ring(change: RingChange) -> CoreResult<PastKeyRing> {
     }
     said.sort_unstable();
     let ends = key_id_of(&keys.first().ok_or_else(|| input(INVALID_LIST))?.key)?;
-    if entries.len() > MOST
-        || said.windows(2).any(|two| two[0] == two[1])
+    if said.windows(2).any(|two| two[0] == two[1])
         || (!change.goes_back && entries.iter().any(|entry| entry.key_id == ends))
     {
         return Err(input(INVALID_LIST));
@@ -473,11 +489,6 @@ pub(crate) fn rekey_ring(change: RingChange) -> CoreResult<PastKeyRing> {
     let name_of = |version: &RotatingVersion| -> CoreResult<Option<NamedKey>> {
         let found = held.first(|each| at.opens(version, &each.key))?;
         Ok(found.map(|(id, each)| NamedKey { id: id.clone(), epoch: each.epoch }))
-    };
-    let names = back.map_or(&[][..], |back| &back.names);
-    let settled = |version: &RotatingVersion| {
-        let mut others = names.iter().map(|(other, _)| other).chain(leave);
-        others.any(|other| other.version_id == version.version_id)
     };
     for version in unnamed.iter().filter(|version| !settled(version)) {
         name(version, name_of(version)?)?;
@@ -575,6 +586,7 @@ impl FileHistory {
     pub(crate) fn rekeyed(
         &self,
         at: FileAt,
+        kind: NodeKind,
         key_epoch: u64,
         keys: FileKeys,
         fresh: &[u8],
@@ -597,6 +609,7 @@ impl FileHistory {
         held.extend(earlier);
         let ring = rekey_ring(RingChange {
             at,
+            kind,
             entries,
             open,
             unnamed: &self.unnamed,
@@ -627,6 +640,8 @@ pub(crate) struct FileKeys {
 pub struct PastKeysChange {
     pub workspace_id: String,
     pub node_id: String,
+    /// The item's: a folder has no past keys, and is refused.
+    pub kind: NodeKind,
     /// The file's epoch as the work has it, and what it gets.
     pub key_epoch: u64,
     pub target_epoch: u64,
@@ -648,7 +663,8 @@ pub struct PastKeysChange {
 /// identity, which signs. One that isn't whole ([`past_keys_whole`]) is worth
 /// one more call with the file's kept keys, and goes as it is after that.
 ///
-/// Refused, and the file with it, for a history no honest server sends.
+/// Refused, and the file with it, for a history no honest server sends, such
+/// as a folder's.
 ///
 /// ```
 /// use hushos_core::*;
@@ -660,7 +676,7 @@ pub struct PastKeysChange {
 /// let fresh_key = random_bytes(32)?;
 /// let change = PastKeysChange {
 ///     workspace_id: "80558a81-8dfc-8914-8447-0417b55e2ec5".into(),
-///     node_id: "0e0e0e0e-0000-4000-8000-000000000002".into(),
+///     node_id: "0e0e0e0e-0000-4000-8000-000000000002".into(), kind: NodeKind::File,
 ///     key_epoch: 1, target_epoch: 2, history: FileHistory::default(),
 ///     old_key: Some(random_bytes(32)?.into()), fresh_key: fresh_key.clone().into(), kept: vec![],
 /// };
@@ -680,7 +696,7 @@ pub fn rotate_past_keys(
     let kept: Vec<_> = change.kept.iter().filter(|kept| kept.is_of(workspace_id)).collect();
     let present = change.old_key.as_ref().map(|key| Zeroizing::new(key.to_vec()));
     let had = || kept.iter().flat_map(|kept| kept.had(node_id, *key_epoch));
-    let right = kept.iter().find_map(|kept| kept.called_right(node_id));
+    let right = kept.iter().find_map(|kept| kept.called_right(node_id, *key_epoch));
     let own = right.or(present.as_ref()).or_else(|| had().next()).ok_or_else(|| input(INVALID_LIST))?.clone();
     let keys = FileKeys {
         others: present.iter().chain(had()).filter(|key| **key != own).cloned().collect(),
@@ -694,7 +710,19 @@ pub fn rotate_past_keys(
     };
     let closer = |user_id: &str| own_list_signer(&owner, user_id);
     let at = FileAt { workspace_id, node_id };
-    history.rekeyed(at, *key_epoch, keys, &change.fresh_key, *target_epoch, None, &[], false, signer, &closer)
+    history.rekeyed(
+        at,
+        change.kind,
+        *key_epoch,
+        keys,
+        &change.fresh_key,
+        *target_epoch,
+        None,
+        &[],
+        false,
+        signer,
+        &closer,
+    )
 }
 
 /* Who may close a past key in a drive of one's own: its owner alone, whose keys are all here. */
@@ -771,6 +799,7 @@ mod tests {
         PastKeysChange {
             workspace_id: DRIVE.into(),
             node_id: FILE.into(),
+            kind: NodeKind::File,
             key_epoch: epoch,
             target_epoch: epoch + 1,
             history,
@@ -973,6 +1002,49 @@ mod tests {
     }
 
     #[test]
+    fn what_a_look_called_right_before_an_earlier_key_change_is_not_the_key_that_ends() {
+        let (walker, keys) = me();
+        let [past, own, now, fresh] = [(); 4].map(|()| random(32));
+        let name =
+            crate::MetadataContext { workspace_id: DRIVE.into(), node_id: FILE.into(), metadata_version: 1 };
+        let words = crate::NodeMetadata {
+            name: "plan.txt".into(),
+            mime: None,
+            size: None,
+            modified: None,
+            attributes: Default::default(),
+        };
+        let name = crate::metadata_seal(name, own.clone(), words).unwrap();
+        // At epoch 2 the look called `own` right. The file has another key since, and `own` is closed.
+        let kept = looked(&past, &name, (2, &own));
+        assert!(kept.called_right(FILE, 2).is_some());
+        let entry = |under: &[u8]| {
+            let context = HistoryEntryContext {
+                workspace_id: DRIVE.into(),
+                node_id: FILE.into(),
+                key_id: key_id_of(&own).unwrap(),
+                key_epoch: 3,
+            };
+            let holds = HistoryEntry { key: own.clone().into(), list: None, upgrade: None, reserved: None };
+            PastKeyEntry {
+                key_id: context.key_id.clone(),
+                key_envelope: Some(crate::history_entry_seal(context, under.to_vec().into(), holds).unwrap()),
+                key_epoch: 3,
+                of_epoch: Some(2),
+                closed: None,
+            }
+        };
+        let last = version(3, &now, &walker.signing_seed);
+        let history =
+            FileHistory { entries: vec![entry(&now)], unnamed: vec![last], ..FileHistory::default() };
+        let served = PastKeysChange { kept: vec![kept], ..change(&now, 3, &fresh, history) };
+        let made = rotate_past_keys(served, owner(&keys), walker).unwrap();
+        assert!(past_keys_whole(made.clone()));
+        assert_eq!(made.closes[0].key_id, key_id_of(&now).unwrap());
+        assert_eq!(made.named[0].key, Some(NamedKey { id: key_id_of(&now).unwrap(), epoch: 3 }));
+    }
+
+    #[test]
     fn a_key_only_the_kept_ones_have_is_found_on_the_second_try() {
         let (walker, keys) = me();
         let [first, second, third] = [(); 3].map(|()| random(32));
@@ -988,7 +1060,7 @@ mod tests {
         assert_eq!(made.named[0].key, Some(NamedKey { id: key_id_of(&first).unwrap(), epoch: 1 }));
         // The present key opens for nobody, and of two kept ones the look calls none right: the first of them ends.
         let kept = looked_in(DRIVE, None, &[7; 60], &[(2, &second), (2, &random(32))]);
-        assert!(kept.called_right(FILE).is_none());
+        assert!(kept.called_right(FILE, 2).is_none());
         let own = version(2, &second, &walker.signing_seed);
         let history = FileHistory { unnamed: vec![own], ..FileHistory::default() };
         let shut = PastKeysChange { old_key: None, kept: vec![kept], history, ..alone.clone() };
@@ -1026,5 +1098,58 @@ mod tests {
         let named = |many: usize| FileHistory { unnamed: vec![one.clone(); many], ..FileHistory::default() };
         assert!(made(named(MOST)).is_ok());
         assert!(made(named(MOST + 1)).is_err());
+        let key = |n: usize| EndingKey {
+            key_id: digest_of(&n.to_be_bytes())[..KEY_ID_BYTES].to_vec(),
+            count: 1,
+            digest: digest_of(b"a list"),
+            listed: None,
+        };
+        let open = |many: usize| FileHistory { open: (0..many).map(key).collect(), ..FileHistory::default() };
+        assert_eq!(made(open(MOST)).unwrap().closes.len(), MOST);
+        assert!(made(open(MOST + 1)).is_err());
+
+        // Refused for how many there are, before any of them is looked at: either would be refused for what it is.
+        let mut keys_too = open(MOST + 1);
+        keys_too.open[0].key_id.pop();
+        assert_eq!(made(keys_too).unwrap_err().to_string(), INVALID_LIST);
+        let mut names_too = named(MOST + 1);
+        names_too.unnamed[0].object_id = "no id".into();
+        assert_eq!(made(names_too).unwrap_err().to_string(), INVALID_LIST);
+    }
+
+    #[test]
+    fn versions_the_change_settles_otherwise_are_not_counted_among_those_it_names() {
+        let (walker, keys) = me();
+        let (old, fresh) = (random(32), random(32));
+        let one = version(1, &old, &walker.signing_seed);
+        let sealed = version(2, &old, &walker.signing_seed);
+        let history = |many: usize| {
+            let mut unnamed = vec![one.clone(); many];
+            unnamed.push(sealed.clone());
+            FileHistory { unnamed, ..FileHistory::default() }
+        };
+        let made = |history: FileHistory, leave: &[RotatingVersion]| {
+            let own = FileKeys { own: old.clone().into(), others: vec![], earlier: vec![] };
+            let signer = RingSigner { user_id: ME, key_version: 1, signing_seed: &walker.signing_seed };
+            let owner = owner(&keys);
+            let closer = |user_id: &str| own_list_signer(&owner, user_id);
+            let at = FileAt { workspace_id: DRIVE, node_id: FILE };
+            history.rekeyed(at, NodeKind::File, 1, own, &fresh, 2, None, leave, false, signer, &closer)
+        };
+        assert_eq!(made(history(MOST), std::slice::from_ref(&sealed)).unwrap().named.len(), MOST);
+        assert!(made(history(MOST), &[]).is_err());
+        assert!(made(history(MOST + 1), std::slice::from_ref(&sealed)).is_err());
+    }
+
+    #[test]
+    fn a_folder_of_one_s_own_drive_has_no_past_keys() {
+        let (walker, keys) = me();
+        let (old, fresh) = (random(32), random(32));
+        let history =
+            FileHistory { unnamed: vec![version(1, &old, &walker.signing_seed)], ..FileHistory::default() };
+        let file = change(&old, 1, &fresh, history);
+        assert!(rotate_past_keys(file.clone(), owner(&keys), walker.clone()).is_ok());
+        let folder = PastKeysChange { kind: NodeKind::Folder, ..file };
+        assert!(rotate_past_keys(folder, owner(&keys), walker).is_err());
     }
 }

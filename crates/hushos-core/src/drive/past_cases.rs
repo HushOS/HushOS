@@ -16,6 +16,7 @@ use crate::drive::ring::{
 use crate::groups::rotation_records::RotatingVersion;
 use crate::primitives::bytes::{base64url_decode, base64url_encode, SecretBytes};
 use crate::primitives::error::CoreResult;
+use crate::primitives::signatures::NodeKind;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
@@ -58,6 +59,14 @@ fn text(value: &Value) -> Option<String> {
 
 fn key(value: &Value) -> Option<Secret> {
     bytes(value).filter(|key| key.len() == 32).map(Zeroizing::new)
+}
+
+fn kind(value: &Value) -> Option<NodeKind> {
+    match value.as_str()? {
+        "file" => Some(NodeKind::File),
+        "folder" => Some(NodeKind::Folder),
+        _ => None,
+    }
 }
 
 fn held(value: &Value) -> Option<HeldKey> {
@@ -110,7 +119,7 @@ fn entry(value: &Value) -> Option<PastKeyEntry> {
                 listed: bytes(&closed["listed"])?,
                 signer_id: text(&closed["signerId"])?,
                 signer_key_version: whole(&closed["signerKeyVersion"])?,
-                signature: bytes(&closed["signature"])?,
+                signature: bytes(&closed["signature"]).filter(|signature| !signature.is_empty())?,
             })
         })?,
     })
@@ -175,6 +184,7 @@ pub fn ring_case(case: &Value) -> Option<CoreResult<Value>> {
     let (signer, seed) = (&case["signer"], key(&case["signer"]["signingSeed"])?);
     let made = rekey_ring(RingChange {
         at,
+        kind: kind(&case["kind"])?,
         entries: &entries,
         open: &open,
         unnamed: &unnamed,
@@ -220,15 +230,14 @@ pub fn ring_case(case: &Value) -> Option<CoreResult<Value>> {
 pub fn judged_case(case: &Value) -> Option<CoreResult<Value>> {
     let page: PastPage = serde_json::from_value(case["past"].clone()).ok()?;
     // As the cases have them: with their rows, which the server has beside the page.
-    if !page.has_rows() {
-        return None;
-    }
+    let row = |version: &Value| serde_json::from_value::<EarlierRow>(version.clone()).ok();
+    let rows = all(&case["past"]["versions"], row)?;
     let signers = Signers::read(&case["signers"])?;
     let here = all(&case["here"], text)?;
     let (present, had) = (all(&case["present"], key)?, all(&case["had"], held)?);
     let (at, missing) = (at(case)?, case["missing"].as_bool()?);
     let judge = || {
-        let past = page.read(|_| None)?;
+        let past = page.read(|at, _| rows.get(at))?;
         let look = PastLook { at, past: &past, present: &present, had: &had, missing };
         let trust = PastTrust {
             signer: &|user_id| signers.of(user_id),

@@ -824,7 +824,7 @@ pub(crate) fn rekey_past(
     // Asked for with nobody to judge it by: the app says who first (use_past_signers).
     let closers = closers.ok_or_else(|| input("Unsupported item."))?;
     let goes_back = due.is_some_and(|due| due.key.is_some());
-    let right = kept.filter(|_| !goes_back).and_then(|kept| kept.called_right(&node.node_id));
+    let right = kept.filter(|_| !goes_back).and_then(|kept| kept.called_right(&node.node_id, node.key_epoch));
     let secret = |key: &[u8]| -> Secret { Zeroizing::new(key.to_vec()) };
     let own = right
         .cloned()
@@ -838,6 +838,7 @@ pub(crate) fn rekey_past(
     };
     let ring = history.rekeyed(
         FileAt { workspace_id, node_id: &node.node_id },
+        node.kind,
         node.key_epoch,
         keys,
         fresh,

@@ -1045,8 +1045,12 @@ impl KeptKeys {
             .collect()
     }
 
-    /* The one of them that a look called right, if it did. */
-    pub(crate) fn called_right(&self, node_id: &str) -> Option<&Zeroizing<Vec<u8>>> {
+    /*
+     * The one of them that a look called right, if it did, for the item at this epoch: of one that has another key by
+     * now it says nothing, and that key is one it had before (`had_before`).
+     */
+    pub(crate) fn called_right(&self, node_id: &str, epoch: u64) -> Option<&Zeroizing<Vec<u8>>> {
+        self.epochs.get(node_id).filter(|looked| **looked == epoch)?;
         self.right.get(node_id).map(|key| &self.held[*key].key)
     }
 

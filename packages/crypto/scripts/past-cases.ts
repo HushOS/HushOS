@@ -189,6 +189,7 @@ type Repair = {
 };
 const nothing: Repair = { keys: {}, entries: {}, sign: {}, names: {} };
 type RingInput = {
+    kind: 'folder' | 'file';
     history: { entries: RingEntry[]; open: Open[]; unnamed: Version[] } | null;
     keys: Key[];
     keyEpoch: number;
@@ -216,6 +217,7 @@ function ring(
     rings.push({
         name,
         ...at,
+        kind: 'file',
         history: history === null ? null : { entries: [], open: [], unnamed: [], ...history },
         keys: keys.map(held),
         keyEpoch: own.epoch,
@@ -664,6 +666,12 @@ ring(
             entries: [{ ...past(older, entry(older, own)), keyId: b64(noise('a name', 15)) }],
         },
     },
+    REFUSED,
+);
+ring('a folder, which has no past keys', { kind: 'folder', history: null }, REFUSED);
+ring(
+    'a folder said to have a key that ends',
+    { kind: 'folder', history: { open: [ends(own, [v1])] } },
     REFUSED,
 );
 

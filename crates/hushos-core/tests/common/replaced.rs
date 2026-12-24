@@ -85,7 +85,8 @@ fn signers(case: &Value) -> Option<Vec<(String, ListSigner)>> {
     let signer = |each: &Value| {
         let keys = || -> Option<Vec<Vec<u8>>> {
             let keys = each["keys"].as_array()?.iter();
-            keys.map(|key| base64url_decode(key.as_str()?.to_owned()).ok()).collect()
+            keys.map(|key| base64url_decode(key.as_str()?.to_owned()).ok().filter(|key| key.len() == 32))
+                .collect()
         };
         let signer = if each["unchecked"] == true {
             ListSigner::Unchecked

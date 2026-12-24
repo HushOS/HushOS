@@ -27,6 +27,7 @@ type Repair = {
     names: Record<string, Named>;
 };
 export type RingCase = At & {
+    kind: 'folder' | 'file';
     history: ServedHistory | null;
     keys: Held[];
     keyEpoch: number;
@@ -51,6 +52,18 @@ export type VersionCase = At & {
     version: DriveSignedVersion & { pastKey: PastKey };
     signers: Signer[];
 };
+
+/* A page's past keys as the server has them, which names the versions, with the records beside them. */
+export const withRows = <Row extends { id: string }>(
+    past: ServedPast,
+    rows: readonly Row[],
+): ServedPast => ({
+    ...past,
+    versions: past.versions.flatMap(({ id, keyId }) => {
+        const row = rows.find((each) => each.id === id);
+        return row ? [{ ...(row as Row & UnnamedVersion), keyId }] : [];
+    }),
+});
 
 export const signersOf =
     (signers: readonly Signer[]) =>

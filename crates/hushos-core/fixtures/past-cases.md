@@ -12,7 +12,7 @@ Whose signature may close a key, with every key they have had (`keys`). `linksLo
 
 ## Rings
 
-In: the file's `history` as the change's work has it, null for a file with none.
+In: the file's `history` as the change's work has it, null for a file with none. `kind`: the item's.
 
 - `entries`: the past keys that a list closes. `keyEnvelope` is sealed under the file's key at `keyEpoch`; `ofEpoch` is the past key's own, null where no version says it. Without an envelope, `closed` is the list there is.
 - `open`: the keys that end without a list yet: how many versions are under each, the digest of their list, and that list where the server gives it.
@@ -29,6 +29,8 @@ Out, or `refused`: the name of the new key; for each past key its entry, here as
 4. A version without a name gets that of the first key here that opens it, or none. It is never put on a list that is closed.
 5. A key that was closed without being there gets its entry once it is here, with the list of then if somebody signed that who may. While that can't be told, it stays as it is.
 6. An epoch that no version says is read as the file's own.
+7. Only a file has past keys: a folder is refused, whatever its `history` says.
+8. At most 1,000 past keys, 1,000 lists and 1,000 names go with one file, as many as the server takes. What the work gives is counted before anything is opened or signed.
 
 ## Judged
 
@@ -41,6 +43,7 @@ Out: `repair`, what the file's next change puts right, and `wait`, what the file
 3. A list that no entry here names counts only if its signer is on the member list now.
 4. A version named since has to open under the key it is named for. Else it is given the name of the key that opens it, or none.
 5. With a key missing on the way (`key`), or while a signer can't be told (`list`), nothing is written. A version that nothing here opens is waited for (`unnamed`) and holds up nothing else.
+6. Of a file with more than 1,000 `entries`, `kept` or `versions` nothing is compared, since no change could take what goes back: it waits (`unnamed`).
 
 ## Versions
 

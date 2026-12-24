@@ -1509,9 +1509,12 @@ impl State {
 
     /* Who may close a past key in a folder now, once a walk said whom its work names (use_past_signers). */
     fn closers_of(&self, workspace_id: &str) -> Option<Closers> {
-        let past = Arc::clone(self.past_signers.get(workspace_id)?);
+        let (user_id, signing_public_key) = self.account.clone()?;
+        // Said for keys the account has renewed since: they would sign as the version before.
+        let past = self.past_signers.get(workspace_id);
+        let past = Arc::clone(past.filter(|past| past.signing_public_key == signing_public_key)?);
         let chain = Arc::clone(self.chains.get(&self.family_of(workspace_id)?)?);
-        Some(Closers { past, chain, user_id: self.account.as_ref()?.0.clone() })
+        Some(Closers { past, chain, user_id })
     }
 
     /*
@@ -2231,7 +2234,8 @@ impl AreaLedger {
     /// [`AreaLedger::record_verdict`] has them, for everybody the walk's work
     /// names as having closed one. It takes the place of what was said before;
     /// whether they are members still is looked up at each file. `reader` is
-    /// the walker, who signs with the keys of `key_version`.
+    /// the walker, who signs with the keys of `key_version`: once the account
+    /// has others, a file's past keys are refused until it is said again.
     pub fn use_past_signers(
         &self,
         group_id: String,
@@ -2245,14 +2249,17 @@ impl AreaLedger {
             let state = self.lock();
             state.check_reader(&reader)?;
             state.check_family(&group_id, &workspace_id)?;
-            (state.generation, state.judge(&group_id, &workspace_id, reader, writers, cache))
+            (state.generation, state.judge(&group_id, &workspace_id, reader.clone(), writers, cache))
         };
         // Outside the lock: a chain of successions takes its time.
-        let past = PastSigners { key_version, signers: judge.list_signers() };
+        let signing_public_key = reader.keys.current.clone();
+        let past = PastSigners { key_version, signing_public_key, signers: judge.list_signers() };
         let mut state = self.lock();
         if state.generation != generation {
             return Err(refused(NOT_THIS_ACCOUNT));
         }
+        // The account's keys may have been renewed meanwhile.
+        state.check_reader(&reader)?;
         state.check_family(&group_id, &workspace_id)?;
         state.past_signers.insert(workspace_id, Arc::new(past));
         Ok(())

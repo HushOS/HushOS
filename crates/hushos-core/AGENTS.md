@@ -255,11 +255,11 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
 
 - The rules are `fixtures/past-cases.md`, for both twins. Change neither alone. `tests/past_cases.rs` runs the shared cases. After a change, hold them to each other as `judge_kept`, with `-t ring` and `-t past`, and with `-t replaced`, which carries past keys too.
 - An app hands over an item's `history` as the change's work has it and sends the `ring` it gets back. In a drive of one's own that is `rotate_past_keys`, one call for a file; a ring that isn't whole (`past_keys_whole`) is worth one more call with the file's kept keys. In a family folder it is part of `AreaLedger::rotate_node`.
-- `AreaLedger::use_past_signers` says who may close a file's key before a walk that carries past keys. Without it a node with a `history` is refused. It goes with the folder and the account.
+- `AreaLedger::use_past_signers` says who may close a file's key before a walk that carries past keys. Without it a node with a `history` is refused, and so is a folder with one. It goes with the folder and with the account's signing key: said for other keys, it doesn't count.
 - What a comparison puts right of the past keys stays in the ledger, as the rest of it does; `RotatedNode::past_from_replaced` says that it is in the ring. An earlier version goes back first and the lists with the next look, since a list names the record that is there.
 - `replaced_reach_by` is `replaced_reach` with what is known of the people who may close a key.
 - `version_read` opens and checks an earlier version, and says how a new one made of it is signed; `version_restore` makes it. A version that isn't on the list of its key is never better than "couldn't be checked".
-- What comes with a file is bounded as on the server (1,000 past keys, 1,000 versions named at once), and nothing is allocated from a length somebody else wrote.
+- What comes with a file is bounded as on the server (1,000 past keys, 1,000 versions named at once) and counted before anything is opened or signed; a page's file with more waits. And nothing is allocated from a length somebody else wrote.
 
 ### Items that don't open in a key change (`look.rs`, `walk_looks.rs`)
 

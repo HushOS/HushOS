@@ -2674,7 +2674,7 @@ const isRingCase = (value: Doc) => {
                 listed: isBytes,
                 signerId: isText,
                 signerKeyVersion: whole,
-                signature: isBytes,
+                signature: (signature) => !!signature && isBytes(signature),
             }),
         ),
     });
@@ -2686,6 +2686,7 @@ const isRingCase = (value: Doc) => {
                 history,
             )) &&
         fields({
+            kind: (kind) => kind === 'file' || kind === 'folder',
             leave: every(isVersion),
             keys: every(isHeld),
             keyEpoch: whole,
@@ -2885,7 +2886,7 @@ async function replaced(value: Doc): Promise<Verdict | undefined> {
     /* The versions the server only names, from beside them. */
     const pasts = sent.items.map(({ past, versions }) => {
         const rows = past?.versions.flatMap((version) => {
-            const row = isRow(version) ? version : versions.find(({ id }) => id === version.id);
+            const row = versions.find(({ id }) => id === version.id);
             return row ? [{ ...row, id: version.id, keyId: version.keyId }] : [];
         });
         return past ? { ...past, versions: rows! as JudgedCase['past']['versions'] } : null;
