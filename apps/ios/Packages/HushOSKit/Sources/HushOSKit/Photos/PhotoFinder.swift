@@ -59,13 +59,14 @@ public struct PhotoPlaceClosed: Error {}
  * sent a second time. That is why the tree is brought up to date each time.
  *
  * `mayRead`: whether files may be read from HushOS now to compare them, by the rule for uploads (`backupHeld`). Asked before
- * each piece.
+ * each piece. `again`: whether one is read once more, after so many readings that broke off halfway (`photoReadAgain`).
  */
 public actor PhotoFinder {
     private let vault: Vault
     private let library: any PhotoLibrary
     private let place: PhotoTarget
     private let mayRead: @Sendable () -> Bool
+    private let again: @Sendable (Int) -> Bool
     private let now: @Sendable () -> Date
     private let list: PhotoList
     private var mirror: Mirror { list.mirror }
@@ -75,6 +76,13 @@ public actor PhotoFinder {
     /* Fingerprints of files already opened here, by version and value, held by this phone's key; `none` where the record doesn't say. In memory alone. */
     private var prints: [String: String] = [:]
     private static let none = ""
+
+    /* How many files of HushOS this finder has read to their end, and whether its last look had no answer from there. */
+    private(set) var compared = 0
+    private(set) var unheard = false
+    /* What was read of the photos whose comparing isn't over, with the era it was read in: a long video isn't read again for each file it is compared with. */
+    private var begun: [PhotoRef: (era: String, reading: Reading)] = [:]
+
     private static let month: TimeInterval = 30 * 24 * 60 * 60
 
     private struct Reading {
@@ -125,18 +133,15 @@ public actor PhotoFinder {
         return reads.said[copy]
     }
 
-    init(_ vault: Vault, _ library: any PhotoLibrary, _ place: PhotoTarget, key: Data? = nil, families: FamilySync? = nil, mayRead: @escaping @Sendable () -> Bool, now: @escaping @Sendable () -> Date = { Date() }) async throws {
+    init(_ vault: Vault, _ library: any PhotoLibrary, _ place: PhotoTarget, key: Data? = nil, families: FamilySync? = nil, mayRead: @escaping @Sendable () -> Bool, again: @escaping @Sendable (Int) -> Bool, now: @escaping @Sendable () -> Date = { Date() }) async throws {
         self.vault = vault
         self.library = library
         self.place = place
         self.mayRead = mayRead
+        self.again = again
         self.now = now
         given = families
-        // Its own connection to the vault's store: over one, a write here would land inside whatever the vault was writing then.
-        guard let store = await vault.photoStore(), let mirror = Mirror(url: store.url, stands: store.stands) else { throw Mirror.PhotosUnkept() }
-        // Kept to this vault's session, whatever becomes of a family: what is written speaks of the phone's photos.
-        let gate = vault.copyGate(familyWorkspace: nil)
-        if let key { list = try PhotoList(mirror, key: key, gate: gate) } else { list = try PhotoList(mirror, key: try await SharedKeychain.photoListKey(for: vault.api.session), gate: gate) }
+        list = try await PhotoList.open(for: vault, key: key)
     }
 
     /*
@@ -148,6 +153,7 @@ public actor PhotoFinder {
         let era = await library.era
         try mirror.photosFollow(era: era, gate: list.gate)
         let whole = await library.whole()
+        unheard = false
         var found: [PhotoRef: PhotoFound] = [:]
         var read: [(PhotoRef, ListedPhoto?, Reading)] = []
         for photo in photos {
@@ -158,12 +164,12 @@ public actor PhotoFinder {
             case .hidden: found[photo] = .hidden(photo)
             default:
                 let reading: Reading
-                do { reading = try await self.read(photo, whole: whole) } catch is NoSuchPhoto {
+                do { if let held = await held(photo, whole: whole, era) { reading = held } else { reading = try await self.read(photo, whole: whole) } } catch is NoSuchPhoto {
                     found[photo] = .gone(photo)
                     continue
                 } catch {
                     try Task.checkCancellation()
-                    if error is CancellationError { throw error }
+                    if error is CancellationError || error is PhotosClosed { throw error }
                     // The phone couldn't read it now: that says nothing of what it is.
                     found[photo] = .waits(photo)
                     continue
@@ -180,8 +186,10 @@ public actor PhotoFinder {
         if !read.isEmpty {
             // Without the whole tree as it is now nobody knows what is there already: nothing is sent, and nothing left out.
             if let tree = try await vault.photoTree(in: place, families, of: family()) { try await decide(read, among: tree, into: &found, era) } else {
+                unheard = true
                 for (photo, _, _) in read { found[photo] = .waits(photo) }
             }
+            for (photo, _, reading) in read { if case .compares = found[photo] { begun[photo] = (era, reading) } else { begun[photo] = nil } }
         }
         // The library has one photo twice: the second is found there once the first has landed.
         var on: Set<String> = []
@@ -216,11 +224,15 @@ public actor PhotoFinder {
         var asks: Set<PhotoCopy> = []
         for (photo, listed, reading) in read {
             var copies = known[reading.read.fingerprint] ?? []
+            var left = false
             do {
                 for file in compared[photo] ?? [] {
                     if Self.decided(copies, reads.said) { break }
+                    // It broke off too often. The others go on: one of them may be the photo.
+                    if let version = file.photoCopy?.versionId, reads.prints[version] == nil, !again(try mirror.photoBroken(version)) { left = true; continue }
                     if let copy = try await sameBytes(file, reading, &reads) { copies.append(copy) }
                 }
+                if left, !Self.decided(copies, reads.said) { throw Unread() }
             } catch is NoAnswer {
                 found[photo] = .waits(photo)
                 continue
@@ -236,6 +248,7 @@ public actor PhotoFinder {
         // What is lost of an earlier picture of a photo may be back, too: out of the Trash, or from another phone.
         let owed = Dictionary(uniqueKeysWithValues: try mirror.photosOwed(at: place).map { ($0, known[$0] ?? []) })
         try await ask(asks.union(owed.values.joined()).subtracting(reads.said.keys), &reads)
+        unheard = reads.unanswered
         let said = reads.said
         let back = owed.filter { $1.contains { said[$0]?.placed == true && said[$0]?.state == "there" } }
         if !back.isEmpty { try mirror.photosBack(Set(back.keys), at: place, gate: list.gate) }
@@ -392,6 +405,12 @@ public actor PhotoFinder {
 
     // MARK: The phone
 
+    /* What an earlier look read of it, while the library says that nothing has changed since. */
+    private func held(_ photo: PhotoRef, whole: Bool, _ era: String) async -> Reading? {
+        guard let (its, reading) = begun[photo], its == era, reading.read.whole == whole, let mark = reading.read.after, await library.mark(of: photo) == mark else { return nil }
+        return reading
+    }
+
     /* One reading of a photo's bytes, the library's mark taken before and after it. */
     private func read(_ photo: PhotoRef, whole: Bool) async throws -> Reading {
         let before = await library.mark(of: photo)
@@ -422,6 +441,9 @@ public actor PhotoFinder {
 
     // MARK: HushOS
 
+    /* Has the vault hear of what changed in the place's drive, its folder's keys among it. */
+    func catchUp() async throws { _ = try await vault.photoTree(in: place, families, of: family()) }
+
     /* What the file's bytes are, by this account's own word alone: whoever can edit a file can write any fingerprint into its record. */
     private func print(of file: Opened) async throws -> String? {
         guard let version = file.node.currentVersion?.id else { return nil }
@@ -447,6 +469,7 @@ public actor PhotoFinder {
         guard word.placed, ["there", "trashed"].contains(word.state) else { return nil }
         let print = try await fetched(file, copy, &reads)
         reads.prints[copy.versionId] = print
+        compared += 1
         return print == reading.read.fingerprint ? copy : nil
     }
 
@@ -454,8 +477,17 @@ public actor PhotoFinder {
     private func fetched(_ file: Opened, _ copy: PhotoCopy, _ reads: inout Reads) async throws -> String {
         let hashing = Hashing()
         defer { reads.bytes += hashing.taken }
+        // Counted before it can break off: most often it is the phone that stops HushOS, and nothing is written then.
+        let tries = try mirror.photoBroken(copy.versionId)
+        try mirror.setPhotoBroken(copy.versionId, tries + 1, gate: list.gate)
+        // Nothing came at all: that says nothing of the file.
+        func uncounted() { if hashing.taken == 0 { try? mirror.setPhotoBroken(copy.versionId, tries, gate: list.gate) } }
         // The phone may leave its Wi-Fi in the middle of a file.
-        do { try await vault.readThrough(file, versionId: copy.versionId, before: { [mayRead] in if !mayRead() { throw Unread() } }) { try hashing.take($0) } } catch is Unread { throw Unread() } catch {
+        do { try await vault.readThrough(file, versionId: copy.versionId, before: { [mayRead] in if !mayRead() { throw Unread() } }) { try hashing.take($0) } } catch is Unread {
+            uncounted()
+            throw Unread()
+        } catch {
+            uncounted()
             try Task.checkCancellation()
             if error is CancellationError || Vault.endsPhotoLook(error) { throw error }
             switch error {

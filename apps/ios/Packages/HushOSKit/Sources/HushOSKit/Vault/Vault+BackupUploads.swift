@@ -234,6 +234,8 @@ extension Vault {
     func sealBackup(_ photo: BackupBegun.Ready, into directory: URL) async throws -> BackupUpload {
         var upload = photo.upload
         do {
+            // It has all it needs in hand, and would go on for a session that is over.
+            try standing()
             upload.urls = try await sealParts(of: photo.file.url, fingerprint: photo.fingerprint, as: photo.content, chunks: photo.chunks, thumbnail: photo.file.thumbnail,
                                               into: directory, uploadId: upload.id, urls: upload.urls)
             return upload

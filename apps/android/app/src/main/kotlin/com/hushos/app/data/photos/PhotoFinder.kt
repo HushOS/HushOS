@@ -17,6 +17,7 @@ import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.families.GroupsApiError
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.whole
 import com.hushos.app.data.vault.familyOf
@@ -92,16 +93,26 @@ class PhotoPlaceClosed : Exception("New photos can’t be added to this folder."
  * sent a second time. That is why the tree is brought up to date each time.
  *
  * `mayRead`: whether files may be read from HushOS now to compare them, by the rule for uploads (`backupHeld`). Asked before
- * each piece, on the thread of the look.
+ * each piece, on the thread of the look. `again`: whether one is read once more, after so many readings that broke off halfway
+ * (`photoReadAgain`).
  */
 class PhotoFinder internal constructor(
-    private val vault: Vault, private val library: PhotoLibrary, private val place: PhotoTarget, private val mayRead: () -> Boolean,
+    private val vault: Vault, private val library: PhotoLibrary, private val place: PhotoTarget, private val mayRead: () -> Boolean, private val again: (Int) -> Boolean,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val list = PhotoList(vault.context, vault.mirror, vault.api.session.userId)
 
     /* Fingerprints of files already opened here, by version and value, NONE where the record doesn't say. In memory alone. */
     private val prints = HashMap<Pair<String, String?>, String>()
+
+    /* How many files of HushOS this finder has read to their end, and whether its last look had no answer from there. */
+    internal var compared = 0
+        private set
+    internal var unheard = false
+        private set
+
+    /* What was read of the photos whose comparing isn't over, with the era it was read in: a long video isn't read again for each file it is compared with. */
+    private val begun = HashMap<PhotoRef, Pair<String, Reading>>()
 
     private class Reading(val read: PhotoRead, val fingerprint: String, val size: Long)
     private class Look(val photo: PhotoRef, val listed: ListedPhoto?, val reading: Reading, val copies: List<Copy>)
@@ -118,6 +129,7 @@ class PhotoFinder internal constructor(
         val era = library.era
         list.follow(era)
         val whole = library.whole()
+        unheard = false
         val found = LinkedHashMap<PhotoRef, PhotoFound>()
         val read = ArrayList<Triple<PhotoRef, ListedPhoto?, Reading>>()
         for (photo in photos) {
@@ -127,7 +139,7 @@ class PhotoFinder internal constructor(
                 PhotoStep.LEAVE -> found[photo] = PhotoFound.Settled(photo)
                 PhotoStep.HIDDEN -> found[photo] = PhotoFound.Hidden(photo)
                 else -> try {
-                    val reading = read(photo, whole, check)
+                    val reading = begun(photo, whole, era) ?: read(photo, whole, check)
                     // It changed while it was read. Its mark goes now, whatever becomes of this look: the library may come back to it.
                     if (reading.read.before != reading.read.after) found[photo] = settle(photo, listed, reading, photoCompare(listed?.sent, reading.read, false), era)
                     else read += Triple(photo, listed, reading)
@@ -144,7 +156,8 @@ class PhotoFinder internal constructor(
         if (read.isNotEmpty()) {
             // Without the whole tree as it is now nobody knows what is there already: nothing is sent, and nothing left out.
             val there = thereNow()
-            if (there == null) read.forEach { found[it.first] = PhotoFound.Waits(it.first) } else decide(read, there, found, era, check)
+            if (there == null) { unheard = true; read.forEach { found[it.first] = PhotoFound.Waits(it.first) } } else decide(read, there, found, era, check)
+            for ((photo, _, reading) in read) if (found[photo] is PhotoFound.Compares) begun[photo] = era to reading else begun.remove(photo)
         }
         // The library has one photo twice: the second is found there once the first has landed.
         val going = HashSet<String>()
@@ -178,11 +191,15 @@ class PhotoFinder internal constructor(
         val asks = LinkedHashSet<Copy>()
         for ((photo, listed, reading) in read) {
             val copies = matching(reading).toMutableList()
+            var left = false
             try {
                 for (file in undecided[photo].orEmpty()) {
                     if (decided(copies)) break
+                    // It broke off too often. The others go on: one of them may be the photo.
+                    if (!reads.prints.containsKey(file.node.currentVersion!!.id) && !again(list.broken(file.node.currentVersion.id))) { left = true; continue }
                     sameBytes(file, reading, reads, check)?.let(copies::add)
                 }
+                if (left && !decided(copies)) throw Unread()
             } catch (_: NoAnswer) {
                 found[photo] = PhotoFound.Waits(photo)
                 continue
@@ -198,6 +215,7 @@ class PhotoFinder internal constructor(
         // What is lost of an earlier picture of a photo may be back, too: out of the Trash, or from another phone.
         val owed = list.owed(place).associateWith { known[it].orEmpty() }
         reads.ask(asks + owed.values.flatten() - said.keys)
+        unheard = reads.unanswered
         val back = owed.filterValues { copies -> copies.any { said[it]?.run { placed && state == "there" } == true } }
         if (back.isNotEmpty()) list.back(place, back.keys)
         for (look in looks) {
@@ -309,6 +327,10 @@ class PhotoFinder internal constructor(
 
     // The phone.
 
+    /* What an earlier look read of it, while the library says that nothing has changed since. */
+    private fun begun(photo: PhotoRef, whole: Boolean, era: String): Reading? =
+        begun[photo]?.takeIf { (its, reading) -> its == era && reading.read.after != null && reading.read.after == library.mark(photo) && reading.read.whole == whole }?.second
+
     /* One reading of a photo's bytes, the library's mark taken before and after it. */
     private fun read(photo: PhotoRef, whole: Boolean, check: () -> Unit): Reading {
         val before = library.mark(photo)
@@ -319,6 +341,9 @@ class PhotoFinder internal constructor(
     }
 
     // HushOS.
+
+    /* Has this vault hear of what changed in the place's drive, its folder's keys among it. */
+    internal fun catchUp() { thereNow() }
 
     /*
      * Every file of the place's drive, those in the Trash too, or a photo the person deleted would come back, and what this phone
@@ -339,7 +364,7 @@ class PhotoFinder internal constructor(
         there?.run { There(files.counted { it.node }, shut.counted { it }) }
     } catch (error: Exception) {
         error.rethrowIfCancelled()
-        if (endsAll(error)) throw error
+        if (endsBackup(error)) throw error
         null
     }
 
@@ -399,23 +424,31 @@ class PhotoFinder internal constructor(
             // Only one that would count is worth fetching.
             val word = reads.word(copy) ?: throw NoAnswer()
             if (!word.placed || word.state !in listOf("there", "trashed")) return null
-            fetched(file, copy, reads, check).also { reads.prints[copy.versionId] = it }
+            fetched(file, copy, reading.size, reads, check).also { reads.prints[copy.versionId] = it; compared++ }
         }
         return copy.takeIf { print == reading.read.fingerprint }
     }
 
     /* NONE for one HushOS hasn't got whole: the photo goes up, for a copy nobody can read is none. */
-    private fun fetched(file: Opened, copy: Copy, reads: Reads, check: () -> Unit): String {
+    private fun fetched(file: Opened, copy: Copy, size: Long, reads: Reads, check: () -> Unit): String {
         val hash = MessageDigest.getInstance("SHA-256")
+        var came = 0L
         try {
             // The phone may leave its Wi-Fi in the middle of a file.
-            vault.readThrough(file, copy.versionId, before = { if (!mayRead()) throw Unread() }) { check(); reads.bytes += it.size.toULong(); hash.update(it) }
+            vault.readThrough(file, copy.versionId, before = { if (!mayRead()) throw Unread() }) {
+                check()
+                // Counted before it can break off: most often it is the phone that stops HushOS, and nothing is written then.
+                if (came == 0L && it.size < size) list.breaks(copy.versionId)
+                came += it.size
+                reads.bytes += it.size.toULong()
+                hash.update(it)
+            }
         } catch (error: Unread) {
             throw error
         } catch (error: Exception) {
             error.rethrowIfCancelled()
             when {
-                endsAll(error) -> throw error
+                endsBackup(error) -> throw error
                 // A piece came whole and isn't of the file. Kept as what this version holds, or it would be read again at every look
                 // and those behind it never.
                 error is CoreException -> return NONE.also { list.keepRead(copy.versionId, it) }
@@ -427,9 +460,6 @@ class PhotoFinder internal constructor(
         }
         return list.keyed(base64urlEncode(hash.digest())).also { list.keepRead(copy.versionId, it) }
     }
-
-    /* The session is over, or the server asks for a newer app: no look gets further, and the person has to hear of it. */
-    private fun endsAll(error: Exception) = error is NotAuthenticated || error is com.hushos.app.data.vault.SessionEnded || error is ApiError && error.status == 426 || error is GroupsApiError && error.outdated
 
     /* The same as `ask` in a folder that is closed, too: the month's question about its photos says so (`recheck`). */
     private fun answers(copies: Set<Copy>, check: () -> Unit) = try { ask(copies, check) } catch (_: NotFound) { emptyMap() }
@@ -477,7 +507,7 @@ class PhotoFinder internal constructor(
             }
         } catch (error: Exception) {
             error.rethrowIfCancelled()
-            if (endsAll(error)) throw error
+            if (endsBackup(error)) throw error
             null
         }
     }
@@ -516,6 +546,9 @@ class PhotoFinder internal constructor(
     }
 }
 
+/* The session is over, or the server asks for a newer app: no look gets further, and the person has to hear of it. */
+internal fun endsBackup(error: Exception) = error is NotAuthenticated || error is SessionEnded || error is ApiError && error.status == 426 || error is GroupsApiError && error.outdated
+
 /* HushOS couldn't be asked now. */
 private class NoAnswer : Exception()
 
@@ -535,7 +568,8 @@ private class Reads(private val answers: (Set<Copy>) -> Map<Copy, CopySaid>) {
     var bytes = 0uL
     var files: List<Copy> = emptyList()
     private var next = 0
-    private var unanswered = false
+    var unanswered = false
+        private set
 
     fun ask(copies: Set<Copy>) {
         if (unanswered || copies.isEmpty()) return

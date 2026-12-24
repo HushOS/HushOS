@@ -68,6 +68,8 @@ class PhotoFinderTest {
     @Volatile private var whileAsked: () -> Unit = {}
     /* Whether the network and the battery let the phone read files from HushOS. */
     @Volatile private var may: () -> Boolean = { true }
+    /* Whether a file is read once more, after that many readings that broke off. */
+    private var again: (Int) -> Boolean = { it < 3 }
     private val asked = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
 
     /* A library that can do what the real ones do. */
@@ -139,7 +141,7 @@ class PhotoFinderTest {
 
     private fun items(body: JSONObject) = body.getJSONArray("items").let { all -> (0 until all.length()).map { all.getJSONObject(it) } }.map { it.getString("id") to it.getString("versionId") }
 
-    private fun finder(at: PhotoTarget = place) = PhotoFinder(vault, phone, at, { may() }) { clock }
+    private fun finder(at: PhotoTarget = place) = PhotoFinder(vault, phone, at, { may() }, { again(it) }) { clock }
     private fun look(photo: PhotoRef = one, at: PhotoTarget = place, all: Boolean = false): PhotoFound { vault.sync(); return finder(at).find(listOf(photo), all).single() }
     private fun goes(step: PhotoStep, found: PhotoFound): PhotoFound.Goes = (found as PhotoFound.Goes).also { assertEquals(step, it.step) }
 
@@ -318,6 +320,36 @@ class PhotoFinderTest {
         server.storeStatus = { _, _ -> com.hushos.app.data.transfers.Reservations.wipe(context.filesDir); null }
         assertThrows(SessionEnded::class.java) { deleted.readThrough(file, file.node.currentVersion!!.id) { throw AssertionError("handed over after the account") } }
         assertEquals("nothing of a file that was looked at stays on the phone", disk, kept())
+    }
+
+    /*
+     * A long video on a Wi-Fi that comes and goes. Fails if it is fetched from its beginning for ever, if a restart of the app
+     * forgets the count, if one of the same length behind it is never compared, or if a night doesn't finish it.
+     */
+    @Test
+    fun aFileThatBrokeOffThreeTimesIsLeftForTheNight() {
+        val (video, other) = "q".repeat(9_000_000) to "r".repeat(9_000_000)
+        server.file(camera, "VID_1.MOV", video.toByteArray())
+        phone.take("1", video, "7")
+        fun fetched() = server.requests.count { "/store/objects/" in it }
+        var pieces = 0
+        may = { pieces++ % 3 < 2 }
+        repeat(3) {
+            pieces = 0
+            assertEquals(PhotoFound.Compares(one), look())
+            assertEquals("each broke off after its first piece", it + 1, fetched())
+            vault = launched()
+        }
+        may = { true }
+        assertEquals(PhotoFound.Compares(one), look())
+        assertEquals(3, fetched())
+        phone.take("2", other, "7")
+        val there = server.file(camera, "VID_2.MOV", other.toByteArray())
+        assertEquals(PhotoFound.Settled(PhotoRef("2")), look(PhotoRef("2")))
+        assertEquals(there, list().of(place, PhotoRef("2"))!!.copy.id)
+        again = { true }
+        assertEquals(PhotoFound.Settled(one), look())
+        assertEquals("and the count is over", 0, list().broken(row()!!.copy.versionId))
     }
 
     /*

@@ -28,6 +28,23 @@ public protocol PhotoLibrary: Sendable {
     func read(_ photo: PhotoRef, into take: @escaping @Sendable (Data) throws -> Void) async throws
 }
 
+/* A photo as the library lists it. `modified`: what its file is dated in HushOS, and the newest goes up first. */
+public struct PickedPhoto: Sendable {
+    public let photo: PhotoRef
+    public let name: String
+    public let mime: String?
+    public let size: UInt64?
+    public let modified: Date?
+    public init(photo: PhotoRef, name: String, mime: String?, size: UInt64?, modified: Date?) {
+        (self.photo, self.name, self.mime, self.size, self.modified) = (photo, name, mime, size, modified)
+    }
+}
+
+/* The phone's photos can't be read at all. */
+public struct PhotosClosed: Error {
+    public init() {}
+}
+
 /* Gone from the phone, or not the app's to see any more. Never a reason to change anything in HushOS. */
 public struct NoSuchPhoto: Error {
     public init() {}

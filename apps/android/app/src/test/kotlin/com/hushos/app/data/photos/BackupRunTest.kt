@@ -1,0 +1,365 @@
+package com.hushos.app.data.photos
+
+import com.hushos.app.data.FakeDrive
+import com.hushos.app.data.FamilyFixture
+import com.hushos.app.data.drive.DriveApi
+import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.freshMirror
+import com.hushos.app.data.transfers.Reservations
+import com.hushos.app.data.transfers.Resumable
+import com.hushos.app.data.vault.BackupSaved
+import com.hushos.app.data.vault.BackupSent
+import com.hushos.app.data.vault.SessionEnded
+import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.keptBackups
+import com.hushos.core.BackupHold
+import com.hushos.core.BackupNow
+import com.hushos.core.BackupPlace
+import com.hushos.core.BackupStop
+import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertThrows
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/*
+ * A run of photo backup from end to end (BackupRun.kt), against FakeDrive. Going wrong it leaves photos out and says it is
+ * done, sends a video over and over, or shows photos to somebody nobody said yes to. What is decided about one photo is held in
+ * PhotoFinderTest, and how a batch is sent in BackupUploadsTest; the iPhone's twin is BackupRunTests.swift.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class BackupRunTest {
+    private val server = FakeDrive()
+    private val app get() = RuntimeEnvironment.getApplication()
+    private val camera = server.folder(server.root, "Camera")
+    private val place = BackupPlace(server.workspace, camera)
+    private val gallery = Gallery()
+    private val phone = Phone()
+    private val maya = "22222222-0000-4000-8000-000000000002"
+    private lateinit var vault: Vault
+
+    @Volatile private var record: Pair<Int, String>? = null
+    private val shares = CopyOnWriteArrayList<JSONObject>()
+    /* As the bytes of a part arrive, or are asked for; what it answers is the store's status. */
+    @Volatile private var onStore: (method: String) -> Int? = { null }
+    private val puts = CopyOnWriteArrayList<String>()
+
+    private class Phone : BackupPhone {
+        @Volatile var state = BackupNow(online = true, costly = false, low = false, asked = false)
+        override fun now() = state
+        override var mobileData = false
+        override var charging = false
+        override var hour = 12
+    }
+
+    private class Gallery : PhotoLibrary {
+        val photos = LinkedHashMap<String, Triple<ByteArray, String, Long>>()
+        val broken = HashSet<String>()
+        var reads = 0
+        override val era = "library-1"
+        override val exact = true
+        override fun whole() = true
+        override fun mark(photo: PhotoRef) = photos[photo.id]?.second
+        override fun open(photo: PhotoRef): ByteArrayInputStream {
+            if (photo.id in broken) throw IOException("the phone can't read it now")
+            reads++
+            return ByteArrayInputStream((photos[photo.id] ?: throw NoSuchPhoto()).first)
+        }
+        /* `day`: when it was taken, the newest having the highest. */
+        fun take(id: String, bytes: ByteArray, day: Int) { photos[id] = Triple(bytes, "1", 1_700_000_000_000L + day * 86_400_000L) }
+        fun take(id: String, text: String, day: Int) = take(id, text.toByteArray(), day)
+        fun listed() = photos.map { (id, its) -> PickedPhoto(PhotoRef(id), "$id.HEIC", "image/heic", its.first.size.toLong(), its.third) }
+    }
+
+    @Before
+    fun signIn() {
+        FamilyFixture.signIn(server, "backup-run-test")
+        freshMirror()
+        Resumable.pause = {}
+        server.extraRoutes = { method, path, _, body ->
+            when {
+                path.takeLast(2) == listOf("documents", "backup") -> if (method == "GET") 200 to JSONObject().put("document", record?.let(::view) ?: JSONObject.NULL)
+                    else if (body.getInt("version") != (record?.first ?: 0)) 409 to JSONObject().put("code", "stale").put("message", "Changed.")
+                    else 200 to JSONObject().put("document", view(((record?.first ?: 0) + 1 to body.getString("envelope")).also { record = it }))
+                method == "GET" && path.size == 4 && path[1] == "nodes" && path[3] in listOf("shares", "links") ->
+                    200 to JSONObject().put(path[3], JSONArray(if (path[3] == "shares" && path[2] == camera) shares.toList() else emptyList<JSONObject>()))
+                path.takeLast(2) == listOf("copies", "check") -> 200 to JSONObject().put("results", JSONArray(body.getJSONArray("items").let { all -> (0 until all.length()).map(all::getJSONObject) }.map {
+                    JSONObject().put("id", it.getString("id")).put("state", if (runCatching { server.node(it.getString("id")) }.isSuccess) "there" else "gone").put("placed", true)
+                }))
+                else -> null
+            }
+        }
+        server.storeStatus = { method, path -> if (method == "PUT") puts += path; onStore(method) }
+        vault = launched()
+        assertEquals(BackupSaved.Saved, vault.backup.choose("Phone") { listOf(place) })
+    }
+
+    /* The app as its next launch finds this phone, what an earlier one left being let go of first. */
+    private fun launched(): Vault = Vault(app, DriveApi(Shared.session(app)!!)).also {
+        Reservations.settleAll(app) { upload, ws -> it.api.abortUpload(upload, ws) }
+        it.listChildren(server.root)
+        it.backup.deviceId = "11111111-0000-4000-8000-000000000001"
+        it.backup.rest = {}
+    }
+
+    @After
+    fun close() {
+        Resumable.pause = Thread::sleep
+        server.close()
+        assertEquals("routes the fake does not serve", emptyList<String>(), server.unknown)
+        assertEquals("copies left on the phone", emptyList<String>(), app.cacheDir.list().orEmpty().filter { it.startsWith("copy-") })
+    }
+
+    private fun view(row: Pair<Int, String>) = JSONObject().put("kind", "backup").put("version", row.first).put("envelope", row.second).put("updatedAt", "")
+    private fun run(at: BackupPlace = place, newer: () -> Boolean = { false }, check: () -> Unit = {}) =
+        BackupRun(vault, gallery, at, phone).run({ gallery.listed() }, newer, check = check)!!
+    private fun BackupRan.standing(where: BackupStands) = photos.filterValues { it == where }.keys.map { it.id }.toSet()
+    /* The folder's files as another device of the account opens them, in the order they were begun. */
+    private fun there(): List<String> {
+        val other = Vault(app, vault.api).also { it.listChildren(server.root) }
+        val names = other.listChildren(camera).associate { it.id to it.name.substringBefore('.') }
+        return server.begins.mapNotNull { names[it.getJSONObject("node").getString("id")] }.distinct()
+    }
+    private fun share() {
+        shares += JSONObject().put("id", "33333333-0000-4000-8000-000000000001").put("role", "viewer").put("keyEpoch", 1).put("createdAt", "2026-12-01T00:00:00.000Z").put("suite", 4)
+            .put("grantee", JSONObject().put("id", maya).put("name", "Maya").put("email", "maya@example.org"))
+        server.audiences[camera] = listOf("person:$maya")
+    }
+
+    /* Fails if a photo is left out, if the oldest go first, or if the next run reads or sends what is there already. */
+    @Test
+    fun aLibraryGoesUpNewestFirstAndOnce() {
+        for (day in 1..60) gallery.take("$day", "photo $day", day)
+        val ran = run()
+        assertEquals(BackupEnds.Through, ran.ends)
+        assertEquals((1..60).map { "$it" }.toSet(), ran.standing(BackupStands.IN_HUSHOS))
+        assertEquals((60 downTo 1).map { "$it" }, there())
+        val (reads, sent) = gallery.reads to puts.size
+        vault = launched()
+        assertEquals(60, run().standing(BackupStands.IN_HUSHOS).size)
+        assertEquals(reads to sent, gallery.reads to puts.size)
+        assertEquals(emptySet<String>(), server.uploadsHeld)
+    }
+
+    /*
+     * A photo is on its way when somebody is let into the folder. Fails if it shows to them before the person said yes, or if
+     * its bytes go a second time after that.
+     */
+    @Test
+    fun nobodySeesWhatIsOnItsWayBeforeAYes() {
+        gallery.take("1", "a photo", 1)
+        onStore = { method -> if (method == "PUT") share(); null }
+        val asks = run().ends as BackupEnds.Asks
+        assertEquals(emptyList<String>(), there())
+        assertEquals("nor on another day", asks::class, run().ends::class)
+        onStore = { null }
+        assertEquals(1, puts.size)
+        vault = launched()
+        assertEquals(BackupSaved.Saved, vault.backup.answer((run().ends as BackupEnds.Asks).question!!))
+        assertEquals(setOf("1"), run().standing(BackupStands.IN_HUSHOS))
+        assertEquals(listOf("1"), there())
+        assertEquals("sent once", 1, puts.size)
+    }
+
+    /* Fails if the app being closed before the last step costs the bytes again, or gives the photo a second file. */
+    @Test
+    fun aRunCutOffBeforeItsEndIsFinishedByTheNext() {
+        gallery.take("1", "a photo", 2)
+        gallery.take("2", "another", 1)
+        var stops = true
+        val inner = server.extraRoutes!!
+        server.extraRoutes = { method, path, query, body -> if (stops && path.last() == "complete-batch") 503 to JSONObject().put("message", "Down.") else inner(method, path, query, body) }
+        assertEquals(BackupEnds.Stopped(BackupStop.LATER), run().ends)
+        vault = launched()
+        assertEquals("kept over a start of the app", 2, server.uploadsHeld.size)
+        stops = false
+        assertEquals(setOf("1", "2"), run().standing(BackupStands.IN_HUSHOS))
+        assertEquals(2, puts.size)
+        assertEquals(2, server.children(camera).size)
+    }
+
+    /* The folder's keys change as a photo is finished, which this phone hasn't heard of. Fails if its bytes go a second time, in this run or in another. */
+    @Test
+    fun keysThatChangeOnTheWayCostNoByte() {
+        gallery.take("1", "a photo", 1)
+        var changed = false
+        val inner = server.extraRoutes!!
+        server.extraRoutes = { method, path, query, body ->
+            if (path.last() == "complete-batch" && !changed) { changed = true; server.rekeyFolderAs(camera) }
+            inner(method, path, query, body)
+        }
+        val ran = run()
+        assertEquals(BackupEnds.Through, ran.ends)
+        assertEquals(setOf("1"), ran.standing(BackupStands.IN_HUSHOS))
+        assertEquals(1, puts.size)
+        assertEquals(1, server.children(camera).size)
+        vault = launched()
+        assertEquals(setOf("1"), run().standing(BackupStands.IN_HUSHOS))
+        assertEquals("the list holds the file it became", 1, puts.size)
+    }
+
+    /* The server fails for one photo as it is finished. Fails if that one goes up a second time beside itself, or is left behind. */
+    @Test
+    fun aPhotoThatWaitsIsNotSentAgain() {
+        for (day in 1..2) gallery.take("$day", "photo $day", day)
+        var fails: String? = null
+        server.refusesInBatch = { id -> if (id in server.uploadsHeld && (fails ?: id.also { fails = it }) == id) "unavailable" else null }
+        val ran = run()
+        assertEquals(listOf(setOf("1"), setOf("2")), listOf(ran.standing(BackupStands.IN_HUSHOS), ran.standing(BackupStands.WAITS)))
+        assertEquals(2 to 2, puts.size to server.begins.size)
+        server.refusesInBatch = { null }
+        assertEquals(setOf("1", "2"), run().standing(BackupStands.IN_HUSHOS))
+        assertEquals(2 to 2, puts.size to server.begins.size)
+    }
+
+    /*
+     * The person signs out while photos are sent, and in again. Fails if the run takes that for a photo's trouble and goes on, or
+     * if the next one loses a photo or has it twice.
+     */
+    @Test
+    fun aRunEndsWithItsSession() {
+        for (day in 1..5) gallery.take("$day", "photo $day", day)
+        var sent = 0
+        onStore = { method -> if (method == "PUT" && ++sent == 2) vault.close(); null }
+        assertThrows(SessionEnded::class.java) { run() }
+        assertEquals("sent on after the end", 2, sent)
+        onStore = { null }
+        vault = launched()
+        assertEquals((1..5).map { "$it" }.toSet(), run().standing(BackupStands.IN_HUSHOS))
+        assertEquals(5, there().size)
+        assertEquals("nothing holds room", emptyList<BackupSent>(), vault.keptBackups())
+    }
+
+    /* Fails if a file goes on over mobile data, if the phone calls that the end, or if room stays held for what was dropped. */
+    @Test
+    fun aRunEndsWithTheWifi() {
+        for (day in 1..3) gallery.take("$day", "photo $day", day)
+        onStore = { method -> if (method == "PUT") phone.state = phone.state.copy(costly = true); null }
+        val ran = run()
+        assertEquals(BackupEnds.Held(BackupHold.COSTLY), ran.ends)
+        assertEquals(1, puts.size)
+        assertEquals(setOf("1", "2", "3"), ran.standing(BackupStands.WAITS))
+        assertEquals("the one that is whole", 1, server.uploadsHeld.size)
+        onStore = { null }
+        val reads = gallery.reads
+        assertEquals(BackupEnds.Held(BackupHold.COSTLY), run().ends)
+        assertEquals("nothing is read for nothing", reads, gallery.reads)
+        phone.mobileData = true
+        assertEquals(3, run().standing(BackupStands.IN_HUSHOS).size)
+        assertEquals(3, puts.size)
+    }
+
+    /*
+     * Files an older app sent say nothing of their contents. A look reads only so much of them, and there may be more. Fails if
+     * the run ends after the first few, if it sends the photos instead, or if a new one waits for them.
+     */
+    @Test
+    fun olderPhotosAreComparedAfterTheNewOnes() {
+        fun large(letter: Char) = ByteArray(33 shl 20) { letter.code.toByte() }
+        for (letter in listOf('a', 'b', 'c')) {
+            server.file(camera, "$letter.HEIC", large(letter), mime = "image/heic")
+            gallery.take("$letter", large(letter), 'd' - letter)
+        }
+        gallery.take("new", "a new one", 4)
+        val newThere = ArrayList<Boolean>()
+        val run = BackupRun(vault, gallery, place, phone)
+        val ran = run.run({ gallery.listed() }, told = { stands ->
+            if (stands.containsValue(BackupStands.COMPARES)) newThere += stands[PhotoRef("new")] == BackupStands.IN_HUSHOS
+        })!!
+        assertEquals(setOf("a", "b", "c", "new"), ran.standing(BackupStands.IN_HUSHOS))
+        assertEquals(listOf("new"), there())
+        assertEquals("the new one is there while an older one is still compared", listOf(true, true), newThere)
+        assertEquals("a photo is read again for its upload alone", 5, gallery.reads)
+    }
+
+    /* Fails if a photo taken while the older ones go up has to wait for them all. */
+    @Test
+    fun aPhotoTakenMeanwhileGoesNext() {
+        for (day in 1..120) gallery.take("$day", "photo $day", day)
+        var came = false
+        run(newer = { if (came) false else { came = true; gallery.take("new", "just taken", 200); true } })
+        assertEquals(50, there().indexOf("new"))
+        assertEquals(121, there().size)
+    }
+
+    /* Fails if one bad photo stops the others, or if one the server won't take is said to be backed up. */
+    @Test
+    fun onePhotoHoldsUpNoOther() {
+        for (day in 1..4) gallery.take("$day", "photo $day", day)
+        gallery.broken += "4"
+        val refused = ArrayList<String>()
+        server.refusesInBatch = { id -> if (refused.isEmpty() || id in refused) "too-large".also { refused += id } else null }
+        val ran = run()
+        assertEquals(BackupEnds.Through, ran.ends)
+        assertEquals(setOf("4"), ran.standing(BackupStands.WAITS))
+        assertEquals(setOf("3"), ran.standing(BackupStands.TOO_LARGE))
+        assertEquals(listOf("2", "1"), there())
+    }
+
+    /*
+     * The store refuses every fourth over a long night, or every one. Fails if the few add up until the run ends with photos left
+     * behind, if a photo is tried a third time and the run finds no end, or if the whole library is read and sealed for a store
+     * that takes nothing.
+     */
+    @Test
+    fun aFewTheStoreRefusesEndNoRun() {
+        for (day in 1..10) gallery.take("$day", "photo $day", day)
+        onStore = { method -> if (method == "PUT" && puts.distinct().indexOf(puts.last()) % 4 == 3) 400 else null }
+        val ran = run()
+        assertEquals(BackupEnds.Through, ran.ends)
+        assertEquals(9 to 1, ran.standing(BackupStands.IN_HUSHOS).size to ran.standing(BackupStands.WAITS).size)
+        assertEquals("two went twice", 12, puts.distinct().size)
+        assertEquals(9, there().size)
+        for (day in 11..20) gallery.take("$day", "photo $day", day)
+        val before = puts.distinct().size
+        onStore = { method -> if (method == "PUT") 400 else null }
+        assertEquals(BackupEnds.Stopped(BackupStop.LATER), run().ends)
+        assertEquals(before + 3, puts.distinct().size)
+    }
+
+    /* Fails if the rest of the library is begun, one batch after another, where there is no room for any of it. */
+    @Test
+    fun aFullDriveEndsTheRun() {
+        for (day in 1..120) gallery.take("$day", "photo $day", day)
+        server.refusesInBatch = { "over-quota" }
+        assertEquals(BackupEnds.Stopped(BackupStop.FULL), run().ends)
+        assertEquals(1, server.requests.count { it.endsWith("begin-batch") })
+    }
+
+    /* Fails if the whole library is read while HushOS doesn't answer, at every run anew. */
+    @Test
+    fun aServerThatIsDownCostsOneLook() {
+        for (day in 1..120) gallery.take("$day", "photo $day", day)
+        val inner = server.extraRoutes!!
+        server.extraRoutes = { method, path, query, body -> if (path.last() == "changes") 503 to JSONObject().put("message", "Down.") else inner(method, path, query, body) }
+        assertEquals(BackupEnds.Stopped(BackupStop.LATER), run().ends)
+        assertTrue("${gallery.reads}", gallery.reads <= 50)
+    }
+
+    /* The person chose another folder while photos waited. Fails if they still turn up in the old one, or hold room there. */
+    @Test
+    fun whatWaitsForAFolderNoLongerChosenIsLetGoOf() {
+        gallery.take("1", "a photo", 1)
+        onStore = { method -> if (method == "PUT") share(); null }
+        run()
+        assertEquals(1, server.uploadsHeld.size)
+        onStore = { null }
+        val other = BackupPlace(server.workspace, server.folder(server.root, "Other"))
+        vault.listChildren(server.root)
+        assertEquals(BackupSaved.Saved, vault.backup.choose("Phone") { listOf(other) })
+        assertEquals(setOf("1"), run(other).standing(BackupStands.IN_HUSHOS))
+        assertEquals(listOf(0, 1), listOf(server.children(camera).size, server.children(other.folder).size))
+        assertEquals(emptySet<String>(), server.uploadsHeld)
+    }
+}

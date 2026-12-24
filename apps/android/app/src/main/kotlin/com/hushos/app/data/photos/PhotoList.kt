@@ -47,6 +47,8 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
             if (said(db, "key") != made) {
                 db.execSQL("UPDATE photos_sent SET print = NULL, owed = NULL")
                 db.delete("photos_read", null, null)
+                // Nor could it tell that a photo waits, which would go a second time beside it. The server lets go of these by itself.
+                db.delete("photos_waiting", null, null)
                 say(db, "key", made)
             }
         }
@@ -151,8 +153,17 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
         db.rawQuery("SELECT print FROM photos_read WHERE version_id = ?", arrayOf(versionId)).use { if (it.moveToFirst()) it.getString(0) else null }
     }
     fun keepRead(versionId: String, print: String) = mirror.photoRows { db ->
+        db.delete("photos_tried", "version_id = ?", arrayOf(versionId))
         db.insertWithOnConflict("photos_read", null, ContentValues().apply { put("version_id", versionId); put("print", print) }, SQLiteDatabase.CONFLICT_REPLACE)
         Unit
+    }
+
+    /* How many readings of this version from HushOS were begun and never came to their end. */
+    fun broken(versionId: String): Int = mirror.photosRead { db ->
+        db.rawQuery("SELECT tries FROM photos_tried WHERE version_id = ?", arrayOf(versionId)).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+    }
+    fun breaks(versionId: String) = mirror.photoRows { db ->
+        db.execSQL("INSERT OR REPLACE INTO photos_tried SELECT ?1, 1 + COALESCE((SELECT tries FROM photos_tried WHERE version_id = ?1), 0)", arrayOf(versionId))
     }
 
     /*
@@ -205,10 +216,11 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
                 node_id TEXT NOT NULL, version_id TEXT NOT NULL, asked_at INTEGER NOT NULL, tried_at INTEGER NOT NULL DEFAULT 0, shared INTEGER NOT NULL,
                 lost TEXT, owed TEXT, PRIMARY KEY (space, folder, photo, role))""",
             "CREATE TABLE IF NOT EXISTS photos_read (version_id TEXT PRIMARY KEY, print TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS photos_tried (version_id TEXT PRIMARY KEY, tries INTEGER NOT NULL)",
             "CREATE TABLE IF NOT EXISTS photos_waiting (upload_id TEXT PRIMARY KEY, record TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS photos_state (name TEXT PRIMARY KEY, value TEXT NOT NULL)",
         )
-        val NAMES = listOf("photos_sent", "photos_read", "photos_waiting", "photos_state")
+        val NAMES = listOf("photos_sent", "photos_read", "photos_tried", "photos_waiting", "photos_state")
 
         fun key(stored: String?): ByteArray? = stored?.let { runCatching { base64urlDecode(it) }.getOrNull() }?.takeIf { it.size == 32 }
     }

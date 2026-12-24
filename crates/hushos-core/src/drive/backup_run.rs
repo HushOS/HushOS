@@ -76,3 +76,26 @@ const READ_AT_ONCE: u64 = 64 << 20;
 pub fn photo_read_fits(already: u64, size: u64) -> bool {
     already == 0 || already.saturating_add(size) <= READ_AT_ONCE
 }
+
+const READ_TRIES: u32 = 3;
+
+/// Whether a file is read from HushOS once more to compare it, after `broken` readings that ended halfway. Each begins at the
+/// file's start, so on a Wi-Fi that comes and goes a long video would be fetched over and over and never be finished: after
+/// three it waits for a night on power, or for Back up now on power. `hour`: the phone's own, 0 to 23.
+///
+/// ```
+/// use hushos_core::photo_read_again;
+///
+/// assert!(photo_read_again(2, false, 12, false));
+/// assert!(!photo_read_again(3, false, 23, false));
+/// assert!(!photo_read_again(3, true, 21, false));
+/// assert!(photo_read_again(3, true, 22, false) && photo_read_again(9, true, 5, false));
+/// assert!(!photo_read_again(3, true, 6, false));
+/// // Somebody who charges by day has a way, too.
+/// assert!(photo_read_again(3, true, 12, true));
+/// assert!(!photo_read_again(3, false, 12, true));
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn photo_read_again(broken: u32, charging: bool, hour: u32, asked: bool) -> bool {
+    broken < READ_TRIES || charging && (asked || !(6..22).contains(&hour))
+}

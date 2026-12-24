@@ -46,7 +46,7 @@ extension OnFakeDrive {
     }
 
     /* The feed's server, which hands back what the store was given as well. */
-    private final class Store: FeedServerProtocol {
+    final class Store: FeedServerProtocol {
         nonisolated(unsafe) static var fetched = 0
         /* What the store answers instead of the file. */
         nonisolated(unsafe) static var instead: (status: Int, bytes: Int)?
@@ -96,6 +96,8 @@ extension OnFakeDrive {
         var whileAsked: () -> Void = {}
         /* Whether the network and the battery let the phone read files from HushOS. */
         var may: () -> Bool = { true }
+        /* Whether a file is read once more, after that many readings that broke off. */
+        var again: (Int) -> Bool = { $0 < 3 }
         var asked: [[String: Any]] = []
 
         var server: FakeDrive { feed.drive }
@@ -148,7 +150,7 @@ extension OnFakeDrive {
         }
 
         func finder(_ at: PhotoTarget? = nil) async throws -> PhotoFinder {
-            try await PhotoFinder(vault, phone, at ?? place, key: key, mayRead: { [self] in may() }) { [self] in clock }
+            try await PhotoFinder(vault, phone, at ?? place, key: key, mayRead: { [self] in may() }, again: { [self] in again($0) }) { [self] in clock }
         }
         func look(_ photo: PhotoRef = one, at: PhotoTarget? = nil, all: Bool = false) async throws -> PhotoFound {
             _ = try await vault.sync()
@@ -182,17 +184,7 @@ extension OnFakeDrive {
 
         /* `id`'s record as this account's other device leaves it. */
         func says(_ id: String, _ attributes: [String: String]) throws {
-            let old = try #require(server.nodes[id])
-            let version = old.metadataVersion + 1
-            let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: server.workspace, nodeId: id, metadataVersion: version), nodeKey: try server.serverKeyForTests(id),
-                                          metadata: NodeMetadata(name: "IMG_1.HEIC", mime: "image/heic", size: nil, modified: nil, attributes: attributes))
-            var node = NodeView(id: old.id, workspaceId: old.workspaceId, parentId: old.parentId, kind: old.kind, keyEpoch: old.keyEpoch, parentKeyEpoch: old.parentKeyEpoch,
-                                keyEnvelope: old.keyEnvelope, metadataVersion: version, metadataEnvelope: base64urlEncode(bytes: sealed), currentVersion: old.currentVersion,
-                                trashedAt: nil, changeSeq: nil, createdAt: nil, updatedAt: nil)
-            node.metadataSigner = server.writer
-            node.metadataSignature = base64urlEncode(bytes: try metadataSign(
-                signingSeed: server.identity.signingSeed, statement: MetadataStatement(workspaceId: server.workspace, nodeId: id, kind: .file, metadataVersion: version), metadataEnvelope: sealed))
-            server.nodes[id] = node
+            try server.says(id, attributes)
             changed(id)
         }
 
@@ -500,6 +492,38 @@ extension OnFakeDrive {
         here.may = { true }
         #expect(try await here.look(two) == .settled(two))
         #expect(try await here.look(three) == .settled(three))
+    }
+
+    /*
+     * A long video on a Wi-Fi that comes and goes. Fails if it is fetched from its beginning for ever, if a restart of the app
+     * forgets the count, if one of the same length behind it is never compared, or if a night doesn't finish it.
+     */
+    @Test func aFileThatBrokeOffThreeTimesIsLeftForTheNight() async throws {
+        let here = try await Here()
+        let two = PhotoRef(id: "2")
+        let (video, other) = (String(repeating: "q", count: 9_000_000), String(repeating: "r", count: 9_000_000))
+        let first = try await here.send(Data(video.utf8))
+        try here.says(first.id, [:])
+        here.phone.take("1", video, "7")
+        let before = Store.fetched
+        for time in 1 ... 3 {
+            // As the phone loses its Wi-Fi after the first piece.
+            here.may = { Store.fetched < before + time }
+            #expect(try await here.look() == .compares(Self.one))
+            #expect(Store.fetched == before + time)
+            try await here.launch()
+        }
+        here.may = { true }
+        #expect(try await here.look() == .compares(Self.one))
+        #expect(Store.fetched == before + 3)
+        here.phone.take("2", other, "7")
+        let second = try await here.send(Data(other.utf8))
+        try here.says(second.id, [:])
+        #expect(try await here.look(two) == .settled(two))
+        #expect(try here.list().photo(two, at: here.place)?.copy.id == second.id)
+        here.again = { _ in true }
+        #expect(try await here.look() == .settled(Self.one))
+        #expect(try here.list().photoBroken(first.versionId) == 0, "and the count is over")
     }
 
     /*
@@ -1086,4 +1110,21 @@ extension OnFakeDrive {
         #expect(try left.photo(Self.one, at: here.place) == nil)
     }
 }
+}
+
+extension FakeDrive {
+    /* `id`'s record as this account's other device leaves it. */
+    func says(_ id: String, _ attributes: [String: String]) throws {
+        let old = try #require(nodes[id])
+        let version = old.metadataVersion + 1
+        let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: workspace, nodeId: id, metadataVersion: version), nodeKey: try serverKeyForTests(id),
+                                      metadata: NodeMetadata(name: "IMG_1.HEIC", mime: "image/heic", size: nil, modified: nil, attributes: attributes))
+        var node = NodeView(id: old.id, workspaceId: old.workspaceId, parentId: old.parentId, kind: old.kind, keyEpoch: old.keyEpoch, parentKeyEpoch: old.parentKeyEpoch,
+                            keyEnvelope: old.keyEnvelope, metadataVersion: version, metadataEnvelope: base64urlEncode(bytes: sealed), currentVersion: old.currentVersion,
+                            trashedAt: nil, changeSeq: nil, createdAt: nil, updatedAt: nil)
+        node.metadataSigner = writer
+        node.metadataSignature = base64urlEncode(bytes: try metadataSign(
+            signingSeed: identity.signingSeed, statement: MetadataStatement(workspaceId: workspace, nodeId: id, kind: .file, metadataVersion: version), metadataEnvelope: sealed))
+        nodes[id] = node
+    }
 }
