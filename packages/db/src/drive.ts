@@ -2915,6 +2915,7 @@ async function beginUploadOnce(input: UploadBegin) {
                 expiresAt: input.expiresAt,
                 status: 'open',
                 audience: input.audience ?? null,
+                begunBy: input.audience ? input.userId : null,
                 ...(move && {
                     moveWorkspaceId: move.workspaceId,
                     moveNodeId: move.nodeId,
@@ -2954,6 +2955,7 @@ const uploadColumns = {
     expectedParentId: driveUploads.expectedParentId,
     editSessionId: driveUploads.editSessionId,
     editedBy: driveUploads.editedBy,
+    begunBy: driveUploads.begunBy,
     amendsVersionId: driveUploads.amendsVersionId,
     newNode: driveUploads.newNode,
     multipartId: driveUploads.multipartId,
@@ -3051,7 +3053,8 @@ export type CompletedName = {
  * Step one of complete: open -> completing. A repeat while completing is allowed (a retry).
  * With the writer named, a group area re-checks under the area's lock that they may still
  * write there; the area row first, as finishCompleting takes it, then the upload.
- * And what the upload came to is told only to someone who may still write its file.
+ * And what the upload came to is told only to someone who may still write its file, or began it
+ * (hadLanded).
  *
  * `name` is the file's name record sealed again now that all its bytes were read. Only whoever
  * began the upload may send one, and only the first request's counts: a repeat's is ignored, as
@@ -3080,7 +3083,10 @@ export async function startCompleting(
             .for('update', { of: driveUploads });
         if (!upload) return { status: 'not-found' as const };
         const landed = upload.status === 'completed' ? await nodeOf(tx, upload.nodeId) : null;
-        const asks = writer ? await standing(tx, writer, await walk(tx, upload.nodeId)) : null;
+        const chain = writer ? await walk(tx, upload.nodeId) : null;
+        if (hadLanded(upload, chain, writer, audience))
+            return { status: 'completed' as const, node: null, shareId: null };
+        const asks = writer ? await standing(tx, writer, chain) : null;
         if (asks?.refused) return { status: asks.refused };
         if (upload.status === 'completed')
             return {
@@ -3177,6 +3183,23 @@ async function uploaderOf(tx: Tx, versionId: string) {
         .where(eq(fileVersions.id, versionId));
     return version?.signerId ?? null;
 }
+
+/*
+ * An upload that became a file, and the file (or a folder it was in) was deleted for good since. Its
+ * own beginner is told that it had landed, when the answer to its completion was lost: "not found"
+ * would have a phone send again what was deleted on purpose. Only in answer to a request with an
+ * audience, whose upload ends with nobody watching, and to nobody else: `standing` refuses them.
+ */
+const hadLanded = (
+    upload: { status: string; begunBy: string | null },
+    chain: Walk | null,
+    writer: string | undefined,
+    audience: Buffer | undefined,
+) =>
+    audience !== undefined &&
+    upload.status === 'completed' &&
+    chain?.purged === true &&
+    upload.begunBy === writer;
 
 /*
  * Whether `userId` may write this node now, asked in the transaction that publishes on it or
@@ -3863,6 +3886,8 @@ async function attachUploadOnce(
         const row = upload as UploadRow;
         // The version will be the attaching account's, and so is the answer: as completion asks.
         const chain = await walk(tx, row.nodeId);
+        if (hadLanded(row, chain, writer, input.audience))
+            return { status: 'completed' as const, node: null, shareId: null };
         const { refused, shareId } = await standing(tx, input.userId, chain);
         if (refused) return { status: refused };
         // A move's source goes with the copy's publish, in this transaction (finishCompleting).
