@@ -2,10 +2,15 @@ package com.hushos.app.data.families
 
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
+import com.hushos.app.data.KeptShelf
 import com.hushos.app.data.LiveVaults
 import com.hushos.app.data.PastShelf
 import com.hushos.app.data.ReplacedShelf
+import com.hushos.app.data.Wrapped
 import com.hushos.app.data.batchedBy
+import com.hushos.app.data.movedBy
+import com.hushos.app.data.renamedBy
+import com.hushos.app.data.trust.TrustUnavailable
 import com.hushos.app.data.vault.KeptLooks
 import com.hushos.app.data.vault.RestoredItem
 import com.hushos.app.data.vault.checkKept
@@ -16,10 +21,12 @@ import com.hushos.core.Integrity
 import com.hushos.core.Listed
 import com.hushos.core.base64urlEncode
 import com.hushos.core.historyKeyId
+import com.hushos.core.randomBytes
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -130,11 +137,196 @@ class FamilyPastKeysTest {
         assertEquals(1, server.repairs.size)
     }
 
+    /*
+     * An earlier version nothing opens: a member's phone sends the file with it, is refused, and leaves it to a manager's, whose
+     * phone ends the change with the version taken along. Fails if the member is told to update the app, or if nobody is asked to look.
+     */
+    @Test
+    fun whatAMembersPhoneCantOpenIsLeftToAManagers() {
+        val old = server.node(deep).version!!
+        server.newVersion(deep, "second".toByteArray())
+        past.names.remove(old.id)
+        old.contentKeyEnvelope = base64urlEncode(randomBytes(84u))
+        server.shelf = KeptShelf()
+        phone = open()
+        family.replaceKeys()
+        val target = (phone.sync.sync(family.summary) as FamilyState.Accepted).view.areas.single().walkTarget()!!
+        server.holds = { false }
+        val stopped = runCatching { phone.sync.walk(family.groupId, target) }.exceptionOrNull()
+        assertTrue("$stopped", stopped is WalkStopped)
+        assertTrue(server.rotationBatches.any { deep in it } && server.looks.any { deep in it })
+        assertTrue(past.rings.isEmpty() && server.freezes.isEmpty())
+        assertEquals(0u, phone.vault.areaLedger.rotateDropAll(family.workspaceId))
+        server.holds = { true }
+        phone = open()
+        assertEquals(WalkEnd.WALKED, phone.sync.walk(family.groupId, target))
+        assertTrue(old.unopened)
+        assertEquals(server.node(sub).keyEpoch, server.node(deep).keyEpoch)
+    }
+
+    /* What was sent of a past nobody can read as one: the file waits, with the key it had. Fails if it is sent without its past. */
+    @Test
+    fun aPastThatCantBeReadKeepsTheFileWaiting() {
+        val old = server.node(deep).version!!
+        server.newVersion(deep, "second".toByteArray())
+        val had = server.node(deep).keyEpoch
+        past.names[old.id] = "x" to had
+        phone = open()
+        assertTrue(runCatching { changeKeys() }.isFailure)
+        assertEquals(had, server.node(deep).keyEpoch)
+        assertTrue(server.rotationBatches.isNotEmpty() && server.rotationBatches.none { deep in it })
+    }
+
+    /*
+     * The server doesn't take the list made anew, with the file as it was: its keys change without it, and what waits is there for the
+     * next look. Fails if the same is sent again and again.
+     */
+    @Test
+    fun aListThatIsntTakenHoldsNoChangeUp() {
+        server.newVersion(deep, "second".toByteArray())
+        val ended = base64urlEncode(historyKeyId(server.keyOf(deep)))
+        server.batchedBy(family.creator, deep)
+        past.closedUnsigned(server.node(deep), ended, family.creator.id, base64urlEncode(historyKeyId(server.keyOf(deep))))
+        val had = server.node(deep).keyEpoch
+        phone = open()
+        server.refusesBack = "stale"
+        assertEquals(emptyList<RestoredItem>(), look())
+        assertEquals(1, server.refusedBack.get())
+        assertTrue(server.node(deep).keyEpoch != had && !shelf.isEmpty)
+        server.refusesBack = null
+        assertEquals(listOf(RestoredItem(family.workspaceId, deep, family.creator.id)), look())
+        assertTrue(shelf.isEmpty)
+    }
+
+    /*
+     * In the change that runs, a member's device gave the folder a key that opens for nobody and the file one under it, and ended the
+     * file's own: the file gets another from the key it had then, and that key ends anew, under this phone's list. Fails if the
+     * change doesn't say that it goes from before: the list of that batch would stay.
+     */
+    @Test
+    fun aFileGivenAnotherKeyEndsTheOneBeforeAnew() {
+        val old = server.node(deep).version!!
+        server.newVersion(deep, "second".toByteArray())
+        val ended = base64urlEncode(historyKeyId(server.keyOf(deep)))
+        // Not reached by that device: what says that the folder's key opens for nobody.
+        server.file(sub, "Old.txt", first)
+        server.shelf = KeptShelf()
+        phone = open()
+        family.replaceKeys()
+        server.epochsPast(server.node(family.rootId).keyEpoch)
+        for (id in listOf(sub, deep)) server.rekeyedElsewhere(family.rootId, id, member = true)
+        past.closedUnsigned(server.node(deep), ended, family.creator.id, base64urlEncode(historyKeyId(server.keyOf(deep))))
+        server.node(sub).keyEnvelope = base64urlEncode(randomBytes(72u))
+        server.touch(sub)
+        val target = (phone.sync.sync(family.summary) as FamilyState.Accepted).view.areas.single().walkTarget()!!
+        assertEquals(WalkEnd.WALKED, phone.sync.walk(family.groupId, target))
+        assertTrue(server.freezes.isEmpty() && past.rings.last().getBoolean("fromBefore"))
+        assertEquals(family.member.id.lowercase(), past.entries.getValue(deep).getValue(ended).signer)
+        val read = firstStillReads(old.id)
+        assertEquals(Listed.LISTED to true, read.listed to read.confirmed)
+    }
+
+    /*
+     * A version an earlier change sealed again, whose key has ended since: its record is checked at the epoch it was sealed at. Fails if
+     * that epoch isn't passed on: the version's writer would be lost.
+     */
+    @Test
+    fun aVersionSealedAgainBeforeItsKeyEndedKeepsItsWriter() {
+        val old = server.node(deep).version!!
+        // Another key was put in the place of the file's own: this phone gives it a new one, on a server that keeps no past keys yet.
+        server.past = null
+        val kept = KeptShelf().also { server.shelf = it }
+        server.movedBy(family.creator.id, deep, sub, Wrapped.Garbage)
+        look(kept = true)
+        assertTrue(kept.isEmpty && old.rekey != null)
+        server.past = past
+        past.names[old.id] = base64urlEncode(historyKeyId(server.keyOf(deep))) to server.node(deep).keyEpoch
+        server.newVersion(deep, "second".toByteArray())
+        phone = open()
+        changeKeys()
+        val read = firstStillReads(old.id)
+        assertEquals(Listed.LISTED to true, read.listed to read.confirmed)
+        assertEquals(Integrity.VERIFIED, read.restoreAs)
+    }
+
+    /*
+     * A key closed by somebody whose keys this phone wasn't told: the member list names them, and what the server says of who they are
+     * has no keys. Nothing is written, restored, or asked for again until they are known; then their list is judged. Fails if they are
+     * taken for nobody, if the look runs again and again meanwhile, or if knowing them doesn't bring it back.
+     */
+    @Test
+    fun aKeyClosedBySomebodyNotKnownYetWaitsForThem() {
+        val old = server.node(deep).version!!
+        server.newVersion(deep, "second".toByteArray())
+        val ended = base64urlEncode(historyKeyId(server.keyOf(deep)))
+        val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
+        server.batchedBy(ada, deep)
+        past.closedUnsigned(server.node(deep), ended, ada.id, base64urlEncode(historyKeyId(server.keyOf(deep))))
+        val routes = server.extraRoutes!!
+        server.extraRoutes = { method, segments, query, body ->
+            routes(method, segments, query, body).also { answer ->
+                if (method == "GET" && segments.lastOrNull() == "identities" && answer != null) answer.second.getJSONArray("identities").let { rows ->
+                    for (at in 0 until rows.length()) rows.getJSONObject(at).let { if (it.getString("userId").equals(ada.id, ignoreCase = true)) it.remove("identity") }
+                }
+            }
+        }
+        phone = open()
+        assertEquals(emptyList<RestoredItem>(), look())
+        val pages = shelf.asked.count { it == "page" }
+        assertEquals(1, pages)
+        assertEquals(emptyList<RestoredItem>(), look())
+        assertEquals(pages, shelf.asked.count { it == "page" })
+        assertTrue(server.repairs.isEmpty() && !shelf.isEmpty)
+        val from = phone.vault.versions(phone.file()).single { it.id == old.id }
+        assertThrows(TrustUnavailable::class.java) { phone.vault.restoreVersion(from, family.workspaceId, deep) }
+        assertTrue(server.restores.isEmpty())
+
+        server.extraRoutes = routes
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        assertEquals(listOf(RestoredItem(family.workspaceId, deep, ada.id)), look())
+        assertTrue(shelf.isEmpty)
+    }
+
+    /*
+     * Somebody is let in while this phone's walk runs, and has closed a key of a file still to come: the walk goes by the member list
+     * as it is at that batch. Fails if who may close a key is said once for the whole walk: the key would go on without its entry.
+     */
+    @Test
+    fun aWalkGoesByWhoIsAMemberWhenItGetsThere() {
+        val old = server.node(deep).version!!
+        val ended = base64urlEncode(historyKeyId(server.keyOf(deep)))
+        val above = server.file(family.rootId, "Above.txt", first)
+        server.newVersion(above, "second".toByteArray())
+        // Another key was put in the place of the file's own, and it was saved since: what is kept has the one that ended.
+        server.shelf = KeptShelf()
+        server.movedBy(family.creator.id, deep, sub, Wrapped.Swapped(randomBytes(32u)))
+        server.renamedBy(family.creator.id, deep, "Packing.txt")
+        server.newVersion(deep, "second".toByteArray())
+        val ada = server.another("ada@example.org", "Ada Lovelace")
+        past.closedUnsigned(server.node(deep), ended, ada.id, base64urlEncode(historyKeyId(server.keyOf(deep))))
+        phone = open()
+        family.replaceKeys()
+        val view = (phone.sync.sync(family.summary) as FamilyState.Accepted).view
+        server.rotationBatch = 1
+        var letIn = false
+        val end = phone.sync.walk(family.groupId, view.areas.single().walkTarget()!!, progress = {
+            if (!letIn && server.rotationBatches.any { above in it }) {
+                letIn = true
+                assertTrue(server.rotationBatches.none { deep in it })
+                family.samLetsIn(ada)
+                assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+            }
+        })
+        assertEquals(WalkEnd.WALKED, end)
+        assertNotNull(past.entries.getValue(deep).getValue(ended).envelope)
+        assertEquals(old.id, server.node(deep).versions.last().id)
+    }
+
     private var clock = 1_800_000_000_000L
-    private fun look(): List<RestoredItem> {
+    private fun look(kept: Boolean = false): List<RestoredItem> {
         clock += KeptLooks.LONG_REST
         phone.vault.keptNow = { clock }
-        phone.vault.heardKept(family.workspaceId, false, server.head, !shelf.isEmpty)
+        phone.vault.heardKept(family.workspaceId, kept, server.head, !shelf.isEmpty)
         return ArrayList<RestoredItem>().also { restored -> for (ws in phone.vault.keptToCheck()) phone.vault.checkKept(ws, restored::add) }
     }
 }

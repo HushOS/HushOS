@@ -468,7 +468,7 @@ final class FakeDrive: @unchecked Sendable {
             if version.unopened == true { row["unopened"] = true }
             entry["versions"] = [row]
         }
-        if let past = past?.history(node.id) {
+        if let past = past?.history(node.id, before: node.prevKeyEpoch) {
             entry["history"] = past.work
             entry["versions"] = (entry["versions"] as? [Any] ?? []) + (try past.unnamed.map { version -> Any in
                 var row = try json(version) as? [String: Any] ?? [:]
@@ -1053,9 +1053,15 @@ final class FakeDrive: @unchecked Sendable {
         return reply
     }
 
+    /* A server that keeps past keys gives the work of a key change only to an app that says it knows them. */
+    private static var tooOld: (Int, Any) { (426, ["code": "unsupported", "message": "Update HushOS to finish this."]) }
+    private func saysPastKeys(_ request: URLRequest) -> Bool {
+        URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "pastKeys" && $0.value == "1" } == true
+    }
+
     /* As packages/db restoreAsNew: the same stored bytes, under the record sent. */
     private func restoreAsNew(_ body: Data?) throws -> (Int, Any) {
-        guard let past, past.restoresAsNew else { return Self.unserved }
+        guard let past, past.served else { return Self.unserved }
         guard let file = ((try JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any])?["files"] as? [[String: Any]])?.first,
               let id = file["nodeId"] as? String, let old = nodes[id], let versionId = file["versionId"] as? String else { return (400, ["message": "Bad restore"]) }
         past.restores.append(file)
@@ -1149,17 +1155,19 @@ final class FakeDrive: @unchecked Sendable {
             nodes[id] = shelf == nil ? now : now.placed(now.parentId, parentKeyEpoch: now.parentKeyEpoch, keyEnvelope: now.keyEnvelope, changeSeq: bump(old))
             return (200, ["node": try json(nodes[id]!)])
         case ("GET", ["history"]):
-            guard let past else { return Self.unserved }
+            guard let past, past.served else { return Self.unserved }
             guard let node = nodes[id] else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
             let after = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "after" }?.value
             return (200, try past.page(node, after: after, json: json))
         case ("GET", ["versions"]):
             // As packages/db's listVersions: there until it is purged, in the trash or not.
             guard let node = nodes[id] else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
-            guard shelf != nil, let version = node.currentVersion else { return (200, ["versions": [Any]()]) }
-            var row = try json(version) as? [String: Any] ?? [:]
-            (row["current"], row["createdAt"]) = (true, "2026-12-01T00:00:00.000Z")
-            return (200, ["versions": [row]])
+            guard shelf != nil || past != nil, let current = node.currentVersion else { return (200, ["versions": [Any]()]) }
+            return (200, ["versions": try ([current] + (past?.earlier[id] ?? [])).map { version -> [String: Any] in
+                var row = try json(version) as? [String: Any] ?? [:]
+                (row["current"], row["createdAt"]) = (version.id == current.id, "2026-12-01T00:00:00.000Z")
+                return row
+            }])
         case ("POST", ["parent"]):
             // A move: the node takes its new parent and envelope, unless the test made moves fail.
             if failMoves { return (409, ["message": "Not now"]) }
@@ -1226,6 +1234,9 @@ final class FakeDrive: @unchecked Sendable {
             target = running[id] ?? (nodes[id]?.keyEpoch ?? 1) + 1
             running[id] = target
             return (200, ["rotation": ["nodeId": id, "targetEpoch": target]])
+        case (_, ["rotation", "work"]) where past != nil && !saysPastKeys(request),
+             (_, ["rotation", "items"]) where past != nil && !saysPastKeys(request):
+            return Self.tooOld
         case ("GET", ["rotation", "work"]):
             // What was set aside, and what is in it, is no work of a change that wasn't started for it.
             let thawed = thawing.contains(id) ? id : nil
@@ -1295,7 +1306,7 @@ final class FakeDrive: @unchecked Sendable {
                 }
                 let rotated = wire["rotated"] as? [String: Any]
                 // A file with past keys only from an app that says it knows them.
-                if rotated != nil, let past, past.history(nodeId) != nil,
+                if rotated != nil, let past, past.history(nodeId, before: nil) != nil,
                    request.url?.query?.contains("pastKeys=1") != true || rotated?["ring"] == nil {
                     results.append(["id": nodeId, "status": "unsupported"])
                     continue
@@ -1352,7 +1363,7 @@ final class FakeDrive: @unchecked Sendable {
                     }
                 }
                 // Its past goes with its key.
-                if let rotated, let refused = past?.take(old, rotated["ring"] as? [String: Any], fresh: target, by: session.userId) {
+                if let rotated, let refused = past?.take(old, rotated["ring"] as? [String: Any], fresh: target, by: session.userId, holder: holds) {
                     results.append(["id": nodeId, "status": refused])
                     continue
                 }

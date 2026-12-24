@@ -280,6 +280,21 @@ extension FamilyServer {
         }
     }
 
+    /* The creator lets `person` in on their own: the member list names them, and the server says who they are. */
+    func creatorLetsIn(_ person: FamilyPerson, email: String, name: String) throws {
+        let f = family
+        try lock.withLock {
+            manage.people[email] = (person, name)
+            let accepted = try creatorChain()
+            chain += [try onLargeStackNow {
+                let roster = accepted.roster()
+                return try rosterSign(roster: try rosterNext(chain: accepted, members: roster.members + [person.entry([], since: roster.rosterVersion + 1)],
+                                                             signerUserId: f.creator.userId, areaKeys: nil, retireAreas: nil, format: nil),
+                                      groupSeed: f.groupSeed, signer: f.creator.keys)
+            }]
+        }
+    }
+
     /* The creator changes the member list on their own (a roster that only re-signs it): another manager's win. */
     func creatorChangesTheList() throws {
         let f = family

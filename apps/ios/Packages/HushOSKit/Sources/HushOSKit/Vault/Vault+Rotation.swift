@@ -805,8 +805,6 @@ extension Vault {
             var leftOut: [String: [String]] = [:]
             // The nodes of this batch given a key made here, not only wrapped again.
             var sealedAfresh: Set<String> = []
-            // Those a past key of which couldn't be opened here, or the key of an earlier version found.
-            var missing: Set<String> = []
             var sending = false
             var applied = 0
             do {
@@ -995,7 +993,6 @@ extension Vault {
                     }
                     guard let ring else { continue }
                     rotated["ring"] = ring.wire
-                    if !pastKeysWhole(ring: ring) { missing.insert(node.id.lowercased()) }
                 }
                 wire["keyEnvelope"] = base64urlEncode(bytes: envelope)
                 if opens.hold { rotated["hold"] = true }
@@ -1018,7 +1015,7 @@ extension Vault {
                 for part in try rotationParts(workspaceId: ws, nodes: batch, limit: rotationPartBytes) {
                     let ids = part.compactMap { $0["id"] as? String }
                     let results = try await api.rotateNodes(workspaceId: ws, nodeId: rootId, nodes: part)
-                    look.answered(results, of: ready, missing: missing)
+                    look.answered(results, of: ready)
                     let kept = Set(results.filter { $0.status == "ok" || $0.status == "already" }.map(\.id))
                     applied += kept.count
                     outcome.rotated += kept.count

@@ -117,9 +117,10 @@ class PastKeysTest {
         val old = version(0).id
         val before = version(0).contentKeyEnvelope
         server.newVersion(f, second)
-        past.names.remove(old)
+        val name = past.names.remove(old)!!
         vault = phone()
         changeKeys()
+        assertEquals(name, past.names[old])
         assertEquals(before, server.node(f).versions.single { it.id == old }.contentKeyEnvelope)
         val fresh = phone()
         assertArrayEquals(first, bytes(fresh, old))
@@ -161,7 +162,7 @@ class PastKeysTest {
         vault = phone()
         runCatching { changeKeys() }
         assertEquals(had, server.node(f).keyEpoch)
-        assertTrue(past.rings.isEmpty())
+        assertTrue(server.rotationBatches.isNotEmpty() && server.rotationBatches.none { f in it })
     }
 
     /* A new version and a copy say which key they are under. Fails if either leaves its name out: the next key change would have to look for it. */
@@ -227,6 +228,9 @@ class PastKeysTest {
         val refused = assertThrows(ApiError::class.java) { vault.restoreVersion(from, f) }
         assertTrue(refused.held)
         assertEquals(3, server.restores.size)
+        server.restoreRefusals.add("trashed" to "This item is in the Trash.")
+        assertEquals("trashed", assertThrows(ApiError::class.java) { vault.restoreVersion(from, f) }.code)
+        assertEquals(4, server.restores.size)
     }
 
     /* Somebody saved while the person looked at the list: their version isn't put aside unseen. Fails if the second try takes whatever is current by then. */
@@ -280,6 +284,41 @@ class PastKeysTest {
         assertEquals(Listed.UNLISTED to false, read.listed to read.confirmed)
         assertArrayEquals(first, bytes(fresh, old))
         assertEquals(Integrity.RESEALED, read.restoreAs)
+    }
+
+    /*
+     * The list that closed the key isn't signed by this account, in its own drive, where every key it ever had is known here: the
+     * version is on no list. Fails if it is read as one that may turn out signed yet, and can't be restored at all.
+     */
+    @Test
+    fun aListThisAccountDidntSignIsNone() {
+        val old = version(0).id
+        server.newVersion(f, second)
+        vault = phone()
+        changeKeys()
+        past.entries.getValue(f).values.single().signature = base64urlEncode(ByteArray(64) { 7 })
+        val fresh = phone()
+        val read = fresh.read(fresh.versions(fresh.file()).filter { it.id == old }, fresh.file()).single()
+        assertEquals(Listed.UNLISTED to Integrity.RESEALED, read.listed to read.restoreAs)
+    }
+
+    /*
+     * Somebody's move gave the file another key at the same epoch: this phone, which holds the one from before, makes nothing under
+     * that. Fails if the key held is taken for the row's: nobody could open the version.
+     */
+    @Test
+    fun aRestoreGoesUnderTheKeyOfTheRowItNames() {
+        val old = version(0).id
+        server.newVersion(f, second)
+        vault = phone()
+        val from = vault.versions(vault.file()).single { it.id == old }
+        server.shelf = KeptShelf()
+        server.movedBy(carol, f, plans, Wrapped.Swapped(randomBytes(32u)))
+        val present = server.node(f).version!!.id
+        repeat(2) { assertThrows(Exception::class.java) { vault.restoreVersion(from, f) } }
+        assertEquals(present, server.node(f).version!!.id)
+        // Told of the row it had, the server takes nothing: that it was sent at all is fine.
+        assertTrue(server.restores.none { it.getString("keyEnvelope") == server.node(f).keyEnvelope })
     }
 
     // The list.

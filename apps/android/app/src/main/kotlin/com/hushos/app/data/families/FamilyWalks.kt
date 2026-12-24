@@ -472,7 +472,7 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
                     // One that was to go back goes on without: sent so again, it would be refused again.
                     val without = look.walk.backRefused(outcomes.filter { it.second != "ok" && it.second != "already" }.mapNotNull { goingBack[it.first] }).toSet()
                     if (outcomes.any { it.second == "bad-signature" && it.first !in without }) throw ApiError(400, "This wasn’t signed by your keys. Sign in again and retry.")
-                    look.answered(outcomes.filter { it.first in missing || it.first !in without }, sending, missing)
+                    look.answered(outcomes.filter { it.first !in without }, sending, missing)
                     outcomes.filter { it.second == "ok" || it.second == "already" }.forEach { kept.add(it.first) }
                 }
                 look.walk.landed(kept.toList())

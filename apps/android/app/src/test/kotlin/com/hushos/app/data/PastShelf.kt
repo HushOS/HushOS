@@ -15,6 +15,8 @@ class PastShelf {
     class Entry(val keyId: String, var envelope: String?, var keyEpoch: Long, var listed: ByteArray, signer: String, var signature: String) {
         var signer = signer.lowercase()
             set(id) { field = id.lowercase() }
+        /* The epoch of the key the change that made it gave the file. */
+        val made = keyEpoch
     }
     /* By version: the name of its key and that key's epoch. None for one saved by an app that didn't say. */
     val names = HashMap<String, Pair<String, Long>>()
@@ -34,27 +36,44 @@ class PastShelf {
         val own = entries[node.id].orEmpty()
         if (earlier.isEmpty() && own.isEmpty()) return null
         val unnamed = earlier.filter { names[it.id] == null }
-        val open = earlier.mapNotNull { names[it.id]?.first }.distinct().filter { it !in own }.map { keyId ->
-            val listed = listOf(under(node, keyId))
-            JSONObject().put("keyId", keyId).put("count", listed.size / 32).put("digest", digest(listed))
-                .put("listed", if (unnamed.isEmpty()) JSONObject.NULL else base64urlEncode(listed))
+        fun of(own: Map<String, Entry>): JSONObject {
+            val open = earlier.mapNotNull { names[it.id]?.first }.distinct().filter { it !in own }.map { keyId ->
+                val listed = listOf(under(node, keyId))
+                JSONObject().put("keyId", keyId).put("count", listed.size / 32).put("digest", digest(listed))
+                    .put("listed", if (unnamed.isEmpty()) JSONObject.NULL else base64urlEncode(listed))
+            }
+            return JSONObject().put("entries", JSONArray(own.values.map { entry ->
+                val of = under(node, entry.keyId).firstOrNull()?.let { names[it.id]?.second }
+                JSONObject().put("keyId", entry.keyId).put("keyEnvelope", entry.envelope ?: JSONObject.NULL).put("keyEpoch", entry.keyEpoch).put("ofEpoch", of ?: JSONObject.NULL)
+                    .put("closed", if (entry.envelope != null) JSONObject.NULL else JSONObject().put("listed", base64urlEncode(entry.listed)).put("signerId", entry.signer)
+                        .put("signerKeyVersion", 1).put("signature", entry.signature))
+            })).put("open", JSONArray(open))
         }
-        return JSONObject().put("entries", JSONArray(own.values.map { entry ->
-            val of = under(node, entry.keyId).firstOrNull()?.let { names[it.id]?.second }
-            JSONObject().put("keyId", entry.keyId).put("keyEnvelope", entry.envelope ?: JSONObject.NULL).put("keyEpoch", entry.keyEpoch).put("ofEpoch", of ?: JSONObject.NULL)
-                .put("closed", if (entry.envelope != null) JSONObject.NULL else JSONObject().put("listed", base64urlEncode(entry.listed)).put("signerId", entry.signer)
-                    .put("signerKeyVersion", 1).put("signature", entry.signature))
-        })).put("open", JSONArray(open)).put("unnamed", JSONArray(unnamed.map { it.id }))
+        val work = of(own).put("unnamed", JSONArray(unnamed.map { it.id }))
+        // Of a file the running change gave a key already: what it had then. No test seals one of those entries again meanwhile.
+        node.previous?.let { (_, epoch) -> work.put("before", of(own.filterValues { it.made <= epoch }).put("keyEpoch", epoch)) }
+        return work
     }
 
-    /* What a batch says of a file's past, taken: null, or why not. `fresh`: the epoch of the key it gives the file. */
-    fun take(node: FakeDrive.Node, ring: JSONObject?, fresh: Long, by: String): String? {
+    /* Whether a batch signs a list in the place of one that is there: what a comparison found. */
+    fun putsBack(node: FakeDrive.Node, ring: JSONObject?): Boolean = ring != null && !ring.optBoolean("fromBefore") &&
+        ring.getJSONArray("closes").let { all -> (0 until all.length()).any { all.getJSONObject(it).getString("keyId") in entries[node.id].orEmpty() } }
+
+    /* What a batch says of a file's past, taken: null, or why not. `fresh`: the epoch of the key it gives the file; `holder`: whether `by` manages the drive. */
+    fun take(node: FakeDrive.Node, ring: JSONObject?, fresh: Long, by: String, holder: Boolean): String? {
         val work = history(node) ?: return null
         if (ring == null) return "unsupported"
         fun all(name: String) = ring.getJSONArray(name).let { rows -> (0 until rows.length()).map(rows::getJSONObject) }
+        val own = entries.getOrPut(node.id) { LinkedHashMap() }
+        // As planRing (packages/db/src/history.ts): only a manager's device leaves a key or a version unopened, or opens what was left so.
+        fun leftBefore(keyId: String) = own[keyId]?.let { it.envelope == null || it.keyEpoch != node.keyEpoch } == true
+        val versions = node.versions.associateBy { it.id }
+        if (!holder && (all("entries").any { it.isNull("keyEnvelope") != leftBefore(it.getString("keyId")) } ||
+                all("named").any { it.isNull("key") && !versions.getValue(it.getString("versionId")).unopened })) return "unsupported"
+        // From the key before the running change: what it has made of the file's past since is made anew.
+        if (ring.optBoolean("fromBefore")) node.previous!!.second.let { before -> own.values.removeIf { it.made > before } }
         for (named in all("named")) named.optJSONObject("key")?.let { names[named.getString("versionId")] = it.getString("id") to it.getLong("epoch") }
         val envelopes = all("entries").associate { it.getString("keyId") to if (it.isNull("keyEnvelope")) null else it.getString("keyEnvelope") }
-        val own = entries.getOrPut(node.id) { LinkedHashMap() }
         val closes = all("closes").associate { it.getString("keyId") to it.getString("signature") }
         val ended = earlier(node).mapNotNull { names[it.id]?.first }.distinct().filter { it !in own }
         // Every key a version is under has its entry from now on, and one that had none its list.
@@ -63,6 +82,7 @@ class PastShelf {
         for (keyId in closes.keys - ended.toSet()) own.getValue(keyId).let { it.listed = listOf(under(node, keyId)); it.signer = by; it.signature = closes.getValue(keyId) }
         for (keyId in ended) own[keyId] = Entry(keyId, null, fresh, listOf(under(node, keyId)), by, closes.getValue(keyId))
         for ((keyId, envelope) in envelopes) if (envelope != null) own.getValue(keyId).let { it.envelope = envelope; it.keyEpoch = fresh }
+        for (named in all("named")) if (named.isNull("key")) versions.getValue(named.getString("versionId")).unopened = true
         node.version?.let { names[it.id] = ring.getString("keyId") to fresh }
         rings.add(ring)
         check(work.getJSONArray("unnamed").length() == ring.getJSONArray("named").length()) { "an unnamed version was left out" }

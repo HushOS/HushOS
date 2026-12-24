@@ -77,7 +77,7 @@ extension OnFakeDrive {
         try server.locked { try server.savedElsewhere(server.g) }
         past.names[old.id] = nil
         try await changeKeys()
-        #expect(try past.names[old.id]?.keyId == base64urlEncode(bytes: historyKeyId(key: key)))
+        #expect(try past.names[old.id] == PastShelf.Name(keyId: base64urlEncode(bytes: historyKeyId(key: key)), epoch: 1))
         #expect(past.earlier[server.g]?.first?.contentKeyEnvelope == old.contentKeyEnvelope)
         let (vault, file) = try await phone()
         let listed = try #require(try await vault.versions(of: file.ref).last)
@@ -105,8 +105,14 @@ extension OnFakeDrive {
     }
 
     /* A new version and a copy say which key they are under. Fails if either leaves its name out: the next key change would have to look for it. */
-    @Test func aCopyNamesItsKey() async throws {
-        let (vault, _) = try await phone()
+    @Test func aSaveAndACopyNameTheirKey() async throws {
+        let (vault, file) = try await phone()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("second".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        _ = try await vault.upload(fileURL: url, name: file.name, mime: nil, in: server.b, replacing: file)
+        #expect(past.earlier[server.g]?.count == 1)
+        #expect(try past.names[current.id] == PastShelf.Name(keyId: base64urlEncode(bytes: historyKeyId(key: server.serverKeyForTests(server.g))), epoch: server.nodes[server.g]!.keyEpoch))
         let copy = try await vault.copy(server.g, to: server.root)
         let node = try #require(server.nodes[copy.id])
         #expect(try past.names[node.currentVersion!.id] == PastShelf.Name(keyId: base64urlEncode(bytes: historyKeyId(key: server.serverKeyForTests(copy.id))), epoch: node.keyEpoch))
@@ -137,7 +143,7 @@ extension OnFakeDrive {
     @Test func aServerWithoutTheRouteRestoresTheVersionItself() async throws {
         let old = current.id
         try server.locked { try server.savedElsewhere(server.g) }
-        past.restoresAsNew = false
+        past.served = false
         let (vault, file) = try await phone()
         _ = try await vault.restoreVersion(try await listed(old, vault, file), of: file.ref)
         #expect(current.id == old)
@@ -214,6 +220,38 @@ extension OnFakeDrive {
         let read = try #require(try await vault.read([listed], of: file).first)
         #expect(read.listed == .unlisted && !read.confirmed && read.restoreAs == .resealed)
         #expect(try await vault.openVersion(file, version: listed).content.key == first)
+    }
+
+    /*
+     * The list that closed the key isn't signed by this account, in its own drive, where every key it ever had is known here: the
+     * version is on no list. Fails if it is read as one that may turn out signed yet, and can't be restored at all.
+     */
+    @Test func aListThisAccountDidntSignIsNone() async throws {
+        let old = current.id
+        try server.locked { try server.savedElsewhere(server.g) }
+        try await changeKeys()
+        past.entries[server.g]![0].signature = base64urlEncode(bytes: Data(repeating: 7, count: 64))
+        let (vault, file) = try await phone()
+        let read = try #require(try await vault.read([try await listed(old, vault, file)], of: file).first)
+        #expect(read.listed == .unlisted && read.restoreAs == .resealed)
+    }
+
+    /*
+     * Somebody's move gave the file another key at the same epoch: this phone, which holds the one from before, makes nothing under
+     * that. Fails if the key held is taken for the row's: nobody could open the version.
+     */
+    @Test func aRestoreGoesUnderTheKeyOfTheRowItNames() async throws {
+        let old = current.id
+        try server.locked { try server.savedElsewhere(server.g) }
+        let (vault, file) = try await phone()
+        let from = try await listed(old, vault, file)
+        _ = server.keeping()
+        try server.movedBy(KeptTests.carol, server.g, to: server.b, .swapped(try randomBytes(length: 32)))
+        let present = current.id
+        for _ in 0 ..< 2 { await #expect(throws: (any Error).self) { _ = try await vault.restoreVersion(from, of: file.ref) } }
+        #expect(current.id == present)
+        // Told of the row it had, the server takes nothing: that it was sent at all is fine.
+        #expect(!past.restores.contains { $0["keyEnvelope"] as? String == server.nodes[server.g]!.keyEnvelope })
     }
 
     // The list.

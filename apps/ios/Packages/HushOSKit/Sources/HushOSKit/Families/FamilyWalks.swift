@@ -633,10 +633,7 @@ extension Vault {
         for part in try rotationParts(workspaceId: workspaceId, nodes: batch, limit: rotationPartBytes) {
             let results = try await api.rotateNodes(workspaceId: workspaceId, nodeId: rootId, nodes: part)
             // One that something was to go back of is sent again without that first.
-            let heard = results.filter { result in
-                let id = result.id.lowercased()
-                return missing.contains(id) || !goingBack.contains { $0.id.lowercased() == id }
-            }
+            let heard = results.filter { result in !goingBack.contains { $0.id.lowercased() == result.id.lowercased() } }
             look.answered(heard, of: sending, missing: missing)
             kept.formUnion(results.filter { $0.status == "ok" || $0.status == "already" }.map { $0.id.lowercased() })
             refused.formUnion(results.map { $0.id.lowercased() }.filter { !kept.contains($0) })

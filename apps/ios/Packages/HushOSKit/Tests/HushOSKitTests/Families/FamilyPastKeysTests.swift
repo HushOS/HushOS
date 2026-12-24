@@ -117,11 +117,7 @@ extension OnFakeDrive {
             let id = b.family.photo.id
             let content = try content(b)
             let old = try save(b)
-            let ended = keyId(try #require(b.server.lock.withLock { b.server.keyOf(id) }))
-            try kit.batch(b.under, id)
-            try b.server.lock.withLock {
-                b.past.closedUnsigned(try #require(b.server.tree[id]), ended, by: b.family.creator.userId, now: keyId(try #require(b.server.keyOf(id))))
-            }
+            let ended = try ended(b)
             let restored = await kit.look(b.under)
             #expect(restored.map(\.ref.nodeId) == [id] && b.under.shelf.isEmpty)
             #expect(b.under.shelf.asked("change").count == 1)
@@ -130,6 +126,222 @@ extension OnFakeDrive {
             let read = try await firstReads(b, old, content)
             #expect(read.listed == .listed && read.confirmed)
             #expect(await kit.look(b.under).isEmpty && b.under.shelf.asked("change").count == 1)
+        }
+
+        /* `who`'s batch ended the photo's key without its entry, under a list nobody signed: that key. */
+        @discardableResult
+        private func ended(_ b: Bench, by who: FamilyPerson? = nil) throws -> String {
+            let id = b.family.photo.id
+            let ended = keyId(try #require(b.server.lock.withLock { b.server.keyOf(id) }))
+            try kit.batch(b.under, id, by: who)
+            try b.server.lock.withLock {
+                b.past.closedUnsigned(try #require(b.server.tree[id]), ended, by: (who ?? b.family.creator).userId, now: keyId(try #require(b.server.keyOf(id))))
+            }
+            return ended
+        }
+
+        /* The photo in a folder of the family's folder, with the key it had. */
+        private func photoInDocs(_ b: Bench) throws {
+            let (family, server) = (b.family, b.server)
+            try server.lock.withLock {
+                let photo = try #require(server.tree[family.photo.id])
+                let envelope = try nodeWrap(ctx: NodeKeyContext(workspaceId: family.workspaceId, nodeId: photo.id, parentId: family.docs.id, parentKeyEpoch: family.docs.keyEpoch,
+                                                                keyEpoch: photo.keyEpoch), parentKey: family.docsKey, nodeKey: try #require(server.keyOf(photo.id)))
+                server.change(photo.id) { ($0["parentId"], $0["parentKeyEpoch"], $0["keyEnvelope"]) = (family.docs.id, family.docs.keyEpoch, base64urlEncode(bytes: envelope)) }
+            }
+        }
+
+        private func accept(_ b: Bench, _ phone: FamilyFixture.Phone) async throws {
+            guard case .accepted = await phone.sync.sync(b.family.summary) else { throw FamilyFailure(message: "not accepted") }
+        }
+
+        /*
+         * An earlier version nothing opens: a member's phone sends the file with it, is refused, and leaves it to a manager's, whose
+         * phone ends the change with the version taken along. Fails if the member is told to update the app, or if nobody is asked to look.
+         */
+        @Test func whatAMembersPhoneCantOpenIsLeftToAManagers() async throws {
+            let b = try await bench()
+            let id = b.family.photo.id
+            let old = try save(b)
+            let noise = base64urlEncode(bytes: try randomBytes(length: 84))
+            b.server.lock.withLock {
+                b.past.names[old.id] = nil
+                b.past.earlier[id]![0] = VersionView(id: old.id, objectId: old.objectId, contentKeyEnvelope: noise, status: old.status, contentSuite: old.contentSuite,
+                                                     chunkCount: old.chunkCount, contentNonce: old.contentNonce, plaintextSize: nil, ciphertextSize: nil, readyAt: nil,
+                                                     signer: old.signer, signature: old.signature)
+                b.server.rotations.holder = false
+            }
+            b.under.kept.notManager.set(true)
+            let (member, _) = try await fresh(b)
+            defer { member.done() }
+            try b.server.replaceKeys()
+            let target = try await FamilyWalkTests.dueWalk(member, b.family)
+            await #expect(throws: WalkStopped.self) { _ = try await member.sync.walk(b.family.groupId, target) }
+            #expect(b.server.lock.withLock { b.server.rotations.batches.contains { $0.contains(id) } && b.server.rotations.looks > 0 && b.server.rotations.freezes.isEmpty })
+            #expect(b.past.rings.isEmpty && member.vault.areaLedger.rotateDropAll(workspaceId: b.family.workspaceId) == 0)
+            b.under.kept.notManager.set(false)
+            b.server.lock.withLock { b.server.rotations.holder = true }
+            let (manager, _) = try await fresh(b)
+            defer { manager.done() }
+            #expect(try await manager.sync.walk(b.family.groupId, target) == .walked())
+            #expect(b.past.earlier[id]?.first?.unopened == true && b.server.node(id)?.keyEpoch == 100)
+        }
+
+        /* What was sent of a past nobody can read as one: the file waits, with the key it had. Fails if it is sent without its past. */
+        @Test func aPastThatCantBeReadKeepsTheFileWaiting() async throws {
+            let b = try await bench()
+            let (id, had) = (b.family.photo.id, b.family.photo.keyEpoch)
+            let old = try save(b)
+            b.past.names[old.id] = PastShelf.Name(keyId: "x", epoch: had)
+            let (phone, _) = try await fresh(b)
+            defer { phone.done() }
+            try b.server.replaceKeys()
+            let target = try await FamilyWalkTests.dueWalk(phone, b.family)
+            await #expect(throws: (any Error).self) { _ = try await phone.sync.walk(b.family.groupId, target) }
+            let batches = b.server.lock.withLock { b.server.rotations.batches }
+            #expect(b.server.node(id)?.keyEpoch == had && !batches.isEmpty && !batches.contains { $0.contains(id) })
+        }
+
+        /*
+         * The server doesn't take the list made anew, with the file as it was: its keys change without it, and what waits is there for the
+         * next look. Fails if the same is sent again and again.
+         */
+        @Test func aListThatIsntTakenHoldsNoChangeUp() async throws {
+            let b = try await bench()
+            let id = b.family.photo.id
+            _ = try save(b)
+            try ended(b)
+            let had = b.server.node(id)?.keyEpoch
+            b.server.lock.withLock { b.server.rotations.refusesBack = "stale" }
+            #expect(await kit.look(b.under).isEmpty)
+            #expect(b.server.lock.withLock { b.server.rotations.refusedBack } == 1)
+            #expect(b.server.node(id)?.keyEpoch != had && !b.under.shelf.isEmpty)
+            b.server.lock.withLock { b.server.rotations.refusesBack = nil }
+            #expect(await kit.look(b.under).map(\.ref.nodeId) == [id] && b.under.shelf.isEmpty)
+        }
+
+        /*
+         * In the change that runs, a member's device gave the folder a key that opens for nobody and the file one under it, and ended the
+         * file's own: the file gets another from the key it had then, and that key ends anew, under this phone's list. Fails if the
+         * change doesn't say that it goes from before: the list of that batch would stay.
+         */
+        @Test func aFileGivenAnotherKeyEndsTheOneBeforeAnew() async throws {
+            let b = try await bench()
+            let (family, server, id) = (b.family, b.server, b.family.photo.id)
+            try photoInDocs(b)
+            let content = try content(b)
+            let old = try save(b)
+            let ended = keyId(try #require(server.lock.withLock { server.keyOf(id) }))
+            let (phone, _) = try await fresh(b)
+            defer { phone.done() }
+            try server.replaceKeys()
+            // The other file there wasn't reached by that device: what says that the folder's key opens for nobody.
+            for item in [family.docs.id, id] { server.rekeyedElsewhere(family.rootId, item, member: true) }
+            let dead = base64urlEncode(bytes: try randomBytes(length: 72))
+            try server.lock.withLock {
+                b.past.closedUnsigned(try #require(server.tree[id]), ended, by: family.creator.userId, now: keyId(try #require(server.keyOf(id))))
+                server.change(family.docs.id) { $0["keyEnvelope"] = dead }
+            }
+            let target = try await FamilyWalkTests.dueWalk(phone, family)
+            #expect(try await phone.sync.walk(family.groupId, target) == .walked())
+            #expect(server.lock.withLock { server.rotations.freezes.isEmpty })
+            #expect(b.past.rings.last?["fromBefore"] as? Bool == true)
+            #expect(b.past.entries[id]?.first { $0.keyId == ended }?.signer == family.member.userId)
+            let read = try await firstReads(b, old, content)
+            #expect(read.listed == .listed && read.confirmed)
+        }
+
+        /*
+         * A version an earlier change sealed again, whose key has ended since: its record is checked at the epoch it was sealed at. Fails
+         * if that epoch isn't passed on: the version's writer would be lost.
+         */
+        @Test func aVersionSealedAgainBeforeItsKeyEndedKeepsItsWriter() async throws {
+            let b = try await bench()
+            let id = b.family.photo.id
+            let content = try content(b)
+            // Another key was put in the place of the file's own: this phone gives it a new one, on a server that keeps no past keys yet.
+            b.server.lock.withLock { b.server.rotations.past = nil }
+            try b.under.kept.moved(b.under.moves, id, under: nil)
+            _ = await b.under.kept.look(b.under.moves)
+            #expect(b.under.moves.shelf.isEmpty && b.server.node(id)?.currentVersion?.rekey != nil)
+            try b.server.lock.withLock {
+                b.server.rotations.past = b.past
+                b.past.names[b.family.photo.currentVersion!.id] = PastShelf.Name(keyId: keyId(try #require(b.server.keyOf(id))), epoch: try #require(b.server.tree[id]).keyEpoch)
+            }
+            let old = try save(b)
+            let (phone, _) = try await fresh(b)
+            defer { phone.done() }
+            try b.server.replaceKeys(target: 400)
+            let target = try await FamilyWalkTests.dueWalk(phone, b.family)
+            #expect(try await phone.sync.walk(b.family.groupId, target) == .walked())
+            let read = try await firstReads(b, old, content)
+            #expect(read.listed == .listed && read.confirmed && read.restoreAs == .verified)
+        }
+
+        /*
+         * A key closed by somebody whose keys this phone wasn't told: the member list names them, and what the server says of who they are
+         * has no keys. Nothing is written, restored, or asked for again until they are known; then their list is judged. Fails if they are
+         * taken for nobody, if the look runs again and again meanwhile, or if knowing them doesn't bring it back.
+         */
+        @Test func aKeyClosedBySomebodyNotKnownYetWaitsForThem() async throws {
+            let b = try await bench()
+            let id = b.family.photo.id
+            let old = try save(b)
+            let ada = try await onLargeStack { try FamilyPerson() }
+            try b.server.creatorLetsIn(ada, email: "ada@example.com", name: "Ada Holt")
+            try ended(b, by: ada)
+            b.server.lock.withLock { b.server.memberRow = { served in if (served["userId"] as? String)?.lowercased() == ada.userId { served["identity"] = nil } } }
+            try await accept(b, b.under.phone)
+            #expect(await kit.look(b.under).isEmpty)
+            #expect(b.under.shelf.asked("page").count == 1)
+            #expect(await kit.look(b.under).isEmpty)
+            #expect(b.under.shelf.asked("page").count == 1 && b.under.shelf.asked("change").isEmpty && !b.under.shelf.isEmpty)
+            let (reader, file) = try await fresh(b)
+            defer { reader.done() }
+            let from = try #require(try await reader.vault.versions(of: b.ref).first { $0.id == old.id })
+            #expect(try await reader.vault.read([from], of: file).first?.restoreAs == nil)
+            do {
+                _ = try await reader.vault.restoreVersion(from, of: b.ref)
+                Issue.record("restored without knowing who wrote it")
+            } catch DriveAPIError.server(503, VersionWords.unsure) {}
+
+            b.server.lock.withLock { b.server.memberRow = nil }
+            try await accept(b, b.under.phone)
+            #expect(await kit.look(b.under).map(\.ref.nodeId) == [id] && b.under.shelf.isEmpty)
+        }
+
+        /*
+         * Somebody is let in while this phone's walk runs, and has closed a key of a file still to come: the walk goes by the member list
+         * as it is at that batch. Fails if who may close a key is said once for the whole walk: the key would go on without its entry.
+         */
+        @Test func aWalkGoesByWhoIsAMemberWhenItGetsThere() async throws {
+            let b = try await bench()
+            let (family, server, id) = (b.family, b.server, b.family.photo.id)
+            try photoInDocs(b)
+            let ended = keyId(try #require(server.lock.withLock { server.keyOf(id) }))
+            // Another key was put in the place of the file's own, and it was saved since: what is kept has the one that ended.
+            let other = try randomBytes(length: 32)
+            try b.under.kept.moved(b.under.moves, id, under: other)
+            try b.under.kept.renamed(b.under.moves, id, to: "Beach.jpg", under: other)
+            _ = try save(b)
+            let ada = try await onLargeStack { try FamilyPerson() }
+            try server.lock.withLock { b.past.closedUnsigned(try #require(server.tree[id]), ended, by: ada.userId, now: keyId(try #require(server.keyOf(id)))) }
+            let (phone, _) = try await fresh(b)
+            defer { phone.done() }
+            try server.replaceKeys()
+            let target = try await FamilyWalkTests.dueWalk(phone, family)
+            server.lock.withLock { (server.rotations.rotationBatch, server.rotations.holdSendWith) = (1, family.docs.id) }
+            async let end = phone.sync.walk(family.groupId, target)
+            let rotations = server.rotations
+            let arrived = await withCheckedContinuation { done in
+                Thread.detachNewThread { done.resume(returning: rotations.arrived.wait(timeout: .now() + 30) == .success) }
+            }
+            #expect(arrived && !server.lock.withLock { server.rotations.batches.contains { $0.contains(id) } })
+            try server.creatorLetsIn(ada, email: "ada@example.com", name: "Ada Holt")
+            try await accept(b, phone)
+            rotations.release.signal()
+            #expect(try await end == .walked())
+            #expect(b.past.entries[id]?.first { $0.keyId == ended }?.envelope != nil)
         }
     }
 }

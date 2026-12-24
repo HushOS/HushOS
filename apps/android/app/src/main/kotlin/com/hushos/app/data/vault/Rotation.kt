@@ -514,7 +514,6 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
             // sealed first may have kept them.
             val leftOut = HashMap<String, List<String>>()
             // Those a past key of which couldn't be opened here, or the key of an earlier version found.
-            val missing = HashSet<String>()
             // What each node of this batch held before it was given a key here: a key becomes the node's own only once the
             // server applied the batch. Whatever stops it (a grantee check that isn't a verdict, a failure while sealing, a
             // dropped send) or refuses a node, those nodes get their old keys back, so the vault is as it was and a retry walks
@@ -672,7 +671,6 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
                         var ring = own.ring(entry, history, old, fresh, tried)
                         if (!ring.isWhole()) ring = own.ring(entry, history, old, fresh, tried + (spares.of(node) ?: continue))
                         rotated.put("ring", (ring ?: continue).wire())
-                        if (!ring.isWhole()) missing.add(node.id)
                     }
                     if (records.hold) rotated.put("hold", true)
                     records.before?.let { rotated.put("prevKeyEnvelope", base64urlEncode(it)) }
@@ -693,7 +691,7 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
                     for (part in rotationParts(ws, batch, rotationPartBytes)) {
                         val ids = (0 until part.length()).map { part.getJSONObject(it).getString("id") }
                         val outcomes = api.rotateNodes(ws, rootId, part)
-                        look.answered(outcomes, ready, missing)
+                        look.answered(outcomes, ready)
                         // A signature the server could not verify is a bug here, not a race: trying again would loop until stuck.
                         if (outcomes.any { it.second == "bad-signature" }) throw ApiError(400, "This wasn’t signed by your keys. Sign in again and retry.")
                         val kept = outcomes.filter { it.second == "ok" || it.second == "already" }.map { it.first }.toSet()

@@ -20,6 +20,8 @@ final class PastShelf {
         var listed: Data
         var signer: String
         var signature: String
+        /* The epoch of the key the change that made it gave the file. */
+        let made: UInt64
     }
     /* A file's versions before the present one, newest first. */
     var earlier: [String: [VersionView]] = [:]
@@ -29,52 +31,75 @@ final class PastShelf {
     /* Whether an account is told of every version (`whole`), and how many a page has. */
     var whole = true
     var page = 100
-    /* The rings taken; the restores sent and the first ones' refusals; and whether the server has that route. */
+    /* The rings taken; the restores sent and the first ones' refusals; and whether the server has this at all (false: one from before past keys). */
     var rings: [[String: Any]] = []
     var restores: [[String: Any]] = []
     var refusals: [(reason: String, message: String)] = []
-    var restoresAsNew = true
+    var served = true
 
     private func under(_ node: String, _ keyId: String) -> [VersionView] { (earlier[node] ?? []).filter { names[$0.id]?.keyId == keyId } }
     private func unnamed(_ node: String) -> [VersionView] { (earlier[node] ?? []).filter { names[$0.id] == nil } }
     /* The keys earlier versions are under that have no entry yet. */
-    private func open(_ node: String) -> [String] {
+    private func open(_ node: String, beside own: [Entry]) -> [String] {
         var ids: [String] = []
         for version in earlier[node] ?? [] {
-            if let id = names[version.id]?.keyId, !ids.contains(id), !(entries[node] ?? []).contains(where: { $0.keyId == id }) { ids.append(id) }
+            if let id = names[version.id]?.keyId, !ids.contains(id), !own.contains(where: { $0.keyId == id }) { ids.append(id) }
         }
         return ids
     }
 
-    /* A key change's work on a file, and the versions the change has to find the keys of; nil for one without a past. */
-    func history(_ node: String) -> (work: [String: Any], unnamed: [VersionView])? {
+    /*
+     * A key change's work on a file, and the versions the change has to find the keys of; nil for one without a past. `before`: the
+     * epoch of the key the file had, where the running change gave it one already. No test seals one of the entries it had again meanwhile.
+     */
+    func history(_ node: String, before: UInt64?) -> (work: [String: Any], unnamed: [VersionView])? {
         let own = entries[node] ?? []
         guard !(earlier[node] ?? []).isEmpty || !own.isEmpty else { return nil }
         let unnamed = unnamed(node)
-        return (["entries": own.map { entry -> [String: Any] in
-            let closed: Any = entry.envelope != nil ? NSNull() : ["listed": base64urlEncode(bytes: entry.listed), "signerId": entry.signer, "signerKeyVersion": 1,
-                                                                  "signature": entry.signature] as [String: Any]
-            return ["keyId": entry.keyId, "keyEnvelope": entry.envelope as Any? ?? NSNull(), "keyEpoch": entry.keyEpoch,
-                    "ofEpoch": under(node, entry.keyId).first.flatMap { names[$0.id]?.epoch } as Any? ?? NSNull(), "closed": closed]
-        }, "open": open(node).map { keyId -> [String: Any] in
-            let listed = Self.list(under(node, keyId))
-            return ["keyId": keyId, "count": listed.count / 32, "digest": Self.digest(listed), "listed": unnamed.isEmpty ? NSNull() : base64urlEncode(bytes: listed) as Any]
-        }, "unnamed": unnamed.map(\.id)], unnamed)
+        func of(_ own: [Entry]) -> [String: Any] {
+            ["entries": own.map { entry -> [String: Any] in
+                let closed: Any = entry.envelope != nil ? NSNull() : ["listed": base64urlEncode(bytes: entry.listed), "signerId": entry.signer, "signerKeyVersion": 1,
+                                                                      "signature": entry.signature] as [String: Any]
+                return ["keyId": entry.keyId, "keyEnvelope": entry.envelope as Any? ?? NSNull(), "keyEpoch": entry.keyEpoch,
+                        "ofEpoch": under(node, entry.keyId).first.flatMap { names[$0.id]?.epoch } as Any? ?? NSNull(), "closed": closed]
+            }, "open": open(node, beside: own).map { keyId -> [String: Any] in
+                let listed = Self.list(under(node, keyId))
+                return ["keyId": keyId, "count": listed.count / 32, "digest": Self.digest(listed), "listed": unnamed.isEmpty ? NSNull() : base64urlEncode(bytes: listed) as Any]
+            }]
+        }
+        var work = of(own)
+        work["unnamed"] = unnamed.map(\.id)
+        if let before { work["before"] = of(own.filter { $0.made <= before }).merging(["keyEpoch": before]) { $1 } }
+        return (work, unnamed)
     }
 
-    /* What a batch says of a file's past, taken: nil, or why not. `fresh`: the epoch of the key it gives the file. */
-    func take(_ node: NodeView, _ ring: [String: Any]?, fresh: UInt64, by account: String) -> String? {
-        guard history(node.id) != nil else { return nil }
+    /* Whether a batch signs a list in the place of one that is there: what a comparison found. */
+    func putsBack(_ node: String, _ ring: [String: Any]?) -> Bool {
+        ring?["fromBefore"] as? Bool != true
+            && (ring?["closes"] as? [[String: Any]] ?? []).contains { close in (entries[node] ?? []).contains { $0.keyId == close["keyId"] as? String } }
+    }
+
+    /* What a batch says of a file's past, taken: nil, or why not. `fresh`: the epoch of the key it gives the file; `holder`: whether `account` manages the drive. */
+    func take(_ node: NodeView, _ ring: [String: Any]?, fresh: UInt64, by account: String, holder: Bool) -> String? {
+        guard history(node.id, before: nil) != nil else { return nil }
         guard let ring else { return "unsupported" }
         func all(_ name: String) -> [[String: Any]] { ring[name] as? [[String: Any]] ?? [] }
         let waiting = Set(unnamed(node.id).map(\.id))
         guard Set(all("named").compactMap { $0["versionId"] as? String }) == waiting else { return "stale" }
+        // As planRing (packages/db/src/history.ts): only a manager's device leaves a key or a version unopened, or opens what was left so.
+        func leftBefore(_ keyId: Any?) -> Bool { entries[node.id]?.first { $0.keyId == keyId as? String }.map { $0.envelope == nil || $0.keyEpoch != node.keyEpoch } ?? false }
+        let shut = all("named").filter { !($0["key"] is [String: Any]) }.compactMap { $0["versionId"] as? String }
+        if !holder, all("entries").contains(where: { !($0["keyEnvelope"] is String) != leftBefore($0["keyId"]) })
+            || (earlier[node.id] ?? []).contains(where: { shut.contains($0.id) && $0.unopened != true }) { return "unsupported" }
+        // From the key before the running change: what it has made of the file's past since is made anew.
+        if ring["fromBefore"] as? Bool == true, let before = node.prevKeyEpoch { entries[node.id]?.removeAll { $0.made > before } }
+        for at in (earlier[node.id] ?? []).indices where shut.contains(earlier[node.id]![at].id) { earlier[node.id]![at].unopened = true }
         for named in all("named") {
             if let id = named["versionId"] as? String, let key = named["key"] as? [String: Any], let keyId = key["id"] as? String, let epoch = (key["epoch"] as? NSNumber)?.uint64Value {
                 names[id] = Name(keyId: keyId, epoch: epoch)
             }
         }
-        let ended = open(node.id)
+        let ended = open(node.id, beside: entries[node.id] ?? [])
         let closes = Dictionary(uniqueKeysWithValues: all("closes").map { ($0["keyId"] as? String ?? "", $0["signature"] as? String ?? "") })
         let envelopes = Dictionary(uniqueKeysWithValues: all("entries").map { ($0["keyId"] as? String ?? "", $0["keyEnvelope"] as? String) })
         // Every key a version is under has its entry from now on, and one that had none its list.
@@ -87,7 +112,7 @@ final class PastShelf {
         }
         for keyId in ended {
             entries[node.id, default: []].append(Entry(keyId: keyId, envelope: nil, keyEpoch: fresh, listed: Self.list(under(node.id, keyId)), signer: account,
-                                                       signature: closes[keyId] ?? ""))
+                                                       signature: closes[keyId] ?? "", made: fresh))
         }
         for at in (entries[node.id] ?? []).indices {
             guard let envelope = envelopes[entries[node.id]![at].keyId] ?? nil else { continue }
@@ -105,7 +130,7 @@ final class PastShelf {
     func closedUnsigned(_ node: NodeView, _ keyId: String, by who: String, now: String) {
         names[node.currentVersion!.id] = Name(keyId: now, epoch: node.keyEpoch)
         entries[node.id, default: []].append(Entry(keyId: keyId, envelope: nil, keyEpoch: node.keyEpoch, listed: Self.list(under(node.id, keyId)), signer: who,
-                                                   signature: base64urlEncode(bytes: Data(repeating: 7, count: 64))))
+                                                   signature: base64urlEncode(bytes: Data(repeating: 7, count: 64)), made: node.keyEpoch))
     }
 
     /* What a manager's comparison is served of a file's past, and its earlier versions; nil for one without. */

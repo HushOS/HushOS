@@ -85,6 +85,8 @@ extension OnFakeDrive {
             let phone: FamilyFixture.Phone
             let shelf: ReplacedShelf
             let deep: NodeView
+            /* The same family as the tests of what moves and renames left have it. */
+            let moves: KeptFamilyTests.Bench
             /* The answer instead of the server's own, for a path that ends so. */
             let refusing = Switch<[String: Int]>([:])
             /* The code beside it; none for a page of something in front of the server. */
@@ -98,7 +100,7 @@ extension OnFakeDrive {
         func bench() async throws -> Bench {
             let kept = KeptFamilyTests()
             let under = try await kept.bench()
-            let b = Bench(kept: kept, family: under.family, server: under.server, phone: under.phone, shelf: ReplacedShelf(), deep: under.deep)
+            let b = Bench(kept: kept, family: under.family, server: under.server, phone: under.phone, shelf: ReplacedShelf(), deep: under.deep, moves: under)
             let (server, shelf, ws, route) = (b.server, b.shelf, b.family.workspaceId, b.server.keptRoute)
             let (refusing, code, busy, changes) = (b.refusing, b.refusingCode, b.busy, Switch(0))
             server.rotations.replaced = shelf

@@ -1381,7 +1381,7 @@ class FakeDrive : AutoCloseable {
                 if (ends) {
                     rotation.finished = true
                     // Finished: the keys before go, and what was kept of those, as finishRotation drops them. Not of what is set aside.
-                    shelf?.let { kept -> for (node in order) if (!inFrozen(node)) { node.previous = null; node.nameBefore = null; kept.rekeyed(node) } }
+                    if (shelf != null || past != null) for (node in order) if (!inFrozen(node)) { node.previous = null; node.nameBefore = null; shelf?.rekeyed(node) }
                 }
                 // Past the cursor, the last node of the page before, as the server's (depth, id) goes on.
                 val rest = query["after"]?.let { last -> order.drop(order.indexOfFirst { it.id == last } + 1).filter { it in todo } } ?: todo
@@ -1430,7 +1430,7 @@ class FakeDrive : AutoCloseable {
                     if (more > 0) { untaken[node.id] = more - 1; answer("unsupported"); continue }
                     val rotated = wire.optJSONObject("rotated")
                     val sentVersions = rotated?.getJSONArray("versions")?.let { all -> (0 until all.length()).map(all::getJSONObject) }.orEmpty()
-                    val putsBack = rotated != null && (!rotated.isNull("metadataFromReplaced") || sentVersions.any { it.optBoolean("fromReplaced") })
+                    val putsBack = rotated != null && (!rotated.isNull("metadataFromReplaced") || sentVersions.any { it.optBoolean("fromReplaced") } || past?.putsBack(node, rotated.optJSONObject("ring")) == true)
                     val refusal = refusesBack
                     if (putsBack && refusal != null) { refusedBack.incrementAndGet(); answer(refusal); continue }
                     val again = rotated?.takeUnless { it.isNull("againAt") }?.getLong("againAt")
@@ -1445,7 +1445,7 @@ class FakeDrive : AutoCloseable {
                     // A file with past keys only from an app that says it knows them, and its past goes with its key.
                     val pastKeys = past
                     if (rotated != null && pastKeys != null) {
-                        val refused = if (query["pastKeys"] == "1") pastKeys.take(node, rotated.optJSONObject("ring"), epoch, userId) else "unsupported"
+                        val refused = if (query["pastKeys"] == "1") pastKeys.take(node, rotated.optJSONObject("ring"), epoch, userId, holds(rotation.ws)) else "unsupported"
                         if (refused != null) { answer(refused); continue }
                     }
                     // Its key before, kept for the children the walk hasn't reached: they are still wrapped under it.
