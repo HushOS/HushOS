@@ -254,7 +254,7 @@ extension Vault {
      *
      * What lands isn't filed here: the drive's own feed brings it, as it does on the person's other devices.
      */
-    func finishBackup(_ photos: [BackupSent], audience: [String], keep: (BackupSent) async throws -> Void) async throws -> [BackupEnd] {
+    func finishBackup(_ photos: [BackupSent], audience: [String], keep: @Sendable (BackupSent) async throws -> Void) async throws -> [BackupEnd] {
         let digest = uploadAudienceDigest(audience: audience)
         var ends: [BackupEnd] = []
         while ends.count < photos.count {
@@ -298,7 +298,7 @@ extension Vault {
     }
 
     /* Of the photos the server holds for new keys: each as a new file in its folder as that is now, of the bytes that are there. */
-    private func rekeySome(_ photos: [BackupSent], digest: String, keep: (BackupSent) async throws -> Void) async throws -> [BackupEnd] {
+    private func rekeySome(_ photos: [BackupSent], digest: String, keep: @Sendable (BackupSent) async throws -> Void) async throws -> [BackupEnd] {
         let space = photos[0].upload.space
         var ends: [BackupEnd?] = photos.map { _ in nil }
         do {
@@ -350,7 +350,7 @@ extension Vault {
             do { return try await ask() } catch {
                 switch error {
                 // The server's own word, as the batch requests read it (`certain`).
-                case DriveAPIError.notFound(let message) where message != DriveAPIError.noReply: throw BatchRefused(why: .folderGone)
+                case DriveAPIError.notFound: throw BatchRefused(why: .folderGone)
                 case DriveAPIError.server(501, _): throw BatchRefused(why: .server)
                 default: break
                 }
