@@ -190,15 +190,15 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
     companion object {
         private const val ONE = "space = ? AND folder = ? AND photo = ? AND role = ?"
 
-        /*
-         * A photo is one row for each folder it is backed up to. `owed`: what `PhotoSent.owed` says, "<loss>:<print>" with spaces
-         * between. `tried_at`: when the month's question last got a word on it that didn't decide.
-         */
         /* The uploads of `waiting`, whoever asks; throws where the phone can't say. */
         fun waitingUploads(context: Context): Set<String> = Mirror.shared(context).photosRead { db ->
             db.rawQuery("SELECT upload_id FROM photos_waiting", null).use { rows -> generateSequence { if (rows.moveToNext()) rows.getString(0) else null }.toSet() }
         }
 
+        /*
+         * A photo is one row for each folder it is backed up to. `owed`: what `PhotoSent.owed` says, "<loss>:<print>" with spaces
+         * between. `tried_at`: when the month's question last got a word on it that didn't decide.
+         */
         val TABLES = listOf(
             """CREATE TABLE IF NOT EXISTS photos_sent (space TEXT NOT NULL, folder TEXT NOT NULL, photo TEXT NOT NULL, role TEXT NOT NULL,
                 mark TEXT, print TEXT, blanked INTEGER NOT NULL, hidden INTEGER NOT NULL,
