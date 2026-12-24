@@ -699,7 +699,7 @@ final class DriveStore {
     /* Rows off the panel, and the files failed uploads kept for their retry. */
     private func removeRows(where which: (TransferItem) -> Bool) {
         for item in transfers where which(item) {
-            if let upload = pendingUploads.removeValue(forKey: item.id) { try? FileManager.default.removeItem(at: upload.url) }
+            if let upload = pendingUploads.removeValue(forKey: item.id) { for copy in upload.copies { try? FileManager.default.removeItem(at: copy) } }
             // Not while it is on its way again: that goes on from the same pieces.
             if item.failed, let kept = item.kept, !keeping.contains(kept) { Task { await Offline.apart { Offline.dropUnfinished(kept) } } }
         }
@@ -713,6 +713,16 @@ final class DriveStore {
         let mime: String?
         let folder: String
         let replacing: Opened?
+        /* Which half of a Live Photo it is, and for the picture its video, which goes with it, or that it was left behind. */
+        var half: PhotoHalf?
+        var video: (file: BackgroundTransfers.Sent, half: PhotoHalf)?
+        var videoLeft = false
+
+        var copies: [URL] { [url] + [video?.file.url].compactMap { $0 } }
+        /* The video as an upload of its own, which is all that is left to send once the picture is there. */
+        var videoAlone: PendingUpload? {
+            video.map { PendingUpload(url: $0.file.url, name: $0.file.name, mime: $0.file.mime, folder: folder, replacing: $0.file.replacing, half: $0.half) }
+        }
     }
     private var pendingUploads: [UUID: PendingUpload] = [:]
 
@@ -720,42 +730,95 @@ final class DriveStore {
     func retry(_ id: UUID) {
         guard let upload = pendingUploads.removeValue(forKey: id) else { return }
         transfers.removeAll { $0.id == id }
-        Task { _ = await uploadNow(upload) }
+        let session = queueSession
+        Task {
+            if !(await uploadNow(upload)), closed || !session.stands { sayStopped(dropping: upload.copies, in: session) }
+            BackgroundTransfers.shared.sayLeftVideos()
+        }
     }
 
-    /* Uploads a picked file here and now; a failure keeps the file, so its row can send it again. */
+    /*
+     * Uploads a picked file here and now; a failure keeps the file, so its row can send it again. A Live Photo's two halves
+     * land together or not at all (`LivePhoto.send`): one row then says what stopped them, and its Retry has both.
+     */
     private func uploadNow(_ upload: PendingUpload) async -> Bool {
-        let ticket = begin(.upload, upload.name)
-        if let index = transfers.firstIndex(where: { $0.id == ticket }) {
-            transfers[index].size = (try? FileManager.default.attributesOfItem(atPath: upload.url.path)[.size] as? Int64) ?? nil
-        }
+        let ticket = beginSending(upload)
+        let video = upload.videoAlone.map { (upload: $0, ticket: beginSending($0)) }
         let thumbnail = await Thumbnails.make(for: upload.url, name: upload.name, mime: upload.mime)
         // A video's picture can take half a minute: signed out meanwhile, nothing is sent, and `upload` says so.
         guard !closed else {
             // Its row is on the Lock Screen too, which outlives this store.
             dismiss(ticket)
-            try? FileManager.default.removeItem(at: upload.url)
+            if let video { dismiss(video.ticket) }
+            for copy in upload.copies { try? FileManager.default.removeItem(at: copy) }
             return false
         }
-        var why: String?
+        var why: String?, refused: Error?, videoRefused: Error?
         let ok = await perform(in: upload.folder, failed: { why = $0 }) {
             do {
-                _ = try await vault.upload(
-                    fileURL: upload.url, name: upload.name, mime: upload.mime, in: upload.folder, replacing: upload.replacing,
-                    thumbnail: thumbnail
-                ) { fraction in Task { @MainActor in self.progress(ticket, fraction) } }
-            } catch is UploadLanded {
-                // On the server; only its row couldn't be looked up. Done, never a failure offering to send it again.
+                guard let video else { return try await send(upload, ticket, thumbnail) }
+                videoRefused = try await LivePhoto.send { ready in
+                    try await self.send(upload, ticket, thumbnail, ready: ready)
+                } video: { ready in
+                    let thumbnail = await Thumbnails.make(for: video.upload.url, name: video.upload.name, mime: video.upload.mime)
+                    guard !self.closed else { throw CancellationError() }
+                    try await self.send(video.upload, video.ticket, thumbnail, ready: ready)
+                }
+            } catch {
+                refused = error
+                throw error
             }
+        }
+        if let video {
+            if !ok {
+                transfers.removeAll { $0.id == video.ticket }
+            } else {
+                // The picture is there: what stops its video now is said on the video's own row.
+                var why: String?
+                if let videoRefused { _ = await perform(in: upload.folder, failed: { why = $0 }) { throw videoRefused } }
+                settle(video.upload, video.ticket, refused: videoRefused, why: why, ok: videoRefused == nil)
+            }
+        }
+        settle(upload, ticket, refused: refused, why: why, ok: ok)
+        // A session that ended before the video was in: `upload` says so, and drops it.
+        return ok && (videoRefused == nil || !closed)
+    }
+
+    private func beginSending(_ upload: PendingUpload) -> UUID {
+        let ticket = begin(.upload, upload.name)
+        if let index = transfers.firstIndex(where: { $0.id == ticket }) {
+            transfers[index].size = (try? FileManager.default.attributesOfItem(atPath: upload.url.path)[.size] as? Int64) ?? nil
+        }
+        return ticket
+    }
+
+    private func send(_ upload: PendingUpload, _ ticket: UUID, _ thumbnail: Data?, ready: LivePhoto.Ready? = nil) async throws {
+        do {
+            _ = try await vault.upload(
+                fileURL: upload.url, name: upload.name, mime: upload.mime, in: upload.folder, replacing: upload.replacing,
+                thumbnail: thumbnail, half: upload.half, progress: { fraction in Task { @MainActor in self.progress(ticket, fraction) } }, ready: ready
+            )
+        } catch is UploadLanded {
+            // On the server; only its row couldn't be looked up. Done, never a failure offering to send it again.
+        }
+    }
+
+    /* An upload's end, on its row: its file goes, or stays for Retry. A video that can never be sent only counts, its picture being there. */
+    private func settle(_ upload: PendingUpload, _ ticket: UUID, refused: Error?, why: String?, ok: Bool) {
+        if let refused, upload.half?.part == .video, LivePhoto.isLost(refused) {
+            transfers.removeAll { $0.id == ticket }
+            try? FileManager.default.removeItem(at: upload.url)
+            return BackgroundTransfers.shared.leftVideo(of: account)
         }
         finish(ticket, failed: !ok, message: why)
         if ok {
             try? FileManager.default.removeItem(at: upload.url)
-        } else if FileManager.default.fileExists(atPath: upload.url.path), let index = transfers.firstIndex(where: { $0.id == ticket }) {
+            if upload.videoLeft { BackgroundTransfers.shared.leftVideo(of: account) }
+        // A closed store keeps nothing: whoever sent it says that it stopped, and drops it.
+        } else if !closed, FileManager.default.fileExists(atPath: upload.url.path), let index = transfers.firstIndex(where: { $0.id == ticket }) {
             pendingUploads[ticket] = upload
             transfers[index].canRetry = true
         }
-        return ok
     }
 
     /* What a failed transfer's row says: what happened and what to do. */
@@ -3582,9 +3645,15 @@ final class DriveStore {
 
     /* One picked file on its way: the name it goes under, and the file it replaces (a new version of it), if any. */
     struct Outgoing {
-        let file: (url: URL, name: String, type: UTType?)
+        let file: StagedFile
         let name: String
         var replacing: Opened? = nil
+        var replacingVideo: Opened? = nil
+
+        /* A Live Photo's video, named as its picture. */
+        var video: BackgroundTransfers.Sent? {
+            file.video.map { .init(url: $0, name: LivePhoto.videoName(beside: name), mime: UTType.quickTimeMovie.preferredMIMEType, replacing: replacingVideo) }
+        }
     }
 
     /*
@@ -3595,12 +3664,14 @@ final class DriveStore {
      */
     func upload(_ items: [Outgoing], to folder: String, picked: UploadPlace? = nil, in session: QueueSession) async {
         holdBackground()
-        defer { releaseBackground() }
+        // Those sent into somebody's share, all at once; the queue says its own.
+        defer { releaseBackground(); BackgroundTransfers.shared.sayLeftVideos() }
         for (at, item) in items.enumerated() {
             // The files still to go, listed only when they don't: this runs for every one of them.
-            func rest() -> [URL] { items[at...].map(\.file.url) }
+            func rest() -> [URL] { items[at...].flatMap(\.file.copies) }
             guard session.stands else { _ = session.keeps(rest()); return }
             let mime = item.file.type?.preferredMIMEType
+            let sent = BackgroundTransfers.Sent(url: item.file.url, name: item.name, mime: mime, replacing: item.replacing)
             var place = closed ? picked : nil
             if place == nil {
                 let now = await uploadPlace(folder)
@@ -3611,16 +3682,14 @@ final class DriveStore {
             // A family folder's uploads go through the queue too: sealed with the area ledger's keys, and a key change
             // the folder hasn't reached yet is waited out there ("Finishing a key change…"), not failed.
             case .family(let family):
-                guard let id = BackgroundTransfers.shared.upload(fileURL: item.file.url, name: item.name, mime: mime, folderId: folder, replacingId: item.replacing?.id,
-                                                                 family: family,
-                                                                 replacingVersionId: item.replacing?.node.currentVersion?.id, in: session) else { continue }
+                guard let id = BackgroundTransfers.shared.upload(sent, video: item.video, videoLeft: item.file.videoLeft, folderId: folder, family: family, in: session)
+                else { continue }
                 // Where Save to HushOS adds next, with its family (which Save to HushOS checks again; the quick actions keep to your own drive).
                 if let name = known(folder)?.name { Places.used(Places.Folder(id: folder, name: name, groupId: family.groupId, workspaceId: family.workspaceId.lowercased())) }
                 pendingUpload(id, item, in: folder)
             case .own:
                 // Queued: sealed and handed to iOS, which sends it even if the app is closed; the panel shows it.
-                guard let id = BackgroundTransfers.shared.upload(fileURL: item.file.url, name: item.name, mime: mime, folderId: folder, replacingId: item.replacing?.id,
-                                                                 replacingVersionId: item.replacing?.node.currentVersion?.id, in: session) else { continue }
+                guard let id = BackgroundTransfers.shared.upload(sent, video: item.video, videoLeft: item.file.videoLeft, folderId: folder, in: session) else { continue }
                 // Where Save to HushOS and the quick actions add next.
                 Places.used(folder, name: folder == rootId ? "Files" : known(folder)?.name ?? "Files")
                 pendingUpload(id, item, in: folder)
@@ -3628,9 +3697,11 @@ final class DriveStore {
                 guard session.stands else { _ = session.keeps(rest()); return }
                 // A shared folder lives in someone else's drive: uploaded here and now, as before. Its session over, it can't be.
                 if closed { return sayStopped(dropping: rest(), in: session) }
-                if !(await uploadNow(PendingUpload(url: item.file.url, name: item.name, mime: mime, folder: folder, replacing: item.replacing))) {
-                    if closed { sayStopped(dropping: rest(), in: session) }
-                    return
+                let halves = item.video.map { ($0, PhotoHalf.both()) }
+                // One that fails keeps its own row, with Retry, and the next goes on. Only the session's end stops them all.
+                if !(await uploadNow(PendingUpload(url: item.file.url, name: item.name, mime: mime, folder: folder, replacing: item.replacing, half: halves?.1.picture,
+                                                   video: halves.map { ($0.0, $0.1.video) }, videoLeft: item.file.videoLeft))), closed || !session.stands {
+                    return sayStopped(dropping: rest(), in: session)
                 }
             }
         }
@@ -3659,7 +3730,7 @@ final class DriveStore {
 
     /* Failed uploads into somebody's share, whose rows go with this store (the 401 that ends the session among what fails one): whether there were any. */
     func dropUnsent() -> Bool {
-        for upload in pendingUploads.values { try? FileManager.default.removeItem(at: upload.url) }
+        for copy in pendingUploads.values.flatMap(\.copies) { try? FileManager.default.removeItem(at: copy) }
         defer { pendingUploads = [:] }
         return !pendingUploads.isEmpty
     }
@@ -3692,7 +3763,7 @@ final class DriveStore {
     }
 
     /* "report.pdf" becomes "report (2).pdf", then "(3)", until the name is free. */
-    static func freeName(_ name: String, among taken: [String]) -> String { UploadNames.freeName(name, among: taken) }
+    static func freeName(_ name: String, live: Bool = false, among taken: [String]) -> String { UploadNames.freeName(name, live: live, among: taken) }
 
     /*
      * Where an item's opened copy goes (TemporaryCopies.openedFolder): a family folder's item under
