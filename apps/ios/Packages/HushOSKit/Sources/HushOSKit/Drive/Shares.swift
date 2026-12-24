@@ -154,10 +154,10 @@ extension Auth {
         throw DriveAPIError.server(reply.status, (refused as? AuthError)?.errorDescription ?? ErrorWords.generic)
     }
 
-    /* The identity envelope the server keeps for this account. */
+    /* The identity envelope the server keeps for this account. A 200 without it (a Wi-Fi sign-in page's) isn't the server's answer. */
     public static func identity(as owner: SharedKeychain.Session? = nil) async throws -> IdentityEnvelope {
         let reply = try await read("/api/auth/identity", as: owner)
-        guard let json = reply["identity"] as? [String: Any] else { throw AuthError.message("HushOS returned no identity.") }
+        guard let json = reply["identity"] as? [String: Any] else { throw AuthError.message(AuthError.unreachable) }
         return identityEnvelope(from: json)
     }
 }

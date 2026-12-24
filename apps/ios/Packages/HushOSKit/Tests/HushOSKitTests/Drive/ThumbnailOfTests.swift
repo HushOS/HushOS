@@ -112,11 +112,11 @@ extension OnFakeDrive {
 
         /*
          * The picture is on its way from the store when the account leaves the phone (a sign-out, another account signing in:
-         * AccountStore.wipe ends the session, then empties the mirror), or when its family does: between the vault letting its
+         * AccountStore.wipe ends the session, then empties the mirror), when another process hears the drive refused, or when its family does: between the vault letting its
          * folders go and the rest of the removal, or after it whole. Nothing of it is in the mirror once it lands. Fails if a
-         * fetch begun before writes after.
+         * fetch begun before writes after, or is shown.
          */
-        enum Leaving: CaseIterable { case account, family, familyFolders }
+        enum Leaving: CaseIterable { case account, drive, family, familyFolders }
         @Test(arguments: Leaving.allCases) func aPictureThatLandsAfterItWentFromThePhoneIsNotKept(leaving: Leaving) async throws {
             let family = try FamilyFixture()
             let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
@@ -132,6 +132,7 @@ extension OnFakeDrive {
             case .account:
                 TemporaryCopies.endAccount(account)
                 Mirror(url: file)?.wipe()
+            case .drive: #expect(Mirror(url: file)?.forgetDrive(family.personal, document: "workspace:") == true)
             case .familyFolders: _ = await vault.forgetWorkspaces([family.workspaceId])
             case .family:
                 server.lock.withLock { server.notMember = true }

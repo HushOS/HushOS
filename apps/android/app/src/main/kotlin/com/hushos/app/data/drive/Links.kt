@@ -375,7 +375,7 @@ private fun Vault.saveInside(link: LinkVault, item: Opened, parent: String, name
     try {
         val file = File(directory, name)
         link.download(item, file)
-        upload(file, name, item.metadata.mime, parent, null, makeThumbnail(file, item.metadata.mime), Prior.FROM_LINK, item.metadata.attributes)
+        upload(file, name, item.metadata.mime, parent, null, makeThumbnail(file, name, item.metadata.mime), Prior.FROM_LINK, item.metadata.attributes)
         return 0
     } finally {
         directory.deleteRecursively()

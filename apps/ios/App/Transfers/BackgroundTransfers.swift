@@ -547,11 +547,14 @@ final class BackgroundTransfers {
         try versionKept(record.id)
         let directory = folder(record.id)
         let content = QueuedFile.url(in: directory)
+        let thumbnail = await Thumbnails.make(for: content, name: record.name, mime: record.mime)
+        // The next pass takes it, if it is still there.
+        guard stillWaits(record.id, vault) else { pumpAgain = true; return }
         let look = try await WriteMarks.$upload.withValue(uploadMarks[record.id]) {
             try await vault.sealQueued(
                 fileURL: content, name: record.name, mime: record.mime, in: record.folderId!, replacingId: record.replacingId,
                 replacingVersionId: record.replacingVersionId, goesOver: { try await BackgroundTransfers.shared.goesOver($0, record.id) },
-                thumbnail: Thumbnails.make(for: content, mime: record.mime), into: directory, since: record.keyChangeSince
+                thumbnail: thumbnail, into: directory, since: record.keyChangeSince
             )
         }
         switch look {
@@ -566,6 +569,12 @@ final class BackgroundTransfers {
             save()
             start(record.id, skipping: [])
         }
+    }
+
+    /* A video's picture can take half a minute. Asked after it: not cancelled, nor signed out or in again meanwhile. */
+    private func stillWaits(_ id: UUID, _ vault: Vault) -> Bool {
+        guard outdated == nil, let now = record(id), now.state == .waiting, runnable(now) else { return false }
+        return currentVault() === vault
     }
 
     /*
@@ -685,7 +694,11 @@ final class BackgroundTransfers {
         let directory = folder(id)
         sealing[id] = Task { @MainActor in
             defer { sealing[id] = nil }
-            let thumbnail = Thumbnails.make(for: FamilyUpload.content(in: directory), mime: upload.mime)
+            let thumbnail = await Thumbnails.make(for: FamilyUpload.content(in: directory), name: upload.name, mime: upload.mime)
+            guard !Task.isCancelled, stillWaits(id, vault) else {
+                Task { await BackgroundTransfers.shared.pump() }
+                return
+            }
             let step = await WriteMarks.$upload.withValue(uploadMarks[id]) {
                 await FamilyUploads(vault: vault, families: families)
                     .seal(&upload, in: directory, thumbnail: thumbnail, goesOver: { try await BackgroundTransfers.shared.goesOver($0, id) }) { began in

@@ -125,6 +125,12 @@ public struct GroupDetail: Codable, Sendable, Equatable {
         /* The members whose keys aren't the ones the member list names: told to managers. */
         public var foldIn: [String]? = nil
 
+        /* Whether it names who left and whose keys are other ones, as every manager is told: without both it says nothing about either. */
+        var whole: Bool {
+            guard let markLeft, let foldIn else { return false }
+            return (markLeft + foldIn).allSatisfy { FamilyRecords.valid($0.lowercased()) }
+        }
+
         /* The folders to give new keys now: none until members' own new keys are on the member list, whose keys they go to. */
         public var keyChanges: [String] { (foldIn ?? []).isEmpty ? rotations ?? [] : [] }
     }
@@ -400,9 +406,22 @@ public final class GroupsAPI: Sendable {
         return try await get("/groups", as: Reply.self).groups
     }
 
-    /* 3 */
+    /* 3. An answer that doesn't read as one (a Wi-Fi sign-in page's) isn't the server's: none at all. */
     public func group(_ groupId: String) async throws -> GroupDetail {
-        try await get("/groups/\(try id(groupId))", as: GroupDetail.self)
+        do {
+            return try await get("/groups/\(try id(groupId))", as: GroupDetail.self)
+        } catch is DecodingError {
+            throw GroupsAPIError(status: 0, code: nil, message: GroupsAPIError.noAnswer)
+        }
+    }
+
+    /*
+     * The same as a manager acts on it: who left, and whose keys aren't the ones the member list names. The server tells every
+     * manager both, so an answer without them is none, never "nobody".
+     */
+    func managersDue(_ groupId: String) async throws -> GroupDetail.Due {
+        guard let due = try await group(groupId).due, due.whole else { throw GroupsAPIError(status: 0, code: nil, message: GroupsAPIError.noAnswer) }
+        return due
     }
 
     /* GET /groups/:id/shares: every share and link made from the family's folders (docs/family-sharing-design.md 5, managers only). */

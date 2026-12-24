@@ -143,7 +143,7 @@ describe('a departure and members’ new keys, on one member list', () => {
         });
     });
 
-    test('a departure marked stays marked when the family’s key can’t be sealed after it', async () => {
+    test('a departure marked stays marked when the family’s key can’t be sealed after it, and the manager with new keys goes on managing', async () => {
         const f = await family();
         await stageChange(f.a.ctx, f.groupId, {
             kind: 'roles',
@@ -158,6 +158,17 @@ describe('a departure and members’ new keys, on one member list', () => {
             outcome: { status: 'landed' },
         });
         expect(put).toHaveBeenCalledOnce();
+        // The seal Bob has names the keys he had: a device of his that never held the family's key opens it.
+        expect(await groups.getKeySeal(f.bob.userId, f.groupId)).toMatchObject({
+            holderKeyVersion: 1,
+        });
+        const another = await deviceOf(f.bob, []);
+        expect(
+            await stageChange(another.ctx, f.groupId, {
+                kind: 'policies',
+                policies: { sharing: 'managers' },
+            }),
+        ).toMatchObject({ status: 'sent', outcome: { status: 'landed' } });
     });
 
     test('a pause by the manager being removed offers no first step that can’t land', async () => {

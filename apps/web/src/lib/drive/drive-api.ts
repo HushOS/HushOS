@@ -9,6 +9,7 @@ import { givenShares, receivedShares } from '@hushos/drive/people';
 import { LINK_TOKEN_HEADER } from '@hushos/drive/protocol';
 import { createWriteGate } from '@hushos/drive/write-gate';
 import { anonymousApiClient, apiClient } from '@/lib/platform/api-client';
+import { OFFLINE_WORDS } from '@/lib/platform/network';
 
 const api = () => apiClient().drive;
 /* Said with every part of a key change: this app carries a file's past keys, where the server has them on. */
@@ -79,6 +80,10 @@ async function unwrapDrive<R extends { data: unknown; error: unknown; status: nu
             body?.data,
         );
     }
+    // Every route answers with an object. Anything else is another page's (a proxy's sign-in): nothing
+    // is known to be done, so it is no answer and no refusal either.
+    if (!data || typeof data !== 'object')
+        throw new DriveApiError(OFFLINE_WORDS, 'unavailable', 502);
     // Where each item is answered for itself, one refused for its signature is in an answer that is no refusal.
     const results = (data as { results?: unknown } | null)?.results;
     if (

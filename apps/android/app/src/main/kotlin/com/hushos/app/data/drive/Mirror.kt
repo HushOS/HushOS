@@ -33,6 +33,8 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         /* Mirror.refusals and the last of them: counted in the process, for every handle. */
         val refusals = java.util.concurrent.atomic.AtomicInteger()
         @Volatile var refused: Exception? = null
+        /* Mirror.forgets. */
+        val forgets = java.util.concurrent.atomic.AtomicInteger()
 
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("CREATE TABLE nodes (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, json TEXT NOT NULL)")
@@ -62,6 +64,8 @@ class Mirror private constructor(private val store: Store, val accountGeneration
 
         /* One helper per process: the app and the documents provider share its connection, so their writes never lock each other out. */
         private fun store(context: Context): Store = instance ?: synchronized(this) { instance ?: Store(context.applicationContext).also { instance = it } }
+
+        fun tagsKey(workspaceId: String) = "tags:$workspaceId"
 
         /* The whole store, unfenced: the wipe that clears it, and reads that belong to no session. */
         fun shared(context: Context): Mirror = Mirror(store(context), null)
@@ -150,10 +154,14 @@ class Mirror private constructor(private val store: Store, val accountGeneration
     val refusals: Int get() = store.refusals.get()
     fun refusalSince(count: Int): Exception? = if (store.refusals.get() == count) null else store.refused
 
+    /* How many times the copy of a refused drive left the disk in this process, whichever handle took it: one the disk held on to isn't counted. */
+    val forgets: Int get() = store.forgets.get()
+
     /*
-     * The drive kept here goes: its rows, where they stood, and the workspace document `key` that opens them, all of it or
-     * none. `workspaceId` is the drive the server refused, whose document stays when it is of another by now; null is the one
-     * this account had (the mirror holds one, see buildCatalogue). Counted first, so nothing asked before lands after.
+     * The drive kept here goes: its rows, where they stood, its thumbnails and tags, and the workspace document `key` that
+     * opens them, all of it or none. `workspaceId` is the drive the server refused, whose document stays when it is of
+     * another by now; null is the one this account had (the mirror holds one, see buildCatalogue). Counted first, so nothing
+     * asked before lands after.
      */
     fun forgetDrive(workspaceId: String?, key: String, because: Exception) {
         store.refused = because
@@ -161,8 +169,14 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         write { db ->
             val named = document(key)?.let { runCatching { JSONObject(it).getString("workspaceId") }.getOrNull() }
             if (workspaceId == null || named == null || named.equals(workspaceId, ignoreCase = true)) db.delete("documents", "key = ?", arrayOf(key))
-            for (drive in workspaces()) if (workspaceId == null || drive.equals(workspaceId, ignoreCase = true)) clear(drive)
+            val drives = workspaces().filter { workspaceId == null || it.equals(workspaceId, ignoreCase = true) }
+            for (drive in drives) clear(drive)
+            for (drive in (drives + listOfNotNull(workspaceId ?: named)).distinctBy { it.lowercase() }) {
+                db.delete("documents", "key = ? COLLATE NOCASE", arrayOf(tagsKey(drive)))
+                db.delete("thumbnails", "workspace_id = ? OR workspace_id IS NULL", arrayOf(drive.lowercase()))
+            }
         }
+        store.forgets.incrementAndGet()
     }
 
     fun putDocument(key: String, json: String, since: Int? = null) {
@@ -307,9 +321,12 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         if (it.moveToFirst()) it.getBlob(0) else null
     }
 
-    /* A family's only under the copies lock, its invalidation count asked first (Vault.thumbnail): a removal drops them under it. */
-    fun putThumbnail(versionId: String, workspaceId: String, sealed: ByteArray) {
-        write { db ->
+    /*
+     * A family's only under the copies lock, its invalidation count asked first (Vault.thumbnail): a removal drops them under
+     * it. The own drive's with `since`, as its rows are written (`write`).
+     */
+    fun putThumbnail(versionId: String, workspaceId: String, sealed: ByteArray, since: Int? = null) {
+        write(since) { db ->
             db.insertWithOnConflict("thumbnails", null, ContentValues().apply {
                 put("version_id", versionId); put("workspace_id", workspaceId.lowercase()); put("bytes", sealed)
             }, SQLiteDatabase.CONFLICT_REPLACE)

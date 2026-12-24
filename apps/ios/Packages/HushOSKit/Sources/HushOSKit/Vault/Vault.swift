@@ -141,6 +141,8 @@ public actor Vault {
     /* The identity in use, and the earlier ones (newest first) that shares sealed before a succession still need; see Vault+Identity. */
     var identity: IdentityKeys? { didSet { if emptied { identity = nil } } }
     var earlierIdentities: [IdentityKeys]? { didSet { if emptied { earlierIdentities = nil } } }
+    /* What the last answer held of them that didn't open: the same again in the next one is there to stay. */
+    var unopenedIdentities: [IdentityEnvelope] = [] { didSet { if emptied { unopenedIdentities = [] } } }
     /* The envelope `identity` was opened from, as served: what a later serving is compared with (see signingSeed). */
     var identityEnvelope: IdentityEnvelope?
     /* When the identity in use was last compared with the one the server serves (see signingSeed). */
@@ -299,7 +301,10 @@ public actor Vault {
     var lastRefusal: Error?
     /* The copy of a refused drive that the disk didn't let go of: tried again before the copy is read or written over. */
     private var refusedCopy: RefusedCopy?
-    private struct RefusedCopy { let workspaceId: String? }
+    /* `heard`: `Mirror.driveRefusals` as it was then. Moved since, another process took the copy, and what is there is a newer one. */
+    private struct RefusedCopy { let workspaceId: String?, heard: Int? }
+    /* `Mirror.driveRefusals` as the catalogue last read this device's copy: moved since, another process heard the drive refused. */
+    var refusalsRead: Int?
     /* Withdrawn since the catalogue was last ready: the next build that is owes the screens every row (`performBuild`). */
     var catalogueRedrawOwed = false
     /*
@@ -677,7 +682,7 @@ public actor Vault {
         (lookedUp, lastPins, trustedSigners, noticedChanges) = ([:], [:], nil, [:])
         (feedClient, catalogueClosed, areaIndexes) = (nil, [:], [:])
         (photosRead, keptWalks, replacedWalks, backupHeld) = ([:], [:], [:], nil)
-        (sentProven, sentAsked, shareRoles, sharesTaken) = ([], [:], [:], nil)
+        (sentProven, sentAsked, shareRoles, sharesTaken, unopenedIdentities) = ([], [:], [:], nil, [])
     }
 
     public func loadWorkspace() async throws -> WorkspaceView {
@@ -700,7 +705,7 @@ public actor Vault {
         let refusals = driveRefusals
         // A copy still to go from an earlier refusal goes first: left for later, it would take what is saved here with it.
         _ = refusedCopyGone()
-        // As many refusals as every process heard before this was asked (`Mirror.putWorkspace`): Finder may hear one meanwhile.
+        // As many refusals as every process heard before this was asked (`Mirror.putDriveDocument`): Finder may hear one meanwhile.
         let asked = mirror?.driveRefusals
         let grant: GrantView
         do {
@@ -737,6 +742,7 @@ public actor Vault {
     func askWorkspace() async throws -> (view: WorkspaceView, grant: GrantView) {
         let view: WorkspaceView
         do { view = try await api.workspace() } catch let error where Self.ends(error) {
+            try standing()
             if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: error) } else { letGoOfRefused(nil, because: error) }
             throw error
         }
@@ -759,7 +765,7 @@ public actor Vault {
      */
     private func keepWorkspace(_ view: WorkspaceView, as key: String, asked: Int?) {
         guard refusedCopy == nil, let data = try? JSONEncoder().encode(view) else { return }
-        try? mirror?.putWorkspace(key, data, gate: copyGate(familyWorkspace: nil), asked: asked)
+        try? mirror?.putDriveDocument(key, data, gate: copyGate(familyWorkspace: nil), asked: asked)
     }
 
     /*
@@ -787,11 +793,16 @@ public actor Vault {
      * Files kept offline are not of this copy, and go by their own rules (Offline).
      */
     func letGoOfRefused(_ workspaceId: String?, because error: Error) {
-        guard Self.failure(error) == .refused else { return }
+        guard !isOver, Self.failure(error) == .refused else { return }
+        refusedCopy = RefusedCopy(workspaceId: workspaceId, heard: mirror?.driveRefusals)
+        _ = refusedCopyGone()
+        letGoOfOpened(workspaceId, because: error)
+    }
+
+    /* The refused drive out of this vault: its workspace and key, and the tree. */
+    private func letGoOfOpened(_ workspaceId: String?, because error: Error) {
         driveRefusals &+= 1
         lastRefusal = error
-        refusedCopy = RefusedCopy(workspaceId: workspaceId)
-        _ = refusedCopyGone()
         func of(_ other: String?) -> Bool { workspaceId == nil || other?.lowercased() == workspaceId?.lowercased() }
         if of(savedWorkspace?.workspaceId) { (savedWorkspace, savedWorkspaceKey) = (nil, nil) }
         if of(workspace?.workspaceId) { (workspace, workspaceKey) = (nil, nil) }
@@ -801,10 +812,30 @@ public actor Vault {
         }
     }
 
+    /*
+     * Another process (Finder's or Files' extension) heard the drive refused, and took the copy, since the catalogue here was
+     * read from it: what is open here goes too, before it answers once more. Whether it did. A count that can't be read says
+     * nothing.
+     */
+    func refusedElsewhere() -> Bool {
+        guard let read = refusalsRead, let now = mirror?.driveRefusals, now != read else { return false }
+        refusalsRead = now
+        // A session under way ends as one that broke off, not as refused itself: that would take away what was fetched since.
+        letGoOfOpened(nil, because: DriveAPIError.transport("HushOS is catching up with a change. Try again."))
+        stopCatalogue(because: DriveAPIError.notFound(DriveAPIError.unloaded))
+        return true
+    }
+
     /* Whether nothing is left on disk of a drive the server refused, tried again here when the disk was busy. */
     func refusedCopyGone() -> Bool {
-        guard let refused = refusedCopy, let mirror else { return true }
-        guard copySession.whileOpen({ mirror.forgetDrive(refused.workspaceId, document: "workspace:\(session.userId)") }) != false else { return false }
+        guard let mirror else { return true }
+        let key = "workspace:\(session.userId)"
+        guard let refused = refusedCopy else { return true }
+        if let heard = refused.heard, let now = mirror.driveRefusals, now != heard {
+            // Gone already.
+        } else if copySession.whileOpen({ mirror.forgetDrive(refused.workspaceId, document: key) }) == false { return false }
+        // Its own, heard here already.
+        if refusalsRead != nil { refusalsRead = mirror.driveRefusals }
         refusedCopy = nil
         return true
     }
@@ -968,6 +999,7 @@ public actor Vault {
         identity = nil
         identityEnvelope = nil
         earlierIdentities = nil
+        unopenedIdentities = []
         forgetSigners()
     }
 
@@ -1689,9 +1721,10 @@ public actor Vault {
     /*
      * The contents of a file at the version the caller saw, handed over piece by piece to be looked at. Unlike a download's,
      * nothing of them is written anywhere, so nothing can be left on the phone. For no longer than a download would go on: until
-     * the session ends or, for a family's file, its folder is let go of.
+     * the session ends or, for a family's file, its folder is let go of. `before` each piece is fetched, and fetched again:
+     * throws to stop.
      */
-    func readThrough(_ item: Opened, versionId: String, take: @Sendable (Data) throws -> Void) async throws {
+    func readThrough(_ item: Opened, versionId: String, before: @Sendable () throws -> Void = {}, take: @Sendable (Data) throws -> Void) async throws {
         let workspace = item.node.workspaceId
         let beganFamily = isFamilyWorkspace(workspace)
         let gate = copyGate(familyWorkspace: beganFamily ? workspace.lowercased() : nil)
@@ -1703,6 +1736,7 @@ public actor Vault {
                 #if DEBUG
                 if let beforeChunk { await beforeChunk(index) }
                 #endif
+                try before()
                 let range = try opened.range(index)
                 let sealed = try await api.range(url, range)
                 // An answer that was cut short doesn't open either, and would pass for a file whose bytes are broken.

@@ -753,6 +753,62 @@ class ProviderFamiliesTest {
     }
 
     /*
+     * A family folder Files shows doesn't answer the next poll: Files is told that it is gone only for the server's own word,
+     * from a family folder it serves, and is told of nothing for any other answer. Fails if a refused family folder, one
+     * refused for a moment or from the second question on, this account's own drive refused, a 404 from something in between,
+     * an error or no answer closes the folder in Files; if one let go of or signed out of meanwhile does, or asks anything more;
+     * or if Files isn't told of what changed in a folder that answers the second time.
+     */
+    @Test
+    fun aPollTakesAFamilyFolderForGoneOnlyByTheServersWord() {
+        val answers = listOf("refused", "in between", "own drive refused", "no words", "other words", "busy", "no answer", "let go at first", "let go", "let go at last",
+            "session lost", "a moment", "a moment, changed", "signed out", "gone")
+        for (answer in answers) {
+            val vault = Vault(app, DriveApi(Shared.session(app)!!))
+            val families = ProviderFamilies(vault, FamilySync(vault, sweeps = false, tellsFiles = false)) { 0L }
+            val top = FamilyDoc.Node(family.groupId, family.workspaceId, family.rootId)
+            families.children(top)
+            assertEquals(emptyList<FamilyDoc.Node>(), families.refreshShown(60_000L))
+            if (answer == "own drive refused") vault.dropDrive()
+            val inner = server.extraRoutes!!
+            fun said(status: Int, code: String?, message: String) = status to org.json.JSONObject().put("message", message).apply { code?.let { put("code", it) } }
+            val gone = said(404, "not-found", "This item no longer exists.")
+            val asked = java.util.Collections.synchronizedList(ArrayList<String>())
+            server.extraRoutes = { method, segments, query, body ->
+                val ours = segments == listOf("drive", "nodes", family.rootId, "children")
+                if (ours || segments.last() == "changes") asked.add(segments.last())
+                val time = asked.count { it == "children" }
+                if (answer == "let go at first" && ours || segments.last() == "changes" && (answer == "let go" || (answer == "let go at last" && time == 2)))
+                    vault.familyEpochs.compute(family.workspaceId.lowercase()) { _, old -> ((old?.first ?: 0L) + 1) to "Let go." }
+                when {
+                    segments == listOf("drive", "workspace") && answer == "own drive refused" -> gone
+                    segments.last() == "changes" -> {
+                        if (answer == "signed out") vault.close()
+                        if (answer == "refused" || (answer == "in between" && time == 2)) gone
+                        else if (answer == "session lost") said(401, null, "Sign in.")
+                        else inner(method, segments, query, body)
+                    }
+                    !ours -> inner(method, segments, query, body)
+                    answer == "a moment" && time == 2 -> inner(method, segments, query, body)
+                    answer == "a moment, changed" && time == 2 -> { server.trash(family.fileId); inner(method, segments, query, body) }
+                    answer == "no words" -> 404 to org.json.JSONObject()
+                    answer == "other words" -> said(404, null, "Not found.")
+                    answer == "busy" -> said(503, null, "Try again.")
+                    answer == "no answer" -> throw java.io.IOException("dropped")
+                    else -> gone
+                }
+            }
+            val told = try { runCatching { families.refreshShown(60_000L) } } finally { server.extraRoutes = inner }
+            if (answer == "a moment, changed") server.putBack(family.fileId)
+            if (answer == "session lost") assertTrue(answer, told.exceptionOrNull() is com.hushos.app.data.drive.NotAuthenticated)
+            else assertEquals(answer, if (answer == "gone" || answer == "a moment, changed") listOf(top) else emptyList(), told.getOrThrow())
+            if (answer != "signed out") assertEquals(answer, answer != "gone", vault.item(family.workspaceId, family.rootId) != null)
+            if (answer == "let go at first") assertEquals(answer, listOf("children"), asked.toList())
+            if (answer == "let go" || answer == "signed out") assertEquals(answer, listOf("children", "changes"), asked.toList())
+        }
+    }
+
+    /*
      * An editor holds a family file open when the family's check gets no answer (the root goes read only): what it wrote is
      * queued, not deleted, its job waits while the family can't be checked, and it lands once the family is accepted
      * again. Fails if a transient refusal drops the only edited copy.

@@ -244,7 +244,13 @@ public final class DriveAPI: Sendable {
     }
 
     private func perform<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil, certain: Bool = false) async throws -> T {
-        try JSONDecoder().decode(type, from: try await performData(request, kept: kept, certain: certain))
+        let data = try await performData(request, kept: kept, certain: certain)
+        do {
+            return try JSONDecoder().decode(type, from: data)
+        } catch is DecodingError where (try? JSONSerialization.jsonObject(with: data)) == nil {
+            // Every route answers with JSON. A page in its place (a Wi-Fi sign-in), or nothing, is no answer.
+            throw DriveAPIError.transport(DriveAPIError.noReply)
+        }
     }
 
     /*

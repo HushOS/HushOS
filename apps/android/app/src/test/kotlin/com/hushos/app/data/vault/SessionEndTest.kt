@@ -243,6 +243,23 @@ class SessionEndTest {
     }
 
     /*
+     * The server refuses the drive, and the session ends before the vault acts on it. Fails if it counts as a refusal still: the
+     * copy the same person's next session starts from would go.
+     */
+    @Test
+    fun aRefusalHeardAsItEndsTakesNothing() {
+        server.file(server.root, "zebra.txt", "one".toByteArray())
+        val vault = vault()
+        assertTrue(vault.buildCatalogue())
+        val key = "workspace:${server.userId}"
+        val (kept, forgets) = vault.mirror.document(key) to vault.mirror.forgets
+        assertThrows(SessionEnded::class.java) {
+            vault.askingDrive(null) { vault.close(); throw com.hushos.app.data.drive.NotFound("Not found", said = true) }
+        }
+        assertEquals(kept!! to forgets, vault.mirror.document(key) to vault.mirror.forgets)
+    }
+
+    /*
      * The ended session's read of the feed gets no answer. Fails if it keeps the turn the next session's list waits for, or
      * if its end reaches the next session's vault.
      */

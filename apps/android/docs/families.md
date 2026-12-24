@@ -427,7 +427,9 @@ Follows the web's `removal.ts`, `rotations.ts`, `outbox.ts`'s rebuild and `space
 - Kept removals go on with whoever has new keys first (`continueRemovals`).
 - Whoever is removed gets no key, so nobody is asked about their new ones (`others`). When a departure waits as well, `removal_body` marks it on the removal's own list: steps 2 and the marking are left out, and the folders' lists of shares don't count as seen.
 - Another member's keys no link leads to stop it: `RosterCall.NeedsCheck`.
-- No answer about who left or has new keys (`others`) leaves the removal pending, its intent kept.
+- No answer about who left or has new keys (`others`) leaves the removal pending, its intent kept. One that leaves out `due.markLeft` or `due.foldIn`, which every manager is told, or doesn't read, is no answer (`GroupsApi.managersDue`). So is a 200 without this account's identity (`Auth.identity`).
+- One that needs somebody's Continue and went on by itself ends with that said: another press can't change it (`CONTINUE_FIRST`).
+- On the page of someone who manages no more, a removal that landed is said, or left unsaid where they were let in again (`letGoOfRemovals`).
 - A pause by the person being removed offers "Stop managing, then remove", except when a departure and new keys of theirs wait: marking somebody left needs the folders the pause covers.
 - `stale` is built over.
 - `members-changed` is said as changed.
@@ -438,6 +440,7 @@ Follows the web's `removal.ts`, `rotations.ts`, `outbox.ts`'s rebuild and `space
 - `deleteFolder` (route 30, `area_delete_body`).
 - `createFolder`: [New family folder](../../../docs/families-clients.md#new-family-folder), its ML-KEM keys from `stageCall`.
 - `replaceKeys` (route 24) and `takeNewKeys`, for route 3's due. Route 3's `due` is `GroupDetail.Due`.
+- What a pass did is told also where a later step fails (`DuePass`), so the page reads the family again.
 - `runDue` runs on a manager's open, after `resumeOutbox`, and after every family check in the foreground that finds `due.markLeft`, `due.rotations` or `due.foldIn` (`newKeysDue`) (`FamiliesModel.finishDue`: a refusal said once a session, and not again within 30 seconds of a landing or a refusal):
     1. a removal kept here of somebody in `due.foldIn` goes on (`continueRemovals`). While it waits, nothing below takes their keys in, nor marks anyone left on a list that would;
     2. `due.markLeft`, and with it the new keys of everyone who stays (`new_keys_body` instead of `mark_left_body`). When that waits for Continue, the pass ends there: the server takes no other member list before it;

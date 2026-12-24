@@ -147,6 +147,29 @@ import Testing
         #expect(harness.made.isEmpty, "a vault was made for another account's location")
     }
 
+    /*
+     * A file saved into Alice's location, while Bob signs in and it is replaced by his as the file's picture is made. Fails if
+     * the write is given his vault: the file would land in his drive. The same account signed in again goes on.
+     */
+    @Test func aWriteWhosePictureTakesAWhileStaysWithItsAccount() async throws {
+        let harness = Harness()
+        (harness.owner, harness.session) = (alice, session(alice))
+        await #expect(throws: NSFileProviderError.self) {
+            try await harness.gate.open {
+                (harness.owner, harness.session) = (self.bob, self.session(self.bob))
+                return Data()
+            }
+        }
+
+        (harness.owner, harness.session) = (alice, session(alice))
+        let again = SharedKeychain.Session(origin: alice.origin, token: "token-2", userId: alice.userId)
+        let write = try await harness.gate.open {
+            harness.session = again
+            return Data([1])
+        }
+        #expect(write.value == "vault for \(alice.userId)" && write.picture == Data([1]) && harness.made.last == again)
+    }
+
     @Test func theExtensionRefusesTheSameUserIdOnAnotherServer() {
         let harness = Harness()
         harness.owner = alice
@@ -299,4 +322,27 @@ import Testing
         TemporaryCopies.claim(alice, in: temporary, account: CopyEpoch())
         #expect(!FileManager.default.fileExists(atPath: copy.path))
     }
+
+    #if os(macOS)
+    /*
+     * What HushOS can't take leaves the list the window reads together with the file (seen on a Mac, 2026-12-23: its name stayed
+     * until the sign-out). Fails if a name outlives its file, or if one goes whose folder can't be looked into just now.
+     */
+    @Test func whatHushOSCantTakeLeavesTheListWithItsFile() async throws {
+        let top = base.appendingPathComponent("refused", isDirectory: true)
+        try FileManager.default.createDirectory(at: top.appendingPathComponent("Notes.rtfd"), withIntermediateDirectories: true)
+        let list = DiskRefusals(file: base.appendingPathComponent("refusals.json"))
+        list.note("a", name: "Notes.rtfd", folder: "top", why: "A folder of files.")
+        list.note("b", name: "Plan.rtfd", folder: "away", why: "A folder of files.")
+        let away = base.appendingPathComponent("not there", isDirectory: true)
+        func shown() async -> [String] {
+            await FilesDomain.refused(list) { $0.folder == "top" ? top : away }.map(\.name)
+        }
+        #expect(await shown() == ["Notes.rtfd"])
+        #expect(list.read().map(\.id) == ["a", "b"])
+        try FileManager.default.removeItem(at: top.appendingPathComponent("Notes.rtfd"))
+        #expect(await shown() == [])
+        #expect(list.read().map(\.id) == ["b"])
+    }
+    #endif
 }
