@@ -1365,7 +1365,11 @@ object TransferQueue {
 private fun jobVault(context: Context, family: Boolean): Vault? {
     if (family) return Vault.fromShared(context)?.also { runCatching { it.loadWorkspace() } }
     val open = Shared.session(context)?.let(LiveVaults::of)
-    if (open != null && runCatching { open.requireAtHead(); open.pullForWrite() != null && open.catalogueState == CatalogueState.READY }.getOrDefault(false)) return open
+    if (open != null) {
+        val atHead = runCatching { open.requireAtHead(); open.pullForWrite() != null && open.catalogueState == CatalogueState.READY }.getOrDefault(false)
+        // Its session ended meanwhile: it refuses everything, and the job ends by it, as by one of its own. None afresh for a session that is over.
+        if (atHead || open.closed) return open
+    }
     return Vault.fromShared(context)?.also { runCatching { it.buildCatalogue() } }
 }
 
@@ -1486,6 +1490,7 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             // A save after the first in a run, or after an earlier save of the file was settled, goes out from a tree brought up
             // to date afresh (its catalogue pulled again, after the settling): it replaces the version the server holds now, never
             // the one this vault held before an earlier save landed (its answer perhaps lost).
+            if (vault.closed) return Result.retry()
             if (!first || earlier) vault = jobVault(applicationContext, familyOf != null) ?: return Result.retry()
             first = false
             // Its own copy to send (a full disk, say, can stop it): a failure of its own, with a row for the save kept, which

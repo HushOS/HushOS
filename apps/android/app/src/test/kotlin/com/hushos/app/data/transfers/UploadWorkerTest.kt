@@ -238,6 +238,31 @@ class UploadWorkerTest {
     }
 
     /*
+     * The app's session ends while a job waits for the app's tree: the job stops with it, its copy kept, and sends nothing. Fails if
+     * the job opens the drive again by itself, under a session the app has just closed.
+     */
+    @Test
+    fun aJobEndsWithTheAppsSession() {
+        freshMirror()
+        val open = Vault.fromShared(app)!!.also { it.buildCatalogue() }
+        com.hushos.app.data.LiveVaults.app = open
+        val inner = server.extraRoutes!!
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments.lastOrNull() == "changes" && !open.closed) open.close()
+            inner(method, segments, query, body)
+        }
+        val before = server.requests.size
+        try {
+            assertEquals(ListenableWorker.Result.retry(), run(ownWorker(server.root)))
+            assertEquals("nothing was begun", 0, begins())
+            assertTrue("nor the drive opened again", server.requests.drop(before).none { it.endsWith("/drive/workspace") })
+        } finally {
+            server.extraRoutes = inner
+            com.hushos.app.data.LiveVaults.app = null
+        }
+    }
+
+    /*
      * A queued family upload meets another job's check that takes longer than the write's wait: the job goes back in the
      * queue with its copy and no failed row, and its next run lands the file once the check has ended. Fails if a check that
      * is merely slow ends an upload for good.
