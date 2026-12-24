@@ -124,15 +124,15 @@ extension Vault {
 
     private var owedPhotosKey: String { "photo-owed:\(session.userId)" }
     func owedPhotos() -> [OwedPhoto] { OwedPhoto.read(mirror?.document(owedPhotosKey)) }
-    /* Read and written in one step: the app and its extensions each note here. */
-    func change(owedPhotos change: ([OwedPhoto]) -> [OwedPhoto]) {
-        try? mirror?.changeDocument(owedPhotosKey, gate: copyGate(familyWorkspace: nil)) { kept in
+    /* Read and written in one step: the app and its extensions each note here. Throws where the disk didn't take it. */
+    func change(owedPhotos change: ([OwedPhoto]) -> [OwedPhoto]) throws {
+        try mirror?.changeDocument(owedPhotosKey, gate: copyGate(familyWorkspace: nil)) { kept in
             let old = OwedPhoto.read(kept)
             let new = change(old)
             return new == old ? kept : try? JSONEncoder().encode(new)
         }
     }
-    func owe(_ photo: OwedPhoto) { change { $0.filter { $0.nodeId != photo.nodeId }.suffix(99) + [photo] } }
+    func owe(_ photo: OwedPhoto) throws { try change { $0.filter { $0.nodeId != photo.nodeId }.suffix(99) + [photo] } }
 
     /*
      * Whether this account's word on a file's photo goes into its record, as the server takes one that comes with a new version
@@ -156,7 +156,8 @@ extension Vault {
 
     /*
      * The records owed, sealed now: after each sync, of the files this vault holds (a family's only while it is open here). One
-     * that is settled, or isn't this person's to write any more, is forgotten. The rest wait, for as long as `OwedPhoto` says.
+     * that is settled, or isn't this person's to write any more, is forgotten. The rest wait, for as long as `OwedPhoto` says,
+     * and so does one whose note couldn't be dropped.
      */
     public func payOwedPhotos() async {
         for owed in owedPhotos() {
@@ -175,7 +176,7 @@ extension Vault {
                     return 0
                 }) ?? OwedPhoto.givenUp
             }
-            if photoNow().timeIntervalSince(owed.at) >= limit { change { $0.filter { $0 != owed } } }
+            if photoNow().timeIntervalSince(owed.at) >= limit { try? change { $0.filter { $0 != owed } } }
         }
     }
 }
