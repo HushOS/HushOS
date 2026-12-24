@@ -152,6 +152,35 @@ class KeptRowsTest {
         assertNull(vault.verdict(held))
     }
 
+    /*
+     * A row is still missed, another file is new, and the server answers the first question of the sync but not the one for the missed
+     * row: the new file is there at once, the missed one waits, and the next sync has it. Fails if the first answer's changes are lost
+     * with the second question's: the feed is past them, and the Trash would be answered as if all were filed.
+     */
+    @Test
+    fun aMissedRowsFailedQuestionLosesNothingElse() {
+        val folder = server.folder(server.root, "Trips")
+        val held = server.file(folder, "before.txt", "1".toByteArray())
+        val vault = vault()
+        vault.buildCatalogue()
+        vault.syncInFull = 0
+        server.renameAs(held, "after.txt")
+        onDisk("CREATE TRIGGER broken AFTER INSERT ON nodes BEGIN UPDATE nodes SET json = '{' WHERE id = NEW.id; END")
+        vault.sync()
+        onDisk("DROP TRIGGER broken")
+        server.file(folder, "fresh.txt", "2".toByteArray())
+        var asked = 0
+        server.extraRoutes = { _, segments, _, _ -> if (segments.lastOrNull() == "changes" && asked++ == 1) 500 to org.json.JSONObject().put("message", "Not now.") else null }
+        val touched = try { vault.sync()!! } finally { server.extraRoutes = null }
+        assertEquals("the second question failed", 2, asked)
+        assertEquals(listOf("before.txt", "fresh.txt"), vault.names(folder))
+        assertTrue("the screens hear of the new file", folder in touched)
+        assertNull("not everything is filed", vault.catalogueFiled)
+        vault.sync()
+        assertEquals(listOf("after.txt", "fresh.txt"), vault.names(folder))
+        assertNotNull(vault.catalogueFiled)
+    }
+
     /* An ordinary sync files what it brought as it came, whatever became of the mirror's copy meanwhile. Fails if it reads that back first. */
     @Test
     fun anOrdinarySyncNeedsNothingReadBack() {

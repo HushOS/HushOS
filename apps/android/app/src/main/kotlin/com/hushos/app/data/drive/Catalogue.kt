@@ -1,5 +1,6 @@
 package com.hushos.app.data.drive
 
+import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.Listed
 import com.hushos.app.data.vault.OpenThreads
 import com.hushos.app.data.vault.Opened
@@ -100,25 +101,32 @@ internal fun Vault.missed(row: NodeView) {
     if (row.workspaceId == ownWorkspaceId) rowsMissed[row.id] = row.changeSeq ?: 0
 }
 
+/* Of the rows earlier syncs missed (`owed`), those this pull brought nothing of, as the mirror has them by now. */
+private fun Vault.missedThere(workspaceId: String, owed: Set<String>, brought: List<NodeChange>): List<NodeChange> {
+    val ids = owed - brought.mapNotNull { it.node?.id ?: it.nodeId }.toSet()
+    if (ids.isEmpty()) return emptyList()
+    val there = try { mirror.kept(workspaceId, ids) } catch (_: Exception) { return emptyList() }
+    return there.values.map { NodeChange("node", it.changeSeq ?: 0, it, null) }
+}
+
 /*
- * What a sync's pull brought with what earlier ones missed: as the mirror has it by now, or else from the feed again, from before
- * the change that was missed, which writes the mirror's rows afresh too. What neither gives stays missed. Null when that pull had to
- * start over.
+ * What even the mirror doesn't have, from the feed again, from before the change that was missed: it writes the mirror's rows afresh
+ * too. After what the sync itself brought is filed (`touched`), which is told whatever happens here: a failure leaves these rows
+ * to the next sync, or the catalogue to be built again by it. Returns `touched` with what this filed.
  */
-private fun Vault.withMissed(workspaceId: String, brought: List<NodeChange>): List<NodeChange>? {
-    val ids = rowsMissed.keys - brought.mapNotNull { it.node?.id ?: it.nodeId }.toSet()
-    if (ids.isEmpty()) return brought
-    val there = try { mirror.kept(workspaceId, ids) } catch (_: android.database.SQLException) { emptyMap() }
-    val lost = ids - there.keys
-    val again = if (lost.isEmpty()) brought else try {
-        // Never from nothing: that would be a first fill.
-        pullFeed(workspaceId, (lost.minOf { rowsMissed[it] ?: 0 } - 1).coerceAtLeast(1)).also { if (it.reset) return null }.changes
-    } catch (_: StaleCursor) {
-        return null
-    } catch (_: Unreachable) {
-        brought
+private fun Vault.pullMissed(workspaceId: String, owed: Set<String>, touched: Set<String>, emptied: Int): Set<String> {
+    val from = (owed.mapNotNull(rowsMissed::get).minOrNull() ?: return touched) - 1
+    if (catalogueState != CatalogueState.READY) return touched
+    return try {
+        // From nothing it would be a first fill: built again then, as when the mirror started over.
+        val again = if (from > 0) try { pullFeed(workspaceId, from) } catch (_: StaleCursor) { null } else null
+        touched + if (again == null || again.reset) rebuildCatalogue(workspaceId).orEmpty() else fileOrRebuild(workspaceId, again.changes, emptied)
+    } catch (error: Exception) {
+        error.rethrowIfCancelled()
+        if (error is NotAuthenticated || error is DriveRefused || error is com.hushos.app.data.vault.SessionEnded) throw error
+        android.util.Log.w("HushOSSync", "a missed row's question failed: ${error.javaClass.name}")
+        touched
     }
-    return there.values.map { NodeChange("node", it.changeSeq ?: 0, it, null) } + again
 }
 
 /* Rows in an order every parent precedes its children; rows whose parent is missing come back separately. */
@@ -560,14 +568,22 @@ private fun Vault.pullAndFile(): Set<String>? {
     val pulled = try { pullFeed(workspaceId, catalogueCursor) } catch (stale: StaleCursor) { null }
     // The mirror was cleared (by this pull's resync or another vault's) or is mid-refill: the catalogue starts again from it.
     if (pulled == null || pulled.reset) return rebuildCatalogue(workspaceId)
-    val changes = withMissed(workspaceId, pulled.changes) ?: return rebuildCatalogue(workspaceId)
-    for (change in changes) rowsMissed.remove(change.node?.id ?: change.nodeId ?: continue)
-    if (changes.isEmpty()) {
+    val owed = rowsMissed.keys.toSet()
+    val changes = missedThere(workspaceId, owed, pulled.changes) + pulled.changes
+    if (changes.isEmpty() && owed.isEmpty()) {
         if (catalogueFiled == null) filedWhole(emptied)
         return emptySet()
     }
-    // The cursor is past them already: any of them left unfiled, the catalogue is built again rather than answered from.
-    return try { fileChanges(workspaceId, changes, emptied) } catch (error: Throwable) { catalogueState = CatalogueState.IDLE; throw error }
+    return pullMissed(workspaceId, owed, if (changes.isEmpty()) emptySet() else fileOrRebuild(workspaceId, changes, emptied), emptied)
+}
+
+/* The cursor is past `changes` already: any of them left unfiled, the catalogue is built again rather than answered from. */
+private fun Vault.fileOrRebuild(workspaceId: String, changes: List<NodeChange>, emptied: Int): Set<String> = try {
+    for (change in changes) rowsMissed.remove(change.node?.id ?: change.nodeId ?: continue)
+    fileChanges(workspaceId, changes, emptied)
+} catch (error: Throwable) {
+    catalogueState = CatalogueState.IDLE
+    throw error
 }
 
 /* What a sync's pull, begun at `emptied` (emptyings), brought, filed: the ids that changed, as `sync` says. */
