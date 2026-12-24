@@ -3,6 +3,8 @@ package com.hushos.app.data.families
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.drive.sync
+import com.hushos.app.data.trust.lookup
+import com.hushos.app.data.trust.theyMatch
 import com.hushos.core.GroupRole
 import com.hushos.core.MemberStatus
 import com.hushos.core.MembersRole
@@ -499,10 +501,126 @@ class FamilyRemovalTest {
         noLookup("grace@example.org", 503)
         assertEquals(LetBackIn.Said("Something went wrong. Try again."), phone.sync.letBackIn(summary, listOf(grace)))
         assertEquals(1, bodies("rosters").size)
-        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        theyMatch(phone)
         assertEquals(LetBackIn.Landed(emptyList()), phone.sync.letBackIn(summary, listOf(grace)))
         assertEquals(2, bodies("rosters").size)
     }
+
+    /* They match, on the words of the keys HushOS serves for Grace now, whatever `noLookup` answers. */
+    private fun theyMatch(phone: FamilyFixture.Phone): com.hushos.app.data.trust.ContactPin {
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments == listOf("auth", "contacts", "lookup")) null else served?.invoke(method, segments, query, body)
+        }
+        return phone.vault.theyMatch(phone.vault.lookup("grace@example.org")).also { server.extraRoutes = served }
+    }
+
+    /*
+     * Ada started over too, and Continue is pressed for Grace alone, whose keys this account has checked: that is why nothing
+     * is sent, whatever became of Grace's lookup. Fails if her lookup is said to be the reason.
+     */
+    @Test
+    fun whatStopsTheListIsSaidInItsOwnWords() {
+        val phone = phone()
+        val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
+        family.graceStartsOver()
+        family.startsOver("ada@example.org")
+        theyMatch(phone)
+        noLookup("grace@example.org", 503)
+        assertEquals(LetBackIn.Said("Ada’s account changed. Press Continue first, then try again."),
+            phone.sync.letBackIn(summary, listOf(grace), { if (it == ada.id.lowercase()) "Ada" else null }))
+        assertTrue(family.rotatingCalls.isEmpty())
+    }
+
+    /*
+     * Which reason is said when a list can't be signed: a failed lookup only when the core refused for a pin and that
+     * person's isn't of the keys served. Fails if a failed lookup hides another reason, or somebody else's pin.
+     */
+    @Test
+    fun aFailedLookupIsSaidOnlyWhereItIsTheReason() {
+        val ada = IllegalStateException("Ada's")
+        val graces = IllegalStateException("Grace's")
+        val failed = linkedMapOf("ada" to FailedLookup(ada, "a1"), "grace" to FailedLookup(graces, "g1"))
+        val refusal = "These are not the keys whose words were checked."
+        assertEquals(graces, lookupToSay(refusal, failed) { if (it == "ada") "a1" else "g2" })
+        assertEquals(ada, lookupToSay("Check their words first.", failed) { "g1" })
+        assertEquals(null, lookupToSay(refusal, failed) { if (it == "ada") "a1" else "g1" })
+        assertEquals(null, lookupToSay("Only a manager can.", failed) { null })
+        assertEquals(graces, lookupToSay(refusal, mapOf("grace" to FailedLookup(graces, null))) { null })
+    }
+
+    /*
+     * Grace's new keys are saved as hers and this phone can't note it: Continue stops there, nothing is sent, and the next
+     * press goes on. Nor is a list signed over a pin of keys this phone hasn't taken for hers, saved on another device, while
+     * hers can't be looked up. Fails if either passes for a lookup that may be left out.
+     */
+    @Test
+    fun aPinThisPhoneDoesNotHoldStopsContinue() {
+        val phone = phone()
+        val guard = java.io.File(org.robolectric.RuntimeEnvironment.getApplication().noBackupFilesDir, com.hushos.app.data.trust.ContactGuard.FOLDER)
+        family.graceStartsOver()
+        server.onSettingsPut = { assertTrue(guard.setWritable(false)) }
+        var moves = 0
+        try {
+            val stopped = runCatching { phone.sync.letBackIn(summary, listOf(grace)) { moves++ } }
+            assertTrue("$stopped", stopped.exceptionOrNull() is com.hushos.app.data.trust.GuardUnsaved)
+        } finally {
+            server.onSettingsPut = null
+            assertTrue(guard.setWritable(true))
+        }
+        assertEquals(1, moves)
+        assertTrue(family.rotatingCalls.isEmpty())
+        assertEquals(LetBackIn.Landed(emptyList()), phone.sync.letBackIn(summary, listOf(grace)))
+        family.graceStartsOver()
+        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        noLookup("grace@example.org", 503)
+        assertTrue(runCatching { phone.sync.letBackIn(summary, listOf(grace)) }.isFailure)
+        assertEquals(1, bodies("rosters").size)
+    }
+
+    /*
+     * They match on Grace's words, and she starts over again before the list is signed: nothing moves and nothing is sent, also
+     * when another device's Continue has made the newer keys this account's. Served the checked ones, she comes back without
+     * another lookup. Fails if keys nobody looked at come in under a check of other ones.
+     */
+    @Test
+    fun aCheckLetsBackInOnlyTheKeysChecked() {
+        val phone = phone()
+        family.graceStartsOver()
+        val checked = theyMatch(phone)
+        val before = pinned()
+        family.graceStartsOver()
+        var moves = 0
+        fun back(pin: com.hushos.app.data.trust.ContactPin) = phone.sync.letBackIn(summary, listOf(grace), checked = pin) { moves++ }
+        assertEquals(LetBackIn.OtherKeys, back(checked))
+        assertEquals(before, pinned())
+        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        assertEquals(LetBackIn.OtherKeys, back(checked))
+        assertTrue(family.rotatingCalls.isEmpty())
+        val asked = noLookup("grace@example.org", 503)
+        assertEquals(LetBackIn.Landed(emptyList()), back(server.settings().pinOf(graceId)!!))
+        assertEquals(0 to 0, asked() to moves)
+    }
+
+    /*
+     * Another manager's list marks Grace left between this phone's read of the list and what is due: read again, she is out
+     * and keeps the pin she had. Fails if the two are taken for one state, in which she is neither.
+     */
+    @Test
+    fun whoLeftIsReadForTheListAccepted() {
+        val phone = phone()
+        family.graceStartsOver()
+        val before = pinned()
+        var out = false
+        familyRead { answered ->
+            // The list moved on before this answer: she isn't due to be marked any more.
+            if (out) answered else { out = true; family.samMarksLeft(server.grace); family.dueFoldIn = emptyList(); answered.first to headAt(answered.second, family.chain.size) }
+        }
+        assertEquals(LetBackIn.Landed(emptyList(), listOf(grace)), phone.sync.letBackIn(summary, listOf(grace)))
+        assertEquals(before, pinned())
+        assertTrue(family.rotatingCalls.isEmpty())
+    }
+    private fun headAt(detail: JSONObject, version: Int) = JSONObject(detail.toString()).apply { getJSONObject("head").put("version", version) }
 
     /*
      * The list landed and the family can't be read after it: nobody is said to be back, or to have left. Fails if the answer

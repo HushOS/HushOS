@@ -41,7 +41,7 @@ struct ContactStepView: View {
     @ViewBuilder private var current: some View {
         switch step {
         case .check(let email, let name):
-            CheckContactView(email: email, name: name, resolved: resolved, done: done)
+            CheckContactView(email: email, name: name, resolved: { _ in resolved() }, done: done)
         case .changed(let change):
             AccountChangedView(change: change, check: { step = .check(email: change.email, name: change.name) }, resolved: resolved, presented: presented, done: done)
         case .add(let writer):
@@ -134,7 +134,7 @@ struct CheckContactView: View {
     @Environment(DriveStore.self) private var store
     let email: String
     let name: String
-    var resolved: () -> Void = {}
+    var resolved: (ContactPin) -> Void = { _ in }
     let done: () -> Void
     @State private var found: Lookup?
     @State private var failure: String?
@@ -237,10 +237,10 @@ struct CheckContactView: View {
         error = ""
         Task {
             do {
-                _ = try await store.vault.theyMatch(lookup)
+                let pin = try await store.vault.theyMatch(lookup)
                 store.notify("\(first) verified")
                 Task { await store.refreshSigners(); await store.refreshMounts() }
-                resolved()
+                resolved(pin)
                 done()
             } catch {
                 self.error = ErrorWords.say(error, otherwise: "That wasn’t saved. Try again.") ?? ""

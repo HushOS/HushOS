@@ -690,11 +690,18 @@ class FamilyManageModelTest {
         host.read()
         // They match: she goes back in, but not by herself while Ada waits too.
         model.accountsChanged[family.groupId] = setOf(grace.userId, "ada")
-        model.checkedBack(family.groupId, grace)
+        val checked = server.settings().pinOf(grace.userId)!!
+        model.checkedBack(family.groupId, grace, checked)
         settled()
         assertEquals(1, family.rotatingCalls.size)
         model.accountsChanged[family.groupId] = setOf(grace.userId)
-        model.checkedBack(family.groupId, grace)
+        // Nor over other keys than the ones checked: nothing is said, and Continue is still offered.
+        model.checkedBack(family.groupId, grace, checked.copy(signingPublicKey = checked.encryptionPublicKey))
+        settled()
+        assertEquals(1, family.rotatingCalls.size)
+        assertEquals(setOf(grace.userId), model.accountsChanged[family.groupId])
+        assertEquals(emptyList<String>(), host.read())
+        model.checkedBack(family.groupId, grace, checked)
         settled()
         assertEquals(null, model.accountsChanged[family.groupId])
         assertEquals(verified, model.standing(family.groupId, grace.userId, verified))

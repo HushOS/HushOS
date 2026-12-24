@@ -482,12 +482,12 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         if (accountsChanged[groupId]?.contains(userId.lowercase()) == true) com.hushos.app.data.families.MemberStanding.CHANGED else read
 
     /*
-     * They match on the words of someone whose account changed (the web's backIn): they go back in as on Continue when nobody
-     * else waits for it. With others, everyone waits for Continue.
+     * They match on the words of someone whose account changed (the web's backIn): they go back in as on Continue, over the
+     * keys just checked (`pin`), when nobody else waits for it. With others, everyone waits for Continue.
      */
-    fun checkedBack(groupId: String, person: com.hushos.app.data.families.FamilyMemberRef) {
+    fun checkedBack(groupId: String, person: com.hushos.app.data.families.FamilyMemberRef, pin: com.hushos.app.data.trust.ContactPin) {
         val me = model.currentVault?.api?.session?.userId?.lowercase()
-        if (manages(groupId) && accountsChanged[groupId]?.minus(listOfNotNull(me).toSet()) == setOf(person.userId.lowercase())) letBackIn(groupId, listOf(person))
+        if (manages(groupId) && accountsChanged[groupId]?.minus(listOfNotNull(me).toSet()) == setOf(person.userId.lowercase())) letBackIn(groupId, listOf(person), pin)
     }
 
     private suspend fun showAccountsChanged(groupId: String, s: FamilySession) {
@@ -497,14 +497,14 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     }
 
     /* Continue on "Sam’s account changed" (the web's ChangedMembers): all of them in one change (letBackIn). */
-    fun letBackIn(groupId: String, people: List<com.hushos.app.data.families.FamilyMemberRef>) {
+    fun letBackIn(groupId: String, people: List<com.hushos.app.data.families.FamilyMemberRef>, checked: com.hushos.app.data.trust.ContactPin? = null) {
         val summary = list?.firstOrNull { it.id == groupId } ?: return
         if (lettingBackIn || people.isEmpty()) return
         val s = begin() ?: return
         lettingBackIn = true
         model.familyScope.launch {
             try {
-                val result = gate.run(s) { s.owner.families.letBackIn(summary, people, ::memberName) { if (gate.current(s)) model.trustMoved() } } ?: return@launch
+                val result = gate.run(s) { s.owner.families.letBackIn(summary, people, ::memberName, checked) { if (gate.current(s)) model.trustMoved() } } ?: return@launch
                 sayCleared(s)
                 val end = result.getOrElse { error ->
                     error.rethrowIfCancelled()
@@ -524,6 +524,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                     is com.hushos.app.data.families.LetBackIn.Landed ->
                         model.notice(letBackInWords(people - end.left.toSet(), end.lostRole, end.left), untilRead = false)
                     is com.hushos.app.data.families.LetBackIn.Said -> model.notice(end.words, untilRead = true)
+                    // Their keys changed again since the check: the page's Continue says so.
+                    com.hushos.app.data.families.LetBackIn.OtherKeys -> {}
                     else -> model.notice(LET_BACK_IN_UNCONFIRMED, untilRead = false)
                 }
             } finally {

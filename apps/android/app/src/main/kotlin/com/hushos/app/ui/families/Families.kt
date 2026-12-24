@@ -261,7 +261,7 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
      * own twelve words (6.10); otherwise the family check.
      */
     fun startCheck(ref: FamilyMemberRef, standing: MemberStanding?) {
-        if (personalCheck(ref.userId, standing, checkedWith)) model.contactStep = ContactStep.Check(ref.email, ref.name, resolved = { families.checkedBack(groupId, ref) })
+        if (personalCheck(ref.userId, standing, checkedWith)) model.contactStep = ContactStep.Check(ref.email, ref.name, resolved = { pin -> families.checkedBack(groupId, ref, pin) })
         else if (summary != null) families.checking = MemberCheck(summary, ref, served(me)?.name?.let(::firstNameOf) ?: "you", organizer)
     }
     // A manager's page: what the outbox kept sent again, who waits and the open invitations read, at each open.

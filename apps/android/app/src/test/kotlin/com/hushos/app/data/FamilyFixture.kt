@@ -286,6 +286,7 @@ class FamilyFixture(val server: FakeDrive) {
     fun mayaReplacedHerKeys() = keysMoved(server.replaceMyKeys())
     fun replacesTheirKeys(email: String) = keysMoved(server.replaceKeysOf(email))
     /* Grace started her account over: keys no link leads to. */
+    fun startsOver(email: String) = keysMoved(server.startOver(email))
     fun graceStartsOver() = run { server.startOverGrace(); keysMoved(server.grace) }
     private fun keysMoved(person: FakeDrive.Person) {
         if (joined.removeIf { it.id == person.id }) joined.add(person)

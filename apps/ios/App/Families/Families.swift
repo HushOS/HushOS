@@ -1054,14 +1054,14 @@ extension DriveStore {
     }
 
     /* Continue on "Sam’s account changed" (the web's ChangedMembers): all of them in one change (FamilySync.letBackIn). */
-    func letBackIn(_ groupId: String, _ people: [FamilyMemberRef]) {
+    func letBackIn(_ groupId: String, _ people: [FamilyMemberRef], checked: ContactPin? = nil) {
         guard !lettingBackIn, !people.isEmpty, let summary = familyList?.first(where: { $0.id == groupId }), let session = beginSession() else { return }
         lettingBackIn = true
         Task {
             defer { if current(session) { lettingBackIn = false } }
             do {
                 guard let end = try await inFamily(session, { families in
-                    try await families.letBackIn(summary, people) { Task { @MainActor in if self.current(session) { await self.trustMoved() } } }
+                    try await families.letBackIn(summary, people, checked: checked) { Task { @MainActor in if self.current(session) { await self.trustMoved() } } }
                 }), current(session) else { return }
                 await sayKeptEnds(session)
                 let waiting = try await inFamily(session) { await $0.accountsChanged(groupId) }
@@ -1075,6 +1075,8 @@ extension DriveStore {
                     notify("Saved. HushOS is still checking the family.")
                     await refreshFamily(summary, session: session)
                 case .said(let words): manageNotices.untilRead(words)
+                // Their keys changed again since the check: the page's Continue says so.
+                case .otherKeys: await refreshFamily(summary, session: session)
                 case .wiped: await refreshFamilies(force: true, session: session)
                 }
             } catch {
@@ -1084,10 +1086,10 @@ extension DriveStore {
         }
     }
 
-    /* They match on someone whose account changed, begun on the family's page: back in when nobody else waits (goesBackIn). */
-    func checkedBack(_ groupId: String, _ person: FamilyMemberRef) {
+    /* They match on someone whose account changed, begun on the family's page: back in over the keys just checked, when nobody else waits (goesBackIn). */
+    func checkedBack(_ groupId: String, _ person: FamilyMemberRef, _ pin: ContactPin) {
         guard manages(groupId), let me = beginSession()?.owner.api.session.userId, goesBackIn(person.userId, waiting: accountsChanged[groupId], me: me) else { return }
-        letBackIn(groupId, [person])
+        letBackIn(groupId, [person], checked: pin)
     }
 
     /* A pin moved: what was shared with them sealed again, then whom signatures count for, families and shares judged again. */
@@ -1485,10 +1487,11 @@ struct FamilyPage: View {
         .sheet(item: $checking) { check in
             if let summary {
                 MemberCheckSheet(check: check, summary: summary, me: served(me).map { HushOS.firstName($0.name) } ?? "you", organizer: organizer,
-                                 checked: {
+                                 checked: { pin in
                                      checks += 1
-                                     Task { await (check.personal ? store.trustMoved() : store.refreshSigners()); await store.rejudgeFamilies(groupId) }
-                                     if check.personal { store.checkedBack(groupId, check.member) }
+                                     // Their own words (`pin`): the check itself has their shares sealed again.
+                                     Task { await store.refreshSigners(); await store.rejudgeFamilies(groupId) }
+                                     if check.personal, let pin { store.checkedBack(groupId, check.member, pin) }
                                  },
                                  done: { checking = nil })
                     .environment(store)

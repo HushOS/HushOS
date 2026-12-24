@@ -631,6 +631,136 @@ extension OnFakeDrive {
             #expect(try await press([Self.ref(m)]) == .landed(lostRole: [], left: []))
         }
 
+        /* Grace's words over the keys HushOS serves for her now: They match. */
+        private static func theyMatch(_ m: Managed) async throws -> ContactPin {
+            try await m.phone.vault.theyMatch(try await m.phone.vault.lookup(email: FamilyManageTests.graceEmail))
+        }
+        /* Another device of this account's saved the keys HushOS serves for Grace now as hers: this phone hasn't. */
+        private static func savedElsewhere(_ m: Managed) async throws -> ContactPin {
+            let pin = try await m.phone.vault.lookup(email: FamilyManageTests.graceEmail).contact.pin(verified: true, firstSeen: "added")
+            try m.server.editSettings { $0.setPin(pin) }
+            return pin
+        }
+
+        /*
+         * Ada started over too, and Continue is pressed for Grace alone, whose keys this account has checked: that is why
+         * nothing is sent, whatever became of Grace's lookup. Fails if her lookup is said to be the reason.
+         */
+        @Test func whatStopsTheListIsSaidInItsOwnWords() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            _ = try await Self.letAdaIn(m)
+            _ = try m.server.replaceKeys(of: "ada@example.com")
+            try Self.startsOver(m)
+            _ = try await Self.theyMatch(m)
+            m.server.lock.withLock { m.server.manage.lookupAnswers = [FamilyManageTests.graceEmail: 404] }
+            #expect(try await m.phone.sync.letBackIn(m.summary, [Self.ref(m)]) == .said(ManageWords.accountChanged("Ada")))
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+        }
+
+        /*
+         * Which reason is said when a list can't be signed: a failed lookup only when the core refused for a pin and that
+         * person's isn't of the keys served. Fails if a failed lookup hides another reason, or somebody else's pin.
+         */
+        @Test func aFailedLookupIsSaidOnlyWhereItIsTheReason() {
+            let failed = [FamilySync.FailedLookup(id: "ada", error: ContactError.message("Ada's"), pinned: "a1"),
+                          FamilySync.FailedLookup(id: "grace", error: ContactError.message("Grace's"), pinned: "g1")]
+            func said(_ refusal: String, _ failed: [FamilySync.FailedLookup], _ served: [String: String]) -> ContactError? {
+                FamilySync.lookupToSay(refusal, failed, served: { served[$0] }) as? ContactError
+            }
+            let refusal = "These are not the keys whose words were checked."
+            #expect(said(refusal, failed, ["ada": "a1", "grace": "g2"]) == .message("Grace's"))
+            #expect(said("Check their words first.", failed, ["ada": "a2", "grace": "g1"]) == .message("Ada's"))
+            #expect(said(refusal, failed, ["ada": "a1", "grace": "g1"]) == nil)
+            #expect(said("Only a manager can.", failed, [:]) == nil)
+            #expect(said(refusal, [FamilySync.FailedLookup(id: "grace", error: ContactError.message("Grace's"), pinned: nil)], [:]) == .message("Grace's"))
+        }
+
+        /*
+         * Grace's new keys are saved as hers and this phone can't note it: Continue stops there, nothing is sent, and the
+         * next press goes on. Nor is a list signed over a pin of keys this phone hasn't taken for hers, saved on another
+         * device, while hers can't be looked up. Fails if either passes for a lookup that may be left out.
+         */
+        @Test func aPinThisPhoneDoesNotHoldStopsContinue() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let (moves, full) = (Count(), Count())
+            let press = { try await m.phone.sync.letBackIn(m.summary, [Self.ref(m)]) { moves.up() } }
+            try Self.startsOver(m)
+            let guarded = await m.phone.vault.contactGuard
+            var filling = guarded
+            filling.signedIn = { full.now == 0 }
+            await m.phone.vault.adopt(guard: filling)
+            m.server.lock.withLock { m.server.beforePut = { full.up() } }
+            await #expect(throws: GuardError.unsaved) { _ = try await press() }
+            #expect(full.now == 1 && moves.now == 1)
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+            await m.phone.vault.adopt(guard: guarded)
+            #expect(try await press() == .landed(lostRole: [], left: []))
+
+            try Self.startsOver(m)
+            _ = try await Self.savedElsewhere(m)
+            m.server.lock.withLock { m.server.manage.lookupAnswers = [FamilyManageTests.graceEmail: 404] }
+            await #expect(throws: (any Error).self) { _ = try await press() }
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+        }
+
+        /*
+         * They match on Grace's words, and she starts over again before the list is signed: nothing moves and nothing is
+         * sent, also when another device's Continue has made the newer keys this account's. Served the checked ones, she
+         * comes back without another lookup. Fails if keys nobody looked at come in under a check of other ones.
+         */
+        @Test func aCheckLetsBackInOnlyTheKeysChecked() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let moves = Count()
+            let back = { (pin: ContactPin) in try await m.phone.sync.letBackIn(m.summary, [Self.ref(m)], checked: pin) { moves.up() } }
+            try Self.startsOver(m)
+            let checked = try await Self.theyMatch(m)
+            try Self.startsOver(m)
+            #expect(try await back(checked) == .otherKeys)
+            #expect(await Self.pinned(m) == checked.signingPublicKey)
+            let newer = try await Self.savedElsewhere(m)
+            #expect(try await back(checked) == .otherKeys)
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+            m.server.lock.withLock { (m.server.manage.lookups, m.server.manage.lookupAnswers) = ([], [FamilyManageTests.graceEmail: 404]) }
+            #expect(try await back(newer) == .landed(lostRole: [], left: []))
+            #expect(m.server.lock.withLock { m.server.manage.lookups }.isEmpty && moves.now == 0)
+        }
+
+        /*
+         * Another manager's list marks Grace left between this phone's read of the list and what is due: read again, she is
+         * out and keeps the pin she had. Fails if the two are taken for one state, in which she is neither.
+         */
+        @Test func whoLeftIsReadForTheListAccepted() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            try Self.startsOver(m)
+            let before = await Self.pinned(m)
+            m.server.lock.withLock {
+                m.server.afterRosters = { [server = m.server, grace = m.grace.userId] in
+                    _ = try? server.replaceKeys(leaving: grace)
+                    server.lock.withLock { (server.dueFoldIn, server.manage.rosterCalls) = ([], []) }
+                }
+            }
+            #expect(try await m.phone.sync.letBackIn(m.summary, [Self.ref(m)]) == .landed(lostRole: [], left: [Self.ref(m)]))
+            #expect(await Self.pinned(m) == before)
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+        }
+
+        /* The session ended as Continue read the family: thrown, for the app to look at the session. Fails if it is only said on the page. */
+        @Test func aSessionThatEndedInContinuesSyncIsThrown() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            try Self.startsOver(m)
+            m.server.unauthorized = true
+            do {
+                Issue.record("Continue went on after a 401: \(try await m.phone.sync.letBackIn(m.summary, [Self.ref(m)]))")
+            } catch {
+                #expect(endsSession(error))
+            }
+        }
+
         /*
          * The list landed and the family can't be read after it: nobody is said to be back, or to have left. One that got no
          * answer is said to be saved here. Fails if either is guessed, or a saved change reads like a refused one.

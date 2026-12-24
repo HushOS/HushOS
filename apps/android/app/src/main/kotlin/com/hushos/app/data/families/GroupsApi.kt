@@ -169,6 +169,9 @@ data class GroupDetail(val members: List<Member>, val revision: Long? = null, va
         val keyChanges: List<String> get() = if (foldIn.isEmpty()) rotations else emptyList()
     }
 
+    /* What is due, as a manager is told it; anything less is no answer. */
+    val managersDue: Due get() = due?.takeIf { it.whole } ?: throw GroupsApiError(0, null, GroupsApiError.NO_ANSWER)
+
     companion object {
         fun from(json: JSONObject) = GroupDetail(json.getJSONArray("members").objects().map {
             Member(it.getString("userId"), it.optString("name"), if (it.isNull("email")) null else it.optString("email").ifEmpty { null },
@@ -413,8 +416,7 @@ class GroupsApi(private val session: Shared.Session) {
      * The same as a manager acts on it: who left, and whose keys aren't the ones the member list names. The server tells every
      * manager both, so an answer without them is none, never "nobody".
      */
-    fun managersDue(groupId: String): GroupDetail.Due =
-        group(groupId).due?.takeIf { it.whole } ?: throw GroupsApiError(0, null, GroupsApiError.NO_ANSWER)
+    fun managersDue(groupId: String): GroupDetail.Due = group(groupId).managersDue
 
     /* The family's shares and links outside the family (managers only): docs/family-sharing-design.md 5. */
     fun familyShares(groupId: String): JSONObject = call("/groups/${id(groupId)}/shares")

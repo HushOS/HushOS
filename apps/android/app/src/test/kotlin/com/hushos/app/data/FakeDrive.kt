@@ -154,6 +154,12 @@ class FakeDrive : AutoCloseable {
         return person(UUID.randomUUID().toString(), key).also { others[email.lowercase()] = it to name; otherKeys[it.id] = key }
     }
     private val otherKeys = HashMap<String, ByteArray>()
+    /* `another`'s account started over: new keys the old ones never signed. */
+    fun startOver(email: String): Person = synchronized(lock) {
+        val (before, name) = others.getValue(email.lowercase())
+        val key = randomBytes(32u)
+        person(before.id, key).also { others[email.lowercase()] = it to name; otherKeys[it.id] = key }
+    }
     /* `another`'s, on their own device. */
     fun replaceKeysOf(email: String): Person = synchronized(lock) {
         val (before, name) = others.getValue(email.lowercase())
