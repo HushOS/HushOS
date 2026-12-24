@@ -1,5 +1,6 @@
 import Foundation
 import HushOSClient
+import SQLite3
 import Testing
 @testable import HushOSKit
 
@@ -59,5 +60,65 @@ import Testing
             return SharedKeychain.Session(origin: "https://hush.example", token: "old", userId: UUID().uuidString)
         }, account: account)
         #expect(vault == nil)
+    }
+
+    /* A mirror as the version before `ThumbnailStore` left it, with some 6 MB of small pictures in it. */
+    private func withOldPictures() throws -> Mirror {
+        let mirror = try #require(Mirror(url: file))
+        try mirror.putDocument("tags", Data([1]), gate: gate)
+        #expect(mirror.exec("CREATE TABLE thumbnails (version_id TEXT PRIMARY KEY, bytes BLOB NOT NULL)"))
+        #expect(mirror.exec("""
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 450)
+            INSERT INTO thumbnails SELECT 'v' || i, CAST('sealed-picture' || hex(randomblob(7000)) AS BLOB) FROM n
+            """))
+        mirror.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+        return mirror
+    }
+
+    /* Those left; nil once the table is gone. */
+    private func oldPictures(_ mirror: Mirror) -> Int? { mirror.checkedQuery("SELECT count(*) FROM thumbnails") { Int(sqlite3_column_int64($0, 0)) }?.first }
+
+    /*
+     * The old small pictures go behind the first screen and not as a mirror opens, which the Files extension does in seconds
+     * the system gave it. Fails if opening takes them, if they stay, if anything else goes, or if a
+     * mirror open meanwhile no longer writes.
+     */
+    @Test func theOldSmallPicturesGoBehindTheFirstScreen() async throws {
+        let mirror = try withOldPictures()
+        #expect(oldPictures(try #require(Mirror(url: file))) == 450)
+        await Mirror.dropOldPictures(at: file)
+        #expect(oldPictures(mirror) == nil)
+        #expect(mirror.document("tags") == Data([1]) && mirror.commit("w", batch) == .committed)
+    }
+
+    /* Another process holds the file, then lets go of it. Fails if what was left then is never taken up again. */
+    @Test func theOldSmallPicturesCutShortGoTheNextTime() async throws {
+        let mirror = try withOldPictures()
+        #expect(mirror.exec("BEGIN IMMEDIATE"))
+        await Mirror.dropOldPictures(at: file)
+        #expect(mirror.exec("COMMIT") && oldPictures(mirror) == 450)
+        await Mirror.dropOldPictures(at: file)
+        #expect(oldPictures(mirror) == nil)
+    }
+
+    /*
+     * A family's end before they went: nothing says which are its. Fails if they stay, or if they are said to be gone while the
+     * file was another process's.
+     */
+    @Test func aFamilysEndTakesTheOldSmallPictures() throws {
+        let mirror = try withOldPictures(), other = try #require(Mirror(url: file))
+        #expect(other.exec("BEGIN IMMEDIATE"))
+        #expect(!mirror.letGo(of: ["w"]))
+        #expect(other.exec("COMMIT") && oldPictures(mirror) == 450)
+        #expect(mirror.letGo(of: ["w"]) && oldPictures(mirror) == nil)
+    }
+
+    /* A sign-out before they went. Fails if the account's sealed pictures stay on the phone, in the file's free room too. */
+    @Test func aSignOutTakesTheOldSmallPictures() throws {
+        let mirror = try withOldPictures()
+        #expect(try Data(contentsOf: file).range(of: Data("sealed-picture".utf8)) != nil)
+        #expect(try #require(Mirror(url: file)).wipe())
+        #expect(oldPictures(mirror) == nil)
+        #expect(try Data(contentsOf: file).range(of: Data("sealed-picture".utf8)) == nil)
     }
 }

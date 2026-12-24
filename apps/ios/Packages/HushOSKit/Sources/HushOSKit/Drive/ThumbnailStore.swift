@@ -15,8 +15,6 @@ final class ThumbnailStore: AccountDatabase {
     static let limit = 500_000_000
     private let limit: Int
     private let url: URL
-    /* Families let go of while the file couldn't be written: dropped before anything else is written here. */
-    private var owed: Set<String> = []
     private var made = false
 
     /* The store beside the mirror at `mirror`: "mirror.sqlite" has "mirror-thumbnails.sqlite". */
@@ -52,9 +50,10 @@ final class ThumbnailStore: AccountDatabase {
             && exec("CREATE TABLE IF NOT EXISTS sealed (id INTEGER PRIMARY KEY, bytes BLOB NOT NULL)")
     }
 
-    /* A process that has it open goes on with a file nobody else finds, gone when it lets go of it. */
-    private func throwAway() {
-        for side in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + side) }
+    /* Whether none of it is left. A process that has it open goes on with a file nobody else finds, gone when it lets go of it. */
+    @discardableResult
+    func throwAway() -> Bool {
+        ["", "-wal", "-shm"].reduce(true) { gone, side in (unlink(url.path + side) == 0 || errno == ENOENT) && gone }
     }
 
     /* The picture of a version, noted as seen; nil when there is none, or the file didn't answer. */
@@ -67,7 +66,7 @@ final class ThumbnailStore: AccountDatabase {
         if found.seen < turn - 100 {
             sqlite3_busy_timeout(db, 0)
             defer { sqlite3_busy_timeout(db, 1000) }
-            run("UPDATE kept SET seen = ? WHERE id = ?", bind: [turn + 1, found.id])
+            _ = try? writing { run("UPDATE kept SET seen = ? WHERE id = ?", bind: [turn + 1, found.id]) }
         }
         return found.bytes
     }
@@ -84,8 +83,6 @@ final class ThumbnailStore: AccountDatabase {
      */
     func keep(_ versionId: String, of workspaceId: String, _ bytes: Data, gate: FamilyCopyGate, asked: Int?) throws {
         try gate.perform {
-            settle()
-            guard owed.isEmpty else { return }
             if !made { made = make() }
             try writing {
                 guard let asked, letGoes == asked else { return false }
@@ -112,40 +109,29 @@ final class ThumbnailStore: AccountDatabase {
     }
 
     /* One whose bytes don't open: fetched again. */
-    func forget(_ versionId: String) { _ = transaction { drop("SELECT id FROM kept WHERE version_id = ?", bind: [versionId]) } }
+    func forget(_ versionId: String) { _ = try? writing { drop("SELECT id FROM kept WHERE version_id = ?", bind: [versionId]) } }
 
     /*
-     * Every picture kept of these workspaces, whichever run of the app kept it: a family's folders let go of. When the file
-     * can't be written just now it stays owed, and nothing is kept here before it is done. Whether it is done. Nothing is
-     * touched where another process wiped the file: what it holds since is the next account's.
+     * Every picture kept of these workspaces, whichever run of the app kept it: a family's folders let go of. Whether they went,
+     * which whoever asks sees to until they did (`Vault.rowsGone`). Nothing is touched where another process wiped the file:
+     * what it holds since is the next account's.
      */
     @discardableResult
     func letGo(of workspaces: Set<String>) -> Bool {
-        owed.formUnion(workspaces.map { $0.lowercased() })
-        settle()
-        return owed.isEmpty
-    }
-
-    private func settle() {
-        guard !owed.isEmpty else { return }
         if !made { made = make() }
-        let done = transaction {
+        let gone = transaction {
             guard let unwiped = unwiped() else { return false }
             guard unwiped else { return true }
             guard let letGoes else { return false }
-            return owed.allSatisfy { drop("SELECT id FROM kept WHERE workspace_id = ?", bind: [$0]) } && exec("PRAGMA application_id = \(letGoes + 1)")
+            return workspaces.allSatisfy { drop("SELECT id FROM kept WHERE workspace_id = ?", bind: [$0.lowercased()]) } && exec("PRAGMA application_id = \(letGoes + 1)")
         }
-        if done {
-            owed = []
-            exec("PRAGMA wal_checkpoint(TRUNCATE)")
-        }
+        if gone { exec("PRAGMA wal_checkpoint(TRUNCATE)") }
+        return gone
     }
 
     /* The account leaves the phone: whether all of it went. A damaged file goes whole. */
     func wipe() -> Bool {
         if !made { made = make() }
-        if empty(["kept", "sealed"], tries: 1) { return true }
-        if broken { throwAway() }
-        return broken
+        return empty(["kept", "sealed"], tries: 1) || broken && throwAway()
     }
 }

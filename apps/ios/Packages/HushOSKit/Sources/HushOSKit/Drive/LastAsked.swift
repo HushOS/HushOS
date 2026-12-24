@@ -14,14 +14,18 @@ public struct LastAsked<Key: Hashable & Sendable>: Sendable {
         turns[key] = turn
     }
 
-    /* Those to let go of, once there are more than the limit: down to three quarters of it, so not one at every row. Never one of `shown`. */
-    public mutating func over(shown: Set<Key>) -> Set<Key> { turns.count > limit ? letGo(downTo: limit / 4 * 3, shown: shown) : [] }
+    /*
+     * What was asked for is here: whether it is still wanted, and what goes now that there are more than the limit, down to three
+     * quarters of it, so not one at every row. Only what is wanted may be held: nothing else is ever let go of.
+     */
+    public mutating func land(_ key: Key) -> (wanted: Bool, gone: Set<Key>) {
+        let gone = turns.count > limit ? allBut(limit / 4 * 3) : []
+        return (turns[key] != nil, gone)
+    }
 
-    /* The system asks for memory: all but `shown`. */
-    public mutating func all(but shown: Set<Key>) -> Set<Key> { letGo(downTo: 0, shown: shown) }
-
-    private mutating func letGo(downTo count: Int, shown: Set<Key>) -> Set<Key> {
-        let gone = Set(turns.sorted { $0.value < $1.value }.prefix(turns.count - count).map(\.key)).subtracting(shown)
+    /* All but the `count` asked for last, to let go of. */
+    public mutating func allBut(_ count: Int) -> Set<Key> {
+        let gone = Set(turns.sorted { $0.value < $1.value }.prefix(max(0, turns.count - count)).map(\.key))
         for key in gone { turns[key] = nil }
         return gone
     }

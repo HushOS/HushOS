@@ -142,6 +142,7 @@ final class DriveStore {
     /* By its drive and id; read through `thumbnailData(for:)`, which only answers for the version a row shows. */
     var thumbnails: [NodeRef: Thumbnail] = [:]
     /* Some 6 MB of them at most: many screens, on an iPad too. */
+    private var thumbnailsGone = 0
     @ObservationIgnored private var thumbnailsAsked = LastAsked<NodeRef>(limit: 400)
     @ObservationIgnored private var memoryListener: NSObjectProtocol?
 
@@ -913,6 +914,7 @@ final class DriveStore {
                     if await vault.checkKept() { self.offlineVersion += 1 }
                     await self.lookAtUnopened()
                     await self.sealKept(vault)
+                    await Task.detached(priority: .utility) { await Vault.dropOldPictures() }.value
                 }
                 // What Settings shows, so it is there when it first opens.
                 Task(priority: .utility) { await self.loadAccount() }
@@ -2154,6 +2156,9 @@ final class DriveStore {
                                      knows: { catalogue[$0.id]?.ref == $0.ref || familyIndexed[$0.id]?.ref == $0.ref })
     }
 
+    /* What a view showing an item asks for its picture by: again with a new version, a new session, and once some were let go of, maybe this one. */
+    func thumbnailAsk(_ item: Opened) -> String { "\(item.node.currentVersion?.id ?? "")-\(sessionKey.hashValue)-\(thumbnailsGone)" }
+
     func thumbnail(for item: Opened) {
         let version = item.node.currentVersion?.id
         // By session too: one the last session left in flight never holds back its replacement.
@@ -2176,20 +2181,24 @@ final class DriveStore {
             // vault answered keeps its picture out.
             guard current(session), (try? gate.check()) != nil, familyListings.admits(mark, states: familyStates),
                   (held?.node.currentVersion?.id ?? version) == version else { return }
-            thumbnails[item.ref] = Thumbnail(version: version, data: data)
-            dropThumbnails(thumbnailsAsked.over(shown: rowsOnScreen))
+            let landed = thumbnailsAsked.land(item.ref)
+            dropThumbnails(landed.gone)
+            if landed.wanted { thumbnails[item.ref] = Thumbnail(version: version, data: data) }
         }
     }
 
     private func dropThumbnails(_ gone: Set<NodeRef>) {
-        if !gone.isEmpty { thumbnails = thumbnails.filter { !gone.contains($0.key) } }
+        guard !gone.isEmpty else { return }
+        thumbnails = thumbnails.filter { !gone.contains($0.key) }
+        thumbnailsGone += 1
     }
 
     private func listenToMemory() {
+        guard memoryListener == nil else { return }
         memoryListener = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.dropThumbnails(self.thumbnailsAsked.all(but: self.rowsOnScreen))
+                self.dropThumbnails(self.thumbnailsAsked.allBut(100))
             }
         }
     }

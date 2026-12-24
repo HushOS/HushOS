@@ -209,7 +209,7 @@ fun sheetLine(model: DriveViewModel, state: DriveState, item: Opened): String {
 @Composable
 fun ItemHeader(model: DriveViewModel, state: DriveState, item: Opened, subtitle: String? = null, open: Boolean = false) {
     val alpine = Alpine.colors
-    LaunchedEffect(thumbnailKey(item)) { model.thumbnail(item) }
+    AskThumbnail(model, state, item)
     val thumbnail = state.thumbnails[thumbnailKey(item)]
     val bitmap = remember(thumbnail) { thumbnail?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
     val line = subtitle ?: sheetLine(model, state, item)
@@ -826,7 +826,7 @@ fun InfoPane(model: DriveViewModel, state: DriveState, item: Opened, onShare: ()
 @Composable
 private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onShare: () -> Unit, onTags: () -> Unit) {
     val alpine = Alpine.colors
-    LaunchedEffect(thumbnailKey(item)) { model.thumbnail(item) }
+    AskThumbnail(model, state, item)
     // Read here: the line goes when Info does.
     androidx.compose.runtime.DisposableEffect(item.node.workspaceId, item.id) { onDispose { model.sawRestored(item) } }
     val thumbnail = state.thumbnails[thumbnailKey(item)]

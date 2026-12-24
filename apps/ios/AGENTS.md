@@ -417,8 +417,9 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
     | `feed_states` | per workspace: generation, cursor, whether it is whole, where a refill began                                               |
     | `documents`   | sealed workspace documents                                                                                                 |
     - The small pictures are in a file of their own beside it, `mirror-thumbnails.sqlite` (`ThumbnailStore`): sealed trailers by version id, with whose workspace each is and when it was last seen, by a count. Past 500 MB those not seen for longest go, a tenth at once. Both stores are an `AccountDatabase`, which holds the generation a wipe moves.
-        - SQLite saying the file is damaged throws it away (`broken`); a file that only didn't answer is left as it is. What a family's end couldn't delete just then stays owed, and nothing is kept before it is done.
-        - Their addresses are asked for up to 100 at once (`ThumbnailAddresses`). What the app holds of them decrypted has a limit (`LastAsked`), and all but the rows on screen goes when the system asks for memory.
+        - SQLite saying the file is damaged, whenever it does, throws it away (`broken`, `Mirror.thumbnails`); a file that only didn't answer is left as it is, and one that didn't open is opened again at its next use. What a family's end couldn't delete just then stays owed (`Vault.rowsGone`).
+        - The mirror held them until this store came. That table goes behind the first screen, a few at a time (`Mirror.dropOldPictures`), never as a mirror opens; a sign-out and a family's end take what is left.
+        - Their addresses are asked for up to 100 at once (`ThumbnailAddresses`). What the app holds of them decrypted has a limit (`LastAsked`): what lands is held only while it is still among those asked for last, and all but the last hundred goes when the system asks for memory. What is drawn asks again (`DriveStore.thumbnailAsk`).
     - Opening a mirror from before the crate drops `nodes`, `cursors` and `purged`: the next build fetches the whole feed once.
     - `commit` compares the generation and cursor the crate expects inside one `BEGIN IMMEDIATE` and answers `moved` when another writer got there first, so the crate reads the state again. The Files extension writes the same database.
 

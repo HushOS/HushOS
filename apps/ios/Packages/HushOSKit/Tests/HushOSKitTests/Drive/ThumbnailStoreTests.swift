@@ -93,21 +93,56 @@ import Testing
     }
 
     /*
-     * A family goes while another process writes for longer than this one waits. Fails if its pictures then stay for good, or
-     * if another drive's go with them, or if the let-go says they are gone.
+     * A family goes while another process writes for longer than this one waits. Fails if the let-go says its pictures are gone,
+     * if they aren't once it is tried again, or if another drive's go with them.
      */
-    @Test func aFamilyLetGoOfWhileTheFileWasBusyGoesAtTheNextWrite() throws {
+    @Test func aFamilyLetGoOfWhileTheFileWasBusyIsOwed() throws {
         let account = try #require(Mirror(url: mirror))
         let store = try #require(account.thumbnails)
         try keep("theirs", of: "family", in: store)
         try keep("mine", of: "own", in: store)
         try whileAnotherWrites { #expect(!account.letGo(of: ["family"])) }
         #expect(store.sealed("theirs") != nil)
-        // Asked for before the family's went, so it isn't kept itself; the next one is.
-        try keep("before", of: "own", in: store)
-        #expect(store.sealed("theirs") == nil && store.sealed("mine") != nil && store.sealed("before") == nil)
-        try keep("after", of: "own", in: store)
-        #expect(store.sealed("after") != nil)
+        #expect(account.letGo(of: ["family"]))
+        #expect(store.sealed("theirs") == nil && store.sealed("mine") != nil)
+    }
+
+    /* The extension finds a picture damaged as the app signs out and the next account in. Fails if the next account's goes. */
+    @Test func aSessionThatEndedTakesNoPictureAway() throws {
+        let files = try open()
+        #expect(try #require(Mirror(url: mirror)).wipe())
+        let next = try open()
+        try keep("v", in: next)
+        files.forget("v")
+        #expect(next.sealed("v") != nil)
+    }
+
+    /* Its file can't be opened, then can. Fails if a family's end then never ends, or if no picture is kept for the rest of the run. */
+    @Test func aStoreThatDidntOpenIsOpenedAgain() throws {
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        let account = try #require(Mirror(url: mirror))
+        #expect(account.thumbnails == nil && !account.letGo(of: ["family"]))
+        try FileManager.default.removeItem(at: file)
+        #expect(account.letGo(of: ["family"]))
+        try keep("v", in: try #require(account.thumbnails))
+        #expect(account.thumbnails?.sealed("v") != nil)
+    }
+
+    /* Damage nobody saw as the file was opened. Fails if it keeps every picture away from then on, or a family's end from ending. */
+    @Test func aFileFoundDamagedInUseIsBegunAgain() throws {
+        let account = try #require(Mirror(url: mirror))
+        for n in 0 ..< 20 { try keep("v\(n)", bytes: 8_000, in: try #require(account.thumbnails)) }
+        #expect(account.thumbnails?.exec("PRAGMA wal_checkpoint(TRUNCATE)") == true)
+        let bytes = try FileHandle(forWritingTo: file)
+        try bytes.seek(toOffset: 4_096)
+        try bytes.write(contentsOf: Data(repeating: 0xFF, count: 150_000))
+        try bytes.close()
+        let late = try #require(Mirror(url: mirror))
+        _ = late.thumbnails?.sealed("v1")
+        _ = late.letGo(of: ["family"])
+        #expect(late.letGo(of: ["family"]))
+        try keep("w", in: try #require(late.thumbnails))
+        #expect(late.thumbnails?.sealed("w") != nil)
     }
 
     /* Fails if a file that is no database keeps every picture away from now on, or a sign-out from ending. */
@@ -158,7 +193,7 @@ import Testing
         #expect(asked.lock.withLock { asked.batches.max() ?? 0 } <= 100)
         #expect(asked.lock.withLock { asked.batches.count } <= 6, "\(asked.batches)")
     }
-    /* Fails if what is held grows with the list, if a row on screen loses its picture, or if they go one at every row. */
+    /* Fails if what is held grows with the list, if one just asked for goes, or if they go one at every row. */
     @Test func whatAListHoldsHasALimit() {
         var asked = LastAsked<Int>(limit: 100)
         var held: Set<Int> = []
@@ -166,15 +201,33 @@ import Testing
         for n in 0 ..< 1_000 {
             asked.ask(n)
             asked.ask(3)
-            held.insert(n)
-            let gone = asked.over(shown: [7, n])
-            cuts += gone.isEmpty ? 0 : 1
-            held.subtract(gone)
-            #expect(held.count <= 101 && held.contains(n))
+            let landed = asked.land(n)
+            #expect(landed.wanted)
+            cuts += landed.gone.isEmpty ? 0 : 1
+            held = held.subtracting(landed.gone).union([n])
+            #expect(held.count <= 101)
         }
-        #expect(held.isSuperset(of: [3, 7, 950, 999]) && !held.contains(800) && cuts < 50)
-        held.subtract(asked.all(but: [7, 999]))
-        #expect(held == [7, 999])
+        #expect(held.isSuperset(of: [3, 950, 999]) && !held.contains(800) && cuts < 50)
+        held.subtract(asked.allBut(2))
+        #expect(held == [3, 999])
+    }
+
+    /*
+     * A long list scrolled faster than its pictures come: all are asked for before the first is there. Fails if one that was let
+     * go of on its way is held all the same, which nothing ever lets go of again.
+     */
+    @Test func whatLandsLateIsHeldOnlyWhileItIsWanted() {
+        var asked = LastAsked<Int>(limit: 400)
+        var held: Set<Int> = []
+        for n in 0 ..< 1_500 { asked.ask(n) }
+        for n in 0 ..< 1_500 {
+            let landed = asked.land(n)
+            held.subtract(landed.gone)
+            if landed.wanted { held.insert(n) }
+        }
+        #expect(held == Set(1_200 ..< 1_500))
+        held.subtract(asked.allBut(100))
+        #expect(held == Set(1_400 ..< 1_500))
     }
 
     private final class Asked: @unchecked Sendable {

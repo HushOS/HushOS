@@ -78,22 +78,50 @@ class ThumbnailStoreTest {
     }
 
     /*
-     * A family goes while the disk refuses a write. Fails if its pictures then stay for good, or if another drive's go with
-     * them.
+     * A family goes while the disk refuses a write. Fails if the let-go says its pictures are gone, if they aren't once it is
+     * tried again, or if another drive's go with them.
      */
     @Test
-    fun aFamilyLetGoOfWhileTheDiskRefusedGoesAtTheNextWrite() {
+    fun aFamilyLetGoOfWhileTheDiskRefusedIsOwed() {
         val store = store()
         store.keep("theirs", "family", picture())
         store.keep("mine", "own", picture())
         aside { it.execSQL("CREATE TRIGGER refuse BEFORE DELETE ON sealed BEGIN SELECT RAISE(FAIL, 'full'); END") }
-        store.letGo(listOf("FAMILY"))
+        assertFalse(store.letGo(listOf("FAMILY")))
         assertNotNull(store.sealed("theirs"))
         aside { it.execSQL("DROP TRIGGER refuse") }
-        store.keep("another", "own", picture())
+        assertTrue(store.letGo(listOf("FAMILY")))
         assertNull(store.sealed("theirs"))
         assertNotNull(store.sealed("mine"))
-        assertNotNull(store.sealed("another"))
+    }
+
+    /* The last account's family ends late, after the next one signed in. Fails if the next account's pictures of it go, then or at its next write. */
+    @Test
+    fun aLetGoFromBeforeASignOutTakesNothingOfTheNextAccounts() {
+        val before = store()
+        Reservations.wipe(context.filesDir)
+        ThumbnailStore.shared(context).clear()
+        val next = store()
+        next.keep("v", "family", picture())
+        before.letGo(listOf("family"))
+        next.keep("another", "own", picture())
+        assertNotNull(next.sealed("v"))
+    }
+
+    /* The disk doesn't open the store. Fails if a picture asked for before a sign-out is then handed on after it (Vault.thumbnail). */
+    @Test
+    fun aSignOutIsHeardWithNoStoreEither() {
+        ThumbnailStore.reopen(context)
+        context.deleteDatabase(ThumbnailStore.NAME)
+        assertTrue(file.mkdirs())
+        try {
+            val before = store()
+            before.keep("v", "w", picture())
+            Reservations.wipe(context.filesDir)
+            assertTrue(runCatching { before.keep("v", "w", picture()) }.exceptionOrNull() is NotAuthenticated)
+        } finally {
+            file.delete()
+        }
     }
 
     /* Fails if a sign-out leaves the pictures where the database can't be emptied, or if the next account can keep none. */
@@ -138,12 +166,85 @@ class ThumbnailStoreTest {
         var cuts = 0
         for (n in 0 until 1_000) {
             asked.ask("$n"); asked.ask("3")
+            val landed = asked.land("$n")
+            assertTrue(landed.wanted)
+            if (landed.gone.isNotEmpty()) cuts++
+            held -= landed.gone
             held += "$n"
-            asked.over().let { if (it.isNotEmpty()) cuts++; held -= it }
-            assertTrue(held.size <= 101 && "$n" in held)
+            assertTrue(held.size <= 101)
         }
         assertTrue(held.containsAll(listOf("3", "950", "999")) && "800" !in held && cuts < 50)
         held -= asked.allBut(2)
         assertEquals(setOf("3", "999"), held)
+    }
+
+    /*
+     * A long list scrolled faster than its pictures come: all are asked for before the first is there. Fails if one that was let
+     * go of on its way is held all the same, which nothing ever lets go of again.
+     */
+    @Test
+    fun whatLandsLateIsHeldOnlyWhileItIsWanted() {
+        val asked = LastAsked(400)
+        val held = HashSet<String>()
+        for (n in 0 until 1_500) asked.ask("$n")
+        for (n in 0 until 1_500) {
+            val landed = asked.land("$n")
+            held -= landed.gone
+            if (landed.wanted) held += "$n"
+        }
+        assertEquals((1_200 until 1_500).map { "$it" }.toSet(), held)
+        held -= asked.allBut(100)
+        assertEquals((1_400 until 1_500).map { "$it" }.toSet(), held)
+    }
+
+    private val mirrorFile get() = context.getDatabasePath("mirror.db")
+
+    /* The mirror as the version before this store left it, with some 6 MB of small pictures in it. */
+    private fun withOldPictures() {
+        Mirror.shared(context).putDocument("tags", "{}")
+        freshHandles()
+        SQLiteDatabase.openDatabase(mirrorFile.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("CREATE TABLE thumbnails (version_id TEXT PRIMARY KEY, bytes BLOB NOT NULL)")
+            for (n in 0 until 450) db.execSQL("INSERT INTO thumbnails VALUES (?, ?)", arrayOf<Any>("v$n", "sealed-picture".toByteArray() + ByteArray(14_000) { 1 }))
+        }
+    }
+
+    /* As the next start finds the file: no handle of this one's left. */
+    private fun freshHandles() = Mirror::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
+
+    private fun oldPictures(): Long? = Mirror.shared(context).readableDatabase.let { db ->
+        runCatching { android.database.DatabaseUtils.queryNumEntries(db, "thumbnails") }.getOrNull()
+    }
+
+    /*
+     * The old small pictures go behind the first screen and not as the mirror opens, which a screen or the Files provider waits
+     * for. Fails if opening takes them, if they stay, or if anything else goes.
+     */
+    @Test
+    fun theOldSmallPicturesGoBehindTheFirstScreen() {
+        withOldPictures()
+        assertEquals(450L, oldPictures())
+        Mirror.shared(context).dropOldPictures()
+        assertNull(oldPictures())
+        assertEquals("{}", Mirror.shared(context).document("tags"))
+    }
+
+    /* A family's end before they went: nothing says which are its. Fails if they stay. */
+    @Test
+    fun aFamilysEndTakesTheOldSmallPictures() {
+        withOldPictures()
+        FamilyMirror(Mirror.shared(context)).letGo(listOf("family"))
+        assertNull(oldPictures())
+        assertEquals("{}", Mirror.shared(context).document("tags"))
+    }
+
+    /* A sign-out before they went. Fails if the account's sealed pictures stay on the phone, in the file's free room too. */
+    @Test
+    fun aSignOutTakesTheOldSmallPictures() {
+        withOldPictures()
+        assertTrue("sealed-picture" in mirrorFile.readText(Charsets.ISO_8859_1))
+        Mirror.shared(context).clear()
+        assertNull(oldPictures())
+        assertFalse("sealed-picture" in mirrorFile.readText(Charsets.ISO_8859_1))
     }
 }

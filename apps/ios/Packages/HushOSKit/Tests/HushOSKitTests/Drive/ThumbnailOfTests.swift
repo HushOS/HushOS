@@ -143,6 +143,27 @@ extension OnFakeDrive {
             #expect(try #require(Mirror(url: file)?.thumbnails).sealed(version) == nil, "the picture is back on the phone")
         }
 
+        /* The store of small pictures doesn't open, so nothing is kept. Fails if a picture asked for before a sign-out is handed on after it. */
+        @Test func aPictureThatLandsAfterASignOutIsNotHandedOnWithNoStoreEither() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let id = try Self.photo(family, server, thumbnail: Data(repeating: 9, count: 400))
+            let (file, account) = (CatalogueFeedTests.newMirror(), CopyEpoch())
+            try FileManager.default.createDirectory(at: ThumbnailStore.file(beside: file), withIntermediateDirectories: true)
+            let (phone, row, _) = try await listed(family, server, id, mirror: file, account: account)
+            defer { phone.done() }
+            let vault = phone.vault
+            #expect(try #require(Mirror(url: file)).thumbnails == nil)
+            #expect(try await vault.thumbnail(of: row) == Data(repeating: 9, count: 400))
+            server.lock.withLock { server.holds = { $0.url?.host == "store.test" } }
+            let late = Task { try await vault.thumbnail(of: row) }
+            #expect(await server.arrived())
+            TemporaryCopies.endAccount(account)
+            server.heldRelease.signal()
+            let answer = await late.result
+            #expect(throws: (any Error).self) { try answer.get() }
+        }
+
         /*
          * The app was closed since it kept the picture, and hears of the removal before it lists the folder again. Fails if
          * a removal leaves in the mirror what an earlier run of the app kept of the family; what is another drive's stays.

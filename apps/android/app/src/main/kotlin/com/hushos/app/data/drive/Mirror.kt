@@ -2,6 +2,7 @@ package com.hushos.app.data.drive
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.DatabaseUtils.longForQuery
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.hushos.app.data.photos.PhotoList
@@ -48,8 +49,6 @@ class Mirror private constructor(private val store: Store, val accountGeneration
             // Folders deleted for good whose contents may still be here (`purged`).
             db.execSQL("CREATE TABLE IF NOT EXISTS purged (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL)")
             db.execSQL("CREATE TABLE IF NOT EXISTS resets (workspace_id TEXT PRIMARY KEY, generation INTEGER NOT NULL, refilling INTEGER NOT NULL)")
-            // The small pictures were here until they got a store of their own: fetched again as they are drawn.
-            db.execSQL("DROP TABLE IF EXISTS thumbnails")
             PhotoList.TABLES.forEach(db::execSQL)
             FamilyMirror.create(db)
         }
@@ -277,6 +276,7 @@ class Mirror private constructor(private val store: Store, val accountGeneration
     fun clear(workspaceId: String? = null) {
         if (workspaceId == null) {
             write { db ->
+                db.execSQL("DROP TABLE IF EXISTS thumbnails")
                 for (table in listOf("nodes", "cursors", "documents", "purged", "resets") + PhotoList.NAMES + FamilyMirror.TABLES) db.delete(table, null, null)
             }
             // An account leaving the phone: its rows don't linger in the file's free pages either.
@@ -287,6 +287,20 @@ class Mirror private constructor(private val store: Store, val accountGeneration
             db.delete("nodes", "workspace_id = ?", arrayOf(workspaceId)); db.delete("cursors", "workspace_id = ?", arrayOf(workspaceId))
             db.delete("purged", "workspace_id = ?", arrayOf(workspaceId))
             reset(db, workspaceId)
+        }
+    }
+
+    /*
+     * The small pictures were in this file until they got one of their own (ThumbnailStore): hundreds of MB, fetched again as
+     * they are drawn. SQLite walks all of it to let go of it, so that is never done as the mirror opens but behind the first screen,
+     * a few at a time: the mirror's one connection is held for no longer than those take. Cut short anywhere, the next start
+     * goes on; a sign-out and a family's end take what is left (`clear`, `FamilyMirror.letGo`). The room they leave is the tree's to use.
+     */
+    fun dropOldPictures() {
+        while (longForQuery(store.writableDatabase, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'thumbnails'", null) > 0) {
+            val gone = write { it.delete("thumbnails", "rowid IN (SELECT rowid FROM thumbnails LIMIT 200)", null) }
+            if (gone == 0) write { it.execSQL("DROP TABLE IF EXISTS thumbnails") }
+            Thread.sleep(10)
         }
     }
 

@@ -78,7 +78,7 @@ struct NodeRow: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected == true ? .isSelected : [])
         // Asked again when the row shows another version (a replaced picture comes back new) or under a new session.
-        .task(id: "\(item.node.currentVersion?.id ?? "")-\(store.sessionKey.hashValue)") { store.thumbnail(for: item) }
+        .task(id: store.thumbnailAsk(item)) { store.thumbnail(for: item) }
     }
 
     /* A check that couldn't run (offline, every row's), and any mark at the largest text, goes with the line: at the row's end it took the name's room. */
@@ -318,7 +318,7 @@ struct NodeTile: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected == true ? .isSelected : [])
         // Asked again when the row shows another version (a replaced picture comes back new) or under a new session.
-        .task(id: "\(item.node.currentVersion?.id ?? "")-\(store.sessionKey.hashValue)") { store.thumbnail(for: item) }
+        .task(id: store.thumbnailAsk(item)) { store.thumbnail(for: item) }
     }
 
     /* A photo or a video frame fills the picture; anything else, a PDF included, is its type mark. */

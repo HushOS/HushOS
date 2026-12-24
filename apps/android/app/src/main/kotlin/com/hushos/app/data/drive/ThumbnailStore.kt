@@ -18,9 +18,6 @@ import com.hushos.app.data.transfers.Reservations
  */
 class ThumbnailStore private constructor(private val store: Store, private val accountGeneration: Long?) {
     private class Store(private val context: Context, val limit: Long) : SQLiteOpenHelper(context, NAME, null, 1) {
-        /* Families let go of that aren't deleted yet: the disk refused it. Gone before anything else is written here. */
-        val owed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-
         override fun onConfigure(db: SQLiteDatabase) { db.enableWriteAheadLogging() }
 
         override fun onCreate(db: SQLiteDatabase) {
@@ -32,9 +29,11 @@ class ThumbnailStore private constructor(private val store: Store, private val a
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
 
-        fun throwAway() {
+        /* Whether none of it is left. */
+        fun throwAway(): Boolean {
             close()
             context.deleteDatabase(NAME)
+            return listOf("", "-wal", "-shm", "-journal").none { context.getDatabasePath(NAME + it).exists() }
         }
     }
 
@@ -63,19 +62,19 @@ class ThumbnailStore private constructor(private val store: Store, private val a
     }
 
     private fun <T> write(body: (SQLiteDatabase) -> T): T {
+        // Before the file is opened too: a disk that doesn't let it is no reason to go on after a sign-out.
+        checkAccount()
         val db = store.writableDatabase
-        val due = store.owed.toList()
         db.beginTransactionNonExclusive()
-        val out = try {
-            if (accountGeneration != null && accountGeneration != Reservations.generation) throw NotAuthenticated()
-            for (id in due) drop(db, "SELECT id FROM kept WHERE workspace_id = ?", id)
-            body(db).also { db.setTransactionSuccessful() }
+        try {
+            checkAccount()
+            return body(db).also { db.setTransactionSuccessful() }
         } finally {
             db.endTransaction()
         }
-        store.owed.removeAll(due.toSet())
-        return out
     }
+
+    private fun checkAccount() { if (accountGeneration != null && accountGeneration != Reservations.generation) throw NotAuthenticated() }
 
     private fun drop(db: SQLiteDatabase, ids: String, vararg args: Any) {
         db.execSQL("DELETE FROM sealed WHERE id IN ($ids)", args)
@@ -132,13 +131,12 @@ class ThumbnailStore private constructor(private val store: Store, private val a
     fun forget(versionId: String) { runCatching { write { drop(it, "SELECT id FROM kept WHERE version_id = ?", versionId) } } }
 
     /*
-     * Every picture kept of these workspaces, whichever run of the app kept it (a family's folders let go of). When the disk
-     * refuses it, it stays owed, and nothing is kept here before it is done. Whether it is done.
+     * Every picture kept of these workspaces, whichever run of the app kept it (a family's folders let go of). Whether they
+     * went, which whoever asks sees to until they did (Vault.rowsGone).
      */
-    fun letGo(workspaceIds: Collection<String>): Boolean {
-        store.owed.addAll(workspaceIds.map { it.lowercase() })
-        return store.owed.isEmpty() || runCatching { write { } }.isSuccess
-    }
+    fun letGo(workspaceIds: Collection<String>): Boolean = runCatching {
+        write { db -> for (id in workspaceIds) drop(db, "SELECT id FROM kept WHERE workspace_id = ?", id.lowercase()) }
+    }.isSuccess
 
     /* The account leaves the phone. A file that can't be emptied goes whole: nothing else has it open. */
     fun clear() {
@@ -150,7 +148,7 @@ class ThumbnailStore private constructor(private val store: Store, private val a
             // None lingers in the file's free pages either.
             store.writableDatabase.execSQL("VACUUM")
         } catch (error: SQLiteException) {
-            store.throwAway()
+            if (!store.throwAway()) throw error
         }
     }
 }

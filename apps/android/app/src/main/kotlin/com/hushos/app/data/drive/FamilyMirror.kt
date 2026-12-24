@@ -136,6 +136,8 @@ class FamilyMirror(private val mirror: Mirror) {
     fun letGo(workspaceIds: Collection<String>, rows: Boolean = true) {
         if (workspaceIds.isEmpty()) return
         mirror.write { db ->
+            // Small pictures from before ThumbnailStore say nothing of whose they are, so all of them go where any are still here.
+            db.execSQL("DROP TABLE IF EXISTS thumbnails")
             for (workspace in workspaceIds.mapTo(LinkedHashSet()) { it.lowercase() }) {
                 db.execSQL("INSERT OR REPLACE INTO let_goes (workspace_id, count) VALUES (?, ?)", arrayOf<Any?>(workspace, letGoes(workspace) + 1))
                 if (!rows) {

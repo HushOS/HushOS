@@ -69,17 +69,18 @@ class AccountDatabase {
     }
 
     /*
-     * An account leaving the phone: every row of `tables` goes, and no store opened before, in any process, writes again
-     * (`writing`). The file is compacted so none lingers in free pages or the WAL. All of it or none, and whether it did:
-     * another process may be writing, and is waited for longer than by a write, `tries` times at most (`AccountWipe` runs on
-     * the main thread, in time the system gave).
+     * An account leaving the phone: every row of `tables` goes, the table `old` that an earlier version left goes whole, and no
+     * store opened before, in any process, writes again (`writing`). The file is compacted so none lingers in free pages or the
+     * WAL. All of it or none, and whether it did: another process may be writing, and is waited for longer than by a write,
+     * `tries` times at most (`AccountWipe` runs on the main thread, in time the system gave).
      */
-    func empty(_ tables: [String], tries: Int = 2) -> Bool {
+    func empty(_ tables: [String], dropping old: String? = nil, tries: Int = 2) -> Bool {
         sqlite3_busy_timeout(db, 2500)
         defer { sqlite3_busy_timeout(db, 1000) }
         let gone = (0 ..< tries).contains { _ in
             transaction {
                 guard let wipes = number("user_version") else { return false }
+                if let old, !exec("DROP TABLE IF EXISTS \(old)") { return false }
                 return tables.allSatisfy { exec("DELETE FROM \($0)") } && exec("PRAGMA user_version = \(wipes + 1)")
             }
         }

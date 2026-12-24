@@ -20,18 +20,29 @@ import SQLite3
  * let-go moves in the transaction that empties it (`letGo`): what was asked for before is refused after, in any process.
  */
 final class Mirror: AccountDatabase {
-    /* The small pictures, in a file of their own beside this one; nil while it couldn't be opened. */
-    let thumbnails: ThumbnailStore?
-
     private let inMemory: Bool
+    private var pictures: ThumbnailStore?
+
+    /*
+     * The small pictures, in a file of their own beside this one; nil while it can't be opened. Asked for at every use: one that
+     * didn't open is opened again, and one found damaged is begun again.
+     */
+    var thumbnails: ThumbnailStore? {
+        guard !inMemory else { return nil }
+        if let pictures, !pictures.broken { return pictures }
+        pictures?.throwAway()
+        pictures = ThumbnailStore.beside(URL(fileURLWithPath: path), stands: stands)
+        return pictures
+    }
 
     convenience init?(url: URL, stands: @escaping @Sendable () -> Bool = { true }) { self.init(path: url.path, stands: stands) }
 
     /* `path`: a file, or SQLite's own ":memory:", which keeps no small pictures. */
     override init?(path: String, stands: @escaping @Sendable () -> Bool = { true }) {
         inMemory = path == ":memory:"
-        thumbnails = inMemory ? nil : ThumbnailStore.beside(URL(fileURLWithPath: path), stands: stands)
         super.init(path: path, stands: stands)
+        // Now, so that a sign-out from here on is known to it.
+        _ = thumbnails
         // The mirror before the shared crate kept rows without their shape and folders deleted for good apart: gone, and the
         // tree fetched again once (docs/client-design.md section 3). Its documents stay.
         exec("DROP TABLE IF EXISTS nodes")
@@ -56,8 +67,6 @@ final class Mirror: AccountDatabase {
                 cursor INTEGER NOT NULL, whole INTEGER NOT NULL, filling_from INTEGER)
             """)
         addConfirmed()
-        // The small pictures were here until they got a file of their own (`ThumbnailStore`): fetched again as they are drawn.
-        exec("DROP TABLE IF EXISTS thumbnails")
         // Sealed documents the app needs before it can ask the server: the workspace view, the tags registry.
         exec("CREATE TABLE IF NOT EXISTS documents (key TEXT PRIMARY KEY, json BLOB NOT NULL)")
         makePhotos()
@@ -522,8 +531,29 @@ final class Mirror: AccountDatabase {
     /* An account leaving the phone: every row and every small picture goes; whether all of it did. */
     @discardableResult
     func wipe() -> Bool {
-        guard empty(["feed_rows", "feed_states", "documents"] + Self.photoTables.keys.sorted()) else { return false }
+        guard empty(["feed_rows", "feed_states", "documents"] + Self.photoTables.keys.sorted(), dropping: "thumbnails") else { return false }
         return thumbnails?.wipe() ?? false
+    }
+
+    /*
+     * The small pictures were in this file until they got one of their own (`ThumbnailStore`): hundreds of MB, fetched again as
+     * they are drawn. SQLite walks all of it to let go of it, so that is never done as a mirror opens but behind the first
+     * screen, a few at a time, on a connection of its own: no write here or in another process waits for more than those few,
+     * and nothing is held between them, when the system may suspend this one. Cut short anywhere, the next start goes on; a
+     * sign-out and a family's end take what is left (`wipe`, `letGo`). The room they leave is the tree's to use.
+     */
+    static func dropOldPictures(at url: URL) async {
+        guard FileManager.default.fileExists(atPath: url.path), let store = AccountDatabase(path: url.path) else { return }
+        var more = true
+        while more, store.number("table_info(thumbnails)") != nil {
+            FileLock.whileRunning(.system) { granted in
+                more = granted && store.transaction {
+                    store.run("DELETE FROM thumbnails WHERE rowid IN (SELECT rowid FROM thumbnails LIMIT 200)")
+                        && (sqlite3_changes(store.db) > 0 || store.exec("DROP TABLE thumbnails"))
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
     }
 
     /* Every workspace with rows or a state here. */
@@ -543,6 +573,8 @@ final class Mirror: AccountDatabase {
         return transaction {
             guard let unwiped = unwiped() else { return false }
             guard unwiped else { return true }
+            // Those from before `ThumbnailStore` say nothing of whose they are, so all of them go where any are still here.
+            guard exec("DROP TABLE IF EXISTS thumbnails") else { return false }
             addConfirmed()
             return Set(workspaces.map { $0.lowercased() }).allSatisfy { id in
                 guard let before = letGoes(of: id), setCount(Self.letGoesKey(id), before + 1) else { return false }

@@ -1012,6 +1012,8 @@ extension Vault {
         let trailer = Data(window.suffix(Int(version.content.thumbnailBytes) + 16))
         let picture = try thumbnailDecrypt(content: version.content, fetched: trailer)
         try store?.keep(current.id, of: item.node.workspaceId, trailer, gate: gate, asked: asked)
+        // With no store to keep it in too.
+        try gate.check()
         return picture
     }
 }

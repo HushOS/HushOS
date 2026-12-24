@@ -9,9 +9,17 @@ class LastAsked(private val limit: Int) {
 
     fun ask(key: String) { keys.remove(key); keys.add(key) }
 
-    /* Those to let go of, once there are more than the limit: down to three quarters of it, so not one at every row. */
-    fun over(): Set<String> = if (keys.size > limit) allBut(limit / 4 * 3) else emptySet()
+    /*
+     * What was asked for is here: whether it is still wanted, and what goes now that there are more than the limit, down to three
+     * quarters of it, so not one at every row. Only what is wanted may be held: nothing else is ever let go of.
+     */
+    fun land(key: String): Landed {
+        val gone = if (keys.size > limit) allBut(limit / 4 * 3) else emptySet()
+        return Landed(key in keys, gone)
+    }
 
-    /* All but the `count` asked for last. */
+    data class Landed(val wanted: Boolean, val gone: Set<String>)
+
+    /* All but the `count` asked for last, to let go of. */
     fun allBut(count: Int): Set<String> = keys.take((keys.size - count).coerceAtLeast(0)).toSet().also { keys.removeAll(it) }
 }

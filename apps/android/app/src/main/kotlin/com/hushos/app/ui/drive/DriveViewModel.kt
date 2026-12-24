@@ -30,6 +30,7 @@ import com.hushos.app.data.vault.viewerMark
 import com.hushos.app.data.vault.viewerStands
 import com.hushos.app.data.vault.keptAdmits
 import com.hushos.app.data.drive.KeepRules
+import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.kept
 import com.hushos.app.data.drive.openedCopy
 import com.hushos.app.data.drive.copyKept
@@ -273,6 +274,8 @@ data class DriveState(
     val trashes: Map<TrashPlace, TrashState> = emptyMap(),
     /* Decrypted thumbnails by item and version (thumbnailKey): a replaced file's new version is never shown the old one. */
     val thumbnails: Map<String, ByteArray> = emptyMap(),
+    /* Moves when some of them were let go of: what is drawn asks again (AskThumbnail). */
+    val thumbnailsGone: Int = 0,
     val storage: StorageBreakdown? = null,
     val shares: List<Vault.ShareMount>? = null,
     /* Another number with each answer of what is shared with this account. */
@@ -1927,6 +1930,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         viewModelScope.launch {
             val again = withContext(Dispatchers.IO) { runCatching { vault.sealKept() }.onFailure { android.util.Log.w("HushOSOffline", "kept files weren't sealed: ${it.javaClass.name}") }.getOrDefault(emptySet()) }
             if (ready && again.isNotEmpty() && this@DriveViewModel.vault === vault) refreshKept(again)
+            withContext(Dispatchers.IO) { runCatching { Mirror.shared(context).dropOldPictures() }.onFailure { android.util.Log.w("HushOSOffline", "the old small pictures are still here: ${it.javaClass.name}") } }
         }
     }
 
@@ -4189,14 +4193,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             val stale = (family && (vault.familyEpoch(item.node.workspaceId) != epoch || this@DriveViewModel.vault !== vault)) ||
                 vault.item(item.node.workspaceId, item.id)?.node?.currentVersion?.id != item.node.currentVersion?.id
             // An earlier version's thumbnail of the item goes as the newer one comes.
-            val gone = thumbnailsAsked.over()
-            if (bytes != null && !stale) _state.update { s -> s.copy(thumbnails = s.thumbnails.filterKeys { thumbnailItem(it) != item.id && it !in gone } + (key to bytes)) }
-            else dropThumbnails(gone)
+            val landed = thumbnailsAsked.land(key)
+            dropThumbnails(landed.gone)
+            if (bytes != null && !stale && landed.wanted) _state.update { s -> s.copy(thumbnails = s.thumbnails.filterKeys { thumbnailItem(it) != item.id } + (key to bytes)) }
             thumbnailTasks.remove(key)
         }
     }
 
-    private fun dropThumbnails(gone: Set<String>) { if (gone.isNotEmpty()) _state.update { it.copy(thumbnails = it.thumbnails - gone) } }
+    private fun dropThumbnails(gone: Set<String>) { if (gone.isNotEmpty()) _state.update { it.copy(thumbnails = it.thumbnails - gone, thumbnailsGone = it.thumbnailsGone + 1) } }
 
     /* `restored`: the write takes something out of the trash (see sync). */
     /* `answered`: runs once the server took the write, before the feed is pulled (a new folder's row drawn from its answer). */
