@@ -124,15 +124,24 @@ extension Vault {
 
     private var owedPhotosKey: String { "photo-owed:\(session.userId)" }
     func owedPhotos() -> [OwedPhoto] { OwedPhoto.read(mirror?.document(owedPhotosKey)) }
-    /* Read and written in one step: the app and its extensions each note here. Throws where the disk didn't take it. */
+    /*
+     * Read and written in one step: the app and its extensions each note here. Throws where the disk
+     * didn't take it. A mirror that didn't open as this vault was made is opened for it: without one nothing would be noted, and nobody hear of it. */
     func change(owedPhotos change: ([OwedPhoto]) -> [OwedPhoto]) throws {
-        try mirror?.changeDocument(owedPhotosKey, gate: copyGate(familyWorkspace: nil)) { kept in
+        guard let mirror = mirror ?? mirrorOnDisk?() else { throw Mirror.PhotosUnkept() }
+        try mirror.changeDocument(owedPhotosKey, gate: copyGate(familyWorkspace: nil)) { kept in
             let old = OwedPhoto.read(kept)
             let new = change(old)
             return new == old ? kept : try? JSONEncoder().encode(new)
         }
     }
-    func owe(_ photo: OwedPhoto) throws { try change { $0.filter { $0.nodeId != photo.nodeId }.suffix(99) + [photo] } }
+    /* What is owed to the version before stays: this one may never land. */
+    func owe(_ photo: OwedPhoto) throws { try change { $0.filter { $0.nodeId != photo.nodeId || $0.versionId != photo.versionId }.suffix(99) + [photo] } }
+    /* `version` of the file landed: nothing is owed to one before it, nor to it where it brought its record. A note that can't be dropped goes with a later sync. */
+    func landed(_ version: String?, of nodeId: String, withRecord: Bool) {
+        func over(_ one: OwedPhoto) -> Bool { one.nodeId == nodeId && (withRecord || one.versionId != version) }
+        if owedPhotos().contains(where: over) { try? change { $0.filter { !over($0) } } }
+    }
 
     /*
      * Whether this account's word on a file's photo goes into its record, as the server takes one that comes with a new version

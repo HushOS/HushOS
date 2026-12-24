@@ -1338,12 +1338,11 @@ extension Vault {
         // The file is on the server from here: a row this process won't keep now (its family let go of meanwhile) is an upload
         // that landed, never one that failed (for a move, its source is already deleted).
         if let known {
+            landed(node.currentVersion?.id, of: nodeId, withRecord: name?.holds(node) == true)
             // A tool's new version under the record it brought. Otherwise the server left the one there: as this upload found it,
             // or changed by another device meanwhile, which is opened as it is served (its signature checked), never kept with
             // the name this upload began from.
             if let name, name.holds(node) {
-                // Nothing is owed any more, for this version or one before. A note that stays is dropped by a later sync.
-                if owedPhotos().contains(where: { $0.nodeId == nodeId }) { try? change { $0.filter { $0.nodeId != nodeId } } }
                 do { return try adopt(node, nodeKey: known.key, metadata: name.metadata, in: workspaceId) } catch {
                     throw UploadLanded(landed: Opened(node: node, metadata: name.metadata, nodeKey: nil))
                 }

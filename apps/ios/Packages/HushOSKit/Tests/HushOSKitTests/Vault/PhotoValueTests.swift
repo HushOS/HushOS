@@ -17,6 +17,7 @@ extension OnFakeDrive {
 
     private func ready(_ server: FakeDrive) async throws -> Vault {
         let vault = try await fixtures.readyVault(server)
+        try await vault.useMirrorOfItsOwn()
         await vault.adopt(accountKey: try randomBytes(length: 32))
         return vault
     }
@@ -221,7 +222,8 @@ extension OnFakeDrive {
         // All else as it was, attributes this app doesn't know included.
         #expect(record.name == photo.metadata.name && record.mime == photo.metadata.mime && record.size == photo.metadata.size && record.modified == photo.metadata.modified)
         #expect(record.attributes.filter { $0.key != photoAttribute() } == photo.metadata.attributes.filter { $0.key != photoAttribute() })
-
+        // Noted before it could land, and nothing is owed now that the record came along.
+        #expect(await vault.owedPhotos().isEmpty)
     }
 
     @Test func aSessionsLaterSaveTakesAPicturesRecordAlongAndADocumentsNot() async throws {
@@ -447,10 +449,52 @@ extension OnFakeDrive {
         #expect(try await said(server.g, server, vault)?.fingerprint == Self.hash(turned))
     }
 
-    /* The version landed with its record, and only the old note can't be dropped. Fails if that is said to have failed, or if the note stays for good. */
+    /* The phone's database didn't open. Fails if a version that needs a note lands without one, or if it isn't opened once more for it. */
+    @Test func aVersionWithoutAPlaceForItsNoteDoesNotLand() async throws {
+        let (server, vault, photo) = try await keeping()
+        let url = try #require(await vault.mirrorFile), before = photo.node.currentVersion?.id
+        await vault.forgetSigners()
+        let turned = try Data(contentsOf: Self.photo) + Data([0])
+        func save() async throws {
+            _ = try await vault.uploadResult(turned, name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo, startedFrom: before, signing: (.own, .own))
+        }
+        await vault.mirrorDidNotOpen { nil }
+        await #expect(throws: Mirror.PhotosUnkept.self) { try await save() }
+        #expect(server.nodes[server.g]?.currentVersion?.id == before)
+        await vault.mirrorDidNotOpen { Mirror(url: url) }
+        try await save()
+        #expect(OwedPhoto.read(Mirror(url: url)?.document("photo-owed:\(server.session.userId)")).map(\.versionId) == [server.nodes[server.g]?.currentVersion?.id])
+    }
+
+    /*
+     * A version landed without its record, and the next save is stopped as it is about to land. Fails if that one has wiped the
+     * note of the first, whose record then never comes; or if the first one's note stays once another has landed.
+     */
+    @Test func aSaveThatIsStoppedLeavesTheNoteOfTheVersionBefore() async throws {
+        let (server, vault, photo) = try await keeping()
+        await vault.forgetSigners()
+        func save(_ bytes: Data, over file: Opened, completing: @escaping @Sendable (String) throws -> Void = { _ in }) async throws -> Opened {
+            try await vault.uploadResult(bytes, name: photo.name, mime: "image/jpeg", in: server.b, replacing: file, startedFrom: file.node.currentVersion?.id,
+                                         signing: (.own, .own), onCompleting: completing)
+        }
+        let photoBytes = try Data(contentsOf: Self.photo), first = photoBytes + Data([0]), second = first + Data([0])
+        let saved = try await save(first, over: photo)
+        await #expect(throws: CancellationError.self) { _ = try await save(second, over: saved) { _ in throw CancellationError() } }
+        let trusts = try server.ownerTrusts()
+        await vault.adopt(signers: trusts)
+        await vault.payOwedPhotos()
+        #expect(try await said(server.g, server, vault)?.fingerprint == Self.hash(first))
+
+        await vault.forgetSigners()
+        let next = try await save(second, over: try #require(await vault.item(server.g)))
+        let last = try await save(second + Data([0]), over: next)
+        #expect(await vault.owedPhotos().filter { $0.versionId == next.node.currentVersion?.id }.isEmpty)
+        #expect(await vault.owedPhotos().contains { $0.versionId == last.node.currentVersion?.id })
+    }
+
+    /* The version landed with its record, and only its note can't be dropped. Fails if that is said to have failed, or if the note stays for good. */
     @Test func aNoteThatCantBeDroppedFailsNothingThatLanded() async throws {
         let (server, vault, photo) = try await keeping()
-        try await vault.owe(OwedPhoto(photo))
         try await vault.refuseNotes(true, dropsOnly: true)
         let clean = Data("the place is gone".utf8)
         _ = try await vault.uploadResult(clean, name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo,
@@ -553,6 +597,7 @@ extension OnFakeDrive {
 }
 
 extension Vault {
+    var mirrorFile: URL? { mirror.map { URL(fileURLWithPath: $0.path) } }
     /* The disk refuses the notes of what is owed, or only that the last one goes, as a full one does. */
     func refuseNotes(_ refused: Bool, dropsOnly: Bool = false) throws {
         let mirror = try #require(mirror)

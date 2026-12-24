@@ -3019,6 +3019,7 @@ extension OnFakeDrive {
         @Test func replacingAFamilyPhotoLeavesOnlyTheCleanedVersion() async throws {
             let m = try await FamilyManageTests.managed()
             defer { m.phone.done() }
+            try await m.phone.vault.useMirrorOfItsOwn()
             let (photo, drive) = try await Self.photo(m)
             let original = try #require(photo.node.currentVersion?.id)
             let cleaned = try await Self.cleaned(photo, drive, .replace)

@@ -2532,6 +2532,7 @@ extension OnFakeDrive {
             await vault.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]),
                               key: server.workspaceKey)
             await vault.adopt(identity: server.identity)
+            try await vault.useMirrorOfItsOwn()
             let b = try await vault.children(of: server.root).first { $0.id == server.b }!
             let g = try await vault.children(of: server.b).first { $0.id == server.g }!
             let before = try #require(server.nodes[server.g])
