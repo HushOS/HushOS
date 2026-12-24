@@ -18,12 +18,19 @@ struct BackupFile: Sendable {
     var thumbnail: Data? = nil
 }
 
-/* A photo the server holds room for: what sends and finishes it, also in another process. No key is in it, and no name. */
+/*
+ * A photo the server holds room for: what sends and finishes it, also in another process. `sealed`: its own key and its name,
+ * which only this account opens (`waitingPhotoSeal`): what makes a file of the same bytes if the folder's keys change while it
+ * waits. `seed`: of `nodeId`, once it was given new keys, so that a second try is for the same file.
+ */
 struct BackupUpload: Codable, Sendable, Equatable {
     let id: String
     let space: String
-    let nodeId: String
+    let folder: String
+    var nodeId: String
+    var seed: String? = nil
     let versionId: String
+    let sealed: Data
     let partCount: Int
     /* Presigned addresses by part number; fetched fresh when they expire. */
     var urls: [Int: String]
@@ -48,7 +55,7 @@ enum BackupBegun: Sendable {
 
 /* One whose parts are all at the server, and how the store called each, in order. */
 struct BackupSent: Codable, Sendable, Equatable {
-    let upload: BackupUpload
+    var upload: BackupUpload
     let etags: [String]
 }
 
@@ -69,6 +76,7 @@ extension Vault {
         let content: Content
         let chunks: (count: UInt64, bytes: UInt64)
         let fingerprint: String?
+        let kept: Data
     }
 
     /*
@@ -147,13 +155,14 @@ extension Vault {
             for ((at, one), answer) in zip(zip(asked, now), answers) {
                 switch answer {
                 // The store failed for it. It goes as it was sealed: under new ids the server might hold room for both.
-                case .refused("unavailable", _) where tries < 3: again.append(at)
-                case .refused(let code, _): begun[at] = .stopped(backupNotBegun(code: code))
+                case .refused("unavailable", _, _) where tries < 3: again.append(at)
+                case .refused(let code, _, _): begun[at] = .stopped(backupNotBegun(code: code))
                 case .landed, .unclear: begun[at] = .stopped(.later)
                 case .begun(_, _, _, open: false): begun[at] = .stopped(.again)
                 case .begun(let id, let urls, let expiresAt, open: true):
                     taken.insert(one.nodeId)
-                    let upload = BackupUpload(id: id, space: space, nodeId: one.nodeId, versionId: one.versionId, partCount: Int(one.chunks.count), urls: urls, expiresAt: expiresAt)
+                    let upload = BackupUpload(id: id, space: space, folder: parent.id, nodeId: one.nodeId, versionId: one.versionId, sealed: one.kept,
+                                              partCount: Int(one.chunks.count), urls: urls, expiresAt: expiresAt)
                     begun[at] = .ready(BackupBegun.Ready(upload: upload, fingerprint: one.fingerprint, file: files[at], content: one.content, chunks: one.chunks))
                 }
             }
@@ -180,25 +189,38 @@ extension Vault {
         let thumbnailBytes = UInt32(file.thumbnail?.count ?? 0)
         let content = Content(workspaceId: space, objectId: object.id, suite: contentSuite(), key: try randomBytes(length: 32), nonce: try randomBytes(length: 16),
                               plaintextSize: facts.size, thumbnailBytes: thumbnailBytes)
+        let metadata = NodeMetadata(name: try checkName(name: file.name), mime: file.mime, size: facts.size, modified: ISO8601DateFormatter().string(from: facts.modified),
+                                    attributes: [photoAttribute(): try photoValue(photo, contentKey: content.key, workspaceId: space, objectId: object.id)])
+        let whole = WaitingPhoto(content: content, metadata: metadata)
+        let kept = try waitingPhotoSeal(accountKey: try unlockAccount(), at: waitingPlace(space, version.id), photo: whole)
+        let layout = try contentLayout(suite: content.suite, plaintextSize: facts.size, thumbnailBytes: thumbnailBytes)
+        var input = try await sealFile(whole, as: node, versionId: version.id, under: parent, keyEpoch: keyEpoch, family: family)
+        var wire = input["node"] as? [String: Any] ?? [:]
+        wire["existing"] = false
+        input.merge(["node": wire, "versionId": version.id, "versionIdSeed": version.seed, "objectId": object.id, "objectIdSeed": object.seed,
+                     "contentNonce": base64urlEncode(bytes: content.nonce), "contentSuite": Int(content.suite), "chunkCount": Int(layout.chunkCount),
+                     "ciphertextSize": String(layout.ciphertextSize)]) { $1 }
+        return Sealing(nodeId: node.id, versionId: version.id, input: input, content: content, chunks: (layout.chunkCount, layout.chunkBytes), fingerprint: photo.fingerprint, kept: kept)
+    }
+
+    private func waitingPlace(_ space: String, _ versionId: String) -> WaitingPlace { WaitingPlace(userId: session.userId, workspaceId: space, versionId: versionId) }
+
+    /* What makes `node`, a file in `parent`, of a photo's bytes: its key, its record and the version's, each signed. */
+    private func sealFile(_ photo: WaitingPhoto, as node: NewId, versionId: String, under parent: Opened, keyEpoch: UInt64, family: Bool) async throws -> [String: Any] {
+        let space = parent.node.workspaceId, content = photo.content
         let (key, wrapped) = try await newKey(node.id, under: parent, keyEpoch: keyEpoch, family: family)
         do {
-            let metadata = NodeMetadata(name: try checkName(name: file.name), mime: file.mime, size: facts.size, modified: ISO8601DateFormatter().string(from: facts.modified),
-                                        attributes: [photoAttribute(): try photoValue(photo, contentKey: content.key, workspaceId: space, objectId: object.id)])
-            let named = try metadataSeal(ctx: MetadataContext(workspaceId: space, nodeId: node.id, metadataVersion: 1), nodeKey: key, metadata: metadata)
-            let sealed = try versionSeal(ctx: VersionContext(workspaceId: space, nodeId: node.id, versionId: version.id, objectId: object.id),
-                                         nodeKey: key, contentKey: content.key, plaintextSize: facts.size, thumbnailBytes: thumbnailBytes)
-            let layout = try contentLayout(suite: content.suite, plaintextSize: facts.size, thumbnailBytes: thumbnailBytes)
-            let input: [String: Any] = [
-                "node": ["existing": false, "id": node.id, "idSeed": node.seed, "keyEpoch": keyEpoch, "parentKeyEpoch": parent.node.keyEpoch,
+            let named = try metadataSeal(ctx: MetadataContext(workspaceId: space, nodeId: node.id, metadataVersion: 1), nodeKey: key, metadata: photo.metadata)
+            let sealed = try versionSeal(ctx: VersionContext(workspaceId: space, nodeId: node.id, versionId: versionId, objectId: content.objectId),
+                                         nodeKey: key, contentKey: content.key, plaintextSize: content.plaintextSize, thumbnailBytes: content.thumbnailBytes)
+            return [
+                "node": ["id": node.id, "idSeed": node.seed, "keyEpoch": keyEpoch, "parentKeyEpoch": parent.node.keyEpoch,
                          "keyEnvelope": base64urlEncode(bytes: wrapped), "metadataEnvelope": base64urlEncode(bytes: named),
                          "metadataSignature": try await signMetadata(workspaceId: space, nodeId: node.id, kind: .file, version: 1, envelope: named, signing: .own)] as [String: Any],
-                "versionId": version.id, "versionIdSeed": version.seed, "objectId": object.id, "objectIdSeed": object.seed,
-                "contentKeyEnvelope": base64urlEncode(bytes: sealed.envelope), "contentNonce": base64urlEncode(bytes: content.nonce),
-                "versionSignature": try await signVersion(workspaceId: space, nodeId: node.id, versionId: version.id, objectId: object.id, suite: content.suite,
+                "contentKeyEnvelope": base64urlEncode(bytes: sealed.envelope),
+                "versionSignature": try await signVersion(workspaceId: space, nodeId: node.id, versionId: versionId, objectId: content.objectId, suite: content.suite,
                                                           envelope: sealed.envelope, signing: .own),
-                "contentSuite": Int(content.suite), "chunkCount": Int(layout.chunkCount), "ciphertextSize": String(layout.ciphertextSize),
             ]
-            return Sealing(nodeId: node.id, versionId: version.id, input: input, content: content, chunks: (layout.chunkCount, layout.chunkBytes), fingerprint: photo.fingerprint)
         } catch {
             if family { areaLedger.forgetNodeKey(workspaceId: space, nodeId: node.id) }
             throw error
@@ -233,17 +255,21 @@ extension Vault {
 
     /*
      * Makes files of these, all of one drive, and answers for each, in order. `audience`: as the person agreed to it now, which
-     * may be more than as they were begun.
+     * may be more than as they were begun. One whose folder changed its keys meanwhile is given new ones, by `attach-batch`, and
+     * no byte of it is sent again; that needs the folder as it is now, so the drive is brought up to date before. `keep`: takes
+     * the place of what the caller's list has of that upload before it is asked, since with no answer the file may be there.
      *
      * What lands isn't filed here: the drive's own feed brings it, as it does on the person's other devices.
      */
-    func finishBackup(_ photos: [BackupSent], audience: [String]) async throws -> [BackupEnd] {
+    func finishBackup(_ photos: [BackupSent], audience: [String], keep: @Sendable (BackupSent) async throws -> Void) async throws -> [BackupEnd] {
         let digest = uploadAudienceDigest(audience: audience)
         var ends: [BackupEnd] = []
         while ends.count < photos.count {
             let left = photos[ends.count...]
             let some = Array(left.prefix(Int(backupBatch(parts: left.map { UInt64($0.etags.count) }))))
             var came = try await finishSome(some, digest: digest)
+            let held = some.indices.filter { if case .stopped(let refused) = came[$0] { refused.why == .newKeys } else { false } }
+            if !held.isEmpty { for (at, end) in zip(held, try await rekeySome(held.map { some[$0] }, digest: digest, keep: keep)) { came[at] = end } }
             // One the server didn't let go of stays with the caller: it is refused and let go of again the next time.
             for at in some.indices {
                 if case .stopped(let refused) = came[at], !refused.kept, await !dropBackup(some[at].upload) { came[at] = .stopped(BackupRefused(why: refused.why, kept: true)) }
@@ -263,17 +289,20 @@ extension Vault {
                     return try await api.completeUploads(workspaceId: space, audience: digest, uploads: photos.map { ($0.upload.id, $0.etags) })
                 }
             }
-            return zip(photos, answers).map { photo, answer in
-                switch answer {
-                case .refused(let code, let conflicted): .stopped(backupNotLanded(code: code, conflicted: conflicted))
-                case .landed(let node, let published) where Self.isThere(photo.upload, node, published): .landed(photo.upload.copy)
-                default: .stopped(BackupRefused(why: .later, kept: true))
-                }
-            }
+            return zip(photos, answers).map { ended($0.upload, $1) { code, conflicted, _ in backupNotLanded(code: code, conflicted: conflicted) } }
         } catch {
             // Every byte is there, so none is given up for an answer that didn't come, or for a drive that can't be written to now.
             let why = try stopsAll(error)
             return photos.map { _ in .stopped(BackupRefused(why: why, kept: why != .folderGone)) }
+        }
+    }
+
+    /* What the server's answer makes of one whose bytes are all there. */
+    private func ended(_ upload: BackupUpload, _ answer: UploadSaid, refused: (String, Bool, Bool) -> BackupRefused) -> BackupEnd {
+        switch answer {
+        case .refused(let code, let conflicted, let finishing): .stopped(refused(code, conflicted, finishing))
+        case .landed(let node, let published) where Self.isThere(upload, node, published): .landed(upload.copy)
+        default: .stopped(BackupRefused(why: .later, kept: true))
         }
     }
 
@@ -285,6 +314,67 @@ extension Vault {
         guard let node else { return !published }
         return node.id.lowercased() == upload.nodeId.lowercased() && node.workspaceId.lowercased() == upload.space
             && (!published || node.currentVersion?.id.lowercased() == upload.versionId.lowercased())
+    }
+
+    /* Of the photos the server holds for new keys: each as a new file in its folder as that is now, of the bytes that are there. */
+    private func rekeySome(_ photos: [BackupSent], digest: String, keep: @Sendable (BackupSent) async throws -> Void) async throws -> [BackupEnd] {
+        let space = photos[0].upload.space
+        var ends: [BackupEnd?] = photos.map { _ in nil }
+        var asked: [(at: Int, upload: BackupUpload)] = []
+        do {
+            try await writing {
+                let family = try await backupTarget(space)
+                let from = family ? try await api.allocateEpochs(workspaceId: space, count: photos.count).from : nil
+                var attaches: [[String: Any]] = []
+                for (at, photo) in photos.enumerated() {
+                    var made: NewId?
+                    do {
+                        guard let parent = opened[NodeRef(workspaceId: space, nodeId: photo.upload.folder)] else {
+                            try standing()
+                            ends[at] = .stopped(BackupRefused(why: .keys, kept: true))
+                            continue
+                        }
+                        // The account's key changed since, and this was under the old one: nothing opens it, so the photo goes from its beginning.
+                        let key = try unlockAccount()
+                        guard let whole = try? waitingPhotoOpen(accountKey: key, at: waitingPlace(space, photo.upload.versionId), sealed: photo.upload.sealed)
+                        else { ends[at] = .stopped(BackupRefused(why: .again, kept: false)); continue }
+                        let node = try photo.upload.seed.map { NewId(id: photo.upload.nodeId, seed: $0) } ?? mint(.node, in: space)
+                        made = node
+                        var attach = try await sealFile(whole, as: node, versionId: photo.upload.versionId, under: parent, keyEpoch: from.map { $0 + UInt64(at) } ?? 1, family: family)
+                        var wire = attach["node"] as? [String: Any] ?? [:]
+                        wire["parentId"] = parent.id
+                        (attach["node"], attach["mode"]) = (wire, "sibling")
+                        var now = photo
+                        (now.upload.nodeId, now.upload.seed) = (node.id, node.seed)
+                        // On the list before it is asked: with no answer, the file may be there under this id.
+                        try await keep(now)
+                        if family, photo.upload.nodeId != node.id { areaLedger.forgetNodeKey(workspaceId: space, nodeId: photo.upload.nodeId) }
+                        asked.append((at, now.upload))
+                        attaches.append(attach)
+                    } catch {
+                        // Its folder can't be written to now, or the caller's list can't take it: the others go on. It waits as it was.
+                        if family, let made { areaLedger.forgetNodeKey(workspaceId: space, nodeId: made.id) }
+                        ends[at] = .stopped(BackupRefused(why: try stopsAll(error), kept: true))
+                    }
+                }
+                if asked.isEmpty { return }
+                let request = try api.attachBatchRequest(workspaceId: space, audience: digest, uploads: zip(asked, attaches).map { ($0.upload.id, $1) })
+                let ids = asked.map(\.upload.id)
+                let answers = try await untilAnswered {
+                    try await sendingIntoFamily(space)
+                    return try await api.attachUploads(request, ids)
+                }
+                for (one, answer) in zip(asked, answers) { ends[one.at] = ended(one.upload, answer) { backupNotRekeyed(code: $0, conflicted: $1, finishing: $2) } }
+            }
+        } catch {
+            let why = try stopsAll(error)
+            ends = ends.map { $0 ?? .stopped(BackupRefused(why: why, kept: why != .folderGone)) }
+        }
+        // A key made for a file that will never be goes from the ledger again.
+        if isFamilyWorkspace(space) {
+            for one in asked { if case .stopped(let refused) = ends[one.at], !refused.kept { areaLedger.forgetNodeKey(workspaceId: space, nodeId: one.upload.nodeId) } }
+        }
+        return ends.map { $0 ?? .stopped(BackupRefused(why: .later, kept: true)) }
     }
 
     /* What the server said of a batch as a whole. Of any other request the same words are about something else. */

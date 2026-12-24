@@ -1,0 +1,49 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "be2ad215-1d42-41c2-97d3-0da9f7bbe521",
+    "prevIds": ["2875285d-b97d-4170-b17e-3e0eb9857148"],
+    "footprints": [
+        {
+            "statementType": "create_index",
+            "statementTarget": ["index", "public", "drive_uploads", "drive_uploads_begun_by_idx"],
+            "writes": [
+                "s|idx|public.drive_uploads_begun_by_idx",
+                "n|idx|public.drive_uploads_begun_by_idx",
+                "e|idx|public.drive_uploads_begun_by_idx",
+                "n|rel|public.drive_uploads_begun_by_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_uploads",
+                "n|sch|public",
+                "n|col|public.drive_uploads.begun_by"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_uploads",
+                "name": "drive_uploads_begun_by_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "begun_by",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "begun_by is not null",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        }
+    ]
+}

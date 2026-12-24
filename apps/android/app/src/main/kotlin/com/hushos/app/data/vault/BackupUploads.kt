@@ -7,6 +7,8 @@ import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.UploadBegun
 import com.hushos.app.data.drive.UploadToFinish
+import com.hushos.app.data.drive.ScopedId
+import com.hushos.app.data.drive.attachUploads
 import com.hushos.app.data.drive.beginUploads
 import com.hushos.app.data.drive.completeUploads
 import com.hushos.app.data.drive.newFileMetadata
@@ -28,11 +30,15 @@ import com.hushos.core.CoreException
 import com.hushos.core.MetadataContext
 import com.hushos.core.NodeKind
 import com.hushos.core.VersionContext
+import com.hushos.core.WaitingPhoto
+import com.hushos.core.WaitingPlace
 import com.hushos.core.backupBatch
 import com.hushos.core.backupNotBegun
 import com.hushos.core.backupNotLanded
+import com.hushos.core.backupNotRekeyed
 import com.hushos.core.backupTakes
 import com.hushos.core.contentLayout
+import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
 import com.hushos.core.contentSuite
 import com.hushos.core.metadataSeal
@@ -40,6 +46,8 @@ import com.hushos.core.photoAttribute
 import com.hushos.core.randomBytes
 import com.hushos.core.uploadAudienceDigest
 import com.hushos.core.versionSeal
+import com.hushos.core.waitingPhotoOpen
+import com.hushos.core.waitingPhotoSeal
 import java.io.IOException
 import java.time.Instant
 import org.json.JSONArray
@@ -58,17 +66,20 @@ import org.json.JSONObject
 internal class BackupFile(val plain: Plain, val name: String, val mime: String?, val thumbnail: ByteArray? = null)
 
 /*
- * A photo whose bytes are all at the server: what finishes it, also on another day. No key is in it, and no name. `print`: its
- * fingerprint as the phone's list keeps it, or a photo that waits would be sent a second time.
+ * A photo whose bytes are all at the server: what finishes it, also on another day. `print`: its fingerprint as the phone's list
+ * keeps it, or a photo that waits would be sent a second time. `sealed`: its own key and its name, which only this account opens
+ * (`waitingPhotoSeal`): what makes a file of the same bytes if the folder's keys change while it waits. `seed`: of `copy`'s id,
+ * once it was given new keys, so that a second try is for the same file.
  */
-internal data class BackupSent(val uploadId: String, val space: String, val folder: String, val copy: Copy, val etags: List<String>, val print: String?) {
+internal data class BackupSent(val uploadId: String, val space: String, val folder: String, val copy: Copy, val etags: List<String>, val print: String?,
+                               val sealed: String, val seed: String? = null) {
     fun record(): JSONObject = JSONObject().put("upload", uploadId).put("space", space).put("folder", folder).put("node", copy.id).put("version", copy.versionId)
-        .put("etags", JSONArray(etags)).put("print", print)
+        .put("etags", JSONArray(etags)).put("print", print).put("sealed", sealed).put("seed", seed)
 
     companion object {
         fun from(record: JSONObject) = BackupSent(record.getString("upload"), record.getString("space"), record.getString("folder"),
             Copy(record.getString("node"), record.getString("version")), record.getJSONArray("etags").let { all -> List(all.length(), all::getString) },
-            if (record.has("print")) record.getString("print") else null)
+            if (record.has("print")) record.getString("print") else null, record.getString("sealed"), if (record.has("seed")) record.getString("seed") else null)
     }
 }
 
@@ -79,6 +90,7 @@ internal sealed interface BackupBegun {
         internal val content: Content, internal val layout: ContentLayout,
         /* The hash of the bytes its record speaks of; null where they couldn't be read ahead. */
         val fingerprint: String?,
+        internal val sealed: String,
     ) : BackupBegun
     data class Stopped(val why: BackupStop) : BackupBegun
 }
@@ -89,7 +101,7 @@ internal sealed interface BackupEnd {
     data class Stopped(val refused: BackupRefused) : BackupEnd
 }
 
-private class Sealing(val parentId: String, val nodeId: String, val versionId: String, val body: JSONObject, val content: Content, val layout: ContentLayout, val fingerprint: String?)
+private class Sealing(val parentId: String, val nodeId: String, val versionId: String, val body: JSONObject, val content: Content, val layout: ContentLayout, val fingerprint: String?, val kept: String)
 
 /*
  * Begins the first of `files` in one folder, as many as one request takes, and answers for each of those in order: what it
@@ -167,7 +179,7 @@ private fun Vault.began(answer: UploadSaid, file: BackupFile, one: Sealing, ws: 
     is UploadSaid.Begun -> when {
         !answer.open -> BackupBegun.Stopped(BackupStop.AGAIN)
         !onRecord(answer.upload, ws, began) -> BackupBegun.Stopped(BackupStop.LATER)
-        else -> BackupBegun.Ready(file, ws, one.parentId, Copy(one.nodeId, one.versionId), answer.upload, one.content, one.layout, one.fingerprint)
+        else -> BackupBegun.Ready(file, ws, one.parentId, Copy(one.nodeId, one.versionId), answer.upload, one.content, one.layout, one.fingerprint, one.kept)
     }
 }
 
@@ -203,21 +215,32 @@ private fun Vault.sealPhoto(file: BackupFile, parent: Opened, keyEpoch: ULong, f
     val photo = photoRead(file.plain, file.name, file.mime)
     val size = file.plain.size.toULong()
     val content = Content(ws, stored.id, contentSuite(), randomBytes(32u), randomBytes(16u), size, (file.thumbnail?.size ?: 0).toUInt())
+    val whole = WaitingPhoto(content, newFileMetadata(file.name, file.mime, size, Instant.ofEpochMilli(file.plain.modified).toString(),
+        mapOf(photoAttribute() to photoValue(photo, content.key, ws, stored.id))))
+    val kept = base64urlEncode(waitingPhotoSeal(unlockAccount(), waitingPlace(ws, version.id), whole))
+    val (body, layout) = sealFile(whole, node, version.id, parent, keyEpoch, family)
+    body.putId(version).putId(stored).put("contentNonce", base64urlEncode(content.nonce))
+        .put("contentSuite", content.suite.toInt()).put("chunkCount", layout.chunkCount.toLong()).put("ciphertextSize", layout.ciphertextSize.toString())
+        .getJSONObject("node").put("existing", false)
+    return Sealing(parent.id.lowercase(), node.id, version.id, body, content, layout, photo.fingerprint, kept)
+}
+
+private fun Vault.waitingPlace(ws: String, versionId: String) = WaitingPlace(api.session.userId, ws, versionId)
+
+/* What makes `node`, a file in `parent`, of a photo's bytes: its key, its record and the version's, each signed. */
+private fun Vault.sealFile(photo: WaitingPhoto, node: ScopedId, versionId: String, parent: Opened, keyEpoch: ULong, family: Boolean): Pair<JSONObject, ContentLayout> {
+    val ws = parent.node.workspaceId
+    val content = photo.content
     val (key, wrapped) = newNodeKey(node.id, parent, keyEpoch, family)
     try {
-        val metadata = newFileMetadata(file.name, file.mime, size, Instant.ofEpochMilli(file.plain.modified).toString(),
-            mapOf(photoAttribute() to photoValue(photo, content.key, ws, stored.id)))
-        val named = metadataSeal(MetadataContext(ws, node.id, 1uL), key, metadata)
-        val sealed = versionSeal(VersionContext(ws, node.id, version.id, stored.id), key, content.key, size, content.thumbnailBytes)
-        val body = JSONObject().putId(version).putId(stored)
-            .put("node", JSONObject().put("existing", false).putId(node).put("keyEpoch", keyEpoch.toLong()).put("parentKeyEpoch", parent.node.keyEpoch.toLong())
+        val named = metadataSeal(MetadataContext(ws, node.id, 1uL), key, photo.metadata)
+        val sealed = versionSeal(VersionContext(ws, node.id, versionId, content.objectId), key, content.key, content.plaintextSize, content.thumbnailBytes)
+        return JSONObject()
+            .put("node", JSONObject().putId(node).put("keyEpoch", keyEpoch.toLong()).put("parentKeyEpoch", parent.node.keyEpoch.toLong())
                 .put("keyEnvelope", base64urlEncode(wrapped)).put("metadataEnvelope", base64urlEncode(named))
                 .put("metadataSignature", signMetadata(ws, node.id, NodeKind.FILE, 1uL, named)))
-            .put("contentKeyEnvelope", base64urlEncode(sealed.envelope)).put("contentNonce", base64urlEncode(content.nonce))
-            .put("versionSignature", signVersion(ws, node.id, version.id, stored.id, content.suite, sealed.envelope))
-            .put("contentSuite", content.suite.toInt()).put("chunkCount", sealed.layout.chunkCount.toLong())
-            .put("ciphertextSize", sealed.layout.ciphertextSize.toString())
-        return Sealing(parent.id.lowercase(), node.id, version.id, body, content, sealed.layout, photo.fingerprint)
+            .put("contentKeyEnvelope", base64urlEncode(sealed.envelope))
+            .put("versionSignature", signVersion(ws, node.id, versionId, content.objectId, content.suite, sealed.envelope)) to sealed.layout
     } catch (error: Exception) {
         if (family) areaLedger.forgetNodeKey(ws, node.id)
         throw error
@@ -233,7 +256,7 @@ internal fun Vault.sendBackup(photo: BackupBegun.Ready, before: () -> Unit = {},
     val etags = sendParts(photo.file.plain, photo.fingerprint, photo.space, photo.upload, photo.layout, photo.content, photo.file.thumbnail, before, progress)
     val list = waitingPhotos()
     BackupSent(photo.upload.uploadId, photo.space, photo.folder, photo.copy, (0 until etags.length()).map { etags.getJSONObject(it).getString("etag") },
-        photo.fingerprint?.let(list::keyed)).also {
+        photo.fingerprint?.let(list::keyed), photo.sealed).also {
         // First here, and only then off the record of uploads to let go of: a sweep in between leaves what is on both alone.
         list.wait(it)
         Reservations.settled(context, it.uploadId)
@@ -283,7 +306,8 @@ private fun Vault.letGo(uploadId: String, ws: String, copy: Copy): Boolean {
 
 /*
  * Makes files of these, all of one drive, and answers for each, in order. `audience`: as the person agreed to it now, which may
- * be more than as they were begun. One that waits stays on the phone's list, whatever ends this halfway; the others go from it.
+ * be more than as they were begun. One whose folder changed its keys meanwhile is given new ones, by `attach-batch`, and no byte of
+ * it is sent again; that needs the folder as it is now, so the drive is brought up to date before. One that waits stays on the phone's list, whatever ends this halfway; the others go from it.
  *
  * What lands isn't filed here: the drive's own feed brings it, as it does on the person's other devices.
  */
@@ -294,11 +318,66 @@ internal fun Vault.finishBackup(photos: List<BackupSent>, audience: List<String>
     while (ends.size < photos.size) {
         val left = photos.subList(ends.size, photos.size)
         val some = left.take(backupBatch(left.map { it.etags.size.toULong() }).toInt())
-        ends += finishSome(some, digest).also { came ->
-            some.zip(came) { photo, end -> if (end is BackupEnd.Landed) list.waited(photo.uploadId) else if (end is BackupEnd.Stopped && !end.refused.kept) dropBackup(photo) }
-        }
+        val came = finishSome(some, digest).toMutableList()
+        val held = some.indices.filter { at -> came[at].let { it is BackupEnd.Stopped && it.refused.why == BackupStop.NEW_KEYS } }
+        if (held.isNotEmpty()) held.zip(rekeySome(held.map(some::get), digest, list)) { at, end -> came[at] = end }
+        some.zip(came) { photo, end -> if (end is BackupEnd.Landed) list.waited(photo.uploadId) else if (end is BackupEnd.Stopped && !end.refused.kept) dropBackup(photo) }
+        ends += came
     }
     return ends
+}
+
+/* Of the photos the server holds for new keys: each as a new file in its folder as that is now, of the bytes that are there. */
+private fun Vault.rekeySome(photos: List<BackupSent>, digest: String, list: PhotoList): List<BackupEnd> {
+    val ends = arrayOfNulls<BackupEnd>(photos.size)
+    val ws = photos.first().space
+    val asked = ArrayList<Pair<Int, BackupSent>>()
+    try {
+        writing {
+            val family = backupTarget(ws)
+            val from = if (family) api.allocateEpochs(ws, photos.size) else null
+            val attaches = ArrayList<JSONObject>()
+            photos.forEachIndexed { at, photo ->
+                var node: ScopedId? = null
+                try {
+                    val parent = item(ws, photo.folder) ?: return@forEachIndexed run { ends[at] = BackupEnd.Stopped(BackupRefused(BackupStop.KEYS, true)) }
+                    // The account's key changed since, and this was under the old one: nothing opens it, so the photo goes from its beginning.
+                    val whole = try { waitingPhotoOpen(unlockAccount(), waitingPlace(ws, photo.copy.versionId), base64urlDecode(photo.sealed)) } catch (_: CoreException) {
+                        return@forEachIndexed run { ends[at] = BackupEnd.Stopped(BackupRefused(BackupStop.AGAIN, false)) }
+                    }
+                    node = photo.seed?.let { ScopedId(IdField.NODE, photo.copy.id, it) } ?: IdField.NODE.mint(ws)
+                    val now = photo.copy(copy = photo.copy.copy(id = node.id), seed = node.seed)
+                    val (body, _) = sealFile(whole, node, photo.copy.versionId, parent, from?.plus(at.toULong()) ?: Vault.OWN_DRIVE_EPOCH, family)
+                    body.put("mode", "sibling").getJSONObject("node").put("parentId", parent.id)
+                    // On the list before it is asked: with no answer, the file may be there under this id.
+                    list.wait(now)
+                    if (family && photo.copy.id != node.id) areaLedger.forgetNodeKey(ws, photo.copy.id)
+                    asked += at to now
+                    attaches += body
+                } catch (error: Exception) {
+                    // Its folder can't be written to now, or the phone's list can't take it: the others go on. It waits as it was.
+                    if (family) node?.let { areaLedger.forgetNodeKey(ws, it.id) }
+                    ends[at] = BackupEnd.Stopped(BackupRefused(stopsAll(error), kept = true))
+                }
+            }
+            if (asked.isEmpty()) return@writing
+            val answers = untilAnswered { api.attachUploads(ws, digest, asked.zip(attaches) { (_, photo), body -> photo.uploadId to body }) }
+            asked.zip(answers) { (at, photo), answer -> ends[at] = ended(photo, answer) { backupNotRekeyed(it.code, it.conflicted, it.finishing) } }
+        }
+    } catch (error: Exception) {
+        val why = stopsAll(error)
+        for (at in ends.indices) if (ends[at] == null) ends[at] = BackupEnd.Stopped(BackupRefused(why, kept = why != BackupStop.FOLDER_GONE))
+    }
+    // A key made for a file that will never be goes from the ledger again.
+    if (isFamilyWorkspace(ws)) for ((at, photo) in asked) ends[at].let { if (it is BackupEnd.Stopped && !it.refused.kept) areaLedger.forgetNodeKey(ws, photo.copy.id) }
+    return ends.map { it!! }
+}
+
+/* What the server's answer makes of one whose bytes are all there. */
+private fun ended(photo: BackupSent, answer: UploadSaid, refused: (UploadSaid.Refused) -> BackupRefused): BackupEnd = when {
+    answer is UploadSaid.Refused -> BackupEnd.Stopped(refused(answer))
+    answer is UploadSaid.Landed && isThere(photo, answer) -> BackupEnd.Landed(photo.copy)
+    else -> BackupEnd.Stopped(BackupRefused(BackupStop.LATER, true))
 }
 
 private fun Vault.finishSome(photos: List<BackupSent>, digest: String): List<BackupEnd> = try {
@@ -307,13 +386,7 @@ private fun Vault.finishSome(photos: List<BackupSent>, digest: String): List<Bac
         backupTarget(ws)
         untilAnswered { api.completeUploads(ws, digest, photos.map { UploadToFinish(it.uploadId, it.parts()) }) }
     }
-    photos.zip(answers) { photo, answer ->
-        when {
-            answer is UploadSaid.Refused -> BackupEnd.Stopped(backupNotLanded(answer.code, answer.conflicted))
-            answer is UploadSaid.Landed && isThere(photo, answer) -> BackupEnd.Landed(photo.copy)
-            else -> BackupEnd.Stopped(BackupRefused(BackupStop.LATER, true))
-        }
-    }
+    photos.zip(answers) { photo, answer -> ended(photo, answer) { backupNotLanded(it.code, it.conflicted) } }
 } catch (error: Exception) {
     // Every byte is there, so none is given up for an answer that didn't come, or for a drive that can't be written to now.
     val why = stopsAll(error)
