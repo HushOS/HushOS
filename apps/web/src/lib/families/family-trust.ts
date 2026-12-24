@@ -18,7 +18,7 @@ import type { GroupContext } from '@/lib/groups/context';
 import { memberJoinCode } from '@/lib/groups/join';
 import type { PendingPerson } from '@/lib/families/families';
 import { fromBase64url, letIn } from '@/lib/groups/outbox';
-import { continueFoldIn } from '@/lib/groups/removal';
+import { continueFoldIn, whoComesBack } from '@/lib/groups/removal';
 import { fetchIdentities, fetchServed, syncGroup } from '@/lib/groups/sync';
 
 /*
@@ -297,12 +297,14 @@ export async function signedInvitation(
 }
 
 /*
- * Continue on members' account changes (6.9): for each of them, the keys
- * HushOS serves now pinned (Continue on the contact, or first-seen when this
- * account had no pin of them), then one roster that writes them all into
- * their entries and gives every family folder new keys in the same change
- * (3.3). A manager among them keeps the role only over a verified pin; any
- * manager can give it back afterwards with Let them manage the family.
+ * Continue on members' account changes (6.9): for each of them who is still in
+ * the family, the keys HushOS serves now pinned (Continue on the contact, or
+ * first-seen when this account had no pin of them), then one roster that writes
+ * them all into their entries and gives every family folder new keys in the same
+ * change (3.3). A manager among them keeps the role only over a verified pin; any
+ * manager can give it back afterwards with Let them manage the family. A lookup
+ * that fails holds nobody up whose pin is right already; without one that is,
+ * no roster can be signed, and it says why that lookup failed.
  */
 export async function continueMembers(
     queryClient: QueryClient,
@@ -313,25 +315,39 @@ export async function continueMembers(
     /* First names by user id, to name another member whose account changed too. */
     names: Record<string, string> = {},
 ) {
-    for (const member of members) {
-        const found = await lookupContact(queryClient, userId, member.email);
-        if (found.contact.userId.toLowerCase() !== member.userId.toLowerCase())
-            throw new Error('That address now belongs to a different account.');
-        if (found.changed)
-            await continueWith(queryClient, userId, {
-                contactId: member.userId,
-                name: member.name,
-                email: member.email,
-            });
-        else if (!found.pinned) {
-            const added = await pinForFamily(queryClient, userId, member);
-            if (added.outcome === 'changed') await continueWith(queryClient, userId, added.change);
+    const userIds = members.map((member) => member.userId);
+    const { back } = await whoComesBack(ctx, groupId, userIds);
+    let failed: { cause: unknown } | null = null;
+    for (const member of members.filter(({ userId: id }) => back.includes(id)))
+        try {
+            await pinServed(queryClient, userId, member);
+        } catch (cause) {
+            failed ??= { cause };
         }
+    try {
+        return await continueFoldIn(ctx, groupId, userIds, names);
+    } catch (cause) {
+        throw failed ? failed.cause : cause;
     }
-    return continueFoldIn(
-        ctx,
-        groupId,
-        members.map((member) => member.userId),
-        names,
-    );
+}
+
+/* The keys HushOS serves for a member now, made this account's pin of them unless it is already. */
+async function pinServed(
+    queryClient: QueryClient,
+    userId: string,
+    member: { userId: string; email: string; name: string },
+) {
+    const found = await lookupContact(queryClient, userId, member.email);
+    if (found.contact.userId.toLowerCase() !== member.userId.toLowerCase())
+        throw new Error('That address now belongs to a different account.');
+    if (found.changed)
+        await continueWith(queryClient, userId, {
+            contactId: member.userId,
+            name: member.name,
+            email: member.email,
+        });
+    else if (!found.pinned) {
+        const added = await pinForFamily(queryClient, userId, member);
+        if (added.outcome === 'changed') await continueWith(queryClient, userId, added.change);
+    }
 }

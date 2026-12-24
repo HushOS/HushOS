@@ -35,6 +35,7 @@ import {
     loadOutbox,
     markDepartedLeft,
     renewHold,
+    noneBeingRemoved,
     resealFolded,
     stageChange,
     takingKeys,
@@ -1000,6 +1001,36 @@ export class AnotherChangeWaitsError extends Error {
 }
 
 /*
+ * Whom Continue lets back in, read before this account's pin of anybody moves: only for somebody
+ * who manages the family now, never those who left meanwhile (`left`, whoever they are), and
+ * nobody a removal kept here is about (`RemovalFirst`, thrown).
+ */
+export async function whoComesBack(ctx: GroupContext, groupId: string, userIds: readonly string[]) {
+    const synced = await syncGroup(ctx, groupId);
+    if (synced.status !== 'accepted') throw new Error('HushOS couldn’t check this right now.');
+    const { view } = synced;
+    const { due } = await ctx.api.group(groupId);
+    // Who left is told to managers alone: without it this account manages the family no more.
+    if (!due?.markLeft || !activeEntry(view, ctx.userId)?.roles.includes('members'))
+        throw new GroupApiError(
+            'Only someone who manages the group can do that.',
+            403,
+            'forbidden',
+            null,
+        );
+    const left = due.markLeft.filter((userId) => activeEntry(view, userId));
+    const back = userIds.filter((userId) => !left.includes(userId));
+    await noneBeingRemoved(
+        ctx,
+        groupId,
+        [...back, ...(due.foldIn ?? [])]
+            .filter((userId) => !left.includes(userId))
+            .map((userId) => ({ userId })),
+    );
+    return { view, left, back };
+}
+
+/*
  * Continue on members' account changes (6.9), once this account pins the
  * keys HushOS serves for each of them now: one roster that writes those keys
  * into their entries and gives every family folder new keys (3.3), however
@@ -1021,13 +1052,8 @@ export async function continueFoldIn(
     const rotations = ctx.rotations;
     if (!rotations) throw new Error('Open the family’s folders, then try again.');
     if (userIds.length === 0) throw new Error('No one is waiting to be let back in.');
-    const synced = await syncGroup(ctx, groupId);
-    if (synced.status !== 'accepted') throw new Error('HushOS couldn’t check this right now.');
-    const { view } = synced;
-    const detail = await ctx.api.group(groupId);
     // Whoever left meanwhile is marked so on the same roster.
-    const left = (detail.due?.markLeft ?? []).filter((userId) => activeEntry(view, userId));
-    const continued = userIds.filter((userId) => !left.includes(userId));
+    const { view, left, back: continued } = await whoComesBack(ctx, groupId, userIds);
     const areas = Object.keys(view.areas).map((workspaceId) => ({ workspaceId, kinds: [] }));
     const read = await rotations.read(groupId, areas);
     let members: FoldInMember[] = [];

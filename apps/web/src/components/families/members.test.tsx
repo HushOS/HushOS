@@ -359,7 +359,7 @@ function notice(changed: string[]) {
         person(ANA, 'Ana Holm'),
         person(LEE, 'Lee Holm'),
     ];
-    render(
+    return render(
         <QueryClientProvider client={new QueryClient()}>
             <ChangedMembers
                 userId={ALICE}
@@ -449,6 +449,34 @@ describe('the notice for accounts that changed', () => {
                 expect.objectContaining({ title: 'Sam left the family' }),
             ),
         );
+    });
+
+    test('guesses nothing when the change landed and the family couldn’t be read after it', async () => {
+        const user = userEvent.setup();
+        const unread = { status: 'sent', outcome: { status: 'landed', sync: null } };
+        const said = () => toastAdd.mock.calls.map(([toast]) => toast);
+        const checking = {
+            type: 'success',
+            title: 'Saved. HushOS is still checking the family.',
+        };
+        // From the notice, a manager among them: nobody is said to be back, or to have lost the role.
+        continueMembers.mockResolvedValueOnce(unread as never);
+        const { unmount } = notice([SAM, ANA]);
+        await user.click(await screen.findByRole('button', { name: 'Continue' }));
+        await waitFor(() => expect(said()).toEqual([checking]));
+        unmount();
+        // From Sam's row, after They match.
+        toastAdd.mockClear();
+        continueMembers.mockResolvedValueOnce(unread as never);
+        list([SAM]);
+        await user.click(await screen.findByRole('button', { name: 'More for Sam Holm' }));
+        await user.click(await screen.findByRole('menuitem', { name: /^Check it’s Sam/ }));
+        await user.click(
+            (await screen.findByRole('dialog', { name: 'Their words: Sam Holm' })).querySelector(
+                'button',
+            )!,
+        );
+        await waitFor(() => expect(said()).toEqual([checking]));
     });
 
     test('names three, with one Continue for all of them', async () => {

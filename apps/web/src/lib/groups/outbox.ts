@@ -1217,7 +1217,8 @@ export async function takingKeys(
     return keys;
 }
 
-async function noneBeingRemoved(
+/* None of `members` is somebody a removal kept here is about (`RemovalFirst`, thrown). */
+export async function noneBeingRemoved(
     ctx: GroupContext,
     groupId: string,
     members: readonly { userId: string }[],

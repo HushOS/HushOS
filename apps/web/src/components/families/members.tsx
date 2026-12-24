@@ -916,9 +916,11 @@ export function MemberList({
             cue('success');
             toast.add({
                 type: 'success',
-                title: hasLeft(staged, member.userId)
-                    ? `${who} left the family`
-                    : `${who} has the family folders again`,
+                title: !listAfter(staged)
+                    ? UNCONFIRMED
+                    : hasLeft(staged, member.userId)
+                      ? `${who} left the family`
+                      : `${who} has the family folders again`,
             });
         } catch (cause) {
             cue('error');
@@ -1259,22 +1261,21 @@ export function ChangedMembers({
             );
             const failed = stageFailure(staged, { family, person: who });
             if (failed) throw new Error(failed);
-            const kept =
-                staged.status === 'sent' && staged.outcome.status === 'landed'
-                    ? staged.outcome.sync
-                    : null;
+            const kept = listAfter(staged);
+            if (!kept) {
+                cue('success');
+                toast.add({ type: 'success', title: UNCONFIRMED });
+                return;
+            }
             const back = list.filter((member) => !hasLeft(staged, member.userId));
             const theirs = namesInWords(back.map((member) => firstName(member.name)));
             const waiting = managed
                 .filter(
                     (member) =>
                         back.includes(member) &&
-                        !(
-                            kept?.status === 'accepted' &&
-                            kept.view.members
-                                .find((entry) => entry.userId === member.userId)
-                                ?.roles.includes('members')
-                        ),
+                        !kept.members
+                            .find((entry) => entry.userId === member.userId)
+                            ?.roles.includes('members'),
                 )
                 .map((member) => firstName(member.name));
             cue('success');
@@ -1333,14 +1334,22 @@ export function ChangedMembers({
     );
 }
 
-/* Whether they left before a change that landed, which marked them so. */
-const hasLeft = (staged: StageOutcome, userId: string) =>
+/* A change landed, and the family read after it had no answer: nobody is said to be back, or to have left. */
+const UNCONFIRMED = 'Saved. HushOS is still checking the family.';
+
+/* The member list after a change that landed, once this device accepted it. */
+const listAfter = (staged: StageOutcome) =>
     staged.status === 'sent' &&
     staged.outcome.status === 'landed' &&
-    staged.outcome.sync?.status === 'accepted' &&
-    staged.outcome.sync.view.members.some(
+    staged.outcome.sync?.status === 'accepted'
+        ? staged.outcome.sync.view
+        : null;
+
+/* Whether they left before a change that landed, which marked them so. */
+const hasLeft = (staged: StageOutcome, userId: string) =>
+    listAfter(staged)?.members.some(
         (entry) => entry.userId === userId && entry.status === 'left',
-    );
+    ) ?? false;
 
 /* What a stageChange gave, as a sentence when it did not land. */
 export function stageFailure(staged: StageOutcome, ctx: Parameters<typeof outcomeCopy>[1]) {
