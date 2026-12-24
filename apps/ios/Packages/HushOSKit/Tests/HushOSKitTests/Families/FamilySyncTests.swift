@@ -1986,6 +1986,10 @@ final class FamilyServer: @unchecked Sendable {
         case ("GET", let rest) where rest.count == 3 && rest[0] == "versions" && rest[2] == "url":
             lock.withLock { () -> (@Sendable () -> Void)? in defer { onVersionURL = nil }; return onVersionURL }?()
             return (200, ["url": "https://store.test/\(rest[1])", "urlExpiresAt": "2026-10-19T11:00:00.000Z"])
+        // A server from before past keys: a file with some is served by the tests that give it them.
+        case ("GET", let rest) where rest.count == 3 && rest[0] == "nodes" && rest[2] == "history",
+             ("POST", let rest) where rest.count == 4 && rest[2] == "versions" && rest[3] == "restore":
+            return FakeDrive.unserved
         case ("GET", let rest) where rest.count == 3 && rest[0] == "nodes" && rest[2] == "versions":
             return lock.withLock {
                 guard let node = tree[rest[1]], node.workspaceId == workspaceId else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }

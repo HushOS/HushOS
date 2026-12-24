@@ -103,7 +103,7 @@ extension OnFakeDrive {
                         return (409, ["code": "rotating", "message": "Keys are being rotated for this folder."])
                     case ("POST", let rest) where rest.count == 3 && rest[0] == "nodes" && rest[2] == "rotation":
                         let run = server.rotations.runs[rest[1]].flatMap { $0.finished ? nil : $0 }
-                            ?? RotationStub.Run(id: "kept", workspaceId: family.workspaceId, target: max(200, (server.tree.values.map(\.keyEpoch).max() ?? 0) + 1), applied: [], frozen: sent["frozen"] as? Bool == true)
+                            ?? RotationStub.Run(id: "kept", workspaceId: family.workspaceId, target: max(200, (server.tree[rest[1]]?.keyEpoch ?? 0) + 1), applied: [], frozen: sent["frozen"] as? Bool == true)
                         server.rotations.runs[rest[1]] = run
                         return (200, ["rotation": ["nodeId": rest[1], "targetEpoch": run.target]])
                     case ("POST", let rest) where rest.count == 3 && rest[0] == "nodes" && (rest[2] == "parent" || rest[2] == "metadata"):

@@ -153,7 +153,7 @@ class FamilyPastKeysTest {
         val target = (phone.sync.sync(family.summary) as FamilyState.Accepted).view.areas.single().walkTarget()!!
         server.holds = { false }
         val stopped = runCatching { phone.sync.walk(family.groupId, target) }.exceptionOrNull()
-        assertTrue("$stopped", stopped is WalkStopped)
+        assertTrue("$stopped", stopped is WalkStopped && stopped !is WalkOutdated)
         assertTrue(server.rotationBatches.any { deep in it } && server.looks.any { deep in it })
         assertTrue(past.rings.isEmpty() && server.freezes.isEmpty())
         assertEquals(0u, phone.vault.areaLedger.rotateDropAll(family.workspaceId))

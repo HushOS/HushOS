@@ -176,7 +176,10 @@ extension OnFakeDrive {
             defer { member.done() }
             try b.server.replaceKeys()
             let target = try await FamilyWalkTests.dueWalk(member, b.family)
-            await #expect(throws: WalkStopped.self) { _ = try await member.sync.walk(b.family.groupId, target) }
+            do {
+                _ = try await member.sync.walk(b.family.groupId, target)
+                Issue.record("the change ended without a manager")
+            } catch let stopped as WalkStopped { #expect(stopped != .outdated) }
             #expect(b.server.lock.withLock { b.server.rotations.batches.contains { $0.contains(id) } && b.server.rotations.looks > 0 && b.server.rotations.freezes.isEmpty })
             #expect(b.past.rings.isEmpty && member.vault.areaLedger.rotateDropAll(workspaceId: b.family.workspaceId) == 0)
             b.under.kept.notManager.set(false)
@@ -262,7 +265,8 @@ extension OnFakeDrive {
             // Another key was put in the place of the file's own: this phone gives it a new one, on a server that keeps no past keys yet.
             b.server.lock.withLock { b.server.rotations.past = nil }
             try b.under.kept.moved(b.under.moves, id, under: nil)
-            _ = await b.under.kept.look(b.under.moves)
+            // The second finds nothing left to compare, and says so.
+            for _ in 0 ..< 2 { _ = await b.under.kept.look(b.under.moves) }
             #expect(b.under.moves.shelf.isEmpty && b.server.node(id)?.currentVersion?.rekey != nil)
             try b.server.lock.withLock {
                 b.server.rotations.past = b.past
