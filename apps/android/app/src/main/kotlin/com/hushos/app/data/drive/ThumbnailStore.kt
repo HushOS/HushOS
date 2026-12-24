@@ -116,11 +116,13 @@ class ThumbnailStore private constructor(private val store: Store, private val a
 
     /*
      * Not kept when the disk refuses it: it is shown all the same. A family's only under the copies lock, its invalidation
-     * count asked first (Vault.thumbnail): a removal drops them under it.
+     * count asked first (Vault.thumbnail): a removal drops them under it. `stands` throws once the drive was refused since it
+     * was asked for, and is asked inside the write: a refusal is counted before it empties this (`Mirror.forgetDrive`).
      */
-    fun keep(versionId: String, workspaceId: String, bytes: ByteArray) {
+    fun keep(versionId: String, workspaceId: String, bytes: ByteArray, stands: () -> Unit = {}) {
         try {
             write { db ->
+                stands()
                 db.execSQL(
                     "INSERT INTO kept (version_id, workspace_id, size, seen) VALUES (?, ?, ?, ?) " +
                         "ON CONFLICT (version_id) DO UPDATE SET workspace_id = excluded.workspace_id, size = excluded.size, seen = excluded.seen",
@@ -147,7 +149,7 @@ class ThumbnailStore private constructor(private val store: Store, private val a
     fun forget(versionId: String) { runCatching { write { drop(it, "SELECT id FROM kept WHERE version_id = ?", versionId) } } }
 
     /*
-     * Every picture kept of these workspaces, whichever run of the app kept it (a family's folders let go of). Whether they
+     * Every picture kept of these workspaces, whichever run of the app kept it (a family's folders let go of, a refused drive). Whether they
      * went, which whoever asks sees to until they did (Vault.rowsGone).
      */
     fun letGo(workspaceIds: Collection<String>): Boolean = runCatching {

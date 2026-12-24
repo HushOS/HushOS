@@ -199,7 +199,7 @@ class SaveRunFaultTest {
             return opened(id, folder.id, "folder")
         }
         override fun uploadResult(bytes: ByteArray, name: String, mime: String?, folder: Opened, replacing: Opened?, startedFrom: String?, copy: Prior?,
-                                  thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit,
+                                  attributes: Map<String, String>, thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit,
                                   editSession: EditSessionSave?): Opened {
             val nodeId = replacing?.id ?: "node-${UUID.randomUUID().toString().take(8)}"
             val uploadId = call(Point.BEGIN, { world.begin(nodeId, replacing != null, folder.id) }, ::refuse)
@@ -215,7 +215,7 @@ class SaveRunFaultTest {
             return opened(call(Point.COMPLETE, { world.complete(uploadId) }, ::refuse), folder.id)
         }
         /* As the vault streams one: begun and recorded, then read a piece at a time (each read a wait that may fail), then completed. */
-        override fun uploadStreamed(stream: EntryStream, name: String, mime: String?, folder: Opened, copy: Prior?,
+        override fun uploadStreamed(stream: EntryStream, name: String, mime: String?, folder: Opened, copy: Prior?, attributes: Map<String, String>,
                                     onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit): Opened {
             val nodeId = "node-${UUID.randomUUID().toString().take(8)}"
             val uploadId = call(Point.BEGIN, { world.begin(nodeId, false, folder.id) }, ::refuse)

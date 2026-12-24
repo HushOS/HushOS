@@ -118,6 +118,19 @@ public final class FilesGate<Value>: @unchecked Sendable {
         }
         throw NSFileProviderError(.serverUnreachable)
     }
+
+    /*
+     * For a write whose picture is made first, which can take half a minute: whose the location is and who is signed in is asked
+     * before it and again after. Another account by then gets nothing of a request that was made of this one's location.
+     */
+    public func open(making picture: () async -> Data?) async throws -> (value: Value, picture: Data?) {
+        let asked = owner()
+        _ = try open()
+        let made = await picture()
+        let value = try open()
+        guard owner() == asked else { throw NSFileProviderError(.notAuthenticated) }
+        return (value, made)
+    }
 }
 
 /* The HushOS location in the Files app: one replicated domain, added at sign-in for that account and removed at sign-out. */
@@ -252,17 +265,37 @@ public enum FilesDomain {
         NSFileProviderManager(for: NSFileProviderDomain(identifier: identifier, displayName: name))?.globalProgress(for: .uploading)
     }
 
-    /* What HushOS can't take and is still in the folder. One taken away before it was ever saved is nobody's trouble, and the extension is never told of it. */
-    public static func refused(_ refusals: DiskRefusals = .shared) async -> [DiskRefusals.Refusal] {
-        var found: [DiskRefusals.Refusal] = []
-        for refusal in refusals.read() {
+    /* What HushOS can't take and is still in the folder. One taken away before it was ever saved is nobody's trouble, and leaves the list here: the extension is never told of it. */
+    public static func refused(_ refusals: DiskRefusals) async -> [DiskRefusals.Refusal] {
+        await refused(refusals) { refusal in
             let location = refusal.family.map { NSFileProviderDomainIdentifier(FamilyFileIds.domain($0)) } ?? identifier
-            guard let manager = NSFileProviderManager(for: NSFileProviderDomain(identifier: location, displayName: "")), let folder = try? await manager.getUserVisibleURL(for: NSFileProviderItemIdentifier(refusal.folder)) else { continue }
-            let held = folder.startAccessingSecurityScopedResource()
-            defer { if held { folder.stopAccessingSecurityScopedResource() } }
-            if FileManager.default.fileExists(atPath: folder.appendingPathComponent(refusal.name).path) { found.append(refusal) }
+            return try? await NSFileProviderManager(for: NSFileProviderDomain(identifier: location, displayName: ""))?.getUserVisibleURL(for: NSFileProviderItemIdentifier(refusal.folder))
         }
+    }
+
+    /* `folder`: where the system has the folder a refused file is in. One that can't be looked into says nothing of the file: not shown, and still noted. */
+    static func refused(_ refusals: DiskRefusals, in folder: (DiskRefusals.Refusal) async -> URL?) async -> [DiskRefusals.Refusal] {
+        var found: [DiskRefusals.Refusal] = []
+        var gone: [DiskRefusals.Refusal] = []
+        for refusal in refusals.read() {
+            guard let folder = await folder(refusal) else { continue }
+            switch seen(folder.appendingPathComponent(refusal.name), from: folder) {
+            case true?: found.append(refusal)
+            case false? where seen(folder, from: folder) == true: gone.append(refusal)
+            default: continue
+            }
+        }
+        refusals.gone(gone)
         return found
+    }
+
+    /* Whether something is at `url`; nil when that can't be seen. `scope`: what the system gave leave for. */
+    private static func seen(_ url: URL, from scope: URL) -> Bool? {
+        let held = scope.startAccessingSecurityScopedResource()
+        defer { if held { scope.stopAccessingSecurityScopedResource() } }
+        var there = stat()
+        if lstat(url.path, &there) == 0 { return true }
+        return errno == ENOENT ? false : nil
     }
 
     /*

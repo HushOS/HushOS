@@ -1,4 +1,5 @@
 import type { GroupView } from '@hushos/crypto';
+import { keyCommitment, pinKeysOfServed } from '@hushos/crypto/pins';
 import {
     GroupApiError,
     isNotMember,
@@ -35,6 +36,7 @@ import {
     loadOutbox,
     markDepartedLeft,
     renewHold,
+    noneBeingRemoved,
     resealFolded,
     stageChange,
     takingKeys,
@@ -800,7 +802,12 @@ export async function replaceKeys(ctx: GroupContext, groupId: string, workspaceI
  * account goes in the first call: a later one is signed with the keys its
  * fold-in names. The next call goes once one has landed.
  */
-export async function foldIn(ctx: GroupContext, groupId: string, userIds: readonly string[]) {
+export async function foldIn(
+    ctx: GroupContext,
+    groupId: string,
+    userIds: readonly string[],
+    onLanded?: () => void,
+) {
     const own = userIds.filter((userId) => userId === ctx.userId);
     const ordered = [...own, ...userIds.filter((userId) => userId !== ctx.userId)];
     const needsCheck: string[] = [];
@@ -809,6 +816,7 @@ export async function foldIn(ctx: GroupContext, groupId: string, userIds: readon
         const some = await foldInSome(ctx, groupId, ordered.slice(at, at + FOLD_IN_PER_CALL));
         needsCheck.push(...some.needsCheck);
         landed ||= some.landed;
+        if (some.landed) onLanded?.();
         if (some.stop) break;
     }
     return { needsCheck, landed };
@@ -908,19 +916,21 @@ export type DueReport = {
  * left (every folder rotated, with the succession when the person managed
  * the family: route 7), fold-ins, folders whose keys are owed a change (a
  * share or link stopped there), and a previous top-folder key to repair.
- * Each step reads route 3 again, since the one before may have cleared it.
+ * Each step reads route 3 again, since the one before may have cleared it;
+ * an answer that says nothing of what is due ends the pass.
  *
  * A removal confirmed on this device comes before the new keys of whoever it
  * is about: continueRemovals goes on with it right before this, and while it
  * still waits they aren't taken in, nor is a departure marked on a list that
  * would. While a call of a removal has no answer, nothing else is signed: the
  * same call goes again first. A folder's own key change waits for members' new
- * keys: it goes to the keys the member list names.
+ * keys: it goes to the keys the member list names. `onLanded` hears of each change as it lands, so
+ * one is known where a later step throws.
  */
 export async function runDue(
     ctx: GroupContext,
     groupId: string,
-    options: { manager: boolean; areas: readonly AreaState[] },
+    options: { manager: boolean; areas: readonly AreaState[]; onLanded?: () => void },
 ): Promise<DueReport> {
     const report: DueReport = { needsCheck: [], done: [] };
     let due = (await ctx.api.group(groupId)).due;
@@ -940,19 +950,23 @@ export async function runDue(
             if (error instanceof RemovalFirst) return report;
             throw error;
         }
-        if (marked.status === 'sent' && marked.outcome.status === 'landed')
+        if (marked.status === 'sent' && marked.outcome.status === 'landed') {
             report.done.push('mark-left');
+            options.onLanded?.();
+        }
         // Marked with Continue, which the family's page offers for them. Nothing goes before it.
         if (marked.status === 'nothing') return { ...report, needsCheck: marked.needsCheck };
-        due = (await ctx.api.group(groupId)).due ?? due;
+        due = (await ctx.api.group(groupId)).due;
+        if (!due) return report;
     }
     const removing = await beingRemoved(ctx, groupId);
     const changed = (due.foldIn ?? []).filter((userId) => !removing.has(userId));
     if (changed.length > 0) {
-        const folded = await foldIn(ctx, groupId, changed);
+        const folded = await foldIn(ctx, groupId, changed, options.onLanded);
         report.needsCheck = folded.needsCheck;
         if (folded.landed) report.done.push('fold-in');
-        due = (await ctx.api.group(groupId)).due ?? due;
+        due = (await ctx.api.group(groupId)).due;
+        if (!due) return report;
     }
     for (const workspaceId of due.foldIn?.length ? [] : (due.rotations ?? [])) {
         const staged = await replaceKeys(ctx, groupId, workspaceId).catch((error) => {
@@ -960,8 +974,10 @@ export async function runDue(
             throw error;
         });
         if (!staged) break;
-        if (staged.status === 'sent' && staged.outcome.status === 'landed')
+        if (staged.status === 'sent' && staged.outcome.status === 'landed') {
             report.done.push('rotations');
+            options.onLanded?.();
+        }
     }
     if ((await repairPreviousRoots(ctx, groupId, options.areas)) > 0) report.done.push('repair');
     return report;
@@ -986,6 +1002,52 @@ export class AnotherChangeWaitsError extends Error {
 }
 
 /*
+ * The member list as this device accepts it and what route 3 says is due, both of the same version:
+ * a change that landed between the two reads is read again, or somebody it marks left is in neither.
+ */
+async function listAndDue(ctx: GroupContext, groupId: string) {
+    for (let read = 0; read < 4; read++) {
+        const synced = await syncGroup(ctx, groupId);
+        if (synced.status !== 'accepted') break;
+        const { head, due } = await ctx.api.group(groupId);
+        if (head.version === synced.view.rosterVersion) return { view: synced.view, due };
+    }
+    throw new Error('HushOS couldn’t check this right now.');
+}
+
+/*
+ * Whom Continue lets back in, read before this account's pin of anybody moves: only for somebody
+ * who manages the family now, only those active on the member list, never those who left meanwhile
+ * (`left`, whoever they are), and nobody a removal kept here is about (`RemovalFirst`, thrown).
+ */
+export async function whoComesBack(ctx: GroupContext, groupId: string, userIds: readonly string[]) {
+    const { view, due } = await listAndDue(ctx, groupId);
+    // Who left is told to managers alone: without it this account manages the family no more.
+    if (!due?.markLeft || !activeEntry(view, ctx.userId)?.roles.includes('members'))
+        throw new GroupApiError(
+            'Only someone who manages the group can do that.',
+            403,
+            'forbidden',
+            null,
+        );
+    const left = due.markLeft.filter((userId) => activeEntry(view, userId));
+    const back = userIds.filter((userId) => activeEntry(view, userId) && !left.includes(userId));
+    await noneBeingRemoved(
+        ctx,
+        groupId,
+        [...back, ...(due.foldIn ?? [])]
+            .filter((userId) => !left.includes(userId))
+            .map((userId) => ({ userId })),
+    );
+    return { view, left, back };
+}
+
+/* HushOS serves other keys for them than the ones just checked. */
+export class NotTheCheckedKeysError extends Error {
+    override name = 'NotTheCheckedKeysError';
+}
+
+/*
  * Continue on members' account changes (6.9), once this account pins the
  * keys HushOS serves for each of them now: one roster that writes those keys
  * into their entries and gives every family folder new keys (3.3), however
@@ -996,24 +1058,21 @@ export class AnotherChangeWaitsError extends Error {
  * nobody checked. Everyone whose account changed is let back in together:
  * every folder's new keys go to every member, so one left out would be sealed
  * to the keys their account no longer has. A change waiting for someone not
- * named is refused, naming them, before anything is signed.
+ * named is refused, naming them, before anything is signed. `checked`: the only keys (their
+ * commitment) one of them may come back with; served others, nothing is signed (`NotTheCheckedKeysError`).
  */
 export async function continueFoldIn(
     ctx: GroupContext,
     groupId: string,
     userIds: readonly string[],
     names: Record<string, string> = {},
+    checked: { userId: string; keys: string } | null = null,
 ) {
     const rotations = ctx.rotations;
     if (!rotations) throw new Error('Open the family’s folders, then try again.');
     if (userIds.length === 0) throw new Error('No one is waiting to be let back in.');
-    const synced = await syncGroup(ctx, groupId);
-    if (synced.status !== 'accepted') throw new Error('HushOS couldn’t check this right now.');
-    const { view } = synced;
-    const detail = await ctx.api.group(groupId);
     // Whoever left meanwhile is marked so on the same roster.
-    const left = (detail.due?.markLeft ?? []).filter((userId) => activeEntry(view, userId));
-    const continued = userIds.filter((userId) => !left.includes(userId));
+    const { view, left, back: continued } = await whoComesBack(ctx, groupId, userIds);
     const areas = Object.keys(view.areas).map((workspaceId) => ({ workspaceId, kinds: [] }));
     const read = await rotations.read(groupId, areas);
     let members: FoldInMember[] = [];
@@ -1021,6 +1080,13 @@ export async function continueFoldIn(
         ctx,
         groupId,
         async (now, identities) => {
+            if (checked && continued.includes(checked.userId)) {
+                const served = identities.get(checked.userId)?.identity;
+                const now = served
+                    ? await keyCommitment(await pinKeysOfServed(served, 'seen'))
+                    : null;
+                if (now !== checked.keys) throw new NotTheCheckedKeysError();
+            }
             const named = continued.map((userId) => {
                 const served = identities.get(userId);
                 if (!served?.identity)

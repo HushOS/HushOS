@@ -729,12 +729,20 @@ final class DriveStore {
         if let index = transfers.firstIndex(where: { $0.id == ticket }) {
             transfers[index].size = (try? FileManager.default.attributesOfItem(atPath: upload.url.path)[.size] as? Int64) ?? nil
         }
+        let thumbnail = await Thumbnails.make(for: upload.url, name: upload.name, mime: upload.mime)
+        // A video's picture can take half a minute: signed out meanwhile, nothing is sent, and `upload` says so.
+        guard !closed else {
+            // Its row is on the Lock Screen too, which outlives this store.
+            dismiss(ticket)
+            try? FileManager.default.removeItem(at: upload.url)
+            return false
+        }
         var why: String?
         let ok = await perform(in: upload.folder, failed: { why = $0 }) {
             do {
                 _ = try await vault.upload(
                     fileURL: upload.url, name: upload.name, mime: upload.mime, in: upload.folder, replacing: upload.replacing,
-                    thumbnail: Thumbnails.make(for: upload.url, mime: upload.mime)
+                    thumbnail: thumbnail
                 ) { fraction in Task { @MainActor in self.progress(ticket, fraction) } }
             } catch is UploadLanded {
                 // On the server; only its row couldn't be looked up. Done, never a failure offering to send it again.
@@ -789,7 +797,7 @@ final class DriveStore {
         // The new session's vault has its own area ledger: families are checked again under it, and nothing the
         // old session asked lands in this one.
         resetFamilies()
-        BackgroundTransfers.shared.vault = next
+        BackgroundTransfers.shared.signedIn(next)
         // Told to leave when the last session closed, if it did.
         listenToLandings()
         listenToMemory()
@@ -821,7 +829,7 @@ final class DriveStore {
         sessionGate.session = { [weak self] in self?.vault }
         keyChanges.settled = { NoticeCenter.shared.settled($0) }
         // The background queue shares this vault, and a landed transfer redraws the lists.
-        BackgroundTransfers.shared.vault = vault
+        BackgroundTransfers.shared.signedIn(vault)
         attachFamilies()
         incomingFiles.account = AccountOwner(vault.api.session)
         listenToLandings()
@@ -1577,6 +1585,12 @@ final class DriveStore {
     /* Saved from a link: no mark, and this line in Info and the viewer. */
     func savedCopy(of item: Opened) -> SavedCopy? {
         trust.savedCopy(of: item.node)
+    }
+
+    /* Who made a file that a tool made from one sent through a link, for Info. */
+    func maker(of item: Opened) -> String? {
+        guard item.sentBy?.made == true else { return nil }
+        return isFamily(item) ? familyVerdict(of: item)?.maker : trust.maker(of: item.node)
     }
 
     func savedCopy(of version: VersionListView, in item: Opened) -> SavedCopy? {

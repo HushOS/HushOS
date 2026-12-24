@@ -11,7 +11,7 @@ import { AddSomeone, firstName } from '@/components/drive/sharing/add-someone';
 import { CheckContactStep, type Checking } from '@/components/drive/sharing/check-contact';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { toast } from '@/components/ui/toast';
-import type { AccountChange } from '@/lib/trust/contacts';
+import type { AccountChange, Pin } from '@/lib/trust/contacts';
 
 /*
  * Adding someone, "Maya's account changed", Check it's Maya and Stop sharing
@@ -43,7 +43,7 @@ export function ContactFlow({
     userId: string;
     start: FlowStart;
     onDone: () => void;
-    onResolved?: () => void;
+    onResolved?: (pin: Pin) => void;
 }) {
     const [step, setStep] = useState<FlowStep>(start);
     switch (step.kind) {
@@ -117,7 +117,7 @@ export function ContactFlowDialog({
     userId: string;
     start: FlowStart | null;
     onOpenChange: (open: boolean) => void;
-    onResolved?: () => void;
+    onResolved?: (pin: Pin) => void;
 }) {
     return (
         <Dialog open={start !== null} onOpenChange={onOpenChange}>

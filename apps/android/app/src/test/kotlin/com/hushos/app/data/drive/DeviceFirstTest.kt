@@ -1317,4 +1317,60 @@ class DeviceFirstTest {
         assertEquals(0, Mirror.shared(context).rows(server.workspace).size)
         answeringAgain()
     }
+
+    /*
+     * The thumbnails and the tags kept of a refused drive go with its rows; what is kept of a family's folder stays, and an
+     * answer asked for before the refusal isn't kept after it. Fails if either is left behind, or the family's goes too.
+     */
+    @Test
+    fun thumbnailsAndTagsGoWithARefusedDrive() {
+        oneFolder()
+        drawn()
+        val mirror = Mirror.shared(context)
+        val pictures = ThumbnailStore.shared(context)
+        val since = mirror.refusals
+        pictures.keep("own", server.workspace, byteArrayOf(1))
+        pictures.keep("family", "a family's", byteArrayOf(2))
+        mirror.putDocument(Mirror.tagsKey(server.workspace), "own")
+        mirror.putDocument(Mirror.tagsKey("a family's"), "family")
+        mirror.forgetDrive(server.workspace, "workspace:${server.userId}", NotFound("refused", said = true), pictures)
+        assertNull(pictures.sealed("own"))
+        assertNull(mirror.document(Mirror.tagsKey(server.workspace)))
+        assertNotNull(pictures.sealed("family"))
+        assertNotNull(mirror.document(Mirror.tagsKey("a family's")))
+        assertTrue(runCatching { mirror.putDocument(Mirror.tagsKey(server.workspace), "late", since) }.isFailure)
+        assertNull(mirror.document(Mirror.tagsKey(server.workspace)))
+    }
+
+    /*
+     * The drive is refused while a picture of it is on its way, and the pictures' file doesn't let go of the others. Fails if
+     * the one on its way is kept or shown, if the rows go though the pictures stayed, or if they stay once it is tried again.
+     */
+    @Test
+    fun aPictureStillOnItsWayWhenTheDriveIsRefusedIsNeitherKeptNorShown() {
+        val photo = server.file(server.root, "Dunes.jpg", ByteArray(2000) { it.toByte() }, mime = "image/jpeg", thumbnail = ByteArray(600) { (it % 199).toByte() })
+        oneFolder()
+        // An earlier test's is still open, on a file of its own.
+        ThumbnailStore.reopen(context)
+        val vault = vault()
+        val versionId = vault.listChildren(server.root).single { it.id == photo }.node.currentVersion!!.id
+        val mirror = Mirror.shared(context)
+        val pictures = ThumbnailStore.shared(context)
+        pictures.keep("other", server.workspace, byteArrayOf(1))
+        val key = "workspace:${server.userId}"
+        assertNotNull(mirror.document(key))
+        fun aside(sql: String) = android.database.sqlite.SQLiteDatabase.openDatabase(context.getDatabasePath(ThumbnailStore.NAME).path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use { it.execSQL(sql) }
+        aside("CREATE TRIGGER stuck BEFORE DELETE ON sealed BEGIN SELECT RAISE(ABORT, 'stuck'); END")
+        fun refuse() = runCatching { mirror.forgetDrive(null, key, NotFound("refused", said = true), pictures) }
+        server.beforeAnswer = { _, path -> if (path.startsWith("/store/objects/")) assertTrue(refuse().isFailure) }
+        val late = runCatching { vault.thumbnail(photo) }
+        assertEquals("refused: $late", "refused", late.exceptionOrNull()?.message)
+        assertNull(pictures.sealed(versionId))
+        assertNotNull("whose the pictures are, for the next try", mirror.document(key))
+        assertNotNull(pictures.sealed("other"))
+        aside("DROP TRIGGER stuck")
+        assertTrue(refuse().isSuccess)
+        assertNull(pictures.sealed("other"))
+        assertNull(mirror.document(key))
+    }
 }

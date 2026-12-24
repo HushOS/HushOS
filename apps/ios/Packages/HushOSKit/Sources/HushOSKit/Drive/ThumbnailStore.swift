@@ -83,12 +83,16 @@ final class ThumbnailStore: AccountDatabase {
     /* A count of what was seen, not the time: a clock set back would let go of what is on screen. */
     private var turn: Int { query("SELECT max(seen) FROM kept") { Int(sqlite3_column_int64($0, 0)) }.first ?? 0 }
 
+    /* Whose the pictures kept here are; nil when it couldn't be read. */
+    func workspaces() -> [String]? { checkedQuery("SELECT DISTINCT workspace_id FROM kept") { text($0, 0) } }
+
     /* Moved in every let-go's own transaction, in any process; nil when it couldn't be read. */
     var letGoes: Int? { number("application_id") }
 
     /*
      * Refused once the session it was asked for in ended, or the family whose folder `workspaceId` is was let go of. `asked`:
-     * `letGoes` from before it was: another process let go of a family since, maybe this one, and it isn't kept.
+     * `letGoes` from before it was: another process let go of a family since, or of a refused drive, maybe this one, and it
+     * isn't kept.
      */
     func keep(_ versionId: String, of workspaceId: String, _ bytes: Data, gate: FamilyCopyGate, asked: Int?) throws {
         try gate.perform {
@@ -121,7 +125,7 @@ final class ThumbnailStore: AccountDatabase {
     func forget(_ versionId: String) { _ = try? writing { drop("SELECT id FROM kept WHERE version_id = ?", bind: [versionId]) } }
 
     /*
-     * Every picture kept of these workspaces, whichever run of the app kept it: a family's folders let go of. Whether they went,
+     * Every picture kept of these workspaces, whichever run of the app kept it: a family's folders let go of, or a refused drive. Whether they went,
      * which whoever asks sees to until they did (`Vault.rowsGone`). Nothing is touched where another process wiped the file:
      * what it holds since is the next account's.
      */

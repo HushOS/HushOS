@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.DatabaseUtils.longForQuery
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteOpenHelper
 import com.hushos.app.data.photos.PhotoList
 import com.hushos.app.data.transfers.Reservations
@@ -34,6 +35,8 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         /* Mirror.refusals and the last of them: counted in the process, for every handle. */
         val refusals = java.util.concurrent.atomic.AtomicInteger()
         @Volatile var refused: Exception? = null
+        /* Mirror.forgets. */
+        val forgets = java.util.concurrent.atomic.AtomicInteger()
 
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("CREATE TABLE nodes (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, json TEXT NOT NULL)")
@@ -59,6 +62,8 @@ class Mirror private constructor(private val store: Store, val accountGeneration
 
         /* One helper per process: the app and the documents provider share its connection, so their writes never lock each other out. */
         private fun store(context: Context): Store = instance ?: synchronized(this) { instance ?: Store(context.applicationContext).also { instance = it } }
+
+        fun tagsKey(workspaceId: String) = "tags:$workspaceId"
 
         /* The whole store, unfenced: the wipe that clears it, and reads that belong to no session. */
         fun shared(context: Context): Mirror = Mirror(store(context), null)
@@ -146,19 +151,31 @@ class Mirror private constructor(private val store: Store, val accountGeneration
     val refusals: Int get() = store.refusals.get()
     fun refusalSince(count: Int): Exception? = if (store.refusals.get() == count) null else store.refused
 
+    /* How many times the copy of a refused drive left the disk in this process, whichever handle took it: one the disk held on to isn't counted. */
+    val forgets: Int get() = store.forgets.get()
+
     /*
-     * The drive kept here goes: its rows, where they stood, and the workspace document `key` that opens them, all of it or
-     * none. `workspaceId` is the drive the server refused, whose document stays when it is of another by now; null is the one
-     * this account had (the mirror holds one, see buildCatalogue). Counted first, so nothing asked before lands after.
+     * The drive kept here goes: its rows, where they stood, its small pictures in `pictures` and its tags, and the workspace
+     * document `key` that opens them. The pictures first, in a file of their own: when they don't go nothing here does, and it
+     * throws, so whoever asks again still finds whose they are. `workspaceId` is the drive the server refused, whose document stays when it is of
+     * another by now; null is the one this account had (the mirror holds one, see buildCatalogue). Counted first, so nothing
+     * asked before lands after.
      */
-    fun forgetDrive(workspaceId: String?, key: String, because: Exception) {
+    fun forgetDrive(workspaceId: String?, key: String, because: Exception, pictures: ThumbnailStore) {
         store.refused = because
         store.refusals.incrementAndGet()
         write { db ->
             val named = document(key)?.let { runCatching { JSONObject(it).getString("workspaceId") }.getOrNull() }
             if (workspaceId == null || named == null || named.equals(workspaceId, ignoreCase = true)) db.delete("documents", "key = ?", arrayOf(key))
-            for (drive in workspaces()) if (workspaceId == null || drive.equals(workspaceId, ignoreCase = true)) clear(drive)
+            val drives = workspaces().filter { workspaceId == null || it.equals(workspaceId, ignoreCase = true) }
+            val whose = (drives + listOfNotNull(workspaceId ?: named)).distinctBy { it.lowercase() }
+            if (!pictures.letGo(whose)) throw SQLiteException("the small pictures are still there")
+            for (drive in drives) clear(drive)
+            for (drive in whose) db.delete("documents", "key = ? COLLATE NOCASE", arrayOf(tagsKey(drive)))
+            // Those from before `ThumbnailStore` don't all say whose they are.
+            db.execSQL("DROP TABLE IF EXISTS thumbnails")
         }
+        store.forgets.incrementAndGet()
     }
 
     fun putDocument(key: String, json: String, since: Int? = null) {

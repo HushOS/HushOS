@@ -1290,6 +1290,8 @@ final class FamilyServer: @unchecked Sendable {
     var beforeDetail: (@Sendable (Int) -> Void)?
     var details = 0
     var detailFails = false
+    /* Route 3's answer before it leaves: a server that leaves something out, or another page's. */
+    var detailRow: (@Sendable (inout [String: Any]) -> Void)?
     /* What the history of the account's identities answers instead of it; status 0: the connection is lost. */
     var historyAnswer: (Int, [String: Any])?
     /* The same for the identity it has now. */
@@ -1403,6 +1405,8 @@ final class FamilyServer: @unchecked Sendable {
     /* Canned answers, taken one per request before the route's own: begins, completions, name records. */
     var beginAnswers: [(Int, [String: Any])] = []
     var completeAnswers: [(Int, [String: Any])] = []
+    /* What another page answers every completion with, and a 200, in the server's place. */
+    var completePage: Data?
     var metadataAnswers: [(Int, [String: Any])] = []
     /* The app is below the server's minimum: the Drive and family routes answer 426, the account's (its settings) still serve it. */
     var outdated = false
@@ -1714,10 +1718,12 @@ final class FamilyServer: @unchecked Sendable {
             let looked = lock.withLock { () -> (Int, (@Sendable (Int) -> Void)?) in details += 1; return (details, beforeDetail) }
             looked.1?(looked.0)
             if lock.withLock({ detailFails }) { return (503, ["message": "HushOS is temporarily unavailable."]) }
-            return (200, ["members": lock.withLock { members.isEmpty ? activeMembers : members }, "seats": ["used": 2, "limit": 6],
+            var detail: [String: Any] = ["members": lock.withLock { members.isEmpty ? activeMembers : members }, "seats": ["used": 2, "limit": 6],
                           "head": lock.withLock { ["version": headVersion ?? chain.count, "revision": chain.count] },
                           "due": ["grants": lock.withLock { dueGrants }, "markLeft": lock.withLock { dueMarkLeft }, "rotations": lock.withLock { dueRotations }, "foldIn": lock.withLock { dueFoldIn },
-                                  "holds": lock.withLock { manage.holds }]])
+                                  "holds": lock.withLock { manage.holds }]]
+            lock.withLock { detailRow }?(&detail)
+            return (200, detail)
         case ("GET", "/api/auth/identity"):
             lock.withLock { () -> (@Sendable () -> Void)? in defer { beforeIdentity = nil }; return beforeIdentity }?()
             if let answer = lock.withLock({ identityAnswer }) { return answer }
@@ -1930,6 +1936,7 @@ final class FamilyServer: @unchecked Sendable {
             }
         case ("POST", let rest) where rest.count == 3 && rest[0] == "uploads" && rest[2] == "complete":
             return lock.withLock {
+                if let completePage { return (200, completePage) }
                 guard let begun = begins.first(where: { $0.id == rest[1] })?.body, let node = begun["node"] as? [String: Any] else { return (404, ["message": "No upload."]) }
                 if !completeAnswers.isEmpty { return completeAnswers.removeFirst() }
                 if completed.contains(rest[1]) { return (200, ["status": "completed", "node": json(tree[node["id"] as? String ?? ""]!)]) }

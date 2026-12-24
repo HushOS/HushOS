@@ -267,7 +267,7 @@ private func word(_ ending: LineEnding) -> String {
 actor TextBench: SaveRunWriter {
     /* Never asked: nothing here streams. */
     func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
-                        onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                        attributes: [String: String], onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
                         onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
         throw DriveAPIError.transport("Not streamed here.")
     }
@@ -321,7 +321,7 @@ actor TextBench: SaveRunWriter {
         throw DriveAPIError.server(400, "not asked")
     }
     func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
-                      signing: (metadata: Signing, version: Signing), editSession: EditSessionSave?,
+                      signing: (metadata: Signing, version: Signing), attributes: [String: String], editSession: EditSessionSave?,
                       onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
                       onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
         count += 1
@@ -594,7 +594,7 @@ actor TextBench: SaveRunWriter {
         let file = await bench.add("notes.txt", "start\n")
         _ = await bench.add("notes (2).txt", "already here")
         _ = await bench.theirs(file.id, "theirs\n")
-        let sources = SaveSources.from([.file(metadata: .unknownSigner, version: .unknownSigner, fromLink: false)])
+        let sources = SaveSources.from([.file(metadata: .unknownSigner, version: .unknownSigner, fromLink: false, sent: [:])])
         let made = try await TextSave.copy(Data("mine\n".utf8), of: file, in: opened("f"), sources: sources, start: start(bench))
         #expect(await bench.names[made.file.id] == "notes (3).txt")
         #expect(await bench.text(made.file.id) == "mine\n")

@@ -39,6 +39,13 @@ const continueMembers = vi.fn(async (..._args: unknown[]) => {
         outcome: { status: 'landed', sync: { status: 'accepted', view: viewWith([]) } },
     };
 });
+/* Let back in from their own row, over the keys just checked: null when HushOS serves other ones. */
+const continueChecked = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({
+    status: 'sent',
+    outcome: { status: 'landed', sync: { status: 'accepted', view: viewWith([]) } },
+}));
+/* The pin They match makes. */
+const CHECKED = { userId: SAM, pinnedAt: 'now' };
 const toastAdd = vi.fn();
 /* This account's settings, as the settings query reads them. */
 let settingsDoc: Record<string, unknown> = { version: 2, contacts: {} };
@@ -61,7 +68,7 @@ vi.mock('@/components/drive/sharing/contact-flow', () => ({
         onOpenChange,
     }: {
         start: { person: { name: string } } | null;
-        onResolved?: () => void;
+        onResolved?: (pin: unknown) => void;
         onOpenChange: (open: boolean) => void;
     }) =>
         start ? (
@@ -69,7 +76,7 @@ vi.mock('@/components/drive/sharing/contact-flow', () => ({
                 <button
                     onClick={() => {
                         matched = true;
-                        onResolved?.();
+                        onResolved?.(CHECKED);
                         // Done: the flow closes.
                         onOpenChange(false);
                     }}
@@ -157,6 +164,7 @@ vi.mock('@/lib/families/families', () => ({
 vi.mock('@/lib/families/family-leave', () => ({ removeBlocker: () => null }));
 vi.mock('@/lib/families/family-trust', () => ({
     continueMembers: (...args: unknown[]) => continueMembers(...args),
+    continueChecked: (...args: unknown[]) => continueChecked(...args),
     letInWithoutWords: (...args: unknown[]) => letInWithoutWords(...args),
     invitedRolesFor: (...args: unknown[]) => invitedRolesFor(...args),
     memberStandings: async () => {
@@ -359,7 +367,7 @@ function notice(changed: string[]) {
         person(ANA, 'Ana Holm'),
         person(LEE, 'Lee Holm'),
     ];
-    render(
+    return render(
         <QueryClientProvider client={new QueryClient()}>
             <ChangedMembers
                 userId={ALICE}
@@ -382,6 +390,7 @@ describe('the notice for accounts that changed', () => {
         matched = false;
         settingsDoc = { version: 2, contacts: {} };
         continueMembers.mockClear();
+        continueChecked.mockClear();
         toastAdd.mockClear();
     });
 
@@ -435,7 +444,7 @@ describe('the notice for accounts that changed', () => {
         const view = viewWith([]);
         view.members.find((member) => member.userId === SAM)!.status = 'left';
         const landed = { status: 'landed', sync: { status: 'accepted', view } };
-        continueMembers.mockResolvedValueOnce({ status: 'sent', outcome: landed });
+        continueChecked.mockResolvedValueOnce({ status: 'sent', outcome: landed });
         list([SAM]);
         await user.click(await screen.findByRole('button', { name: 'More for Sam Holm' }));
         await user.click(await screen.findByRole('menuitem', { name: /^Check it’s Sam/ }));
@@ -449,6 +458,34 @@ describe('the notice for accounts that changed', () => {
                 expect.objectContaining({ title: 'Sam left the family' }),
             ),
         );
+    });
+
+    test('guesses nothing when the change landed and the family couldn’t be read after it', async () => {
+        const user = userEvent.setup();
+        const unread = { status: 'sent', outcome: { status: 'landed', sync: null } };
+        const said = () => toastAdd.mock.calls.map(([toast]) => toast);
+        const checking = {
+            type: 'success',
+            title: 'Saved. HushOS is still checking the family.',
+        };
+        // From the notice, a manager among them: nobody is said to be back, or to have lost the role.
+        continueMembers.mockResolvedValueOnce(unread as never);
+        const { unmount } = notice([SAM, ANA]);
+        await user.click(await screen.findByRole('button', { name: 'Continue' }));
+        await waitFor(() => expect(said()).toEqual([checking]));
+        unmount();
+        // From Sam's row, after They match.
+        toastAdd.mockClear();
+        continueChecked.mockResolvedValueOnce(unread);
+        list([SAM]);
+        await user.click(await screen.findByRole('button', { name: 'More for Sam Holm' }));
+        await user.click(await screen.findByRole('menuitem', { name: /^Check it’s Sam/ }));
+        await user.click(
+            (await screen.findByRole('dialog', { name: 'Their words: Sam Holm' })).querySelector(
+                'button',
+            )!,
+        );
+        await waitFor(() => expect(said()).toEqual([checking]));
     });
 
     test('names three, with one Continue for all of them', async () => {
@@ -484,6 +521,7 @@ describe('the notice for accounts that changed', () => {
                 'button',
             )!,
         );
+        expect(continueChecked).not.toHaveBeenCalled();
         expect(continueMembers).not.toHaveBeenCalled();
     });
 
@@ -497,11 +535,44 @@ describe('the notice for accounts that changed', () => {
                 'button',
             )!,
         );
-        await waitFor(() => expect(continueMembers).toHaveBeenCalledTimes(1));
-        expect(continuedFor()).toEqual([SAM]);
         await waitFor(() =>
             expect(toastAdd).toHaveBeenCalledWith(
                 expect.objectContaining({ title: 'Sam has the family folders again' }),
+            ),
+        );
+        // Over the pin just made, never whatever HushOS serves by then.
+        expect(continueChecked.mock.calls.map((call) => call[2])).toEqual([CHECKED]);
+        expect(continueMembers).not.toHaveBeenCalled();
+    });
+
+    test('says nothing of Sam being back when Sam’s keys changed again since the check', async () => {
+        const user = userEvent.setup();
+        const { afterMembershipChange } = await import('@/lib/families/families');
+        vi.mocked(afterMembershipChange).mockClear();
+        continueChecked.mockResolvedValueOnce(null);
+        list([SAM]);
+        await user.click(await screen.findByRole('button', { name: 'More for Sam Holm' }));
+        await user.click(await screen.findByRole('menuitem', { name: /^Check it’s Sam/ }));
+        await user.click(
+            (await screen.findByRole('dialog', { name: 'Their words: Sam Holm' })).querySelector(
+                'button',
+            )!,
+        );
+        // The family is read again, and its notice still asks to Continue.
+        await waitFor(() => expect(afterMembershipChange).toHaveBeenCalledTimes(1));
+        expect(toastAdd).not.toHaveBeenCalled();
+    });
+
+    test('says somebody another manager took out first left the family', async () => {
+        const user = userEvent.setup();
+        const view = viewWith([]);
+        view.members = view.members.filter((member) => member.userId !== SAM);
+        continueMembers.mockResolvedValueOnce({ status: 'nothing', needsCheck: [], view } as never);
+        notice([SAM]);
+        await user.click(await screen.findByRole('button', { name: 'Continue' }));
+        await waitFor(() =>
+            expect(toastAdd).toHaveBeenCalledWith(
+                expect.objectContaining({ title: 'Sam left the family' }),
             ),
         );
     });

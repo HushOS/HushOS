@@ -102,7 +102,8 @@ export type NodeAttributes = Record<string, string>;
 export const PHOTO_ATTRIBUTE = 'photo';
 /*
  * On a file somebody sent through a link that lets people add files (docs/editable-links-design.md 17):
- * the link's id, and the name its sender typed, which nobody has checked.
+ * the link's id, and the name its sender typed, which nobody has checked. A file made from one carries both,
+ * and `sent-made` (sentThrough in @hushos/drive's trust.ts).
  */
 export const SENT_LINK_ATTRIBUTE = 'sent-link';
 export const SENT_NAME_ATTRIBUTE = 'sent-name';

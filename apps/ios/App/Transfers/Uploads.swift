@@ -46,7 +46,8 @@ private struct UploadFlow: ViewModifier {
 
     func body(content: Self.Content) -> some View {
         content
-            .photosPicker(isPresented: $showingPhotos, selection: $photoItems, matching: .any(of: [.images, .videos]))
+            // As the phone keeps them: converted for the app, a photo is another file, and a video says it was made as it was picked.
+            .photosPicker(isPresented: $showingPhotos, selection: $photoItems, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
             // One picker for files and folders: a second .fileImporter on the same view never presents.
             .fileImporter(
                 isPresented: Binding(get: { showingImporter || showingFolder }, set: { if !$0 { showingImporter = false; showingFolder = false } }),

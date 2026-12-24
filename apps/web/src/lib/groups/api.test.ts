@@ -30,6 +30,10 @@ function json(status: number, body: unknown) {
     });
 }
 
+/* What a proxy or a Wi-Fi network answers in the server's place. */
+const page = (html: string) =>
+    new Response(html, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } });
+
 async function failure(pending: Promise<unknown>) {
     const error = await pending.then(
         () => {
@@ -51,6 +55,18 @@ describe('groups client answers', () => {
         expect(error.code).toBeNull();
         expect(error.message).toBe(NO_ANSWER);
         expect(isRefusal(error)).toBe(false);
+    });
+
+    test('a page that isn’t the server’s is no answer, to a question or to a signed call', async () => {
+        const api = groupsWith(async () => page('<!doctype html><title>Sign in</title>'));
+        for (const call of [api.group(GROUP), api.postRoster(GROUP, {} as never)]) {
+            const error = await failure(call);
+            expect([error.status, error.code, error.message]).toEqual([0, null, NO_ANSWER]);
+        }
+        const empty = await failure(
+            groupsWith(async () => page('')).postRoster(GROUP, {} as never),
+        );
+        expect(empty.status).toBe(0);
     });
 
     test("a server's 503 keeps its status and code and is not a refusal", async () => {

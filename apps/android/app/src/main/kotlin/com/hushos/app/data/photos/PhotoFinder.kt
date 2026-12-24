@@ -34,6 +34,7 @@ import com.hushos.core.photoCompare
 import com.hushos.core.photoLanded
 import com.hushos.core.photoLook
 import com.hushos.core.photoQuestions
+import com.hushos.core.photoReadFits
 import com.hushos.core.photosMayBe
 import java.io.IOException
 import java.io.InputStream
@@ -53,6 +54,11 @@ sealed interface PhotoFound {
     data class Hidden(override val photo: PhotoRef) : PhotoFound
     /* Nothing could be decided: it changed while it was read, or HushOS didn't answer. The next look asks again. */
     data class Waits(override val photo: PhotoRef) : PhotoFound
+    /*
+     * HushOS has a file of its size whose contents aren't known yet, and this look didn't read it: the network is to be spared,
+     * the battery is low, or it had read enough. It is neither backed up nor about to go up.
+     */
+    data class Compares(override val photo: PhotoRef) : PhotoFound
     /*
      * It would go up, but HushOS has a file that doesn't open on this phone and may be this very photo. Not sent for as long as
      * that lasts, which may be for good: a screen has to say so.
@@ -80,9 +86,13 @@ class PhotoPlaceClosed : Exception("New photos can’t be added to this folder."
  * Asked right before a batch is sent, and `landed` as each of its files is in HushOS. Between the two the phone may stop: then
  * the list knows nothing of the file, and the next look finds it by its fingerprint and asks the server for it, so it isn't
  * sent a second time. That is why the tree is brought up to date each time.
+ *
+ * `mayRead`: whether files may be read from HushOS now to compare them, by the rule for uploads (`backupHeld`). Asked before
+ * each piece, on the thread of the look.
  */
 class PhotoFinder internal constructor(
-    private val vault: Vault, private val library: PhotoLibrary, private val place: PhotoTarget, private val now: () -> Long = System::currentTimeMillis,
+    private val vault: Vault, private val library: PhotoLibrary, private val place: PhotoTarget, private val mayRead: () -> Boolean,
+    private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val list = PhotoList(vault.context, vault.mirror, vault.api.session.userId)
 
@@ -151,18 +161,30 @@ class PhotoFinder internal constructor(
             // Its record doesn't say what its bytes are: compared by reading it once, if one of the same exact size comes up.
             else file.size?.let { silent.getOrPut(it) { ArrayList() } += file } ?: shut.add(file.node)
         }
-        // All of them asked about at once, and each answer used to the end: one at a time they would use up what the server answers
-        // in a minute, and the photo would never get to the last.
-        val said = HashMap(answers(read.mapTo(HashSet()) { it.third.size }.flatMapTo(LinkedHashSet()) { size ->
-            silent[size].orEmpty().map { it.here() }.filter { list.read(it.versionId) == null }
-        }, check))
+        // A photo that wouldn't go up whatever HushOS has needs nothing looked up. Nor does one that is there by a file's own word.
+        val open = read.filter { (_, listed, reading) -> photoCompare(listed?.sent, reading.read, true).step == PhotoStep.ASK }
+        fun matching(reading: Reading) = known[reading.read.fingerprint].orEmpty()
+        val reads = Reads { answers(it, check) }
+        val said = reads.said
+        reads.ask(open.flatMapTo(LinkedHashSet()) { matching(it.third) })
+        fun decided(copies: List<Copy>) = copies.isNotEmpty() && photoAnswered(copies.size.toUInt(), copies.mapNotNull { said[it] }).let { it is PhotoAnswer.Kept || it == PhotoAnswer.Wait }
+        val undecided = open.filterNot { decided(matching(it.third)) }.associate { it.first to silent[it.third.size].orEmpty() }
+        // By length, and not by photo: a thousand raw photos of one length would name a thousand files each.
+        reads.files = undecided.entries.distinctBy { (_, files) -> files.firstOrNull()?.size }.flatMap { (_, files) -> files.map { it.here() } }
         val looks = ArrayList<Look>()
         val asks = LinkedHashSet<Copy>()
         for ((photo, listed, reading) in read) {
-            val copies = known[reading.read.fingerprint].orEmpty() + try {
-                silent[reading.size].orEmpty().mapNotNull { sameBytes(it, reading, said, check) }
+            val copies = matching(reading).toMutableList()
+            try {
+                for (file in undecided[photo].orEmpty()) {
+                    if (decided(copies)) break
+                    sameBytes(file, reading, reads, check)?.let(copies::add)
+                }
             } catch (_: NoAnswer) {
                 found[photo] = PhotoFound.Waits(photo)
+                continue
+            } catch (_: Unread) {
+                found[photo] = PhotoFound.Compares(photo)
                 continue
             }
             val look = Look(photo, listed, reading, copies)
@@ -172,7 +194,7 @@ class PhotoFinder internal constructor(
         }
         // What is lost of an earlier picture of a photo may be back, too: out of the Trash, or from another phone.
         val owed = list.owed(place).associateWith { known[it].orEmpty() }
-        said += answers(asks + owed.values.flatten() - said.keys, check)
+        reads.ask(asks + owed.values.flatten() - said.keys)
         val back = owed.filterValues { copies -> copies.any { said[it]?.run { placed && state == "there" } == true } }
         if (back.isNotEmpty()) list.back(place, back.keys)
         for (look in looks) {
@@ -204,6 +226,7 @@ class PhotoFinder internal constructor(
     /* The copy that was found stands for the photo from now on. What the month's question found meanwhile is in the row as it is now. */
     private fun keep(look: Look, copy: Copy, compared: PhotoCompared, era: String, deleted: Boolean): PhotoFound {
         list.change(place, look.photo, era) { row -> inHushOS(compared, true, row, copy, deleted) }
+        holds(copy, look.reading.fingerprint)
         return PhotoFound.Settled(look.photo)
     }
 
@@ -234,7 +257,14 @@ class PhotoFinder internal constructor(
      */
     fun landed(goes: PhotoFound.Goes, copy: Copy, asRead: Boolean) {
         list.change(place, goes.photo, goes.era) { row -> inHushOS(goes.compared, asRead, row, copy) }
+        if (asRead) holds(copy, goes.fingerprint)
     }
+
+    /*
+     * What this very version holds, for the day its record no longer says so to this account (a new account key): or every later
+     * photo of the same size would have it fetched. Not taken from the photo's row, which goes on to what the phone reads later.
+     */
+    private fun holds(copy: Copy, fingerprint: String) = list.keepRead(copy.versionId, list.keyed(fingerprint))
 
     /*
      * The month's question: whether what this phone sent is still there. At most `most` photos, those asked about longest ago
@@ -345,28 +375,35 @@ class PhotoFinder internal constructor(
      * The file, if its bytes are the photo's: read from HushOS once, and what they are is kept. One in the Trash too, or a photo
      * she threw away would come back. NoAnswer where that can't be told now.
      */
-    private fun sameBytes(file: Opened, reading: Reading, said: Map<Copy, CopySaid>, check: () -> Unit): Copy? {
+    private fun sameBytes(file: Opened, reading: Reading, reads: Reads, check: () -> Unit): Copy? {
         val copy = file.here()
-        val print = list.read(copy.versionId) ?: run {
+        val print = reads.prints[copy.versionId] ?: run {
+            if (!mayRead() || !photoReadFits(reads.bytes, reading.size.toULong())) throw Unread()
             // Only one that would count is worth fetching.
-            val word = said[copy] ?: throw NoAnswer()
+            val word = reads.word(copy) ?: throw NoAnswer()
             if (!word.placed || word.state !in listOf("there", "trashed")) return null
-            fetched(file, copy, check) ?: return null
+            fetched(file, copy, reads, check).also { reads.prints[copy.versionId] = it }
         }
         return copy.takeIf { print == reading.read.fingerprint }
     }
 
-    /* Null for one HushOS hasn't got whole: the photo goes up, for a copy nobody can read is none. */
-    private fun fetched(file: Opened, copy: Copy, check: () -> Unit): String? {
+    /* NONE for one HushOS hasn't got whole: the photo goes up, for a copy nobody can read is none. */
+    private fun fetched(file: Opened, copy: Copy, reads: Reads, check: () -> Unit): String {
         val hash = MessageDigest.getInstance("SHA-256")
         try {
-            vault.readThrough(file, copy.versionId) { check(); hash.update(it) }
+            // The phone may leave its Wi-Fi in the middle of a file.
+            vault.readThrough(file, copy.versionId, before = { if (!mayRead()) throw Unread() }) { check(); reads.bytes += it.size.toULong(); hash.update(it) }
+        } catch (error: Unread) {
+            throw error
         } catch (error: Exception) {
             error.rethrowIfCancelled()
             when {
                 endsAll(error) -> throw error
-                // A piece came whole and isn't of the file; or the server's own word, or its store's, that there are no bytes.
-                error is CoreException || error is NotFound && error.said || error is ApiError && error.status in listOf(404, 409) -> return null
+                // A piece came whole and isn't of the file. Kept as what this version holds, or it would be read again at every look
+                // and those behind it never.
+                error is CoreException -> return NONE.also { list.keepRead(copy.versionId, it) }
+                // The server's own word, or its store's, that there are no bytes.
+                error is NotFound && error.said || error is ApiError && error.status in listOf(404, 409) -> return NONE
                 // Anything else says nothing of the copy: no network, half an answer, a phone that is full, a family that was closed.
                 else -> throw NoAnswer()
             }
@@ -465,7 +502,41 @@ class PhotoFinder internal constructor(
 /* HushOS couldn't be asked now. */
 private class NoAnswer : Exception()
 
+/* A file that may not be read from HushOS now, or not in this look any more. */
+private class Unread : Exception()
+
+/*
+ * What one look asks HushOS, and what it reads from there to compare it. The server is asked about `files` a question at a time, as
+ * they come up: about one at a time they would use up what it answers in a minute, and about all of them when only a few are read,
+ * too. Once a question went unanswered it is asked nothing more: a photo that waits for one answer has left out what else could be
+ * compared with it, so an answer that came later in the same look would send it.
+ */
+private class Reads(private val answers: (Set<Copy>) -> Map<Copy, CopySaid>) {
+    val said = HashMap<Copy, CopySaid>()
+    /* What the files read in this look hold, by version; NONE for one that can't be read. */
+    val prints = HashMap<String, String>()
+    var bytes = 0uL
+    var files: List<Copy> = emptyList()
+    private var next = 0
+    private var unanswered = false
+
+    fun ask(copies: Set<Copy>) {
+        if (unanswered || copies.isEmpty()) return
+        said += answers(copies)
+        unanswered = copies.any { it !in said }
+    }
+
+    fun word(copy: Copy): CopySaid? {
+        while (copy !in said && !unanswered && next < files.size) {
+            val asked = files.subList(next, minOf(next + 200, files.size))
+            next += asked.size
+            ask(asked.toSet())
+        }
+        return said[copy]
+    }
+}
+
 private val ATTRIBUTE by lazy { photoAttribute() }
-/* In `prints`, for a file whose record doesn't say what its bytes are. */
+/* No fingerprint: of a file whose record doesn't say what its bytes are, and of one that can't be read whole. */
 private const val NONE = ""
 private const val MONTH_MS = 30L * 24 * 60 * 60_000

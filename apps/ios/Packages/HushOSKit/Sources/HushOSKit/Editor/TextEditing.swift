@@ -535,12 +535,13 @@ extension Vault {
 
     private func copySource(of file: Opened) async throws -> SaveSource {
         guard let version = file.node.currentVersion else { throw DriveAPIError.notFound("This file has no content yet.") }
+        let sent = SentBy.carried(file.metadata.attributes)
         if isFamilyWorkspace(file.node.workspaceId) {
             let metadata = try await familyPrior(FamilySync.metadataRecord(of: file.node), in: file.node.workspaceId, copying: true)
             let current = try await familyPrior(FamilySync.versionRecord(version, of: file.node), in: file.node.workspaceId, copying: true)
-            return .file(metadata: metadata, version: current, fromLink: false)
+            return .file(metadata: metadata, version: current, fromLink: false, sent: sent)
         }
         let trusted = try await copySigners()
-        return .file(metadata: trusted.metadata(of: file.node), version: trusted.version(version, of: file.node), fromLink: false)
+        return .file(metadata: trusted.metadata(of: file.node), version: trusted.version(version, of: file.node), fromLink: false, sent: sent)
     }
 }

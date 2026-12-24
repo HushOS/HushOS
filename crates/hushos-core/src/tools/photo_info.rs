@@ -94,11 +94,18 @@ pub fn photo_info(reader: Arc<VersionReader>) -> CoreResult<PhotoInfo> {
 /// The same of a copy this phone keeps, under `control`: no key and no network.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn photo_info_local(source: Arc<dyn LocalSource>, control: Arc<RunControl>) -> CoreResult<PhotoInfo> {
-    let read = |offset, length| {
+    Ok(described(look(&by_range(&*source, &control), source.size(), false, READ_MAX)?))
+}
+
+/// A copy on this phone, as a header is read of it, for as long as its run lasts.
+pub(super) fn by_range<'a>(
+    source: &'a dyn LocalSource,
+    control: &'a RunControl,
+) -> impl Fn(u64, u64) -> CoreResult<Vec<u8>> + 'a {
+    |offset, length| {
         control.check()?;
         source.read_at(offset, length).map_err(|error| crate::primitives::error::input(error.to_string()))
-    };
-    Ok(described(look(&read, source.size(), false, READ_MAX)?))
+    }
 }
 
 /// A place's coordinates as text, latitude first: "51.507361, -0.127500".
@@ -135,10 +142,10 @@ fn degrees(e6: i32) -> String {
 // Reading by range
 // ---------------------------------------------------------------------------
 
-type Read<'a> = &'a dyn Fn(u64, u64) -> CoreResult<Vec<u8>>;
+pub(super) type Read<'a> = &'a dyn Fn(u64, u64) -> CoreResult<Vec<u8>>;
 
 /// The file a window at a time: what is asked for, and what is likely asked for next with it.
-struct Window<'a> {
+pub(super) struct Window<'a> {
     read: Read<'a>,
     size: u64,
     start: u64,
@@ -148,9 +155,13 @@ struct Window<'a> {
     most: u64,
 }
 
-impl Window<'_> {
+impl<'a> Window<'a> {
+    pub(super) fn new(read: Read<'a>, size: u64, most: u64) -> Self {
+        Window { read, size, start: 0, bytes: Vec::new(), spent: 0, most }
+    }
+
     /// `length` bytes at `at`; none when the file ends before them, or too much was read already.
-    fn get(&mut self, at: u64, length: u64) -> CoreResult<Option<&[u8]>> {
+    pub(super) fn get(&mut self, at: u64, length: u64) -> CoreResult<Option<&[u8]>> {
         let Some(end) = at.checked_add(length).filter(|&end| end <= self.size) else { return Ok(None) };
         if at < self.start || end > self.start + self.bytes.len() as u64 {
             let wanted = length.max(WINDOW).min(self.size - at);
@@ -251,7 +262,7 @@ struct Found {
 }
 
 fn look(read: Read, size: u64, inner: bool, most: u64) -> CoreResult<Found> {
-    let window = Window { read, size, start: 0, bytes: Vec::new(), spent: 0, most };
+    let window = Window::new(read, size, most);
     let mut walk = Walk {
         window,
         inner,
@@ -1213,7 +1224,7 @@ fn camera(make: Option<String>, model: Option<String>) -> Option<String> {
 }
 
 /// EXIF's "2026:11:30 16:20:05" as "2026-11-30T16:20:05"; none for a date or time there isn't.
-fn local_time(text: &[u8]) -> Option<String> {
+pub(super) fn local_time(text: &[u8]) -> Option<String> {
     if text.len() != 19 || text[10] != b' ' || text[13] != b':' || text[16] != b':' {
         return None;
     }

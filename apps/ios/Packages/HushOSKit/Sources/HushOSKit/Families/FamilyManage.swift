@@ -609,7 +609,7 @@ extension FamilySync {
                     let marked: CallEnd?
                     do { marked = try await finishDepartures(groupId) } catch is RemovalFirst { marked = .pending(ManageWords.earlierWaiting(familyName(groupId))) }
                     switch marked {
-                    case nil: return .stale
+                    case nil, .landed?: return .stale
                     case .wiped?: return .wiped
                     // This call is gone, so neither is said as kept; a removal it was a step of waits for the leaving.
                     case .pending(let words)?:

@@ -1,8 +1,10 @@
 package com.hushos.app.ui.drive
 
+import com.hushos.app.data.account.AccountPartUnopened
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.data.drive.NewerFormat
+import com.hushos.app.data.trust.TrustUnavailable
 import com.hushos.app.data.vault.RotationOutdated
 import com.hushos.app.data.vault.RotationStuck
 
@@ -21,6 +23,7 @@ object StopWords {
         // Nothing is promised that another try can't bring.
         why is RotationStuck || why is NewerFormat -> ", but some of its keys couldn’t change: not all of it opens here."
         !kept -> ", but ${if (why is RotationOutdated) "some" else "its"} keys haven’t changed yet, and this phone has no room to remember it."
+        ((why as? TrustUnavailable)?.cause as? AccountPartUnopened)?.lasting == true -> ", but its keys haven’t changed yet. ${why.message}"
         why is RotationOutdated -> ", but some keys haven’t changed yet. ${Problems.UPDATE_TO_FINISH}"
         Problems.refusedAsOld(why) -> ", but its keys haven’t changed yet. ${Problems.UPDATE_TO_FINISH}"
         why is ApiError && why.code == "rotating" -> ", but its keys wait for another key change to finish."

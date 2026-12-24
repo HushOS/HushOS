@@ -107,6 +107,23 @@ import Testing
         #expect(store.sealed("theirs") == nil && store.sealed("mine") != nil)
     }
 
+    /*
+     * The drive is refused while another process writes to the pictures. Fails if the copy is said to be gone, if its rows go
+     * before them (nothing would say whose the pictures left are), or if it doesn't go once it is tried again.
+     */
+    @Test func aRefusedDriveWhosePicturesDidntGoIsOwedWhole() throws {
+        let account = try #require(Mirror(url: mirror))
+        let store = try #require(account.thumbnails)
+        try keep("own", of: "own", in: store)
+        try account.putDocument("workspace:me", Data(#"{"workspaceId":"own"}"#.utf8), gate: gate)
+        let refusals = account.driveRefusals
+        try whileAnotherWrites { #expect(!account.forgetDrive(nil, document: "workspace:me")) }
+        #expect(store.sealed("own") != nil)
+        #expect(account.document("workspace:me") != nil && account.driveRefusals == refusals)
+        #expect(account.forgetDrive(nil, document: "workspace:me"))
+        #expect(store.sealed("own") == nil && account.document("workspace:me") == nil)
+    }
+
     /* The extension finds a picture damaged as the app signs out and the next account in. Fails if the next account's goes. */
     @Test func aSessionThatEndedTakesNoPictureAway() throws {
         let files = try open()

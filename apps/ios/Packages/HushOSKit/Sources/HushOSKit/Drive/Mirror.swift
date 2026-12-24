@@ -216,6 +216,10 @@ final class Mirror: AccountDatabase {
         if try photoFamily(of: space) != group { try keepingPhotos(gate) { says("family \(space)", group) } }
     }
 
+    /*
+     * What this version of a file holds, where its record doesn't say: this phone sent those bytes, or read them from HushOS, once
+     * and not at every look. A file that was changed since has another version, of which this says nothing.
+     */
     func photoRead(_ versionId: String) throws -> String? {
         try photos("SELECT print FROM photos_read WHERE version_id = ?", bind: [versionId]) { text($0, 0) }.first
     }
@@ -247,10 +251,10 @@ final class Mirror: AccountDatabase {
     }
 
     /*
-     * The workspace that opens the drive's rows. Not kept once the drive was refused, whichever process heard it, since the
-     * answer was asked for: `asked` is `driveRefusals` from before that.
+     * The workspace that opens the drive's rows, or the drive's tags. Not kept once the drive was refused, whichever process
+     * heard it, since the answer was asked for: `asked` is `driveRefusals` from before that.
      */
-    func putWorkspace(_ key: String, _ json: Data, gate: FamilyCopyGate, asked: Int?) throws {
+    func putDriveDocument(_ key: String, _ json: Data, gate: FamilyCopyGate, asked: Int?) throws {
         try gate.perform {
             try writing {
                 guard let asked, driveRefusals == asked else { return false }
@@ -280,6 +284,12 @@ final class Mirror: AccountDatabase {
             Int(String(decoding: blob(statement, 1), as: UTF8.self)).map { (String(text(statement, 0).dropFirst(prefix.count)), $0) }
         }
         return read.map { Dictionary($0, uniquingKeysWith: { first, _ in first }) }
+    }
+
+    /* How often the small pictures of `workspaceId` went: with a let-go of it, or with a refused drive. For `Vault.thumbnail`. */
+    func thumbnailsGone(of workspaceId: String) -> Int? {
+        guard let letGoes = letGoes(of: workspaceId), let driveRefusals else { return nil }
+        return letGoes + driveRefusals
     }
 
     private static func letGoesKey(_ workspaceId: String) -> String { "let-goes:\(workspaceId.lowercased())" }
@@ -507,9 +517,11 @@ final class Mirror: AccountDatabase {
     }
 
     /*
-     * The drive kept here goes: its rows, where they stood, and the workspace document `key` that opens them, all of it or
-     * none; whether none of it is left. `workspaceId` is the drive the server refused, whose document stays when it is of
-     * another by now; nil is whichever drive the document names. Counted (`driveRefusals`), so that what any process asked for
+     * The drive kept here goes: its rows, where they stood, its small pictures and tags, and the workspace document `key` that
+     * opens them; whether none of it is left. The pictures first, in a file of their own: when they don't go nothing here does,
+     * so whoever asks again still finds whose they are, and the count hasn't moved. `workspaceId` is the drive the server refused, whose document stays
+     * when it is of another by now; nil is whichever this account had: the one the document names, or without one (the disk was
+     * busy when it came) everything here that is no family's. Counted (`driveRefusals`), so that what any process asked for
      * before isn't written after. Nothing of it is left where another process wiped the store.
      */
     func forgetDrive(_ workspaceId: String?, document key: String) -> Bool {
@@ -523,11 +535,29 @@ final class Mirror: AccountDatabase {
             if workspaceId == nil || named == nil || named?.lowercased() == workspaceId?.lowercased() {
                 guard run("DELETE FROM documents WHERE key = ?", bind: [key]) else { return false }
             }
-            guard let drive = workspaceId ?? named else { return true }
-            return run("DELETE FROM feed_rows WHERE workspace_id = ? COLLATE NOCASE", bind: [drive])
-                && run("DELETE FROM feed_states WHERE workspace_id = ? COLLATE NOCASE", bind: [drive])
+            guard let drives = (workspaceId ?? named).map({ [$0] }) ?? ofNoFamily(),
+                  inMemory || thumbnails?.letGo(of: Set(drives)) == true,
+                  // Those from before `ThumbnailStore` don't all say whose they are.
+                  exec("DROP TABLE IF EXISTS thumbnails") else { return false }
+            return drives.allSatisfy { drive in
+                run("DELETE FROM feed_rows WHERE workspace_id = ? COLLATE NOCASE", bind: [drive])
+                    && run("DELETE FROM feed_states WHERE workspace_id = ? COLLATE NOCASE", bind: [drive])
+                    && run("DELETE FROM documents WHERE key = ? COLLATE NOCASE", bind: [Self.tagsKey(drive)])
+            }
         }
     }
+
+    /* Every workspace something is kept of here, except the families' folders: those have a count (`isFamily`). Nil when it couldn't be read. */
+    private func ofNoFamily() -> [String]? {
+        guard let families = letGoes(), let pictures = inMemory ? [] : thumbnails?.workspaces() else { return nil }
+        let rows = checkedQuery("""
+            SELECT workspace_id FROM feed_states UNION SELECT workspace_id FROM feed_rows
+            UNION SELECT substr(key, ?) FROM documents WHERE key LIKE ?
+            """, bind: [Self.tagsKey("").count + 1, Self.tagsKey("") + "%"]) { text($0, 0) }
+        return rows.map { Set($0 + pictures).filter { families[$0.lowercased()] == nil } }
+    }
+
+    static func tagsKey(_ workspaceId: String) -> String { "tags:\(workspaceId)" }
 
     /* An account leaving the phone: every row and every small picture goes; whether all of it did. */
     @discardableResult
