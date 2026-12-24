@@ -3094,9 +3094,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /*
      * The contents of a file at the version the caller saw, handed over piece by piece to be looked at. Unlike a download's,
      * nothing of them is written anywhere, so nothing can be left on the phone. For no longer than a download would go on: until
-     * this vault's session ends or, for a family's file, its folder is let go of.
+     * this vault's session ends or, for a family's file, its folder is let go of. `before` each piece is fetched, and fetched
+     * again: throws to stop.
      */
-    internal fun readThrough(item: Opened, versionId: String, take: (ByteArray) -> Unit) {
+    internal fun readThrough(item: Opened, versionId: String, before: () -> Unit = {}, take: (ByteArray) -> Unit) {
         val ws = item.node.workspaceId.lowercase()
         val family = isFamilyWorkspace(ws) || familyEpochs.containsKey(ws)
         val epoch = familyEpochs[ws]?.first ?: 0L
@@ -3105,6 +3106,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         var url = api.versionUrl(v.versionId, item.node.workspaceId)
         for (index in 0uL until v.layout.chunkCount) {
             val piece = Resumable.run(online = { Resumable.online(context) }, onExpired = { url = api.versionUrl(v.versionId, item.node.workspaceId) }) {
+                before()
                 val range = chunkRange(v.content.suite, v.content.plaintextSize, v.content.thumbnailBytes, index)
                 val sealed = api.range(url, range)
                 // An answer that was cut short doesn't open either, and would pass for a file whose bytes are broken.

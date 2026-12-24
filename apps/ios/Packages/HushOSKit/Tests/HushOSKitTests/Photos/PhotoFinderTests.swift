@@ -90,6 +90,8 @@ extension OnFakeDrive {
         /* What the server answers instead of the address of a version's bytes. */
         var noAddress: (Int, Any)?
         var whileAsked: () -> Void = {}
+        /* Whether the network and the battery let the phone read files from HushOS. */
+        var may: () -> Bool = { true }
         var asked: [[String: Any]] = []
 
         var server: FakeDrive { feed.drive }
@@ -142,7 +144,7 @@ extension OnFakeDrive {
         }
 
         func finder(_ at: PhotoTarget? = nil) async throws -> PhotoFinder {
-            try await PhotoFinder(vault, phone, at ?? place, key: key) { [self] in clock }
+            try await PhotoFinder(vault, phone, at ?? place, key: key, mayRead: { [self] in may() }) { [self] in clock }
         }
         func look(_ photo: PhotoRef = one, at: PhotoTarget? = nil, all: Bool = false) async throws -> PhotoFound {
             _ = try await vault.sync()
@@ -445,6 +447,96 @@ extension OnFakeDrive {
         try await codedBefore(other.id, "g|home")
         here.phone.take("10", "f|home", "7")
         _ = try here.goes(.send, try await here.look(ten))
+    }
+
+    /*
+     * Reading a file to compare it goes by the rule for uploads. Fails if gigabytes come down over mobile data, before the look
+     * began or once the phone left its Wi-Fi, or if a photo whose file wasn't read passes for one that is there or has to go up.
+     */
+    @Test func nothingIsReadToBeComparedWhereNothingMayGoUp() async throws {
+        let here = try await Here()
+        let two = PhotoRef(id: "2"), three = PhotoRef(id: "3"), four = PhotoRef(id: "4")
+        here.phone.take("1", "a|home", "7")
+        let sent = try await here.back(.send)
+        try here.says(try await here.send(Data("b|home".utf8)).id, [:])
+        here.phone.take("2", "b|home", "7")
+        let (before, questions) = (Store.fetched, here.asked.count)
+        here.may = { false }
+        #expect(try await here.look(two) == .compares(two))
+        #expect(Store.fetched == before && here.asked.count == questions, "nor asked about")
+        // A favourite, and a photo that is there by its own file's word: neither needs the file nobody has read.
+        here.phone.marks["1"] = "8"
+        #expect(try await here.look() == .settled(Self.one))
+        here.phone.take("4", "a|home", "7")
+        #expect(try await here.look(four) == .settled(four))
+        #expect(try Mirror(url: here.file)?.photo(four, at: here.place)?.copy == sent)
+        // Nor does a favourite the phone sees without its place, whose file no longer tells it that it is there.
+        let five = PhotoRef(id: "5")
+        here.phone.take("5", "bb|home", "7")
+        _ = try await here.back(.send, five)
+        try here.says(try await here.send(Data("cc".utf8)).id, [:])
+        here.phone.shows = false
+        here.phone.marks["5"] = "8"
+        #expect(try await here.look(five) == .hidden(five))
+        here.phone.shows = true
+        // Two pieces, and no Wi-Fi any more after the first.
+        let big = String(repeating: "q", count: 9_000_000)
+        try here.says(try await here.send(Data(big.utf8)).id, [:])
+        here.phone.take("3", big, "7")
+        here.may = { Store.fetched == before }
+        #expect(try await here.look(three) == .compares(three))
+        #expect(Store.fetched == before + 1, "the first piece alone")
+        // It broke off, and what came instead isn't to be used.
+        defer { Store.instead = nil }
+        Store.instead = (500, 0)
+        here.may = { Store.fetched == before + 1 }
+        #expect(try await here.look(three) == .compares(three))
+        #expect(Store.fetched == before + 2, "not tried again")
+        Store.instead = nil
+        here.may = { true }
+        #expect(try await here.look(two) == .settled(two))
+        #expect(try await here.look(three) == .settled(three))
+    }
+
+    /*
+     * One look reads a few files and leaves the rest for the next, or new photos would wait behind a whole library. Fails if
+     * everything is read at once, if a large one is never read, or if what was read is read again.
+     */
+    @Test func oneLookReadsAFewFilesAndTheNextGoesOn() async throws {
+        let here = try await Here()
+        let two = PhotoRef(id: "2")
+        for (at, photo) in [Self.one, two].enumerated() {
+            let text = String(repeating: "q", count: (33 << 20) + at)
+            here.phone.take(photo.id, text, "7")
+            try here.says(try await here.send(Data(text.utf8)).id, [:])
+        }
+        _ = try await here.vault.sync()
+        let start = Store.fetched
+        #expect(try await here.finder().find([Self.one, two]) == [.settled(Self.one), .compares(two)])
+        let first = Store.fetched - start
+        #expect(try await here.finder().find([Self.one, two]) == [.settled(Self.one), .settled(two)])
+        #expect(first > 0 && Store.fetched - start == first * 2, "the second alone")
+    }
+
+    /*
+     * Hundreds of files as long as one photo, as raw ones are. Fails if all are asked about or read though the first is the photo,
+     * or if one that doesn't count anywhere keeps the photo from going up.
+     */
+    @Test func manyFilesOfOneLengthAreLookedAtAsFarAsNeeded() async throws {
+        let here = try await Here()
+        var files: Set<String> = []
+        for _ in 0 ..< 201 { files.insert(try await here.send(Data("a|home".utf8)).id) }
+        for id in files {
+            try here.says(id, [:])
+            here.said[id] = ("gone", false)
+        }
+        here.phone.take("1", "a|home", "7")
+        _ = try here.goes(.send, try await here.look())
+        #expect(Set(here.asked.flatMap { ($0["items"] as? [[String: String]] ?? []).compactMap { $0["id"] } }) == files, "every one of them")
+        (here.asked, here.said) = ([], [:])
+        let before = Store.fetched
+        #expect(try await here.look() == .settled(Self.one))
+        #expect(here.asked.count == 1 && Store.fetched == before + 1, "one question, one file")
     }
 
     /*
