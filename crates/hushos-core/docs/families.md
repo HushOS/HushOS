@@ -833,15 +833,16 @@ Twin of the worker's `groupStage` (admission, role changes), `groupOpenSeal`, `g
 
 ### Members' new keys
 
-- `new_keys_body(me, identity, history, group, revision, members, left, rotations, account_key_version, kems)` is the worker's `groupStage` kind `foldIn` (docs/groups-server.md, route 7).
+- `new_keys_body(me, identity, history, group, revision, members, continued, left, rotations, account_key_version, kems)` is the worker's `groupStage` kind `foldIn` (docs/groups-server.md, route 7).
     - `members` are route 6's identities and links. One a link reaches gets a new entry; the rest stay as they are.
-    - Without `left` nothing rotates: each folded-in member gets every live folder's present key. More than 256 such grants are refused, never cut (route 3 names none of them), so an app sends five people a call.
+    - Without `left` or `continued` nothing rotates: each folded-in member gets every live folder's present key. More than 256 such grants are refused, never cut (route 3 names none of them), so an app sends five people a call.
     - With `left` (route 3's `due.markLeft`) the same roster marks them left and rotates every live folder, and the new keys go to everyone under the keys the new list names. An app uses it for a departure whenever anyone who stays has new keys, and `mark_left_body` otherwise.
+    - `continued`: whom a manager let back in with Continue. One no link reaches gets an entry from this account's own pin of the served keys (`NOT_CHECKED` without one), and every folder rotates; `members` stays theirs only over a checked pin, so the roster may carry a succession.
     - `removal_body` takes the same beside a removal (`AlsoOnList`). The new keys of whoever goes are never judged, since nobody makes them any: with new keys of theirs, an app marks a departure in the removal itself.
     - `NeedsCheck`: someone else's keys no link reaches, when nothing can be signed without them.
+    - The family's key goes along (`seals`) to every manager whose new keys the list takes: one call, and no seal for their earlier keys stays in use (it would open too). A succession seals to everyone instead. This account gets none: its device holds the key. The worker seals after the call landed (`groupReseal`, route 9).
     - This account's own new keys: the roster is signed with the identity its entry names, opened from `history` in the ledger, and only when the new list names the open one; the succession and the seals with the open one.
     - Nothing to do: `KEYS_UNCHANGED`.
-- `key_seals_body(me, identity, group, user_ids, kems)`: route 9, the family key to managers under the keys the committed list names; the worker's `groupReseal`. Sent after the fold-in landed, unless that carried a succession. A manager whose entry names other keys than the ones given is left out.
 
 ### Grants, outbox and join codes
 

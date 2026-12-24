@@ -78,7 +78,8 @@ import java.time.format.DateTimeFormatter
  * sheet; a step leads to the next in place (Review's Check it's Maya replaces the notice).
  */
 sealed interface ContactStep {
-    data class Check(val email: String, val name: String) : ContactStep
+    /* `resolved`: They match went through, with the pin it made (a family's own next step, for a check begun on its page). */
+    data class Check(val email: String, val name: String, val resolved: (ContactPin) -> Unit = {}) : ContactStep
     data class Changed(val change: AccountChange) : ContactStep
     /* Add someone; from an Unverified mark `writer` is the account that wrote the item, which the address must be. */
     data class Add(val writer: String? = null) : ContactStep
@@ -102,7 +103,7 @@ fun ContactStepSheet(model: DriveViewModel, start: ContactStep, resolved: () -> 
                 verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3),
             ) {
                 when (val shown = step) {
-                    is ContactStep.Check -> CheckContact(model, shown.email, shown.name, resolved, done)
+                    is ContactStep.Check -> CheckContact(model, shown.email, shown.name, { pin -> resolved(); shown.resolved(pin) }, done)
                     is ContactStep.Changed -> AccountChangedNotice(model, shown.change, check = { step = ContactStep.Check(shown.change.email, shown.change.name) }, resolved, done)
                     // Added, and done: no words. Only from a mark (Check who wrote this) do the words come next, as on the web.
                     is ContactStep.Add -> AddSomeone(model, shown.writer, go = { step = it }, done = done, cancel = done)
@@ -199,7 +200,7 @@ private val DAY_MONTH: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMMM",
  * the pin verified; They don't match saves nothing and offers Remove Maya from contacts, which asks once in its place.
  */
 @Composable
-private fun CheckContact(model: DriveViewModel, email: String, name: String, resolved: () -> Unit, done: () -> Unit) {
+private fun CheckContact(model: DriveViewModel, email: String, name: String, resolved: (ContactPin) -> Unit, done: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var found by remember { mutableStateOf<Lookup?>(null) }
@@ -246,9 +247,9 @@ private fun CheckContact(model: DriveViewModel, email: String, name: String, res
                 saving = true
                 error = null
                 scope.launch {
-                    model.theyMatch(lookup).onSuccess {
+                    model.theyMatch(lookup).onSuccess { pin ->
                         model.notify("$first verified")
-                        resolved()
+                        resolved(pin)
                         done()
                     }.onFailure {
                         error = Problems.say(it, "That wasn’t saved. Try again.")

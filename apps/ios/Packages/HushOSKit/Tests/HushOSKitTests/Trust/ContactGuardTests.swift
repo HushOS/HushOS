@@ -504,6 +504,20 @@ extension OnFakeDrive {
         }
 
         /*
+         * The session ends while the earlier keys are on their way. Fails if one of them that doesn't open is said to be a part of
+         * this account that is broken, or stays with the vault.
+         */
+        @Test func earlierKeysThatComeAfterTheEndAreNobodys() async throws {
+            defer { done() }
+            let server = ContactServer(me: me, identity: own)
+            let vault = await phone(server).vault
+            server.history = [try identityCreate(userId: me, accountKey: randomBytes(length: 32), keyVersion: 1)]
+            server.onHistory = { vault.close() }
+            await #expect(throws: SessionOver.self) { _ = try await vault.allIdentities() }
+            #expect(await vault.unopenedIdentities.isEmpty)
+        }
+
+        /*
          * The keys are replaced, and then an earlier one comes back damaged, or nothing more is answered: that is done, what was
          * shared sealed again at once or left for the next opening. Fails if it is said as a failure, after which the person
          * replaces them again.

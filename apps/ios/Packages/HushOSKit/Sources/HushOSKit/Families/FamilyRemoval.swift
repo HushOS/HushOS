@@ -534,7 +534,6 @@ extension FamilySync {
                 if let stop = try await finishWalks(summary, turn, onStep: onStep) { return stop }
                 continue
             }
-            var managers: [String: String] = [:]
             var waitsForContinue = false
             let left = together ? departed : []
             let staged: Staged
@@ -543,7 +542,7 @@ extension FamilySync {
                     guard self.manages(view) else { throw StageRefused(words: PolicyWords.managersOnly) }
                     // The very list it is signed over.
                     try self.confirmed(turn, view)
-                    let (call, sealAgain) = try await self.takingKeys(groupId, view, identities, going: left + [person]) { members, history in
+                    let call = try await self.takingKeys(groupId, view, identities, going: left + [person]) { members, history in
                         try self.ledger.removalBody(me: try await self.vault.ownIdentities(), identity: try await self.vault.currentIdentityEnvelope(),
                                                     groupId: groupId, expectedRevision: revision, userId: person, rotations: try await self.liveRotations(groupId),
                                                     endsLapsed: turn.removal.endsLapsed,
@@ -551,11 +550,10 @@ extension FamilySync {
                                                     accountKeyVersion: try await self.vault.accountKeyVersion(), kems: Self.kems(identities))
                     }
                     if case .needsCheck(let people) = call {
-                        let words = ManageWords.accountChanged(try await self.firstName(groupId, people))
+                        let ask = try await self.asksFirst(groupId, view, people)
                         waitsForContinue = true
-                        throw StageRefused(words: words)
+                        throw ask
                     }
-                    managers = sealAgain
                     return call
                 }
             } catch is RemovalFirst {
@@ -569,7 +567,6 @@ extension FamilySync {
             case .refused(let words): return refused(summary, turn, words)
             case .call(let call):
                 let end = try await sendKept(groupId, outboxId: call.outboxId, entry: call.entry, only: nil)
-                if end == .landed { try await sealAgain(groupId, managers) }
                 if let stopped = try await stops(summary, turn, end) { return stopped }
             }
             if let stop = try await read(summary, turn) { return stop == .changed ? .removed : stop }

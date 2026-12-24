@@ -154,6 +154,12 @@ class FakeDrive : AutoCloseable {
         return person(UUID.randomUUID().toString(), key).also { others[email.lowercase()] = it to name; otherKeys[it.id] = key }
     }
     private val otherKeys = HashMap<String, ByteArray>()
+    /* `another`'s account started over: new keys the old ones never signed. */
+    fun startOver(email: String): Person = synchronized(lock) {
+        val (before, name) = others.getValue(email.lowercase())
+        val key = randomBytes(32u)
+        person(before.id, key).also { others[email.lowercase()] = it to name; otherKeys[it.id] = key }
+    }
     /* `another`'s, on their own device. */
     fun replaceKeysOf(email: String): Person = synchronized(lock) {
         val (before, name) = others.getValue(email.lowercase())
@@ -853,7 +859,9 @@ class FakeDrive : AutoCloseable {
         val parts = path.removePrefix("/store/").split("/")
         when {
             method == "PUT" && parts[0] == "parts" -> {
-                uploads.getValue(parts[1]).parts[parts[2].toInt()] = raw
+                // A part on its way as its upload was given up comes to a store that no longer has it.
+                val upload = uploads[parts[1]] ?: run { exchange.sendResponseHeaders(404, -1); exchange.close(); return }
+                upload.parts[parts[2].toInt()] = raw
                 exchange.responseHeaders.add("ETag", "\"part-${parts[2]}\"")
                 exchange.sendResponseHeaders(200, -1)
                 exchange.close()
@@ -1565,7 +1573,10 @@ class FakeDrive : AutoCloseable {
  */
 fun freshMirror() {
     com.hushos.app.data.drive.Mirror::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
-    org.robolectric.RuntimeEnvironment.getApplication().deleteDatabase("mirror.db")
+    val app = org.robolectric.RuntimeEnvironment.getApplication()
+    app.deleteDatabase("mirror.db")
+    com.hushos.app.data.drive.ThumbnailStore.reopen(app)
+    app.deleteDatabase(com.hushos.app.data.drive.ThumbnailStore.NAME)
 }
 
 /*

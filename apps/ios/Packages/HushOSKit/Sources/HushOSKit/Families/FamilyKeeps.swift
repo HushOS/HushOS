@@ -306,6 +306,8 @@ public enum FamilyKeepStep: Sendable {
     case ended
     /* Anything else, the file being gone included. */
     case failed(Error)
+    /* The session ended under it (Vault.close): its queue row stays as it was, for the same person's next session. */
+    case left
 }
 
 public struct FamilyKeeps: Sendable {
@@ -338,6 +340,7 @@ public struct FamilyKeeps: Sendable {
     /* `body` with the file as its family's folder has it now, once the family is accepted in this process. */
     private func step(_ keep: FamilyKeep, _ body: (Opened) async throws -> FamilyKeepStep) async -> FamilyKeepStep {
         let (group, workspace) = (keep.family.groupId, keep.family.workspaceId)
+        guard !vault.isOver else { return .left }
         guard keep.stands else { return .ended }
         do {
             try await families.ensureOpen(group)
@@ -350,9 +353,11 @@ public struct FamilyKeeps: Sendable {
             Offline.note(family: group, name: await families.name(group), for: vault.session, keep: keep)
             switch try await vault.settledStanding(NodeRef(workspaceId: workspace, nodeId: keep.nodeId), isFolder: false) {
             case .live(let item, _): return try await body(item)
-            case .gone: return .failed(DriveAPIError.notFound("This file isn’t there any more."))
+            case .gone: return vault.isOver ? .left : .failed(DriveAPIError.notFound("This file isn’t there any more."))
             case .unnamed, .unknown: return .wait(FamilyWriteError.notOpen)
             }
+        } catch where vault.isOver {
+            return .left
         } catch is Offline.KeepEnded {
             return .ended
         } catch {

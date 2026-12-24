@@ -97,6 +97,7 @@ import com.hushos.app.ui.sharing.ContactStep
 import com.hushos.app.ui.sharing.PersonAvatar
 import com.hushos.app.ui.sharing.TechnicalDetails
 import com.hushos.app.ui.sharing.VerifiedLabel
+import com.hushos.core.shownName
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.launch
 
@@ -260,7 +261,7 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
      * own twelve words (6.10); otherwise the family check.
      */
     fun startCheck(ref: FamilyMemberRef, standing: MemberStanding?) {
-        if (personalCheck(ref.userId, standing, checkedWith)) model.contactStep = ContactStep.Check(ref.email, ref.name)
+        if (personalCheck(ref.userId, standing, checkedWith)) model.contactStep = ContactStep.Check(ref.email, ref.name, resolved = { pin -> families.checkedBack(groupId, ref, pin) })
         else if (summary != null) families.checking = MemberCheck(summary, ref, served(me)?.name?.let(::firstNameOf) ?: "you", organizer)
     }
     // A manager's page: what the outbox kept sent again, who waits and the open invitations read, at each open.
@@ -358,6 +359,8 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
                                 if (families.dueRunning[groupId] == true) "HushOS is finishing it on this device now."
                                 else "HushOS tries again by itself.")
                         }
+                        if (manages) AccountsChanged(model, groupId, view.members.filter { member -> families.accountsChanged[groupId]?.contains(member.userId.lowercase()) == true && !member.userId.equals(me, ignoreCase = true) }
+                            .mapNotNull { member -> served(member.userId)?.let { who -> FamilyMemberRef(member.userId, who.email ?: return@let null, who.name) } })
                         KeyChanges(model, groupId, view)
                         // What a key change did with the folders' shares and links, for the managers to look over.
                         if (manages) for ((_, report) in families.carryReports.filterValues { it.first == groupId }) {
@@ -384,7 +387,7 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
                                     for (member in view.members.sortedBy { "billing" !in it.roles }) key(member.userId) {
                                         val who = served(member.userId)
                                         val you = member.userId.equals(me, ignoreCase = true)
-                                        val standing = standings?.get(member.userId.lowercase())
+                                        val standing = families.standing(groupId, member.userId, standings?.get(member.userId.lowercase()))
                                         val ref = FamilyMemberRef(member.userId, who?.email.orEmpty(), who?.name ?: "Someone")
                                         // A manager's role changes (the web's MemberList menu): managing the family, and the handover.
                                         // Confirmed once each, never after a check first (the manager rule was dropped 2026-12-01).
@@ -422,6 +425,21 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
                 }
             }
         }
+    }
+}
+
+/*
+ * "Sam’s account changed" on the family page (the web's ChangedMembers): one notice for everybody it happened to, since every
+ * folder's new keys go to every member. Continue lets them all back in; Check it’s Sam stays in their row's menu.
+ */
+@Composable
+private fun AccountsChanged(model: DriveViewModel, groupId: String, people: List<FamilyMemberRef>) {
+    if (people.isEmpty()) return
+    val firsts = people.map { shownFirst(it.name) }
+    Notice(if (people.size == 1) "${firsts[0]}’s account changed" else "${namesInWords(firsts.map { "$it’s" })} accounts changed",
+        "This happens when someone starts their account over. Continue to give ${namesInWords(firsts)} the family folders again.") {
+        val busy = model.families.lettingBackIn
+        TextButton(onClick = { model.families.letBackIn(groupId, people) }, enabled = !busy) { Text(if (busy) "Continuing…" else "Continue") }
     }
 }
 
@@ -918,6 +936,20 @@ private fun removeBlocker(targetId: String, who: String, members: List<com.husho
     return "$who is the family’s only organizer. They need to make someone else one first."
 }
 
+/* The list landed, and what the family is now got no answer: nobody is said to be back on a guess. */
+internal const val LET_BACK_IN_UNCONFIRMED = "Saved. HushOS is still checking the family."
+
+/* A name from HushOS as a sentence says it: cleaned as every name is (shownName), then its first word. */
+private fun shownFirst(name: String) = firstNameOf(shownName(name) ?: "Someone")
+
+/* The web's title, and its line about whoever managed the family before. */
+internal fun letBackInWords(people: List<FamilyMemberRef>, lostRole: List<FamilyMemberRef>, left: List<FamilyMemberRef> = emptyList()): String {
+    fun names(some: List<FamilyMemberRef>) = namesInWords(some.map { shownFirst(it.name) })
+    if (people.isEmpty()) return "${names(left)} left the family"
+    val landed = "${names(people)} ${if (people.size == 1) "has" else "have"} the family folders again"
+    return if (lostRole.isEmpty()) landed else "$landed. You can let ${names(lostRole)} manage again from their ${if (lostRole.size == 1) "row" else "rows"}."
+}
+
 /* The web's namesInWords: "Sam", "Sam and Maya", "Sam, Maya and Lea". */
 private fun namesInWords(names: List<String>): String =
     if (names.size <= 1) names.firstOrNull().orEmpty() else names.dropLast(1).joinToString(", ") + " and " + names.last()
@@ -1145,7 +1177,7 @@ fun FamilyFolderScreen(model: DriveViewModel, state: DriveState, groupId: String
     // The top folder as last opened here, held by the families beside the drive so a rotation or a fold keeps it: a
     // removal or a refusal forgets its row, and the folder stays on screen saying so (BrowseScreen's family problem).
     // This family's own top folder: its workspace's row of the id, never another's (an older route without one checks again).
-    val live = workspaceId?.let { model.currentVault?.item(it, rootId) }
+    val live = workspaceId?.let { model.itemIn(it, rootId) }
     if (live != null) androidx.compose.runtime.SideEffect { model.families.hold(live) }
     val root = live ?: workspaceId?.let { model.families.held(it, rootId) }
     if (root == null) {

@@ -696,13 +696,13 @@ struct InfoSheet: View {
             .contactSteps($step) { Task { await store.refreshSigners() } }
             .sheet(item: $familyCheck) { check in
                 MemberCheckSheet(check: check.check, summary: check.summary, me: check.me, organizer: check.organizer,
-                                 checked: { Task { await store.refreshSigners(); await store.rejudgeFamilies(check.summary.id) } },
+                                 checked: { _ in Task { await store.refreshSigners(); await store.rejudgeFamilies(check.summary.id) } },
                                  done: { familyCheck = nil })
                     .environment(store)
             }
             // A mark's check started here stays up when the mark goes: Info hosts it, not the mark.
             .contactHost(.info, store: store)
-            .task(id: "\(item.node.currentVersion?.id ?? "")-\(store.sessionKey.hashValue)") { store.thumbnail(for: item) }
+            .task(id: store.thumbnailAsk(item)) { store.thumbnail(for: item) }
             .onDisappear { store.sawRestored(item) }
             .task(id: "who-\(item.id)-\(familyTries)-\(store.sessionKey.hashValue)") { familyWho = await store.familyWhoCanOpen(item) }
         }

@@ -356,3 +356,19 @@ extension GuardEntry {
                                    mlDsaPublicKeyHash: mlDsaPublicKeyHash, kemPublicKeyHash: kemPublicKeyHash, fingerprint: ""))
     }
 }
+
+/*
+ * A member's standing for their row and for which check opens: while they are among `waiting` for Continue, that their
+ * account changed, whatever this phone's pin says of the keys they had.
+ */
+public func memberStanding(_ userId: String, read: MemberStanding?, waiting: Set<String>?) -> MemberStanding? {
+    waiting?.contains(userId.lowercased()) == true ? .changed : read
+}
+
+/*
+ * They match on the words of someone whose account changed (the web's backIn): whether they go back in as on Continue, which
+ * is when nobody but them, and this account, waits for it. With others, everyone waits for Continue.
+ */
+public func goesBackIn(_ userId: String, waiting: Set<String>?, me: String) -> Bool {
+    waiting?.subtracting([me.lowercased()]) == [userId.lowercased()]
+}

@@ -21,6 +21,11 @@ public enum UploadSetback: Equatable, Sendable {
     case unsure
     /* It landed. The server is asked to finish it once more, and answers with the file. */
     case landed
+    /*
+     * Its session ended meanwhile (Vault.close), which says nothing of the upload: left as the disk has it, as if the app had been
+     * stopped at that moment. The same person's next session goes on from there.
+     */
+    case left
 
     /* An upload that can't be sent within a day would begin again for ever. Then Retry asks the person. */
     public static let limit = 3
@@ -67,6 +72,33 @@ public struct FolderGone: WordedError, Equatable {
     public static let words = "Its folder is gone. Retry saves it in Files."
     public init() {}
     public var errorDescription: String? { Self.words }
+
+    /*
+     * Where they go instead: My files (`root`), as new files, whatever they were to replace being gone with the folder.
+     * `goals`: one upload, or a Live Photo's picture and its video, which keep one name.
+     */
+    public static func inFiles(_ goals: [UploadGoal], root: String, among taken: [String]) -> [UploadGoal] {
+        guard let first = goals.first else { return [] }
+        let name = UploadNames.freeName(first.name, live: goals.count > 1, among: taken)
+        return zip(goals, UploadNames.both(name, goals.count > 1)).map { _, name in UploadGoal(folderId: root, name: name) }
+    }
+}
+
+/* Where an upload goes and what it is there: a new file, or a new version of the file it replaces. */
+public struct UploadGoal: Sendable, Equatable {
+    public var folderId: String?
+    public var family: FamilyUpload.Family?
+    public var name: String
+    public var replacingId: String?
+    public var replacingVersionId: String?
+
+    public init(folderId: String?, family: FamilyUpload.Family? = nil, name: String, replacingId: String? = nil, replacingVersionId: String? = nil) {
+        self.folderId = folderId
+        self.family = family
+        self.name = name
+        self.replacingId = replacingId
+        self.replacingVersionId = replacingVersionId
+    }
 }
 
 extension Vault {
@@ -76,11 +108,13 @@ extension Vault {
      */
     public func setback(of error: Error, on sealed: SealedUpload, rekeyed: Bool = false, restarts: Int, asked: Bool, in directory: URL,
                         now: Date = Date()) async -> UploadSetback {
+        guard !isOver else { return .left }
         let judged = rekeyed && QueuedFile.isKept(in: directory) ? .startAgain
             : UploadSetback.of(error, expiresAt: sealed.expiresAt, restarts: restarts, asked: asked, in: directory, now: now)
         let conflict = if case DriveAPIError.server(409, _) = error { true } else { false }
         guard judged == .startAgain || conflict else { return judged }
-        return judged.settled(await api.abortUploadFate(uploadId: sealed.uploadId, workspaceId: sealed.workspaceId), asked: asked)
+        let fate = await api.abortUploadFate(uploadId: sealed.uploadId, workspaceId: sealed.workspaceId)
+        return isOver ? .left : judged.settled(fate, asked: asked)
     }
 }
 

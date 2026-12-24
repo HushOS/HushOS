@@ -115,6 +115,8 @@ const MAX_LEN: Record<RunTarget, number> = {
     recovery_phrase: 1024,
     // Its body is 131 bytes and its text 230.
     photo: 256,
+    // A head and a dozen photos; the zeros up to 64 KiB are the target's own.
+    photo_index: 1024,
     // The same with what the items hold beside them.
     look: 32768,
     // With what was replaced of each, and what the item's versions are now.

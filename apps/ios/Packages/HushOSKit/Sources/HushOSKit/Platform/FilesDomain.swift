@@ -75,6 +75,8 @@ public final class FilesGate<Value>: @unchecked Sendable {
     private let changed: (AccountOwner?) -> Void
     /* A session of `owner` met a location recorded for someone else: that location alone is let go of. */
     private let refusedForeign: (AccountOwner) -> Void
+    /* What was made for a session is let go of, the session being over: nothing it holds stays in memory (Vault.close). */
+    private let over: (Value) -> Void
     private let account: CopyEpoch
     private let lock = NSLock()
     /* The value made for a session, at the copy epoch it was made in: one whose epoch moved since is made again. */
@@ -82,12 +84,14 @@ public final class FilesGate<Value>: @unchecked Sendable {
 
     public init(owner: @escaping () -> AccountOwner?, session: @escaping () -> SharedKeychain.Session?, account: CopyEpoch = .process,
                 changed: @escaping (AccountOwner?) -> Void = { _ in }, refusedForeign: @escaping (AccountOwner) -> Void = { _ in },
+                over: @escaping (Value) -> Void = { _ in },
                 make: @escaping (SharedKeychain.Session) -> Value?) {
         self.owner = owner
         self.session = session
         self.account = account
         self.changed = changed
         self.refusedForeign = refusedForeign
+        self.over = over
         self.make = make
     }
 
@@ -99,7 +103,7 @@ public final class FilesGate<Value>: @unchecked Sendable {
         for _ in 0 ..< 3 {
             let stored = session()
             guard let admitted = FilesDomainOwner.admit(recorded: owner(), session: stored) else {
-                if cached != nil { cached = nil }
+                letGo()
                 // Only nobody signed in clears what this process holds; a location of another account than the one signed in
                 // (one that outlived a switch) is refused alone, and the account signed in now keeps its copies and sessions.
                 if stored == nil { changed(nil) } else { refusedForeign(AccountOwner(stored!)) }
@@ -107,16 +111,23 @@ public final class FilesGate<Value>: @unchecked Sendable {
             }
             // A session that replaced the one served before (another token, the same account included) ends that one here first.
             guard TemporaryCopies.follow(admitted, account: account, current: session) else { continue }
-            let copy = TemporaryCopies.session(account)
             // Made for this session and still in the epoch it was made in: a token that came and went since moved the epoch.
             if let cached, cached.session == admitted, cached.copy.stands { return cached.value }
-            cached = nil
+            letGo()
             changed(AccountOwner(admitted))
+            // Once this process's copies are this account's: claiming them moves the epoch, and the next call would close what a
+            // download is still going on with.
+            let copy = TemporaryCopies.session(account)
             guard let value = make(admitted) else { throw NSFileProviderError(.notAuthenticated) }
             cached = (admitted, copy, value)
             return value
         }
         throw NSFileProviderError(.serverUnreachable)
+    }
+
+    private func letGo() {
+        if let cached { over(cached.value) }
+        cached = nil
     }
 
     /*

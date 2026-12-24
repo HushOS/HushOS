@@ -62,6 +62,13 @@ import {
     sealPhoto,
     UNKNOWN_PHOTO,
 } from '../src/drive/photo';
+import {
+    packPhotoIndex,
+    PHOTO_INDEX_STEP,
+    photoAt,
+    unpackPhotoIndex,
+    type PhotoTable,
+} from '../src/drive/photo-index';
 import { checkGroupPin, pinVerified, type GroupPin } from '../src/trust/pins';
 import { judgeKept, keptRef, type KeptInput } from '../src/drive/kept';
 import { judgeLook, type LookInput } from '../src/drive/look';
@@ -192,6 +199,7 @@ export const TARGETS = [
     'kept',
     'recovery_phrase',
     'photo',
+    'photo_index',
     'look',
     'replaced',
 ] as const;
@@ -2188,6 +2196,8 @@ export async function verdict(target: Target, data: Uint8Array): Promise<Verdict
             return recoveryPhrase(data);
         case 'photo':
             return photo(data);
+        case 'photo_index':
+            return photoIndex(data);
         case 'look':
             return withJson(data, look);
         case 'replaced':
@@ -2258,6 +2268,56 @@ async function photo(data: Uint8Array): Promise<Verdict> {
     const kept = await decryptKey(refilled.subarray(24), subkey, refilled.subarray(0, 24), context);
     invariant(sameBytes(kept, body), 'a refill with nothing known changes nothing');
     return ok({ details: opened.details, own: opened.own });
+}
+
+/*
+ * A photo index's bytes, before they are sealed (src/drive/photo-index.ts). An even first byte: what follows
+ * is filled with zeros up to the next whole step, as an index is; an odd one: it is all there is. Nothing is
+ * skipped. Invariant: what was read packs, and reads the same again.
+ */
+function photoIndex(data: Uint8Array): Verdict {
+    if (!data.length) return refused;
+    let body = data.slice(1);
+    if (data[0]! % 2 === 0) {
+        body = new Uint8Array(Math.ceil(body.length / PHOTO_INDEX_STEP) * PHOTO_INDEX_STEP);
+        body.set(data.subarray(1));
+    }
+    const read = unpackPhotoIndex(body);
+    if (!read) return refused;
+    const all = (table: PhotoTable) =>
+        Array.from({ length: table.count }, (_, slot) => photoAt(table, slot));
+    const photos = all(read);
+    const again = unpackPhotoIndex(packPhotoIndex(read, read.earlierKeys));
+    invariant(
+        again !== null &&
+            again.earlierKeys === read.earlierKeys &&
+            isDeepStrictEqual(all(again), photos),
+        'packed, it reads the same',
+    );
+    const roles = ['live-still', 'live-video', 'raw', 'raw-jpeg'];
+    return ok({
+        earlierKeys: read.earlierKeys,
+        photos: photos.map(
+            ({ id, versionId, detailsVersion, kind, marks, taken, lengthMs, pair }) => ({
+                id,
+                versionId,
+                detailsVersion,
+                marks,
+                lengthMs,
+                video: kind === 'video',
+                local: taken.state === 'local' || taken.state === 'local-no-offset',
+                dated: taken.state !== 'unknown' && taken.state !== 'none',
+                at: taken.at,
+                pair:
+                    'id' in pair
+                        ? [
+                              roles.indexOf(pair.state) + 2,
+                              pair.id.replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-'),
+                          ]
+                        : null,
+            }),
+        ),
+    });
 }
 
 /*

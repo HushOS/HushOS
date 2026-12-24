@@ -490,54 +490,15 @@ extension OnFakeDrive {
             let entry = try #require(try await Self.view(m).members.first { $0.userId.lowercased() == ada })
             let end = try await FamilyManageTests.quickly { try await m.phone.sync.removeMember(m.summary, entry, first: "Ada") { _ in } }
             guard linked else {
-                #expect(end == .failed("Grace’s account changed. Open the family on the web to let them back in."))
+                #expect(end == .failed("Grace’s account changed. Press Continue first, then try again."))
+                #expect(await m.phone.sync.accountsChanged(m.family.groupId) == [Self.grace(m)], "Continue isn't offered")
                 return #expect(Self.raw(m).isEmpty)
             }
             #expect(end == .removed, "\(end)")
             let now = try #require(try m.server.lock.withLock { try m.server.creatorChain() }.roster().members.first { $0.userId.lowercased() == Self.grace(m) })
             #expect(now.signingPublicKey == grace.keys.signingPublicKey)
-            let seals = m.server.lock.withLock { m.server.manage.keySealPuts }.flatMap { $0 }
+            let seals = try #require(try Self.sent(m).first?["seals"] as? [[String: Any]])
             #expect(seals.map { ($0["holderUserId"] as? String)?.lowercased() } == [Self.grace(m)])
-        }
-
-        /*
-         * The removal landed, and the family's key can't be sealed to a manager under her new keys: it stays done. A session
-         * that ended is still one. Fails if a removal that happened is said to have failed.
-         */
-        @Test(arguments: [503, 401]) func aRemovalStaysDoneWithoutTheKeySealedAgain(status: Int) async throws {
-            let m = try await Self.family(managing: true)
-            defer { m.phone.done() }
-            let ada = try await Self.letAdaIn(m)
-            _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
-            m.server.lock.withLock { m.server.manage.keySealAnswer = (status, ["message": "No."]) }
-            let entry = try #require(try await Self.view(m).members.first { $0.userId.lowercased() == ada })
-            let remove = { try await FamilyManageTests.quickly { try await m.phone.sync.removeMember(m.summary, entry, first: "Ada") { _ in } } }
-            if status == 401 {
-                await #expect(throws: (any Error).self) { try await remove() }
-            } else {
-                #expect(try await remove() == .removed)
-            }
-            #expect(m.server.lock.withLock { m.server.manage.keySealPuts }.count == 1)
-        }
-
-        /*
-         * The removal landed, and as the family's key is sealed again the server says this account isn't in the family any
-         * more: the phone lets go of it. The same after keys were taken in. Fails if the family stays on the phone.
-         */
-        @Test(arguments: [true, false]) func beingRemovedAsTheKeyIsSealedAgainIsARemoval(removing: Bool) async throws {
-            let m = try await Self.family(managing: true)
-            defer { m.phone.done() }
-            let ada = try await Self.letAdaIn(m)
-            let entry = try #require(try await Self.view(m).members.first { $0.userId.lowercased() == ada })
-            _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
-            m.server.lock.withLock { m.server.manage.keySealAnswer = (404, ["code": "not-member", "message": "You are not in this group."]) }
-            if removing {
-                #expect(try await FamilyManageTests.quickly { try await m.phone.sync.removeMember(m.summary, entry, first: "Ada") { _ in } } == .wiped)
-            } else {
-                #expect(try await FamilyManageTests.quickly { try await m.phone.sync.runDue(m.summary) } == FamilySync.DueDone(wiped: true))
-            }
-            #expect(await m.phone.sync.acceptedChain(m.family.groupId) == nil)
-            #expect(m.phone.records.read(userId: m.me, groupId: m.family.groupId) == nil)
         }
 
         /*
@@ -573,6 +534,309 @@ extension OnFakeDrive {
             #expect(m.server.lock.withLock { m.server.manage.rosterCalls.isEmpty && m.server.manage.areaRotationCalls.isEmpty } && Self.raw(m).count == 1)
             #expect(try await Self.stillIn(m, [Self.grace(m), ada]).isEmpty)
             #expect(try await m.phone.sync.keptEnds().compactMap(\.cleared) == ["Grace is no longer in Lindqvist family."])
+        }
+
+        /*
+         * Another manager took Grace out before Continue was pressed for her and Ada, whose keys are the listed ones: nothing
+         * is sent, and only Ada is said to have the folders. Fails if Grace is said to be back, or she keeps Ada out.
+         */
+        @Test func whoeverIsOutByThenIsNotSaidToBeBack() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let ada = try await Self.letAdaIn(m)
+            _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            m.server.lock.withLock { m.server.manage.links = [:] }
+            _ = try await FamilyManageTests.quickly { try await m.phone.sync.runDue(m.summary) }
+            #expect(await m.phone.sync.accountsChanged(m.family.groupId) == [Self.grace(m)])
+            try m.server.replaceKeys(leaving: m.grace.userId)
+            m.server.lock.withLock { (m.server.dueFoldIn, m.server.manage.rosterCalls) = ([], []) }
+            let grace = FamilyMemberRef(userId: Self.grace(m), email: FamilyManageTests.graceEmail, name: "Grace Hopper")
+            #expect(try await m.phone.sync.letBackIn(m.summary, [FamilyMemberRef(userId: ada, email: "ada@example.com", name: "Ada Holt"), grace])
+                == .landed(lostRole: [], left: [grace]))
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+            #expect(await m.phone.sync.accountsChanged(m.family.groupId).isEmpty)
+        }
+
+        private final class Count: @unchecked Sendable {
+            private let lock = NSLock()
+            private var held = 0
+            func up() { lock.withLock { held += 1 } }
+            var now: Int { lock.withLock { held } }
+        }
+
+        /* The signing key of this account's own pin of Grace, if any. */
+        private static func pinned(_ m: Managed) async -> String? { await m.phone.vault.knownPins()[grace(m)]?.signingPublicKey }
+
+        /* Grace's keys made anew, with no link to them. */
+        private static func startsOver(_ m: Managed) throws {
+            _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            m.server.lock.withLock { (m.server.manage.links, m.server.manage.rosterCalls) = ([:], []) }
+        }
+        private static func ref(_ m: Managed) -> FamilyMemberRef { FamilyMemberRef(userId: grace(m), email: FamilyManageTests.graceEmail, name: "Grace Hopper") }
+
+        /*
+         * Grace manages the family and started over; her words were compared over the keys she has now: Continue keeps her a
+         * manager, and the same call has the family's key for those keys. Fails if a check counts for nothing, or the seal
+         * for her earlier keys stays in use.
+         */
+        @Test func someoneCheckedStaysAManager() async throws {
+            let m = try await Self.family(managing: true)
+            defer { m.phone.done() }
+            try Self.startsOver(m)
+            _ = try await m.phone.vault.theyMatch(try await m.phone.vault.lookup(email: FamilyManageTests.graceEmail))
+            #expect(try await m.phone.sync.letBackIn(m.summary, [Self.ref(m)]) == .landed(lostRole: [], left: []))
+            let call = try #require(m.server.lock.withLock { m.server.manage.rosterCalls }.first)
+            let body = try #require(try JSONSerialization.jsonObject(with: call) as? [String: Any])
+            #expect(body["succession"] == nil)
+            #expect((body["seals"] as? [[String: Any]])?.map { ($0["holderUserId"] as? String)?.lowercased() } == [Self.grace(m)])
+            #expect(try await Self.view(m).members.first { $0.userId.lowercased() == Self.grace(m) }?.roles.contains("members") == true)
+        }
+
+        /*
+         * Ada left and her account is gone: she isn't looked up, and Grace comes back. Grace's keys can't be looked up: nothing
+         * is sent, and it says why, but goes on while this account has checked them already. Whom this account trusts is said
+         * to have moved once a pin did, whatever the list came to. Fails if one person's lookup keeps out everybody, or a pin
+         * moved and nobody hears.
+         */
+        @Test func onePersonsLookupKeepsNobodyElseOut() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let ada = FamilyMemberRef(userId: try await Self.letAdaIn(m), email: "ada@example.com", name: "Ada Holt")
+            let count = Count()
+            let press = { (some: [FamilyMemberRef]) in try await m.phone.sync.letBackIn(m.summary, some) { count.up() } }
+            try Self.startsOver(m)
+            m.server.lock.withLock {
+                (m.server.departed, m.server.dueMarkLeft) = ([ada.userId], [ada.userId])
+                (m.server.manage.lookups, m.server.manage.lookupAnswers) = ([], ["ada@example.com": 404])
+                m.server.manage.rosterAnswers = [{ (400, ["code": "invalid", "message": "The change was refused."]) }]
+            }
+            guard case .said = try await press([ada, Self.ref(m)]) else { Issue.record("the refused list wasn't said"); return }
+            #expect(count.now == 1)
+            #expect(try await press([ada, Self.ref(m)]) == .landed(lostRole: [], left: [ada]))
+            #expect(count.now == 1, "nothing more moved")
+            #expect(m.server.lock.withLock { m.server.manage.lookups }.contains("ada@example.com") == false)
+
+            for area in try await Self.view(m).areas {
+                guard let running = area.rotation else { continue }
+                _ = try await m.phone.sync.walk(m.summary.id, WalkTarget(workspaceId: area.workspaceId, rotationId: running.id, nodeId: running.nodeId,
+                                                                         targetEpoch: running.targetEpoch))
+            }
+            try Self.startsOver(m)
+            m.server.lock.withLock { m.server.manage.lookupAnswers = [FamilyManageTests.graceEmail: 404] }
+            #expect(try await press([Self.ref(m)]) == .said("No."))
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+            m.server.lock.withLock { m.server.manage.lookupAnswers = [:] }
+            _ = try await m.phone.vault.theyMatch(try await m.phone.vault.lookup(email: FamilyManageTests.graceEmail))
+            m.server.lock.withLock { m.server.manage.lookupAnswers = [FamilyManageTests.graceEmail: 404] }
+            #expect(try await press([Self.ref(m)]) == .landed(lostRole: [], left: []))
+        }
+
+        /* Grace's words over the keys HushOS serves for her now: They match. */
+        private static func theyMatch(_ m: Managed) async throws -> ContactPin {
+            try await m.phone.vault.theyMatch(try await m.phone.vault.lookup(email: FamilyManageTests.graceEmail))
+        }
+        /* Another device of this account's saved the keys HushOS serves for Grace now as hers: this phone hasn't. */
+        private static func savedElsewhere(_ m: Managed) async throws -> ContactPin {
+            let pin = try await m.phone.vault.lookup(email: FamilyManageTests.graceEmail).contact.pin(verified: true, firstSeen: "added")
+            try m.server.editSettings { $0.setPin(pin) }
+            return pin
+        }
+
+        /*
+         * Ada started over too, and Continue is pressed for Grace alone, whose keys this account has checked: that is why
+         * nothing is sent, whatever became of Grace's lookup. Fails if her lookup is said to be the reason.
+         */
+        @Test func whatStopsTheListIsSaidInItsOwnWords() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            _ = try await Self.letAdaIn(m)
+            _ = try m.server.replaceKeys(of: "ada@example.com")
+            try Self.startsOver(m)
+            _ = try await Self.theyMatch(m)
+            m.server.lock.withLock { m.server.manage.lookupAnswers = [FamilyManageTests.graceEmail: 404] }
+            #expect(try await m.phone.sync.letBackIn(m.summary, [Self.ref(m)]) == .said(ManageWords.accountChanged("Ada")))
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+        }
+
+        /*
+         * Which reason is said when a list can't be signed: a failed lookup only when the core refused for a pin and that
+         * person's isn't of the keys served. Fails if a failed lookup hides another reason, or somebody else's pin.
+         */
+        @Test func aFailedLookupIsSaidOnlyWhereItIsTheReason() {
+            let failed = [FamilySync.FailedLookup(id: "ada", error: ContactError.message("Ada's"), pinned: "a1"),
+                          FamilySync.FailedLookup(id: "grace", error: ContactError.message("Grace's"), pinned: "g1")]
+            func said(_ refusal: String, _ failed: [FamilySync.FailedLookup], _ served: [String: String]) -> ContactError? {
+                FamilySync.lookupToSay(refusal, failed, served: { served[$0] }) as? ContactError
+            }
+            let refusal = "These are not the keys whose words were checked."
+            #expect(said(refusal, failed, ["ada": "a1", "grace": "g2"]) == .message("Grace's"))
+            #expect(said("Check their words first.", failed, ["ada": "a2", "grace": "g1"]) == .message("Ada's"))
+            #expect(said(refusal, failed, ["ada": "a1", "grace": "g1"]) == nil)
+            #expect(said("Only a manager can.", failed, [:]) == nil)
+            #expect(said(refusal, [FamilySync.FailedLookup(id: "grace", error: ContactError.message("Grace's"), pinned: nil)], [:]) == .message("Grace's"))
+        }
+
+        /*
+         * Grace's new keys are saved as hers and this phone can't note it: Continue stops there, nothing is sent, and the
+         * next press goes on. Nor is a list signed over a pin of keys this phone hasn't taken for hers, saved on another
+         * device, while hers can't be looked up. Fails if either passes for a lookup that may be left out.
+         */
+        @Test func aPinThisPhoneDoesNotHoldStopsContinue() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let (moves, full) = (Count(), Count())
+            let press = { try await m.phone.sync.letBackIn(m.summary, [Self.ref(m)]) { moves.up() } }
+            try Self.startsOver(m)
+            let guarded = await m.phone.vault.contactGuard
+            var filling = guarded
+            filling.signedIn = { full.now == 0 }
+            await m.phone.vault.adopt(guard: filling)
+            m.server.lock.withLock { m.server.beforePut = { full.up() } }
+            await #expect(throws: GuardError.unsaved) { _ = try await press() }
+            #expect(full.now == 1 && moves.now == 1)
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+            await m.phone.vault.adopt(guard: guarded)
+            #expect(try await press() == .landed(lostRole: [], left: []))
+
+            try Self.startsOver(m)
+            _ = try await Self.savedElsewhere(m)
+            m.server.lock.withLock { m.server.manage.lookupAnswers = [FamilyManageTests.graceEmail: 404] }
+            await #expect(throws: (any Error).self) { _ = try await press() }
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+        }
+
+        /*
+         * They match on Grace's words, and she starts over again before the list is signed: nothing moves and nothing is
+         * sent, also when another device's Continue has made the newer keys this account's. Served the checked ones, she
+         * comes back without another lookup. Fails if keys nobody looked at come in under a check of other ones.
+         */
+        @Test func aCheckLetsBackInOnlyTheKeysChecked() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let moves = Count()
+            let back = { (pin: ContactPin) in try await m.phone.sync.letBackIn(m.summary, [Self.ref(m)], checked: pin) { moves.up() } }
+            try Self.startsOver(m)
+            let checked = try await Self.theyMatch(m)
+            try Self.startsOver(m)
+            #expect(try await back(checked) == .otherKeys)
+            #expect(await Self.pinned(m) == checked.signingPublicKey)
+            let newer = try await Self.savedElsewhere(m)
+            #expect(try await back(checked) == .otherKeys)
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+            m.server.lock.withLock { (m.server.manage.lookups, m.server.manage.lookupAnswers) = ([], [FamilyManageTests.graceEmail: 404]) }
+            #expect(try await back(newer) == .landed(lostRole: [], left: []))
+            #expect(m.server.lock.withLock { m.server.manage.lookups }.isEmpty && moves.now == 0)
+        }
+
+        /*
+         * Another manager's list marks Grace left between this phone's read of the list and what is due: read again, she is
+         * out and keeps the pin she had. Fails if the two are taken for one state, in which she is neither.
+         */
+        @Test func whoLeftIsReadForTheListAccepted() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            try Self.startsOver(m)
+            let before = await Self.pinned(m)
+            m.server.lock.withLock {
+                m.server.afterRosters = { [server = m.server, grace = m.grace.userId] in
+                    _ = try? server.replaceKeys(leaving: grace)
+                    server.lock.withLock { (server.dueFoldIn, server.manage.rosterCalls) = ([], []) }
+                }
+            }
+            #expect(try await m.phone.sync.letBackIn(m.summary, [Self.ref(m)]) == .landed(lostRole: [], left: [Self.ref(m)]))
+            #expect(await Self.pinned(m) == before)
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+        }
+
+        /* The session ended as Continue read the family: thrown, for the app to look at the session. Fails if it is only said on the page. */
+        @Test func aSessionThatEndedInContinuesSyncIsThrown() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            try Self.startsOver(m)
+            m.server.unauthorized = true
+            do {
+                Issue.record("Continue went on after a 401: \(try await m.phone.sync.letBackIn(m.summary, [Self.ref(m)]))")
+            } catch {
+                #expect(endsSession(error))
+            }
+        }
+
+        /*
+         * The list landed and the family can't be read after it: nobody is said to be back, or to have left. One that got no
+         * answer is said to be saved here. Fails if either is guessed, or a saved change reads like a refused one.
+         */
+        @Test func whoIsBackIsNeverGuessed() async throws {
+            let unsent = try await Self.family()
+            defer { unsent.phone.done() }
+            try Self.startsOver(unsent)
+            unsent.server.lock.withLock {
+                unsent.server.manage.rosterAnswers = Array(repeating: { (503, ["message": "Unavailable."]) }, count: 20)
+            }
+            let end = try await FamilyManageTests.quickly { try await unsent.phone.sync.letBackIn(unsent.summary, [Self.ref(unsent)]) }
+            guard case .said(let words) = end else { Issue.record("no answer passed for one"); return }
+            #expect(words.hasPrefix("Saved on this device. "), "\(words)")
+
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            try Self.startsOver(m)
+            m.server.lock.withLock {
+                m.server.manage.rosterAnswers = [{ [server = m.server] in server.lock.withLock { server.rostersFail = true }; return nil }]
+            }
+            #expect(try await m.phone.sync.letBackIn(m.summary, [Self.ref(m)]) == .unconfirmed)
+        }
+
+        /*
+         * Continue goes by one whole answer of who left, and only for a manager. Fails if a list goes out that may leave a
+         * departure off, or whoever manages the family no more is told to look at their connection.
+         */
+        @Test func continueWaitsForAWholeAnswerAndAManager() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let ada = try await Self.letAdaIn(m)
+            _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            m.server.lock.withLock {
+                (m.server.manage.links, m.server.manage.rosterCalls) = ([:], [])
+                (m.server.departed, m.server.dueMarkLeft) = ([ada], [ada])
+            }
+            let grace = FamilyMemberRef(userId: Self.grace(m), email: FamilyManageTests.graceEmail, name: "Grace Hopper")
+            Self.withoutDue(m, ["markLeft"])
+            await #expect(throws: GroupsAPIError.self) { _ = try await m.phone.sync.letBackIn(m.summary, [grace]) }
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+            try m.server.creatorSetsRoles([m.me.lowercased(): []])
+            m.server.lock.withLock { m.server.manage.rosterCalls = [] }
+            Self.withoutDue(m, ["markLeft", "foldIn"])
+            let before = await Self.pinned(m)
+            #expect(try await m.phone.sync.letBackIn(m.summary, [grace]) == .said(PolicyWords.managersOnly))
+            #expect(await Self.pinned(m) == before)
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty && Self.raw(m).isEmpty)
+        }
+
+        /*
+         * Grace started her account over, and a manager confirmed her removal, which got no answer: she isn't offered Continue
+         * while it waits, one pressed before that changes nothing, and the removal then goes on. Fails if Continue takes her
+         * keys in, which ends the removal without a word, or moves this account's own pin of her.
+         */
+        @Test func aWaitingRemovalComesBeforeContinue() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let due = { try await FamilyManageTests.quickly { try await m.phone.sync.runDue(m.summary) } }
+            _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            m.server.lock.withLock { m.server.manage.links = [:] }
+            #expect(try await due() == FamilySync.DueDone())
+            #expect(await m.phone.sync.accountsChanged(m.family.groupId) == [Self.grace(m)])
+            m.server.lock.withLock { m.server.manage.previewAnswer = (503, ["message": "No."]) }
+            #expect(Self.isPending(try await Self.remove(m)))
+            m.server.lock.withLock { m.server.manage.rosterCalls = [] }
+            #expect(await m.phone.sync.accountsChanged(m.family.groupId).isEmpty)
+            let grace = FamilyMemberRef(userId: Self.grace(m), email: FamilyManageTests.graceEmail, name: "Grace Hopper")
+            let before = await Self.pinned(m)
+            #expect(try await m.phone.sync.letBackIn(m.summary, [grace]) == .said(ManageWords.earlierWaiting(m.summary.name)))
+            #expect(await Self.pinned(m) == before)
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty && Self.raw(m).isEmpty)
+            #expect(try Self.intents(m).map(\.userId) == [Self.grace(m)])
+            m.server.lock.withLock { m.server.manage.previewAnswer = nil }
+            #expect(try await due().changed)
+            #expect(try await Self.stillIn(m, [Self.grace(m)]).isEmpty)
         }
 
         /*
@@ -1219,7 +1483,7 @@ extension OnFakeDrive {
             }
             let next = try await Self.relaunched(m)
             defer { next.phone.done() }
-            #expect(next.said == ["Ada wasn’t removed from \(m.summary.name). Grace’s account changed. Open the family on the web to let them back in."], "\(next.said)")
+            #expect(next.said == ["Ada wasn’t removed from \(m.summary.name). Grace’s account changed. Press Continue first, then try again."], "\(next.said)")
             #expect(try Self.intents(m).isEmpty)
             #expect(server.lock.withLock { server.manage.rosterCalls }.isEmpty && Self.raw(m).isEmpty)
         }

@@ -16,8 +16,6 @@ import com.hushos.client.RowShape
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -86,7 +84,7 @@ class FamilyMirrorTest {
 
     /*
      * A family is let go of while a page of one of its folders is on its way, and the app starts again before it lands: the
-     * page isn't kept, and only that folder's rows and pictures went. Fails if the count goes with the rows, if it is
+     * page isn't kept, and only that folder's rows went. Fails if the count goes with the rows, if it is
      * asked outside the write, or if a let-go takes another folder's.
      */
     @Test
@@ -94,18 +92,13 @@ class FamilyMirrorTest {
         val rows = rows()
         rows.fill()
         rows.fill(other)
-        val pictures = mirror()
-        pictures.putThumbnail("theirs", folder, byteArrayOf(1))
-        pictures.putThumbnail("others", other, byteArrayOf(1))
         val asked = rows.letGoes(folder)
         rows.letGo(listOf(folder.uppercase()))
         Mirror::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
         val again = rows()
         assertEquals(Committed.LET_GO, again.commit(folder, batch(start, at(2), row("photo", 2)), asked))
         assertEquals(start to emptyList<RowShape>(), again.shapes(folder))
-        assertNull(mirror().thumbnail("theirs"))
         assertEquals(listOf(other), again.workspaces())
-        assertNotNull(mirror().thumbnail("others"))
         again.fill()
         assertEquals("a family joined again fills it anew", 2, again.shapes(folder).second.size)
     }
@@ -163,7 +156,6 @@ class FamilyMirrorTest {
             rows.letGo(listOf(other))
             rows.fill()
             rows.confirm(folder, at(2), rows.letGoes(folder))
-            mirror().putThumbnail("theirs", folder, byteArrayOf(1))
             leave(store)
             assertThrows(way, NotAuthenticated::class.java) { rows.commit(folder, batch(start, at(2), row("photo", 2)), 0) }
             context.openOrCreateDatabase("mirror.db", Context.MODE_PRIVATE, null).use { db ->
