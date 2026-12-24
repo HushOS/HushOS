@@ -42,7 +42,9 @@ export function anonymousApiClient() {
     return anonymous.api;
 }
 
-export async function unwrap<R extends { data: unknown; error: unknown }>(pending: Promise<R>) {
+export async function unwrapUnread<R extends { data: unknown; error: unknown }>(
+    pending: Promise<R>,
+) {
     const { data, error } = await pending;
     if (error) {
         const value = (error as { value?: unknown }).value;
@@ -76,7 +78,15 @@ export async function unwrap<R extends { data: unknown; error: unknown }>(pendin
             answered ? { answered: true } : {},
         );
     }
-    // Every route answers with JSON: text is another page (a proxy's sign-in), so there was no answer.
-    if (typeof data === 'string') throw Object.assign(new Error(OFFLINE_WORDS), { status: 0 });
     return data as NonNullable<R['data']>;
+}
+/*
+ * The same, for everything but the replies `unwrapUnread` names. Every route answers with JSON: text
+ * is another page (a proxy's sign-in), so there was no answer, and the error is as one's connection
+ * would give it, without a status, which callers take for the server's word.
+ */
+export async function unwrap<R extends { data: unknown; error: unknown }>(pending: Promise<R>) {
+    const data = await unwrapUnread(pending);
+    if (typeof data === 'string') throw new Error(OFFLINE_WORDS);
+    return data;
 }

@@ -17,7 +17,10 @@ const answers = (body: string, type: string) =>
 
 test('a page in the place of the server’s answer is no answer', async () => {
     const page = answers('<!doctype html><title>Sign in</title>', 'text/html; charset=utf-8');
-    await expect(unwrap(page.get())).rejects.toMatchObject({ message: OFFLINE_WORDS, status: 0 });
+    const failed = await unwrap(page.get()).catch((error: unknown) => error);
+    expect(failed).toMatchObject({ message: OFFLINE_WORDS });
+    // As a dropped connection: with a status, it would be taken for the server's refusal.
+    expect(failed).not.toHaveProperty('status');
     await expect(
         unwrap(answers('{"identities":[]}', 'application/json').history.get()),
     ).resolves.toEqual({ identities: [] });
