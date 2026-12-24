@@ -1,0 +1,25 @@
+crates/hushos-core/src/groups/area_ledger.rs
+  s_4677cab5ae2f49::t_e71067b521be78 1425-1426
+crates/hushos-core/src/groups/rotation_records.rs
+  s_4677cab5ae2f49::t_9df6640e56064c 483
+crates/hushos-core/src/drive/ring.rs
+  s_4677cab5ae2f49::t_9b038918b79cad 964-969,986-998
+crates/hushos-core/src/groups/area_ledger/tests/past.rs
+  s_4677cab5ae2f49::t_44fb455ba02d93 174,491,504-509,511
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8a939fcbb4a3ce745ce09f4c097800c3fb41dc9b",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
