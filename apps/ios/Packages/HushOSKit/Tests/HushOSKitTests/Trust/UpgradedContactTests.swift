@@ -377,7 +377,8 @@ extension OnFakeDrive {
             let asked = server.linksAsked
             let outcome = try await phone.vault.rotate(item)
             #expect(trust.sealedShares(sent).isEmpty && outcome.skipped.count == 1)
-            // The next item shared with her asks nothing more.
+            // The next item shared with her asks nothing more: a link that came is an answer, and stands for the session.
+            await phone.vault.ageUpgradesAsked(by: 3600)
             await #expect(throws: (any Error).self) { _ = try await phone.vault.trustGrantee(try contact("third"), follow: false) }
             #expect(server.linksAsked == asked + 1)
         }

@@ -351,6 +351,9 @@ class UpgradedContactTest {
         val before = asked()
         // Two items shared with her, and one question.
         repeat(2) { plan().let { left -> assertEquals(0 to 1, left.shares.size to left.skipped.size) } }
+        // A link that came is an answer, and stands for the session.
+        vault.memory.clock = { System.currentTimeMillis() + 3_600_000 }
+        plan()
         assertEquals(before + 1, asked())
     }
 
@@ -468,13 +471,14 @@ class UpgradedContactTest {
         val item = vault.list(server.root, server.workspace).rows.single { it.id == folder }
         val checked = vault.checkGrantee(stored()!!)
         now = maya("third", upgrade = "upgrade")
-        for ((others, goes) in listOf(3 to false, 2 to true)) {
+        // Which of the requests somebody else's share lands ahead of, and what each then carries.
+        for ((others, carried) in listOf(setOf(1, 2, 3) to List(4) { 4565 }, setOf(1, 2, 4, 5) to listOf(4565, 4565, 4565, 5045), setOf(1, 2) to listOf(4565, 4565, 4565, 5045))) {
             sent.clear()
-            var left = others
-            server.beforeAnswer = { method, path -> if (method == "POST" && path.endsWith("/shares") && left-- > 0) server.touch(folder) }
+            var request = 0
+            server.beforeAnswer = { method, path -> if (method == "POST" && path.endsWith("/shares") && ++request in others) server.touch(folder) }
             val refused = runCatching { vault.share(item, checked, "viewer") }.exceptionOrNull()
-            assertEquals("$others", if (goes) null else "stale", (refused as ApiError?)?.code)
-            assertEquals("$others", if (goes) listOf(4565, 4565, 4565, 5045) else List(4) { 4565 }, sent)
+            assertEquals("$others", if (others.size == 2) null else "stale", (refused as ApiError?)?.code)
+            assertEquals("$others", carried, sent)
         }
     }
 
