@@ -468,13 +468,30 @@ pub fn photo_open(
     owner: Option<PhotoOwner>,
 ) -> CoreResult<OpenedPhoto> {
     let content_key = Zeroizing::new(content_key);
-    Ok(match open_body(&value, &content_key, &ctx)? {
-        Opened::Body(body) => {
-            OpenedPhoto::Open { details: read(&body), own: is_own(&body, owner.as_ref(), &ctx)? }
-        }
+    opened(&value, &content_key, &ctx, |body| is_own(body, owner.as_ref(), &ctx))
+}
+
+fn opened(
+    value: &str,
+    content_key: &[u8],
+    ctx: &PhotoContext,
+    own: impl FnOnce(&[u8]) -> CoreResult<bool>,
+) -> CoreResult<OpenedPhoto> {
+    Ok(match open_body(value, content_key, ctx)? {
+        Opened::Body(body) => OpenedPhoto::Open { details: read(&body), own: own(&body)? },
         Opened::Later => OpenedPhoto::Later,
         Opened::Not => OpenedPhoto::Unopened,
     })
+}
+
+/* As [`photo_open`], for many values of one account: its tag key is worked out once. */
+pub(crate) fn photo_open_tagged(
+    value: &str,
+    content_key: &[u8],
+    ctx: &PhotoContext,
+    tag_key: &[u8],
+) -> CoreResult<OpenedPhoto> {
+    opened(value, content_key, ctx, |body| is_tagged(body, tag_key, ctx))
 }
 
 /// Whether one of `keys`, the ones the account had before

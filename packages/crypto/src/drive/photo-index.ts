@@ -187,13 +187,28 @@ export function packPhotoIndex({ bytes, count }: PhotoTable, earlierKeys = 0) {
     return out;
 }
 
-/* The entries of an opened index; null for one of another layout, or of a length its head doesn't make. */
+/*
+ * The entries of an opened index; null for one of another layout, of a length its head doesn't make, or with one
+ * photo in it twice.
+ */
 export function unpackPhotoIndex(body: Uint8Array): (PhotoTable & { earlierKeys: number }) | null {
     if (body.length < HEAD_BYTES || body[0] !== PHOTO_INDEX_LAYOUT) return null;
     const count = new DataView(body.buffer, body.byteOffset).getUint32(4);
     if (body.length !== sizeFor(count)) return null;
+    const bytes = body.slice(HEAD_BYTES, HEAD_BYTES + count * PHOTO_ENTRY_BYTES);
+    const view = viewOf({ bytes, count });
+    const seen = new Set<string>();
+    for (let slot = 0; slot < count; slot++) {
+        const at = slot * PHOTO_ENTRY_BYTES;
+        // A letter for every two bytes: 50,000 ids are read here before anything is drawn.
+        let id = '';
+        for (let part = 0; part < 16; part += 2)
+            id += String.fromCharCode(view.getUint16(at + part));
+        seen.add(id);
+    }
+    if (seen.size !== count) return null;
     return {
-        bytes: body.slice(HEAD_BYTES, HEAD_BYTES + count * PHOTO_ENTRY_BYTES),
+        bytes,
         count,
         earlierKeys: body[8]!,
     };
