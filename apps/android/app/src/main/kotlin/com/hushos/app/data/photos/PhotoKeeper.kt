@@ -132,7 +132,7 @@ class PhotoKeeper internal constructor(private var space: String, private val va
         // Where the tree isn't whole and open, it is heard of once it is.
         while (true) {
             coroutineContext.ensureActive()
-            val changed = vault.takePhotoNews(book) ?: break
+            val changed = vault.takePhotoNews(book, this) ?: break
             stuck = false
             if (!takeIn(changed, book)) walkAgain(scope)
             val more = read(book, scope)

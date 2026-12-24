@@ -684,6 +684,21 @@ extension OnFakeDrive {
         #expect(await vault.isAllPhotoNews())
     }
 
+    /*
+     * Photos switched off and on again: the first keeper may still be about to ask what changed. Fails if it takes the news the
+     * second one needs, whose page then stays empty until the next start.
+     */
+    @Test func aStoppedKeeperTakesNoNewsFromTheNext() async throws {
+        let phone = try Phone()
+        let vault = try await phone.start()
+        #expect(await vault.buildCatalogue())
+        let keepers = (0 ..< 2).map { _ in PhotoKeeper(space: phone.drive.workspace, vault: vault) { _ in } }
+        for keeper in keepers { await vault.begin(keeper) }
+        let life = await vault.photoLife
+        #expect(await vault.takePhotoNews(keepers[0], life: life) == nil)
+        #expect(await vault.takePhotoNews(keepers[1], life: life)?.all == true)
+    }
+
     @Test func photosAreKeptOnlyWhereTheServerHasThemSwitchedOn() async throws {
         let phone = try Phone()
         let one = try phone.picture("one.jpg", in: phone.drive.a, taken: Self.noon)

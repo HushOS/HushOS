@@ -121,9 +121,12 @@ extension Vault {
     /* Whether a walk under way named all there is. */
     func photosStand(_ life: UInt64) -> Bool { photoFeed(life) != nil }
 
-    /* What changed since it was last asked; nil while the catalogue can't say it all. It says so once it can, as news of everything. */
-    func takePhotoNews(life: UInt64) -> (all: Bool, ids: Set<String>)? {
-        guard photosStand(life) else { return nil }
+    /*
+     * What changed since it was last asked; nil while the catalogue can't say it all. It says so once it can, as news of everything.
+     * For the keeper there is now alone: one that was stopped while it waited to ask would take the next one's news with it.
+     */
+    func takePhotoNews(_ keeper: PhotoKeeper, life: UInt64) -> (all: Bool, ids: Set<String>)? {
+        guard photoKeeper === keeper, photosStand(life) else { return nil }
         let news = photoNews.take()
         if news.all { photoBackedUp = [:] }
         return (news.all, news.files)

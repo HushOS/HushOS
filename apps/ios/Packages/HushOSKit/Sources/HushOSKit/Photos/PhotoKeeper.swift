@@ -113,7 +113,7 @@ public actor PhotoKeeper {
         guard let vault else { throw CancellationError() }
         let book = try await opened(vault)
         // The tree isn't whole and open: it is heard of once it is.
-        while let news = await vault.takePhotoNews(life: book.life) {
+        while let news = await vault.takePhotoNews(self, life: book.life) {
             try Task.checkCancellation()
             stuck = false
             // A row on its way back in is heard of when it is there; a walk would drop its photo.

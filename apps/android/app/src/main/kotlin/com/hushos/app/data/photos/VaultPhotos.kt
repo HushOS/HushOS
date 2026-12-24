@@ -179,7 +179,10 @@ private fun Vault.photoRowsOf(): String? {
 }
 
 /* What changed since it was last asked; null while the catalogue can't say it all. It says so once it can, as news of everything. */
-internal fun Vault.takePhotoNews(book: PhotoBook): PhotoNews.Changed? = photoSpace(book)?.let { photos.news.take() }
+internal fun Vault.takePhotoNews(book: PhotoBook, keeper: PhotoKeeper?): PhotoNews.Changed? = photoSpace(book)?.let {
+    // One that was stopped while it was about to ask would take the next one's news with it.
+    synchronized(photos) { if (photos.keeper === keeper) photos.news.take() else null }
+}
 
 /*
  * Every file the tree has: walked a few hundred at a time (`photoRows`). Null while it can't be told. With them what stands in the

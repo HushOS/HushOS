@@ -286,13 +286,13 @@ class PhotoKeeperTest {
         var woken = 0
         vault.nodes.onOwnRow = vault.photos.news::row
         vault.photos.news.listen { woken++ }
-        assertTrue(vault.takePhotoNews(book)!!.all)
+        assertTrue(vault.takePhotoNews(book, null)!!.all)
         server.rekeyFolderAs(a)
         vault.sync()
-        assertFalse("read again whole", vault.takePhotoNews(book)!!.all)
+        assertFalse("read again whole", vault.takePhotoNews(book, null)!!.all)
         server.moveAs(a, b)
         vault.sync()
-        assertTrue("moved, with what is inside", vault.takePhotoNews(book)!!.all)
+        assertTrue("moved, with what is inside", vault.takePhotoNews(book, null)!!.all)
         assertTrue(woken >= 2)
     }
 
@@ -959,6 +959,20 @@ class PhotoKeeperTest {
         val two = picture("two.jpg", a, noon + day)
         vault.sync()
         settles(keeper, two, one)
+    }
+
+    /*
+     * Photos switched off and on again: the first keeper may still be about to ask what changed. Fails if it takes the news the
+     * second one needs, whose page then stays empty until the next start.
+     */
+    @Test
+    fun aStoppedKeeperTakesNoNewsFromTheNext() {
+        val vault = start()
+        vault.buildCatalogue()
+        val (first, second) = List(2) { PhotoKeeper(server.workspace, vault).also(vault::begin) }
+        val book = vault.openPhotoIndex(server.workspace)
+        assertNull(vault.takePhotoNews(book, first))
+        assertTrue(vault.takePhotoNews(book, second)!!.all)
     }
 
     @Test

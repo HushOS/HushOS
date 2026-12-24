@@ -542,7 +542,7 @@ class PickedNamesTest {
         model.refresh(trips)
         eventually("listed") { model.state.value.folders.getValue(trips).map { it.name }.containsAll(listOf("Map.png", "Sign.png")) }
         var asked = emptyList<DriveViewModel.Clash>()
-        model.uploadPicked(listOf("Map.png", "Sign.png", "Plan.png").map { picked(it) }, trips, "Trips", UploadPlace.OWN, fromPhotos = true) { clashes, _ -> asked = clashes }
+        model.uploadPicked(listOf("Map.png", "Sign.png", "Plan.png").map { picked(it) }, trips, "Trips", UploadPlace.OWN, fromPhotos = true) { clashes, _ -> clashes.first().pick.hold(); asked = clashes }
         eventually("asked") { asked.size == 2 }
         model.uploadAnswered(asked.zip(listOf(Conflict.SKIP to "Map.png", Conflict.KEEP_BOTH to "Sign (2).png")))
         eventually("told") { notices.isNotEmpty() }
