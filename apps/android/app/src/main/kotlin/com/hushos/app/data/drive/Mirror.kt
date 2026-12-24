@@ -2,6 +2,7 @@ package com.hushos.app.data.drive
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.database.DatabaseUtils.longForQuery
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
@@ -65,6 +66,15 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         private fun store(context: Context): Store = instance ?: synchronized(this) { instance ?: Store(context.applicationContext).also { instance = it } }
 
         private const val PART = 1_000_000
+
+        /* How many rows a statement asks for: what fits one part of a cursor in memory (2 MB) also where rows are long. */
+        internal const val ROWS = 500
+
+        /*
+         * The statement for `count` rows by their ids. The `+` keeps SQLite from going by the workspace: with no figures about the
+         * table it takes that index for the better one, and it holds the whole drive.
+         */
+        internal fun named(count: Int) = "SELECT json FROM nodes WHERE +workspace_id = ? AND id IN (${List(count) { "?" }.joinToString(",")})"
 
         fun tagsKey(workspaceId: String) = "tags:$workspaceId"
         fun photoFoldersKey(userId: String) = "photo-folders:$userId"
@@ -307,19 +317,45 @@ class Mirror private constructor(private val store: Store, val accountGeneration
      * Every row, each with only the digest of what is big in it (`Sealed`). `keep`: what stands for a row as it was read, so
      * that one held already is not held twice (`Vault.oneCopy`).
      */
-    fun rows(workspaceId: String, keep: (NodeView) -> NodeView = { it }): List<NodeView> = readableDatabase.rawQuery("SELECT json FROM nodes WHERE workspace_id = ?", arrayOf(workspaceId)).use { cursor ->
-        val out = ArrayList<NodeView>()
-        while (cursor.moveToNext()) runCatching { NodeView.from(JSONObject(cursor.getString(0))) }.getOrNull()?.let { out.add(keep(it.keptBy(unbound).light())) }
-        out
+    fun rows(workspaceId: String, keep: (NodeView) -> NodeView = { it }): List<NodeView> = each(workspaceId, "json") { cursor ->
+        runCatching { NodeView.from(JSONObject(cursor.getString(2))) }.getOrNull()?.let { keep(it.copy(workspaceId = workspaceId).keptBy(unbound).light()) }
     }
+
+    /*
+     * What `read` makes of every row of the workspace (null: left out), its id at 1 and `columns` from 2, some hundred rows at a
+     * time and each time on from the last one. One cursor over them all starts from the first row again for each part it brings
+     * into memory: with 100,000 files most of a start went to that.
+     * Nothing keeps other threads from writing between two parts, or a folder opened meanwhile would wait for the whole drive.
+     * A row written then gets a place after all others and is met there, whether the place it had was read already or not: the
+     * later one stands for the row. One written once the last row was read comes after this reading.
+     */
+    private fun <T : Any> each(workspaceId: String, columns: String, read: (Cursor) -> T?): List<T> {
+        val out = LinkedHashMap<String, T>()
+        var last = 0L
+        do {
+            var met = 0
+            readableDatabase.rawQuery("SELECT rowid, id, $columns FROM nodes WHERE workspace_id = ? AND rowid > ? ORDER BY rowid LIMIT $ROWS", arrayOf(workspaceId, last.toString())).use { cursor ->
+                while (cursor.moveToNext()) {
+                    met++
+                    last = cursor.getLong(0)
+                    val id = cursor.getString(1)
+                    read(cursor)?.let { out[id] = it } ?: out.remove(id)
+                }
+            }
+            betweenParts?.invoke()
+        } while (met == ROWS)
+        return ArrayList(out.values)
+    }
+
+    /* Tests: run after each part `each` read. */
+    internal var betweenParts: (() -> Unit)? = null
 
     /* These rows of the workspace, whole, as `rows` reads them; one not held here is left out. */
     fun rowsWith(workspaceId: String, ids: Collection<String>): List<NodeView> {
         val out = ArrayList<NodeView>()
         // Under SQLite's limit of bound arguments a statement.
-        for (part in ids.distinct().chunked(500)) {
-            val marks = part.joinToString(",") { "?" }
-            readableDatabase.rawQuery("SELECT json FROM nodes WHERE workspace_id = ? AND id IN ($marks)", arrayOf(workspaceId) + part).use { cursor ->
+        for (part in ids.distinct().chunked(ROWS)) {
+            readableDatabase.rawQuery(named(part.size), arrayOf(workspaceId) + part).use { cursor ->
                 while (cursor.moveToNext()) runCatching { NodeView.from(JSONObject(cursor.getString(0))) }.onSuccess { out.add(it.keptBy(unbound)) }
             }
         }
@@ -340,17 +376,14 @@ class Mirror private constructor(private val store: Store, val accountGeneration
      * time on a large drive). Null where this SQLite has no JSON functions: the caller reads `rows` instead.
      */
     fun shapes(workspaceId: String): List<Shape>? = try {
-        readableDatabase.rawQuery(
-            "SELECT id, json_extract(json, '$.parentId'), json_extract(json, '$.kind'), json_extract(json, '$.trashedAt'), " +
-                "json_extract(json, '$.updatedAt'), json_type(json, '$.currentVersion') FROM nodes WHERE workspace_id = ?",
-            arrayOf(workspaceId),
-        ).use { cursor ->
-            val out = ArrayList<Shape>()
-            while (cursor.moveToNext()) {
-                val kind = cursor.getString(2) ?: continue
-                out.add(Shape(cursor.getString(0), cursor.getString(1), kind, !cursor.isNull(3), cursor.getString(4)?.let(::millisOf), cursor.getString(5) == "object"))
+        each(
+            workspaceId,
+            "json_extract(json, '$.parentId'), json_extract(json, '$.kind'), json_extract(json, '$.trashedAt'), " +
+                "json_extract(json, '$.updatedAt'), json_type(json, '$.currentVersion')",
+        ) { cursor ->
+            cursor.getString(3)?.let { kind ->
+                Shape(cursor.getString(1), cursor.getString(2), kind, !cursor.isNull(4), cursor.getString(5)?.let(::millisOf), cursor.getString(6) == "object")
             }
-            out
         }
     } catch (error: android.database.sqlite.SQLiteException) {
         null

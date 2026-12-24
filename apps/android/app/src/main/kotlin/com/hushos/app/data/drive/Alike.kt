@@ -31,7 +31,7 @@ internal class Alike {
 }
 
 /* A row as it is held, with what it says as others do from the session's one copy. */
-internal fun NodeView.light(alike: Alike): NodeView = light().let { row ->
+internal fun NodeView.light(alike: Alike): NodeView = light().let { it.sealedAs(it.sealed.of(alike.of(it.workspaceId))) }.let { row ->
     row.copy(
         workspaceId = alike.of(row.workspaceId), parentId = row.parentId?.let(alike::of), kind = alike.of(row.kind), metadataSigner = row.metadataSigner?.let(alike::of),
         currentVersion = row.currentVersion?.let { it.copy(status = alike.of(it.status), signer = it.signer?.let(alike::of), objectStatus = it.objectStatus?.let(alike::of)) },
