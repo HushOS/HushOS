@@ -159,17 +159,25 @@ final class SaveModel {
     /*
      * The richest file-like type a provider offers: not an address or the script's results.
      * Text counts as a file only when it comes with a file name (a .txt or .md from Files);
-     * a few lines shared from a note are saved as text instead.
+     * a few lines shared from a note are saved as text instead. Photos offers a JPEG made for the sheet before the HEIC it
+     * holds: the HEIC is taken. Both are the photo as edited there, and without its place when the sheet's Options leave it out.
      */
     private static func fileType(of provider: NSItemProvider) -> UTType? {
+        var first: UTType?
         let named = !((provider.suggestedName ?? "") as NSString).pathExtension.isEmpty
         for identifier in provider.registeredTypeIdentifiers {
             guard let type = UTType(identifier) else { continue }
             if type.conforms(to: .url) || type.conforms(to: .propertyList) { continue }
             if type.conforms(to: .plainText), !named { continue }
-            if type.conforms(to: .data) || type.conforms(to: .package) || type.conforms(to: .content) { return type }
+            guard type.conforms(to: .data) || type.conforms(to: .package) || type.conforms(to: .content) else { continue }
+            if first == nil {
+                first = type
+                if type != .jpeg { break }
+            } else if type.conforms(to: .heic) || type.conforms(to: .heif) {
+                return type
+            }
         }
-        return nil
+        return first
     }
 
     /* A name with the type's extension, as the drive shows it. */

@@ -108,6 +108,34 @@ extension OnFakeDrive {
         #expect(own == photoUnread(name: "IMG_1.jpg", mime: "image/jpeg"), "the old bytes' hash, time or place on the new ones")
     }
 
+    /* Queued together, and the app closed between the two going live: one number in both, each said as the half it is. */
+    @Test func aLivePhotosHalvesSayOneNumberAlsoAfterARelaunch() async throws {
+        let server = try FakeDrive()
+        let vault = try await ready(server)
+        let halves = PhotoHalf.both(), video = try file("IMG_1.mov", try Data(contentsOf: Checkout.file("e2e/fixtures/media/clip.mov")))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("sealed-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = try await vault.sealUpload(fileURL: Self.photo, name: "IMG_1.jpg", mime: "image/jpeg", in: server.a, replacing: nil, thumbnail: nil,
+                                               half: halves.picture, into: directory.appendingPathComponent("a"))
+        let picture = try await vault.finishUpload(first, etags: etags(first))
+
+        // The video's half as the queue keeps it on disk, sealed by the next launch; its bytes change on the way, which reads it anew.
+        let half = try JSONDecoder().decode(PhotoHalf.self, from: JSONEncoder().encode(halves.video))
+        let before = try Data(contentsOf: video), begun = server.begins.count
+        server.intercept = { method, path, _ in
+            if method == "POST", path.last == "uploads", server.begins.count == begun { try Data(before.reversed()).write(to: video) }
+            return nil
+        }
+        let relaunched = try await ready(server)
+        let second = try await relaunched.sealUpload(fileURL: video, name: "IMG_1.mov", mime: "video/quicktime", in: server.a, replacing: nil, thumbnail: nil,
+                                                     half: half, into: directory.appendingPathComponent("b"))
+        let made = try await relaunched.finishUpload(second, etags: etags(second))
+
+        #expect(server.begins.count == begun + 2)
+        #expect(try await said(picture.id, server, relaunched)?.pair == .liveStill(id: halves.picture.pair))
+        #expect(try await said(made.id, server, relaunched)?.pair == .liveVideo(id: halves.picture.pair))
+    }
+
     @Test func aCopyInTheSameDriveKeepsAValueThatStillOpens() async throws {
         let server = try FakeDrive()
         let vault = try await ready(server)

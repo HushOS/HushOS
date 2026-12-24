@@ -708,6 +708,12 @@ final class DriveStore {
         let mime: String?
         let folder: String
         let replacing: Opened?
+        /* Which half of a Live Photo it is, and for the picture its video, which goes after it, or that it was left behind. */
+        var half: PhotoHalf?
+        var video: (file: BackgroundTransfers.Sent, half: PhotoHalf)?
+        var videoLeft = false
+
+        var copies: [URL] { [url] + [video?.file.url].compactMap { $0 } }
     }
     private var pendingUploads: [UUID: PendingUpload] = [:]
 
@@ -729,23 +735,39 @@ final class DriveStore {
         guard !closed else {
             // Its row is on the Lock Screen too, which outlives this store.
             dismiss(ticket)
-            try? FileManager.default.removeItem(at: upload.url)
+            for copy in upload.copies { try? FileManager.default.removeItem(at: copy) }
             return false
         }
-        var why: String?
+        var why: String?, refused: Error?
         let ok = await perform(in: upload.folder, failed: { why = $0 }) {
             do {
                 _ = try await vault.upload(
                     fileURL: upload.url, name: upload.name, mime: upload.mime, in: upload.folder, replacing: upload.replacing,
-                    thumbnail: thumbnail
+                    thumbnail: thumbnail, half: upload.half
                 ) { fraction in Task { @MainActor in self.progress(ticket, fraction) } }
             } catch is UploadLanded {
                 // On the server; only its row couldn't be looked up. Done, never a failure offering to send it again.
+            } catch {
+                refused = error
+                throw error
             }
+        }
+        // A Live Photo's video that can't be sent, ever: its picture is there without it.
+        if let refused, upload.half?.part == .video, LivePhoto.isLost(refused) {
+            transfers.removeAll { $0.id == ticket }
+            try? FileManager.default.removeItem(at: upload.url)
+            BackgroundTransfers.shared.leftVideo(of: account)
+            return false
         }
         finish(ticket, failed: !ok, message: why)
         if ok {
             try? FileManager.default.removeItem(at: upload.url)
+            if upload.videoLeft { BackgroundTransfers.shared.leftVideo(of: account) }
+            // Its own row says what stops it: the picture is there.
+            if let video = upload.video {
+                _ = await uploadNow(PendingUpload(url: video.file.url, name: video.file.name, mime: video.file.mime, folder: upload.folder,
+                                                  replacing: video.file.replacing, half: video.half))
+            }
         } else if FileManager.default.fileExists(atPath: upload.url.path), let index = transfers.firstIndex(where: { $0.id == ticket }) {
             pendingUploads[ticket] = upload
             transfers[index].canRetry = true
@@ -3542,9 +3564,15 @@ final class DriveStore {
 
     /* One picked file on its way: the name it goes under, and the file it replaces (a new version of it), if any. */
     struct Outgoing {
-        let file: (url: URL, name: String, type: UTType?)
+        let file: StagedFile
         let name: String
         var replacing: Opened? = nil
+        var replacingVideo: Opened? = nil
+
+        /* A Live Photo's video, named as its picture. */
+        var video: BackgroundTransfers.Sent? {
+            file.video.map { .init(url: $0, name: LivePhoto.videoName(beside: name), mime: UTType.quickTimeMovie.preferredMIMEType, replacing: replacingVideo) }
+        }
     }
 
     /*
@@ -3558,9 +3586,10 @@ final class DriveStore {
         defer { releaseBackground() }
         for (at, item) in items.enumerated() {
             // The files still to go, listed only when they don't: this runs for every one of them.
-            func rest() -> [URL] { items[at...].map(\.file.url) }
+            func rest() -> [URL] { items[at...].flatMap(\.file.copies) }
             guard session.stands else { _ = session.keeps(rest()); return }
             let mime = item.file.type?.preferredMIMEType
+            let sent = BackgroundTransfers.Sent(url: item.file.url, name: item.name, mime: mime, replacing: item.replacing)
             var place = closed ? picked : nil
             if place == nil {
                 let now = await uploadPlace(folder)
@@ -3571,16 +3600,14 @@ final class DriveStore {
             // A family folder's uploads go through the queue too: sealed with the area ledger's keys, and a key change
             // the folder hasn't reached yet is waited out there ("Finishing a key change…"), not failed.
             case .family(let family):
-                guard let id = BackgroundTransfers.shared.upload(fileURL: item.file.url, name: item.name, mime: mime, folderId: folder, replacingId: item.replacing?.id,
-                                                                 family: family,
-                                                                 replacingVersionId: item.replacing?.node.currentVersion?.id, in: session) else { continue }
+                guard let id = BackgroundTransfers.shared.upload(sent, video: item.video, videoLeft: item.file.videoLeft, folderId: folder, family: family, in: session)
+                else { continue }
                 // Where Save to HushOS adds next, with its family (which Save to HushOS checks again; the quick actions keep to your own drive).
                 if let name = known(folder)?.name { Places.used(Places.Folder(id: folder, name: name, groupId: family.groupId, workspaceId: family.workspaceId.lowercased())) }
                 pendingUpload(id, item, in: folder)
             case .own:
                 // Queued: sealed and handed to iOS, which sends it even if the app is closed; the panel shows it.
-                guard let id = BackgroundTransfers.shared.upload(fileURL: item.file.url, name: item.name, mime: mime, folderId: folder, replacingId: item.replacing?.id,
-                                                                 replacingVersionId: item.replacing?.node.currentVersion?.id, in: session) else { continue }
+                guard let id = BackgroundTransfers.shared.upload(sent, video: item.video, videoLeft: item.file.videoLeft, folderId: folder, in: session) else { continue }
                 // Where Save to HushOS and the quick actions add next.
                 Places.used(folder, name: folder == rootId ? "Files" : known(folder)?.name ?? "Files")
                 pendingUpload(id, item, in: folder)
@@ -3588,7 +3615,9 @@ final class DriveStore {
                 guard session.stands else { _ = session.keeps(rest()); return }
                 // A shared folder lives in someone else's drive: uploaded here and now, as before. Its session over, it can't be.
                 if closed { return sayStopped(dropping: rest(), in: session) }
-                if !(await uploadNow(PendingUpload(url: item.file.url, name: item.name, mime: mime, folder: folder, replacing: item.replacing))) {
+                let halves = item.video.map { ($0, PhotoHalf.both()) }
+                if !(await uploadNow(PendingUpload(url: item.file.url, name: item.name, mime: mime, folder: folder, replacing: item.replacing, half: halves?.1.picture,
+                                                   video: halves.map { ($0.0, $0.1.video) }, videoLeft: item.file.videoLeft))) {
                     if closed { sayStopped(dropping: rest(), in: session) }
                     return
                 }
@@ -3619,7 +3648,7 @@ final class DriveStore {
 
     /* Failed uploads into somebody's share, whose rows go with this store (the 401 that ends the session among what fails one): whether there were any. */
     func dropUnsent() -> Bool {
-        for upload in pendingUploads.values { try? FileManager.default.removeItem(at: upload.url) }
+        for copy in pendingUploads.values.flatMap(\.copies) { try? FileManager.default.removeItem(at: copy) }
         defer { pendingUploads = [:] }
         return !pendingUploads.isEmpty
     }
@@ -3652,7 +3681,7 @@ final class DriveStore {
     }
 
     /* "report.pdf" becomes "report (2).pdf", then "(3)", until the name is free. */
-    static func freeName(_ name: String, among taken: [String]) -> String { UploadNames.freeName(name, among: taken) }
+    static func freeName(_ name: String, live: Bool = false, among taken: [String]) -> String { UploadNames.freeName(name, live: live, among: taken) }
 
     /*
      * Where an item's opened copy goes (TemporaryCopies.openedFolder): a family folder's item under

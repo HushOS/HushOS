@@ -1354,10 +1354,10 @@ extension Vault {
     public func upload(
         fileURL: URL, name: String, mime: String?, in parentId: String, replacing: Opened?,
         thumbnail: Data? = nil, signing: (metadata: Signing, version: Signing) = (.own, .own), attributes: [String: String] = [:],
-        copied: PhotoSaid? = nil, moveOf: MoveSource? = nil, progress: @Sendable (Double) -> Void = { _ in }
+        copied: PhotoSaid? = nil, half: PhotoHalf? = nil, moveOf: MoveSource? = nil, progress: @Sendable (Double) -> Void = { _ in }
     ) async throws -> Opened {
         try await upload(source: .file(fileURL), name: name, mime: mime, in: parentId, replacing: replacing, thumbnail: thumbnail,
-                         signing: signing, attributes: attributes, copied: copied, moveOf: moveOf, progress: progress)
+                         signing: signing, attributes: attributes, copied: copied, half: half, moveOf: moveOf, progress: progress)
     }
 
     /* The ids a result's upload was begun under, for its run's row (SaveRuns.swift). */
@@ -1372,14 +1372,14 @@ extension Vault {
     /* `settles`: a completion no answer came to is asked again, as a move's is: the server answers it with the file as it landed. */
     func upload(
         source: PlainSource, name: String, mime: String?, in parentId: String, replacing: Opened?,
-        thumbnail: Data?, signing: (metadata: Signing, version: Signing), attributes: [String: String], copied: PhotoSaid? = nil,
+        thumbnail: Data?, signing: (metadata: Signing, version: Signing), attributes: [String: String], copied: PhotoSaid? = nil, half: PhotoHalf? = nil,
         moveOf: MoveSource?, expected: String?? = nil, keepName: Bool = false, onBegun: @Sendable (BegunIds) throws -> Void = { _ in },
         onCompleting: @Sendable (String) throws -> Void = { _ in }, progress: @Sendable (Double) -> Void, held: NodeRef? = nil,
         editSession: EditSessionSave? = nil, settles: Bool = false
     ) async throws -> Opened {
         return try await writing {
             func send(saying photo: PhotoSaid) async throws -> Opened {
-                try await uploadOnce(source: source, photo: photo, name: name, mime: mime, in: parentId, replacing: replacing, thumbnail: thumbnail, signing: signing,
+                try await uploadOnce(source: source, photo: photo.as(half), name: name, mime: mime, in: parentId, replacing: replacing, thumbnail: thumbnail, signing: signing,
                                      attributes: attributes, moveOf: moveOf, expected: expected, keepName: keepName, onBegun: onBegun, onCompleting: onCompleting,
                                      progress: progress, held: held, editSession: editSession, settles: settles)
             }
@@ -1625,7 +1625,7 @@ extension Vault {
      * again: its envelopes were under keys the change replaces. Without it, the wait is an error.
      */
     public func sealUpload(fileURL: URL, name: String, mime: String?, in parentId: String, replacing: Opened?,
-                           thumbnail: Data?, into directory: URL, waiting: KeyChangeWait.Policy? = nil) async throws -> SealedUpload {
+                           thumbnail: Data?, half: PhotoHalf? = nil, into directory: URL, waiting: KeyChangeWait.Policy? = nil) async throws -> SealedUpload {
         return try await writing {
             let target: String
             if let replacing { target = replacing.node.workspaceId } else { target = try await resolve(parentId).node.workspaceId }
@@ -1637,7 +1637,7 @@ extension Vault {
             photosRead[fileURL] = photo
             while true {
                 do {
-                    let sealed = try await sealUploadOnce(fileURL: fileURL, photo: photo, name: name, mime: mime, in: parentId, replacing: replacing,
+                    let sealed = try await sealUploadOnce(fileURL: fileURL, photo: photo.as(half), name: name, mime: mime, in: parentId, replacing: replacing,
                                                           thumbnail: thumbnail, into: directory, waited: since != nil)
                     photosRead[fileURL] = nil
                     return sealed
@@ -1685,7 +1685,7 @@ extension Vault {
      * throws when it can't). A newer one refuses it.
      */
     public func sealQueued(fileURL: URL, name: String, mime: String?, in parentId: String, replacingId: String?, replacingVersionId version: String?,
-                           goesOver: @Sendable (String) async throws -> Void, thumbnail: Data?, into directory: URL, since: Date?,
+                           goesOver: @Sendable (String) async throws -> Void, thumbnail: Data?, half: PhotoHalf? = nil, into directory: URL, since: Date?,
                            now: @escaping @Sendable () -> Date = { Date() }) async throws -> QueuedSeal {
         struct NextPass: Error {}
         var replacing: Opened?
@@ -1720,7 +1720,7 @@ extension Vault {
         }
         let began = KeyChangeWait.Began(since)
         do {
-            return .sealed(try await sealUpload(fileURL: fileURL, name: name, mime: mime, in: parentId, replacing: replacing, thumbnail: thumbnail, into: directory,
+            return .sealed(try await sealUpload(fileURL: fileURL, name: name, mime: mime, in: parentId, replacing: replacing, thumbnail: thumbnail, half: half, into: directory,
                                                 waiting: .init(since: since, pause: { _ in throw NextPass() }, waiting: { began.set($0) }, now: now)))
         } catch is NextPass {
             return .waits(since: began.value ?? now())

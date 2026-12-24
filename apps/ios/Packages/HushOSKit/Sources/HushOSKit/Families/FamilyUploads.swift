@@ -60,10 +60,12 @@ public struct FamilyUpload: Codable, Sendable, Equatable {
     public var published: Vault.Published?
     /* How often it was begun again because the server closed it (UploadSetback.limit). */
     public var restarts: Int?
+    /* Which half of a Live Photo it is. */
+    public var half: PhotoHalf?
 
     public init(family: Family, folderId: String, name: String, mime: String?, replacingId: String?, replacingVersionId: String?,
                 sealed: Vault.SealedUpload? = nil, etags: [Int: String] = [:], keyChangeSince: Date? = nil, published: Vault.Published? = nil,
-                restarts: Int? = nil) {
+                restarts: Int? = nil, half: PhotoHalf? = nil) {
         self.family = family
         self.folderId = folderId
         self.name = name
@@ -75,6 +77,7 @@ public struct FamilyUpload: Codable, Sendable, Equatable {
         self.keyChangeSince = keyChangeSince
         self.published = published
         self.restarts = restarts
+        self.half = half
     }
 
     public static func content(in directory: URL) -> URL { QueuedFile.url(in: directory) }
@@ -172,7 +175,7 @@ public struct FamilyUploads: Sendable {
                 waiting(date)
             }, now: now)
             let sealed = try await vault.sealUpload(fileURL: FamilyUpload.content(in: directory), name: upload.name, mime: upload.mime,
-                                                    in: upload.folderId, replacing: replacing, thumbnail: thumbnail, into: directory, waiting: policy)
+                                                    in: upload.folderId, replacing: replacing, thumbnail: thumbnail, half: upload.half, into: directory, waiting: policy)
             upload.sealed = sealed
             upload.etags = [:]
             upload.keyChangeSince = nil
