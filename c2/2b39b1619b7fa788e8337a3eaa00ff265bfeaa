@@ -1,0 +1,18 @@
+apps/ios/App/Transfers/Uploads.swift
+  h_f7ba60a6997566 121-147,149-151,154-161
+apps/web/src/lib/drive/transfers/uploads.ts
+  h_f7ba60a6997566 134-138,155
+apps/web/src/lib/images/photo-value.ts
+  h_f7ba60a6997566 35-36
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c22b39b1619b7fa788e8337a3eaa00ff265bfeaa",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
