@@ -1490,7 +1490,16 @@ export async function lookupContact(
     userId: string,
     email: string,
 ): Promise<Lookup> {
-    const { contact } = await authClient.lookupContact(email);
+    return standingWith(userId, await contactAt(email));
+}
+
+/* Whoever HushOS says has this address, and their keys now: asked only, and nothing here moves by it. */
+export async function contactAt(email: string): Promise<ContactIdentity> {
+    return (await authClient.lookupContact(email)).contact;
+}
+
+/* The rest of `lookupContact`, for keys looked up already: the pin and this device's guard may move. */
+export async function standingWith(userId: string, contact: ContactIdentity): Promise<Lookup> {
     const upgraded = await keysHold(contact.userId, contact);
     const print = upgraded
         ? await fingerprintOfKeys(
