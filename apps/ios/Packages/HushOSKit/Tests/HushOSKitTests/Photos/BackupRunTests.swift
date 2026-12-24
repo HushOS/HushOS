@@ -21,6 +21,8 @@ extension OnFakeDrive {
 
     private final class Gallery: PhotoLibrary, @unchecked Sendable {
         var photos: [String: (bytes: Data, day: Int)] = [:]
+        /* Of Live Photos; nil where Photos holds none. */
+        var videos: [String: Data?] = [:]
         var broken: Set<String> = []
         var reads = 0
         var era: String { "library-1" }
@@ -30,10 +32,11 @@ extension OnFakeDrive {
         var tears: (Int) -> Bool = { _ in false }
         var whileRead: () async throws -> Void = {}
         func whole() async -> Bool { true }
-        func mark(of photo: PhotoRef) async -> String? { photos[photo.id] == nil ? nil : "1" }
+        var marks: [String: String] = [:]
+        func mark(of photo: PhotoRef) async -> String? { photos[photo.id] == nil ? nil : marks[photo.id + photo.role] ?? "1" }
         func read(_ photo: PhotoRef, into take: @escaping @Sendable (Data) throws -> Void) async throws {
-            if broken.contains(photo.id) { throw URLError(.notConnectedToInternet) }
-            guard let bytes = photos[photo.id]?.bytes else { throw NoSuchPhoto() }
+            if broken.contains(photo.id + photo.role) { throw URLError(.notConnectedToInternet) }
+            guard let bytes = photo.role == PhotoRef.video ? videos[photo.id] ?? nil : photos[photo.id]?.bytes else { throw NoSuchPhoto() }
             reads += 1
             let torn = tears(reads)
             try await whileRead()
@@ -44,7 +47,8 @@ extension OnFakeDrive {
         func take(_ id: String, _ text: String, _ day: Int) { take(id, Data(text.utf8), day) }
         func listed() -> [PickedPhoto] {
             photos.map { id, its in
-                PickedPhoto(photo: PhotoRef(id: id), name: "\(id).HEIC", mime: "image/heic", size: UInt64(its.bytes.count), modified: Date(timeIntervalSince1970: Double(1_700_000_000 + its.day * 86_400)))
+                PickedPhoto(photo: PhotoRef(id: id), name: "\(id).HEIC", mime: "image/heic", size: UInt64(its.bytes.count), modified: Date(timeIntervalSince1970: Double(1_700_000_000 + its.day * 86_400)),
+                            video: videos[id].map { $0 == nil ? .missing : .beside(mime: "video/quicktime") })
             }
         }
     }
@@ -68,7 +72,7 @@ extension OnFakeDrive {
         var stuck: Set<String> = []
         private(set) var sessions: Set<String> = []
         var whileAsked: () -> Void = {}
-        var whileGiven: () -> Void = {}
+        var whileGiven: () throws -> Void = {}
         var whileSending: () throws -> Void = {}
 
         init(_ api: DriveAPI) { self.api = api }
@@ -79,7 +83,7 @@ extension OnFakeDrive {
             return root.appendingPathComponent(uploadId)
         }
         func carry(_ uploadId: String, in space: String, urls: [Int: String], mobileData: Bool, for session: String) async throws {
-            whileGiven()
+            try whileGiven()
             try Task.checkCancellation()
             lock.withLock {
                 given.append((uploadId, urls))
@@ -130,6 +134,8 @@ extension OnFakeDrive {
         private(set) var vault: Vault!
         private var seq = 100
         var down = false
+        /* It says nothing of what became of a file. */
+        var unasked = false
         private var began = Date(timeIntervalSince1970: 1_800_000_000)
         private lazy var clock = began
         func later(days: Double) { (began, clock) = (clock + days * 86_400, clock + days * 86_400) }
@@ -161,6 +167,7 @@ extension OnFakeDrive {
         private func answer(_ method: String, _ path: [String], _ body: [String: Any]) throws -> (Int, Any)? {
             if down, path.contains("changes") { return (503, ["message": "Down."]) }
             if path.suffix(2) == ["copies", "check"] {
+                if unasked { return (503, ["message": "Down."]) }
                 return (200, ["results": (body["items"] as? [[String: String]] ?? []).map { ["id": $0["id"]!, "state": server.nodes[$0["id"]!] == nil ? "gone" : "there", "placed": true] as [String: Any] }])
             }
             if method == "GET", path.count == 5, path[2] == "versions", path[4] == "url" {
@@ -172,6 +179,11 @@ extension OnFakeDrive {
                 if let id = (one["node"] as? [String: Any])?["id"] as? String { changed(id) }
             }
             return reply
+        }
+        func bury(_ id: String) {
+            server.nodes[id] = nil
+            seq += 1
+            account.feed.bury(id, at: seq)
         }
         func changed(_ id: String) { seq += 1; account.feed.show(id, at: seq) }
 
@@ -214,6 +226,27 @@ extension OnFakeDrive {
             }
             return names.map { String($0.prefix { $0 != "." }) }
         }
+        struct File: Equatable { let name: String, half: PhotoHalf.Part?, pair: String? }
+        /* The same, with what each says of itself as half of a Live Photo. */
+        func files(in folder: String? = nil) async throws -> [File] {
+            let other = try await RotationTests().readyVault(server)
+            await other.adopt(accountKey: account.root)
+            FakeDrive.current = server
+            var files: [File] = []
+            let folder = folder ?? server.a
+            _ = try await other.listChildren(of: folder)
+            for node in server.nodes.values where node.parentId == folder && node.currentVersion != nil && ![server.f, server.g].contains(node.id) {
+                let item = try #require(await other.item(node.id))
+                switch await other.ownPhoto(of: item)?.pair {
+                case .liveStill(let id): files.append(File(name: item.name, half: .picture, pair: id))
+                case .liveVideo(let id): files.append(File(name: item.name, half: .video, pair: id))
+                default: files.append(File(name: item.name, half: nil, pair: nil))
+                }
+            }
+            return files.sorted { ($0.name, $0.pair ?? "") < ($1.name, $1.pair ?? "") }
+        }
+        /* The parts of how many files each request to make files named. */
+        var finished: [Int] { routes.asked.filter { $0.step == "complete-batch" }.map { ($0.body["uploads"] as? [Any])?.count ?? 0 } }
         func share() {
             served.share(server.a, with: account.maya, id: "33333333-0000-4000-8000-000000000001")
             routes.audiences[server.a] = ["person:\(account.maya)"]
@@ -227,7 +260,361 @@ extension OnFakeDrive {
             let list = try await PhotoList.open(for: vault, key: key)
             for one in try list.waiting() { try list.wait(WaitingBackup(upload: one.upload, print: one.print, size: bytes, etags: one.etags)) }
         }
+        func forget(_ row: WaitingBackup) async throws { try await PhotoList.open(for: vault, key: key).waited(row.upload.id) }
+        func rows() throws -> [WaitingBackup] { try mirror().photosWaiting().map { try JSONDecoder().decode(WaitingBackup.self, from: Data($0.record.utf8)) } }
         func mirror() throws -> Mirror { try #require(Mirror(url: file)) }
+    }
+
+    /* A video that names no place, and is no other's by its last bytes. */
+    private static func video(_ text: String) throws -> Data {
+        let end = Data(text.utf8)
+        var size = UInt32(end.count + 8).bigEndian
+        return try Data(contentsOf: Checkout.file("e2e/fixtures/media/clip.mp4")) + Data(bytes: &size, count: 4) + Data("free".utf8) + end
+    }
+
+    /*
+     * Fails if a Live Photo is two photos to a screen, if its files don't know each other or have two names, if the video is a
+     * file before its picture is, or if either goes up again.
+     */
+    @Test func aLivePhotoIsOnePhotoAndTwoFiles() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        // More than one request takes: the pair that would be cut goes in the next.
+        for day in 1 ... 29 {
+            here.gallery.take("\(day)", "photo \(day)", day)
+            if day <= 28 { here.gallery.videos["\(day)"] = try Self.video("\(day)") }
+        }
+        nonisolated(unsafe) var early = 0
+        here.routes.instead = { step, body in
+            guard step == "complete-batch" else { return nil }
+            let ids = Set((body["uploads"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String })
+            let rows = (try? here.rows()) ?? []
+            early += rows.count { $0.half == .video && ids.contains($0.upload.id) && ($0.other != nil || rows.contains { [other = $0.upload.id] in $0.other == other }) }
+            return nil
+        }
+        let ran = try await here.run()
+        #expect(ran.ends == .through && ran.withoutVideo == 0)
+        #expect(ran.standing(.inHushOS) == Set((1 ... 29).map(String.init)) && ran.photos.count == 29)
+        #expect(early == 0, "a video becomes a file before its picture")
+        let files = try await here.files()
+        #expect(files.count == 57 && files.count { $0.half == nil } == 1)
+        for day in 1 ... 28 {
+            let its = files.filter { $0.name.hasPrefix("\(day).") }
+            #expect(its.map(\.name) == ["\(day).HEIC", "\(day).mov"] && its.map(\.half) == [.picture, .video])
+            #expect(its.first?.pair == its.last?.pair)
+        }
+        #expect(Set(files.compactMap(\.pair)).count == 28)
+        try await here.launch()
+        #expect(try await here.run().standing(.inHushOS).count == 29)
+        #expect(here.system.sent == 57 && here.server.begins.count == 57)
+    }
+
+    /*
+     * One half can't be read, has changed, is refused, or is too large. Fails if the other goes up without it, holds room at the
+     * server, or if the photo is said to be backed up; and if both don't go once nothing is in the way.
+     */
+    @Test(arguments: ["unread picture", "unread video", "gone video", "changed video", "refused picture", "refused video", "ungiven video"])
+    func neitherHalfGoesUpAlone(_ why: String) async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.take("1", "a photo", 1)
+        here.gallery.videos["1"] = try Self.video("1")
+        nonisolated(unsafe) var fails = true
+        switch why {
+        case "unread picture": here.gallery.broken = ["1"]
+        case "unread video": here.gallery.broken = ["1video"]
+        case "gone video": here.gallery.whileRead = { if fails { here.gallery.videos["1"] = .some(nil) } }
+        // Two readings are of the look, then two of the copies.
+        case "changed video": here.gallery.whileRead = { if fails, here.gallery.reads % 4 == 3 { here.gallery.videos["1"] = try Self.video("\(here.gallery.reads)") } }
+        case "ungiven video":
+            nonisolated(unsafe) var given = 0
+            here.system.whileGiven = {
+                given += 1
+                if fails, given % 2 == 0 { throw CocoaError(.fileWriteOutOfSpace) }
+            }
+        default:
+            nonisolated(unsafe) var asked = 0
+            here.routes.refuses = { _ in
+                asked += 1
+                return fails && asked % 2 == (why == "refused picture" ? 1 : 0) ? "full" : nil
+            }
+        }
+        let gallery = here.gallery.listed()
+        let ran = try await here.made().run { gallery }
+        #expect(ran?.photos.values.contains(.inHushOS) == false)
+        #expect(try await here.files().isEmpty)
+        #expect(here.routes.held.isEmpty, "room nobody uses")
+        #expect(try here.rows().isEmpty)
+        (fails, here.gallery.broken) = (false, [])
+        here.gallery.videos["1"] = try Self.video("1")
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        #expect(try await here.files().map(\.name) == ["1.HEIC", "1.mov"])
+    }
+
+    /* iOS gives up on one half. Fails if the other becomes a file, or if the photo is left out for good. */
+    @Test(arguments: [1, 2]) func whatIOSLosesOfAPairGoesWhole(_ lost: Int) async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.take("1", "a photo", 1)
+        here.gallery.videos["1"] = try Self.video("1")
+        here.system.losesOnly = [lost]
+        nonisolated(unsafe) var before = 0
+        #expect(try await here.run(rest: {
+            try await here.system.goesOn(1)
+            if here.system.sent <= 2 { before += here.finished.count }
+        }).standing(.inHushOS) == ["1"])
+        #expect(before == 0)
+        #expect(here.routes.held.isEmpty && here.system.sent >= 3)
+        #expect(Set(try await here.files().map(\.pair)).count == 1)
+        #expect(try await here.files().count == 2)
+    }
+
+    /* iOS takes no video, or loses each. Fails if a picture holds room at the server that nobody uses, or its parts stay on the phone. */
+    @Test(arguments: [false, true]) func aVideoThatNeverGoesHoldsNoRoom(_ loses: Bool) async throws {
+        let here = try await Here()
+        defer { here.done() }
+        for day in 1 ... 4 {
+            here.gallery.take("\(day)", "photo \(day)", day)
+            here.gallery.videos["\(day)"] = try Self.video("\(day)")
+        }
+        nonisolated(unsafe) var given = 0
+        if loses { here.system.losesOnly = Set((1 ... 20).map { $0 * 2 }) } else {
+            here.system.whileGiven = {
+                given += 1
+                if given % 2 == 0 { throw CocoaError(.fileWriteOutOfSpace) }
+            }
+        }
+        let ran = try await here.run()
+        // What it sent of the others says that the store is well: each photo has its two tries.
+        #expect(ran.ends == (loses ? .through : .stopped(.later)) && ran.standing(.waits).count == 4)
+        #expect(try here.routes.held.isEmpty && here.rows().isEmpty)
+        try await here.launch()
+        (here.system.losesOnly, here.system.whileGiven) = ([], {})
+        #expect(try await here.run().standing(.inHushOS).count == 4)
+        #expect(here.routes.held.isEmpty)
+    }
+
+    /*
+     * The app is closed while it lets go of a pair: one row is gone, the other isn't. Fails if the one that is left goes up alone,
+     * or keeps its photo out for good.
+     */
+    @Test(arguments: [PhotoHalf.Part.picture, .video]) func whatIsLeftOfAPairIsLetGoOf(_ gone: PhotoHalf.Part) async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.take("1", "a photo", 1)
+        here.gallery.videos["1"] = try Self.video("1")
+        await #expect(throws: CancellationError.self) { try await here.run(rest: { throw CancellationError() }) }
+        try await here.system.goesOn()
+        try await here.forget(try #require(try here.rows().first { $0.half == gone }))
+        try await here.launch()
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        let files = try await here.files()
+        #expect(files.map(\.half) == [.picture, .video] && files.first?.pair == files.last?.pair)
+        #expect(try here.rows().isEmpty)
+    }
+
+    /* Both halves were changed, and the new video can't be read now. Fails if the new picture goes up beside the old video. */
+    @Test(arguments: [false, true]) func anEditedPairWaitsForBoth(_ gone: Bool) async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.take("1", "a photo", 1)
+        here.gallery.videos["1"] = try Self.video("1")
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        here.gallery.take("1", "an edit", 1)
+        here.gallery.marks = ["1": "2", "1video": "2"]
+        if gone { here.gallery.videos["1"] = .some(nil) } else { here.gallery.broken = ["1video"] }
+        let photo = PickedPhoto(photo: PhotoRef(id: "1"), name: "1.HEIC", mime: "image/heic", size: nil, modified: nil, video: .beside(mime: "video/quicktime"))
+        let ran = try await here.made().run { [photo] }
+        #expect(ran?.photos == [PhotoRef(id: "1"): .waits] && here.system.sent == 2)
+        here.gallery.broken = []
+        here.gallery.videos["1"] = try Self.video("2")
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        #expect(try await here.files().count == 4 && here.system.sent == 4)
+    }
+
+    /*
+     * The app is closed while iOS sends: with only the picture sent, and then with the picture a file and the video not yet one.
+     * Fails if the picture shows without its video there, if either is sent twice, or if the video is lost.
+     */
+    @Test func aPairIsFinishedOverManyStarts() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.take("1", "a photo", 1)
+        here.gallery.videos["1"] = try Self.video("1")
+        await #expect(throws: CancellationError.self) { try await here.run(rest: { throw CancellationError() }) }
+        try await here.system.goesOn(1)
+        try await here.launch()
+        await #expect(throws: CancellationError.self) { try await here.run(rest: { throw CancellationError() }) }
+        #expect(here.finished.isEmpty)
+        try await here.system.goesOn(1)
+        try await here.launch()
+        here.routes.instead = { step, _ in step == "complete-batch" && here.finished.count > 1 ? (503, ["message": "Down."]) : nil }
+        #expect(try await here.run().standing(.inHushOS).isEmpty)
+        #expect(try await here.files().map(\.half) == [.picture])
+        here.routes.instead = { _, _ in nil }
+        try await here.launch()
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        #expect(try await here.files().map(\.half) == [.picture, .video])
+        #expect(here.system.sent == 2 && here.server.begins.count == 2)
+        #expect(try here.rows().isEmpty)
+    }
+
+    /* The app is closed before iOS has the video. Fails if the picture it has goes on alone. */
+    @Test func aPairIOSHasHalfOfGoesFromItsBeginning() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.take("1", "a photo", 1)
+        here.gallery.videos["1"] = try Self.video("1")
+        let ran = Task { try await here.run() }
+        nonisolated(unsafe) var given = 0
+        here.system.whileGiven = {
+            given += 1
+            if given == 2 { ran.cancel() }
+        }
+        await #expect(throws: CancellationError.self) { try await ran.value }
+        here.system.whileGiven = {}
+        try await here.system.goesOn()
+        try await here.launch()
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        #expect(here.finished == [1, 1] && here.routes.held.isEmpty)
+        #expect(try await here.files().map(\.half) == [.picture, .video])
+    }
+
+    /* The server refuses the picture as both are finished. Fails if its video becomes a file: a clip nobody knows the photo of. */
+    @Test(arguments: ["unavailable", "invalid"]) func aVideoWaitsForItsPicture(_ code: String) async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.take("1", "a photo", 1)
+        here.gallery.videos["1"] = try Self.video("1")
+        nonisolated(unsafe) var fails = true
+        here.routes.refuses = { id in
+            guard fails, let row = try? here.rows().first(where: { $0.upload.id == id }) else { return nil }
+            return row.half == .picture ? code : nil
+        }
+        #expect(try await here.run().standing(.inHushOS).isEmpty)
+        #expect(try await here.files().isEmpty)
+        // One that the store fails for now waits whole at the server, and both with it. One it refuses is let go of, and both with it.
+        #expect(here.routes.held.count == (code == "invalid" ? 0 : 2))
+        #expect(try here.rows().count == here.routes.held.count)
+        fails = false
+        try await here.launch()
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        #expect(try await here.files().map(\.half) == [.picture, .video])
+        #expect(here.routes.held.isEmpty)
+    }
+
+    /* The folder's keys change as the picture is to become a file. Fails if the two lose each other, or if a byte goes twice. */
+    @Test func aPairStaysOneUnderNewKeys() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.take("1", "a photo", 1)
+        here.gallery.videos["1"] = try Self.video("1")
+        nonisolated(unsafe) var changed = false
+        here.routes.instead = { step, _ in
+            if step == "complete-batch", !changed {
+                changed = true
+                #expect(throws: Never.self) { try here.server.rekeyHeld(here.server.a) }
+                here.changed(here.server.a)
+            }
+            return nil
+        }
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        let files = try await here.files()
+        #expect(files.map(\.half) == [.picture, .video] && files.first?.pair == files.last?.pair)
+        #expect(here.system.sent == 2 && here.routes.count("attach-batch") >= 2)
+    }
+
+    /*
+     * HushOS has one half already: a picture that came from elsewhere, and a video whose picture was edited since. Fails if its
+     * bytes go up a second time, if the other half is left out, or if it doesn't take the number of the one that is there.
+     */
+    @Test func aHalfWhoseOtherIsThereGoesWithItsNumber() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.take("1", "a photo", 1)
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        here.gallery.videos["1"] = try Self.video("1")
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        #expect(try await here.files().map(\.name) == ["1.HEIC", "1.mov"])
+        #expect(here.system.sent == 2)
+        let pair = try #require(try await here.files().last?.pair)
+        here.gallery.take("1", "an edit", 1)
+        here.gallery.marks["1"] = "2"
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        let files = try await here.files()
+        #expect(files.count == 3 && here.system.sent == 3)
+        #expect(files.filter { $0.pair == pair }.map(\.half) == [.picture, .video])
+    }
+
+    /* The other half lies in another folder. Fails if a file takes that one's number, which pairs files of one folder only. */
+    @Test func aNumberIsOfOneFolder() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        let other = BackupPlace(space: here.server.workspace, folder: here.server.b), place = here.place
+        #expect(try await here.vault.chooseBackup(name: "Phone") { $0 = [place, other] } == .saved)
+        here.gallery.take("1", "a photo", 1)
+        here.gallery.videos["1"] = try Self.video("1")
+        #expect(try await here.run(at: other).standing(.inHushOS) == ["1"])
+        here.gallery.take("1", "an edit", 1)
+        here.gallery.marks["1"] = "2"
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        let (before, now) = (try await here.files(in: here.server.b), try await here.files())
+        #expect(before.count == 2 && now.map(\.half) == [.picture] && here.system.sent == 3)
+        #expect(now.first?.pair != before.first?.pair)
+    }
+
+    /* The person deleted a Live Photo in HushOS, and then its video changed on the phone. Fails if that video comes up without its picture. */
+    @Test func aVideoDoesNotComeBackWithoutItsPicture() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.take("1", "a photo", 1)
+        here.gallery.videos["1"] = try Self.video("1")
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        for id in here.server.nodes.values.filter({ $0.parentId == here.server.a && $0.currentVersion != nil }).map(\.id) { here.bury(id) }
+        (here.gallery.videos["1"], here.gallery.marks["1video"]) = (try Self.video("2"), "2")
+        // Nobody says yet what became of the picture.
+        here.unasked = true
+        #expect(try await here.run().standing(.waits) == ["1"])
+        here.unasked = false
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        #expect(here.system.sent == 2)
+        // A new picture is a new photo. The video she threw away doesn't come with it.
+        (here.gallery.videos["1"], here.gallery.marks["1video"]) = (try Self.video("1"), "1")
+        here.gallery.take("1", "an edit", 1)
+        here.gallery.marks["1"] = "2"
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        #expect(try await here.files().map(\.half) == [nil] && here.system.sent == 3)
+    }
+
+    /* Fails if a picture whose place was taken out goes up beside a video that still names it, or if that is called backed up. */
+    @Test(arguments: [false, true]) func aVideoNeverBringsBackThePlace(_ thereBefore: Bool) async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.take("1", try Data(contentsOf: Checkout.file("e2e/fixtures/images/plain.jpg")), 1)
+        if thereBefore { #expect(try await here.run().standing(.inHushOS) == ["1"]) }
+        here.gallery.videos["1"] = try Data(contentsOf: Checkout.file("e2e/fixtures/media/clip.mov"))
+        #expect(try await here.run().standing(.waits) == ["1"])
+        #expect(try await here.files().count == (thereBefore ? 1 : 0) && here.routes.held.isEmpty)
+        here.gallery.take("1", try Data(contentsOf: Checkout.file("e2e/fixtures/images/edit/details/camera.jpg")), 1)
+        here.gallery.marks["1"] = "2"
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        #expect(try await here.files().suffix(2).map(\.half) == [.picture, .video])
+    }
+
+    /* Photos itself has no video of it. Fails if the picture waits for one for ever, or if the person isn't told, or told again each day. */
+    @Test func aLivePhotoWithoutAVideoGoesAsAPictureAndIsCounted() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        for day in 1 ... 3 { here.gallery.take("\(day)", "photo \(day)", day) }
+        here.gallery.videos["1"] = .some(nil)
+        // Sent by a run that the app's end cut off: the next one counts it.
+        here.gallery.videos["2"] = .some(nil)
+        await #expect(throws: CancellationError.self) { try await here.run(rest: { throw CancellationError() }) }
+        try await here.launch()
+        let ran = try await here.run()
+        #expect(ran.standing(.inHushOS) == ["1", "2", "3"] && ran.withoutVideo == 2)
+        #expect(try await here.files().map(\.half) == [nil, nil, nil])
+        #expect(try await here.run().withoutVideo == 0)
     }
 
     /* Fails if a photo is left out, if the oldest go first, or if the next run reads or sends what is there already. */

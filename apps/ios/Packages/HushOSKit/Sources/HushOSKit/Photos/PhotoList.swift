@@ -37,6 +37,10 @@ struct ListedPhoto: Equatable {
  * file or is let go of. `print`: of its bytes, under this phone's key; it isn't sent again while it waits. `size`: what it takes
  * on the phone until it is sent. `etags`: once every byte is at the server. `left`: let go of, and the server hasn't said so
  * yet. Nothing finishes it any more, whatever the person chooses since.
+ *
+ * `half`: which one of a Live Photo it is. `other`: the upload of its other half, for as long as they wait for each other: the
+ * picture until it is a file, the video until the picture is one. A row whose other one isn't here any more is let go of. None
+ * where HushOS had the other half already. `noVideo`: a Live Photo that goes without one, since Photos holds none of it.
  */
 struct WaitingBackup: Codable, Sendable {
     var upload: BackupUpload
@@ -44,6 +48,9 @@ struct WaitingBackup: Codable, Sendable {
     let size: UInt64
     var etags: [String]? = nil
     var left: Bool? = nil
+    var half: PhotoHalf.Part? = nil
+    var other: String? = nil
+    var noVideo: Bool? = nil
 
     var sent: BackupSent? { etags.map { BackupSent(upload: upload, etags: $0) } }
 }

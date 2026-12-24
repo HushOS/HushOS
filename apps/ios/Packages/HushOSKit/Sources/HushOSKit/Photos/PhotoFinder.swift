@@ -39,6 +39,12 @@ public struct PhotoGoing: Sendable, Equatable {
     let era: String
 }
 
+/* What became of a photo that is settled. */
+enum PhotoKept: Equatable, Sendable {
+    case thrownAway
+    case there(pair: String?)
+}
+
 /*
  * What a place has in HushOS. `shut`: what is there and says nothing of its contents here, so that it may be any photo of its
  * length; nil for one that doesn't even say what it is.
@@ -358,6 +364,26 @@ public actor PhotoFinder {
         }
     }
 
+    /*
+     * Of each of these, which a look settled: whether the person still has it in HushOS, and its number if it is half of a Live
+     * Photo that lies in the very folder the other half goes to, since a number pairs files of one folder only. One the server
+     * said nothing of is left out.
+     */
+    func kept(_ photos: [PhotoRef]) async throws -> [PhotoRef: PhotoKept] {
+        let copies = Dictionary(try photos.compactMap { photo in try mirror.photo(photo, at: place).map { (photo, $0.copy) } }) { first, _ in first }
+        let said = try await answers(Set(copies.values))
+        var kept: [PhotoRef: PhotoKept] = [:]
+        for (photo, copy) in copies {
+            switch said[copy]?.state {
+            case nil: break
+            // Out of a folder others can open somebody else may have taken it. It isn't sent again either.
+            case "trashed", "gone": kept[photo] = .thrownAway
+            default: kept[photo] = .there(pair: await vault.photoPair(copy, in: place))
+            }
+        }
+        return kept
+    }
+
     /* `going` is in HushOS as `copy`, with the very bytes that have its fingerprint. */
     public func landed(_ going: PhotoGoing, as copy: PhotoCopy) throws {
         try mirror.changePhoto(going.photo, at: place, era: going.era, gate: list.gate) { row in inHushOS(going.compared, row, copy) }
@@ -635,6 +661,15 @@ extension Vault {
             above = trustedRow(NodeRef(workspaceId: place.space, nodeId: at))?.node.parentId?.lowercased()
         }
         return PhotoStands(inFolder: inFolder, sameVersion: file.photoCopy?.versionId == copy.versionId, ownVersion: isOwnVersion(file.node))
+    }
+
+    /* The number this account gave the file as half of a Live Photo, if it is in that folder itself. */
+    func photoPair(_ copy: PhotoCopy, in place: PhotoTarget) -> String? {
+        guard let file = trustedRow(NodeRef(workspaceId: place.space, nodeId: copy.id)), file.node.parentId?.lowercased() == place.folder else { return nil }
+        return switch ownPhoto(of: file)?.pair {
+        case .liveStill(let id), .liveVideo(let id): id
+        default: nil
+        }
     }
 
     /* The session is over, or the server asks for a newer app: no look gets further, and the person has to hear of it. */

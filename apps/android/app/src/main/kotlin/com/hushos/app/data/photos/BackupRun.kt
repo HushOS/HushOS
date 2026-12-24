@@ -67,8 +67,8 @@ class BackupRan(val ends: BackupEnds, val photos: Map<PhotoRef, BackupStands>, v
  * One run of photo backup to one folder (docs/photos-design.md 3), from finding what isn't there to the last photo that landed.
  * It blocks its thread, for hours at a first backup.
  *
- * Nothing starts it yet, and nothing may before both halves of a Live Photo go together: here they are two photos that know
- * nothing of each other.
+ * Nothing starts it yet. Every photo is one file here: a motion photo has its video inside. A Live Photo is the iPhone's
+ * (BackupRun.swift).
  *
  * Whether photos may go up, and still to this folder, is asked before each batch begins and again before it is finished. The
  * newest go first; what has to be read from HushOS to be compared goes a few files at a time between them, and the rest of it

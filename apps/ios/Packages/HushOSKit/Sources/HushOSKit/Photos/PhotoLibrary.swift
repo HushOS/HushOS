@@ -7,6 +7,8 @@ import Foundation
 
 /* One file of a photo, by the library's id: `role` tells its files apart where it has several (a Live Photo's video beside its picture). */
 public struct PhotoRef: Hashable, Sendable {
+    /* The role of a Live Photo's video; its picture has none, as any photo. */
+    public static let video = "video"
     public let id: String
     public let role: String
     public init(id: String, role: String = "") {
@@ -30,15 +32,30 @@ public protocol PhotoLibrary: Sendable {
     func read(_ photo: PhotoRef, into take: @escaping @Sendable (Data) throws -> Void) async throws
 }
 
-/* A photo as the library lists it. `modified`: what its file is dated in HushOS, and the newest goes up first. */
+/* The video of a Live Photo, as the library has it. `missing`: Photos says it is one and holds no video of it. */
+public enum PickedVideo: Equatable, Sendable {
+    /* Read as the same photo in the role `PhotoRef.video`. */
+    case beside(mime: String?)
+    case missing
+}
+
+/*
+ * A photo as the library lists it, a Live Photo as one of them. `modified`: what its file is dated in HushOS, and the newest
+ * goes up first. `video`: nil for a photo that is no Live Photo.
+ */
 public struct PickedPhoto: Sendable {
     public let photo: PhotoRef
     public let name: String
     public let mime: String?
     public let size: UInt64?
     public let modified: Date?
-    public init(photo: PhotoRef, name: String, mime: String?, size: UInt64?, modified: Date?) {
-        (self.photo, self.name, self.mime, self.size, self.modified) = (photo, name, mime, size, modified)
+    public let video: PickedVideo?
+    public init(photo: PhotoRef, name: String, mime: String?, size: UInt64?, modified: Date?, video: PickedVideo? = nil) {
+        (self.photo, self.name, self.mime, self.size, self.modified, self.video) = (photo, name, mime, size, modified, video)
+    }
+    /* Its files: one, or both halves of a Live Photo, the picture first. */
+    var files: [PhotoRef] {
+        if case .beside = video { [photo, PhotoRef(id: photo.id, role: PhotoRef.video)] } else { [photo] }
     }
 }
 
