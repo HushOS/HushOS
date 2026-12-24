@@ -61,7 +61,10 @@ struct BackupSent: Codable, Sendable, Equatable {
 
 enum BackupEnd: Equatable, Sendable {
     case landed(PhotoCopy)
-    /* `kept`: it waits at the server whole, and `finishBackup` is asked again once `why` is over. Else it is let go of. */
+    /*
+     * `kept`: it waits at the server whole, and `finishBackup` is asked again once `why` is over. Else it was let go of, and goes
+     * from its beginning if it goes at all.
+     */
     case stopped(BackupRefused)
 }
 
@@ -96,9 +99,8 @@ extension Vault {
                 let why = try stopsAll(error)
                 return begun.map { $0 ?? .stopped(why) }
             } catch {
-                // Nobody hears of these. In a task of its own: this one may be cancelled.
-                let nobodys = begun.compactMap { if case .ready(let ready)? = $0 { ready.upload } else { nil } }
-                await Task { for upload in nobodys { await dropBackup(upload) } }.value
+                // Nobody hears of these.
+                for case .ready(let nobodys)? in begun { await dropBackup(nobodys.upload) }
                 throw error
             }
         }
@@ -240,10 +242,14 @@ extension Vault {
         }
     }
 
-    /* Lets go of one, at any time before it lands. */
-    func dropBackup(_ upload: BackupUpload) async {
-        await api.abortUpload(uploadId: upload.id, workspaceId: upload.space)
+    /*
+     * Lets go of one, at any time before it lands, and answers whether it is: with no answer it may still hold room, so it stays
+     * on the caller's list and is let go of again. In a task of its own: the caller's may be cancelled, and is the reason then.
+     */
+    @discardableResult
+    func dropBackup(_ upload: BackupUpload) async -> Bool {
         if isFamilyWorkspace(upload.space) { areaLedger.forgetNodeKey(workspaceId: upload.space, nodeId: upload.nodeId) }
+        return await Task { [api] in !(await api.abortUploadFate(uploadId: upload.id, workspaceId: upload.space, certain: true)).unsettled }.value
     }
 
     /*
@@ -263,7 +269,10 @@ extension Vault {
             var came = try await finishSome(some, digest: digest)
             let held = some.indices.filter { if case .stopped(let refused) = came[$0] { refused.why == .newKeys } else { false } }
             if !held.isEmpty { for (at, end) in zip(held, try await rekeySome(held.map { some[$0] }, digest: digest, keep: keep)) { came[at] = end } }
-            for case (let photo, .stopped(let refused)) in zip(some, came) where !refused.kept { await dropBackup(photo.upload) }
+            // One the server didn't let go of stays with the caller: it is refused and let go of again the next time.
+            for at in some.indices {
+                if case .stopped(let refused) = came[at], !refused.kept, await !dropBackup(some[at].upload) { came[at] = .stopped(BackupRefused(why: refused.why, kept: true)) }
+            }
             ends += came
         }
         return ends
@@ -291,10 +300,19 @@ extension Vault {
     private func ended(_ upload: BackupUpload, _ answer: UploadSaid, refused: (String, Bool) -> BackupRefused) -> BackupEnd {
         switch answer {
         case .refused(let code, let conflicted): .stopped(refused(code, conflicted))
-        // It names the file made here, or it says nothing of this one.
-        case .landed(let node) where node.map { $0.id.lowercased() == upload.nodeId.lowercased() && $0.workspaceId.lowercased() == upload.space } ?? true: .landed(upload.copy)
+        case .landed(let node, let published) where Self.isThere(upload, node, published): .landed(upload.copy)
         default: .stopped(BackupRefused(why: .later, kept: true))
         }
+    }
+
+    /*
+     * Whether the server's word is about this photo: it names the file made here. One made just now is there, with these bytes;
+     * one that was made before may have been changed or deleted since.
+     */
+    private static func isThere(_ upload: BackupUpload, _ node: NodeView?, _ published: Bool) -> Bool {
+        guard let node else { return !published }
+        return node.id.lowercased() == upload.nodeId.lowercased() && node.workspaceId.lowercased() == upload.space
+            && (!published || node.currentVersion?.id.lowercased() == upload.versionId.lowercased())
     }
 
     /* Of the photos the server holds for new keys: each as a new file in its folder as that is now, of the bytes that are there. */

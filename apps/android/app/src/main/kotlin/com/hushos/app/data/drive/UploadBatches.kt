@@ -1,14 +1,18 @@
 package com.hushos.app.data.drive
 
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 /* What the server said of one file of a batch (packages/drive/src/api.ts, UploadBegunView, UploadLandedView, UploadRefusedView). */
 internal sealed interface UploadSaid {
     /* It takes parts now, or it was begun before and is past that (`open` false). */
     data class Begun(val upload: UploadBegun, val open: Boolean) : UploadSaid
-    /* It is a file. `node` is null for one that went for good since. */
-    data class Landed(val node: NodeView?) : UploadSaid
+    /*
+     * It is a file: this very request made it so (`published`), or an earlier one did, and it may have changed since. `node` is
+     * null for one that went for good since.
+     */
+    data class Landed(val node: NodeView?, val published: Boolean) : UploadSaid
     /* `conflicted`: the upload is held for new keys. */
     data class Refused(val code: String, val conflicted: Boolean) : UploadSaid
     /* No answer to what was asked: a word this app doesn't know, or one about another file. Nothing is taken from it. */
@@ -45,8 +49,15 @@ internal fun DriveApi.attachUploads(workspaceId: String, audience: String, uploa
         JSONArray(uploads.map { (id, attach) -> JSONObject().put("id", id).put("audience", audience).put("attach", attach) }))),
         uploads.map { it.first }, "completed", ::landed)
 
-private fun landed(at: Int, said: JSONObject): UploadSaid =
-    if (said.has("node")) UploadSaid.Landed(said.optJSONObject("node")?.let(NodeView::from)) else UploadSaid.Unclear
+/* Only a file that can be read, or `null` in so many words. Anything else in its place says nothing of the file. */
+private fun landed(at: Int, said: JSONObject): UploadSaid {
+    val published = said.opt("published") as? Boolean ?: return UploadSaid.Unclear
+    return when (val node = said.opt("node")) {
+        JSONObject.NULL -> UploadSaid.Landed(null, published)
+        is JSONObject -> try { UploadSaid.Landed(NodeView.from(node), published) } catch (_: JSONException) { UploadSaid.Unclear }
+        else -> UploadSaid.Unclear
+    }
+}
 
 /* One for each that was asked, in its place, or it is no answer: a file's would be taken for another's. `word`: the one good status. */
 private fun DriveApi.answers(reply: JSONObject, ids: List<String>, word: String, good: (Int, JSONObject) -> UploadSaid): List<UploadSaid> {

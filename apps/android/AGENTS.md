@@ -918,7 +918,7 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
     - A 409 "finishing", a 5xx or no answer leave the record.
 - Only `Reservations.settled` removes a record.
     - A failure, a key-change look, `endFamily`, a job's own removal, a cancel, a sweep and a process dying all leave it.
-- A backup photo whose bytes are all sent goes from the ledger to the photos' own list (`PhotoList.wait`, `photos_waiting`), written first. `settleAll` asks that list before it lets go of anything, and lets go of nothing where it can't be read.
+- A backup photo whose bytes are all sent goes from the ledger to the photos' own list (`PhotoList.wait`, `photos_waiting`), written first. `settleAll` asks that list before it lets go of anything, and lets go of nothing where it can't be read. One that is let go of after all is back in the ledger before it leaves that list (`dropBackup`).
     - A row holds the photo's own key and name, sealed for this account (`waitingPhotoSeal`). One whose folder's keys changed is given new ones from that (`attach-batch`), as a new file of the same version and bytes, whose id is on the list before the server is asked.
 - AccountStore wipes the ledger only with the account (`Reservations.wipe`, under the ledger's lock).
     - The wipe moves the ledger's generation: a vault made before it adds nothing after.

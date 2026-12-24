@@ -5,8 +5,11 @@ import HushOSCore
 enum UploadSaid: Sendable {
     /* It takes parts now, or it was begun before and is past that (`open` false). */
     case begun(id: String, urls: [Int: String], expiresAt: Date?, open: Bool)
-    /* It is a file. No node for one that went for good since. */
-    case landed(NodeView?)
+    /*
+     * It is a file: this very request made it so (`published`), or an earlier one did, and it may have changed since. No node
+     * for one that went for good since.
+     */
+    case landed(NodeView?, published: Bool)
     /* `conflicted`: the upload is held for new keys. */
     case refused(code: String, conflicted: Bool)
     /* No answer to what was asked: a word this app doesn't know, or one about another file. Nothing is taken from it. */
@@ -32,20 +35,23 @@ extension DriveAPI {
         let code: String?
         let data: Data?
         let node: NodeView?
-        /* Whether it says anything of the file: `null` is one that is gone, and no word at all is no answer. */
+        /* Whether it says anything of the file: one that can be read, or `null` in so many words for one that is gone. */
         let saysNode: Bool
+        let published: Bool?
         let upload: UploadView?
         let parts: [PartUrl]?
 
-        private enum Key: CodingKey { case id, status, code, data, node, upload, parts }
+        private enum Key: CodingKey { case id, status, code, data, node, published, upload, parts }
         init(from decoder: any Decoder) throws {
             let said = try decoder.container(keyedBy: Key.self)
             id = try said.decode(String.self, forKey: .id)
             status = try said.decode(String.self, forKey: .status)
             code = try said.decodeIfPresent(String.self, forKey: .code)
             data = try said.decodeIfPresent(Data.self, forKey: .data)
-            node = try said.decodeIfPresent(NodeView.self, forKey: .node)
-            saysNode = said.contains(.node)
+            // One that can't be read says nothing of its own file, and nothing against the others' of the batch.
+            node = try? said.decode(NodeView.self, forKey: .node)
+            saysNode = node != nil || (try? said.decodeNil(forKey: .node)) == true
+            published = try? said.decode(Bool.self, forKey: .published)
             upload = try said.decodeIfPresent(UploadView.self, forKey: .upload)
             parts = try said.decodeIfPresent([PartUrl].self, forKey: .parts)
         }
@@ -73,13 +79,16 @@ extension DriveAPI {
         return try await answers(try mutationPublic("/uploads/complete-batch", body: body), uploads.map(\.id), "completed", good: Self.landed)
     }
 
+    private static func landed(_ at: Int, _ answer: Answer) -> UploadSaid {
+        guard answer.saysNode, let published = answer.published else { return .unclear }
+        return .landed(answer.node, published: published)
+    }
+
     /* New keys, and what makes a file of it, by the upload held for them (`UploadSaid.refused`, `conflicted`). */
     func attachBatchRequest(workspaceId: String, audience: String, uploads: [(id: String, attach: [String: Any])]) throws -> URLRequest {
         try mutationPublic("/uploads/attach-batch", body: ["workspaceId": workspaceId, "uploads": uploads.map { ["id": $0.id, "audience": audience, "attach": $0.attach] as [String: Any] }])
     }
     func attachUploads(_ request: URLRequest, _ ids: [String]) async throws -> [UploadSaid] { try await answers(request, ids, "completed", good: Self.landed) }
-
-    private static func landed(_ at: Int, _ answer: Answer) -> UploadSaid { answer.saysNode ? .landed(answer.node) : .unclear }
 
     /* One for each that was asked, in its place, or it is no answer: a file's would be taken for another's. `word`: the one good status. */
     private func answers(_ request: URLRequest, _ ids: [String], _ word: String, good: (Int, Answer) -> UploadSaid) async throws -> [UploadSaid] {

@@ -48,6 +48,7 @@ import com.hushos.core.uploadAudienceDigest
 import com.hushos.core.versionSeal
 import com.hushos.core.waitingPhotoOpen
 import com.hushos.core.waitingPhotoSeal
+import java.io.IOException
 import java.time.Instant
 import org.json.JSONArray
 import org.json.JSONObject
@@ -272,15 +273,31 @@ private fun Vault.waitingPhotos() = PhotoList(context, mirror, api.session.userI
 internal fun Vault.keptBackups(): List<BackupSent> = waitingPhotos().waiting()
 
 internal fun Vault.dropBackup(photo: BackupBegun.Ready) = letGo(photo.upload.uploadId, photo.space, photo.copy)
-/* One that was kept, for good: the person chose another folder, or it goes from its beginning. */
+/*
+ * One that was kept, for good: the person chose another folder, or it goes from its beginning. It is back on the record of uploads
+ * to let go of before it leaves the photos' list, so that the next start asks again when no answer came to this. Where the disk
+ * refuses that, it stays on the list until an answer comes.
+ */
 internal fun Vault.dropBackup(photo: BackupSent) {
-    letGo(photo.uploadId, photo.space, photo.copy)
-    waitingPhotos().waited(photo.uploadId)
+    val back = try {
+        val now = Reservations.now()
+        Reservations.reserved(context, photo.uploadId, photo.space, "", now, now + KEPT_MS, ledgerGeneration)
+        true
+    } catch (ended: SessionEnded) {
+        throw ended
+    } catch (_: IOException) {
+        false
+    }
+    if (letGo(photo.uploadId, photo.space, photo.copy) || back) waitingPhotos().waited(photo.uploadId)
 }
 
-private fun Vault.letGo(uploadId: String, ws: String, copy: Copy) {
+/* How long the server keeps one it refused (packages/db/src/drive.ts KEPT_UPLOAD_HOURS), and none is open for longer. */
+private const val KEPT_MS = 72 * 60 * 60 * 1000L
+
+/* Whether the server's answer settled it. */
+private fun Vault.letGo(uploadId: String, ws: String, copy: Copy): Boolean {
     try {
-        abortReserved(uploadId, ws)
+        return abortReserved(uploadId, ws)
     } finally {
         Reservations.idle(uploadId)
         if (isFamilyWorkspace(ws)) areaLedger.forgetNodeKey(ws, copy.id)
@@ -350,8 +367,7 @@ private fun Vault.rekeySome(photos: List<BackupSent>, digest: String, list: Phot
 /* What the server's answer makes of one whose bytes are all there. */
 private fun ended(photo: BackupSent, answer: UploadSaid, refused: (String, Boolean) -> BackupRefused): BackupEnd = when {
     answer is UploadSaid.Refused -> BackupEnd.Stopped(refused(answer.code, answer.conflicted))
-    // It names the file made here, or it says nothing of this one.
-    answer is UploadSaid.Landed && answer.node.let { it == null || it.id.equals(photo.copy.id, ignoreCase = true) && it.workspaceId.equals(photo.space, ignoreCase = true) } -> BackupEnd.Landed(photo.copy)
+    answer is UploadSaid.Landed && isThere(photo, answer) -> BackupEnd.Landed(photo.copy)
     else -> BackupEnd.Stopped(BackupRefused(BackupStop.LATER, true))
 }
 
@@ -366,6 +382,16 @@ private fun Vault.finishSome(photos: List<BackupSent>, digest: String): List<Bac
     // Every byte is there, so none is given up for an answer that didn't come, or for a drive that can't be written to now.
     val why = stopsAll(error)
     photos.map { BackupEnd.Stopped(BackupRefused(why, kept = why != BackupStop.FOLDER_GONE)) }
+}
+
+/*
+ * Whether the server's word is about this photo: it names the file made here. One made just now is there, with these bytes; one
+ * that was made before may have been changed or deleted since.
+ */
+private fun isThere(photo: BackupSent, said: UploadSaid.Landed): Boolean {
+    val node = said.node ?: return !said.published
+    return node.id.equals(photo.copy.id, ignoreCase = true) && node.workspaceId.equals(photo.space, ignoreCase = true) &&
+        (!said.published || node.currentVersion?.id.equals(photo.copy.versionId, ignoreCase = true))
 }
 
 private fun BackupSent.parts() = JSONArray(etags.mapIndexed { at, etag -> JSONObject().put("partNumber", at + 1).put("etag", etag) })

@@ -571,6 +571,7 @@ drive_uploads
   expires_at      timestamptz
   status          'open' | 'completing' | 'conflicted' | 'completed' | 'aborted'
   audience        bytea null        32 bytes: who may open the folder, as its uploader agreed (batches)
+  begun_by        uuid null         who began it (batches), also once it ended; not a FK
   refused_for     text null         'audience' | 'parent-trashed' | 'held' | 'changed': why it is kept
   refused_at      timestamptz null  its first refusal: kept 72 hours from then
   completing_at   timestamptz null
@@ -1201,6 +1202,7 @@ A phone's backup finishes with nobody watching, so it sends its uploads through 
 - **Each names who the person agreed may open the folder** (`audienceDigest` in `packages/db/src/drive.ts`): a SHA-256 over the ids of the people it is shared with, its links and its family, for the folder and every one above it. Shares and links that ended, and links past their end date, don't count. A key change changes none of it.
 - The server works out the same as the upload begins and **again in the transaction that would publish it,** under the workspace's lock. Making a share or a link, moving a folder and moving a link's end date take that lock too, so none slips in between. When the two differ it answers `audience-changed` with who can open the folder now, and publishes nothing. Attach asks too, of the folder the file goes to.
 - A new version is also asked about its file's own shares and links.
+- **A file that landed and was deleted for good since** is `completed` with no node, to whoever began its upload and may still write in that drive (`hadLanded`). The phone may never have heard that it landed; told `not-found`, it would send again what somebody deleted on purpose. Anybody else is told `not-found`. The upload's row goes with the deleted item after 90 days, and it is `not-found` from then on.
 - Single uploads name nobody and are asked nothing. An upload begun with an audience is held to it on the single routes as well, and can't be attached there.
 
 **A refused one is kept, not released,** as `conflicted` with the reason, for whoever began it:
