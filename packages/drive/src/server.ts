@@ -67,6 +67,7 @@ import {
     NAME_MAX_CODE_POINTS,
     PART_URL_TTL_SECONDS,
     QUEUED_PART_URL_TTL_SECONDS,
+    QUEUED_UPLOAD_MOST_HOURS,
     QUEUED_UPLOAD_TTL_HOURS,
     BATCH_PART_URLS,
     MAX_BATCH_PARTS,
@@ -2238,11 +2239,23 @@ async function reserveUpload(input: driveRepository.UploadBegin) {
 async function openUpload(userId: string, workspaceId: string, uploadId: string) {
     await requireUploadAccess(userId, workspaceId, uploadId);
     const row = await driveRepository.getUpload(workspaceId, uploadId);
-    if (!row) throw new DriveError('not-found', 'This upload no longer exists.', 404);
+    if (!row) throw uploadGone();
     return row;
 }
 
-/* More presigned part URLs; they expire (presignParts) and can always be reissued. */
+const uploadGone = () => new DriveError('not-found', 'This upload no longer exists.', 404);
+
+/* Refuses one that takes no more parts, and says which it is: finished or let go of, or out of time. */
+function requireOpen({ status, expiresAt }: { status: string; expiresAt: Date }) {
+    if (status !== 'open')
+        throw new DriveError('conflict', `This upload is ${status}.`, 409, { status });
+    if (expiresAt.getTime() <= Date.now()) throw uploadExpired();
+}
+
+/*
+ * More presigned part URLs; they expire (presignParts) and can always be reissued. Whoever began the
+ * upload in a batch has longer to finish it from then on (QUEUED_UPLOAD_TTL_HOURS).
+ */
 export async function uploadPartUrls(
     userId: string,
     workspaceId: string,
@@ -2251,15 +2264,24 @@ export async function uploadPartUrls(
     count: number,
 ) {
     const row = await openUpload(userId, workspaceId, uploadId);
-    if (row.status !== 'open')
-        throw new DriveError('conflict', `This upload is ${row.status}.`, 409, {
-            status: row.status,
-        });
-    if (row.expiresAt.getTime() <= Date.now())
-        throw new DriveError('expired', 'This upload expired. Start it again.', 409);
+    requireOpen(row);
     if (!Number.isInteger(from) || from < 1 || from > (row.chunkCount ?? 0))
         throw new DriveError('invalid', 'Invalid part number.');
-    return presignParts(row, from, Math.min(Math.max(1, count), MAX_PART_URLS_PER_REQUEST));
+    let { expiresAt } = row;
+    if (row.begunBy === userId) {
+        const now = await driveRepository.extendUpload(workspaceId, uploadId, userId, {
+            hours: QUEUED_UPLOAD_TTL_HOURS,
+            most: QUEUED_UPLOAD_MOST_HOURS,
+        });
+        if (!now) throw uploadGone();
+        // It may have been finished, or have ended, since it was read.
+        requireOpen(now);
+        ({ expiresAt } = now);
+    }
+    return {
+        ...(await presignParts(row, from, Math.min(Math.max(1, count), MAX_PART_URLS_PER_REQUEST))),
+        uploadExpiresAt: expiresAt.toISOString(),
+    };
 }
 
 /* The upload's state and the parts the store already holds, for a resume. */

@@ -1791,7 +1791,7 @@ On every start, `garage-init` (`scripts/garage-init.ts`):
 2. imports the access key from `STORAGE_ACCESS_KEY_ID` and `STORAGE_SECRET_ACCESS_KEY`;
 3. creates `STORAGE_BUCKET`;
 4. allows browser requests from `APP_ORIGIN`;
-5. adds the rule that aborts incomplete multipart uploads after 3 days.
+5. adds the rule that aborts incomplete multipart uploads after 8 days.
 
 #### Keys
 
@@ -1834,7 +1834,7 @@ Cleanup is the application's job. Nothing at the bucket should expire objects on
 
 - The worker aborts abandoned multipart uploads and deletes objects through an outbox.
 - With a replica configured, a published object's primary copy is deleted only once the replica holds it. The replica copy goes 30 days later, which is the window for undoing a bad purge.
-- A lifecycle rule that aborts incomplete multipart uploads after 3 days is the second layer. `garage-init` sets it on the bundled Garage. On R2, B2 and S3, add it in the provider's console.
+- A lifecycle rule that aborts incomplete multipart uploads after 8 days is the second layer. `garage-init` sets it on the bundled Garage. On R2, B2 and S3, add it in the provider's console. Not sooner than 8 days: a phone may take up to 7 to send a large video.
 
 ## Groups
 
@@ -2197,6 +2197,14 @@ From a deployment that still runs a separate API service:
 - The published `compose.yaml` carries the default itself (`${NOTIFICATIONS_ENABLED:-false}` before 1.11). An upgrade that changes only `HUSHOS_IMAGE_TAG` keeps the old file, so notifications stay off: take the new `compose.yaml`, or set `NOTIFICATIONS_ENABLED=true`.
 - A phone that turns on **On this phone** registers with `push.hushos.com`, and from then on its events are pinged through it, which learns your server's address (see [Notifications](#notifications)). Signing in alone sends nothing there. Set `PUSH_RELAY_URL` empty to keep browser notifications and send none to phones.
 - To keep notifications off, set `NOTIFICATIONS_ENABLED=false` before upgrading.
+
+### Unfinished uploads kept for 8 days
+
+**Upgrading to 2.0 needs one change at the store. The bundled Garage makes it itself, once it has the new script.**
+
+- A phone that backs up a large video sends it in several lots, and may now take up to 7 days. The rule that aborts incomplete multipart uploads has to wait longer than that: raise it from 3 days to 8.
+- `garage-init` does it for the bundled Garage on the next start, with the new `scripts/garage-init.ts`. The published images don't carry that file, it is read from your copy of the repository: an upgrade that changes only `HUSHOS_IMAGE_TAG` keeps the old rule. Take the new file, then run `docker compose -f compose.yaml -f compose.images.yaml up -d --force-recreate garage-init`. On R2, B2 and S3, change it in the provider's console.
+- With the old rule nothing is lost, but a video that takes longer than 3 days is sent from the beginning again.
 
 ### Release migration notes
 
