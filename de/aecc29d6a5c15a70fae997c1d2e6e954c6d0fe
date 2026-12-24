@@ -1,0 +1,33 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_dcb7acc4cca580 238-239
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SignOutCountTest.kt
+  s_4677cab5ae2f49::t_39f03cab307098 115-134
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/UploadWorkerTest.kt
+  s_4677cab5ae2f49::t_33b9d074c7ccf3 193-227
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_e6ae313c82f0ab 178-179
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_32732d86c60ba8 744,746-747,750,753,755-767,769-771,777-778,780-781,798,806,893-897,3777-3780,3783,3797-3798,3823
+apps/ios/App/Drive/RecentsView.swift
+  s_4677cab5ae2f49::t_69075ef40cc38d 816,822,917-919
+apps/ios/App/Transfers/Uploads.swift
+  s_4677cab5ae2f49::t_4d839777cb31c1 170-171,175
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SharedUploadTests.swift
+  s_4677cab5ae2f49::t_c59b16186435ba 72,77-191
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "deaecc29d6a5c15a70fae997c1d2e6e954c6d0fe",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
