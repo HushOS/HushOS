@@ -166,8 +166,8 @@ public final class DriveAPI: Sendable {
         return request
     }
 
-    private func mutation(_ path: String, method: String = "POST", body: [String: Any]) throws -> URLRequest {
-        var request = try request(path)
+    private func mutation(_ path: String, method: String = "POST", query: [URLQueryItem] = [], body: [String: Any]) throws -> URLRequest {
+        var request = try request(path, query: query)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -320,7 +320,9 @@ public final class DriveAPI: Sendable {
 
     /* Routes added by other files of this package. */
     func requestPublic(_ path: String, query: [URLQueryItem] = []) throws -> URLRequest { try request(path, query: query) }
-    func mutationPublic(_ path: String, method: String = "POST", body: [String: Any]) throws -> URLRequest { try mutation(path, method: method, body: body) }
+    func mutationPublic(_ path: String, method: String = "POST", query: [URLQueryItem] = [], body: [String: Any]) throws -> URLRequest {
+        try mutation(path, method: method, query: query, body: body)
+    }
     func performDataPublic(_ request: URLRequest, certain: Bool = false) async throws -> Data { try await performData(request, certain: certain) }
     func performPublic<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil, certain: Bool = false) async throws -> T {
         try await perform(request, as: type, kept: kept, certain: certain)

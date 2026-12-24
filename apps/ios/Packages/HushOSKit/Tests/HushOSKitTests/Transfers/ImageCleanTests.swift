@@ -87,7 +87,7 @@ import Testing
         func start(_ targets: [Opened], _ results: [PlannedResult]) async throws -> SaveRun {
             try await SaveRun.start(writer: writer, targets: targets, results: results, journal: rows)
         }
-        func versions(of item: Opened) async throws -> [VersionListView] {
+        func versionsNow(of item: Opened) async throws -> [VersionListView]? {
             versions.enumerated().map { index, id in
                 VersionListView(id: id, objectId: "o-\(id)", contentKeyEnvelope: "", status: "ready", contentSuite: 3, contentNonce: "",
                                 plaintextSize: nil, ciphertextSize: nil, current: index == 0, supersededAt: index == 0 ? nil : "2026-12-01",

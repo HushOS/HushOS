@@ -2605,7 +2605,7 @@ extension OnFakeDrive {
             func start(_ targets: [Opened], _ results: [PlannedResult]) async throws -> SaveRun {
                 try await SaveRun.start(writer: real.vault, targets: targets, results: results, journal: journal, pause: { _ in })
             }
-            func versions(of item: Opened) async throws -> [VersionListView] { try await real.versions(of: item) }
+            func versionsNow(of item: Opened) async throws -> [VersionListView]? { try await real.versionsNow(of: item) }
             func discard(_ version: VersionListView, of item: Opened, whileCurrent: String) async throws {
                 try await real.discard(version, of: item, whileCurrent: whileCurrent)
             }

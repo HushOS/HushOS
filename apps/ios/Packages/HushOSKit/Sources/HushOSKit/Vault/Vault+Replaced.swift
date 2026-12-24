@@ -19,6 +19,12 @@ public struct ReplacedGround: Sendable {
     let writers: [GroupWriter]
     /* The present identity first. */
     let identities: [IdentityKeys]
+
+    /* What this device can open and judge in the folder: another than before, and everything left is worth another look. */
+    func reach(_ workspaceId: String, _ ledger: AreaLedger) throws -> String {
+        guard let mine = identities.first else { throw CatchingUp() }
+        return try ledger.replacedReachBy(workspaceId: workspaceId, keyVersion: mine.keyVersion, writers: writers)
+    }
 }
 
 /* Where the next pass goes on from: a page, or the first one. */
@@ -98,7 +104,9 @@ extension DriveAPI {
     func confirmReplaced(workspaceId: String, items: [ItemAt]) async throws -> [KeptConfirmed] {
         struct Answer: Decodable { let results: [KeptConfirmed] }
         let wire = items.map { ["id": $0.id, "changeSeq": $0.changeSeq] as [String: Any] }
-        return try await performPublic(try mutationPublic("/workspaces/\(workspaceId)/replaced/confirm", body: ["items": wire]), as: Answer.self).results
+        // With their files' past keys: the server drops what it kept of those only then.
+        let body = ["items": wire, "pastKeys": true] as [String: Any]
+        return try await performPublic(try mutationPublic("/workspaces/\(workspaceId)/replaced/confirm", body: body), as: Answer.self).results
     }
 }
 
@@ -120,25 +128,24 @@ extension Vault {
     private static let replacedAsked = 200
 
     /* Whether what key changes replaced in a family folder is to be looked at now. */
-    func replacedDue(_ ws: String, _ said: KeptSaid) -> Bool {
+    func replacedDue(_ ws: String, _ said: KeptSaid) async -> Bool {
         guard said.replaced, isFamilyWorkspace(ws) else { return false }
         // Only files are left there, and they still cost the person something to fetch.
         if replacedCostly[ws] == said.head, filesCost() { return false }
         // Nothing could go back, and a look would read the pages and the stored files for nothing: once the guard is stored.
         if heldByGuardLeft(ws) { return false }
         if replacedWalks[ws] != nil { return true }
-        // With more keys here, or another member list, what was out of reach may not be.
-        let reach = identity.flatMap { try? areaLedger.replacedReach(workspaceId: ws, keyVersion: $0.keyVersion) }
+        // With more keys here, somebody's this device didn't know, or another member list, what was out of reach may not be.
+        let reach = identity == nil ? nil : try? await familyJudge?.replacedGround(in: ws).reach(ws, areaLedger)
         return replacedLooks.due(ws, at: said.head, reach: reach)
     }
 
     /* One pass over a family folder. `restored` hears of each item put right. */
     func checkReplaced(in ws: String, restored: @Sendable (RestoredItem) async -> Void) async {
-        guard let said = keptSaid[ws], replacedDue(ws, said), let judge = familyJudge else { return }
+        guard let said = keptSaid[ws], await replacedDue(ws, said), let judge = familyJudge else { return }
         do {
             let ground = try await judge.replacedGround(in: ws)
-            guard let mine = ground.identities.first else { throw CatchingUp() }
-            replacedLooks.reaches(ws, try areaLedger.replacedReach(workspaceId: ws, keyVersion: mine.keyVersion))
+            replacedLooks.reaches(ws, try ground.reach(ws, areaLedger))
             var pass = Comparison(ws: ws, ground: ground, known: replacedLooks.left(in: ws))
             let from = replacedWalks[ws]?.after
             var next = try await comparePages(from: from, &pass)

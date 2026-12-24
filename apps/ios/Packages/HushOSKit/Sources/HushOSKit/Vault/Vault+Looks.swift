@@ -42,12 +42,17 @@ struct WalkLook {
 
     /*
      * What only a manager's device may send comes from a look, which the server gives no other: a member's phone hears `unsupported`
-     * only of what a newer version of the app sends otherwise.
+     * only of what a newer version of the app sends otherwise. Not of a file sent with a past key or an earlier version that nothing
+     * here opened (`missing`): a manager's device can go on with it, so it is looked at.
      */
-    mutating func answered(_ results: [RotationResults.Result], of sent: [RotationWorkNode]) {
+    mutating func answered(_ results: [RotationResults.Result], of sent: [RotationWorkNode], missing: Set<String> = []) {
         for result in results {
             let id = result.id.lowercased()
-            unsupported[id] = result.status == "unsupported" ? sent.first { $0.node.id.lowercased() == id }.map { $0.node.changeSeq ?? 0 } : nil
+            let refused = result.status == "unsupported" ? sent.first { $0.node.id.lowercased() == id }?.node : nil
+            if let refused, missing.contains(id) {
+                unsupported[id] = nil
+                failed(refused)
+            } else { unsupported[id] = refused.map { $0.changeSeq ?? 0 } }
         }
     }
 }
@@ -77,7 +82,7 @@ extension DriveAPI {
         var nodes: [RotationWorkNode] = []
         for start in stride(from: 0, to: items.count, by: 200) {
             let some = Array(items[start ..< min(start + 200, items.count)])
-            nodes += try await performPublic(try mutationPublic("/nodes/\(nodeId)/rotation/items", body: ["workspaceId": workspaceId, "items": some]), as: Answer.self).nodes
+            nodes += try await performPublic(try mutationPublic("/nodes/\(nodeId)/rotation/items", query: [knowsPastKeys], body: ["workspaceId": workspaceId, "items": some]), as: Answer.self).nodes
         }
         return nodes
     }

@@ -268,6 +268,10 @@ public struct VersionListView: Codable, Sendable, Identifiable, Hashable {
     public var unopened: Bool? = nil
     /* Whether this person may delete it (the current one: once it is replaced); nil from a server that lets every member. */
     public var mayDelete: Bool? = nil
+    /* Which of the file's keys its record is under, as the server has it, and that key where it is a past one (`FileVersions`). */
+    public var keyId: String? = nil
+    public var keyEpoch: UInt64? = nil
+    public var pastKey: PastKeyView? = nil
 
     public var deletable: Bool { mayDelete != false }
 }

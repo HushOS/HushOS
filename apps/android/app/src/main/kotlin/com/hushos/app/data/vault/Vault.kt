@@ -196,6 +196,7 @@ import com.hushos.core.MetadataStatement
 import com.hushos.core.NodeKind
 import com.hushos.core.VersionStatement
 import com.hushos.core.contentSuite
+import com.hushos.core.historyKeyId
 import com.hushos.core.Integrity
 import com.hushos.core.settingsKeyCreate
 import com.hushos.core.settingsKeyOpen
@@ -3025,7 +3026,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val suite = version?.contentSuite ?: current!!.contentSuite
         val nonce = version?.contentNonce ?: current!!.contentNonce
         val rowSize = (version?.plaintextSize ?: current?.plaintextSize)?.toULongOrNull()
-        val opened = versionOpen(VersionContext(item.node.workspaceId, item.id, id, objectId), suite, key, base64urlDecode(envelope), rowSize)
+        // One under a past key opens with that, which the file's present key holds.
+        val opened = version?.takeIf { it.pastKey != null }?.content(item.node, key)
+            ?: versionOpen(VersionContext(item.node.workspaceId, item.id, id, objectId), suite, key, base64urlDecode(envelope), rowSize)
         val content = Content(item.node.workspaceId, objectId, suite, opened.key, base64urlDecode(nonce), opened.plaintextSize, opened.thumbnailBytes)
         return OpenedVersion(content, id)
     }
@@ -3287,7 +3290,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* The versions of exactly this file, in its own workspace: a share's top can carry the id of one of this account's files. */
-    fun versions(item: Opened): List<VersionListView> = api.versions(item.id, item.node.workspaceId)
+    /* The versions this account is told of, for a screen to show (`versionsNow` for what is decided by one not being there). */
+    fun versions(item: Opened): List<VersionListView> = api.history(item.id, item.node.workspaceId).versions
 
     // Writes
 
@@ -3458,7 +3462,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * An item as the server has it now, wherever it went, after a `stale`: from the change feed of its drive, this account's own
      * or a family's; in a share, its folder listed again. Null when it isn't here any more.
      */
-    private fun readAgain(item: Opened): Opened? {
+    internal fun readAgain(item: Opened): Opened? {
         val ws = item.node.workspaceId
         val group = familyOf(ws)
         if (group != null) {
@@ -3482,14 +3486,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* The key this very row's envelope opens to; null where that can't be told here. In a family folder, the ledger's, while it is this row's. */
-    private fun rowKey(node: NodeView): ByteArray? = runCatching {
+    internal fun rowKey(node: NodeView): ByteArray? = runCatching {
         val ws = node.workspaceId
         if (isFamilyWorkspace(ws)) return if (areaLedger.holdsKeyOf(ws, servedKey(node))) areaLedger.nodeKey(ws, node.id)?.key else null
         nodeOpen(NodeKeyContext(ws, node.id, node.parentId ?: ws, node.parentKeyEpoch, node.keyEpoch), parentKeyFor(node), base64urlDecode(node.keyEnvelope))
     }.getOrNull()
 
     /* Whether `key` is the one this row's name is sealed under. */
-    private fun opens(node: NodeView, key: ByteArray): Boolean = runCatching {
+    internal fun opens(node: NodeView, key: ByteArray): Boolean = runCatching {
         metadataOpen(MetadataContext(node.workspaceId, node.id, node.metadataVersion), key, base64urlDecode(node.metadataEnvelope))
     }.isSuccess
 
@@ -3640,7 +3644,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 .put("node", JSONObject().putId(madeNode).put("parentId", parent.id).put("parentKeyEpoch", parent.node.keyEpoch.toLong()).put("keyEpoch", epoch.toLong())
                     .put("keyEnvelope", base64urlEncode(keyEnvelope)).put("metadataEnvelope", base64urlEncode(metadataEnvelope))
                     .put("metadataSignature", signCopiedMetadata(ws, newId, NodeKind.FILE, metadataEnvelope, prior)))
-                .putId(madeVersion).put("contentKeyEnvelope", base64urlEncode(contentKeyEnvelope))
+                .putId(madeVersion).put("contentKeyEnvelope", base64urlEncode(contentKeyEnvelope)).put("keyId", base64urlEncode(historyKeyId(key)))
                 .put("versionSignature", signCopiedVersion(ws, newId, versionId, version.objectId, version.contentSuite, contentKeyEnvelope, prior)))
             return adoptWritten(node, key, metadata, ws, newId).also { foldersChanged(listOf(parent.id)) }
         } catch (error: Exception) {
@@ -3867,21 +3871,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /*
-     * An earlier version made current again: one swap on the server, nothing sealed. In a family folder as the family's
-     * write (familyTarget at entry, the final gate before it is sent), so a folder that may not be written here takes nothing.
+     * An earlier version made the current one again, as a new one on top (`restored`, Versions.kt). In a family folder as the
+     * family's write (familyTarget at entry, the final gate before it is sent), so a folder that may not be written here takes nothing.
      */
-    fun restoreVersion(version: VersionListView, id: String): Opened = writing { restoredVersion(version, resolve(id)) }
+    fun restoreVersion(version: VersionListView, id: String): Opened = writing { restored(version.id, resolve(id)) }
 
     /* As `rename(workspaceId, id, name)`: exactly that file, never the own drive's of the same id. */
-    fun restoreVersion(version: VersionListView, workspaceId: String, id: String): Opened = writing { restoredVersion(version, exactRow(workspaceId, id)) }
-
-    private fun restoredVersion(version: VersionListView, item: Opened): Opened {
-        val id = item.id
-        familyTarget(item.node.workspaceId)
-        val key = nodes.key(item) ?: throw ApiError(500, "Node not opened")
-        // Its size and date change in its folder's listing.
-        return adoptWritten(api.restoreVersion(version.id, item.node.workspaceId), key, item.metadata, item.node.workspaceId, id).also { foldersChanged(listOf(it.node.parentId)) }
-    }
+    fun restoreVersion(version: VersionListView, workspaceId: String, id: String): Opened = writing { restored(version.id, exactRow(workspaceId, id)) }
 
     /* A JPEG for the lists, the grid and the picker, 512px on the long edge as the web makes one at upload; null when neither an image nor a video, or too big. */
     fun makeThumbnail(file: File, name: String, mime: String?): ByteArray? {
@@ -4212,7 +4208,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val begun = try {
             api.beginUpload(ws, JSONObject().put("node", nodeInput).putId(madeVersion).putId(madeObject)
             .put("contentKeyEnvelope", base64urlEncode(version.envelope)).put("contentNonce", base64urlEncode(contentNonce))
-            .put("versionSignature", versionSignature)
+            .put("keyId", base64urlEncode(historyKeyId(nodeKey))).put("versionSignature", versionSignature)
             .put("contentSuite", suite.toInt()).put("chunkCount", layout.chunkCount.toLong()).put("ciphertextSize", layout.ciphertextSize.toString())
             // A move: the server deletes the source when this completes, in the same transaction (packages/db moveSourceAtBegin).
             .also { body -> moveOf?.let { body.put("moveOf", JSONObject().put("workspaceId", it.workspaceId).put("nodeId", it.nodeId).put("versionId", it.versionId)

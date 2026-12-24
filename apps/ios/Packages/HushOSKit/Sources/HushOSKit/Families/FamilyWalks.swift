@@ -332,6 +332,11 @@ extension Vault {
                 }
                 let sending = deferChildren(candidates.filter { !waiting.contains($0.node.id.lowercased()) })
                 let walker = try await identityKeys()
+                // Files' past keys go with them: who may close one there, as this device knows them by now.
+                if sending.contains(where: { $0.past != nil }) {
+                    try await outsideWriteTurn { try await sayWhoClosesKeys(in: workspaceId, walker: walker) }
+                    _ = try await familyTarget(workspaceId)
+                }
                 var judged = false
                 let kept = try await FamilyLocks.keys.holding(workspaceId) {
                     try await sendBatch(sending, rootId: rootId, epoch: epoch, workspaceId: workspaceId, seed: seed, walker: walker, carry: carry?.carry,
@@ -522,6 +527,8 @@ extension Vault {
         var batch: [[String: Any]] = []
         /* Those of it that something of what a member's batch replaced goes back of. */
         var goingBack: [ItemAt] = []
+        // Those a past key of which couldn't be opened here, or the key of an earlier version found.
+        var missing: Set<String> = []
         for entry in sending {
             // Sealed in a format this app doesn't read: it waits, never sealed again as if it were this one.
             if (try? entry.node.checkEnvelopeSuite()) == nil { continue }
@@ -533,9 +540,13 @@ extension Vault {
             let under = max(id.lowercased() == rootId.lowercased() ? entry.node.parentKeyEpoch : epoch, folder ?? 0)
             let looked = look.parts(of: entry.node)
             let again = look.walk.again(id: id)
+            // A past no honest server sends: the file waits, never sealed again without it.
+            let history = try? entry.past?.history(unnamed: entry.unnamed)
+            if history == nil, entry.past != nil { continue }
             let node = {
                 var node = Self.rotating(entry, under: under, workspaceId: workspaceId)
                 node.parts = looked?.parts
+                node.history = history
                 if let at = node.changeSeq, !look.walk.putsBack(id: id, changeSeq: at) { node.changeSeq = nil }
                 if let again { node.takeAgain(again, entry) }
                 return node
@@ -575,16 +586,17 @@ extension Vault {
             }
             // Neither the item nor a link of it is broken before every key it and its folder have had was tried: the server ends a link
             // for good that is sent as one that can't be sealed again. Shares that couldn't be judged say nothing of what opens it.
-            if rotated.map({ !$0.node.unopenedLinks.isEmpty }) ?? judgeable {
+            // As a past key of a file, and the key of an earlier version of it.
+            if rotated.map({ $0.node.unopened > 0 }) ?? judgeable {
                 guard let pages = rotated == nil ? spares.around(entry.node) : spares.of(entry.node) else {
                     if rotated != nil { drop() }
                     continue
                 }
-                var fewest = rotated?.node.unopenedLinks.count
+                var fewest = rotated?.node.unopened
                 for page in pages {
                     if rotated != nil { drop() }
                     rotated = try rotate(page)
-                    guard let left = rotated?.node.unopenedLinks.count else { continue }
+                    guard let left = rotated?.node.unopened else { continue }
                     if fewest.map({ left < $0 }) ?? true { (best, fewest) = (page, left) }
                     if left == 0 { break }
                 }
@@ -592,7 +604,7 @@ extension Vault {
                     if rotated != nil { drop() }
                     // Opened by one of the drive's pages, a link of it still shut: its own page before that is taken for the end of it.
                     if spares.of(entry.node) == nil { continue }
-                    // None opened every link: the one that left the fewest, made again.
+                    // None opened all of it: the one that left the least, made again.
                     rotated = try rotate(best)
                 }
             }
@@ -606,9 +618,10 @@ extension Vault {
             made.append(id)
             if judge != nil { carried[id.lowercased()] = rotated }
             if !rotated.node.rewrap, let metadata = rotated.node.metadata, !metadata.carried, metadata.signature == nil, metadata.rekey == nil { throw WalkStopped.couldNotSign }
-            if let at = node.changeSeq, rotated.node.metadataFromReplaced != nil || rotated.node.versions.contains(where: \.fromReplaced) {
+            if let at = node.changeSeq, rotated.node.metadataFromReplaced != nil || rotated.node.pastFromReplaced || rotated.node.versions.contains(where: \.fromReplaced) {
                 goingBack.append(ItemAt(id: id, changeSeq: at))
             }
+            if let ring = rotated.node.ring, !pastKeysWhole(ring: ring) { missing.insert(id.lowercased()) }
             batch.append(Self.wire(entry, rotated.node, under: under, again: node.againAt))
         }
         guard !batch.isEmpty else { return [] }
@@ -620,7 +633,11 @@ extension Vault {
         for part in try rotationParts(workspaceId: workspaceId, nodes: batch, limit: rotationPartBytes) {
             let results = try await api.rotateNodes(workspaceId: workspaceId, nodeId: rootId, nodes: part)
             // One that something was to go back of is sent again without that first.
-            look.answered(results.filter { result in !goingBack.contains { $0.id.lowercased() == result.id.lowercased() } }, of: sending)
+            let heard = results.filter { result in
+                let id = result.id.lowercased()
+                return missing.contains(id) || !goingBack.contains { $0.id.lowercased() == id }
+            }
+            look.answered(heard, of: sending, missing: missing)
             kept.formUnion(results.filter { $0.status == "ok" || $0.status == "already" }.map { $0.id.lowercased() })
             refused.formUnion(results.map { $0.id.lowercased() }.filter { !kept.contains($0) })
         }
@@ -724,11 +741,7 @@ extension Vault {
             metadataVersion: node.metadataVersion, metadataEnvelope: (try? base64urlDecode(value: node.metadataEnvelope)) ?? Data(),
             metadataSigner: node.metadataSigner?.id, metadataSignature: FamilySync.signature(node.metadataSignature),
             metadataRekey: FamilySync.rekey(node.metadataRekey),
-            versions: entry.versions.map { version in
-                RotatingVersion(versionId: version.id, objectId: version.objectId, contentSuite: version.contentSuite,
-                                envelope: (try? base64urlDecode(value: version.contentKeyEnvelope)) ?? Data(), signer: version.signer?.id,
-                                signature: FamilySync.signature(version.signature), rekey: FamilySync.rekey(version.rekey), unopened: version.unopened == true)
-            },
+            versions: entry.versions.map(\.rotating),
             shareIds: entry.shares.map(\.id), linkIds: entry.links.map(\.id),
             shares: entry.shares.compactMap { share in
                 guard let key = try? base64urlDecode(value: share.grantee.encryptionPublicKey) else { return nil }
@@ -787,6 +800,7 @@ extension Vault {
         if rotated.hold { sealed["hold"] = true }
         if let again { sealed["againAt"] = again }
         if let before = rotated.prevKeyEnvelope { sealed["prevKeyEnvelope"] = base64urlEncode(bytes: before) }
+        if let ring = rotated.ring { sealed["ring"] = ring.wire }
         out["rotated"] = sealed
         return out
     }
@@ -796,6 +810,7 @@ extension RotatingNode {
     /* Given a key again, as this change gave it a dead one: from the envelope it had before that, or as it is where a kept key opens it. */
     mutating func takeAgain(_ again: AgainAt, _ entry: RotationWorkNode) {
         againAt = again.epoch
+        history?.fromBefore = again.before
         guard again.before, let envelope = entry.node.prevKeyEnvelope, let epoch = entry.node.prevKeyEpoch, let under = entry.node.prevParentKeyEpoch else { return }
         (keyEnvelope, keyEpoch, wrappedParentKeyEpoch) = ((try? base64urlDecode(value: envelope)) ?? Data(), epoch, under)
         nameBefore = entry.nameBefore.map { name in

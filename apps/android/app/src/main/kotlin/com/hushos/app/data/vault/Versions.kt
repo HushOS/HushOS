@@ -1,0 +1,133 @@
+package com.hushos.app.data.vault
+
+import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.IdField
+import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.drive.NotFound
+import com.hushos.app.data.drive.ScopedId
+import com.hushos.app.data.drive.VersionListView
+import com.hushos.app.data.drive.putId
+import com.hushos.app.data.families.FamilyFailure
+import com.hushos.app.data.families.FamilyWords
+import com.hushos.app.data.trust.TrustUnavailable
+import com.hushos.core.ContentKey
+import com.hushos.core.DriveOwner
+import com.hushos.core.PastKey
+import com.hushos.core.VersionRead
+import com.hushos.core.VersionToRead
+import com.hushos.core.base64urlDecode
+import com.hushos.core.base64urlEncode
+import com.hushos.core.versionRead
+import com.hushos.core.versionRestore
+import org.json.JSONObject
+
+/*
+ * A file's versions and the past keys some of them are under (docs/version-history-design.md 4 and 5): listed, opened, checked,
+ * and one of them made a new version again. What a version is under and what counts of it is the core's (`versionRead`).
+ */
+
+/* A file's versions as the server lists them now, newest first, none opened. */
+data class FileVersions(
+    val versions: List<VersionListView>,
+    /* False where this account isn't told of every version: that one isn't listed says nothing then. */
+    val whole: Boolean,
+)
+
+/* What the web says of a restore that can't be (packages/drive). */
+internal object VersionWords {
+    const val CHANGED = "This file changed. Try again."
+    const val GONE = "This version no longer exists."
+    const val NOT_YOURS = "You do not have permission to do that here."
+}
+
+/* The past key an earlier version is under, of its own epoch `ofEpoch`. What doesn't decode is what no honest server sends: the core says of such a version that nothing can be told. */
+private fun pastKey(served: JSONObject, ofEpoch: ULong?): PastKey {
+    fun bytes(name: String) = runCatching { base64urlDecode(served.getString(name)) }.getOrDefault(ByteArray(0))
+    val signer = served.optJSONObject("signer")
+    return PastKey(bytes("keyId"), if (served.isNull("keyEnvelope")) null else bytes("keyEnvelope"), served.optLong("keyEpoch").toULong(), ofEpoch,
+        bytes("listed"), signer?.optString("id").orEmpty(), (signer?.optLong("keyVersion") ?: 0).toULong(), bytes("signature"))
+}
+
+private fun VersionListView.toRead(node: NodeView): VersionToRead {
+    val row = JSONObject(served)
+    val epoch = if (row.isNull("keyEpoch")) null else row.getLong("keyEpoch").toULong()
+    return VersionToRead(node.workspaceId, node.id, rotatingVersion(row), plaintextSize?.toULongOrNull(), pastKey?.let { pastKey(JSONObject(it), epoch) })
+}
+
+/* What opens its stored file, with the file's present key or the past one that key opens; null where neither does. Who wrote it isn't judged. */
+internal fun VersionListView.content(node: NodeView, key: ByteArray): ContentKey? =
+    versionRead(toRead(node), key, null, DriveOwner("", null, false)).content
+
+/*
+ * Every version a file has now; null where the server doesn't tell this account of all of them. What is decided by a version
+ * not being there any more is decided from this alone, never from `versions`.
+ */
+fun Vault.versionsNow(item: Opened): List<VersionListView>? = api.history(item.id, item.node.workspaceId).takeIf { it.whole }?.versions
+
+/*
+ * Versions of a file opened and checked, each on its own, in the order given: with the keys its past ones are under, and whether
+ * they were there when those ended. A version whose check `confirmed` nothing "couldn't be checked".
+ */
+fun Vault.read(versions: List<VersionListView>, item: Opened): List<VersionRead> {
+    val ws = item.node.workspaceId
+    if (isFamilyWorkspace(ws)) {
+        val ground = familyJudge?.replacedGround(ws) ?: throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
+        return versions.map { areaLedger.versionRead(ground.groupId, ground.reader, ground.writers, it.toRead(item.node), item.node.keyEpoch, null) }
+    }
+    val key = nodes.key(item) ?: throw ApiError(500, "Node not opened")
+    val closed = versions.any { it.pastKey != null }
+    // Who ends the keys of a drive that is no family's: its owner. Of somebody else's, the earlier keys may not all be known here.
+    val own = ws.equals(workspaceId, ignoreCase = true)
+    val owner = when {
+        !closed -> ""
+        own -> api.session.userId
+        else -> api.sharedWithMe().firstOrNull { it.workspaceId.equals(ws, ignoreCase = true) }?.granterId.orEmpty()
+    }
+    // Asked last: somebody removed while the rest was waited for vouches for nothing.
+    val trust = trustForWrite()
+    val closer = DriveOwner(owner, if (closed) trust.keysFor(owner) else null, own)
+    return versions.map { versionRead(it.toRead(item.node), key, trust.keysFor(it.signerId), closer) }
+}
+
+/*
+ * An earlier version as a new one on top: the same stored bytes, its record sealed again under the file's present key and signed
+ * as what the version's own check allows. After a key change that came between, the file is read again and it goes once more, by
+ * the same id, as long as the version it takes the place of is the one the person saw.
+ */
+internal fun Vault.restored(versionId: String, item: Opened): Opened {
+    val made = IdField.VERSION.mint(item.node.workspaceId)
+    return try { restoreOnce(versionId, item, made) } catch (refused: ApiError) {
+        if (refused.status != 409 || refused.code !in setOf("stale", "rotating")) throw refused
+        val now = readAgain(item)?.takeIf { it.node.currentVersion?.id == item.node.currentVersion?.id } ?: throw changed()
+        restoreOnce(versionId, now, made)
+    }
+}
+
+private fun changed() = ApiError(409, VersionWords.CHANGED, "stale")
+
+private fun Vault.restoreOnce(versionId: String, item: Opened, made: ScopedId): Opened {
+    val ws = item.node.workspaceId
+    val family = familyTarget(ws)
+    val present = item.node.currentVersion?.id ?: throw changed()
+    val key = if (family) writableKey(item) else nodes.key(item) ?: throw ApiError(500, "Node not opened")
+    // The key this very row's envelope holds, never one of the same epoch it was swapped for. An item shared by itself has no
+    // folder's key here to open that with: there its name opens under it.
+    if (!(rowKey(item.node)?.contentEquals(key) ?: (!family && opens(item.node, key)))) throw changed()
+    val listed = api.history(item.id, ws)
+    // Somebody who may only read by now isn't told of it, which doesn't mean that it is gone.
+    val from = listed.versions.firstOrNull { it.id == versionId }
+        ?: throw if (listed.whole) NotFound(VersionWords.GONE) else ApiError(403, VersionWords.NOT_YOURS, "forbidden")
+    // Who wrote it, or who ended its key, can't be told now: signed so, it would keep the mark for good.
+    val restoreAs = read(listOf(from), item).single().restoreAs ?: throw TrustUnavailable()
+    val sealed = versionRestore(from.toRead(item.node), key, made.id, restoreAs, identityKeys().signingSeed)
+    val file = JSONObject().put("nodeId", item.id).put("keyEnvelope", item.node.keyEnvelope).put("fromVersionId", versionId).put("expectedVersionId", present)
+        .putId(made).put("contentKeyEnvelope", base64urlEncode(sealed.envelope)).put("keyId", base64urlEncode(sealed.keyId))
+        .put("versionSignature", base64urlEncode(sealed.signature))
+    val node = try { api.restoreVersion(file, ws) } catch (refused: ApiError) {
+        // A server that keeps no past keys hasn't got it: there the version itself takes the present one's place.
+        if (refused.status != 501 || refused.code != "unsupported") throw refused
+        api.restoreVersion(versionId, ws)
+    }
+    // Its size and date change in its folder's listing.
+    return adoptWritten(node, key, item.metadata, ws, item.id).also { foldersChanged(listOf(it.node.parentId)) }
+}

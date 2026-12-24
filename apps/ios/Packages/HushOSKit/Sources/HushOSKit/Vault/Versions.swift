@@ -1,0 +1,244 @@
+import Foundation
+import HushOSCore
+
+/*
+ * A file's versions and the past keys some of them are under (docs/version-history-design.md 4 and 5): listed, opened, checked,
+ * and one of them made a new version again. What a version is under and what counts of it is the core's (`versionRead`).
+ */
+
+/* The past key an earlier version is under, as the server has it beside the version. */
+public struct PastKeyView: Codable, Sendable, Hashable {
+    public struct Signer: Codable, Sendable, Hashable {
+        public let id: String
+        public let keyVersion: UInt64
+    }
+    public let keyId: String
+    public let keyEnvelope: String?
+    public let keyEpoch: UInt64
+    /* The digests of the versions there were when the key ended, and who signed for them. */
+    public let listed: String
+    public let signer: Signer
+    public let signature: String
+    /* Its own epoch, which the version says. */
+    public var ofEpoch: UInt64? = nil
+
+    /* What doesn't decode is what no honest server sends: the core says of such a version that nothing can be told. */
+    var wire: PastKey {
+        func bytes(_ value: String) -> Data { (try? base64urlDecode(value: value)) ?? Data() }
+        return PastKey(keyId: bytes(keyId), keyEnvelope: keyEnvelope.map(bytes), keyEpoch: keyEpoch, ofEpoch: ofEpoch, listed: bytes(listed),
+                       signerId: signer.id, signerKeyVersion: signer.keyVersion, signature: bytes(signature))
+    }
+}
+
+/* A file's versions as the server lists them now, newest first, none opened. */
+public struct FileVersions: Sendable {
+    public let versions: [VersionListView]
+    /* False where this account isn't told of every version: that one isn't listed says nothing then. */
+    public let whole: Bool
+
+    public init(versions: [VersionListView], whole: Bool) {
+        self.versions = versions
+        self.whole = whole
+    }
+}
+
+struct HistoryPage: Decodable, Sendable {
+    let versions: [VersionListView]
+    let pastKeys: [PastKeyView]
+    let nextCursor: String?
+    let whole: Bool
+
+    /* Each version with the past key it is under. */
+    var listed: [VersionListView] {
+        versions.map { version in
+            var version = version
+            if let keyId = version.keyId, var past = pastKeys.first(where: { $0.keyId == keyId }) {
+                past.ofEpoch = version.keyEpoch
+                version.pastKey = past
+            }
+            return version
+        }
+    }
+}
+
+extension DriveAPI {
+    /* Every version of a file this account is told of, page after page. */
+    func history(of nodeId: String, workspaceId: String) async throws -> FileVersions {
+        var listed: [VersionListView] = []
+        var whole = true
+        var after: String?
+        while true {
+            var query = [URLQueryItem(name: "workspaceId", value: workspaceId)]
+            if let after { query.append(URLQueryItem(name: "after", value: after)) }
+            let page: HistoryPage
+            do {
+                page = try await performPublic(try requestPublic("/nodes/\(nodeId)/history", query: query), as: HistoryPage.self, certain: true)
+            } catch DriveAPIError.server(501, _) where after == nil {
+                // A server from before it, which tells everybody who may see the file of every version.
+                return FileVersions(versions: try await versions(of: nodeId, workspaceId: workspaceId), whole: true)
+            }
+            listed += page.listed
+            whole = whole && page.whole
+            guard let next = page.nextCursor else { return FileVersions(versions: listed, whole: whole) }
+            // It gets no further: never taken for the end of the list.
+            guard next != after, !page.versions.isEmpty else { throw DriveAPIError.transport(DriveAPIError.noReply) }
+            after = next
+        }
+    }
+
+    /* An earlier version as a new one on top, sealed here under the file's present key. */
+    func restoreVersion(_ file: [String: Any], workspaceId: String) async throws -> NodeView {
+        struct Answer: Decodable {
+            struct Result: Decodable {
+                let node: NodeView?
+                let reason: String?
+                let message: String?
+            }
+            let results: [Result]
+        }
+        let answer = try await performPublic(try mutationPublic("/workspaces/\(workspaceId)/versions/restore", body: ["files": [file]]), as: Answer.self, certain: true)
+        guard let result = answer.results.first else { throw DriveAPIError.stale(VersionWords.changed) }
+        if let node = result.node { return node }
+        let words = result.message ?? DriveAPIError.noReply
+        switch result.reason {
+        case "stale": throw DriveAPIError.stale(words)
+        case "rotating": throw DriveAPIError.rotating(words)
+        case "trashed": throw DriveAPIError.trashed(words)
+        case "held": throw DriveAPIError.held(words)
+        case "forbidden": throw DriveAPIError.forbidden(words)
+        case "not-found", "gone": throw DriveAPIError.notFound(words)
+        default: throw DriveAPIError.server(409, words)
+        }
+    }
+}
+
+/* What the web says of a restore that can't be (packages/drive). */
+enum VersionWords {
+    static let changed = "This file changed. Try again."
+    static let gone = "This version no longer exists."
+    static let notYours = "You do not have permission to do that here."
+}
+
+extension VersionListView {
+    func toRead(of node: NodeView) -> VersionToRead {
+        VersionToRead(
+            workspaceId: node.workspaceId, nodeId: node.id,
+            version: RotatingVersion(versionId: id, objectId: objectId, contentSuite: contentSuite, envelope: (try? base64urlDecode(value: contentKeyEnvelope)) ?? Data(),
+                                     signer: signer?.id, signature: FamilySync.signature(signature), rekey: FamilySync.rekey(rekey), unopened: unopened == true),
+            plaintextSize: plaintextSize.flatMap { UInt64($0) }, pastKey: pastKey?.wire
+        )
+    }
+
+    /* What opens its stored file, with the file's present key or the past one that key opens; nil where neither does. Who wrote it isn't judged. */
+    func content(of node: NodeView, under key: Data) -> ContentKey? {
+        versionRead(version: toRead(of: node), nodeKey: key, signer: nil, owner: DriveOwner(userId: "", keys: nil, whole: false)).content
+    }
+}
+
+extension Vault {
+    /* Of exactly the file `ref` names, as `restoreVersion(_:of:)`: a share's file never answers with the own one's history of the same id. */
+    public func history(of ref: NodeRef) async throws -> FileVersions {
+        let item = try await exactRow(ref)
+        return try await api.history(of: item.id, workspaceId: item.node.workspaceId)
+    }
+
+    /*
+     * Every version a file has now; nil where the server doesn't tell this account of all of them. What is decided by a version
+     * not being there any more is decided from this alone, never from `versions`.
+     */
+    public func versionsNow(of ref: NodeRef) async throws -> [VersionListView]? {
+        let now = try await history(of: ref)
+        return now.whole ? now.versions : nil
+    }
+
+    /*
+     * Versions of a file opened and checked, each on its own, in the order given: with the keys its past ones are under, and whether
+     * they were there when those ended. A version whose check `confirmed` nothing "couldn't be checked".
+     */
+    public func read(_ versions: [VersionListView], of item: Opened) async throws -> [VersionRead] {
+        let ws = item.node.workspaceId
+        if isFamilyWorkspace(ws) {
+            guard let judge = familyJudge else { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
+            let ground = try await judge.replacedGround(in: ws)
+            return try versions.map {
+                try areaLedger.versionRead(groupId: ground.groupId, reader: ground.reader, writers: ground.writers, version: $0.toRead(of: item.node),
+                                           keyEpoch: item.node.keyEpoch, cache: nil)
+            }
+        }
+        guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+        let owner = versions.contains { $0.pastKey != nil } ? try await driveOwner(of: ws) : DriveOwner(userId: "", keys: nil, whole: false)
+        // Asked last: somebody removed while the rest was waited for vouches for nothing.
+        let signers = try await signers()
+        return versions.map { version in
+            versionRead(version: version.toRead(of: item.node), nodeKey: key, signer: signers.trusted(version.signer), owner: owner)
+        }
+    }
+
+    /*
+     * Who ends the keys of a drive that is no family's: its owner. This account for its own; for what somebody shared, them, and
+     * their earlier keys may not all be known here.
+     */
+    private func driveOwner(of workspaceId: String) async throws -> DriveOwner {
+        let own = workspaceId.lowercased() == (try await loadWorkspace()).workspaceId.lowercased()
+        let userId = own ? session.userId
+            : try await api.sharedWithMe().first { $0.workspaceId.lowercased() == workspaceId.lowercased() }?.granter.id ?? ""
+        return DriveOwner(userId: userId, keys: try await signers().trusted(Signer(id: userId)), whole: own)
+    }
+
+    /*
+     * An earlier version as a new one on top: the same stored bytes, its record sealed again under the file's present key and signed
+     * as what the version's own check allows. After a key change that came between, the file is read again and it goes once more, by
+     * the same id, as long as the version it takes the place of is the one the person saw.
+     */
+    func restored(_ versionId: String, of item: Opened) async throws -> Opened {
+        let made = try mint(.version, in: item.node.workspaceId)
+        do { return try await restoreOnce(versionId, of: item, as: made) } catch let refused as DriveAPIError {
+            switch refused {
+            case .stale, .rotating: break
+            default: throw refused
+            }
+            guard let now = try await readAgain(item.ref), now.node.currentVersion?.id == item.node.currentVersion?.id else { throw DriveAPIError.stale(VersionWords.changed) }
+            return try await restoreOnce(versionId, of: now, as: made)
+        }
+    }
+
+    private func restoreOnce(_ versionId: String, of item: Opened, as made: NewId) async throws -> Opened {
+        let ws = item.node.workspaceId
+        let family = try await familyTarget(ws)
+        guard let present = item.node.currentVersion?.id else { throw DriveAPIError.stale(VersionWords.changed) }
+        let key: Data
+        if family {
+            key = try await writableKey(of: item)
+        } else {
+            guard let held = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+            key = held
+        }
+        // The key this very row's envelope holds, never one of the same epoch it was swapped for. An item shared by itself has no
+        // folder's key here to open that with: there its name opens under it.
+        guard rowKey(item.node).map({ $0 == key }) ?? (!family && item.node.opens(under: key)) else { throw DriveAPIError.stale(VersionWords.changed) }
+        let listed = try await api.history(of: item.id, workspaceId: ws)
+        guard let from = listed.versions.first(where: { $0.id == versionId }) else {
+            // Somebody who may only read by now isn't told of it, which doesn't mean that it is gone.
+            throw listed.whole ? DriveAPIError.notFound(VersionWords.gone) : DriveAPIError.forbidden(VersionWords.notYours)
+        }
+        let read = try await read([from], of: item)[0]
+        // Who wrote it, or who ended its key, can't be told now: signed so, it would keep the mark for good.
+        guard let restoreAs = read.restoreAs else { throw DriveAPIError.server(503, FamilyWords.couldntCheck) }
+        let sealed = try versionRestore(version: from.toRead(of: item.node), nodeKey: key, versionId: made.id, restoreAs: restoreAs,
+                                        signingSeed: try await signingIdentity().signingSeed)
+        let file: [String: Any] = [
+            "nodeId": item.id, "keyEnvelope": item.node.keyEnvelope, "fromVersionId": versionId, "expectedVersionId": present,
+            "versionId": made.id, "versionIdSeed": made.seed, "contentKeyEnvelope": base64urlEncode(bytes: sealed.envelope),
+            "keyId": base64urlEncode(bytes: sealed.keyId), "versionSignature": base64urlEncode(bytes: sealed.signature),
+        ]
+        try await sendingIntoFamily(ws)
+        let node: NodeView
+        do { node = try await api.restoreVersion(file, workspaceId: ws) } catch DriveAPIError.server(501, _) {
+            // A server that keeps no past keys hasn't got it: there the version itself takes the present one's place.
+            try await sendingIntoFamily(ws)
+            node = try await api.restoreVersion(versionId, workspaceId: ws)
+        }
+        guard node.id.lowercased() == item.id.lowercased() else { throw DriveAPIError.server(502, "HushOS answered with a different item. Refresh to see what was saved.") }
+        return try adopt(node, nodeKey: key, metadata: item.metadata, in: ws)
+    }
+}

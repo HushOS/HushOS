@@ -52,11 +52,15 @@ import org.json.JSONObject
 /* A node the rotation still has to visit, with everything sealed under its key. */
 data class RotationWorkNode(
     val node: NodeView,
+    /* The versions whose records get the item's new key. */
     val versions: List<JSONObject>,
     val shares: List<JSONObject>,
     val links: List<JSONObject>,
     /* The name record a member's batch replaced in this change, as it was. */
     val nameBefore: JSONObject? = null,
+    /* A file's past keys, in a change that carries them, and the earlier versions the server can't say the key of (PastKeys.kt). */
+    val past: JSONObject? = null,
+    val unnamed: List<JSONObject> = emptyList(),
 ) {
     /*
      * Its name or a version is marked as one nothing opened: no key is tried on those (kept-cases.md, rule 9), and they go along
@@ -509,6 +513,8 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
             // Whom each node was sealed again without, and why: said only of a node the server took from here. One another device
             // sealed first may have kept them.
             val leftOut = HashMap<String, List<String>>()
+            // Those a past key of which couldn't be opened here, or the key of an earlier version found.
+            val missing = HashSet<String>()
             // What each node of this batch held before it was given a key here: a key becomes the node's own only once the
             // server applied the batch. Whatever stops it (a grantee check that isn't a verdict, a failure while sealing, a
             // dropped send) or refuses a node, those nodes get their old keys back, so the vault is as it was and a retry walks
@@ -550,12 +556,15 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
                     fun opened(kept: List<KeptKeys>): OpenedRecords? = openWithKept(entry, wrappedUnder, target, fresh, looked?.parts, kept)
                         ?: if (entry.marked || node.parentKeyEpoch >= target || node.id == rootId || wrapUnder.contentEquals(wrappedUnder)) null
                         else recovered(entry, wrapUnder, wrappedUnder, target, fresh)
+                    // The kept keys it was tried with.
+                    var tried = listOfNotNull(looked?.keys)
                     var records = wrappedUnder?.let { openRecords(entry, if (epochs[node.id] == node.keyEpoch) keyOf(node.id) else null, it, target, fresh, looked?.parts) }
                     if (records == null && looked != null) records = opened(listOf(looked.keys))
                     if (records == null) {
                         // Not broken before it was looked at with everything kept for it: after this page, in no turn.
                         if (look.failed(node)) continue
-                        records = opened(spares.around(node) ?: continue)
+                        tried = spares.around(node) ?: continue
+                        records = opened(tried)
                     }
                     if (records == null) {
                         android.util.Log.w("HushOSRotation", "passed over a node that doesn't open")
@@ -656,6 +665,15 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
                             .put("secretEnvelope", base64urlEncode(linkSecretSeal(newCtx, fresh, owned.secret, owned.token, stretched))))
                     }
                     if (waits) continue
+                    // A past key, or the key of an earlier version, that isn't found with what is here: as a link's secret.
+                    if (entry.past != null) {
+                        val own = OwnPast(ws, target, trust, keys)
+                        val history = entry.history(entry.past) ?: continue
+                        var ring = own.ring(entry, history, old, fresh, tried)
+                        if (!ring.isWhole()) ring = own.ring(entry, history, old, fresh, tried + (spares.of(node) ?: continue))
+                        rotated.put("ring", (ring ?: continue).wire())
+                        if (!ring.isWhole()) missing.add(node.id)
+                    }
                     if (records.hold) rotated.put("hold", true)
                     records.before?.let { rotated.put("prevKeyEnvelope", base64urlEncode(it)) }
                     wire.put("keyEnvelope", base64urlEncode(envelope)).put("rotated", rotated
@@ -675,7 +693,7 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
                     for (part in rotationParts(ws, batch, rotationPartBytes)) {
                         val ids = (0 until part.length()).map { part.getJSONObject(it).getString("id") }
                         val outcomes = api.rotateNodes(ws, rootId, part)
-                        look.answered(outcomes, ready)
+                        look.answered(outcomes, ready, missing)
                         // A signature the server could not verify is a bug here, not a race: trying again would loop until stuck.
                         if (outcomes.any { it.second == "bad-signature" }) throw ApiError(400, "This wasn’t signed by your keys. Sign in again and retry.")
                         val kept = outcomes.filter { it.second == "ok" || it.second == "already" }.map { it.first }.toSet()

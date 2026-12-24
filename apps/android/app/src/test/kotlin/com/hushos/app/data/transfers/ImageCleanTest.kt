@@ -111,7 +111,7 @@ class ImageCleanTest {
             override fun cancel(): SaveRunStopped? { cancelled++; return cancelOutcome }
             override fun holdTo(stillOn: () -> Boolean) { hold = stillOn }
         }
-        override fun versions(item: Opened) = versions.mapIndexed { index, id ->
+        override fun versionsNow(item: Opened) = versions.mapIndexed { index, id ->
             VersionListView(id, "o-$id", "", "ready", 3u, "n", null, index == 0, "2026-12-01", if (index == 0) null else "2026-12-01", mayDelete = id !in others)
         }
         override fun discard(version: VersionListView, item: Opened, whileCurrent: String) {

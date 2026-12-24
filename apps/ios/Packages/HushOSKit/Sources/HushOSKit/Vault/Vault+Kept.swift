@@ -273,11 +273,14 @@ extension Vault {
     }
 
     /* The drives whose feed said something is kept, and that this device hasn't looked through as they are now: its own first. */
-    public func keptToCheck() -> [String] {
+    public func keptToCheck() async -> [String] {
         guard sessionEnded() == nil else { return [] }
+        var due: [String] = []
+        for (ws, said) in keptSaid {
+            if keptDue(ws, said) { due.append(ws) } else if await replacedDue(ws, said) { due.append(ws) }
+        }
         let own = workspace?.workspaceId.lowercased()
-        return keptSaid.filter { keptDue($0, $1) || replacedDue($0, $1) }
-            .keys.sorted { ($0 == own ? 0 : 1, $0) < ($1 == own ? 0 : 1, $1) }
+        return due.sorted { ($0 == own ? 0 : 1, $0) < ($1 == own ? 0 : 1, $1) }
     }
 
     /*

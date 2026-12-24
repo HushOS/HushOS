@@ -18,12 +18,18 @@ import com.hushos.app.data.vault.WriteIntent
 import com.hushos.app.data.vault.deferChildren
 import com.hushos.app.data.vault.familyOf
 import com.hushos.app.data.vault.familyTarget
+import com.hushos.app.data.vault.history
+import com.hushos.app.data.vault.isWhole
 import com.hushos.app.data.vault.lastTry
 import com.hushos.app.data.vault.requireFamilyEpoch
+import com.hushos.app.data.vault.rotatingVersion
 import com.hushos.app.data.vault.rotationParts
+import com.hushos.app.data.vault.sayWhoClosesKeys
 import com.hushos.app.data.vault.setOwnItemAside
 import com.hushos.app.data.vault.takeLooks
+import com.hushos.app.data.vault.unopened
 import com.hushos.app.data.vault.updateFinishes
+import com.hushos.app.data.vault.wire
 import com.hushos.app.data.vault.writing
 import com.hushos.core.AgainAt
 import com.hushos.core.CarriedNode
@@ -35,7 +41,6 @@ import com.hushos.core.ReplacedName
 import com.hushos.core.RotatedNode
 import com.hushos.core.RotatedRecord
 import com.hushos.core.RotatingNode
-import com.hushos.core.RotatingVersion
 import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
 import org.json.JSONArray
@@ -367,9 +372,13 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
         val kept = HashSet<String>()
         // Those of them that something of what a member's batch replaced goes back of.
         val goingBack = HashMap<String, ItemAt>()
+        // Those a past key of which couldn't be opened here, or the key of an earlier version found.
+        val missing = HashSet<String>()
         // What each node made here carried and ended: counted once the server applied it.
         val tallies = HashMap<String, CarryTally>()
         var sent = false
+        // Files' past keys go with them: who may close one there, as this device knows them by now.
+        if (sending.any { it.past != null }) sayWhoClosesKeys(ws, keys)
         // Something didn't open, and what is kept of it hasn't been read: read below, with none of this batch's keys pending.
         var wanted = false
         // From the first fresh key made to the last one committed or dropped, no write of this process derives a key in
@@ -390,7 +399,9 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
                 val under = maxOf(if (id.equals(rootId, ignoreCase = true)) entry.node.parentKeyEpoch else epoch, folder)
                 val looked = look.parts(entry.node)
                 val again = look.walk.again(id)
-                val node = rotating(entry, under, ws, whole = !bare).let { it.copy(parts = looked?.parts, changeSeq = it.changeSeq?.takeIf { at -> look.walk.putsBack(id, at) }) }
+                // A past no honest server sends: the file waits, never sealed again without it.
+                val history = entry.past?.let { entry.history(it) ?: run { refusedNow.add(id); null } ?: continue }
+                val node = rotating(entry, under, ws, whole = !bare).let { it.copy(parts = looked?.parts, history = history, changeSeq = it.changeSeq?.takeIf { at -> look.walk.putsBack(id, at) }) }
                     .let { if (again != null) it.takingAgain(again, entry) else it }
                 var refused: CoreException? = null
                 // Opened, and only by a key its folder once had: whoever had that could have put it there.
@@ -418,21 +429,22 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
                 }
                 // Neither the item nor a link of it is broken before every key it and its folder have had was tried (Kept.kt): the
                 // server ends a link for good that is sent as one that can't be sealed again.
-                if (rotated == null || rotated.node.unopenedLinks.isNotEmpty()) {
+                // As a past key of a file, and the key of an earlier version of it.
+                if (rotated == null || rotated.node.unopened > 0) {
                     fun drop() { if (rotated != null) areaLedger.rotateDrop(ws, listOf(id)) }
                     val kept = if (rotated == null) spares.around(entry.node) else spares.of(entry.node)
                     if (kept == null) { drop(); wanted = true; continue }
-                    var fewest = rotated?.node?.unopenedLinks?.size ?: Int.MAX_VALUE
+                    var fewest = rotated?.node?.unopened ?: Int.MAX_VALUE
                     for (page in kept) {
                         drop()
                         rotated = rotate(page)
-                        val left = rotated?.node?.unopenedLinks?.size ?: continue
+                        val left = rotated?.node?.unopened ?: continue
                         if (left < fewest) { best = page; fewest = left }
                         if (left == 0) break
                     }
                     // Opened by one of the drive's pages, a link of it still shut: its own page before that is taken for the end of it.
                     if (fewest in 1..<Int.MAX_VALUE && spares.of(entry.node) == null) { drop(); wanted = true; continue }
-                    // None opened every link: the one that left the fewest, made again.
+                    // None opened all of it: the one that left the least, made again.
                     if (fewest in 1..<Int.MAX_VALUE) { drop(); rotated = rotate(best) }
                 }
                 if (rotated == null) {
@@ -446,7 +458,8 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
                 val metadata = rotated.node.metadata
                 if (!rotated.node.rewrap && metadata?.carried != true && metadata?.signature == null && metadata?.rekey == null) throw WalkStopped("The rotation could not sign what it sealed. Try again.")
                 val at = node.changeSeq
-                if (at != null && (rotated.node.metadataFromReplaced != null || rotated.node.versions.any { it.fromReplaced })) goingBack[id] = ItemAt(id, at)
+                if (at != null && (rotated.node.metadataFromReplaced != null || rotated.node.pastFromReplaced || rotated.node.versions.any { it.fromReplaced })) goingBack[id] = ItemAt(id, at)
+                if (rotated.node.ring?.isWhole() == false) missing.add(id)
                 batch.put(wire(entry.node, rotated.node, under, node.againAt))
             }
             if (batch.length() > 0) {
@@ -459,7 +472,7 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
                     // One that was to go back goes on without: sent so again, it would be refused again.
                     val without = look.walk.backRefused(outcomes.filter { it.second != "ok" && it.second != "already" }.mapNotNull { goingBack[it.first] }).toSet()
                     if (outcomes.any { it.second == "bad-signature" && it.first !in without }) throw ApiError(400, "This wasn’t signed by your keys. Sign in again and retry.")
-                    look.answered(outcomes.filter { it.first !in without }, sending)
+                    look.answered(outcomes.filter { it.first in missing || it.first !in without }, sending, missing)
                     outcomes.filter { it.second == "ok" || it.second == "already" }.forEach { kept.add(it.first) }
                 }
                 look.walk.landed(kept.toList())
@@ -590,11 +603,7 @@ internal fun rotating(entry: RotationWorkNode, under: ULong, ws: String, whole: 
         node.id, node.parentId ?: ws, under, node.keyEpoch, node.parentKeyEpoch,
         bytes(node.keyEnvelope), if (node.isFolder) NodeKind.FOLDER else NodeKind.FILE, node.metadataVersion, bytes(node.metadataEnvelope),
         node.metadataSigner?.id, FamilySync.signature(node.metadataSignature), FamilySync.rekey(raw?.optJSONObject("metadataRekey")),
-        entry.versions.map { version ->
-            RotatingVersion(version.getString("id"), version.getString("objectId"), version.getInt("contentSuite").toUInt(), bytes(version.getString("contentKeyEnvelope")),
-                version.optJSONObject("signer")?.optString("id")?.ifEmpty { null }, FamilySync.signature(version.opt("signature").takeIf { !version.isNull("signature") }),
-                FamilySync.rekey(version.optJSONObject("rekey")), version.optBoolean("unopened"))
-        },
+        entry.versions.map(::rotatingVersion),
         entry.shares.map { it.optString("id") }, entry.links.map { it.optString("id") },
         if (whole) entry.shares.mapNotNull(::rotatingShare) else emptyList(),
         if (whole) entry.links.map(::rotatingLink) else emptyList(),
@@ -607,9 +616,10 @@ internal fun rotating(entry: RotationWorkNode, under: ULong, ws: String, whole: 
 /* Given a key again, as this change gave it a dead one: from the envelope it had before that, or as it is where a kept key opens it. */
 private fun RotatingNode.takingAgain(again: AgainAt, entry: RotationWorkNode): RotatingNode {
     val before = entry.node.previousKey
-    if (!again.before || before == null) return copy(againAt = again.epoch)
+    val history = history?.copy(fromBefore = again.before)
+    if (!again.before || before == null) return copy(againAt = again.epoch, history = history)
     fun bytes(value: String) = runCatching { base64urlDecode(value) }.getOrDefault(ByteArray(0))
-    return copy(againAt = again.epoch, keyEnvelope = bytes(before.envelope), keyEpoch = before.epoch, wrappedParentKeyEpoch = before.parentEpoch,
+    return copy(againAt = again.epoch, history = history, keyEnvelope = bytes(before.envelope), keyEpoch = before.epoch, wrappedParentKeyEpoch = before.parentEpoch,
         nameBefore = entry.nameBefore?.let { name ->
             ReplacedName(name.getLong("metadataVersion").toULong(), bytes(name.getString("metadataEnvelope")), name.optJSONObject("metadataSigner")?.optString("id")?.ifEmpty { null },
                 FamilySync.signature(name.opt("metadataSignature").takeIf { !name.isNull("metadataSignature") }), FamilySync.rekey(name.optJSONObject("metadataRekey")))
@@ -666,6 +676,7 @@ private fun wire(node: NodeView, rotated: RotatedNode, under: ULong, again: ULon
     if (rotated.hold) records.put("hold", true)
     again?.let { records.put("againAt", it.toLong()) }
     rotated.prevKeyEnvelope?.let { records.put("prevKeyEnvelope", base64urlEncode(it)) }
+    rotated.ring?.let { records.put("ring", it.wire()) }
     records.put("versions", JSONArray(rotated.versions.map { version ->
         JSONObject().put("id", version.versionId).put("contentKeyEnvelope", sealed(version.record))
             .put("signature", version.record.signature?.let(::base64urlEncode) ?: JSONObject.NULL).put("rekey", rekey(version.record) ?: JSONObject.NULL)
