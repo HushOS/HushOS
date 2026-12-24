@@ -4,6 +4,8 @@ import SwiftUI
 
 @main
 struct HushOSApp: App {
+    /* Before anything of the last installation is read: properties are made in this order, and the model reads the keychain. */
+    private let newInstallation: Void = NewInstallation.settle()
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var model = AppModel()

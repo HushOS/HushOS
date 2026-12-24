@@ -45,6 +45,7 @@ final class SaveModel {
     private let staging: URL
 
     init() {
+        NewInstallation.settle()
         Unbacked.apply()
         ShareHandoff.sweepStaging()
         staging = ShareHandoff.staging.appendingPathComponent(UUID().uuidString, isDirectory: true)

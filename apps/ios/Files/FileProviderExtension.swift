@@ -88,6 +88,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
     required init(domain: NSFileProviderDomain) {
         self.domain = domain
         family = FamilyFileIds.group(ofDomain: domain.identifier.rawValue)
+        NewInstallation.settle()
         Unbacked.apply()
         // Copies of family folders no record names any more (let go of while this process was away) go before anything is answered.
         FamilyFilesDomains.shared.sweepUnrecorded()

@@ -99,6 +99,10 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
     - What signs out is the session and both keys, and the wipe stays owed if the keychain kept any (`AccountWipe.clear`); while it is owed, `SharedKeychain.sessionInUse` answers nobody.
     - The device key a registration made is stored under the lock too, and tried again while the account is here (`AccountWipe.keep`): the server registers a device once.
     - The lock is held only in time the system granted (`Hold`), 30 seconds at most, and never across a request to the server: iOS kills a process it suspends holding one (0xdead10cc). A wait on the system under it goes through `Hold.whileStanding`, which gives up when the time is over.
+- iOS deletes the app group's folder with the app and leaves the keychain. A start that finds a session or a device key there and nothing of ours in the folder clears them (`NewInstallation`), so HushOS installed again starts signed out.
+    - It runs first of all in the app, the Files extension and the share sheet, before anything touches the group's folder (`Unbacked` makes its own as soon as it is asked).
+    - Every doubt keeps the person signed in: a name in the folder that isn't iOS's, a folder that can't be listed, a keychain that can't be read. Never add a file of ours to the names it ignores, except its own two.
+    - Not on a Mac, where the folder stays.
 - What this process kept for a session is guarded by `CopySession`, and the mirror between processes by its own generation (`Mirror.writing`): a wipe moves it in the transaction that empties the store, and a mirror opened before writes nothing more.
 
 ### The app group
