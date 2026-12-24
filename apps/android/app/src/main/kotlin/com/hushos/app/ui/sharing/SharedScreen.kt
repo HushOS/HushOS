@@ -43,7 +43,6 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PersonRemove
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -94,6 +93,7 @@ import androidx.compose.ui.text.input.ImeAction
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.trust.SharedByMe
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.drive.StopWords
 import com.hushos.app.ui.AccessText
 import com.hushos.app.ui.Alpine
@@ -118,7 +118,6 @@ import com.hushos.app.ui.drive.SheetRow
 import com.hushos.app.ui.drive.mimeOf
 import com.hushos.app.ui.drive.FolderPlace
 import com.hushos.app.ui.drive.thumbnailKey
-import com.hushos.app.ui.openWith
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.launch
 
@@ -205,7 +204,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
     // The top folder reads as Files, as everywhere else in the app.
     fun nameOf(item: Opened?) = when { item == null -> "Item outside this drive"; item.id == state.rootId -> "Files"; else -> item.name }
     fun open(item: Opened) {
-        if (item.isFolder) openedId = item.id else if (!model.showArchive(item) && !model.showViewer(item, state.shares.orEmpty().mapNotNull { it.root })) scope.launch { model.downloadOpened(item)?.let { openWith(context, it, model) } }
+        if (item.isFolder) openedId = item.id else if (!model.showArchive(item) && !model.showViewer(item, state.shares.orEmpty().mapNotNull { it.root })) scope.launch { model.open(context, item) }
     }
     Scaffold(contentWindowInsets = WindowInsets(0), containerColor = alpine.ground, topBar = {
         DestinationBar("Shared") {

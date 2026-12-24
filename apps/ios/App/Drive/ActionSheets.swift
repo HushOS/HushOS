@@ -633,8 +633,10 @@ struct InfoSheet: View {
                     // What Recent goes by (a rename, a move), said only when neither date above is it.
                     if let when = changedLabel(item.recentAt ?? item.changed), when != changedLabel(item.modified), when != added { fact("Changed in HushOS", when) }
                     // Written by someone this person's devices first saw and nobody checked (6.4): no mark, and the way to check.
-                    if let sent = item.sentBy { sentence("Added by", value: sent.words, chevron: false).alpineRow() }
+                    if let sent = item.sentBy, !sent.made { sentence("Added by", value: sent.words, chevron: false).alpineRow() }
                     if let seen = store.seenBy(of: item) { addedBy(seen) }
+                    if let maker = store.maker(of: item) { sentence("Added by", value: maker, chevron: false).alpineRow() }
+                    if let sent = item.sentBy, sent.made { sentence("From", value: sent.words, chevron: false).alpineRow() }
                     // A family folder's item: who wrote it and who vouched, as the web's Info says (details-panel.tsx).
                     if let verdict = store.familyVerdict(of: item) {
                         if verdict.mark != nil, let changed = verdict.changedBy { sentence(changed.label, value: changed.words, chevron: false).alpineRow() }
@@ -776,7 +778,7 @@ struct InfoSheet: View {
         let pin = store.pins[seen.id.lowercased()]
         let email = seen.email ?? pin?.email
         return HStack(alignment: .firstTextBaseline) {
-            Text(item.sentBy == nil ? "Added by" : "Changed by").foregroundStyle(Alpine.ink)
+            Text(item.writerAdded ? "Added by" : "Changed by").foregroundStyle(Alpine.ink)
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
                 Text(seen.shown).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.trailing)

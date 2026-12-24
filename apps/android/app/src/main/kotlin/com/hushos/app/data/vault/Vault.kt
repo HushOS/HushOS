@@ -550,7 +550,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             )
         },
         // Each opened under the account key, which proves it is this account's own, not one the server added.
-        history = { Auth.identityHistory(context, api.session).mapNotNull { runCatching { identityOpen(api.session.userId, unlockAccount(), it) }.getOrNull() }.reversed() },
+        history = { Auth.identityHistory(context, api.session).map { runCatching { identityOpen(api.session.userId, unlockAccount(), it) } }.reversed() },
     )
     /* Files sent through a link whose sizes were proven, and those the server was asked to take in without saying what came of it, by object (VaultTakingIn.kt). */
     internal val sentProven: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -961,6 +961,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     internal fun identityKeys(): IdentityKeys = ownIdentities.current()
 
+    /* The same as the server has it now: replaced on another device, the one in use is forgotten and the served one opened. */
+    internal fun servedIdentityKeys(): IdentityKeys = ownIdentities.current(Auth.identity(context, api.session))
+
     private fun forgetIdentity() = ownIdentities.forget()
 
     internal fun identities(strict: Boolean = false): List<IdentityKeys> = ownIdentities.all(strict)
@@ -977,14 +980,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* The trust set for a write that re-signs what it copies or rotates: without it nothing is locked again. */
-    internal fun trustForWrite(): Trust = try {
+    internal fun trustForWrite(again: Boolean = false): Trust = try {
         trust()
     } catch (error: NotAuthenticated) {
         throw error
     } catch (error: Unreachable) {
         throw error
     } catch (error: Exception) {
-        throw TrustUnavailable(error)
+        throw TrustUnavailable(error, again)
     }
 
     /*
@@ -1393,7 +1396,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * the words are those of the identity the server serves at this moment, re-derived from its private halves. It
      * needs the server: offline it fails rather than show words it can't confirm are current, and a 401 ends the session.
      */
-    fun currentOwnFingerprint(): String = ownFingerprint(ownIdentities.current(Auth.identity(context, api.session)))
+    fun currentOwnFingerprint(): String = ownFingerprint(servedIdentityKeys())
 
     fun shares(item: Opened): List<OwnedShare> = api.shares(item.id, item.node.workspaceId)
 
@@ -1887,7 +1890,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         familyTarget(held.node.workspaceId)
         val source = servedNow(held)
         // Under a name free where it lands (the web's nextName): two "Trips" side by side can't be told apart.
-        val taken = listedNow(parent.id, parent.node.workspaceId).rows.map { it.name.lowercase() }.toSet()
+        val taken = listedNow(parent.id, parent.node.workspaceId).rows.map { it.name }.toSet()
         moveTree(source, parent.id, UploadNames.freeName(source.name, taken), HashSet(), progress)
     }
 
@@ -3079,6 +3082,37 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /*
+     * The contents of a file at the version the caller saw, handed over piece by piece to be looked at. Unlike a download's,
+     * nothing of them is written anywhere, so nothing can be left on the phone. For no longer than a download would go on: until
+     * this vault's session ends or, for a family's file, its folder is let go of.
+     */
+    internal fun readThrough(item: Opened, versionId: String, take: (ByteArray) -> Unit) {
+        val ws = item.node.workspaceId.lowercase()
+        val family = isFamilyWorkspace(ws) || familyEpochs.containsKey(ws)
+        val epoch = familyEpochs[ws]?.first ?: 0L
+        val v = openVersion(item)
+        if (!v.versionId.equals(versionId, ignoreCase = true)) throw Refused("Couldn’t open", "It changed meanwhile. Try again.")
+        var url = api.versionUrl(v.versionId, item.node.workspaceId)
+        for (index in 0uL until v.layout.chunkCount) {
+            val piece = Resumable.run(online = { Resumable.online(context) }, onExpired = { url = api.versionUrl(v.versionId, item.node.workspaceId) }) {
+                val range = chunkRange(v.content.suite, v.content.plaintextSize, v.content.thumbnailBytes, index)
+                val sealed = api.range(url, range)
+                // An answer that was cut short doesn't open either, and would pass for a file whose bytes are broken.
+                if (sealed.size.toULong() != range.end - range.start + 1uL) throw Unreachable()
+                chunkDecrypt(v.content, index, sealed)
+            }
+            // Under the locks `download` writes under, and for its reasons: a forget, a session's end or an account's wipe comes
+            // after this piece, or nothing more is handed over.
+            synchronized(familyCopiesLock) {
+                if (closed) throw SessionEnded()
+                // Not under a key its family let go of, nor under a share's once the folder is proven a family's.
+                if (family) requireFamilyEpoch(ws, epoch) else if (isFamilyWorkspace(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
+                Reservations.whileAccount(ledgerGeneration) { take(piece) } ?: throw SessionEnded()
+            }
+        }
+    }
+
+    /*
      * This vault's session ended (a sign-out, the account deleted, a lost session, another sign-in): no download of it
      * writes again, and every family folder it knew is let go of. `deleteCopies` when the account's copies were wiped
      * before this (deletion): what a download wrote between the wipe and now goes too.
@@ -3531,6 +3565,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return adoptWritten(node.keepingVersionOf(item), key, item.metadata, item.node.workspaceId, id).also { foldersChanged(listOf(item.node.parentId, parent.id)) }
     }
 
+    /* What copies of these are called in a folder, in that order: "name (copy)" where a name is taken there (`copy_names`). */
+    fun copyNames(names: List<String>, folderId: String): List<String> {
+        val folder = resolve(folderId)
+        return com.hushos.core.copyNames(names, listedNow(folder.id, folder.node.workspaceId).rows.map { it.name })
+    }
+
     /*
      * A copy under `parentId`: the server keeps the object; the envelopes are resealed here under a fresh node key.
      * Folders go node by node. Each record is checked first, as a reading would: the copy is signed with the ordinary
@@ -3932,11 +3972,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * session's own version this save amends (docs/editing-design.md section 3).
      */
     fun uploadResult(bytes: ByteArray, name: String, mime: String?, parentId: String, replacing: Opened?, startedFrom: String?,
-                     copy: Prior?, thumbnail: ByteArray? = null, modified: Long = System.currentTimeMillis(),
+                     copy: Prior?, attributes: Map<String, String> = emptyMap(), thumbnail: ByteArray? = null, modified: Long = System.currentTimeMillis(),
                      onBegun: (BegunIds) -> Unit = {}, onCompleting: (String) -> Unit = {}, progress: (Float) -> Unit = {},
                      held: Opened? = null, editSession: EditSessionSave? = null): Opened =
-        uploadProduced(Plain.InMemory(bytes, modified), name, mime, parentId, replacing, startedFrom, copy, thumbnail, onBegun, onCompleting, progress, held,
-            editSession)
+        uploadProduced(Plain.InMemory(bytes, modified), name, mime, parentId, replacing, startedFrom, copy, attributes, thumbnail, onBegun, onCompleting, progress,
+            held, editSession)
 
     /*
      * A new file a tool streams as it makes it (an extracted file too large to hold, EntryStream), uploaded as a result is:
@@ -3945,21 +3985,21 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * never completed. It can't be sealed afresh once read: a key change that would need that fails it (EntryStreamFailure.Again).
      */
     fun uploadStreamed(stream: com.hushos.app.data.transfers.EntryStream, name: String, mime: String?, parentId: String, copy: Prior?,
-                       modified: Long = System.currentTimeMillis(), onBegun: (BegunIds) -> Unit = {}, onCompleting: (String) -> Unit = {},
+                       attributes: Map<String, String> = emptyMap(), modified: Long = System.currentTimeMillis(), onBegun: (BegunIds) -> Unit = {}, onCompleting: (String) -> Unit = {},
                        progress: (Float) -> Unit = {}, held: Opened? = null): Opened {
         if (stream.started) throw com.hushos.app.data.transfers.EntryStreamFailure.Again()
-        return uploadProduced(Plain.Streamed(stream, modified), name, mime, parentId, null, null, copy, null, onBegun, onCompleting, progress, held)
+        return uploadProduced(Plain.Streamed(stream, modified), name, mime, parentId, null, null, copy, attributes, null, onBegun, onCompleting, progress, held)
     }
 
     private fun uploadProduced(plain: Plain, name: String, mime: String?, parentId: String, replacing: Opened?, startedFrom: String?,
-                               copy: Prior?, thumbnail: ByteArray?, onBegun: (BegunIds) -> Unit, onCompleting: (String) -> Unit,
-                               progress: (Float) -> Unit, held: Opened?, editSession: EditSessionSave? = null): Opened {
+                               copy: Prior?, attributes: Map<String, String>, thumbnail: ByteArray?, onBegun: (BegunIds) -> Unit,
+                               onCompleting: (String) -> Unit, progress: (Float) -> Unit, held: Opened?, editSession: EditSessionSave? = null): Opened {
         // Whether `startedFrom` is still current is the server's to say, at begin and at completion: never this phone's row,
         // which may be behind a save it just made.
         try {
             return writing {
                 saying(plain, name, mime, null, "") { photo ->
-                    uploadInside(plain, photo, name, mime, parentId, replacing, thumbnail, copy, emptyMap(), "", null, progress,
+                    uploadInside(plain, photo, name, mime, parentId, replacing, thumbnail, copy, attributes, "", null, progress,
                         expected = replacing?.let { Expected(startedFrom) }, onBegun = onBegun, onCompleting = onCompleting, result = true, held = held,
                         editSession = if (replacing != null) editSession else null)
                 }

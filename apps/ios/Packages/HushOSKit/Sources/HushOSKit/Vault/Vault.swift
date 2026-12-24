@@ -648,28 +648,14 @@ public actor Vault {
         _ = refusedCopyGone()
         // As many refusals as every process heard before this was asked (`Mirror.putWorkspace`): Finder may hear one meanwhile.
         let asked = mirror?.driveRefusals
+        let grant: GrantView
         do {
-            view = try await api.workspace()
-        } catch let error where Self.ends(error) {
-            // Refused, or the session ended: what was drawn from the copy kept here goes, wherever the read came from (the
-            // screens' confirmation, a sync, a write); refused, the copy itself too, also where nothing was drawn from it.
-            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: error) } else { letGoOfRefused(nil, because: error) }
-            throw error
+            (view, grant) = try await askWorkspace()
         } catch DriveAPIError.transport(let message) {
             // Out of reach: the copy kept here answers for reading, as it did before, but isn't taken for the server's. Asked
             // again at the next read and sync (`confirmWorkspace`); writes wait for the server's (`catchUpBeforeWriting`).
             if let shown = savedWorkspace ?? savedCopy() { return shown }
             throw DriveAPIError.transport(message)
-        }
-        // An answer that lands after this account's session ended (signed out here, or suspended by a 401 anywhere) is nobody's.
-        if let ended = sessionEnded() {
-            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: ended) }
-            throw ended
-        }
-        guard let grant = view.grant else {
-            let refused = DriveAPIError.notFound(DriveAPIError.unloaded)
-            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: refused) } else { letGoOfRefused(nil, because: refused) }
-            throw refused
         }
         // Opened before anything is kept: a grant that doesn't open never replaces the copy that does.
         let opened = try workspaceOpen(userId: session.userId, accountKey: try unlockAccount(), grant: grant.grant)
@@ -687,6 +673,30 @@ public actor Vault {
         workspace = ready
         confirmed(ready, key: opened)
         return ready
+    }
+
+    /*
+     * The server's workspace, asked now. Refused, or the session ended: what was drawn from the copy kept here goes, wherever
+     * the read came from (the screens' confirmation, a sync, a write, Files); refused, the copy itself too, also where nothing
+     * was drawn from it.
+     */
+    func askWorkspace() async throws -> (view: WorkspaceView, grant: GrantView) {
+        let view: WorkspaceView
+        do { view = try await api.workspace() } catch let error where Self.ends(error) {
+            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: error) } else { letGoOfRefused(nil, because: error) }
+            throw error
+        }
+        // An answer that lands after this account's session ended (signed out here, or suspended by a 401 anywhere) is nobody's.
+        if let ended = sessionEnded() {
+            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: ended) }
+            throw ended
+        }
+        guard let grant = view.grant else {
+            let refused = DriveAPIError.notFound(DriveAPIError.unloaded)
+            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: refused) } else { letGoOfRefused(nil, because: refused) }
+            throw refused
+        }
+        return (view, grant)
     }
 
     /*
@@ -954,8 +964,8 @@ public actor Vault {
     /* Tests: the account key, without this device's keychain. */
     func adopt(accountKey key: Data) { accountKey = key }
 
-    /* Tests: an identity already opened, without the account key from this device's keychain. */
-    func adopt(identity keys: IdentityKeys, earlier: [IdentityKeys] = [], envelope: IdentityEnvelope? = nil) {
+    /* Tests: an identity already opened, without the account key from this device's keychain. `earlier` nil: asked of the server. */
+    func adopt(identity keys: IdentityKeys, earlier: [IdentityKeys]? = [], envelope: IdentityEnvelope? = nil) {
         identity = keys
         identityEnvelope = envelope
         identityCheckedAt = Date()
@@ -1614,6 +1624,35 @@ public actor Vault {
             return sealed ? ciphertext : plaintext
         }
         return opened
+    }
+
+    /*
+     * The contents of a file at the version the caller saw, handed over piece by piece to be looked at. Unlike a download's,
+     * nothing of them is written anywhere, so nothing can be left on the phone. For no longer than a download would go on: until
+     * the session ends or, for a family's file, its folder is let go of.
+     */
+    func readThrough(_ item: Opened, versionId: String, take: @Sendable (Data) throws -> Void) async throws {
+        let workspace = item.node.workspaceId
+        let beganFamily = isFamilyWorkspace(workspace)
+        let gate = copyGate(familyWorkspace: beganFamily ? workspace.lowercased() : nil)
+        let opened = try openVersion(item)
+        guard opened.versionId == versionId else { throw VersionChanged() }
+        guard var url = URL(string: try await api.versionURL(versionId, workspaceId: workspace, certain: true).url) else { throw DriveAPIError.server(500, "Bad object URL") }
+        for index in 0 ..< (try opened.layout).chunkCount {
+            let piece = try await Resumable.run(onExpired: { if let fresh = URL(string: (try await api.versionURL(versionId, workspaceId: workspace, certain: true)).url) { url = fresh } }) {
+                #if DEBUG
+                if let beforeChunk { await beforeChunk(index) }
+                #endif
+                let range = try opened.range(index)
+                let sealed = try await api.range(url, range)
+                // An answer that was cut short doesn't open either, and would pass for a file whose bytes are broken.
+                guard UInt64(sealed.count) == range.end - range.start + 1 else { throw DriveAPIError.transport(DriveAPIError.noReply) }
+                return try chunkDecrypt(content: opened.content, index: index, ciphertext: sealed)
+            }
+            // As `download`: not under a share's key once its folder is proven a family's.
+            if !beganFamily, isFamilyWorkspace(workspace) { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
+            try gate.perform { try take(piece) }
+        }
     }
 
     #if DEBUG

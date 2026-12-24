@@ -2,6 +2,7 @@ import BackgroundTasks
 import Foundation
 import HushOSKit
 import Observation
+import os
 import UIKit
 
 /*
@@ -162,6 +163,8 @@ final class BackgroundTransfers {
     private var familyWaits: [String: (attempts: Int, until: Date)] = [:]
     /* Files taken off this phone while a newer version of them may be landing: that one goes too. */
     private var removedKeeps: Set<Offline.KeptID> = []
+    /* The ids in `records`, for a keep being put together off the main thread: whether it still stands as it is recorded. */
+    private let queued = OSAllocatedUnfairLock(initialState: Set<UUID>())
 
     private init() {
         root = Unbacked.transfers
@@ -330,6 +333,15 @@ final class BackgroundTransfers {
     func cancel(_ id: UUID) async {
         guard let record = records.first(where: { $0.id == id }) else { return }
         sealing.removeValue(forKey: id)?.cancel()
+        // A keep has nothing at the server. Its record goes before anything is waited for: one being put together asks for it.
+        if record.kind == .keep {
+            let cancelled = cancelKeeps { $0.id == id }
+            inFlight[id] = nil
+            endMark(id)
+            await cancelled?.value
+            await dropUnfinished([record])?.value
+            return
+        }
         for task in await allTasks() where task.taskDescription?.hasPrefix(id.uuidString) == true { task.cancel() }
         // Aborted only under the session of the account that began it; another account's session never names its upload.
         if let upload = record.familyUpload, TransferOwnership.of(record.owner, signedIn: AccountOwner.signedIn) == .run, let vault = currentVault(),
@@ -480,7 +492,8 @@ final class BackgroundTransfers {
                     }
                     guard let plan = record.plan else { continue }
                     try await placed(record, vault)
-                    try await vault.assembleKeep(plan, from: folder(id), folder: record.group)
+                    listQueued()
+                    try await vault.assembleKeep(plan, from: folder(id), folder: record.group) { [queued] in queued.withLock { $0.contains(id) } }
                     land(id)
                 default:
                     continue
@@ -494,6 +507,15 @@ final class BackgroundTransfers {
         }
         save()
         scheduleRetry()
+    }
+
+    /*
+     * The vault of whoever just signed in: what waited for them goes at once, as it does when the app comes on screen, which
+     * a sign-in in the open app isn't. Another account's is dropped by the pass before anything is sent (`dropOthers`).
+     */
+    func signedIn(_ vault: Vault) {
+        self.vault = vault
+        Task { await look() }
     }
 
     /* On screen again, or given time by iOS: the server is asked again, whatever it said before. */
@@ -1199,7 +1221,7 @@ final class BackgroundTransfers {
         let taken = there + coming
         update(id) {
             $0.folderId = root; $0.family = nil
-            if taken.contains(where: { $0.lowercased() == record.name.lowercased() }) { $0.name = UploadNames.freeName(record.name, among: taken) }
+            $0.name = UploadNames.freeName(record.name, among: taken)
         }
         sendAgain(id)
     }
@@ -1228,9 +1250,15 @@ final class BackgroundTransfers {
     /* Whether the records reached the disk. */
     @discardableResult
     private func save() -> Bool {
+        listQueued()
         TransferLive.shared.refresh()
         guard let data = try? JSONEncoder().encode(records) else { return false }
         return (try? data.write(to: queue.appendingPathComponent("records.json"), options: .atomic)) != nil
+    }
+
+    private func listQueued() {
+        let ids = Set(records.map(\.id))
+        queued.withLock { $0 = ids }
     }
 
     private func folder(_ id: UUID) -> URL { queue.appendingPathComponent(id.uuidString, isDirectory: true) }

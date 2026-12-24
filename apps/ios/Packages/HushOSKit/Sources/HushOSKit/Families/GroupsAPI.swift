@@ -122,6 +122,11 @@ public struct GroupDetail: Codable, Sendable, Equatable {
             public let heldBy: String?
         }
         public var holds: [Hold]? = nil
+        /* The members whose keys aren't the ones the member list names: told to managers. */
+        public var foldIn: [String]? = nil
+
+        /* The folders to give new keys now: none until members' own new keys are on the member list, whose keys they go to. */
+        public var keyChanges: [String] { (foldIn ?? []).isEmpty ? rotations ?? [] : [] }
     }
     /* The member list's version as the server has it now. */
     public struct Head: Codable, Sendable, Equatable {
@@ -178,6 +183,8 @@ public struct MemberIdentity: Codable, Sendable {
         public let signingPublicKey: String
         public let mlDsaPublicKey: String
         public let kemPublicKey: String
+        /* Their own signature over those keys, which the member list takes new ones by. */
+        public var keysSignature: String? = nil
 
         var served: ServedKeys {
             ServedKeys(keyVersion: keyVersion, encryptionPublicKey: encryptionPublicKey, signingPublicKey: signingPublicKey,
@@ -225,6 +232,22 @@ public struct MemberIdentity: Codable, Sendable {
         } else {
             (identity, links, answered) = (nil, [], false)
         }
+    }
+
+    /* Their keys as a member list entry's `commitment` puts them; nil when they make none. */
+    var commitment: String? {
+        guard let identity, let keys = try? pinOfServed(served: identity.served, verified: false) else { return nil }
+        return keyCommitment(pin: keys)
+    }
+
+    /* As the core takes them into the member list; nil for an account that is gone, or keys served without their signature. */
+    var memberKeys: MemberKeys? {
+        guard let identity, let signature = identity.keysSignature else { return nil }
+        return MemberKeys(
+            userId: userId.lowercased(),
+            identity: PublicIdentity(keyVersion: identity.keyVersion, encryptionPublicKey: identity.encryptionPublicKey, signingPublicKey: identity.signingPublicKey,
+                                     mlDsaPublicKey: identity.mlDsaPublicKey, kemPublicKey: identity.kemPublicKey, keysSignature: signature),
+            links: links.map { .succession($0.link) })
     }
 }
 

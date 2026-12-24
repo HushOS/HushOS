@@ -370,8 +370,7 @@ extension Vault {
                 source = now
             }
             // Under a name free where it lands (the web's nextName): two "Trips" side by side can't be told apart.
-            let taken = try await listChildren(of: parent.id, in: parent.node.workspaceId).children.compactMap { opened[$0.ref]?.name }
-            let name = UploadNames.freeName(source.name, among: taken)
+            let name = UploadNames.freeName(source.name, among: try await namesNow(in: parent))
             return (try await moveAcross(source, into: parent.id, name: name, moved: MovedFolders(), progress: progress), true)
         }
     }
@@ -529,6 +528,16 @@ extension Vault {
             nodeId: nodeId, workspaceId: item.node.workspaceId, parentId: parent.id, wrapped: try await rewrap(item, under: parent, named: named)
         )
         return try adopt(node.keeping(item.node.currentVersion), nodeKey: key, metadata: item.metadata, in: item.node.workspaceId)
+    }
+
+    /* What copies of these are called in a folder, in that order: "name (copy)" where a name is taken there (`copy_names`). */
+    public func copyNames(_ names: [String], in folderId: String) async throws -> [String] {
+        HushOSCore.copyNames(names: names, taken: try await namesNow(in: try await resolve(folderId)))
+    }
+
+    /* The names in a folder, as the server lists it now. */
+    private func namesNow(in folder: Opened) async throws -> [String] {
+        try await listChildren(of: folder.id, in: folder.node.workspaceId).children.compactMap { opened[$0.ref]?.name }
     }
 
     /*
@@ -1492,13 +1501,13 @@ extension Vault {
      */
     public func uploadResult(
         _ bytes: Data, name: String, mime: String?, in parentId: String, replacing: Opened?, startedFrom: String?,
-        thumbnail: Data? = nil, signing: (metadata: Signing, version: Signing), modified: Date = Date(),
+        thumbnail: Data? = nil, signing: (metadata: Signing, version: Signing), attributes: [String: String] = [:], modified: Date = Date(),
         onBegun: @escaping @Sendable (BegunIds) throws -> Void = { _ in }, onCompleting: @escaping @Sendable (String) throws -> Void = { _ in },
         progress: @Sendable (Double) -> Void = { _ in }, held: NodeRef? = nil, editSession: EditSessionSave? = nil
     ) async throws -> Opened {
         try await uploadProduced(.memory(bytes, modified: modified), name: name, mime: mime, in: parentId, replacing: replacing, startedFrom: startedFrom,
-                                 thumbnail: thumbnail, signing: signing, onBegun: onBegun, onCompleting: onCompleting, progress: progress, held: held,
-                                 editSession: editSession)
+                                 thumbnail: thumbnail, signing: signing, attributes: attributes, onBegun: onBegun, onCompleting: onCompleting,
+                                 progress: progress, held: held, editSession: editSession)
     }
 
     /*
@@ -1509,17 +1518,18 @@ extension Vault {
      */
     public func uploadStreamed(
         _ stream: EntryStream, name: String, mime: String?, in parentId: String, signing: (metadata: Signing, version: Signing),
-        modified: Date = Date(), onBegun: @escaping @Sendable (BegunIds) throws -> Void = { _ in },
+        attributes: [String: String] = [:], modified: Date = Date(), onBegun: @escaping @Sendable (BegunIds) throws -> Void = { _ in },
         onCompleting: @escaping @Sendable (String) throws -> Void = { _ in }, progress: @Sendable (Double) -> Void = { _ in }, held: NodeRef? = nil
     ) async throws -> Opened {
         if stream.started { throw EntryStreamFailure.again }
         return try await uploadProduced(.stream(stream, modified: modified), name: name, mime: mime, in: parentId, replacing: nil, startedFrom: nil,
-                                        thumbnail: nil, signing: signing, onBegun: onBegun, onCompleting: onCompleting, progress: progress, held: held)
+                                        thumbnail: nil, signing: signing, attributes: attributes, onBegun: onBegun, onCompleting: onCompleting,
+                                        progress: progress, held: held)
     }
 
     private func uploadProduced(
         _ source: PlainSource, name: String, mime: String?, in parentId: String, replacing: Opened?, startedFrom: String?,
-        thumbnail: Data?, signing: (metadata: Signing, version: Signing),
+        thumbnail: Data?, signing: (metadata: Signing, version: Signing), attributes: [String: String],
         onBegun: @escaping @Sendable (BegunIds) throws -> Void, onCompleting: @escaping @Sendable (String) throws -> Void,
         progress: @Sendable (Double) -> Void, held: NodeRef?, editSession: EditSessionSave? = nil
     ) async throws -> Opened {
@@ -1528,7 +1538,7 @@ extension Vault {
         let begun = BegunBox()
         do {
             return try await upload(source: source, name: name, mime: mime, in: parentId, replacing: replacing,
-                                    thumbnail: thumbnail, signing: signing, attributes: [:], moveOf: nil,
+                                    thumbnail: thumbnail, signing: signing, attributes: attributes, moveOf: nil,
                                     expected: replacing == nil ? nil : .some(startedFrom), keepName: true,
                                     onBegun: { ids in begun.ids = ids; try onBegun(ids) }, onCompleting: onCompleting, progress: progress,
                                     held: held, editSession: replacing == nil ? nil : editSession)
@@ -1903,6 +1913,8 @@ extension Vault {
         // this batch says the folder went, else only when the same row fails again on the retry.
         let goneHere = Self.goneHere(feed)
         var unsettled = false
+        // The folders known to be gone, not made sure of again for each row in them.
+        var went = goneHere
         for change in feed.changes {
             switch change.kind {
             case "node":
@@ -1913,14 +1925,16 @@ extension Vault {
                     continue
                 }
                 if let parent = node.parentId { rememberParent(node.id, parent: parent) }
+                let folder = (node.parentId ?? node.id).lowercased()
                 do {
-                    let found = try await listedNow(node.id)
+                    let found = went.contains(folder) ? try await listedNow(node.id) : try await surely(in: workspaceId) { try await listedNow(node.id) }
                     // Not in the folder the feed names (moved or trashed since the feed was read): no verdict, and the batch
                     // fails so Files asks again from the same cursor, where the node's newer row names where it is now.
                     guard found.listed else { throw Self.catchingUp }
                     // Listed without a row: itself no longer openable here, it leaves the Files location.
                     if let row = found.row { updated.append(row) } else { deleted.append(node.id) }
-                } catch DriveAPIError.notFound, DriveAPIError.trashed {
+                } catch where DiskSaver<Vault>.gone(error) {
+                    went.insert(folder)
                     if settles(node, goneHere) { deleted.append(node.id) } else { unsettled = true }
                 } catch where Damage.explains(error) {
                     // Its folder is what doesn't open, which says nothing about the node: nothing is answered for it. The folder's

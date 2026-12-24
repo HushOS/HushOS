@@ -204,6 +204,33 @@ import Testing
     }
 
     /*
+     * The key of this phone's list of photos: made for the account that is signed in, kept, and never handed to another. Fails if
+     * a finder that outlived the sign-out puts one back, or a keychain that doesn't answer counts as an empty one.
+     */
+    @Test func thePhotoListsKeyIsTheAccountsAlone() async throws {
+        final class Item: @unchecked Sendable { var held: SharedKeychain.Lookup<SharedKeychain.PhotoListKey> = .read(nil) }
+        let (phone, item) = (phone, Item())
+        phone.store.settle()
+        func key(_ session: SharedKeychain.Session) async throws -> Data {
+            try await locked {
+                try await SharedKeychain.photoListKey(for: session, store: phone.store, stored: { phone.stored }, held: { item.held }, keep: { item.held = .read($0) })
+            }
+        }
+        let first = try await key(ended)
+        #expect(try await key(ended) == first)
+        item.held = .failed
+        await #expect(throws: Mirror.PhotosUnkept.self) { try await key(ended) }
+        // Someone else signs in, and the last account's is still there.
+        item.held = .read(.init(owner: AccountOwner(ended), key: first))
+        phone.stored = .read(someoneElse)
+        #expect(try await key(someoneElse) != first)
+        item.held = .read(nil)
+        _ = phone.wipe()
+        await #expect(throws: Mirror.PhotosUnkept.self) { try await key(ended) }
+        guard case .read(nil) = item.held else { Issue.record("a key was put back after the wipe"); return }
+    }
+
+    /*
      * A start with a session in hand while the Files sheet signs someone else in: the sheet has claimed the phone, and its session
      * is about to be stored. Fails if the start looks and claims without the sheet's lock, or claims when it can't have it: what
      * the next account has here would go for a session that is no longer the stored one.

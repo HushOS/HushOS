@@ -11,6 +11,8 @@ import {
     refuseWrite,
     waitsForKeyChange,
 } from '@/lib/drive/drive';
+import { freeNames } from '@/lib/drive/free-name';
+import { nameKey } from '@hushos/drive/protocol';
 import { deviceSession } from '@/lib/account/device-session';
 import type { Dropped } from '@/lib/drive/transfers/dropped-files';
 import { sharedFolderNow, transfers } from '@/lib/drive/transfers/transfers';
@@ -105,7 +107,7 @@ export async function enqueueDropped(
         createdAny = true;
     }
     if (createdAny) await invalidateFolders(queryClient, folder.id);
-    // Names match whatever their case, as the phones and the "keep both" names already do:
+    // Names match whatever their case or spelling, as the phones and the "keep both" names already do:
     // "notes.txt" arriving where "Notes.txt" lives is the same file, so it asks.
     const existing = new Map<string, Map<string, DriveNode>>();
     for (const parent of new Set(files.map((entry) => parents.get(entry.path.join('/')) ?? folder)))
@@ -114,34 +116,35 @@ export async function enqueueDropped(
             new Map(
                 (await childrenOf(parent))
                     .filter((child) => child.kind === 'file')
-                    .map((child) => [child.name.toLowerCase(), child]),
+                    .map((child) => [nameKey(child.name), child]),
             ),
         );
     // Names claimed by this drop so far, per folder, so neither a second file of the same name
     // nor a "keep both" name can land on one already given out.
-    const claimed = new Map<string, Set<string>>();
-    const takenIn = (parent: DriveNode) => {
-        let set = claimed.get(parent.id);
-        if (!set) {
-            set = new Set(existing.get(parent.id)?.keys() ?? []);
-            claimed.set(parent.id, set);
+    const claimed = new Map<string, { taken: Set<string>; free: ReturnType<typeof freeNames> }>();
+    const namesIn = (parent: DriveNode) => {
+        let names = claimed.get(parent.id);
+        if (!names) {
+            const taken = new Set(existing.get(parent.id)?.keys() ?? []);
+            names = { taken, free: freeNames(taken) };
+            claimed.set(parent.id, names);
         }
-        return set;
+        return names;
     };
     const free: EnqueueInput[] = [];
     const collisions: { input: EnqueueInput & { name: string }; replaces: DriveNode }[] = [];
     for (const entry of files) {
         const parent = parents.get(entry.path.join('/')) ?? folder;
         const input = { file: entry.file, parent, handle: entry.handle, name: entry.name };
-        const replaces = existing.get(parent.id)?.get(entry.name.toLowerCase());
+        const replaces = existing.get(parent.id)?.get(nameKey(entry.name));
         if (replaces) {
             collisions.push({ input, replaces });
             continue;
         }
         // Two same-named files with nothing in the folder to clash with (dragged from a search
         // window, say) land as "name" and "name (2)", as on the phones.
-        const taken = takenIn(parent);
-        const name = nextName(entry.name, taken);
+        const { taken, free: names } = namesIn(parent);
+        const name = names.next(entry.name);
         taken.add(name);
         free.push({ ...input, name });
     }
@@ -161,7 +164,7 @@ export async function enqueueDropped(
     let standing = null as CollisionDecision | null;
     let besideStanding = null as CollisionDecision | null;
     for (const [index, { input, replaces }] of collisions.entries()) {
-        const taken = takenIn(input.parent);
+        const { taken, free: names } = namesIn(input.parent);
         const replaceable = !viewOnly.has(replaces);
         const settled: CollisionDecision | null =
             replaceable || standing?.action !== 'replace' ? standing : besideStanding;
@@ -190,7 +193,8 @@ export async function enqueueDropped(
             continue;
         }
         // A standing "keep both" names each later file itself; a chosen name applies once.
-        const name = decision.all ? nextName(input.name, taken) : decision.name;
+        const name = decision.all ? names.next(input.name) : decision.name;
+        names.hold(name);
         taken.add(name);
         ids.push(...transfers.enqueue([{ ...input, name }], from));
     }

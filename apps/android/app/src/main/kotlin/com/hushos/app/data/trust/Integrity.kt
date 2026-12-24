@@ -200,6 +200,23 @@ fun savedFromLinkOf(node: NodeView, trust: Trust?): Writer? {
 }
 
 /*
+ * Who made a file that a tool made from one sent through a link: this person or a contact they checked, by the content's
+ * writer. Its records say saved, as those of what it was made from do. Null where a mark speaks, and for one nobody checked
+ * (seenByOf).
+ */
+fun makerOf(node: NodeView, trust: Trust?): String? {
+    trust ?: return null
+    if (!unmarked(worstOf(node, trust).integrity)) return null
+    val verdict = versionVerdict(node, trust)
+    if (verdict != Integrity.VERIFIED && verdict != Integrity.SAVED_FROM_LINK) return null
+    return when (val writer = trust.writer(node.currentVersion?.signer?.id)) {
+        Writer.You -> "You"
+        is Writer.Contact -> writer.name
+        is Writer.Unknown -> null
+    }
+}
+
+/*
  * Who added an item whose writer this person's devices first saw and nobody checked (2.6, 6.4): the name and account
  * id, for Info's "Added by" with "Not verified". Null when a mark speaks instead, when every record verified, or when
  * nobody can be named. The content's writer first: who added what is there now.
@@ -443,6 +460,8 @@ fun savedLineOf(node: NodeView, state: TrustState): String? = (state as? TrustSt
     runCatching { savedFromLinkOf(node, ready.trust) }.getOrNull()?.let(::savedFromLinkLine)
 }
 
+fun makerOf(node: NodeView, state: TrustState): String? = (state as? TrustState.Ready)?.let { runCatching { makerOf(node, it.trust) }.getOrNull() }
+
 /* Info's "Added by" under `state`: who added it, first seen and not verified; null until whom this person trusts loaded. */
 fun seenByOf(node: NodeView, state: TrustState): SeenBy? = (state as? TrustState.Ready)?.let { runCatching { seenByOf(node, it.trust) }.getOrNull() }
 
@@ -497,8 +516,11 @@ fun copyVersionSignature(seed: ByteArray, statement: VersionStatement, envelope:
     return versionCopySign(seed, prior.version, prior.fromLink, statement, envelope)
 }
 
-/* Thrown where a write must not go ahead without knowing whom this person trusts (a rotation, a copy). */
-class TrustUnavailable(cause: Throwable? = null) :
-    Refused("Nothing was changed", "HushOS couldn’t check who wrote it, so nothing was changed. It tries again later.") {
+/*
+ * Thrown where a write must not go ahead without knowing whom this person trusts (a rotation, a copy). `again`: it goes on by
+ * itself later, as a key change does; a rename is the person's to try again.
+ */
+class TrustUnavailable(cause: Throwable? = null, again: Boolean = false) :
+    Refused("Nothing was changed", "HushOS couldn’t check who wrote it, so nothing was changed. ${if (again) "It tries" else "Try"} again later.") {
     init { cause?.let { initCause(it) } }
 }

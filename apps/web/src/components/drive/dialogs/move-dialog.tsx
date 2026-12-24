@@ -19,6 +19,7 @@ import {
 import { backsUp, backupRecord, seen, seersOf, soon } from '@/lib/drive/backup-here';
 import {
     clientFor,
+    clientHere,
     copyInto,
     displayName,
     driveError,
@@ -313,9 +314,10 @@ function MovePicker({
         if (!across || !sharing.data) return null;
         const inside = (nodeId: string) =>
             moving.has(nodeId) ||
-            clientFor(sourceWorkspace)
-                .ancestorsOf(nodeId)
-                .some((node) => moving.has(node.id));
+            // A family folder forgotten here meanwhile lists nothing; the move itself says so.
+            (clientHere(sourceWorkspace)?.ancestorsOf(nodeId) ?? []).some((node) =>
+                moving.has(node.id),
+            );
         const shares = sharing.data.shares.filter((share) => inside(share.node.id)).length;
         const links = sharing.data.links.filter((link) => inside(link.node.id)).length;
         if (shares === 0 && links === 0) return null;

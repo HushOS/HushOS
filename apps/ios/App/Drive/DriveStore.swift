@@ -784,7 +784,7 @@ final class DriveStore {
         // The new session's vault has its own area ledger: families are checked again under it, and nothing the
         // old session asked lands in this one.
         resetFamilies()
-        BackgroundTransfers.shared.vault = next
+        BackgroundTransfers.shared.signedIn(next)
         // Told to leave when the last session closed, if it did.
         listenToLandings()
         attachFamilies()
@@ -815,7 +815,7 @@ final class DriveStore {
         sessionGate.session = { [weak self] in self?.vault }
         keyChanges.settled = { NoticeCenter.shared.settled($0) }
         // The background queue shares this vault, and a landed transfer redraws the lists.
-        BackgroundTransfers.shared.vault = vault
+        BackgroundTransfers.shared.signedIn(vault)
         attachFamilies()
         incomingFiles.account = AccountOwner(vault.api.session)
         listenToLandings()
@@ -1568,6 +1568,12 @@ final class DriveStore {
     /* Saved from a link: no mark, and this line in Info and the viewer. */
     func savedCopy(of item: Opened) -> SavedCopy? {
         trust.savedCopy(of: item.node)
+    }
+
+    /* Who made a file that a tool made from one sent through a link, for Info. */
+    func maker(of item: Opened) -> String? {
+        guard item.sentBy?.made == true else { return nil }
+        return isFamily(item) ? familyVerdict(of: item)?.maker : trust.maker(of: item.node)
     }
 
     func savedCopy(of version: VersionListView, in item: Opened) -> SavedCopy? {
@@ -2361,7 +2367,9 @@ final class DriveStore {
         let cut = clip.cut
         // What is already here stays as it is; only the rest comes over.
         let items = clip.items.filter { $0.node.parentId != folder }
-        for item in items {
+        // Named together, by what is there before the first lands: a photo and its video keep one name.
+        let naming = cut ? nil : Task { try await vault.copyNames(items.map(\.name), in: folder) }
+        for (index, item) in items.enumerated() {
             let across = (try? await vault.movesAcross(item.id, to: folder)) ?? false
             // A cut into or out of someone's share is refused before anything is read: Copy is the route there.
             if cut, across, !((try? await vault.mayMove(item.id, to: folder)) ?? true) {
@@ -2379,7 +2387,7 @@ final class DriveStore {
                 let ticket = begin(.copy, item.name)
                 var why: String?
                 if !across {
-                    let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.copy(item.id, to: folder) }
+                    let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.copy(item.id, to: folder, name: naming?.value[index]) }
                     finish(ticket, failed: !ok, message: why)
                 } else if cut {
                     // Between one's own files and a family folder: uploaded under the destination's keys, the server deleting the
@@ -2399,7 +2407,7 @@ final class DriveStore {
                 } else {
                     // Signed by what the original verified as: someone's share is vouched for only from a checked contact, a family
                     // folder's file only as its member list judges it.
-                    let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.copyAcross(item.id, to: folder) { fraction in Task { @MainActor in self.progress(ticket, fraction) } } }
+                    let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.copyAcross(item.id, to: folder, name: naming?.value[index]) { fraction in Task { @MainActor in self.progress(ticket, fraction) } } }
                     finish(ticket, failed: !ok, message: why)
                 }
             }

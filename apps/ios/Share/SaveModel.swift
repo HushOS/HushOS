@@ -247,13 +247,13 @@ final class SaveModel {
         } else {
             listed = (try? await targets.open(target)) ?? []
         }
-        var taken = Set(listed.filter { !$0.isFolder }.map { $0.name.lowercased() })
+        let taken = FreeNames(taken: listed.filter { !$0.isFolder }.map(\.name))
         var notes: [ShareHandoff] = []
         var sent: Set<UUID> = []
         let uploads = ShareUploads.shared
         for item in items {
             guard case .here(let copy) = item.copy else { continue }
-            let name = Self.freeName(item.name, taken: taken)
+            let name = taken.next(name: item.name)
             let id = UUID()
             do {
                 Unbacked.folder(ShareHandoff.transfers)
@@ -276,7 +276,6 @@ final class SaveModel {
                     try note.write()
                     return note
                 }
-                taken.insert(name.lowercased())
                 uploads.start(note)
                 notes.append(note)
                 sent.insert(item.id)
@@ -319,18 +318,6 @@ final class SaveModel {
         if problem != nil { phase = .ready; return }
         phase = .done
         saved?()
-    }
-
-    /* A name the folder already has gets " (2)", as an upload in the app does. */
-    static func freeName(_ name: String, taken: Set<String>) -> String {
-        guard taken.contains(name.lowercased()) else { return name }
-        let ext = (name as NSString).pathExtension
-        let stem = ext.isEmpty ? name : (name as NSString).deletingPathExtension
-        for n in 2 ... 999 {
-            let candidate = ext.isEmpty ? "\(stem) (\(n))" : "\(stem) (\(n)).\(ext)"
-            if !taken.contains(candidate.lowercased()) { return candidate }
-        }
-        return name
     }
 
     /* Closed or saved: the staged copies go (saved ones were moved into the queue already). */

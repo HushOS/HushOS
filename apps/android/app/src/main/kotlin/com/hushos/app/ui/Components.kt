@@ -42,7 +42,8 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.ripple.RippleAlpha
-import androidx.compose.material3.Button
+import androidx.compose.material3.Button as MaterialButton
+import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -110,10 +111,24 @@ fun Modifier.raised(shape: Shape, elevation: Dp = 3.dp): Modifier {
     return (if (alpine.high) this else this.shadow(elevation, shape, clip = false)).border(1.dp, alpine.edge, shape)
 }
 
+/* A little ink, for a quiet button and for every button that is off. The dark has more, so that on black it doesn't look like one of the cards. */
+private val AlpineColors.quiet: Color get() = ink.copy(alpha = if (dark) 0.2f else 0.07f)
+
+/* The words of a button that is off: the muted ink, a little lighter in the dark, as on the iPhone, so they can be read on that fill. */
+private val AlpineColors.offInk: Color get() = if (dark && !high) Color(0xFFA6AAB4) else inkMuted
+
+/* The filled button, blue unless `colors` says otherwise. Material's, but off it keeps its shape and its words can be read, whatever its colour was. */
+@Composable
+fun Button(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, colors: ButtonColors = ButtonDefaults.buttonColors(), content: @Composable RowScope.() -> Unit) {
+    val alpine = Alpine.colors
+    MaterialButton(onClick, modifier, enabled, colors = colors.copy(disabledContainerColor = alpine.quiet, disabledContentColor = alpine.offInk), content = content)
+}
+
 /*
  * The second action beside the blue button, or a page's only quiet one: ink words on a little ink, as the iPhone's
  * SecondaryCapsuleStyle. The fill lies over what is beneath, so it shows on the ground and on a card alike; in high
  * contrast, where so little hardly shows, the field's edge marks it. `danger`: no fill, its words and edge are the danger colour.
+ * Off, either looks as any button that is off; in high contrast its edge fades.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -121,18 +136,17 @@ fun SecondButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Bo
     val alpine = Alpine.colors
     val words = if (danger) alpine.danger else alpine.ink
     val edge = if (danger) alpine.danger else if (alpine.high) alpine.field else null
-    // Black swallows what shows on white, so the dark has twice the ink. A press makes 7% 12% and 14% 20%.
-    val fill = if (alpine.dark) 0.14f else 0.07f
-    val pressed = if (alpine.dark) 0.07f else 0.054f
+    // A press makes 7% 12% and 20% 26%.
+    val pressed = if (alpine.dark) 0.075f else 0.054f
     val press = if (danger) RippleConfiguration() else RippleConfiguration(words, RippleAlpha(draggedAlpha = pressed, focusedAlpha = 0.1f, hoveredAlpha = pressed, pressedAlpha = pressed))
     CompositionLocalProvider(LocalRippleConfiguration provides press) {
-        Button(
+        MaterialButton(
             onClick, modifier, enabled, shape = ButtonDefaults.outlinedShape, elevation = null,
             colors = ButtonDefaults.buttonColors(
-                containerColor = if (danger) Color.Transparent else alpine.ink.copy(alpha = fill), contentColor = words,
-                disabledContainerColor = if (danger) Color.Transparent else alpine.ink.copy(alpha = fill / 2), disabledContentColor = words.copy(alpha = 0.38f),
+                containerColor = if (danger) Color.Transparent else alpine.quiet, contentColor = words,
+                disabledContainerColor = alpine.quiet, disabledContentColor = alpine.offInk,
             ),
-            border = edge?.let { BorderStroke(1.dp, if (enabled) it else it.copy(alpha = 0.38f)) },
+            border = if (enabled) edge?.let { BorderStroke(1.dp, it) } else if (alpine.high) BorderStroke(1.dp, alpine.field.copy(alpha = 0.5f)) else null,
         ) { ProvideTextStyle(LocalTextStyle.current.copy(fontWeight = FontWeight.SemiBold)) { content() } }
     }
 }

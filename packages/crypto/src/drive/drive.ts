@@ -102,7 +102,8 @@ export type NodeAttributes = Record<string, string>;
 export const PHOTO_ATTRIBUTE = 'photo';
 /*
  * On a file somebody sent through a link that lets people add files (docs/editable-links-design.md 17):
- * the link's id, and the name its sender typed, which nobody has checked.
+ * the link's id, and the name its sender typed, which nobody has checked. A file made from one carries both,
+ * and `sent-made` (sentThrough in @hushos/drive's trust.ts).
  */
 export const SENT_LINK_ATTRIBUTE = 'sent-link';
 export const SENT_NAME_ATTRIBUTE = 'sent-name';
@@ -197,6 +198,13 @@ const LONE_SURROGATE = /[\uD800-\uDFFF]/u;
 export function wellFormed(text: string) {
     return text.replace(/[\uD800-\uDFFF]/gu, '\uFFFD');
 }
+
+/*
+ * What two names in a folder are compared by, everywhere: no matter their case, nor whether "é" is written
+ * as one letter or, as Macs write it, as two. Of the whole name: a letter may be written another way at the
+ * end of a word (Σ). Names themselves stay as they were written.
+ */
+export const nameKey = (name: string) => name.normalize('NFC').toLowerCase().normalize('NFC');
 
 export function checkName(name: string) {
     if (typeof name !== 'string') throw new CryptoError('Enter a name.');

@@ -46,7 +46,6 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SwapVert
-import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -86,6 +85,7 @@ import com.hushos.app.data.vault.Opened
 import com.hushos.app.ui.AccessBanner
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.AlpineChip
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.EmptyState
 import com.hushos.app.ui.UnloadedState
@@ -102,7 +102,6 @@ import com.hushos.app.ui.families.FamilyPart
 import com.hushos.app.ui.families.FamilyPlaceRow
 import com.hushos.app.ui.families.FamilyProblem
 import com.hushos.app.ui.families.FamilyRoute
-import com.hushos.app.ui.openWith
 import com.hushos.app.ui.rememberSavedItem
 import com.hushos.app.ui.sharing.ShareSheet
 import com.hushos.app.ui.sharing.bannerText
@@ -214,7 +213,7 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
         // In the screen's scope: this effect ends with the link it followed.
         scope.launch {
             place.file?.let { file ->
-                if (!model.showArchive(file) && !model.showViewer(file, emptyList())) model.downloadOpened(file)?.let { openWith(context, it, model) }
+                if (!model.showArchive(file) && !model.showViewer(file, emptyList())) model.open(context, file)
             }
             // A launcher shortcut's action, in the folder just opened: the + menu's own.
             when (model.takeShortcut()) {
@@ -541,7 +540,7 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
                         fun open(item: Opened) {
                             if (item.isFolder) { query = ""; stack.open(item) }
                             // An image or a PDF pages through the list as it shows: its sort, its filter, its search.
-                            else if (!model.showArchive(item) && !model.showViewer(item, items)) scope.launch { model.downloadOpened(item)?.let { openWith(context, it, model) } }
+                            else if (!model.showArchive(item) && !model.showViewer(item, items)) scope.launch { model.open(context, item) }
                         }
                         // While this selection's batch runs, taps that would change it are ignored.
                         fun toggle(item: Opened) { if (!trashing) picked = if (item.id in picked) picked - item.id else picked + item.id }

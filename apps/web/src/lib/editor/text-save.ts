@@ -55,8 +55,9 @@ export type TextSaved =
  * What the editor writes to and what its text came from. `file`: where the next save goes (the
  * opened file, or the copy saved last); `startedFrom`: the version that save replaces; `source`:
  * the row the text's bytes were read from, whose checks sign a copy (an Unverified file's copy stays
- * Unverified). Only opening a version sets `source`: a save or a copy moves `file` on, and a listing
- * of the file written to never stands in for it (that row may already carry someone else's version).
+ * Unverified). Opening a version sets `source`, and so does a copy that left its drive (savedTarget):
+ * a save or a copy in place moves only `file` on, and a listing of the file written to never stands in
+ * for it (that row may already carry someone else's version).
  */
 export type EditTarget = {
     file: DriveNode;
@@ -119,6 +120,9 @@ export function openedTarget(file: DriveNode): EditTarget {
 /*
  * After a save or a copy landed as `versionId` of `file`: written there next, from that version,
  * signed as before. A save goes on in `session` (sessionSaved); a copy's file starts a new one.
+ * A copy into another drive (the person's own files) speaks for itself from there on: it was signed
+ * as its source is, and that drive may be closed to them by the next copy, a family's once they
+ * left. Only while its row is at the very version the copy published.
  */
 export function savedTarget(
     before: EditTarget,
@@ -126,7 +130,11 @@ export function savedTarget(
     versionId: string | null,
     session: EditSession = newSession(),
 ): EditTarget {
-    return { file, startedFrom: versionId, source: before.source, session };
+    const moved =
+        file.workspaceId !== before.source.workspaceId &&
+        versionId !== null &&
+        file.currentVersion?.id === versionId;
+    return { file, startedFrom: versionId, source: moved ? file : before.source, session };
 }
 
 /* A save's folder and file as the editor asks for them: the folder's listing, as the app reads it. */

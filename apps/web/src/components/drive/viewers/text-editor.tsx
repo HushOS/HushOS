@@ -48,6 +48,7 @@ import { createPortal } from 'react-dom';
 import { useDrive } from '@/components/drive/drive-shell';
 import { Notice, Opening } from '@/components/drive/viewers/viewer-parts';
 import { openStorageFull } from '@/components/drive/dialogs/storage-full-dialog';
+import { toast } from '@/components/ui/toast';
 import { Spinner } from '@/components/shared/motion';
 import {
     AlertDialog,
@@ -62,12 +63,13 @@ import { Button } from '@/components/ui/button';
 import { useMediaQuery } from '@/hooks/use-mobile';
 import { segmentOn, segmentTrack } from '@/components/ui/segment';
 import { unlockedNow } from '@/lib/auth/auth-view';
-import { deviceSession } from '@/lib/account/device-session';
+import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { invalidateFolders, nodeSize, refuseChange } from '@/lib/drive/drive';
 import { FOLDER_GONE } from '@/lib/drive/space-registry';
 import { authClient } from '@/lib/auth/auth-client';
 import { saveFailure } from '@/lib/editor/save-failure';
-import { checkSources, SAVE_TO_MINE, useSavePlace } from '@/lib/editor/save-place';
+import { useUnmounted } from '@/lib/editor/leave-guard';
+import { checkSources, notSavedToMine, SAVE_TO_MINE, useSavePlace } from '@/lib/editor/save-place';
 import { flushBeforeLock } from '@/lib/editor/draft-flush';
 import {
     createDraftWriter,
@@ -1226,8 +1228,26 @@ export function TextEditor({
         () => holdPageWhile(() => changedNow() && !guard.current.discarded && !sessionEnding()),
         [guard, changedNow],
     );
+    /*
+     * A copy into the person's own files on its way as the page went from under the editor: it goes on alone,
+     * lands quietly, and says so if it fails. Only as long as the session it began in stands: a lock ends it
+     * for good, though the same person unlocks again.
+     */
+    const intoMine = useRef(false);
+    const goesOn = useRef(false);
+    const [stands] = useState(() => sessionNow());
+    useEffect(
+        () => () => {
+            goesOn.current =
+                pending.current !== null &&
+                intoMine.current &&
+                !guard.current.discarded &&
+                !sessionEnding();
+        },
+        [guard],
+    );
     /* A save or a copy begins: nothing else saves, and a close waits on it from here. */
-    const beginSaving = useCallback(() => {
+    const beginSaving = useCallback((mine = false) => {
         let settle: (landed: boolean) => void = () => {};
         const done = new Promise<boolean>((resolve) => {
             settle = resolve;
@@ -1235,6 +1255,7 @@ export function TextEditor({
         pending.current = { done, settle };
         savingNow.current = true;
         setSaving(true);
+        intoMine.current = mine;
     }, []);
     /* It settled: `landed`, whether it published (a close then goes on; otherwise the editor stays). */
     const endSaving = useCallback((landed: boolean) => {
@@ -1258,11 +1279,13 @@ export function TextEditor({
     }, [onFinishing, waitForSave]);
 
     // So does a move within the app (Back, a link), wherever it leads; a lock or a sign-out never waits.
+    const unmounted = useUnmounted();
     const blocker = useBlocker({
         // Wherever it goes (a public page included); only a lock or a sign-out isn't held up. Decided
         // at once, so the router holds the move (Back included) until the person answers below.
         // A move let through ends the session: Back that drops the viewer's address closes it.
         shouldBlockFn: () => {
+            if (unmounted.current) return false;
             if (
                 (!changedNow() && !savingNow.current) ||
                 guard.current.discarded ||
@@ -1321,12 +1344,12 @@ export function TextEditor({
     );
     const live = useCallback(
         (taken: SessionToken) =>
-            mounted.current &&
+            (mounted.current || (goesOn.current && stands())) &&
             !guard.current.discarded &&
             !sessionEnding() &&
             deviceSession.generation() === taken.account &&
             opening.current === taken.opening,
-        [guard],
+        [guard, stands],
     );
 
     /* After a save landed: the editor's text is the file's now, from that version on, as `bytes`. */
@@ -1481,7 +1504,7 @@ export function TextEditor({
         const bytes = bytesToSave(tableNow.current, state, doc.toString());
         if (!bytes) return setFailure(editorWords.halfCharacter);
         let landed = false;
-        beginSaving();
+        beginSaving(toMine);
         setStatus(null);
         setFailure(null);
         try {
@@ -1500,6 +1523,7 @@ export function TextEditor({
                     sourceUnknown: !textSource.current.known,
                 },
             );
+            if (goesOn.current) return void invalidateFolders(queryClient, into.id);
             if (!live(taken)) return;
             // From here on the editor writes the copy: the file someone else saved is left as theirs.
             // The copy is the run's own (its id, and the version its upload minted, never the reply
@@ -1512,7 +1536,7 @@ export function TextEditor({
                         child.parentId === into.id,
                 );
             const listed = made.node ? ((await locate()) ?? (await locate())) : undefined;
-            if (!live(taken)) return;
+            if (!mounted.current || !live(taken)) return;
             // Published either way: a close waiting on it goes on (asking first if typed meanwhile).
             landed = true;
             // The text went into the copy, located or not: the file it came from keeps no draft of
@@ -1537,6 +1561,8 @@ export function TextEditor({
             }
         } catch (error) {
             if (!live(taken)) return;
+            if (goesOn.current)
+                return void toast.add({ type: 'error', title: notSavedToMine(file.name) });
             if (error instanceof SaveRefused && error.reason === 'no-room' && error.room)
                 openStorageFull();
             setFailure(saveFailure(error));
@@ -1559,6 +1585,7 @@ export function TextEditor({
         endSaving,
         askedToLeave,
         keepTypedCell,
+        queryClient,
     ]);
 
     /* Their version, as listed now, opened in place of this text. */

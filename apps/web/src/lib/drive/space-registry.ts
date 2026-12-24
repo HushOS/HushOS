@@ -134,6 +134,12 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
         if (unaccepted(entry)) return FAMILY_NOT_ACCEPTED;
         return entry.refuseChange ? entry.refuseChange() : null;
     };
+    const clientHere = (workspaceId: string | null | undefined): C | null => {
+        if (!workspaceId) return personal();
+        const entry = entries.get(workspaceId);
+        if (entry) return entry.client;
+        return gone.has(workspaceId) ? null : (devices.get(workspaceId)?.client ?? personal());
+    };
     // Plain functions, never `this`: callers take them off the registry one by one.
     return {
         register: (workspaceId: string, entry: Entry<C>) => {
@@ -186,12 +192,15 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
         },
         /* The client of the workspace a node lives in; throws for a family folder forgotten here. */
         clientFor: (workspaceId: string | null | undefined): C => {
-            if (!workspaceId) return personal();
-            const entry = entries.get(workspaceId);
-            if (entry) return entry.client;
-            if (gone.has(workspaceId)) throw new Error(FOLDER_GONE);
-            return devices.get(workspaceId)?.client ?? personal();
+            const client = clientHere(workspaceId);
+            if (!client) throw new Error(FOLDER_GONE);
+            return client;
         },
+        /*
+         * The same for what draws: null for a family folder forgotten here. A page over one is drawn
+         * once more before it closes, and a throw while drawing takes the whole app down with it.
+         */
+        clientHere,
         /* The client that has listed a node, when only its id is at hand. */
         clientOfNode: (nodeId: string): C => {
             for (const { client } of entries.values()) if (client.knows(nodeId)) return client;

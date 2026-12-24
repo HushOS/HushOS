@@ -7,8 +7,8 @@ import { apiClient } from '@/lib/platform/api-client';
  * server through Eden. Every answer that is not a
  * success becomes a GroupApiError carrying what the outbox decides on: the
  * HTTP status, the refusal's code and its data. A request that never got an
- * answer (a dropped connection, the 30-second timeout) is status 0 with no
- * code: an unknown outcome, never a refusal.
+ * answer (a dropped connection, the 30-second timeout, a page that isn't the
+ * server's) is status 0 with no code: an unknown outcome, never a refusal.
  */
 
 export class GroupApiError extends Error {
@@ -75,6 +75,10 @@ async function answer<
             body?.data ?? null,
         );
     }
+    // Every group route answers with an object. Anything else (a proxy's sign-in page) is not the server's:
+    // a call it was given for isn't known to have landed, and is sent again as it is.
+    if (typeof data !== 'object' || data === null)
+        throw new GroupApiError(NO_ANSWER, 0, null, null);
     return data as NonNullable<R['data']>;
 }
 

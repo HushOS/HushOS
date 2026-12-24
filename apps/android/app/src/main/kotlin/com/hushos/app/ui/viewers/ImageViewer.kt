@@ -1,5 +1,6 @@
 package com.hushos.app.ui.viewers
 
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.drive.Leaving
 import android.graphics.ImageDecoder
 import androidx.activity.compose.BackHandler
@@ -27,7 +28,6 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -94,7 +94,6 @@ import com.hushos.app.ui.sharing.WHO_INCOMPLETE
 import com.hushos.app.ui.sharing.familyWho
 import com.hushos.app.ui.sharing.whoCanOpen
 import com.hushos.app.ui.SecondButton
-import com.hushos.app.ui.openElsewhere
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -420,16 +419,7 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
     }
     suspend fun handOver(item: Opened) {
         if (!handsOn(item)) return
-        val (uri, file) = if (fromKept(item)) {
-            val copy = keptCopy(item) ?: return
-            (model.handOn(copy.entry) ?: return) to copy.leaving
-        } else {
-            val copy = model.downloadOpened(item) ?: return
-            copy.uri to copy.file
-        }
-        // Out of the viewer first: with no app for the type, the notice offering Send a copy is drawn beneath it.
-        close()
-        openElsewhere(context, uri, file, model)
+        model.openFromViewer(context, item, if (fromKept(item)) keptCopy(item) ?: return else null)
     }
     fun openInAnotherApp(item: Opened) = scope.launch { handOver(item) }
     // The file tapped goes to another app by itself when it turns out not to be text this phone reads, as it did before it
@@ -549,7 +539,7 @@ private fun ViewerMarks(model: DriveViewModel, state: DriveState, row: Opened) {
     LaunchedEffect(row.node, unjudged) { if (unjudged) model.families.judge(listOf(row)) }
     val saved = remember(row.node, state.trust) { com.hushos.app.data.trust.savedLineOf(row.node, state.trust) }
     // Who sent it through a link, as they typed it, says that already.
-    val line = row.sentBy?.words ?: saved
+    val line = row.sentBy?.line ?: saved
     if (!model.marked(row, state) && line == null) return
     Column(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4).padding(bottom = AlpineSpace.S2)) {
         com.hushos.app.ui.sharing.UnverifiedMark(model, state, row)

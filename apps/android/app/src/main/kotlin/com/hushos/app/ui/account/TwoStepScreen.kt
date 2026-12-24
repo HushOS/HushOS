@@ -35,7 +35,6 @@ import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
@@ -101,6 +100,7 @@ import com.hushos.app.data.account.shortName
 import com.hushos.app.data.account.title
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.NameField
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.FieldLabel

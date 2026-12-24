@@ -38,6 +38,22 @@ class UploadNamesTest {
         assertEquals(listOf(Free("Day 1")), UploadNames.place(listOf("Day 1"), emptyList(), mutableSetOf("day 1")))
     }
 
+    /* A Mac writes "é" as two letters; what is there may have it as one. */
+    @Test
+    fun aNameInAnotherSpellingIsTheSameName() {
+        val (composed, apart) = "caf\u00e9.txt" to "cafe\u0301.txt"
+        assertEquals(listOf(Clash), UploadNames.place(listOf(apart), listOf(composed), mutableSetOf()))
+        val placed = UploadNames.place(listOf(composed, apart), emptyList(), mutableSetOf())
+        assertEquals(listOf(Free(composed), Free("cafe\u0301 (2).txt")), placed)
+    }
+
+    /* Thousands of picks, half of one name, and one that takes a number itself. */
+    @Test
+    fun manyPicksOfOneNameEachGetTheirOwn() {
+        val placed = UploadNames.place(List(5_000) { if (it % 2 == 0) "Photo.jpg" else "Photo ($it).jpg" }, emptyList(), mutableSetOf())
+        assertEquals(5_000, placed.map { (it as Free).name.lowercase() }.toSet().size)
+    }
+
     @Test
     fun freeNamesCountUpAndKeepTheExtension() {
         assertEquals("report.pdf", UploadNames.freeName("report.pdf", emptySet()))

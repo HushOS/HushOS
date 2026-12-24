@@ -142,6 +142,38 @@ describe('every API route runs its feature’s checks', () => {
     });
 });
 
+/*
+ * The browser takes an answer that is bare text or empty for another page's, so it would say that
+ * HushOS couldn't be reached after something that worked. A route that answers with either, or that
+ * doesn't say what it answers with, fails here.
+ */
+describe('what every API route answers with', () => {
+    type Shape = { type?: string; anyOf?: Shape[] };
+    const whole = (shape: Shape): boolean =>
+        shape.anyOf?.every(whole) ?? (shape.type === 'object' || shape.type === 'array');
+    // Paths of before, which only refuse.
+    const RETIRED = [
+        'GET /drive/links/:id/open',
+        'GET /drive/links/:id/nodes/:nodeId/children',
+        'GET /drive/links/:id/versions/:versionId/url',
+        'POST /drive/links/:id/versions/urls',
+        'GET /drive/links/:id/thumbnails',
+    ];
+
+    test('an object or a list, never bare text and never nothing', () => {
+        const bare = routes
+            .filter((route) => route.method !== 'OPTIONS')
+            .filter((route) => {
+                const { response } =
+                    (route as { hooks?: { response?: Record<string, Shape> } }).hooks ?? {};
+                const landed = Object.entries(response ?? {}).filter(([status]) => status < '300');
+                return landed.length === 0 || !landed.every(([, shape]) => whole(shape));
+            })
+            .map(key);
+        expect(bare.sort()).toEqual([...RETIRED].sort());
+    });
+});
+
 describe('a request with no session', () => {
     const CLIENT = { 'HushOS-Client': 'web/99.0.0' };
     const fill = (path: string) =>

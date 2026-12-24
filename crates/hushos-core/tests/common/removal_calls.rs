@@ -283,6 +283,7 @@ pub fn removal_run(op: &Value) -> Result<StagedCall, String> {
             user(&op["who"]),
             rotations(),
             vec![],
+            AlsoOnList::default(),
             ACCOUNT_KEY,
             kems,
         ),
@@ -315,6 +316,7 @@ pub fn removal_run(op: &Value) -> Result<StagedCall, String> {
         Ok(RosterCall::OpenKeyFirst) => Err("Open the family’s key first.".into()),
         Ok(RosterCall::OpenFoldersFirst) => Err("Open every family folder first.".into()),
         Ok(RosterCall::SyncFirst) => Err("Check the family’s member list first.".into()),
+        Ok(RosterCall::NeedsCheck { user_ids }) => Err(format!("New keys to check: {}", user_ids.join(", "))),
         Err(error) => Err(error.to_string()),
     }
 }

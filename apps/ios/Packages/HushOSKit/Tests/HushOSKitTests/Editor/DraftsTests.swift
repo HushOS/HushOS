@@ -224,10 +224,10 @@ import Testing
     }
 
     @Test func aCopyOfARestoredDraftFromAnotherVersionIsReSealedNeverVouchedFor() throws {
-        let verified = SaveSource.file(metadata: .verified, version: .verified, fromLink: false)
+        let verified = SaveSource.file(metadata: .verified, version: .verified, fromLink: false, sent: [:])
         let vouched = try SaveRuns.signing(.from([verified]))
         let restored = try SaveRuns.signing(.from([TextEditing.contentUnknown(verified)]))
-        let unchecked = try SaveRuns.signing(.from([.file(metadata: .verified, version: .unchecked, fromLink: false)]))
+        let unchecked = try SaveRuns.signing(.from([.file(metadata: .verified, version: .unchecked, fromLink: false, sent: [:])]))
         #expect(restored.version != vouched.version)
         #expect(restored.version == unchecked.version)
         // The name record still checks: only the content is unknown.

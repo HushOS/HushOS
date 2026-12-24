@@ -8,6 +8,7 @@ import com.hushos.core.DeviceMemory
 import com.hushos.core.RememberedDevice
 import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
+import com.hushos.core.randomBytes
 import com.hushos.core.rememberedDeviceFromJson
 import com.hushos.core.rememberedDeviceToJson
 import org.json.JSONArray
@@ -28,6 +29,7 @@ object Shared {
     private const val PUSH = "push-registration"
     private const val PUSH_PENDING = "push-pending-deletions"
     private const val STEP_ADVERTS = "step-adverts"
+    private const val PHOTO_LIST = "photo-list"
 
     /*
      * `email`: for the Files app's root, which names the account; empty for a session saved before it was kept.
@@ -144,9 +146,28 @@ object Shared {
      */
     fun clearAccount(context: Context): Boolean {
         com.hushos.app.data.vault.SavedHere.forget()
-        val gone = runCatching { prefs(context).edit().remove(SESSION).remove(DEVICE).remove(DEVICE_IDENTITY).commit() }.getOrDefault(false)
+        val gone = runCatching { prefs(context).edit().remove(SESSION).remove(DEVICE).remove(DEVICE_IDENTITY).remove(PHOTO_LIST).commit() }.getOrDefault(false)
         FilesRoots.changed(context)
         return gone
+    }
+
+    /*
+     * The key this phone's list of backed-up photos keeps their fingerprints under (PhotoList): random, made here the first
+     * time, and gone with the account. Null unless `userId` is signed in: under the lock a wipe and a sign-in take, so none is
+     * made after its account left, nor read by the next one. On disk before it is used: a list whose key was never written
+     * would be read again whole.
+     */
+    fun photoListKey(context: Context, userId: String): ByteArray? = com.hushos.app.data.account.SessionGuard.storing {
+        if (!readAccount(context, SESSION)?.optString("userId").equals(userId, ignoreCase = true)) return@storing null
+        val held = readAccount(context, PHOTO_LIST)
+        if (held != null) com.hushos.app.data.photos.PhotoList.key(held.optString("key"))?.let { return@storing it }
+        val made = randomBytes(32u)
+        val written = runCatching { prefs(context).edit().putString(PHOTO_LIST, JSONObject().put("key", base64urlEncode(made)).toString()).commit() }.getOrDefault(false)
+        if (written) made else null
+    }
+
+    fun clearPhotoListKey(context: Context) {
+        runCatching { prefs(context).edit().remove(PHOTO_LIST).commit() }
     }
 
     /*

@@ -38,7 +38,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.layout.fillMaxHeight
 import com.hushos.app.data.account.PlanDisplay
@@ -226,12 +225,11 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
         })
     }
     state.olderAsk?.let { copy ->
-        val context = LocalContext.current
         AlertDialog(
             onDismissRequest = model::closeOlderAsk,
             title = { Text("Open “${copy.name}”?") },
             text = { Text(OLDER_COPY) },
-            confirmButton = { TextButton(onClick = { model.closeOlderAsk(); openElsewhere(context, copy.uri, copy.file, model) }) { Text("Open") } },
+            confirmButton = { TextButton(onClick = { model.openOlder(copy) }) { Text("Open") } },
             dismissButton = { TextButton(onClick = model::closeOlderAsk) { Text("Cancel") } },
         )
     }

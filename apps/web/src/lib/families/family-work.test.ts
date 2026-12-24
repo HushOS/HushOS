@@ -102,6 +102,30 @@ test('a removal that ended shows at once, whatever becomes of what is due after 
     expect(onChanged).toHaveBeenCalledTimes(1);
 });
 
+test('what was due and landed shows at once, whatever becomes of the step after it, and once', async () => {
+    const onChanged = vi.fn();
+    runDue.mockImplementationOnce(async (_ctx, _groupId, { onLanded }) => {
+        onLanded();
+        onLanded();
+        throw new Error('Unavailable.');
+    });
+    await check(true, onChanged);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(work.set).toHaveBeenCalledWith('g1', { error: 'Unavailable.' });
+    // Nothing landed: nothing is read again, or a check that keeps failing would never end.
+    runDue.mockRejectedValueOnce(new Error('Unavailable.'));
+    await check(true, onChanged);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    // One the pages were told of already isn't told again when the lists of shares can't be read.
+    runDue.mockImplementationOnce(async (_ctx, _groupId, { onLanded }) => {
+        onLanded();
+        return { needsCheck: [], done: ['mark-left'] };
+    });
+    seeFamilyShares.mockRejectedValueOnce(new Error('Unavailable.'));
+    await check(true, onChanged);
+    expect(onChanged).toHaveBeenCalledTimes(2);
+});
+
 test('a check that comes while a list is still being read is not dropped: its own work runs next, once, from the latest', async () => {
     let finish: () => void = () => {};
     seeFamilyShares.mockImplementationOnce(

@@ -37,7 +37,6 @@ import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -77,6 +76,7 @@ import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.AlpineChip
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.EmptyState
 import com.hushos.app.ui.UnloadedState
@@ -87,7 +87,6 @@ import com.hushos.app.ui.SearchPill
 import com.hushos.app.ui.SkeletonRows
 import com.hushos.app.ui.TagDot
 import com.hushos.app.ui.account.ApprovalBanner
-import com.hushos.app.ui.openWith
 import com.hushos.app.ui.rememberSavedItem
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.launch
@@ -286,7 +285,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                         // Offline, a file that isn't on this phone can't open: it dims and says so.
                         val away = state.unreachable && !item.isFolder && state.offline.none(model.keepKey(item)::names)
                         NodeRow(model, state, item, away = away, recent = true,
-                            onClick = { if (item.isFolder) go(folderScreen(item, model.families.isFamilyItem(item))) else if (!model.showArchive(item) && !model.showViewer(item, rows)) scope.launch { model.downloadOpened(item)?.let { openWith(context, it, model) } } },
+                            onClick = { if (item.isFolder) go(folderScreen(item, model.families.isFamilyItem(item))) else if (!model.showArchive(item) && !model.showViewer(item, rows)) scope.launch { model.open(context, item) } },
                             onLongClick = { selected = item }, onMore = { selected = item })
                     }
                 }
@@ -426,7 +425,7 @@ fun SearchScreen(model: DriveViewModel, state: DriveState, onBack: () -> Unit) {
                 NodeRow(model, state, item, note = model.placeOf(item)?.let { "In $it" },
                     onClick = {
                         model.rememberSearch(query)
-                        if (item.isFolder) folder = item else if (!model.showArchive(item) && !model.showViewer(item, hits)) scope.launch { model.downloadOpened(item)?.let { openWith(context, it, model) } }
+                        if (item.isFolder) folder = item else if (!model.showArchive(item) && !model.showViewer(item, hits)) scope.launch { model.open(context, item) }
                     },
                     onLongClick = { selected = item }, onMore = { selected = item })
             }
