@@ -1,5 +1,6 @@
 package com.hushos.app.data.vault
 
+import com.hushos.app.data.drive.ItemKind
 import com.hushos.app.data.platform.Problems
 import android.content.Context
 import android.graphics.Bitmap
@@ -16,6 +17,8 @@ import com.hushos.app.data.account.openOwnIdentity
 import com.hushos.app.data.account.ownFingerprint
 import com.hushos.app.data.account.succeedOwnIdentity
 import com.hushos.app.data.drive.AlreadyEnded
+import com.hushos.app.data.drive.ThumbnailAddresses
+import com.hushos.app.data.drive.ThumbnailStore
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.DecryptedCopies
@@ -423,9 +426,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private var workspaceKey: ByteArray? = null
     /* The tree mirror on disk and the catalogue built from it (see Catalogue.kt); nothing is written once the account left (Mirror.write). */
     internal val mirror = Mirror.forAccount(context, api.session.generation)
-    /* The family folders' part of it. */
+    internal val thumbnails = ThumbnailStore.forAccount(context, api.session.generation)
+    private val thumbnailAddresses = ThumbnailAddresses(ask = api::thumbnailUrls)
+    /* The family folders' part of the mirror. */
     internal val familyMirror = com.hushos.app.data.drive.FamilyMirror(mirror)
-    /* Family folders let go of whose sealed rows the mirror couldn't delete yet (`rowsGone`). Under `familyCopiesLock`. */
+    /* Family folders let go of whose sealed rows or small pictures couldn't be deleted yet (`rowsGone`). Under `familyCopiesLock`. */
     internal val rowsOwed = HashSet<String>()
     @Volatile internal var catalogueState: CatalogueState = CatalogueState.IDLE
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
@@ -497,8 +502,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /* The drive a refusal took out of this vault (`dropDrive`), by its id alone: what lands of it late goes too. */
     @Volatile private var droppedDrive: String? = null
-    /* A refused drive the disk didn't let go of: tried again before the copy is read (`refusedCopyGone`). */
-    @Volatile private var refusedCopy: Pair<String?, Exception>? = null
+    /* A refused drive the disk didn't let go of, with `Mirror.forgets` as it was: tried again before the copy is read (`refusedCopyGone`). */
+    @Volatile private var refusedCopy: Triple<String?, Exception, Int>? = null
     /* Told once a refusal took the drive out of this vault, with its id and its items': the screens let go of its rows. */
     @Volatile internal var onDriveRefused: ((workspaceId: String, items: Set<String>) -> Unit)? = null
 
@@ -864,15 +869,17 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     private fun forgetRefused(workspaceId: String?, because: Exception) {
-        refusedCopy = workspaceId to because
+        refusedCopy = Triple(workspaceId, because, mirror.forgets)
         refusedCopyGone()
     }
 
     /* Whether nothing is left on disk of a drive the server refused, tried again here when the disk failed. */
     private fun refusedCopyGone(): Boolean {
-        val (workspaceId, because) = refusedCopy ?: return true
+        val (workspaceId, because, heard) = refusedCopy ?: return true
+        // Another vault of this app took it since: what is there is a newer copy.
+        if (mirror.forgets != heard) return true.also { refusedCopy = null }
         try {
-            mirror.forgetDrive(workspaceId, "workspace:${api.session.userId}", because)
+            mirror.forgetDrive(workspaceId, "workspace:${api.session.userId}", because, thumbnails)
         } catch (_: NotAuthenticated) {
             // The account left the phone, and its whole mirror with it.
         } catch (error: android.database.SQLException) {
@@ -3094,9 +3101,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /*
      * The contents of a file at the version the caller saw, handed over piece by piece to be looked at. Unlike a download's,
      * nothing of them is written anywhere, so nothing can be left on the phone. For no longer than a download would go on: until
-     * this vault's session ends or, for a family's file, its folder is let go of.
+     * this vault's session ends or, for a family's file, its folder is let go of. `before` each piece is fetched, and fetched
+     * again: throws to stop.
      */
-    internal fun readThrough(item: Opened, versionId: String, take: (ByteArray) -> Unit) {
+    internal fun readThrough(item: Opened, versionId: String, before: () -> Unit = {}, take: (ByteArray) -> Unit) {
         val ws = item.node.workspaceId.lowercase()
         val family = isFamilyWorkspace(ws) || familyEpochs.containsKey(ws)
         val epoch = familyEpochs[ws]?.first ?: 0L
@@ -3105,6 +3113,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         var url = api.versionUrl(v.versionId, item.node.workspaceId)
         for (index in 0uL until v.layout.chunkCount) {
             val piece = Resumable.run(online = { Resumable.online(context) }, onExpired = { url = api.versionUrl(v.versionId, item.node.workspaceId) }) {
+                before()
                 val range = chunkRange(v.content.suite, v.content.plaintextSize, v.content.thumbnailBytes, index)
                 val sealed = api.range(url, range)
                 // An answer that was cut short doesn't open either, and would pass for a file whose bytes are broken.
@@ -3143,22 +3152,30 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val item = if (workspaceId == null) resolve(id) else nodes.row(workspaceId, id) ?: return null
         // The folder's invalidation count before anything is asked: a picture a removal overtook is not kept.
         val epoch = familyEpoch(item.node.workspaceId)
+        // The own drive's the same way: one a refusal overtook is neither kept nor shown.
+        val refusals = mirror.refusals.takeIf { !isFamilyWorkspace(item.node.workspaceId) }
+        fun stands() { if (refusals != null) mirror.refusalSince(refusals)?.let { throw it } }
         if (isFamilyWorkspace(item.node.workspaceId) && !nodes.viaLedger(item.node.workspaceId, item.id)) return null
         if (!item.hasThumbnail) return null
         val v = openVersion(item)
         if (v.content.thumbnailBytes == 0u) return null
-        val ciphertext = mirror.thumbnail(v.versionId) ?: run {
-            val url = api.thumbnailUrl(v.versionId, item.node.workspaceId) ?: return null
-            // The range is a fixed tail window (so the store never learns the trailer's length); keep only the trailer at its end.
-            val window = api.range(url, thumbnailRange(v.content.suite, v.content.plaintextSize, v.content.thumbnailBytes))
-            window.copyOfRange(maxOf(0, window.size - v.content.thumbnailBytes.toInt() - 16), window.size).also {
-                synchronized(familyCopiesLock) {
-                    requireFamilyEpoch(item.node.workspaceId, epoch)
-                    mirror.putThumbnail(v.versionId, item.node.workspaceId, it)
-                }
-            }
+        thumbnails.sealed(v.versionId)?.let { kept ->
+            runCatching { thumbnailDecrypt(v.content, kept) }.onSuccess { return it }
+            // Its bytes on the phone are damaged: fetched again.
+            thumbnails.forget(v.versionId)
         }
-        return thumbnailDecrypt(v.content, ciphertext)
+        val url = thumbnailAddresses.of(v.versionId, item.node.workspaceId) ?: return null
+        // The range is a fixed tail window (so the store never learns the trailer's length); keep only the trailer at its end.
+        val window = api.range(url, thumbnailRange(v.content.suite, v.content.plaintextSize, v.content.thumbnailBytes))
+        val trailer = window.copyOfRange(maxOf(0, window.size - v.content.thumbnailBytes.toInt() - 16), window.size)
+        val picture = thumbnailDecrypt(v.content, trailer)
+        synchronized(familyCopiesLock) {
+            requireFamilyEpoch(item.node.workspaceId, epoch)
+            thumbnails.keep(v.versionId, item.node.workspaceId, trailer, ::stands)
+        }
+        // Not kept (the disk refused it), or refused just after.
+        stands()
+        return picture
     }
 
     fun trash(): List<TrashItem> = ownTrash().rows
@@ -3877,15 +3894,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return adoptWritten(api.restoreVersion(version.id, item.node.workspaceId), key, item.metadata, item.node.workspaceId, id).also { foldersChanged(listOf(it.node.parentId)) }
     }
 
-    /* A JPEG for the lists, the grid and the picker, 512px on the long edge as the web makes one at upload; null when not an image or too big. */
-    fun makeThumbnail(file: File, mime: String?): ByteArray? {
-        if (mime?.startsWith("image/") != true) return null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.path, bounds)
-        if (bounds.outWidth <= 0) return null
-        var sample = 1
-        while (bounds.outWidth / sample > 1024 || bounds.outHeight / sample > 1024) sample *= 2
-        val bitmap = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+    /* A JPEG for the lists, the grid and the picker, 512px on the long edge as the web makes one at upload; null when neither an image nor a video, or too big. */
+    fun makeThumbnail(file: File, name: String, mime: String?): ByteArray? {
+        // As the lists tell them: by its name where its type says nothing. A copy on its way has no name of its own.
+        val bitmap = when (ItemKind.file(name, mime)) {
+            ItemKind.IMAGE -> pictureOf(file)
+            ItemKind.VIDEO -> VideoFrame.of(file)
+            else -> null
+        } ?: return null
         // Size first, then quality, as the web does: a sharp picture a little smaller beats a large smeared one.
         for (edge in intArrayOf(512, 384, 256, 192, 128)) {
             val scale = minOf(1f, edge.toFloat() / maxOf(bitmap.width, bitmap.height))
@@ -3903,6 +3919,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
             }
         }
         return null
+    }
+
+    private fun pictureOf(file: File): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, bounds)
+        if (bounds.outWidth <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / sample > 1024 || bounds.outHeight / sample > 1024) sample *= 2
+        return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
     /*

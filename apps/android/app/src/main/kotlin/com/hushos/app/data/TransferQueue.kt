@@ -770,6 +770,10 @@ object TransferQueue {
         Reservations.settleAll(context) { uploadId, workspaceId -> vault.api.abortUpload(uploadId, workspaceId) }
         if (Reservations.landed(context, job)) throw Reservations.Landed()
         fun keep(write: () -> Unit) { if (!keeping(write)) throw JobStopped() }
+        // Once, before any look: a video's can take half a minute. Asked after it: whether the job was stopped, or its account left.
+        val thumbnail = vault.makeThumbnail(file, name, mime)
+        progress(0f)
+        keep {}
         val mark = { at: Long -> keep { record.waitsSince(at) } }
         // The file as a look found it: refused once it is at another version than the one this goes over.
         val chosen: (Opened) -> Unit = { found ->
@@ -778,7 +782,7 @@ object TransferQueue {
         }
         if (family != null) {
             return FamilyUploads.waitingOutKeyChanges(since = { record.keyChangeSince }, mark = mark, now = now, pause = pause, waiting = waiting) {
-                FamilyUploads.upload(vault, family.groupId, family.workspaceId, file, name, mime, folder, replacingId, job, chosen, onBegun, progress)
+                FamilyUploads.upload(vault, family.groupId, family.workspaceId, file, name, mime, folder, replacingId, job, chosen, onBegun, thumbnail, progress)
             }
         }
         // The account's own: a key change that hasn't reached the folder or the file yet (409 `rotating`, while another device or
@@ -789,7 +793,7 @@ object TransferQueue {
             val waited = record.keyChangeSince != null
             if (replacingId == null) return@waitingOutKeyChanges try {
                 if (waited) vault.list(folder, fresh = true) else if (vault.item(folder) == null) vault.resolve(folder)
-                vault.upload(file, name, mime, folder, null, vault.makeThumbnail(file, mime), job = job, progress = progress, onBegun = onBegun)
+                vault.upload(file, name, mime, folder, null, thumbnail, job = job, progress = progress, onBegun = onBegun)
             } catch (error: Exception) {
                 throw (vault.item(folder)?.node?.workspaceId ?: vault.ownWorkspaceId)?.let { vault.intoFolder(error, it, folder) } ?: error
             }
@@ -805,7 +809,7 @@ object TransferQueue {
                 if (held != null && !waited && over != null && held.node.currentVersion?.id == over) held
                 else FamilyUploads.served(vault, held?.node?.workspaceId ?: vault.workspaceOf(within!!), id, within)
             }.also(chosen)
-            vault.upload(file, name, mime, folder, replacing, vault.makeThumbnail(file, mime), job = job, progress = progress, onBegun = onBegun)
+            vault.upload(file, name, mime, folder, replacing, thumbnail, job = job, progress = progress, onBegun = onBegun)
         }
     }
 

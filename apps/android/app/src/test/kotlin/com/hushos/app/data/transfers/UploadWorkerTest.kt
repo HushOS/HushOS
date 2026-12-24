@@ -216,6 +216,29 @@ class UploadWorkerTest {
     }
 
     /*
+     * Another page answers the completion (a Wi-Fi sign-in, with a 200), or nothing does: the job waits for the connection
+     * and goes on by itself. Fails if the upload is taken for done, or ends as a failure.
+     */
+    @Test
+    fun aCompletionAnsweredByAnotherPageGoesOnByItself() {
+        val inner = server.extraRoutes!!
+        for (answered in listOf("<!doctype html><title>Sign in</title>", "")) {
+            val id = UUID.randomUUID()
+            val file = staged(id)
+            val page = object : org.json.JSONObject() { override fun toString() = answered }
+            server.extraRoutes = { method, segments, query, body ->
+                if (method == "POST" && segments.lastOrNull() == "complete") 200 to page else inner(method, segments, query, body)
+            }
+            assertEquals(ListenableWorker.Result.retry(), run(worker(id, file)))
+            assertEquals(1, records().count { it.job == id.toString() })
+            assertTrue(file.exists())
+            server.extraRoutes = inner
+            assertTrue(run(worker(id, file)) is ListenableWorker.Result.Success)
+            assertEquals(emptyList<Reservations.Record>(), records())
+        }
+    }
+
+    /*
      * The family removed this account while a job had an upload reserved (its abort unanswered by the run's first sweep).
      * The job ends the family's other queued uploads (cancelled, said), then its own: its reservation settled through the
      * ledger, its copy gone, the removal said. Fails if either end is skipped.

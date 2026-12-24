@@ -249,6 +249,16 @@ struct DiskSaver<Drive: DiskDrive> {
 /* Writes only while the account it is about is still the one signed in (`Vault.diskWrites`). False: the account went while it wrote, and what was written goes too. */
 typealias DiskWrites = @Sendable (() -> Void) -> Bool
 
+/* The same for one session, whichever process writes. `within`: what else has to allow it. */
+func accountWrites(of session: SharedKeychain.Session, within: @escaping @Sendable (() -> Void) -> Void? = { $0() }) -> DiskWrites {
+    { body in
+        // The app signs out in another process: its session goes first and these files after it, so a write that finds the
+        // session gone after it is taken away again, and one that finds it gone before isn't made.
+        guard SharedKeychain.sessionInUse == session, within(body) != nil else { return true }
+        return SharedKeychain.session == session
+    }
+}
+
 /* A file of ids or names, gone with the account even when its last write comes after everything else of the account went. */
 private func write(_ data: Data, to file: URL, _ writes: DiskWrites) {
     guard !writes({ try? data.write(to: file, options: .atomic) }) else { return }
@@ -333,8 +343,8 @@ public final class DiskJournal: @unchecked Sendable {
 
 /*
  * What was put in the folder on disk and HushOS can't take, with why, for the app to show. The system's own list has only what
- * got in once. The Finder extension writes it and the app reads it. A name is kept here until the item is saved or the account
- * goes, as the kept list's are.
+ * got in once. The Finder extension writes it and the app reads it. A name is kept here until the item is saved, is
+ * no longer in its folder (`FilesDomain.refused`) or the account goes.
  */
 public final class DiskRefusals: Sendable {
     public struct Refusal: Codable, Sendable, Equatable, Identifiable {
@@ -349,9 +359,6 @@ public final class DiskRefusals: Sendable {
 
     static let path = "local/disk-refusals.json"
     static let most = 50
-    /* For reading: what is in it is the account's whose location Finder has. */
-    public static let shared = DiskRefusals()
-
     private let file: URL
     private let writes: DiskWrites
 
@@ -359,6 +366,9 @@ public final class DiskRefusals: Sendable {
         self.file = file
         self.writes = writes
     }
+
+    /* The app's, which reads it and takes away what is gone. */
+    public convenience init(of session: SharedKeychain.Session) { self.init(writes: accountWrites(of: session)) }
 
     public func read() -> [Refusal] {
         guard let data = try? Data(contentsOf: file) else { return [] }
@@ -373,6 +383,17 @@ public final class DiskRefusals: Sendable {
             var now = before.filter { $0.id != id && !($0.name == name && $0.folder == folder && $0.family == family) }
             if let why { now.append(Refusal(id: id, name: name, folder: folder, why: why, family: family)) }
             guard now != before, let data = try? JSONEncoder().encode(Array(now.suffix(Self.most))) else { return }
+            write(data, to: file, writes)
+        }
+    }
+
+    /* No longer in their folder. One refused anew meanwhile stays. */
+    func gone(_ these: [Refusal]) {
+        guard !these.isEmpty else { return }
+        FileLock.withLock(file.path + ".lock") {
+            let before = read()
+            let now = before.filter { !these.contains($0) }
+            guard now != before, let data = try? JSONEncoder().encode(now) else { return }
             write(data, to: file, writes)
         }
     }

@@ -29,7 +29,7 @@ import Testing
 
     /*
      * The app signs out and another account of the same family signs in; the extension, still holding the first one's mirror, lets
-     * go of the family late. Fails if the second account's rows go, or the first one's folder is written into its store.
+     * go of the family late. Fails if the second account's rows or pictures go, or the first one's folder is written into its store.
      */
     @Test func aLetGoFromBeforeASignOutTakesNothingOfTheNextAccounts() throws {
         let files = try #require(Mirror(url: file))
@@ -38,8 +38,11 @@ import Testing
         let next = try #require(Mirror(url: file))
         fill(next, folder)
         let count = next.letGoes(of: folder)
+        let pictures = try #require(next.thumbnails)
+        try pictures.keep("next", of: folder, Data([1]), gate: gate, asked: pictures.letGoes)
         #expect(files.letGo(of: [folder]), "nothing of its own is left")
         #expect(next.workspaces() == [folder] && next.letGoes(of: folder) == count)
+        #expect(pictures.sealed("next") != nil)
     }
 
     /*
@@ -51,12 +54,13 @@ import Testing
         let files = try #require(Mirror(url: file)), app = try #require(Mirror(url: file))
         fill(files, folder)
         fill(files, other)
-        try files.putThumbnail("theirs", of: folder, Data([1]), gate: gate, asked: 0)
-        try files.putThumbnail("others", of: other, Data([1]), gate: gate, asked: 0)
+        let pictures = try #require(files.thumbnails)
+        try pictures.keep("theirs", of: folder, Data([1]), gate: gate, asked: 0)
+        try pictures.keep("others", of: other, Data([1]), gate: gate, asked: 0)
         let asked = try #require(files.letGoes(of: folder)), ofOther = try #require(files.letGoes(of: other))
         #expect(app.letGo(of: [folder.uppercased()]))
         #expect(files.commit(folder, batch(start, at(2), "photo"), letGoes: asked) == .letGo)
-        #expect(files.workspaces() == [other] && files.thumbnail("theirs") == nil && files.thumbnail("others") != nil)
+        #expect(files.workspaces() == [other] && pictures.sealed("theirs") == nil && pictures.sealed("others") != nil)
         #expect(files.commit(other, batch(at(2), at(3), "new"), letGoes: ofOther) == .committed)
         // A family joined again fills it anew.
         fill(files, folder)
@@ -117,7 +121,6 @@ import Testing
         mirror.letGo(of: [other])
         fill(mirror, folder)
         #expect(mirror.confirm(folder, at: at(2), letGoes: 0))
-        try mirror.putThumbnail("theirs", of: folder, Data([1]), gate: gate, asked: 0)
         switch leaving {
         case .wiped: store.wipe()
         case .anotherAccountSignsIn: try store.claim(owner())
@@ -134,7 +137,7 @@ import Testing
             return out
         }
         let tables = rows("SELECT name FROM sqlite_master WHERE type = 'table'")
-        #expect(Set(tables).isSuperset(of: ["feed_rows", "feed_states", "thumbnails", "documents"]))
+        #expect(Set(tables).isSuperset(of: ["feed_rows", "feed_states", "documents"]))
         for table in tables { #expect(rows("SELECT COUNT(*) FROM \(table)") == ["0"], "\(table)") }
     }
 }

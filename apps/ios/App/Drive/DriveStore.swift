@@ -141,6 +141,11 @@ final class DriveStore {
     }
     /* By its drive and id; read through `thumbnailData(for:)`, which only answers for the version a row shows. */
     var thumbnails: [NodeRef: Thumbnail] = [:]
+    /* Moves when some of them were let go of: what is drawn asks again (`thumbnailAsk`). */
+    private var thumbnailsGone = 0
+    /* Some 15 MB of them at most. */
+    @ObservationIgnored private var thumbnailsAsked = LastAsked<NodeRef>()
+    @ObservationIgnored private var memoryListener: NSObjectProtocol?
 
     /* The thumbnail for exactly the version `item` shows; nil while it is loading or for another version. */
     func thumbnailData(for item: Opened) -> Data? {
@@ -727,12 +732,20 @@ final class DriveStore {
         if let index = transfers.firstIndex(where: { $0.id == ticket }) {
             transfers[index].size = (try? FileManager.default.attributesOfItem(atPath: upload.url.path)[.size] as? Int64) ?? nil
         }
+        let thumbnail = await Thumbnails.make(for: upload.url, name: upload.name, mime: upload.mime)
+        // A video's picture can take half a minute: signed out meanwhile, nothing is sent, and `upload` says so.
+        guard !closed else {
+            // Its row is on the Lock Screen too, which outlives this store.
+            dismiss(ticket)
+            try? FileManager.default.removeItem(at: upload.url)
+            return false
+        }
         var why: String?
         let ok = await perform(in: upload.folder, failed: { why = $0 }) {
             do {
                 _ = try await vault.upload(
                     fileURL: upload.url, name: upload.name, mime: upload.mime, in: upload.folder, replacing: upload.replacing,
-                    thumbnail: Thumbnails.make(for: upload.url, mime: upload.mime)
+                    thumbnail: thumbnail
                 ) { fraction in Task { @MainActor in self.progress(ticket, fraction) } }
             } catch is UploadLanded {
                 // On the server; only its row couldn't be looked up. Done, never a failure offering to send it again.
@@ -790,6 +803,7 @@ final class DriveStore {
         BackgroundTransfers.shared.signedIn(next)
         // Told to leave when the last session closed, if it did.
         listenToLandings()
+        listenToMemory()
         attachFamilies()
         // Everything below runs in the new session, as one operation: what the old one still has out is dropped.
         guard let session = beginSession() else { return }
@@ -822,6 +836,7 @@ final class DriveStore {
         attachFamilies()
         incomingFiles.account = AccountOwner(vault.api.session)
         listenToLandings()
+        listenToMemory()
         // The offline line follows the network, not the next failed request: back online, the lists catch up at once.
         // The same process-wide watch the transfers wait on, so the line and the waits never disagree.
         if !NetworkWatch.shared.online { offline = true }
@@ -860,6 +875,7 @@ final class DriveStore {
     isolated deinit {
         if let networkToken { NetworkWatch.shared.stop(networkToken) }
         if let sharesEndingListener { NotificationCenter.default.removeObserver(sharesEndingListener) }
+        if let memoryListener { NotificationCenter.default.removeObserver(memoryListener) }
     }
 
     /*
@@ -910,6 +926,7 @@ final class DriveStore {
                     if await vault.checkKept() { self.offlineVersion += 1 }
                     await self.lookAtUnopened()
                     await self.sealKept(vault)
+                    await Task.detached(priority: .utility) { await Vault.dropOldPictures() }.value
                 }
                 // What Settings shows, so it is there when it first opens.
                 Task(priority: .utility) { await self.loadAccount() }
@@ -2157,17 +2174,32 @@ final class DriveStore {
                                      knows: { catalogue[$0.id]?.ref == $0.ref || familyIndexed[$0.id]?.ref == $0.ref })
     }
 
+    /* What a view showing an item asks for its picture by: again with a new version, a new session, and once some were let go of, maybe this one. */
+    func thumbnailAsk(_ item: Opened) -> String { "\(item.node.currentVersion?.id ?? "")-\(sessionKey.hashValue)-\(thumbnailsGone)" }
+
     func thumbnail(for item: Opened) {
         let version = item.node.currentVersion?.id
         // By session too: one the last session left in flight never holds back its replacement.
         let task = "\(item.pageKey)@\(version ?? "")@\(sessionKey.hashValue)"
-        guard item.hasThumbnail, thumbnailData(for: item) == nil, !thumbnailTasks.contains(task), let session = beginSession() else { return }
+        guard item.hasThumbnail else { return }
+        let due = thumbnailData(for: item) == nil && !thumbnailTasks.contains(task)
+        let session = due ? beginSession() : nil
+        // Counted only when it is held or on its way: nothing else is ever let go of.
+        guard !due || session != nil else { return }
+        thumbnailsAsked.ask(item.ref)
+        guard let session else { return }
         thumbnailTasks.insert(task)
         // A family item's picture is kept to the family as it stands now: one decrypted before a clear never lands after.
         let gate = copyGate(item)
         let mark = familyListings.mark(isFamily(item) ? familyAreaGroups[item.node.workspaceId.lowercased()] : nil)
         Task {
-            defer { thumbnailTasks.remove(task) }
+            var picture: Thumbnail?
+            defer {
+                let landed = thumbnailsAsked.land(item.ref)
+                dropThumbnails(landed.gone)
+                if let picture, landed.wanted { thumbnails[item.ref] = picture }
+                thumbnailTasks.remove(task)
+            }
             // The row this list holds, never looked up again: one a batch just forgot would list its folder once more.
             guard let decrypted = try? await inSession(session, { try await $0.thumbnail(of: item) }), let data = decrypted else { return }
             // Kept only for the version the vault holds now (it replaces an earlier version's): a row read before a
@@ -2177,7 +2209,23 @@ final class DriveStore {
             // vault answered keeps its picture out.
             guard current(session), (try? gate.check()) != nil, familyListings.admits(mark, states: familyStates),
                   (held?.node.currentVersion?.id ?? version) == version else { return }
-            thumbnails[item.ref] = Thumbnail(version: version, data: data)
+            picture = Thumbnail(version: version, data: data)
+        }
+    }
+
+    private func dropThumbnails(_ gone: Set<NodeRef>) {
+        guard !gone.isEmpty else { return }
+        thumbnails = thumbnails.filter { !gone.contains($0.key) }
+        thumbnailsGone += 1
+    }
+
+    private func listenToMemory() {
+        guard memoryListener == nil else { return }
+        memoryListener = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.dropThumbnails(self.thumbnailsAsked.allBut(100))
+            }
         }
     }
 

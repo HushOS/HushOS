@@ -30,6 +30,7 @@ import com.hushos.app.data.vault.viewerMark
 import com.hushos.app.data.vault.viewerStands
 import com.hushos.app.data.vault.keptAdmits
 import com.hushos.app.data.drive.KeepRules
+import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.kept
 import com.hushos.app.data.drive.openedCopy
 import com.hushos.app.data.drive.copyKept
@@ -68,6 +69,7 @@ import com.hushos.app.data.trust.remove
 import com.hushos.app.data.trust.shareeChanged
 import com.hushos.app.data.trust.theyMatch
 import com.hushos.app.data.trust.ContactPin
+import com.hushos.app.data.drive.LastAsked
 import com.hushos.app.data.drive.LinkView
 import com.hushos.app.data.trust.Lookup
 import com.hushos.app.data.trust.OwnedShare
@@ -273,6 +275,8 @@ data class DriveState(
     val trashes: Map<TrashPlace, TrashState> = emptyMap(),
     /* Decrypted thumbnails by item and version (thumbnailKey): a replaced file's new version is never shown the old one. */
     val thumbnails: Map<String, ByteArray> = emptyMap(),
+    /* Moves when some of them were let go of: what is drawn asks again (AskThumbnail). */
+    val thumbnailsGone: Int = 0,
     val storage: StorageBreakdown? = null,
     val shares: List<Vault.ShareMount>? = null,
     /* Another number with each answer of what is shared with this account. */
@@ -540,10 +544,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private var endedTold: Set<ShareCopies.Place> = emptySet()
     /* The person's own pictures opened last; they go with the vault or the drive, and when the app leaves the screen. */
     private val lastPictures = com.hushos.app.ui.viewers.LastPictures<androidx.compose.ui.graphics.ImageBitmap>()
+    /* Out of sight, or short of memory: of the small pictures all but some screens' go too. */
     private val leavesScreen = object : android.content.ComponentCallbacks2 {
-        override fun onTrimMemory(level: Int) { if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) lastPictures.clear() }
+        override fun onTrimMemory(level: Int) {
+            dropThumbnails(thumbnailsAsked.allBut(100))
+            if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) lastPictures.clear()
+        }
         override fun onConfigurationChanged(newConfig: android.content.res.Configuration) = Unit
-        @Deprecated("Deprecated in Java") override fun onLowMemory() = lastPictures.clear()
+        @Deprecated("Deprecated in Java") override fun onLowMemory() = onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
     }
     private var vault: Vault? = null
         set(value) {
@@ -606,6 +614,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     override fun accountChanged() { forgetPlan(); refreshAccount(); refreshStorage() }
     override fun accountChangedFor(change: com.hushos.app.data.trust.AccountChange) { contactStep = ContactStep.Changed(change) }
     private val thumbnailTasks = HashSet<String>()
+    /* Some 15 MB of them at most: many screens, on a tablet too. */
+    private val thumbnailsAsked = LastAsked()
     /* Who can open what (`access`): one request at a time, and one more after it for anything asked meanwhile. */
     private val sharingLoads = SharingRefresh(viewModelScope) { loadAccess() }
     /* What the last answer listed; main thread only. */
@@ -1921,6 +1931,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         viewModelScope.launch {
             val again = withContext(Dispatchers.IO) { runCatching { vault.sealKept() }.onFailure { android.util.Log.w("HushOSOffline", "kept files weren't sealed: ${it.javaClass.name}") }.getOrDefault(emptySet()) }
             if (ready && again.isNotEmpty() && this@DriveViewModel.vault === vault) refreshKept(again)
+            withContext(Dispatchers.IO) { runCatching { Mirror.shared(context).dropOldPictures() }.onFailure { android.util.Log.w("HushOSOffline", "the old small pictures are still here: ${it.javaClass.name}") } }
         }
     }
 
@@ -4171,10 +4182,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     fun thumbnail(item: Opened) {
+        val vault = vault ?: return
         val key = thumbnailKey(item)
+        if (item.hasThumbnail) thumbnailsAsked.ask(key)
         if (!thumbnailDue(item, state.value.thumbnails) || !thumbnailTasks.add(key)) return
         viewModelScope.launch {
-            val vault = vault ?: return@launch
             // A family file's thumbnail is kept only while its folder stands: one decrypted across a removal or a fork is dropped.
             val family = vault.isFamilyWorkspace(item.node.workspaceId)
             val epoch = vault.familyEpoch(item.node.workspaceId)
@@ -4184,10 +4196,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             val stale = (family && (vault.familyEpoch(item.node.workspaceId) != epoch || this@DriveViewModel.vault !== vault)) ||
                 vault.item(item.node.workspaceId, item.id)?.node?.currentVersion?.id != item.node.currentVersion?.id
             // An earlier version's thumbnail of the item goes as the newer one comes.
-            if (bytes != null && !stale) _state.update { s -> s.copy(thumbnails = s.thumbnails.filterKeys { thumbnailItem(it) != item.id } + (key to bytes)) }
+            val landed = thumbnailsAsked.land(key)
+            dropThumbnails(landed.gone)
+            if (bytes != null && !stale && landed.wanted) _state.update { s -> s.copy(thumbnails = s.thumbnails.filterKeys { thumbnailItem(it) != item.id } + (key to bytes)) }
             thumbnailTasks.remove(key)
         }
     }
+
+    private fun dropThumbnails(gone: Set<String>) { if (gone.isNotEmpty()) _state.update { it.copy(thumbnails = it.thumbnails - gone, thumbnailsGone = it.thumbnailsGone + 1) } }
 
     /* `restored`: the write takes something out of the trash (see sync). */
     /* `answered`: runs once the server took the write, before the feed is pulled (a new folder's row drawn from its answer). */
@@ -6215,12 +6231,19 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private suspend fun uploadNow(file: File, name: String, mime: String?, folder: String, replacing: Opened?): Boolean {
         val ticket = begin("upload", name)
         var reason: String? = null
-        val ok = write(folder, { reason = it }) { vault ->
-            vault.upload(file, name, mime, folder, replacing, vault.makeThumbnail(file, mime)) { fraction -> progress(ticket, fraction) }
+        val pick = Pick(vault)
+        val thumbnail = withContext(Dispatchers.IO) { pick.from?.makeThumbnail(file, name, mime) }
+        // A video's picture can take half a minute: signed out or in again meanwhile, nothing is sent.
+        val ok = current(pick) && write(folder, { reason = it }) { vault ->
+            vault.upload(file, name, mime, folder, replacing, thumbnail) { fraction -> progress(ticket, fraction) }
         }
         if (ok) {
             dropStaged(file)
             finish(ticket)
+        } else if (pick.from != null && !current(pick)) {
+            // Its session's rows are gone (`letGoCopies`): a picked file is the other app's still, a taken one the only copy.
+            drop(ticket)
+            if (file.parentFile?.parentFile == stagedRoot) dropStaged(file) else leaveTaken(file, pick.from)
         } else {
             stagedCopies[ticket] = file
             finish(ticket, failed = true, message = reason, retry = {
@@ -6434,21 +6457,35 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         fetchToOpen(tapped, version)?.let { com.hushos.app.ui.openWith(from, it, this) }
     }
 
-    /* Open in another app, from the viewer. `kept`: the copy its page shows, opened from On this phone. */
-    suspend fun openFromViewer(from: Context, item: Opened, kept: com.hushos.app.ui.viewers.KeptCopy?) = withItsScreen {
+    /*
+     * Open in another app, from the viewer. `kept`: the copy its page shows, opened from On this phone. It ends with that viewer:
+     * closed by going elsewhere, its question goes too, and no other viewer is closed for it.
+     */
+    suspend fun openFromViewer(from: Context, item: Opened, kept: com.hushos.app.ui.viewers.KeptCopy?) {
+        val viewer = state.value.viewing?.token ?: return
+        withItsScreen(viewer) { handOverFrom(from, item, kept) }
+    }
+
+    private suspend fun handOverFrom(from: Context, item: Opened, kept: com.hushos.app.ui.viewers.KeptCopy?) {
         val way = com.hushos.app.ui.sharing.RunAsk.Way.OPEN
-        val (uri, file) = if (kept != null) (handOn(kept.entry, way, kept.leaving) ?: return@withItsScreen) to kept.leaving
-        else downloadOpened(item, way = way)?.let { it.uri to it.file } ?: return@withItsScreen
-        // Out of the viewer first: with no app for the type, the notice offering Send a copy is drawn beneath it.
+        val (uri, file) = if (kept != null) (handOn(kept.entry, way, kept.leaving) ?: return) to kept.leaving
+        else downloadOpened(item, way = way)?.let { it.uri to it.file } ?: return
+        // Out of the viewer first: with no app for the type, the notice offering Send a copy is drawn beneath it. That ends this
+        // job too, so nothing after it may wait.
         closeViewer()
         com.hushos.app.ui.openElsewhere(from, uri, file, this)
     }
 
-    /* What a tap began ends with the screen it was tapped on; not while its question is up, which a turned or unfolded phone still shows. */
-    private suspend fun withItsScreen(work: suspend () -> Unit) {
-        val job = viewModelScope.launch { work() }
+    /*
+     * What a tap began ends with the screen it was tapped on; not while its own question is up, which a turned or unfolded phone still
+     * shows. `viewer`: the one it was tapped in, which it never outlives.
+     */
+    private suspend fun withItsScreen(viewer: Long? = null, work: suspend () -> Unit) {
+        val tap = com.hushos.app.ui.sharing.AddLinksModel.Tap()
+        val job = viewModelScope.launch(tap) { work() }
+        if (viewer != null) viewModelScope.launch { state.first { it.viewing?.token != viewer }; job.cancel() }.let { ends -> job.invokeOnCompletion { ends.cancel() } }
         try { job.join() } catch (gone: kotlinx.coroutines.CancellationException) {
-            if (addLinks.running == null) job.cancel()
+            if (!addLinks.asks(tap)) job.cancel()
             throw gone
         }
     }
