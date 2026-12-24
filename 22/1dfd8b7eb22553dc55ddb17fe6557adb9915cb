@@ -1,0 +1,53 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_e159df3aa3bce8 940
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/BackupRun.kt
+  s_4677cab5ae2f49::t_2d72c32e293bc6 114-118,149,179-185,222-223,268-274,293,305,361-362,403-407
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoFinder.kt
+  s_4677cab5ae2f49::t_4941e68b4e4a88 119-121,129-130,239,309,313-315,317-318,347,392
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoList.kt
+  s_4677cab5ae2f49::t_601d870a441b48 184,186,190-194,221-229,234
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/BackupUploads.kt
+  s_4677cab5ae2f49::t_5b9e7cf6bc60a5 74,77,79,84,96,112-113,115,126,143,172,182,188,266
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/BackupRunTest.kt
+  s_4677cab5ae2f49::t_333526d4d879e7 21,675-722,783-808,896-932
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/PhotoFamilyTest.kt
+  s_4677cab5ae2f49::t_a9c13a1392e940 13,98-109
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/PhotoFinderTest.kt
+  s_4677cab5ae2f49::t_55b1a2db382611 863-866
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_425e2c66a618df 516
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Mirror.swift
+  s_4677cab5ae2f49::t_a7aefcd5fc2d09 242-243,246-248,257-262,274,283-285
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/BackupRun.swift
+  s_4677cab5ae2f49::t_aceaa5c6918324 3,56-65,162-166,213,245-259,336,342-347,371,373,450-451,455-456,466-467,469-470,472,484-486,497,499,505,507-511,513,527-528,530-531,533,591,795-799,826,829,831-834,837-840,842-843,849
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhotoFinder.swift
+  s_4677cab5ae2f49::t_dc4dac783085a4 50,55,101-103,289,336,402,408,410-411,420,424-426,428-429,471,487-488,668
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhotoList.swift
+  s_4677cab5ae2f49::t_d68391e7ec3999 44-45,56,63-65,71,80-81,86-88,138-141,144-146,149
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Backup.swift
+  s_4677cab5ae2f49::t_9a24d1c906e208 340,343-344
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/BackupRunTests.swift
+  s_4677cab5ae2f49::t_51c929caa84a38 1,139,149-150,182,271-291,656,676,679-680,682,688,696,704-706,709-714,718-757,764,772-778,787,830-885,1026-1072,1124-1157,1867-1875
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/PhotoFamilyTests.swift
+  s_4677cab5ae2f49::t_ef73d2bef588fe 91-109
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/PhotoFinderTests.swift
+  s_4677cab5ae2f49::t_239938beca57db 960-963
+docs/photos-design.md
+  s_4677cab5ae2f49::t_8402a3f9dc3fe2 214
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "221dfd8b7eb22553dc55ddb17fe6557adb9915cb",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
