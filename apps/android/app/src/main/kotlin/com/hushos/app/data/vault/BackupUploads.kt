@@ -428,8 +428,10 @@ private fun noAnswer(error: Exception) = unanswered(error) && !(error is ApiErro
  * requests this minute comes with one that means something else there. Thrown on where no photo gets any further: the session is
  * over, or the app has to be updated.
  */
-private fun stopsAll(error: Exception): BackupStop {
+private fun Vault.stopsAll(error: Exception): BackupStop {
     error.rethrowIfCancelled()
+    // Once the session is over nothing opens here any more, which is no photo's and no folder's doing.
+    standing()
     return when {
         error is NotAuthenticated || error is SessionEnded || error is ApiError && error.status == 426 -> throw error
         error is BatchRefused -> error.why

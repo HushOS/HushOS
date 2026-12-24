@@ -118,6 +118,7 @@ extension Vault {
         let space = place.space.lowercased()
         let family = try await backupTarget(space)
         guard let parent = opened[NodeRef(workspaceId: space, nodeId: place.folder)] else {
+            try standing()
             begun = begun.map { $0 ?? .stopped(.keys) }
             return
         }
@@ -131,7 +132,7 @@ extension Vault {
             guard let photo = read[at] else { continue }
             do {
                 sealed[at] = try await sealPhoto(files[at], photo, under: parent, keyEpoch: from.map { $0 + UInt64(at) } ?? 1, family: family)
-            } catch let error where !(error is CancellationError) && !endsSession(error) {
+            } catch let error where !ErrorWords.isCancellation(error) && !endsSession(error) {
                 failure = error
             }
         }
@@ -407,6 +408,8 @@ extension Vault {
      * is over, or the app has to be updated.
      */
     private func stopsAll(_ error: any Error) throws -> BackupStop {
+        // Once the session is over nothing opens here any more, which is no photo's and no folder's doing.
+        try standing()
         if ErrorWords.isCancellation(error) || endsSession(error) { throw error }
         switch error {
         case DriveAPIError.server(426, _): throw error
