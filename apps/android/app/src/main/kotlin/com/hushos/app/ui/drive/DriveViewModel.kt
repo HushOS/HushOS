@@ -6214,7 +6214,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val ticket = begin("upload", name)
         var reason: String? = null
         val pick = Pick(vault)
-        val thumbnail = withContext(Dispatchers.IO) { pick.from?.makeThumbnail(file, mime) }
+        val thumbnail = withContext(Dispatchers.IO) { pick.from?.makeThumbnail(file, name, mime) }
         // A video's picture can take half a minute: signed out or in again meanwhile, nothing is sent.
         val ok = current(pick) && write(folder, { reason = it }) { vault ->
             vault.upload(file, name, mime, folder, replacing, thumbnail) { fraction -> progress(ticket, fraction) }

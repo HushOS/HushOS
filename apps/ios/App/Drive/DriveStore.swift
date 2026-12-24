@@ -724,9 +724,11 @@ final class DriveStore {
         if let index = transfers.firstIndex(where: { $0.id == ticket }) {
             transfers[index].size = (try? FileManager.default.attributesOfItem(atPath: upload.url.path)[.size] as? Int64) ?? nil
         }
-        let thumbnail = await Thumbnails.make(for: upload.url, mime: upload.mime)
+        let thumbnail = await Thumbnails.make(for: upload.url, name: upload.name, mime: upload.mime)
         // A video's picture can take half a minute: signed out meanwhile, nothing is sent, and `upload` says so.
         guard !closed else {
+            // Its row is on the Lock Screen too, which outlives this store.
+            dismiss(ticket)
             try? FileManager.default.removeItem(at: upload.url)
             return false
         }

@@ -11,14 +11,16 @@ public enum Thumbnails {
     /* What a video is waited for, as on the web: then it goes up without a picture. */
     private static let videoWait = Duration.seconds(30)
 
-    public static func make(for fileURL: URL, mime: String?) async -> Data? {
-        let type = mime.flatMap { UTType(mimeType: $0) } ?? UTType(filenameExtension: fileURL.pathExtension)
-        guard let type else { return nil }
-        if type.conforms(to: .movie) {
-            guard let frame = await frame(of: fileURL, mime: type.preferredMIMEType) else { return nil }
+    /* `name`: the file's own, since a copy on its way has none. It tells a picture or a video whose type says nothing, as in the lists. */
+    public static func make(for fileURL: URL, name: String, mime: String?) async -> Data? {
+        let named = UTType(filenameExtension: (name as NSString).pathExtension)
+        let kind = ItemKind.file(name: name, mime: mime)
+        if kind == .video {
+            let type = mime.flatMap { $0.lowercased().hasPrefix("video/") ? $0 : nil } ?? named?.preferredMIMEType
+            guard let frame = await frame(of: fileURL, mime: type) else { return nil }
             return encoded { edge in scaled(frame, to: edge) }
         }
-        guard type.conforms(to: .image), let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else { return nil }
+        guard kind == .image || (mime == nil && named?.conforms(to: .image) == true), let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else { return nil }
         return encoded { edge in
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -48,7 +50,8 @@ public enum Thumbnails {
 
     /*
      * A video's frame a second in, or halfway through a shorter one, as the web takes it: upright, and in ordinary range (an
-     * HDR one would come out grey). Nil for one this device can't decode, or not in time.
+     * HDR one would come out grey). Nil for one this device can't decode, or not in time: then nothing more is asked of the
+     * system, and what it is still doing is not waited for.
      */
     private static func frame(of url: URL, mime: String?) async -> CGImage? {
         // The queue's copies have no ending to tell the kind of file by.
@@ -61,20 +64,36 @@ public enum Thumbnails {
         // Within half a second: near enough, and far fewer frames to decode than the exact one.
         generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 2)
         generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 2)
-        let end = ContinuousClock.now + videoWait
-        let late = Task {
-            try await Task.sleep(until: end, clock: .continuous)
+        return await inTime(videoWait) {
+            guard let seconds = try? await asset.load(.duration).seconds, !Task.isCancelled else { return nil }
+            let at = seconds.isFinite ? min(1, max(0, seconds / 2)) : 0
+            if let near = try? await generator.image(at: CMTime(seconds: at, preferredTimescale: 600)).image { return near }
+            guard !Task.isCancelled else { return nil }
+            // Its pictures end long before its sound: the first one it has.
+            generator.requestedTimeToleranceAfter = .positiveInfinity
+            return try? await generator.image(at: .zero).image
+        } late: {
             asset.cancelLoading()
             generator.cancelAllCGImageGeneration()
         }
-        defer { late.cancel() }
-        guard let seconds = try? await asset.load(.duration).seconds else { return nil }
-        let at = seconds.isFinite ? min(1, max(0, seconds / 2)) : 0
-        if let near = try? await generator.image(at: CMTime(seconds: at, preferredTimescale: 600)).image { return near }
-        guard ContinuousClock.now < end else { return nil }
-        // Its pictures end long before its sound: the first one it has.
-        generator.requestedTimeToleranceAfter = .positiveInfinity
-        return try? await generator.image(at: .zero).image
+    }
+
+    /* What `work` makes, or nil once `wait` is over, whether or not it stops then: it is cancelled, and `late` runs. */
+    static func inTime<T: Sendable>(_ wait: Duration, _ work: @escaping @Sendable () async -> T?, late: @escaping @Sendable () -> Void) async -> T? {
+        let (answers, answer) = AsyncStream.makeStream(of: T?.self, bufferingPolicy: .bufferingOldest(1))
+        let working = Task { answer.yield(await work()) }
+        let timer = Task {
+            try await Task.sleep(for: wait, clock: .continuous)
+            working.cancel()
+            answer.yield(nil)
+            late()
+        }
+        defer { timer.cancel() }
+        for await made in answers { return made }
+        // The upload it is for was cancelled.
+        working.cancel()
+        late()
+        return nil
     }
 
     private static func scaled(_ image: CGImage, to edge: Int) -> CGImage? {

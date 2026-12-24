@@ -1121,7 +1121,7 @@ A change doesn't wait for good for something nothing opens (`Vault+Looks.swift`;
 ## Files app (File Provider)
 
 - `FileProviderExtension` is replicated (`NSFileProviderReplicatedExtension`).
-    - Writes: folders, renames, moves, trash, uploads with thumbnails (`Thumbnails`: a picture, or a video's frame a second in, at most 30 seconds).
+    - Writes: folders, renames, moves, trash, uploads with thumbnails (`Thumbnails`: a picture, or a video's frame a second in, at most 30 seconds). Made before anything is looked up, through `FilesGate.open(making:)`, which keeps the request with its account.
     - Thumbnails, and the change feed as sync anchor.
 - `FileProviderUIController` shows the OPAQUE sign-in inside Files when the session is gone.
 - `documentStorageURL` asserts in a replicated extension. Decrypt into the temp directory and let Files move the file.

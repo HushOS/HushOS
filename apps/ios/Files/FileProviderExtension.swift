@@ -388,10 +388,11 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             var rootId: String?
             var admitted: Vault?
             do {
-                // First, as a video's can take half a minute: who is signed in, and what is in the folder, is asked after it.
+                // The picture first, as a video's can take half a minute: what is in the folder is asked after it.
                 let mime = itemTemplate.contentType?.preferredMIMEType
-                let thumbnail: Data? = if let url, !isFolder { await Thumbnails.make(for: url, mime: mime) } else { nil }
-                let vault = try requireVault()
+                let (vault, thumbnail) = try await self.gate.open {
+                    if let url, !isFolder { await Thumbnails.make(for: url, name: itemTemplate.filename, mime: mime) } else { nil }
+                }
                 admitted = vault
                 #if os(macOS)
                 if isDirectory, !isFolder { throw Self.folderDocument }
@@ -471,8 +472,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             do {
                 // First, as in `createItem`.
                 let mime = item.contentType?.preferredMIMEType
-                let thumbnail: Data? = if let newContents, changedFields.contains(.contents) { await Thumbnails.make(for: newContents, mime: mime) } else { nil }
-                let vault = try requireVault()
+                let (vault, thumbnail) = try await self.gate.open {
+                    if let newContents, changedFields.contains(.contents) { await Thumbnails.make(for: newContents, name: item.filename, mime: mime) } else { nil }
+                }
                 admitted = vault
                 let top = try await vault.rootId()
                 rootId = top

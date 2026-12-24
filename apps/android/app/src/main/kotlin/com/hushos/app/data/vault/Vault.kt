@@ -1,5 +1,6 @@
 package com.hushos.app.data.vault
 
+import com.hushos.app.data.drive.ItemKind
 import com.hushos.app.data.platform.Problems
 import android.content.Context
 import android.graphics.Bitmap
@@ -3868,10 +3869,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* A JPEG for the lists, the grid and the picker, 512px on the long edge as the web makes one at upload; null when neither an image nor a video, or too big. */
-    fun makeThumbnail(file: File, mime: String?): ByteArray? {
-        val bitmap = when {
-            mime?.startsWith("image/") == true -> pictureOf(file)
-            mime?.startsWith("video/") == true -> VideoFrame.of(file)
+    fun makeThumbnail(file: File, name: String, mime: String?): ByteArray? {
+        // As the lists tell them: by its name where its type says nothing. A copy on its way has no name of its own.
+        val bitmap = when (ItemKind.file(name, mime)) {
+            ItemKind.IMAGE -> pictureOf(file)
+            ItemKind.VIDEO -> VideoFrame.of(file)
             else -> null
         } ?: return null
         // Size first, then quality, as the web does: a sharp picture a little smaller beats a large smeared one.

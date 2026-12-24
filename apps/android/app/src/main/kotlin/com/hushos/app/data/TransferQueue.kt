@@ -771,7 +771,7 @@ object TransferQueue {
         if (Reservations.landed(context, job)) throw Reservations.Landed()
         fun keep(write: () -> Unit) { if (!keeping(write)) throw JobStopped() }
         // Once, before any look: a video's can take half a minute. Asked after it: whether the job was stopped, or its account left.
-        val thumbnail = vault.makeThumbnail(file, mime)
+        val thumbnail = vault.makeThumbnail(file, name, mime)
         progress(0f)
         keep {}
         val mark = { at: Long -> keep { record.waitsSince(at) } }
