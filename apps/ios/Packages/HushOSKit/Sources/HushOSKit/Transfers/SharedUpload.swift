@@ -44,31 +44,34 @@ public struct SharedUpload: Codable, Sendable, Equatable {
     private static let videoName = "video"
 
     /*
-     * Its files put where they last, before anything of it is sent. The note first: moving them takes no room then, and none lies
-     * there without one. What the disk doesn't take stays where it was and goes from there, the two halves of a Live Photo together.
+     * Its files put where they last, before anything of it is sent. In a folder no start reads (`placing`) until all of it is
+     * there, the note first, which then gets its name in one step: a stop halfway never looks like a Live Photo whose picture is
+     * there. What the disk doesn't take stays where it was and goes from there, both halves together. `between`: tests only.
      */
-    public func keep(_ file: URL, video: URL?, in root: URL = ShareHandoff.transfers) -> (file: URL, video: URL?) {
-        let folder = Unbacked.folder(root).appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let to = (file: QueuedFile.url(in: folder), video: video.map { _ in folder.appendingPathComponent(Self.videoName) })
+    public func keep(_ file: URL, video: URL?, in root: URL = ShareHandoff.transfers, between: () -> Void = {}) -> (file: URL, video: URL?) {
+        let files = FileManager.default
+        let folder = Unbacked.folder(root).appendingPathComponent(UUID().uuidString, isDirectory: true), placing = folder.appendingPathExtension(Self.placing)
+        let here = (file: QueuedFile.url(in: placing), video: placing.appendingPathComponent(Self.videoName))
         do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try JSONEncoder().encode(self).write(to: folder.appendingPathComponent(Self.note), options: .atomic)
-            if let video, let there = to.video { try FileManager.default.moveItem(at: video, to: there) }
-            do { try FileManager.default.moveItem(at: file, to: to.file) } catch {
-                if let video, let there = to.video { try FileManager.default.moveItem(at: there, to: video) }
-                throw error
-            }
+            try files.createDirectory(at: placing, withIntermediateDirectories: true)
+            try JSONEncoder().encode(self).write(to: placing.appendingPathComponent(Self.note), options: .atomic)
+            if let video { try files.moveItem(at: video, to: here.video) }
+            between()
+            try files.moveItem(at: file, to: here.file)
+            for moved in [here.file] + (video == nil ? [] : [here.video]) { Unbacked.protectFile(moved) }
+            try files.moveItem(at: placing, to: folder)
+            return (QueuedFile.url(in: folder), video.map { _ in folder.appendingPathComponent(Self.videoName) })
         } catch {
-            // One that couldn't go back is where it is, and its note with it.
-            guard let there = to.video, FileManager.default.fileExists(atPath: there.path) else {
-                try? FileManager.default.removeItem(at: folder)
-                return (file, video)
-            }
-            return (file, there)
+            // Back to where they were; one that can't go back is where it is.
+            func back(_ from: URL, _ to: URL) -> URL { !files.fileExists(atPath: from.path) || (try? files.moveItem(at: from, to: to)) != nil ? to : from }
+            let left = (file: back(here.file, file), video: video.map { back(here.video, $0) })
+            if !Self.holdsFile(placing) { try? files.removeItem(at: placing) }
+            return left
         }
-        for moved in [to.file, to.video].compactMap({ $0 }) { Unbacked.protectFile(moved) }
-        return to
     }
+
+    /* The extension of a folder still being filled. */
+    static let placing = "placing"
 
     private static func holdsFile(_ folder: URL) -> Bool {
         [QueuedFile.url(in: folder), folder.appendingPathComponent(videoName)].contains { FileManager.default.fileExists(atPath: $0.path) }
@@ -78,7 +81,7 @@ public struct SharedUpload: Codable, Sendable, Equatable {
     public static func kept(of owner: AccountOwner, in root: URL = ShareHandoff.transfers) -> [Kept] {
         let files = FileManager.default
         return ((try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []).compactMap { folder -> Kept? in
-            guard let data = try? Data(contentsOf: folder.appendingPathComponent(note)) else { return nil }
+            guard folder.pathExtension != placing, let data = try? Data(contentsOf: folder.appendingPathComponent(note)) else { return nil }
             let video = folder.appendingPathComponent(videoName)
             let found = [QueuedFile.url(in: folder), video].map { files.fileExists(atPath: $0.path) ? $0 : nil }
             guard let note = try? JSONDecoder().decode(SharedUpload.self, from: data) else { return nil }

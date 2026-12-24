@@ -403,6 +403,7 @@ object TransferQueue {
         val records = FailedTransfers.of(context)
         val landed = LandedJobs.of(context)
         for (info in infos) {
+            if (info.state == WorkInfo.State.CANCELLED && !cancelledHere(context, info, records, generation, nameOf)) said = false
             if (info.state != WorkInfo.State.FAILED || info.id in hidden || info.id.toString() in sentOn || sentAgain(info, infos, records)) continue
             // The panel's watch must go on when a row can't be written (a full disk, a list that can't be read): looked at again.
             runCatching {
@@ -410,7 +411,7 @@ object TransferQueue {
                     sessionCurrent(context, info.tags).also { here ->
                         if (here && !records.has(info.id.toString()) && !landed.has(info.id.toString()) && !obsolete(context, info))
                             // Sent on from a row still here: that one has all its Retry needs, where a job that broke off says nothing.
-                            records.record(records.all().firstOrNull { AFTER + it.id in info.tags }?.endedWith(info) ?: fromCopy(FailedTransfer.fromWork(info, nameOf(info))))
+                            records.record(records.all().firstOrNull { AFTER + it.id in info.tags }?.endedWith(info) ?: fromCopy(info, infos, nameOf(info)))
                     }
                 }
             }.onFailure { android.util.Log.w("HushOS", "a failed transfer wasn't listed: ${it.javaClass.name}") }.getOrNull().let { if (it != true) said = false }
@@ -421,12 +422,45 @@ object TransferQueue {
         return said
     }
 
-    /* The row of a job that broke off and said nothing: where its copy was going, by the note beside that. Throws while that can't be read. */
-    private fun fromCopy(row: FailedTransfer): FailedTransfer {
-        if (row.copyKey == null || row.folder != null) return row
-        val note = row.file?.let { WaitingCopies.note(File(it).parentFile!!) } ?: return row
-        return row.copy(mime = row.mime ?: note.mime, folder = note.folder, replacing = note.replacing, family = note.family?.groupId ?: row.family,
+    /*
+     * The row of a job that broke off and said nothing: where its copy was going, by the note beside that, or by the job it was
+     * sent on from, for a copy from before there were notes (1.16.0). Known by neither, Retry saves it in Files. Throws while
+     * the note can't be read.
+     */
+    private fun fromCopy(info: WorkInfo, infos: List<WorkInfo>, name: String): FailedTransfer {
+        val row = FailedTransfer.fromWork(info, name)
+        if (row.copyKey == null || row.folder != null || row.sourceGone()) return row
+        val note = WaitingCopies.note(File(row.file!!).parentFile!!)
+        if (note != null) return row.copy(mime = row.mime ?: note.mime, folder = note.folder, replacing = note.replacing, family = note.family?.groupId ?: row.family,
             familyWorkspace = note.family?.workspaceId ?: row.familyWorkspace)
+        var before = info
+        for (step in infos) {
+            before = infos.firstOrNull { AFTER + it.id in before.tags } ?: break
+            val said = FailedTransfer.fromWork(before, name)
+            if (said.folder != null) return said.endedWith(info)
+        }
+        return row.copy(reason = NO_FOLDER, family = null, familyWorkspace = null)
+    }
+
+    /*
+     * An upload cancelled whose copy is still here, the app stopped before that went: a row holds it, to be removed, or a sweep
+     * would send it once WorkManager forgets the job. Not one being cancelled now (`cancel` has its folder). False when the row
+     * couldn't be written.
+     */
+    private fun cancelledHere(context: Context, info: WorkInfo, records: FailedTransfers, generation: Long, nameOf: (WorkInfo) -> String): Boolean {
+        val row = FailedTransfer.fromWork(info, nameOf(info)).copy(reason = CANCELLED, waits = false)
+        if (row.copyKey == null || records.has(row.id) || row.sourceGone()) return true
+        val dir = File(row.file!!).parentFile!!
+        if (!WaitingCopies.claim(dir)) return true
+        return try {
+            Reservations.whileAccount(generation) { if (sessionCurrent(context, info.tags) && !row.sourceGone()) records.record(row) }
+            true
+        } catch (error: Exception) {
+            android.util.Log.w("HushOS", "a cancelled transfer wasn't listed: ${error.javaClass.name}")
+            false
+        } finally {
+            WaitingCopies.release(dir)
+        }
     }
 
     /*
@@ -1224,12 +1258,14 @@ object TransferQueue {
         if (dir == null || dir.parentFile != queue || !WriteBacks.isSlot(dir.name)) {
             // Asked for before the job ends: the app clears an ended job's row as soon as it sees it.
             val row = WorkManager.getInstance(context).getWorkInfoById(id)
+            // No look at the queue lists it as cancelled and still here meanwhile.
+            dir?.let(WaitingCopies::claim)
             val cancelled = WorkManager.getInstance(context).cancelWorkById(id)
             com.hushos.app.data.platform.WriteMarks.ended(com.hushos.app.data.platform.WriteMarks.UPLOAD, "cancelled", id.toString())
             val generation = Reservations.generation
             val done = dir?.let(WaitingCopies::retire)
             return cleanups.submit {
-                if (done != null) done.deleteRecursively()
+                if (done != null) { done.deleteRecursively(); WaitingCopies.release(dir) }
                 else if (dir != null && !WaitingCopies.drop(dir)) {
                     // Held until its row is there, and emptied: no sweep takes it for an upload whose job is missing, also a later process's.
                     WaitingCopies.claim(dir)

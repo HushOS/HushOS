@@ -116,12 +116,14 @@ public struct ShareHandoff: Codable, Sendable, Equatable {
      * id. One the extension claimed goes only once its process is gone (it was killed while
      * sealing, leaving the plaintext in `content`), or after a day (a reused process id). One
      * nobody claimed goes after a day. Age alone said nothing: a sheet suspended mid-seal writes
-     * nothing for minutes, and its folder held the only copy of the file. The queue's records stay.
+     * nothing for minutes, and its folder held the only copy of the file. The queue's records stay. One a stop left half filled
+     * (`SharedUpload.placing`) goes after a day too.
      */
     public static func sweepOrphans(keeping queued: Set<UUID>, now: Date = Date(), in root: URL = transfers,
                                     running: (Int32) -> Bool = processRuns) {
         let files = FileManager.default
         for folder in (try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
+            if folder.pathExtension == SharedUpload.placing, now.timeIntervalSince(lastTouched(folder)) > unclaimedAge { try? files.removeItem(at: folder) }
             guard let id = UUID(uuidString: folder.lastPathComponent), !queued.contains(id),
                   !files.fileExists(atPath: folder.appendingPathComponent("handoff.json").path),
                   // An upload into somebody's share, kept until it is there or given up.

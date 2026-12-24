@@ -212,6 +212,57 @@ class UploadWorkerTest {
         }
     }
 
+    /*
+     * The same for a copy 1.16.0 left, which wrote no note beside it: the job it was sent on from says where to, over however many
+     * tries. Fails if that is lost. Known by none of them, its Retry saves it in Files; fails if it has nothing to send.
+     */
+    @Test
+    fun aCopyWithoutANoteGoesWhereItsFirstJobSaid() {
+        val family = TransferQueue.Family(this.family.groupId, this.family.workspaceId)
+        val account = TransferQueue.accountTag(Shared.session(app)!!)
+        val copy = staged(UUID.randomUUID())
+        fun job(after: WorkInfo?, said: androidx.work.Data = androidx.work.Data.EMPTY): WorkInfo {
+            val request = TransferQueue.uploadRequest(UUID.randomUUID(), copy, "text/plain", server.root, "n-old", family, ledger = "first", session = account, after = after?.id?.toString())
+            return WorkInfo(request.id, WorkInfo.State.FAILED, request.tags, said)
+        }
+        val first = job(null, androidx.work.workDataOf("message" to "No.", "file" to copy.path, "mime" to "text/plain", "folder" to server.root, "replacing" to "n-old",
+            "family" to family.groupId, "familyWorkspace" to family.workspaceId, "ledger" to "first"))
+        val second = job(first)
+        val third = job(second)
+        fun looked(vararg jobs: WorkInfo): FailedTransfer {
+            FailedTransfers.of(app).forgetWhere { true }
+            TransferQueue.recordUnrecordedFailures(app, jobs.toList(), emptySet(), Reservations.generation) { "Notes.txt" }
+            return FailedTransfers.of(app).all().single()
+        }
+        for (now in listOf(looked(first, second) to second, looked(third, second, first) to third)) {
+            assertEquals(listOf(now.second.id.toString(), copy.path, server.root, "n-old", family.groupId, family.workspaceId, "first"),
+                listOf(now.first.id, now.first.file, now.first.folder, now.first.replacing, now.first.family, now.first.familyWorkspace, now.first.ledgerKey))
+            assertFalse("not by itself, nor in Files", now.first.waits || TransferQueue.savesInFiles(now.first.reason))
+        }
+        val lost = looked(third)
+        assertTrue(TransferQueue.savesInFiles(lost.reason))
+        assertEquals(TransferQueue.Retry.SENT, TransferQueue.retryOutcome(app, lost.copy(folder = server.root)))
+    }
+
+    /*
+     * A Retry was cancelled and the app stopped before its copy went. Fails if the copy goes up by itself once WorkManager has
+     * forgotten both jobs, or if no row holds it, or that row offers to send it.
+     */
+    @Test
+    fun aCancelledFileStillHereIsNeverSentByItself() {
+        val row = waitingForTheUpdate(1).single()
+        val account = TransferQueue.accountTag(Shared.session(app)!!)
+        val copy = File(row.file!!)
+        WaitingCopies.write(copy.parentFile!!, WaitingCopies.Note(account, row.name, copy.length(), row.mime, row.folder, null, null))
+        val next = TransferQueue.uploadRequest(UUID.randomUUID(), copy, row.mime, row.folder!!, null, ledger = row.ledgerKey, session = account, after = row.id)
+        FailedTransfers.of(app).forget(row.id)
+        val first = WorkInfo(UUID.fromString(row.id), WorkInfo.State.FAILED, setOf("ledger:${row.id}", "file:${row.file}", account))
+        TransferQueue.recordUnrecordedFailures(app, listOf(first, WorkInfo(next.id, WorkInfo.State.CANCELLED, next.tags)), emptySet(), Reservations.generation) { row.name }
+        TransferQueue.sweep(app, emptyList<WorkInfo>())
+        assertEquals(0, jobs(row).size)
+        assertTrue(FailedTransfers.of(app).all().single().cancelled)
+    }
+
     /* The next start: WorkManager still lists both jobs. Fails if the first one's row is made anew, to go again at the next look, over and over. */
     @Test
     fun aFileWhoseNewJobWasCancelledGetsNoRowAgain() {

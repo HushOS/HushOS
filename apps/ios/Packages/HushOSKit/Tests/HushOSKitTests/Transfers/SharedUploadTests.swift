@@ -85,6 +85,26 @@ struct SharedUploadTests {
         #expect(try files.contentsOfDirectory(atPath: root.path).isEmpty)
     }
 
+    /* The app stops between the two moves: a video alone would be taken for one whose picture is there. Fails if a start finds it, or if it stays for good. */
+    @Test func aStopHalfwayIntoPlaceIsNoUpload() throws {
+        let (picture, video) = (try picked("picture"), try picked("video"))
+        let kept = note(anna, live: true).keep(picture, video: video, in: root) {
+            #expect(SharedUpload.kept(of: anna, in: root).isEmpty)
+            #expect((try? files.contentsOfDirectory(atPath: root.path).count) == 1)
+            ShareHandoff.sweepOrphans(keeping: [], now: Date(), in: root)
+            #expect((try? files.contentsOfDirectory(atPath: root.path).count) == 1, "swept while it is filled")
+            try? files.copyItem(at: root.appendingPathComponent((try? files.contentsOfDirectory(atPath: root.path).first) ?? ""),
+                                to: root.appendingPathComponent(UUID().uuidString + ".placing"))
+        }
+        // The copy is what a stop there would have left.
+        let found = SharedUpload.kept(of: anna, in: root)
+        // By name: a listing says /private/var where the temporary folder says /var.
+        func names(_ urls: [URL?]) -> [[String]] { urls.map { $0?.pathComponents.suffix(2) ?? [] } }
+        #expect(names(found.flatMap { [$0.file, $0.video] }) == names([kept.file, kept.video]))
+        ShareHandoff.sweepOrphans(keeping: [], now: Date().addingTimeInterval(3 * 86400), in: root)
+        #expect(try files.contentsOfDirectory(atPath: root.path) == [kept.file.deletingLastPathComponent().lastPathComponent])
+    }
+
     /* The sign-out question. Fails if a note that is there and says nothing is taken for no file. */
     @Test(arguments: ["shared.json", "handoff.json"]) func anUnreadNoteIsNotNothingToLose(_ name: String) throws {
         let folder = note(anna).keep(try picked("scan"), video: nil, in: root).file.deletingLastPathComponent()

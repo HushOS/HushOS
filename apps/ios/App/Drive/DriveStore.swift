@@ -780,6 +780,18 @@ final class DriveStore {
     var unsentHere: Int { (Array(pendingUploads.values) + Array(unbegun.values)).reduce(onTheirWay) { $0 + $1.copies.count } }
     func making(_ count: Int) { onTheirWay += count }
 
+    /* Each folder's files in turn, all of them counted from now on. */
+    func upload(_ groups: [(folder: String, items: [Outgoing])], picked: UploadPlace? = nil, in session: QueueSession) {
+        func count(_ items: [Outgoing]) -> Int { items.reduce(0) { $0 + $1.file.copies.count } }
+        making(groups.reduce(0) { $0 + count($1.items) })
+        Task {
+            for group in groups {
+                making(-count(group.items))
+                await upload(group.items, to: group.folder, picked: picked, in: session)
+            }
+        }
+    }
+
     /*
      * Files for somebody's share, put where they outlast this process (`SharedUpload`) before the first of them is sent, and
      * their items with where they are now.
@@ -3816,7 +3828,9 @@ final class DriveStore {
                 // A shared folder lives in someone else's drive: uploaded here and now, as before. Its session over, it can't be.
                 if closed { return sayStopped(dropping: rest(), in: session) }
                 if !kept {
-                    let workspaceId = try? await vault.workspaceId(of: folder)
+                    // The drive on screen: that of a file to replace, or of what is drawn. Another may have a folder of the same id.
+                    var workspaceId = items[at...].compactMap { $0.replacing ?? $0.replacingVideo }.first?.node.workspaceId ?? workspace(ofFolder: folder)
+                    if workspaceId == nil { workspaceId = try? await vault.workspaceId(of: folder) }
                     guard session.stands else { _ = session.keeps(rest()); return }
                     if closed { return sayStopped(dropping: rest(), in: session) }
                     items.replaceSubrange(at..., with: keepHere(items[at...], in: folder, workspaceId: workspaceId))
