@@ -73,12 +73,11 @@ class FamilySessionState internal constructor(val userId: String) {
      * have read every row before either holds one for the other to share. Taken after a vault's `syncLock`, before any other.
      */
     internal val buildTurn = Any()
-    /* The end, under FamilyCopies.LOCK: every vault refuses first, then lets go of what it opened. */
+    /* The end, under FamilyCopies.LOCK: every vault refuses first, then lets go of what it opened. One that fails keeps no other from it. */
     internal fun close() {
         closed = true
-        val told = synchronized(vaults) { vaults.toList() }
-        told.forEach(Vault::letGo)
-        told.forEach { it.onEnded?.invoke() }
+        val told = synchronized(vaults) { vaults.stillHeld() }
+        eachStep(told.map { { it.letGo() } } + told.map { { it.onEnded?.invoke() } })
     }
     /*
      * Moves with every revocation any vault of the session records (a proof, a forget, the session's end), after it is
@@ -110,4 +109,20 @@ object FamilySessions {
         if (held != null && !held.closed) return held
         FamilySessionState(session.userId.lowercase()).also { current[key(session)] = it }
     }
+}
+
+/*
+ * What a set that holds its members weakly has now. Never `toList`: that counts first and takes after, and throws when the
+ * last member was freed in between.
+ */
+internal fun <T : Any> Set<T>.stillHeld(): List<T> = filter { true }
+
+/* Every step of an end, whatever one of them throws: the first error is thrown once all had their turn, the others with it. */
+internal fun eachStep(steps: List<() -> Unit>) {
+    var first: Throwable? = null
+    for (step in steps) try { step() } catch (error: Throwable) {
+        val earlier = first
+        if (earlier == null) first = error else if (error !== earlier) earlier.addSuppressed(error)
+    }
+    first?.let { throw it }
 }
