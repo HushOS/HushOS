@@ -1,0 +1,21 @@
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveModels.swift
+  s_2ae0096c0581fb::t_2343d323c583a1 54-55,338,342-381
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/ServerDateTests.swift
+  s_2ae0096c0581fb::t_55c1be76a59a4c 1-41
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f3e5bcaf6a3534b79870ccd5b42aa49b2ba7dcec",
+  "prompts": {},
+  "sessions": {
+    "s_2ae0096c0581fb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a64e-7f6f-7281-818d-4b189e979446",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
