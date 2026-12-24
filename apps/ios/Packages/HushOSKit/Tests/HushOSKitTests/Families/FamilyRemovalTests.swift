@@ -490,7 +490,8 @@ extension OnFakeDrive {
             let entry = try #require(try await Self.view(m).members.first { $0.userId.lowercased() == ada })
             let end = try await FamilyManageTests.quickly { try await m.phone.sync.removeMember(m.summary, entry, first: "Ada") { _ in } }
             guard linked else {
-                #expect(end == .failed("Grace’s account changed. Open the family on the web to let them back in."))
+                #expect(end == .failed("Grace’s account changed. Press Continue first, then try again."))
+                #expect(await m.phone.sync.accountsChanged(m.family.groupId) == [Self.grace(m)], "Continue isn't offered")
                 return #expect(Self.raw(m).isEmpty)
             }
             #expect(end == .removed, "\(end)")
@@ -573,6 +574,77 @@ extension OnFakeDrive {
             #expect(m.server.lock.withLock { m.server.manage.rosterCalls.isEmpty && m.server.manage.areaRotationCalls.isEmpty } && Self.raw(m).count == 1)
             #expect(try await Self.stillIn(m, [Self.grace(m), ada]).isEmpty)
             #expect(try await m.phone.sync.keptEnds().compactMap(\.cleared) == ["Grace is no longer in Lindqvist family."])
+        }
+
+        /*
+         * Another manager took Grace out before Continue was pressed for her and Ada, whose keys are the listed ones: nothing
+         * is sent, and only Ada is said to have the folders. Fails if Grace is said to be back, or she keeps Ada out.
+         */
+        @Test func whoeverIsOutByThenIsNotSaidToBeBack() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let ada = try await Self.letAdaIn(m)
+            _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            m.server.lock.withLock { m.server.manage.links = [:] }
+            _ = try await FamilyManageTests.quickly { try await m.phone.sync.runDue(m.summary) }
+            #expect(await m.phone.sync.accountsChanged(m.family.groupId) == [Self.grace(m)])
+            try m.server.replaceKeys(leaving: m.grace.userId)
+            m.server.lock.withLock { (m.server.dueFoldIn, m.server.manage.rosterCalls) = ([], []) }
+            let grace = FamilyMemberRef(userId: Self.grace(m), email: FamilyManageTests.graceEmail, name: "Grace Hopper")
+            #expect(try await m.phone.sync.letBackIn(m.summary, [FamilyMemberRef(userId: ada, email: "ada@example.com", name: "Ada Holt"), grace])
+                == .landed(lostRole: [], left: [grace]))
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+            #expect(await m.phone.sync.accountsChanged(m.family.groupId).isEmpty)
+        }
+
+        /*
+         * Continue goes by one whole answer of who left, and only for a manager. Fails if a list goes out that may leave a
+         * departure off, or whoever manages the family no more is told to look at their connection.
+         */
+        @Test func continueWaitsForAWholeAnswerAndAManager() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let ada = try await Self.letAdaIn(m)
+            _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            m.server.lock.withLock {
+                (m.server.manage.links, m.server.manage.rosterCalls) = ([:], [])
+                (m.server.departed, m.server.dueMarkLeft) = ([ada], [ada])
+            }
+            let grace = FamilyMemberRef(userId: Self.grace(m), email: FamilyManageTests.graceEmail, name: "Grace Hopper")
+            Self.withoutDue(m, ["markLeft"])
+            await #expect(throws: GroupsAPIError.self) { _ = try await m.phone.sync.letBackIn(m.summary, [grace]) }
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+            try m.server.creatorSetsRoles([m.me.lowercased(): []])
+            m.server.lock.withLock { m.server.manage.rosterCalls = [] }
+            Self.withoutDue(m, ["markLeft", "foldIn"])
+            #expect(try await m.phone.sync.letBackIn(m.summary, [grace]) == .said(PolicyWords.managersOnly))
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty && Self.raw(m).isEmpty)
+        }
+
+        /*
+         * Grace started her account over, and a manager confirmed her removal, which got no answer: she isn't offered Continue
+         * while it waits, one pressed before that changes nothing, and the removal then goes on. Fails if Continue takes her
+         * keys in, which ends the removal without a word.
+         */
+        @Test func aWaitingRemovalComesBeforeContinue() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let due = { try await FamilyManageTests.quickly { try await m.phone.sync.runDue(m.summary) } }
+            _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            m.server.lock.withLock { m.server.manage.links = [:] }
+            #expect(try await due() == FamilySync.DueDone())
+            #expect(await m.phone.sync.accountsChanged(m.family.groupId) == [Self.grace(m)])
+            m.server.lock.withLock { m.server.manage.previewAnswer = (503, ["message": "No."]) }
+            #expect(Self.isPending(try await Self.remove(m)))
+            m.server.lock.withLock { m.server.manage.rosterCalls = [] }
+            #expect(await m.phone.sync.accountsChanged(m.family.groupId).isEmpty)
+            let grace = FamilyMemberRef(userId: Self.grace(m), email: FamilyManageTests.graceEmail, name: "Grace Hopper")
+            #expect(try await m.phone.sync.letBackIn(m.summary, [grace]) == .said(ManageWords.earlierWaiting(m.summary.name)))
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty && Self.raw(m).isEmpty)
+            #expect(try Self.intents(m).map(\.userId) == [Self.grace(m)])
+            m.server.lock.withLock { m.server.manage.previewAnswer = nil }
+            #expect(try await due().changed)
+            #expect(try await Self.stillIn(m, [Self.grace(m)]).isEmpty)
         }
 
         /*
@@ -1219,7 +1291,7 @@ extension OnFakeDrive {
             }
             let next = try await Self.relaunched(m)
             defer { next.phone.done() }
-            #expect(next.said == ["Ada wasn’t removed from \(m.summary.name). Grace’s account changed. Open the family on the web to let them back in."], "\(next.said)")
+            #expect(next.said == ["Ada wasn’t removed from \(m.summary.name). Grace’s account changed. Press Continue first, then try again."], "\(next.said)")
             #expect(try Self.intents(m).isEmpty)
             #expect(server.lock.withLock { server.manage.rosterCalls }.isEmpty && Self.raw(m).isEmpty)
         }

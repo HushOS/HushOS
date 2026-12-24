@@ -680,7 +680,13 @@ impl AreaLedger {
     /// marked left, and every folder rotated with `rotations`, as
     /// [`AreaLedger::mark_left_body`] does when nobody's keys are new, so
     /// whoever stays gets the folders' new keys under the keys they have.
-    /// `rotations` is empty when `left` is.
+    ///
+    /// `continued` are those of `members` a manager let back in with Continue
+    /// (docs/optional-verification.md 3.3): one no signed link reaches gets an
+    /// entry made from this account's own contact pin of the served keys,
+    /// checked or first-seen, and every folder new keys. Managing the family
+    /// stays theirs only over a checked pin. `rotations` may be empty when
+    /// nobody is continued or left.
     ///
     /// This account's own new keys are signed for with the identity its entry
     /// names, opened from `history` (its envelopes before `identity`).
@@ -697,7 +703,7 @@ impl AreaLedger {
     /// let me = OwnIdentities { user_id: "00000001-abcd-4abc-8abc-abcdefabcdef".into(), identities: vec![] };
     /// let identity = identity_create(me.user_id.clone(), vec![7u8; 32], 1)?;
     /// let refused = ledger
-    ///     .new_keys_body(me, identity, vec![], "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), 5, vec![], vec![], vec![], 1, HashMap::new())
+    ///     .new_keys_body(me, identity, vec![], "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), 5, vec![], vec![], vec![], vec![], 1, HashMap::new())
     ///     .unwrap_err();
     /// assert_eq!(refused.to_string(), "Unlock your account first.");
     /// # Ok::<(), hushos_core::CoreError>(())
@@ -711,13 +717,15 @@ impl AreaLedger {
         group_id: String,
         expected_revision: u64,
         members: Vec<MemberKeys>,
+        continued: Vec<String>,
         left: Vec<String>,
         rotations: Vec<AreaRotation>,
         account_key_version: u64,
         kems: HashMap<String, String>,
     ) -> CoreResult<RosterCall> {
-        let left: Vec<String> = left.into_iter().map(|id| id.to_lowercase()).collect();
-        for id in left.iter().chain(members.iter().map(|member| &member.user_id)) {
+        let lower = |ids: Vec<String>| ids.into_iter().map(|id| id.to_lowercase()).collect::<Vec<_>>();
+        let (left, continued) = (lower(left), lower(continued));
+        for id in left.iter().chain(&continued).chain(members.iter().map(|member| &member.user_id)) {
             uuid(&id.to_lowercase(), "user id")?;
         }
         let account_key_version = account_key(account_key_version)?;
@@ -729,7 +737,7 @@ impl AreaLedger {
             caller,
             &group_id,
             expected_revision,
-            Change::NewKeys { members, history, left, rotations, account_key_version },
+            Change::NewKeys { members, history, continued, left, rotations, account_key_version },
             kems,
         )
     }

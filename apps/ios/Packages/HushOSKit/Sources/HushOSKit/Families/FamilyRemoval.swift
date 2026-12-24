@@ -551,9 +551,9 @@ extension FamilySync {
                                                     accountKeyVersion: try await self.vault.accountKeyVersion(), kems: Self.kems(identities))
                     }
                     if case .needsCheck(let people) = call {
-                        let words = ManageWords.accountChanged(try await self.firstName(groupId, people))
+                        let ask = try await self.asksFirst(groupId, view, people)
                         waitsForContinue = true
-                        throw StageRefused(words: words)
+                        throw ask
                     }
                     managers = sealAgain
                     return call

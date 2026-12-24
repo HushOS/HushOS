@@ -133,6 +133,8 @@ extension DriveStore {
         familyListAsked = nil
         familyListTurn.over()
         dueRunning = []
+        accountsChanged = [:]
+        lettingBackIn = false
         dueSaid = []
         familyBook.reset()
         familyCheckedAt = [:]
@@ -1029,7 +1031,11 @@ extension DriveStore {
     private func finishDue(_ view: HushOSKit.FamilyView, summary: GroupSummary, session: Session) async -> Bool {
         let groupId = summary.id
         let detail = familyDetails[groupId]
-        guard (try? await inFamily(session) { await $0.dueNow(view, detail) }) == true, current(session) else { return false }
+        let due = try? await inFamily(session) { families in (now: await families.dueNow(view, detail), waiting: await families.accountsChanged(groupId)) }
+        guard let due, current(session) else { return false }
+        // Another manager may have let somebody back in meanwhile.
+        accountsChanged[groupId] = due.waiting
+        guard due.now else { return false }
         dueRunning.insert(groupId)
         defer { if current(session) { dueRunning.remove(groupId) } }
         var landed = false
@@ -1041,9 +1047,49 @@ extension DriveStore {
             if endsSession(error) { report(error) }
         }
         await sayKeptEnds(session)
+        if let waiting = try? await inFamily(session, { await $0.accountsChanged(groupId) }), current(session) { accountsChanged[groupId] = waiting }
         guard landed, current(session) else { return false }
         await refreshFamily(summary, session: session)
         return true
+    }
+
+    /* Continue on "Sam’s account changed" (the web's ChangedMembers): all of them in one change (FamilySync.letBackIn). */
+    func letBackIn(_ groupId: String, _ people: [FamilyMemberRef]) {
+        guard !lettingBackIn, !people.isEmpty, let summary = familyList?.first(where: { $0.id == groupId }), let session = beginSession() else { return }
+        lettingBackIn = true
+        Task {
+            defer { if current(session) { lettingBackIn = false } }
+            do {
+                guard let end = try await inFamily(session, { try await $0.letBackIn(summary, people) }), current(session) else { return }
+                await sayKeptEnds(session)
+                accountsChanged[groupId] = try await inFamily(session) { await $0.accountsChanged(groupId) }
+                guard current(session) else { return }
+                switch end {
+                case .landed(let lostRole, let left):
+                    notify(Self.letBackInWords(people.filter { !left.contains($0) }, lostRole: lostRole, left: left))
+                    await refreshSigners()
+                    await refreshMounts()
+                    await refreshFamily(summary, session: session)
+                case .said(let words): manageNotices.untilRead(words)
+                case .wiped: await refreshFamilies(force: true, session: session)
+                }
+            } catch {
+                guard current(session) else { return }
+                if endsSession(error) { report(error) } else { manageNotices.untilRead(FamilyWords.error(error)) }
+            }
+        }
+    }
+
+    /* The web's title, and its line about whoever managed the family before. */
+    static func letBackInWords(_ people: [FamilyMemberRef], lostRole: [FamilyMemberRef], left: [FamilyMemberRef] = []) -> String {
+        let names = { (some: [FamilyMemberRef]) in namesInWords(some.map { HushOS.firstName($0.name) }) }
+        if people.isEmpty { return "\(names(left)) left the family" }
+        let landed = "\(names(people)) \(people.count == 1 ? "has" : "have") the family folders again"
+        return lostRole.isEmpty ? landed : "\(landed). You can let \(names(lostRole)) manage again from their \(lostRole.count == 1 ? "row" : "rows")."
+    }
+
+    static func namesInWords(_ names: [String]) -> String {
+        names.count > 1 ? names.dropLast().joined(separator: ", ") + " and " + names.last! : names.first ?? ""
     }
 
     /* Why a walk stopped, in the web's words. */
@@ -1441,6 +1487,7 @@ struct FamilyPage: View {
             EmptyView()
         case .accepted(let view):
             departures
+            changedAccounts(view)
             keyChanges(view)
             if view.ownEntryWrong {
                 // The web's words (family-page.tsx), in the warning colours.
@@ -1475,11 +1522,30 @@ struct FamilyPage: View {
         let gone = detail?.due?.markLeft ?? []
         if store.manages(groupId), !gone.isEmpty {
             let who = gone.map { id in detail?.members.first { $0.userId.lowercased() == id.lowercased() }.map { firstName($0.name) } ?? "Someone" }
-            let names = who.count > 1 ? who.dropLast().joined(separator: ", ") + " and " + who.last! : who[0]
+            let names = DriveStore.namesInWords(who)
             notice(title: "\(names) left the family. A manager must finish that before anyone joins or roles change.",
                    message: store.dueRunning.contains(groupId) ? "HushOS is finishing it on this device now."
                        : "HushOS tries again by itself.",
                    danger: false) { EmptyView() }
+        }
+    }
+
+    /*
+     * "Sam’s account changed" (the web's ChangedMembers): one notice for everybody it happened to, since every folder's new
+     * keys go to every member. Continue lets them all back in; Check it’s Sam stays in their row's menu.
+     */
+    @ViewBuilder private func changedAccounts(_ view: Accepted) -> some View {
+        let waiting = store.accountsChanged[groupId] ?? []
+        let people = view.members.filter { waiting.contains($0.userId.lowercased()) && $0.userId.lowercased() != me }
+            .compactMap { member in served(member.userId).flatMap { who in who.email.map { FamilyMemberRef(userId: member.userId, email: $0, name: who.name) } } }
+        if store.manages(groupId), !people.isEmpty {
+            let firsts = people.map { firstName($0.name) }
+            notice(title: people.count == 1 ? "\(firsts[0])’s account changed" : "\(DriveStore.namesInWords(firsts.map { "\($0)’s" })) accounts changed",
+                   message: "This happens when someone starts their account over. Continue to give \(DriveStore.namesInWords(firsts)) the family folders again.",
+                   danger: false) {
+                Button(store.lettingBackIn ? "Continuing…" : "Continue") { store.letBackIn(groupId, people) }
+                    .buttonStyle(SecondaryCapsuleStyle()).disabled(store.lettingBackIn)
+            }
         }
     }
 

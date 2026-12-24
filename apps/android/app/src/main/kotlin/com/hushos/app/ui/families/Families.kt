@@ -358,6 +358,8 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
                                 if (families.dueRunning[groupId] == true) "HushOS is finishing it on this device now."
                                 else "HushOS tries again by itself.")
                         }
+                        if (manages) AccountsChanged(model, groupId, view.members.filter { member -> families.accountsChanged[groupId]?.contains(member.userId.lowercase()) == true && !member.userId.equals(me, ignoreCase = true) }
+                            .mapNotNull { member -> served(member.userId)?.let { who -> FamilyMemberRef(member.userId, who.email ?: return@let null, who.name) } })
                         KeyChanges(model, groupId, view)
                         // What a key change did with the folders' shares and links, for the managers to look over.
                         if (manages) for ((_, report) in families.carryReports.filterValues { it.first == groupId }) {
@@ -422,6 +424,21 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
                 }
             }
         }
+    }
+}
+
+/*
+ * "Sam’s account changed" on the family page (the web's ChangedMembers): one notice for everybody it happened to, since every
+ * folder's new keys go to every member. Continue lets them all back in; Check it’s Sam stays in their row's menu.
+ */
+@Composable
+private fun AccountsChanged(model: DriveViewModel, groupId: String, people: List<FamilyMemberRef>) {
+    if (people.isEmpty()) return
+    val firsts = people.map { firstNameOf(it.name) }
+    Notice(if (people.size == 1) "${firsts[0]}’s account changed" else "${namesInWords(firsts.map { "$it’s" })} accounts changed",
+        "This happens when someone starts their account over. Continue to give ${namesInWords(firsts)} the family folders again.") {
+        val busy = model.families.lettingBackIn
+        TextButton(onClick = { model.families.letBackIn(groupId, people) }, enabled = !busy) { Text(if (busy) "Continuing…" else "Continue") }
     }
 }
 
@@ -916,6 +933,14 @@ private fun removeBlocker(targetId: String, who: String, members: List<com.husho
     if ("billing" !in target.roles) return null
     if (active.any { it !== target && "billing" in it.roles }) return null
     return "$who is the family’s only organizer. They need to make someone else one first."
+}
+
+/* The web's title, and its line about whoever managed the family before. */
+internal fun letBackInWords(people: List<FamilyMemberRef>, lostRole: List<FamilyMemberRef>, left: List<FamilyMemberRef> = emptyList()): String {
+    fun names(some: List<FamilyMemberRef>) = namesInWords(some.map { firstNameOf(it.name) })
+    if (people.isEmpty()) return "${names(left)} left the family"
+    val landed = "${names(people)} ${if (people.size == 1) "has" else "have"} the family folders again"
+    return if (lostRole.isEmpty()) landed else "$landed. You can let ${names(lostRole)} manage again from their ${if (lostRole.size == 1) "row" else "rows"}."
 }
 
 /* The web's namesInWords: "Sam", "Sam and Maya", "Sam, Maya and Lea". */

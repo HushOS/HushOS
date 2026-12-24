@@ -34,8 +34,11 @@ import com.hushos.app.data.families.walk
 import com.hushos.app.data.families.resumeOutbox
 import com.hushos.app.data.families.pending
 import com.hushos.app.data.families.invitations
+import com.hushos.app.data.families.accountsChanged
+import com.hushos.app.data.families.letBackIn
 import com.hushos.app.data.families.leftForUpdate
 import com.hushos.app.data.families.letIn
+import com.hushos.app.data.families.newKeysDue
 import com.hushos.app.data.families.invitedRoles
 import com.hushos.app.data.families.turnDown
 import com.hushos.app.data.families.cancelInvitation
@@ -464,6 +467,54 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     /* Families whose due work (the departed marked left, folders given new keys) runs on this phone now. */
     val dueRunning = mutableStateMapOf<String, Boolean>()
+    /* By family, members whose account changed with no signed link from the keys the member list names: the page offers Continue. */
+    val accountsChanged = mutableStateMapOf<String, Set<String>>()
+    var lettingBackIn by mutableStateOf(false)
+        private set
+
+    private suspend fun showAccountsChanged(groupId: String, s: FamilySession) {
+        val waiting = gate.run(s) { s.owner.families.accountsChanged(groupId) }?.getOrNull().orEmpty()
+        if (!gate.current(s)) return
+        if (waiting.isEmpty()) accountsChanged.remove(groupId) else accountsChanged[groupId] = waiting
+    }
+
+    /* Continue on "Sam’s account changed" (the web's ChangedMembers): all of them in one change (letBackIn). */
+    fun letBackIn(groupId: String, people: List<com.hushos.app.data.families.FamilyMemberRef>) {
+        val summary = list?.firstOrNull { it.id == groupId } ?: return
+        if (lettingBackIn || people.isEmpty()) return
+        lettingBackIn = true
+        model.familyScope.launch {
+            try {
+                val s = begin() ?: return@launch
+                val result = gate.run(s) { s.owner.families.letBackIn(summary, people, ::memberName) } ?: return@launch
+                if (!gate.current(s)) return@launch
+                sayCleared(s)
+                val end = result.getOrElse { error ->
+                    error.rethrowIfCancelled()
+                    if (error is NotAuthenticated) { model.lostSession(); return@launch }
+                    model.notice(FamilyWords.error(error), untilRead = true)
+                    return@launch
+                }
+                when (end) {
+                    is com.hushos.app.data.families.LetBackIn.Landed -> {
+                        showAccountsChanged(groupId, s)
+                        model.accountChanged()
+                        refreshFamily(summary, session = s)
+                        loadMembers(groupId, s)
+                        model.notice(letBackInWords(people - end.left.toSet(), end.lostRole, end.left), untilRead = false)
+                    }
+                    is com.hushos.app.data.families.LetBackIn.Said -> {
+                        showAccountsChanged(groupId, s)
+                        model.notice(end.words, untilRead = true)
+                    }
+                    com.hushos.app.data.families.LetBackIn.Wiped -> refreshFamilies(force = true, session = s)
+                }
+            } finally {
+                lettingBackIn = false
+            }
+        }
+    }
+
     /* When a family's due work last landed something here or was refused, and the refusals its checks said already (finishDue). */
     private val dueSettled = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val dueSaid = java.util.Collections.synchronizedSet(HashSet<Pair<String, String>>())
@@ -493,7 +544,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         did.said.distinct().forEach { if (dueSaid.add(summary.id to it) || sayAgain) model.notice(it, untilRead = true) }
         sayCleared(s)
         val landed = did.markedLeft || did.tookKeys || did.removed || did.rotated > 0
-        if (landed || did.said.isNotEmpty()) dueSettled[summary.id] = now()
+        showAccountsChanged(summary.id, s)
+        if (landed || did.said.isNotEmpty() || summary.id in accountsChanged) dueSettled[summary.id] = now()
         if (landed) refreshFamily(summary, session = s)
         loadMembers(summary.id, s)
     }
@@ -510,7 +562,9 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         val due = detail.due ?: return
         // Not the keys of someone a removal kept here is about: that goes on when the family is opened.
         val newKeys = gate.run(s) { s.owner.families.newKeysDue(summary.id, due) }?.getOrNull().orEmpty()
-        if (!gate.current(s) || (due.markLeft.isEmpty() && due.keyChanges.isEmpty() && newKeys.isEmpty())) return
+        if (!gate.current(s)) return
+        showAccountsChanged(summary.id, s)
+        if (due.markLeft.isEmpty() && due.keyChanges.isEmpty() && newKeys.isEmpty()) return
         details[summary.id] = detail
         runDue(summary, ::memberName, s, sayAgain = false)
     }
@@ -2351,7 +2405,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         saidEnds.clear()
         // A removal or deletion under way belongs to the session that ended: never left running, or asked, into the next one.
         removal = null; deletingFolder = null; creatingFolder = null; renamingFolder = null; renamingFamily = null; dueRunning.clear()
-        dueSettled.clear(); dueSaid.clear()
+        dueSettled.clear(); dueSaid.clear(); accountsChanged.clear()
     }
 
     /*

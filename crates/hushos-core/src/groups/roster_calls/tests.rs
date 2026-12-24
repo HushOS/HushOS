@@ -2718,12 +2718,15 @@ impl Moved {
     }
     /* Person 1's ledger, unlocked with the keys they have now. */
     fn ledger(&self) -> Arc<AreaLedger> {
+        self.ledger_with(self.f.contacts())
+    }
+    fn ledger_with(&self, contacts: HashMap<String, VerifiedPin>) -> Arc<AreaLedger> {
         let ledger = AreaLedger::new();
         let me = &self.now.p[0];
         let signing = decode("k", &me.keys.signing_public_key, None).unwrap();
         ledger.open_account(me.user_id.clone(), signing, me.root.clone()).unwrap();
         let pins = [(GROUP.to_string(), self.f.pin())].into();
-        ledger.use_settings(me.user_id.clone(), Some(pins), self.f.contacts()).unwrap();
+        ledger.use_settings(me.user_id.clone(), Some(pins), contacts).unwrap();
         self.accept(&ledger, None);
         let holder = self.f.p[0].envelope.clone();
         ledger
@@ -2739,6 +2742,16 @@ impl Moved {
         history: Vec<IdentityEnvelope>,
         left: &[usize],
     ) -> CoreResult<RosterCall> {
+        self.call_with(ledger, history, &[], left)
+    }
+    fn call_with(
+        &self,
+        ledger: &AreaLedger,
+        history: Vec<IdentityEnvelope>,
+        continued: &[usize],
+        left: &[usize],
+    ) -> CoreResult<RosterCall> {
+        let ids = |who: &[usize]| who.iter().map(|at| self.f.p[at - 1].user_id.clone()).collect();
         ledger.new_keys_body(
             self.me(),
             self.now.p[0].envelope.clone(),
@@ -2746,8 +2759,9 @@ impl Moved {
             GROUP.into(),
             7,
             self.members.clone(),
-            left.iter().map(|who| self.f.p[who - 1].user_id.clone()).collect(),
-            if left.is_empty() { vec![] } else { rotations() },
+            ids(continued),
+            ids(left),
+            if left.is_empty() && continued.is_empty() { vec![] } else { rotations() },
             ACCOUNT_KEY,
             HashMap::new(),
         )
@@ -2939,10 +2953,91 @@ fn a_list_that_would_name_other_keys_of_one_s_own_than_the_open_ones_is_never_si
         m.members.clone(),
         vec![],
         vec![],
+        vec![],
         ACCOUNT_KEY,
         HashMap::new(),
     );
     assert_eq!(message(call), STALE_ENTRY);
+}
+
+/* Person 1's contacts after Continue on `who`: a pin of the keys served now, checked or not. */
+fn continued(m: &Moved, who: &[usize], checked: bool) -> HashMap<String, VerifiedPin> {
+    let mut contacts = m.f.contacts();
+    for at in who {
+        let mut pin = pin_of(&m.now.p[at - 1]);
+        if !checked {
+            pin.fingerprint = String::new();
+        }
+        contacts.insert(pin.user_id.clone(), pin);
+    }
+    contacts
+}
+
+#[test]
+fn a_manager_let_back_in_keeps_the_family_s_key_only_over_a_checked_pin() {
+    for checked in [false, true] {
+        let m = moved(family(), &[3], &[3]);
+        let ledger = m.ledger_with(continued(&m, &[3], checked));
+        let body = body_of(&staged(m.call_with(&ledger, vec![], &[3], &[])).unwrap());
+        let after = m.after(&body);
+        let entry = after.roster.entry(&m.now.p[2].user_id).unwrap();
+        assert!(entry_names(Some(entry), &m.now.p[2].served_keys()));
+        assert_eq!(entry.roles.contains(&GroupRole::Members), checked);
+        // Every folder's new key to everyone, under the keys they have now.
+        assert_eq!(body["rotations"].as_array().unwrap().len(), 2);
+        assert_eq!(m.granted(&after, &body), each(&[1, 2, 3], (2, 3)));
+        // Somebody who had the family's key and may not have it any more: it is replaced.
+        assert_eq!(after.group_key_version, if checked { 1 } else { 2 });
+        if !checked {
+            let seals = body["seals"].as_array().unwrap();
+            assert_eq!(seals.len(), 1);
+            assert_eq!(seals[0]["holderUserId"], json!(m.now.p[0].user_id));
+        }
+    }
+}
+
+#[test]
+fn nobody_is_let_back_in_on_the_server_s_word_or_the_caller_s() {
+    let m = moved(family(), &[2], &[2]);
+    let back = |contacts| m.call_with(&m.ledger_with(contacts), vec![], &[2], &[]);
+    // The pin is still the one of the keys before; there is none; it is a family's word.
+    assert_eq!(message(back(m.f.contacts())), "These are not the keys whose words were checked.");
+    let id = m.now.p[1].user_id.clone();
+    let mut none = m.f.contacts();
+    none.remove(&id);
+    assert_eq!(message(back(none)), NOT_CHECKED);
+    let mut vouched = continued(&m, &[2], true);
+    vouched.get_mut(&id).unwrap().trusted_via = Some(GROUP.into());
+    assert_eq!(message(back(vouched)), NOT_THE_PINNED_KEYS);
+    // Nor somebody else than the one Continue was pressed for.
+    let both = moved(family(), &[2, 3], &[2, 3]);
+    let ledger = both.ledger_with(continued(&both, &[2, 3], true));
+    assert_eq!(
+        both.call_with(&ledger, vec![], &[2], &[]).unwrap(),
+        RosterCall::NeedsCheck { user_ids: vec![both.f.p[2].user_id.clone()] }
+    );
+}
+
+#[test]
+fn letting_someone_back_in_marks_a_departure_and_takes_linked_keys_on_the_same_list() {
+    let m = moved(family(), &[1, 2], &[2]);
+    let ledger = m.ledger_with(continued(&m, &[2], false));
+    let body = body_of(&staged(m.call_with(&ledger, m.earlier(), &[2], &[3])).unwrap());
+    let after = m.after(&body);
+    assert_eq!(after.roster.entry(&m.f.p[2].user_id).unwrap().status, MemberStatus::Left);
+    for who in [0, 1] {
+        assert!(entry_names(after.roster.entry(&m.now.p[who].user_id), &m.now.p[who].served_keys()));
+    }
+    assert_eq!(m.granted(&after, &body), each(&[1, 2], (2, 3)));
+}
+
+#[test]
+fn continue_for_someone_whose_own_link_leads_there_gives_no_folder_a_new_key() {
+    let m = moved(family(), &[2], &[]);
+    let ledger = m.ledger_with(continued(&m, &[2], false));
+    let body = body_of(&staged(m.call_with(&ledger, vec![], &[2], &[])).unwrap());
+    assert!(body.get("rotations").is_none());
+    assert_eq!(m.granted(&m.after(&body), &body), each(&[2], (1, 2)));
 }
 
 #[test]

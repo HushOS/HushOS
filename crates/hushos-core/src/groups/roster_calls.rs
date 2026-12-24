@@ -60,7 +60,7 @@ use crate::primitives::error::{input, CoreError, CoreResult};
 use crate::primitives::ids::{new_id, IdKind, NewId};
 use crate::primitives::signatures::digest as sha256_base64url;
 use crate::primitives::signatures::{metadata_sign_with, MetadataStatement};
-use crate::trust::contacts::same_key_digest;
+use crate::trust::contacts::{pin_verified, same_key_digest};
 use crate::NodeKind;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -700,6 +700,7 @@ enum Change {
     NewKeys {
         members: Vec<MemberKeys>,
         history: Vec<IdentityEnvelope>,
+        continued: Vec<String>,
         left: Vec<String>,
         rotations: Vec<AreaRotation>,
         account_key_version: u64,
@@ -941,7 +942,12 @@ impl AreaLedger {
         let mut earlier: Vec<IdentityEnvelope> = vec![];
         // Members' new keys into their entries, each where a signed link leads to them; whoever none
         // reaches is answered. Whoever goes (`gone`) gets no keys, so theirs are never judged.
-        let mut take_keys = |members: &mut Vec<RosterMember>, served: Vec<MemberKeys>, gone: &[String]| {
+        // `continued`: whom Continue lets back in though no link does; every family folder rotates then.
+        let mut let_back_in = false;
+        let mut take_keys = |members: &mut Vec<RosterMember>,
+                             served: Vec<MemberKeys>,
+                             gone: &[String],
+                             continued: &[String]| {
             let mut unknown = vec![];
             for MemberKeys { user_id, identity, links } in served {
                 let user_id = user_id.to_lowercase();
@@ -950,10 +956,35 @@ impl AreaLedger {
                 }
                 let entry = active(members, &user_id)?;
                 kems.insert(user_id.clone(), identity.kem_public_key.clone());
-                let result = fold_in_entry(entry, identity, &links, next)?;
+                let result = fold_in_entry(entry.clone(), identity.clone(), &links, next)?;
                 if result.changed {
                     put(members, result.entry);
                     folded.push(user_id);
+                } else if result.needs_check && continued.contains(&user_id) {
+                    // Continue (3.3): from this account's own pin of the served keys, which Continue
+                    // or a check wrote, never from the caller's word. The role that holds the
+                    // family's key stays only over a checked pin (3.6).
+                    let found = self.contact_pin(&user_id).ok_or_else(|| input(NOT_CHECKED))?;
+                    let pin = found.checked().ok_or_else(|| input(NOT_THE_PINNED_KEYS))?;
+                    let checked = pin_verified(
+                        pin.encryption_public_key.clone(),
+                        pin.signing_public_key.clone(),
+                        Some(pin.ml_dsa_public_key_hash.clone()),
+                        Some(pin.kem_public_key_hash.clone()),
+                        pin.fingerprint.clone(),
+                    );
+                    let roles = entry
+                        .roles
+                        .into_iter()
+                        .filter(|role| checked || *role != GroupRole::Members)
+                        .collect();
+                    let entry = roster_entry_new(pin, identity, roles, next)?;
+                    if entry.user_id != user_id {
+                        return Err(input(NOT_THE_PINNED_KEYS));
+                    }
+                    put(members, entry);
+                    folded.push(user_id);
+                    let_back_in = true;
                 } else if result.needs_check {
                     unknown.push(user_id);
                 }
@@ -961,12 +992,20 @@ impl AreaLedger {
             CoreResult::Ok(unknown)
         };
         let (route, admits) = match change {
-            Change::NewKeys { members: served, history, left, rotations: named, account_key_version } => {
+            Change::NewKeys {
+                members: served,
+                history,
+                continued,
+                left,
+                rotations: named,
+                account_key_version,
+            } => {
                 earlier = history;
-                let unknown = take_keys(&mut members, served, &left)?;
-                // Marking someone left gives every member each folder's new key: one whose keys no
-                // link reaches is let back in by a manager first, and nothing is signed.
-                if !unknown.is_empty() && (!left.is_empty() || folded.is_empty()) {
+                let unknown = take_keys(&mut members, served, &left, &continued)?;
+                // Marking someone left, and letting someone back in, give every member each folder's
+                // new key: one whose keys no link reaches is let back in too, or nothing is signed.
+                let rotates = let_back_in || !left.is_empty();
+                if !unknown.is_empty() && (rotates || folded.is_empty()) {
                     return Ok(RosterCall::NeedsCheck { user_ids: unknown });
                 }
                 if left.is_empty() && folded.is_empty() {
@@ -976,7 +1015,7 @@ impl AreaLedger {
                     let entry = active(&members, user_id)?;
                     put(&mut members, RosterMember { status: MemberStatus::Left, ..entry });
                 }
-                rotations = named;
+                rotations = if rotates { named } else { vec![] };
                 self_grant_version = Some(account_key_version);
                 (ChainRoute::Rosters, None)
             }
@@ -984,7 +1023,7 @@ impl AreaLedger {
                 earlier = also.history;
                 let mut gone = also.left;
                 gone.push(user_id.clone());
-                let unknown = take_keys(&mut members, also.members, &gone)?;
+                let unknown = take_keys(&mut members, also.members, &gone, &[])?;
                 if !unknown.is_empty() {
                     return Ok(RosterCall::NeedsCheck { user_ids: unknown });
                 }
@@ -1102,10 +1141,11 @@ impl AreaLedger {
                 (ChainRoute::Member { user_id }, None)
             }
         };
-        // A family's removal rotates every live folder (areas_to_rotate), a key replacement the one it
+        // A family's removal, and letting someone back in, rotate every live folder; a key replacement the one it
         // names; the rotations must be exactly those, before any key is made (the worker's check).
         let to_rotate = match &rotate_one {
             Some(workspace_id) => vec![workspace_id.clone()],
+            None if let_back_in => crate::groups::groups::live_areas(&chain),
             None => crate::groups::groups::areas_to_rotate(Arc::clone(&chain), members.clone()),
         };
         check_rotations(&chain, &to_rotate, &rotations)?;

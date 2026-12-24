@@ -68,9 +68,9 @@ struct StageRefused: Error { let words: String }
 public enum ManageWords {
     public static let keptOnDevice = "Kept on this device."
     public static let keysUnread = "HushOS couldn’t load everyone’s keys. Try again."
-    /* Someone whose keys were made anew: only a manager's Continue, on the web, takes them back in. */
+    /* Someone whose keys were made anew: only a manager's Continue takes them back in, before anything that needs their keys. */
     static func accountChanged(_ first: String?) -> String {
-        "\(first.map { "\($0)’s" } ?? "Someone’s") account changed. Open the family on the web to let them back in."
+        "\(first.map { "\($0)’s" } ?? "Someone’s") account changed. Press Continue first, then try again."
     }
     public static let noSeal = "Another manager needs to open the family first. Try again later."
     public static let grantsDue = "A folder isn’t ready for everyone yet. Try again in a moment."

@@ -662,4 +662,33 @@ class FamilyManageModelTest {
         assertEquals(com.hushos.app.data.families.RemovalEnd.Removed, (model.removal!!.phase as RemovalPhase.Done).end)
         assertEquals("plan-1", JSONObject(family.rotatingCalls.last { it.first == "remove" }.second).getJSONArray("endsLapsed").getString(0))
     }
+
+    /*
+     * A member whose account changed: the page offers Continue after the family's check, and only a landed one takes the
+     * notice away. Fails if the notice never comes (the member stays out of every folder with nothing to press), or if it
+     * goes while they are still out.
+     */
+    @Test
+    fun continueIsOfferedUntilTheyAreBackIn() {
+        family.samLetsIn(server.grace)
+        family.graceStartsOver()
+        ahead += 60 * 60_000L
+        runBlocking { model.refreshPage(family.groupId) }
+        val grace = com.hushos.app.data.families.FamilyMemberRef(server.grace.id.lowercase(), "grace@example.org", "Grace Hopper")
+        settled()
+        assertEquals(setOf(grace.userId), model.accountsChanged[family.groupId])
+        family.rotatingAnswers.add { _, _ -> 400 to JSONObject().put("code", "invalid").put("message", "The change was refused.") }
+        model.letBackIn(family.groupId, listOf(grace))
+        settled()
+        assertEquals(setOf(grace.userId), model.accountsChanged[family.groupId])
+        host.read()
+        model.letBackIn(family.groupId, listOf(grace))
+        settled()
+        assertEquals(null, model.accountsChanged[family.groupId])
+        assertFalse(model.lettingBackIn)
+    }
+
+    private fun settled() = runBlocking {
+        kotlinx.coroutines.withTimeout(20_000) { host.familyScope.coroutineContext[kotlinx.coroutines.Job]!!.children.forEach { it.join() } }
+    }
 }
