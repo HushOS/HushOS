@@ -169,7 +169,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
             val (id, workspace) = folderOfScreen(screen) ?: run { LaunchedEffect(screen) { go("home") }; return }
             if (workspace != null) {
                 // A family folder: its own workspace's row only, as the family opened it; gone (a removal, a restart) back to Home.
-                val folder = model.currentVault?.item(workspace, id)
+                val folder = model.itemIn(workspace, id)
                 if (folder == null) LaunchedEffect(screen) { go("home") } else BrowseScreen(model, state, start = folder, onLeave = { go("home") })
             } else RestoredFolder(model, id, onGone = { go("home") }) { folder -> BrowseScreen(model, state, start = folder, onLeave = { go("home") }) }
             return

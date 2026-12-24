@@ -468,7 +468,7 @@ extension Vault {
 
     private func shareOwn(_ item: Opened, to grantee: CheckedGrantee, role: String, expectedVersionId: String? = nil) async throws -> SharedWith {
         try refuseFamilyWrite(item.node.workspaceId)
-        guard let nodeKey = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+        guard let nodeKey = nodeKey(of: item) else { throw notOpened() }
         let contact = grantee.contact
         let keys = try await identityKeys()
         let ctx = ShareContext(workspaceId: item.node.workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, granteeUserId: contact.userId, granterUserId: session.userId)

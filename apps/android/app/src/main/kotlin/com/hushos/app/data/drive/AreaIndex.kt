@@ -90,9 +90,11 @@ fun Vault.indexAreas(areas: Map<String, String>): Boolean = synchronized(areaInd
         val held = areaIndexes[workspaceId.lowercase()]
         try {
             if (held != null && held.groupId.equals(groupId, ignoreCase = true)) pullArea(held)
-            else areaIndexes[workspaceId.lowercase()] = buildArea(workspaceId, groupId)
+            else buildArea(workspaceId, groupId).let { holding { areaIndexes[workspaceId.lowercase()] = it } }
         } catch (error: NotAuthenticated) {
             throw error
+        } catch (ended: com.hushos.app.data.vault.SessionEnded) {
+            throw ended
         } catch (error: Exception) {
             // No answer, a refusal: what was indexed stays (its rows stand or fall with the folder), tried at the next sync.
             android.util.Log.w("HushOSAreas", "family folder index: ${error.javaClass.simpleName}")
@@ -114,7 +116,7 @@ internal fun Vault.areaNow(workspaceId: String, groupId: String): AreaIndex = sy
     val key = workspaceId.lowercase()
     val held = areaIndexes[key]
     if (held != null && stands(held) && held.groupId.equals(groupId, ignoreCase = true)) pullArea(held)
-    else areaIndexes[key] = buildArea(workspaceId, groupId)
+    else buildArea(workspaceId, groupId).let { holding { areaIndexes[key] = it } }
     areaIndexes[key] ?: throw FamilyIndexStale()
 }
 
@@ -352,6 +354,7 @@ internal class FamilyIndexStale : Exception("This family folder was let go of me
  * whether it is in the Trash, still counts for what is inside it.
  */
 fun Vault.areaAll(): List<Opened> {
+    standing()
     val out = ArrayList<Opened>()
     for (index in areaIndexes.values) {
         if (!stands(index)) continue
@@ -372,7 +375,7 @@ fun Vault.areaAll(): List<Opened> {
 }
 
 /* The family folders (lowercase workspaces) an index answers for now: what their rows are is the index's word. */
-fun Vault.indexedAreas(): Set<String> = areaIndexes.filterValues { stands(it) }.keys.toSet()
+fun Vault.indexedAreas(): Set<String> = standing().let { areaIndexes }.filterValues { stands(it) }.keys.toSet()
 
 /*
  * Whether each of these family folders was read to its feed's head after an accepted check, by a pass that asked after

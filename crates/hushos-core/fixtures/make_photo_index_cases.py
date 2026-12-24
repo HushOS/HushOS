@@ -103,6 +103,9 @@ for name, entries, earlier in [
         "sealedSha256": hashlib.sha256(sealed(plain)).hexdigest(),
     })
 
+# Whole by its length, and thrown away all the same.
+refused = [{"name": "one photo twice", "entries": [FULL[0], FULL[1], {**FULL[2], "id": FULL[0]["id"]}]}]
+
 # A file in the tree, and what its entry says. `said`: its opened `photo` value.
 UNKNOWN = {"kind": "unknown", "edited": False, "taken": {"state": "unknown"}, "place": {"state": "unknown"}, "lengthMs": None, "pair": {"state": "unknown"}, "fingerprint": None}
 
@@ -283,16 +286,120 @@ timeline = [
             at(2, local(1704067199999)),  # a millisecond before
             at(3, local(-2177452800000)),  # 1 January 1901
             at(4, local(-62125920000000)),  # 23 April of the year 1
+            at(5, local(-3600000)),  # 31 December 1969, 23:00
         ]}],
-        "order": [1, 2, 3, 4],
+        "order": [1, 2, 5, 3, 4],
         "months": [
             {"year": 2024, "month": 1, "first": 0, "count": 1},
             {"year": 2023, "month": 12, "first": 1, "count": 1},
-            {"year": 1901, "month": 1, "first": 2, "count": 1},
-            {"year": 1, "month": 4, "first": 3, "count": 1},
+            {"year": 1969, "month": 12, "first": 2, "count": 1},
+            {"year": 1901, "month": 1, "first": 3, "count": 1},
+            {"year": 1, "month": 4, "first": 4, "count": 1},
         ],
     },
+    {
+        "name": "before this device's clock is known, it is the part without a beginning, wherever that stands",
+        "zone": [[MAY_31_2330_UTC, 120], [None, 60]],
+        "indexes": [{"wanted": 1, "photos": [
+            at(1, {"state": "utc", "at": MAY_31_2330_UTC - 1}),
+            at(2, {"state": "utc", "at": MAY_31_2330_UTC}),
+            at(3, {"state": "local-no-offset", "at": MAY_31_2330_UTC + 3600000}),
+        ]}],
+        "order": [2, 3, 1],
+        "months": [{"year": 2024, "month": 6, "first": 0, "count": 3}],
+    },
+    {
+        "name": "and UTC where there is none",
+        "zone": [[MAY_31_2330_UTC, 120]],
+        "indexes": [{"wanted": 1, "photos": [
+            at(1, {"state": "utc", "at": MAY_31_2330_UTC - 1}),
+            at(2, {"state": "utc", "at": MAY_31_2330_UTC}),
+        ]}],
+        "order": [2, 1],
+        "months": [{"year": 2024, "month": 6, "first": 0, "count": 1}, {"year": 2024, "month": 5, "first": 1, "count": 1}],
+    },
     {"name": "nothing", "zone": [[None, 0]], "indexes": [{"wanted": 1, "photos": []}], "order": [], "months": []},
+]
+
+# n, name, the half it is. `folder`: another than the first. `unknown`: in the index, and no row of it here.
+# `shown`: a video or a RAW that stands in the timeline itself, as no picture of its folder stands for it.
+# `now`: what the tree has by now, another version or other details than were read.
+def pair_file(n, name, pair, folder="c", unknown=False, now=None, shown=False):
+    return {
+        "id": photo_id(n),
+        "name": name,
+        "folderId": f"c0000000-0000-4000-8000-{ord(folder):012d}",
+        "pair": pair,
+        **({"unknown": True} if unknown else {}),
+        **({"now": now} if now else {}),
+        **({"shown": True} if shown else {}),
+    }
+
+
+STILL = pair_file(1, "IMG_1.HEIC", half("live-still"))
+VIDEO = pair_file(2, "IMG_1.MOV", half("live-video"))
+STILL_COPY = pair_file(3, "IMG_1 (copy).HEIC", half("live-still"))
+VIDEO_COPY = pair_file(4, "IMG_1 (copy).MOV", half("live-video"))
+
+
+# `along`: every photo that has a file going along with it, and that file. `reading`: not all is read yet.
+def goes(name, files, along, reading=False):
+    return {"name": name, "reading": reading, "files": files, "along": [[photo_id(a), photo_id(b)] for a, b in along]}
+
+
+halves = [
+    goes(
+        "the file hidden behind it, whatever it is called, and nothing of any other",
+        [
+            pair_file(1, "Beach.HEIC", half("live-still")),
+            VIDEO,
+            pair_file(3, "DSC_9.JPG", half("raw-jpeg", OTHER_PAIR)),
+            pair_file(4, "DSC_9.ARW", half("raw", OTHER_PAIR)),
+            pair_file(6, "IMG_1.MOV", half("live-video", "9" * 32)),
+        ],
+        [(1, 2), (3, 4)],
+    ),
+    goes("a Live Photo's number and a RAW's are two, also where they are the same", [STILL, pair_file(2, "IMG_1.DNG", half("raw"))], []),
+    goes("of two pairs that were one before they were copied, each its own", [STILL, VIDEO, STILL_COPY, VIDEO_COPY], [(1, 2), (3, 4)]),
+    goes("a copy of the picture alone has none: the video is the first one's", [STILL, VIDEO, STILL_COPY], [(1, 2)]),
+    goes("nor does a copy of the video alone go along", [STILL, VIDEO, VIDEO_COPY], [(1, 2)]),
+    goes("none where two pictures have one name", [STILL, VIDEO, pair_file(5, "img_1.heic", half("live-still"))], []),
+    goes("none where two videos have one name", [STILL, VIDEO, pair_file(6, "IMG_1.MOV", half("live-video"))], []),
+    goes("two alone in a folder need no name in common", [STILL_COPY, VIDEO], [(3, 2)]),
+    goes("while photos are still to be read they do: the first one may be among them", [STILL_COPY, VIDEO], [], reading=True),
+    goes("and with it they are a pair before all is read", [STILL, VIDEO], [(1, 2)], reading=True),
+    goes("none while a file of the pair isn't known here: it may be beside them", [STILL, VIDEO, {**STILL_COPY, "unknown": True}], []),
+    goes("a copy of the video that is shown somewhere else is no reason to leave it behind", [STILL, VIDEO, pair_file(4, "IMG_1.MOV", half("live-video"), folder="d", unknown=True, shown=True)], [(1, 2)]),
+    goes("a copy in another folder is no reason to leave it behind", [STILL, VIDEO, pair_file(3, "IMG_1.HEIC", half("live-still"), folder="d")], [(1, 2)]),
+    goes("none from another folder", [STILL, pair_file(2, "IMG_1.MOV", half("live-video"), folder="d", shown=True)], []),
+    goes("none of another version by now", [STILL, {**VIDEO, "now": "version"}], []),
+    goes("none with other details by now", [STILL, {**VIDEO, "now": "details"}], []),
+    goes("none for a picture replaced meanwhile", [{**STILL, "now": "version"}, VIDEO], []),
+    goes("none for a picture with other details by now", [{**STILL, "now": "details"}, VIDEO], []),
+    goes("one half alone is a photo, or a video, like any other", [STILL, pair_file(4, "DSC_9.ARW", half("raw", OTHER_PAIR))], []),
+    goes("an ending so long that little is left of the name is none", [pair_file(1, "a." + "b" * 127, half("live-still")), pair_file(2, "a." + "c" * 127, half("live-video"))], [], reading=True),
+    goes("one a letter shorter is one", [pair_file(1, "a." + "b" * 126, half("live-still")), pair_file(2, "a." + "c" * 126, half("live-video"))], [(1, 2)], reading=True),
+]
+
+# A photo that was read, and then changed: other details, or another content too. `waits`: whether it's in the
+# timeline while the new value is on its way. `meanwhile`: what happens while it's opened, `gone` (into the
+# Trash) or `again` (it changes once more, to `last`). `ends`: when it stands at once all is read; None for not
+# in the timeline.
+def file_as(name, taken=None, backed=False):
+    return {"name": name, "taken": taken, "backedUp": backed}
+
+
+def turns(name, was, now, waits, ends, meanwhile=None, last=None):
+    return {"name": name, "was": was, "now": now, "waits": waits, "meanwhile": meanwhile, "last": last, "ends": ends}
+
+
+rereads = [
+    turns("a JPEG without a date is a PNG now: drawn until it's read, and then not", file_as("a.jpg"), file_as("a.png"), True, None),
+    turns("a PNG in a backup, moved out of it", file_as("a.png", backed=True), file_as("a.png"), True, None),
+    turns("and one that was in no timeline isn't before it's read", file_as("a.png"), file_as("a.jpg", JUNE), False, JUNE),
+    turns("a photo deleted while it's read stays away", file_as("a.jpg", JUNE), file_as("a.jpg", JUNE + 1), True, None, meanwhile="gone"),
+    turns("one that changes while it's read is what it is at last", file_as("a.jpg", JUNE), file_as("a.jpg", JUNE + 1), True, JUNE + 2, meanwhile="again", last=file_as("a.jpg", JUNE + 2)),
+    turns("one that changes twice stands as it was when it was read", file_as("a.png", backed=True), file_as("a.png"), True, JUNE, meanwhile="again", last=file_as("a.jpg", JUNE)),
 ]
 
 out = {
@@ -303,8 +410,11 @@ out = {
     "nonce": b64(NONCE),
     "entries": [{"name": name, "entry": e, "hex": packed(e).hex()} for name, e in ENTRIES],
     "index": index,
+    "refused": refused,
     "files": files,
     "shown": shown,
     "timeline": timeline,
+    "halves": halves,
+    "rereads": rereads,
 }
 pathlib.Path(__file__).with_name("photo-index-cases.json").write_text(json.dumps(out, indent=4) + "\n")

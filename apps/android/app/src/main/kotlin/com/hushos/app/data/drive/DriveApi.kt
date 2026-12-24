@@ -77,6 +77,31 @@ class HeldDeleteUnsupported : Exception("This server needs updating before it ca
 class Unreachable : Exception("Couldn’t reach HushOS. Check your connection and try again.")
 
 /*
+ * The requests of a session under way. At its end (`end`) each is cut off, so none holds what the next session waits for,
+ * and no other begins. A write that was sent may have landed: its caller hears what it hears when the network drops, no answer.
+ */
+class SessionCalls {
+    /* Asked between two reads of an answer that comes in pieces: a store that trickles its own holds the connection's lock (RangeCall). */
+    @Volatile var over = false
+        private set
+    private val open = java.util.Collections.newSetFromMap(java.util.WeakHashMap<HttpURLConnection, Boolean>())
+
+    fun <T : HttpURLConnection> begun(connection: T): T {
+        synchronized(open) { if (!over) open.add(connection) }
+        if (over) throw com.hushos.app.data.vault.SessionEnded()
+        return connection
+    }
+
+    /* What a request that got no answer ends with: the network's doing, or the session's end, which cut it off. */
+    fun noAnswer(): Exception = if (over) com.hushos.app.data.vault.SessionEnded() else Unreachable()
+
+    fun end() {
+        over = true
+        for (connection in synchronized(open) { open.toList().also { open.clear() } }) RangeCall(connection).cut()
+    }
+}
+
+/*
  * A range request in flight, which another thread may cut off without waiting on it. The JDK's
  * disconnect() takes the lock a read in progress holds (and a reader looping on a trickling body
  * takes it straight back), so it can block for as long as the body lasts: the read loop stops at
@@ -319,6 +344,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
     }
 
     private val origin = session.origin
+    val calls = SessionCalls()
     /*
      * Called when the server could not verify a write's signature against this account's current keys: the
      * identity this device holds is stale (replaced on another device), so it is opened afresh before the next try.
@@ -339,11 +365,11 @@ class DriveApi(val session: Shared.Session) : RootApi {
         connection.setRequestProperty("Origin", origin)
         connection.connectTimeout = 30_000
         connection.readTimeout = 60_000
-        return connection
+        return calls.begun(connection)
     }
 
     /*
-     * With a `call`, the body is read in pieces, stopping at the first read after a cut and past
+     * The body is read in pieces, stopping at the first read after a cut or the session's end, and with a `call` past
      * `CUT_BODY_MAX` bytes, so a server that trickles its answer can't hold the caller.
      */
     private fun finish(connection: HttpURLConnection, call: RangeCall? = null): JSONObject =
@@ -355,27 +381,26 @@ class DriveApi(val session: Shared.Session) : RootApi {
         val status: Int
         val text: String
         try {
-            if (call?.isCut == true) throw Unreachable()
+            if (call?.isCut == true || calls.over) throw calls.noAnswer()
             status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             text = when {
                 stream == null -> ""
-                call == null -> stream.bufferedReader().use { it.readText() }
                 else -> stream.use { input ->
                     val out = java.io.ByteArrayOutputStream()
                     val buffer = ByteArray(8 * 1024)
                     while (true) {
                         val read = input.read(buffer)
-                        if (call.isCut) throw Unreachable()
+                        if (call?.isCut == true || calls.over) throw calls.noAnswer()
                         if (read < 0) break
-                        if (out.size() + read > CUT_BODY_MAX) throw ApiError(status, "The answer was too long.")
+                        if (call != null && out.size() + read > CUT_BODY_MAX) throw ApiError(status, "The answer was too long.")
                         out.write(buffer, 0, read)
                     }
                     out.toString(Charsets.UTF_8.name())
                 }
             }
         } catch (error: java.io.IOException) {
-            throw Unreachable()
+            throw calls.noAnswer()
         }
         if (status == 401) throw NotAuthenticated()
         if (status !in 200..299) {
@@ -401,7 +426,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
         sentOnce(connection, bytes.size)
         // Writing the body is the first thing to touch the network: no network there is Unreachable too, not
         // a raw "unable to resolve host" for the error dialog.
-        try { connection.outputStream.use { it.write(bytes) } } catch (error: java.io.IOException) { throw Unreachable() }
+        try { connection.outputStream.use { it.write(bytes) } } catch (error: java.io.IOException) { throw calls.noAnswer() }
         return finish(connection)
     }
 
@@ -730,9 +755,10 @@ class DriveApi(val session: Shared.Session) : RootApi {
         }
     }
 
-    fun thumbnailUrl(versionId: String, workspaceId: String): String? {
-        val urls = get("/thumbnails" + q("workspaceId" to workspaceId, "versions" to versionId)).getJSONArray("urls")
-        return if (urls.length() > 0) urls.getJSONObject(0).getString("url") else null
+    /* By version, for at most a hundred (ThumbnailAddresses). */
+    fun thumbnailUrls(workspaceId: String, versionIds: List<String>): Map<String, String> {
+        val urls = get("/thumbnails" + q("workspaceId" to workspaceId, "versions" to versionIds.joinToString(","))).getJSONArray("urls")
+        return (0 until urls.length()).map { urls.getJSONObject(it) }.associate { it.getString("versionId") to it.getString("url") }
     }
 
     /*
@@ -744,15 +770,15 @@ class DriveApi(val session: Shared.Session) : RootApi {
         range: ByteRange,
         guard: (RangeCall, () -> ByteArray) -> ByteArray = { _, request -> request() },
     ): ByteArray {
-        val connection = URL(url).openConnection() as HttpURLConnection
+        val connection = calls.begun(URL(url).openConnection() as HttpURLConnection)
         connection.setRequestProperty("Range", "bytes=${range.start}-${range.end}")
         connection.connectTimeout = 30_000
         connection.readTimeout = 120_000
         val wanted = (range.end - range.start + 1uL).toLong()
         val call = RangeCall(connection)
         return guard(call) {
-            if (call.isCut) throw Unreachable()
-            val status = try { connection.responseCode } catch (error: java.io.IOException) { throw Unreachable() }
+            if (call.isCut || calls.over) throw calls.noAnswer()
+            val status = try { connection.responseCode } catch (error: java.io.IOException) { throw calls.noAnswer() }
             if (status != 206 && status != 200) throw ApiError(status, "Range request failed")
             // Streamed and counted: a store that ignores the Range and sends the whole object is cut off as soon
             // as it says so or passes the length asked for, never read whole.
@@ -767,7 +793,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
                     var total = 0L
                     while (true) {
                         val read = input.read(buffer)
-                        if (call.isCut) throw Unreachable()
+                        if (call.isCut || calls.over) throw calls.noAnswer()
                         if (read < 0) break
                         total += read
                         if (total > wanted) {
@@ -779,20 +805,20 @@ class DriveApi(val session: Shared.Session) : RootApi {
                     out.toByteArray()
                 }
             } catch (error: java.io.IOException) {
-                throw Unreachable()
+                throw calls.noAnswer()
             }
         }
     }
 
     fun putPart(url: String, data: ByteArray): String {
-        val connection = URL(url).openConnection() as HttpURLConnection
+        val connection = calls.begun(URL(url).openConnection() as HttpURLConnection)
         connection.requestMethod = "PUT"
         connection.doOutput = true
         connection.setFixedLengthStreamingMode(data.size)
         connection.connectTimeout = 30_000
         connection.readTimeout = 300_000
         // A connection that drops mid-part is the network's doing: say so, so the part is sent again.
-        val status = try { connection.outputStream.use { it.write(data) }; connection.responseCode } catch (error: java.io.IOException) { throw Unreachable() }
+        val status = try { connection.outputStream.use { it.write(data) }; connection.responseCode } catch (error: java.io.IOException) { throw calls.noAnswer() }
         if (status !in 200..299) throw ApiError(status, "Part upload failed")
         return connection.getHeaderField("ETag") ?: throw ApiError(500, "The store returned no ETag")
     }
@@ -935,7 +961,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
         val connection = open(path, "POST")
         val body = sent.toString().toByteArray()
         sentOnce(connection, body.size)
-        try { connection.outputStream.use { it.write(body) } } catch (error: java.io.IOException) { throw Unreachable() }
+        try { connection.outputStream.use { it.write(body) } } catch (error: java.io.IOException) { throw calls.noAnswer() }
         val status: Int
         val text: String
         try {
@@ -944,7 +970,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             text = stream?.bufferedReader()?.use { it.readText() } ?: ""
         } catch (error: java.io.IOException) {
             // Sent and no answer: what moved isn't known, as for any lost response.
-            throw Unreachable()
+            throw calls.noAnswer()
         }
         return batchAnswers(status, text)
     }
@@ -1038,8 +1064,14 @@ class DriveApi(val session: Shared.Session) : RootApi {
         SaveAbortFate.UNKNOWN
     }
 
-    fun abortUpload(uploadId: String, workspaceId: String): Reservations.Abort = try {
-        againOnce { send("/uploads/$uploadId/abort", JSONObject().put("workspaceId", workspaceId)) }
+    /*
+     * `afterTheEnd`: an upload's own reservation, given up as it stops. On calls of its own, which the session's end doesn't cut:
+     * a sign-out stops an upload, and nobody comes back for what it reserved. Where the server ended the session it answers 401,
+     * and the next run of the same person's asks again. A sweep over what others left ends with the session.
+     */
+    fun abortUpload(uploadId: String, workspaceId: String, afterTheEnd: Boolean = false): Reservations.Abort = try {
+        val from = if (afterTheEnd) DriveApi(session) else this
+        againOnce { from.send("/uploads/$uploadId/abort", JSONObject().put("workspaceId", workspaceId)) }
         Reservations.Abort.RELEASED
     } catch (_: NotFound) {
         Reservations.Abort.GONE

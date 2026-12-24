@@ -39,6 +39,7 @@ pub const TARGETS: &[&str] = &[
     "kept",
     "recovery_phrase",
     "photo",
+    "photo_index",
     "look",
     "replaced",
 ];
@@ -65,6 +66,7 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "kept" => with_json(data, kept),
         "recovery_phrase" => recovery_phrase(data),
         "photo" => photo(data),
+        "photo_index" => photo_index(data),
         "look" => with_json(data, look),
         "replaced" => with_json(data, replaced),
         // Not in TARGETS: its twin is the web's archive reader, compared by
@@ -1656,6 +1658,19 @@ pub fn photo(data: &[u8]) -> Value {
     let kept = fuzzing::photo_open_body(&refilled.expect("it opened"), &key, &ctx);
     assert_eq!(kept, Some(body), "a refill with nothing known changed the body");
     ok(json!({ "details": photo_json(&details), "own": own }))
+}
+
+/// A photo index's bytes, before they are sealed (photo_index.rs). An even first byte: what follows is filled
+/// with zeros up to the next whole step, as an index is; an odd one: it is all there is. Nothing is skipped.
+/// Invariant: what was read packs, and reads the same again.
+pub fn photo_index(data: &[u8]) -> Value {
+    const STEP: usize = 64 * 1024;
+    let Some((first, body)) = data.split_first() else { return refused() };
+    let mut body = body.to_vec();
+    if first % 2 == 0 {
+        body.resize(body.len().next_multiple_of(STEP), 0);
+    }
+    fuzzing::photo_index(&body).map_or_else(refused, ok)
 }
 
 fn photo_json(details: &PhotoDetails) -> Value {

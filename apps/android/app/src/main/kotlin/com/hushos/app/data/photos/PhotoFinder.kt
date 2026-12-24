@@ -412,7 +412,7 @@ class PhotoFinder internal constructor(
     }
 
     /* The session is over, or the server asks for a newer app: no look gets further, and the person has to hear of it. */
-    private fun endsAll(error: Exception) = error is NotAuthenticated || error is ApiError && error.status == 426 || error is GroupsApiError && error.outdated
+    private fun endsAll(error: Exception) = error is NotAuthenticated || error is com.hushos.app.data.vault.SessionEnded || error is ApiError && error.status == 426 || error is GroupsApiError && error.outdated
 
     /* The same as `ask` in a folder that is closed, too: the month's question about its photos says so (`recheck`). */
     private fun answers(copies: Set<Copy>, check: () -> Unit) = try { ask(copies, check) } catch (_: NotFound) { emptyMap() }

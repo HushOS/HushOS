@@ -333,13 +333,50 @@ public struct SharesResponse: Codable, Sendable { public let shares: [SharedWith
 /* The server writes ISO 8601 with fractional seconds; metadata dates may omit them. */
 public func parseDate(_ value: String?) -> Date? {
     guard let value else { return nil }
-    return isoDates.date(value)
+    return serverDate(value) ?? isoDates.date(value)
 }
 
 /*
- * Two formatters, made once. A new one for each date cost a phone minutes of a whole core when Recent sorted
- * a drive of 10,000 items, two dates for every comparison. One parse at a time, whatever the formatter's own
- * rules for threads.
+ * The one form the server writes and the apps seal, "2026-12-24T09:41:07.123Z" or without the fraction, read by its digits:
+ * a formatter takes 0.1 ms, which for Recent in a drive of 50,000 files kept the vault from everything else for seconds, at
+ * every look. Nil for anything else, and for a day or an hour there isn't: what those are is the formatters' to say.
+ */
+private func serverDate(_ value: String) -> Date? {
+    var value = value
+    return value.withUTF8 { text in
+        guard text.count == 20 || text.count == 24, text[text.count - 1] == UInt8(ascii: "Z") else { return nil }
+        func number(_ at: Range<Int>) -> Int? {
+            var read = 0
+            for byte in text[at] {
+                guard byte >= UInt8(ascii: "0"), byte <= UInt8(ascii: "9") else { return nil }
+                read = read * 10 + Int(byte - UInt8(ascii: "0"))
+            }
+            return read
+        }
+        for (at, mark) in [(4, "-"), (7, "-"), (10, "T"), (13, ":"), (16, ":")] as [(Int, Unicode.Scalar)] where text[at] != UInt8(ascii: mark) { return nil }
+        guard let year = number(0 ..< 4), let month = number(5 ..< 7), let day = number(8 ..< 10),
+              let hour = number(11 ..< 13), let minute = number(14 ..< 16), let second = number(17 ..< 19),
+              year >= 1600, (1 ... 12).contains(month), hour < 24, minute < 60, second < 60 else { return nil }
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        let days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        guard day >= 1, day <= days[month - 1] else { return nil }
+        var thousandths = 0
+        if text.count == 24 {
+            guard text[19] == UInt8(ascii: "."), let read = number(20 ..< 23) else { return nil }
+            thousandths = read
+        }
+        let before = year - 1
+        let passed = before * 365 + before / 4 - before / 100 + before / 400 + days[..<(month - 1)].reduce(0, +) + day - 1
+        // 719,162 days from the first of January of the year 1 to that of 1970.
+        let seconds = (passed - 719_162) * 86_400 + hour * 3_600 + minute * 60 + second
+        return Date(timeIntervalSince1970: Double(seconds) + Double(thousandths) / 1_000)
+    }
+}
+
+/*
+ * Two formatters, made once, for every other form. A new one for each date cost a phone minutes of a whole core when Recent
+ * sorted a drive of 10,000 items, two dates for every comparison. One parse at a time, whatever the formatter's own rules for
+ * threads.
  */
 private final class ISODates: @unchecked Sendable {
     private let lock = NSLock()

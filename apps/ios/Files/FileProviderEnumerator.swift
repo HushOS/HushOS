@@ -39,7 +39,7 @@ final class FileProviderEnumerator: NSObject, NSFileProviderEnumerator {
                 let children = try await vault.listChildren(of: folderId)
                 var items: [FileProviderItem] = []
                 for child in children.children {
-                    if let opened = await vault.item(child.id) { items.append(FileProviderItem(opened, rootId: rootId)) }
+                    if let opened = try await vault.heldItem(child.id) { items.append(FileProviderItem(opened, rootId: rootId)) }
                 }
                 log.notice("container \(self.container.rawValue, privacy: .public): \(children.children.count) children, \(items.count) items")
                 observer.didEnumerate(items)

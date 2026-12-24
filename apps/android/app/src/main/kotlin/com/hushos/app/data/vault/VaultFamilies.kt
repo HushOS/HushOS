@@ -353,7 +353,7 @@ internal fun Vault.newNodeKey(id: String, parent: Opened, keyEpoch: ULong, famil
 internal fun Vault.familyPrior(record: ServedRecord, workspaceId: String): Integrity = try {
     (familyJudge ?: throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)).prior(record, workspaceId)
 } catch (error: Exception) {
-    if (error is Unreachable || error is NotAuthenticated) throw error
+    if (error is Unreachable || error is NotAuthenticated || error is SessionEnded) throw error
     throw Refused("Nothing was changed", "HushOS couldn’t check who wrote this, so nothing was changed. Try again later.")
 }
 
@@ -464,7 +464,7 @@ internal fun Vault.forgetWorkspaces(ids: Collection<String>, words: String = Fam
         FamilyCopies.delete(context.cacheDir, context.filesDir, theirs)
         // The sealed thumbnails and rows kept of them too: what is still on its way finds the count moved and is not kept
         // (Vault.thumbnail, FamilyMirror.commit).
-        val went = runCatching { familyMirror.letGo(theirs, rows) }.isSuccess
+        val went = letGoKept(theirs, rows)
         val named = theirs.mapTo(HashSet()) { it.lowercase() }
         if (went) familyState.refusalsOwed.removeAll(named)
         when {
@@ -483,15 +483,21 @@ internal fun Vault.forgetWorkspaces(ids: Collection<String>, words: String = Fam
     return gone
 }
 
+/* Whether the sealed rows and the small pictures kept of these folders went: each is tried whatever became of the other. */
+private fun Vault.letGoKept(ids: Collection<String>, rows: Boolean): Boolean {
+    val pictures = thumbnails.letGo(ids)
+    return runCatching { familyMirror.letGo(ids, rows) }.isSuccess && pictures
+}
+
 /*
- * Whether no sealed row of these family folders is left in the mirror by a let-go that failed there, which is tried once
+ * Whether no sealed row or small picture of these family folders is left by a let-go that failed, which is tried once
  * more. Asked before the record that names them goes: without it nothing would find those rows again.
  */
 internal fun Vault.rowsGone(ids: Collection<String>): Boolean = synchronized(familyCopiesLock) {
     val owed = ids.map { it.lowercase() }.filter { it in rowsOwed }
     // An ended session deletes nothing: what is there now may be the next one's.
     if (owed.isEmpty() || closed) return true
-    runCatching { familyMirror.letGo(owed) }.onSuccess { owed.toSet().let { rowsOwed.removeAll(it); familyState.refusalsOwed.removeAll(it) } }.isSuccess
+    letGoKept(owed, rows = true).also { went -> if (went) owed.toSet().let { rowsOwed.removeAll(it); familyState.refusalsOwed.removeAll(it) } }
 }
 
 /*
@@ -503,7 +509,7 @@ internal fun Vault.refusalsKept(ids: Collection<String>? = null): Boolean = sync
     val owed = ids?.map { it.lowercase() }?.filter { it in familyState.refusalsOwed } ?: familyState.refusalsOwed.toList()
     // An ended session's are nobody's: the store is emptied with it, and what is there now may be the next one's.
     if (owed.isEmpty() || closed) return true
-    runCatching { familyMirror.letGo(owed, rows = false) }.onSuccess { familyState.refusalsOwed.removeAll(owed.toSet()) }.isSuccess
+    letGoKept(owed, rows = false).also { went -> if (went) familyState.refusalsOwed.removeAll(owed.toSet()) }
 }
 
 /*

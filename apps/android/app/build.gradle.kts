@@ -315,7 +315,7 @@ tasks.withType<Test>().configureEach {
  */
 afterEvaluate {
     val foreign = listOf("com.hushos.app.foreign.*") + listOf(
-        "data.families.FamilyKeepsTest", "data.families.FamilySyncTest", "data.vault.DamagedItemTest", "files.ProviderFamiliesTest", "ui.drive.DriveViewModelTest", "ui.drive.SharesListedTest",
+        "data.families.FamilyKeepsTest", "data.families.FamilySyncTest", "data.vault.DamagedItemTest", "data.vault.SessionEndTest", "files.ProviderFamiliesTest", "ui.drive.DriveViewModelTest", "ui.drive.SharesListedTest",
         "ui.families.FamiliesModelRacesTest"
     ).map { "com.hushos.app.$it" }
     val unit = tasks.named<Test>("testDebugUnitTest")

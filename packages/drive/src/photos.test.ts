@@ -11,6 +11,7 @@ import {
 } from '@hushos/crypto/photo-index';
 import { UNKNOWN_PHOTO, type PhotoDetails } from '@hushos/crypto/photo-details';
 import { openPhotoIndex, sealPhotoIndex } from '@hushos/crypto/testing';
+import cases from '../../../crates/hushos-core/fixtures/photo-index-cases.json';
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { DriveApiError, type ChangeFeed, type DriveApi, type NodeView } from './api';
 import { createDriveClient, type Rpc } from './client';
@@ -24,6 +25,17 @@ import { createPhotoIndex, type PhotoIndex } from './photos';
  * family's folder this account can no longer open. The seal is the crypto worker's own; opening rows and
  * `photo` values is stood in for, and counted.
  */
+
+const rereads = cases.rereads as {
+    name: string;
+    was: Shot;
+    now: Shot;
+    last: Shot | null;
+    waits: boolean;
+    meanwhile: string | null;
+    ends: number | null;
+}[];
+type Shot = { name: string; taken: number | null; backedUp: boolean };
 
 const USER = '11111111-1111-4111-8111-111111111111';
 const WS = '22222222-2222-4222-8222-222222222222';
@@ -1066,6 +1078,51 @@ describe('a run is its own', () => {
             expect([...seen]).toEqual([1]);
         },
     );
+
+    /* The phones' core is held to the same cases (photo-index-cases.md, rule 2). */
+    test.each(rereads)('$name', async ({ was, now, waits, meanwhile, last, ends }) => {
+        const server = drive();
+        const folders = new Set([id(9)]);
+        server.folder(9);
+        const file = (given: typeof was): Said => ({
+            name: given.name,
+            photo: {
+                kind: 'picture',
+                taken: given.taken === null ? { state: 'none' } : { state: 'utc', at: given.taken },
+            },
+        });
+        server.file(1, file(was), was.backedUp ? id(9) : ROOT);
+        const at = worker(server, createMemoryMirror());
+        const index = indexOf(at, folders);
+        await at.client.buildCatalogue(WS);
+        await index.start();
+        await done(index);
+        const stands = () =>
+            said(index)
+                .filter(({ marks }) => marks & PHOTO_SHOWN)
+                .map(({ taken }) => taken.at)[0] ?? null;
+        const before = stands();
+        expect(before !== null).toBe(waits);
+
+        const answers: (() => void)[] = [];
+        at.on.read = () => new Promise<void>((resolve) => void answers.push(resolve));
+        if (was.backedUp !== now.backedUp) server.move(1, ROOT);
+        server.details(1, file(now));
+        await at.client.catchUp();
+        await vi.waitFor(() => expect(answers).toHaveLength(1));
+        expect(stands()).toBe(before);
+        if (meanwhile === 'gone') server.trash(1);
+        if (meanwhile === 'again') server.details(1, file(last!));
+        const heard: (number | null)[] = [];
+        index.subscribe(() => heard.push(stands()));
+        await at.client.catchUp();
+        at.on.read = null;
+        answers[0]!();
+        await done(index);
+        expect(stands()).toBe(ends);
+        // Never what came too late.
+        if (meanwhile) expect(heard).not.toContain(now.taken);
+    });
 
     test('a changed photo isn’t settled until it’s read, and what was asked of its old version is dropped', async () => {
         const server = drive();

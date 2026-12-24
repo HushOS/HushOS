@@ -2,7 +2,9 @@ package com.hushos.app.data.drive
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.DatabaseUtils.longForQuery
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteOpenHelper
 import com.hushos.app.data.photos.PhotoList
 import com.hushos.app.data.transfers.Reservations
@@ -14,8 +16,8 @@ import org.json.JSONObject
  * provider read the same rows. Rows are envelopes and ids, the same bytes the
  * server holds; no name or key ever lands here. A page of the change feed and
  * the cursor it advances to are written in one transaction, so the cursor
- * never claims a page that was not kept. Thumbnail trailers are kept beside
- * the rows, still sealed, so a list draws its pictures without a round trip.
+ * never claims a page that was not kept. The small pictures are in a store of
+ * their own (ThumbnailStore).
  *
  * Nothing of an account stays on the phone after it leaves (a sign-out, the device removed). A session's work holds a
  * handle made with the account generation it began in (`forAccount`, the upload ledger's, which every wipe moves before
@@ -26,7 +28,7 @@ import org.json.JSONObject
  * `nodes`, `cursors`, `purged` and `resets` are this account's own drive. The family folders have tables of their own in
  * the same file (FamilyMirror), written through the same `write` and emptied by the same `clear`.
  */
-class Mirror private constructor(private val store: Store, val accountGeneration: Long?) {
+class Mirror private constructor(private val store: Store, val accountGeneration: Long?, private val over: () -> Boolean = { false }) {
     private class Store(context: Context) : SQLiteOpenHelper(context, "mirror.db", null, 1) {
         /* Mirror.feedLock: one for every handle. */
         val feedLock = Any()
@@ -40,7 +42,6 @@ class Mirror private constructor(private val store: Store, val accountGeneration
             db.execSQL("CREATE TABLE nodes (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, json TEXT NOT NULL)")
             db.execSQL("CREATE INDEX nodes_workspace ON nodes (workspace_id)")
             db.execSQL("CREATE TABLE cursors (workspace_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL)")
-            db.execSQL("CREATE TABLE thumbnails (version_id TEXT PRIMARY KEY, bytes BLOB NOT NULL)")
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
@@ -51,9 +52,6 @@ class Mirror private constructor(private val store: Store, val accountGeneration
             // Folders deleted for good whose contents may still be here (`purged`).
             db.execSQL("CREATE TABLE IF NOT EXISTS purged (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL)")
             db.execSQL("CREATE TABLE IF NOT EXISTS resets (workspace_id TEXT PRIMARY KEY, generation INTEGER NOT NULL, refilling INTEGER NOT NULL)")
-            // Whose each thumbnail is, so a family's go with it; one kept before this column says nothing, and goes with any.
-            val placed = db.rawQuery("PRAGMA table_info(thumbnails)", null).use { columns -> generateSequence { if (columns.moveToNext()) columns.getString(1) else null }.any { it == "workspace_id" } }
-            if (!placed) db.execSQL("ALTER TABLE thumbnails ADD COLUMN workspace_id TEXT")
             PhotoList.TABLES.forEach(db::execSQL)
             FamilyMirror.create(db)
         }
@@ -70,8 +68,8 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         /* The whole store, unfenced: the wipe that clears it, and reads that belong to no session. */
         fun shared(context: Context): Mirror = Mirror(store(context), null)
 
-        /* A session's handle: its writes land only while no wipe has happened since `generation` (Reservations.generation). */
-        fun forAccount(context: Context, generation: Long): Mirror = Mirror(store(context), generation)
+        /* A session's handle: its writes land only while no wipe has happened since `generation` (Reservations.generation), and not once it is `over`. */
+        fun forAccount(context: Context, generation: Long, over: () -> Boolean = { false }): Mirror = Mirror(store(context), generation, over)
     }
 
     internal val readableDatabase: SQLiteDatabase get() = store.readableDatabase
@@ -86,6 +84,7 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         db.beginTransaction()
         try {
             if (accountGeneration != null && accountGeneration != Reservations.generation) throw NotAuthenticated()
+            if (over()) throw com.hushos.app.data.vault.SessionEnded()
             if (since != null) refusalSince(since)?.let { throw it }
             val out = body(db)
             db.setTransactionSuccessful()
@@ -157,23 +156,25 @@ class Mirror private constructor(private val store: Store, val accountGeneration
     val forgets: Int get() = store.forgets.get()
 
     /*
-     * The drive kept here goes: its rows, where they stood, its thumbnails and tags, and the workspace document `key` that
-     * opens them, all of it or none. `workspaceId` is the drive the server refused, whose document stays when it is of
+     * The drive kept here goes: its rows, where they stood, its small pictures in `pictures` and its tags, and the workspace
+     * document `key` that opens them. The pictures first, in a file of their own: when they don't go nothing here does, and it
+     * throws, so whoever asks again still finds whose they are. `workspaceId` is the drive the server refused, whose document stays when it is of
      * another by now; null is the one this account had (the mirror holds one, see buildCatalogue). Counted first, so nothing
      * asked before lands after.
      */
-    fun forgetDrive(workspaceId: String?, key: String, because: Exception) {
+    fun forgetDrive(workspaceId: String?, key: String, because: Exception, pictures: ThumbnailStore) {
         store.refused = because
         store.refusals.incrementAndGet()
         write { db ->
             val named = document(key)?.let { runCatching { JSONObject(it).getString("workspaceId") }.getOrNull() }
             if (workspaceId == null || named == null || named.equals(workspaceId, ignoreCase = true)) db.delete("documents", "key = ?", arrayOf(key))
             val drives = workspaces().filter { workspaceId == null || it.equals(workspaceId, ignoreCase = true) }
+            val whose = (drives + listOfNotNull(workspaceId ?: named)).distinctBy { it.lowercase() }
+            if (!pictures.letGo(whose)) throw SQLiteException("the small pictures are still there")
             for (drive in drives) clear(drive)
-            for (drive in (drives + listOfNotNull(workspaceId ?: named)).distinctBy { it.lowercase() }) {
-                db.delete("documents", "key = ? COLLATE NOCASE", arrayOf(tagsKey(drive)))
-                db.delete("thumbnails", "workspace_id = ? OR workspace_id IS NULL", arrayOf(drive.lowercase()))
-            }
+            for (drive in whose) db.delete("documents", "key = ? COLLATE NOCASE", arrayOf(tagsKey(drive)))
+            // Those from before `ThumbnailStore` don't all say whose they are.
+            db.execSQL("DROP TABLE IF EXISTS thumbnails")
         }
         store.forgets.incrementAndGet()
     }
@@ -293,16 +294,30 @@ class Mirror private constructor(private val store: Store, val accountGeneration
     fun clear(workspaceId: String? = null) {
         if (workspaceId == null) {
             write { db ->
-                for (table in listOf("nodes", "cursors", "thumbnails", "documents", "purged", "resets") + PhotoList.NAMES + FamilyMirror.TABLES) db.delete(table, null, null)
+                db.execSQL("DROP TABLE IF EXISTS thumbnails")
+                for (table in listOf("nodes", "cursors", "documents", "purged", "resets") + PhotoList.NAMES + FamilyMirror.TABLES) db.delete(table, null, null)
             }
-            // An account leaving the phone: its rows don't linger in the file's free pages either.
-            store.writableDatabase.execSQL("VACUUM")
+            store.writableDatabase.leaveNothing()
             return
         }
         write { db ->
             db.delete("nodes", "workspace_id = ?", arrayOf(workspaceId)); db.delete("cursors", "workspace_id = ?", arrayOf(workspaceId))
             db.delete("purged", "workspace_id = ?", arrayOf(workspaceId))
             reset(db, workspaceId)
+        }
+    }
+
+    /*
+     * The small pictures were in this file until they got one of their own (ThumbnailStore): hundreds of MB, fetched again as
+     * they are drawn. SQLite walks all of it to let go of it, so that is never done as the mirror opens but behind the first screen,
+     * a few at a time: the mirror's one connection is held for no longer than those take. Cut short anywhere, the next start
+     * goes on; a sign-out and a family's end take what is left (`clear`, `FamilyMirror.letGo`). The room they leave is the tree's to use.
+     */
+    fun dropOldPictures() {
+        while (longForQuery(store.writableDatabase, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'thumbnails'", null) > 0) {
+            val gone = write { it.delete("thumbnails", "rowid IN (SELECT rowid FROM thumbnails LIMIT 200)", null) }
+            if (gone == 0) write { it.execSQL("DROP TABLE IF EXISTS thumbnails") }
+            Thread.sleep(10)
         }
     }
 
@@ -314,27 +329,5 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         val out = ArrayList<String>()
         while (cursor.moveToNext()) out.add(cursor.getString(0))
         out
-    }
-
-    fun thumbnail(versionId: String): ByteArray? = readableDatabase.rawQuery("SELECT bytes FROM thumbnails WHERE version_id = ?", arrayOf(versionId)).use {
-        if (it.moveToFirst()) it.getBlob(0) else null
-    }
-
-    /*
-     * A family's only under the copies lock, its invalidation count asked first (Vault.thumbnail): a removal drops them under
-     * it. The own drive's with `since`, as its rows are written (`write`).
-     */
-    fun putThumbnail(versionId: String, workspaceId: String, sealed: ByteArray, since: Int? = null) {
-        write(since) { db ->
-            db.insertWithOnConflict("thumbnails", null, ContentValues().apply {
-                put("version_id", versionId); put("workspace_id", workspaceId.lowercase()); put("bytes", sealed)
-            }, SQLiteDatabase.CONFLICT_REPLACE)
-        }
-    }
-
-    /* Every thumbnail kept of these workspaces, whichever run of the app kept it, gone (a family's folders let go of). */
-    fun dropThumbnails(workspaceIds: Collection<String>) {
-        if (workspaceIds.isEmpty()) return
-        write { db -> for (id in workspaceIds) db.delete("thumbnails", "workspace_id = ? OR workspace_id IS NULL", arrayOf(id.lowercase())) }
     }
 }

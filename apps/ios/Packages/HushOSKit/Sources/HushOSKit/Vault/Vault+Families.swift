@@ -323,7 +323,7 @@ extension Vault {
         let kept = copySession.whileOpen { Offline.forgetWorkspaces(workspaces, ids: Set(gone.map { $0.lowercased() })) } ?? []
         TemporaryCopies.forgetShareWorkspaces(workspaces, session: copySession)
         // The sealed thumbnails kept of them, in one step with their forget generation: one still on its way is refused
-        // where it would be kept (`sealedThumbnail`). Not at a proof, where the folder stays and its pictures are its own.
+        // where it would be kept (`ThumbnailStore.keep`). Not at a proof, where the folder stays and its pictures are its own.
         if lettingGo {
             let went = copySession.whileOpen { TemporaryCopies.letGo(workspaces); return letGoRows(workspaces, rows: rows) }
             switch (went, rows) {
@@ -591,7 +591,7 @@ extension Vault {
     func writableKey(of item: Opened) async throws -> Data {
         try await requireGuardKept(item.node.workspaceId)
         guard let held = try areaLedger.writableNodeKey(workspaceId: item.node.workspaceId, nodeId: item.id) else {
-            throw DriveAPIError.server(500, "Open the containing folder first.")
+            throw notOpened("Open the containing folder first.")
         }
         guard held.epoch == item.node.keyEpoch else { throw DriveAPIError.stale(Self.changedSinceOpened) }
         return held.key

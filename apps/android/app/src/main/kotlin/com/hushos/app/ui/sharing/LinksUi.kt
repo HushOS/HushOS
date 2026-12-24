@@ -157,6 +157,7 @@ import com.hushos.app.ui.drive.cleanIn
 import com.hushos.app.ui.drive.formatBytes
 import com.hushos.app.ui.drive.mimeOf
 import com.hushos.app.ui.drive.placeOf
+import com.hushos.app.ui.drive.AskThumbnail
 import com.hushos.app.ui.drive.thumbnailKey
 import com.hushos.app.ui.drive.whenText
 import com.hushos.app.ui.openWith
@@ -730,7 +731,7 @@ private fun RoleLine(role: String, choose: (String) -> Unit) {
 @Composable
 private fun ShareHeader(model: DriveViewModel, state: DriveState, item: Opened) {
     val alpine = Alpine.colors
-    LaunchedEffect(thumbnailKey(item)) { model.thumbnail(item) }
+    AskThumbnail(model, state, item)
     val thumbnail = state.thumbnails[thumbnailKey(item)]
     val bitmap = remember(thumbnail) { thumbnail?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
     Row(Modifier.fillMaxWidth().padding(start = AlpineSpace.S6, end = AlpineSpace.S6, bottom = AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {

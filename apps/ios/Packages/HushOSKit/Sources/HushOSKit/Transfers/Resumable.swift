@@ -50,6 +50,8 @@ public enum Resumable {
         // Refused before it was prepared while the own drive caught up with the server (Vault.catchUpBeforeWriting): nothing
         // was sent, and it goes through once the server is reached. An upload's sealed parts are kept for it.
         case is CatchingUp: return true
+        // The session ended under it (Vault.close), and a write may have landed: the same person's next session goes on with it.
+        case is SessionOver: return true
         // Nor by a write that waited for a check of its family still running: it ends.
         case GuardError.late: return true
         case DriveAPIError.server(let status, _): return status == 0 || status == 403 || status == 408 || status == 429 || status >= 500
@@ -77,7 +79,7 @@ public enum Resumable {
             do {
                 return try await step()
             } catch {
-                if error is CancellationError || !retryable(error) { throw error }
+                if error is CancellationError || error is SessionOver || !retryable(error) { throw error }
                 if case DriveAPIError.server(403, _) = error { try await onExpired() }
                 if !online() {
                     // No network: wait for one without spending a try, up to a limit.

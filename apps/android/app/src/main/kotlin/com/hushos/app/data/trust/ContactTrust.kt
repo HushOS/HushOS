@@ -91,6 +91,9 @@ class TrustMemory {
     @Volatile var clock: () -> Long = System::currentTimeMillis
     @Volatile var guard: ContactGuard? = null
 
+    /* The session ended: no name or address of anybody stays. */
+    internal fun letGo() { lookedUp.clear(); changes.clear(); upgradesWithoutRoom.clear() }
+
     companion object {
         /* A lookup for display is kept this long: the server allows an account sixty lookups a minute. */
         const val LOOKUP_KEPT_MS = 60_000L
@@ -152,7 +155,7 @@ private fun firstSeenOfLegacy(pin: ContactPin, contact: Contact): ContactPin? {
 /* The people this phone found changed this session, so every screen that shows them says so until Continue or a check. */
 fun Vault.accountChanges(): Map<String, AccountChange> = memory.changes.toMap()
 
-private fun Vault.note(change: AccountChange): AccountChange = change.also { memory.changes[it.id] = it }
+private fun Vault.note(change: AccountChange): AccountChange = change.also { holding { memory.changes[it.id] = it } }
 
 internal fun Vault.clearChange(contactId: String) { memory.changes.remove(contactId.lowercase()) }
 
@@ -397,8 +400,10 @@ private fun Vault.addDecided(contact: Contact, firstSeen: String): Added = when 
  * Looks a person up and says where this phone stands with them: for Check it's Maya and the changed-account notice. A
  * followed succession is saved; nobody is added here.
  */
-fun Vault.lookup(email: String): Lookup {
-    val contact = Auth.lookupContact(context, email, api.session)
+fun Vault.lookup(email: String): Lookup = standingWith(Auth.lookupContact(context, email, api.session))
+
+/* The rest of `lookup`, for keys looked up already: this account's pin and this phone's guard may move. */
+internal fun Vault.standingWith(contact: Contact): Lookup {
     // Every guard write and settings save moves the generation: one here is a change in trust.
     val generation = memory.generation.get()
     val standing = GuardTurn.run { stand(contact, act = true, follow = true) }
@@ -541,7 +546,7 @@ fun Vault.cachedLookup(email: String): Contact {
     val now = memory.clock()
     memory.lookedUp[key]?.let { (contact, at) -> if (now - at < TrustMemory.LOOKUP_KEPT_MS) return contact }
     val contact = Auth.lookupContact(context, email, api.session)
-    memory.lookedUp[key] = contact to now
+    holding { memory.lookedUp[key] = contact to now }
     return contact
 }
 

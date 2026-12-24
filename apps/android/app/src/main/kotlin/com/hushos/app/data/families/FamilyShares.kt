@@ -1,5 +1,6 @@
 package com.hushos.app.data.families
 
+import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.FamilyCopies
 import com.hushos.app.data.drive.NewerFormat
@@ -498,7 +499,7 @@ internal fun Vault.repairFamilyList(workspaceId: String, document: String, versi
         val kept = repaired.kept.toSet()
         live.filter { (grant, digest) -> (digest == null || digest !in kept) && owed.none { it.key == grant.key } }.map { (grant, digest) -> LeftOff(grant.nodeId, digest) }
     } catch (error: Exception) {
-        if (error is NotAuthenticated || error is kotlinx.coroutines.CancellationException || keysMoved(error)) throw error
+        if (error is NotAuthenticated || error is SessionEnded || error is kotlinx.coroutines.CancellationException || keysMoved(error)) throw error
         null
     }
 }
@@ -551,7 +552,7 @@ internal fun Vault.settleFamilyList(workspaceId: String, groupId: String) {
         val read = readToldList(ws, familySharesDoc(ws) { families.servedRosters(groupId) }) { familyShares.read(user, ws).mark }
         familyShares.keepMark(user, ws, read.checked.mark)
     } catch (error: Exception) {
-        if (error is NotAuthenticated || error is kotlinx.coroutines.CancellationException) throw error
+        if (error is NotAuthenticated || error is SessionEnded || error is kotlinx.coroutines.CancellationException) throw error
     }
 }
 
@@ -680,7 +681,7 @@ internal fun keepLists(lists: Map<String, SeenList>, keep: (workspaceId: String,
 
 /* `read`, or null when it fails; a session that ended, or a cancel, is thrown on. */
 private fun <T> quietly(read: () -> T): T? = try { read() } catch (error: Exception) {
-    if (error is NotAuthenticated || error is kotlinx.coroutines.CancellationException) throw error
+    if (error is NotAuthenticated || error is SessionEnded || error is kotlinx.coroutines.CancellationException) throw error
     null
 }
 
@@ -821,7 +822,7 @@ internal fun Vault.familyCarryFor(workspaceId: String, groupId: String, start: F
     val ws = workspaceId.lowercase()
     val served = api.document(ws, FAMILY_SHARES_KIND)?.let { (envelope, version) -> com.hushos.core.FamilyDocumentServed(version.toULong(), base64urlDecode(envelope)) }
     val document = served?.let { runCatching { areaLedger.openDocument(ws, FAMILY_SHARES_KIND, it.version, it.envelope) }.getOrElse { error ->
-        if (error is NotAuthenticated || error is Unreachable) throw error
+        if (error is NotAuthenticated || error is SessionEnded || error is Unreachable) throw error
         ""
     } }
     val rosters = families.servedRosters(groupId)
@@ -1158,7 +1159,7 @@ fun Vault.familyItemNamed(workspaceId: String, nodeId: String): Opened? {
         val parent = parents[nodeId] ?: parentInFeed(workspaceId, nodeId) ?: return null
         listChildren(parent, workspaceId)
     } catch (error: Exception) {
-        if (error is NotAuthenticated || error is Unreachable) throw error
+        if (error is NotAuthenticated || error is SessionEnded || error is Unreachable) throw error
         return null
     }
     return item(workspaceId, nodeId)
