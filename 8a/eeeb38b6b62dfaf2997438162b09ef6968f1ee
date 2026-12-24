@@ -1,0 +1,39 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/BackupRun.kt
+  s_4677cab5ae2f49::t_4f592989e7c05d 1-327
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoFinder.kt
+  s_4677cab5ae2f49::t_63c7a2acf14940 91-92,95,103-111,127,137,154-155,190,194-195,198,214,323-326,352,406,412,414,417-424,430,489,528-530,550-551
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoList.kt
+  s_4677cab5ae2f49::t_3f61e0d066e990 48-49,154,159-166,199,202
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/BackupRunTest.kt
+  s_4677cab5ae2f49::t_4939176ca1f342 1-288
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/PhotoFamilyTest.kt
+  s_4677cab5ae2f49::t_fba1035125540e 78
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/PhotoFinderTest.kt
+  s_4677cab5ae2f49::t_956abb33967178 71-72,144,325-354
+crates/hushos-core/src/drive/backup_run.rs
+  s_7ebab85f7a4891::t_070b6934b0ca92 79-101
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8aeeeb38b6b62dfaf2997438162b09ef6968f1ee",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_7ebab85f7a4891": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a60b-fa21-7873-bfc1-f4bb21294db4",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
