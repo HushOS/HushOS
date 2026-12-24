@@ -1,0 +1,37 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Catalogue.kt
+  s_4b7a698d5b4bde::t_081046b3da9344 380-382,396,398,484
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Mirror.kt
+  s_4b7a698d5b4bde::t_660afffbc57adf 226-227,229
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySessions.kt
+  s_4b7a698d5b4bde::t_cb6cbd8ae35781 69-75
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Batch.kt
+  s_4b7a698d5b4bde::t_608991508bc51b 172
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_f0ca35df182425 2776,2805-2818
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/DeviceFirstTest.kt
+  s_4677cab5ae2f49::t_f6f6743cd97a6e 21,1327-1364
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a1ffec3f1d3fcb27858188555e06ef0413a183c7",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4b7a698d5b4bde": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a5d2-fa14-7070-b5b1-d1a78b292255",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
