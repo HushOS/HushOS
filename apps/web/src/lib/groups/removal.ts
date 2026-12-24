@@ -914,7 +914,8 @@ export type DueReport = {
  * left (every folder rotated, with the succession when the person managed
  * the family: route 7), fold-ins, folders whose keys are owed a change (a
  * share or link stopped there), and a previous top-folder key to repair.
- * Each step reads route 3 again, since the one before may have cleared it.
+ * Each step reads route 3 again, since the one before may have cleared it;
+ * an answer that says nothing of what is due ends the pass.
  *
  * A removal confirmed on this device comes before the new keys of whoever it
  * is about: continueRemovals goes on with it right before this, and while it
@@ -953,7 +954,8 @@ export async function runDue(
         }
         // Marked with Continue, which the family's page offers for them. Nothing goes before it.
         if (marked.status === 'nothing') return { ...report, needsCheck: marked.needsCheck };
-        due = (await ctx.api.group(groupId)).due ?? due;
+        due = (await ctx.api.group(groupId)).due;
+        if (!due) return report;
     }
     const removing = await beingRemoved(ctx, groupId);
     const changed = (due.foldIn ?? []).filter((userId) => !removing.has(userId));
@@ -961,7 +963,8 @@ export async function runDue(
         const folded = await foldIn(ctx, groupId, changed, options.onLanded);
         report.needsCheck = folded.needsCheck;
         if (folded.landed) report.done.push('fold-in');
-        due = (await ctx.api.group(groupId)).due ?? due;
+        due = (await ctx.api.group(groupId)).due;
+        if (!due) return report;
     }
     for (const workspaceId of due.foldIn?.length ? [] : (due.rotations ?? [])) {
         const staged = await replaceKeys(ctx, groupId, workspaceId).catch((error) => {

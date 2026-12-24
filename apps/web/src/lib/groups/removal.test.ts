@@ -1452,6 +1452,23 @@ describe('work a manager’s device does on its own', () => {
         expect(onLanded).toHaveBeenCalledTimes(1);
     });
 
+    /* Fails if the rest goes on as the answer before said: here, a folder's keys replaced once more. */
+    test('an answer that says nothing of what is due ends the pass', async () => {
+        const { server, ctx, groupId, workspaceId } = await family();
+        server.departures.push(BOB);
+        const group = ctx.api.group;
+        vi.spyOn(ctx.api, 'group').mockImplementation(async (id) => {
+            const { due, ...answer } = await group(id);
+            return server.departures.length === 0
+                ? answer
+                : { ...answer, due: { ...due!, rotations: [workspaceId] } };
+        });
+        const report = await runDue(ctx, groupId, { manager: true, areas: [] });
+        expect(report.done).toEqual(['mark-left']);
+        expect(server.sent('rosters')).toHaveLength(1);
+        expect(server.sent('rotation')).toEqual([]);
+    });
+
     test('so are a folder’s own new keys, where the next folder can’t be read', async () => {
         const { server, ctx, groupId, workspaceId } = await family();
         const answer = await ctx.api.group(groupId);

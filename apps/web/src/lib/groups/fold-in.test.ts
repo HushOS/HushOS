@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import type { GroupContext } from './context';
 import type * as Outbox from './outbox';
+import type { AreaState } from './sync';
 
 const staged: string[][] = [];
 let answer: 'landed' | 'kept' = 'landed';
@@ -66,6 +67,29 @@ describe('folding in many people', () => {
         await expect(due).rejects.toThrow('No answer.');
         expect(staged).toEqual([['user-0']]);
         expect(told).toHaveBeenCalledTimes(1);
+    });
+
+    /* Fails if a folder's previous key is still put right, on what the answer before said. */
+    test('an answer that says nothing of what is due ends the pass', async () => {
+        const group = vi
+            .fn()
+            .mockResolvedValueOnce({ due: { grants: [], foldIn: ['user-0'] } })
+            .mockResolvedValue({});
+        const rpc = vi.fn(async () => ({ status: 'fine' }));
+        const area = {
+            workspaceId: 'w',
+            view: { rotation: { id: 'r' }, root: { prevKeyEnvelope: 'k' } },
+        };
+        const report = await runDue(
+            { ...ctx, api: { group }, rpc } as unknown as GroupContext,
+            'group',
+            {
+                manager: true,
+                areas: [area as unknown as AreaState],
+            },
+        );
+        expect(report.done).toEqual(['fold-in']);
+        expect(rpc).not.toHaveBeenCalled();
     });
 
     test('a call that did not land stages nothing more over it', async () => {
