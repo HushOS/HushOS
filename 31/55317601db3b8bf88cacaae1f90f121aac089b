@@ -1,0 +1,29 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Alike.kt
+  s_4677cab5ae2f49::t_4df9508c7e653f 1-23
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Catalogue.kt
+  s_4677cab5ae2f49::t_a18e818e37d480 143-148
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_5e423e78a0f69e 141,181,184,251-252,257
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/NodeCache.kt
+  s_4677cab5ae2f49::t_b2efc3c553cbd9 29,32-62,102,116,119,124-126,160,166,174,181,196,211,217-220
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Batch.kt
+  s_4677cab5ae2f49::t_68f464167f3adb 187
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_ee39abb1784a10 3,327-334,700-704,744-752
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3155317601db3b8bf88cacaae1f90f121aac089b",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
