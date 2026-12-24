@@ -1,4 +1,5 @@
 import Foundation
+import HushOSCore
 
 /*
  * What photo backup's screens show (docs/photos-design.md 3), and every word of it, in one place: Android's
@@ -18,7 +19,8 @@ enum BackupStatus {
     case checking(done: Int, photos: Int)
     /* The older ones that aren't in HushOS, once that is known, and the question about them was put away. */
     case older(photos: Int)
-    case waitingForWifi(photos: Int, size: String)
+    /* Nothing is sent or compared for now (the core's `backupHeld`). */
+    case held(BackupHold, photos: Int, size: String)
     /* App lock is on, and HushOS is locked. */
     case locked
     case full(photos: Int)
@@ -152,6 +154,14 @@ enum BackupWords {
 
     static func older(_ photos: Int) -> String { photos == 1 ? "1 photo isn’t in HushOS" : "\(photos.formatted()) photos aren’t in HushOS" }
 
+    private static func held(_ hold: BackupHold) -> String {
+        switch hold {
+        case .offline: "Waiting for a connection"
+        case .costly: "Waiting for Wi-Fi"
+        case .battery: "Waiting for more battery"
+        }
+    }
+
     static func card(_ status: BackupStatus) -> BackupCard {
         switch status {
         case .done(let last, let photos): BackupCard(mark: .done, title: "Backed up", line: "\(last) · \(items(photos))")
@@ -165,7 +175,7 @@ enum BackupWords {
                        progress: part(done, photos))
         case .checking(let done, let photos): BackupCard(mark: .sending, title: "Checking older photos", line: "\(done.formatted()) of \(photos.formatted())", progress: part(done, photos))
         case .older(let photos): BackupCard(mark: .waiting, title: older(photos), line: "Some may be photos you deleted there.")
-        case .waitingForWifi(let photos, let size): BackupCard(mark: .waiting, title: "Waiting for Wi-Fi", line: "\(photos.formatted()) waiting, \(size)")
+        case .held(let hold, let photos, let size): BackupCard(mark: .waiting, title: held(hold), line: "\(photos.formatted()) waiting, \(size)")
         case .locked: BackupCard(mark: .waiting, title: "Waiting until you unlock HushOS")
         case .full(let photos): BackupCard(mark: .full, title: "HushOS is full", line: photos == 1 ? "1 photo or video isn’t backed up." : "\(items(photos)) aren’t backed up.")
         case .somePhotos: BackupCard(mark: .problem, title: "Only the photos you chose", line: "New photos won’t be backed up.")

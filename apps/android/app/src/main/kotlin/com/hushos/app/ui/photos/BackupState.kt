@@ -1,5 +1,6 @@
 package com.hushos.app.ui.photos
 
+import com.hushos.core.BackupHold
 import java.text.NumberFormat
 
 /*
@@ -20,7 +21,8 @@ sealed interface BackupStatus {
     data class Checking(val done: Int, val photos: Int) : BackupStatus
     /* The older ones that aren't in HushOS, once that is known, and the question about them was put away. */
     data class Older(val photos: Int) : BackupStatus
-    data class WaitingForWifi(val photos: Int, val size: String) : BackupStatus
+    /* Nothing is sent or compared for now (the core's `backupHeld`). */
+    data class Held(val hold: BackupHold, val photos: Int, val size: String) : BackupStatus
     /* App lock is on, and HushOS is locked. */
     data object Locked : BackupStatus
     data class Full(val photos: Int) : BackupStatus
@@ -123,7 +125,11 @@ object BackupWords {
         ).joinToString("\n"), part(status.done, status.photos))
         is BackupStatus.Checking -> BackupCard(BackupMark.SENDING, "Checking older photos", "${count(status.done)} of ${count(status.photos)}", part(status.done, status.photos))
         is BackupStatus.Older -> BackupCard(BackupMark.WAITING, older(status.photos), "Some may be photos you deleted there.")
-        is BackupStatus.WaitingForWifi -> BackupCard(BackupMark.WAITING, "Waiting for Wi-Fi", "${count(status.photos)} waiting, ${status.size}")
+        is BackupStatus.Held -> BackupCard(BackupMark.WAITING, when (status.hold) {
+            BackupHold.OFFLINE -> "Waiting for a connection"
+            BackupHold.COSTLY -> "Waiting for Wi-Fi"
+            BackupHold.BATTERY -> "Waiting for more battery"
+        }, "${count(status.photos)} waiting, ${status.size}")
         BackupStatus.Locked -> BackupCard(BackupMark.WAITING, "Waiting until you unlock HushOS")
         is BackupStatus.Full -> BackupCard(BackupMark.FULL, "HushOS is full", if (status.photos == 1) "1 photo or video isn’t backed up." else "${items(status.photos)} aren’t backed up.")
         is BackupStatus.SomePhotos -> BackupCard(BackupMark.PROBLEM, "Only the photos you chose", "New photos won’t be backed up.")
