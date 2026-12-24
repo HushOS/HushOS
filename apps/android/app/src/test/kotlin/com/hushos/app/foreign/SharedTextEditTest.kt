@@ -129,7 +129,7 @@ class SharedTextEditTest {
         assertEquals("it stays while it is shared", 0, screen.closed)
 
         server.extraRoutes = { method, segments, _, _ ->
-            if (method == "GET" && segments == listOf("drive", "shares")) 200 to JSONObject().put("shares", JSONArray()) else null
+            if (method == "GET" && segments == listOf("drive", "shares", "received")) 200 to JSONObject().put("people", JSONArray()).put("shares", JSONArray()) else null
         }
         look()
         eventually("the folder closed") { screen.closed > 0 }

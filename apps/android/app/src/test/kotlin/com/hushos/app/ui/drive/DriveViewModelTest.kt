@@ -1255,7 +1255,7 @@ class DriveViewModelTest {
         eventually("the share is listed") { model.state.value.folders[s]?.size == 1 }
         val screen = opened(inner)
         fun shares(answer: Pair<Int, org.json.JSONObject>?) {
-            server.extraRoutes = { method, segments, _, _ -> answer.takeIf { method == "GET" && segments == listOf("drive", "shares") } }
+            server.extraRoutes = { method, segments, _, _ -> answer.takeIf { method == "GET" && segments == listOf("drive", "shares", "received") } }
         }
 
         server.dropReply = { _, path -> path.endsWith("drive/shares/received") }
@@ -1272,7 +1272,7 @@ class DriveViewModelTest {
         look()
         assertEquals("a folder not held here", 0, screen.closed)
 
-        shares(200 to org.json.JSONObject().put("shares", org.json.JSONArray()))
+        shares(200 to org.json.JSONObject().put("people", org.json.JSONArray()).put("shares", org.json.JSONArray()))
         look()
         eventually("the folder closed") { screen.closed == 1 }
     }

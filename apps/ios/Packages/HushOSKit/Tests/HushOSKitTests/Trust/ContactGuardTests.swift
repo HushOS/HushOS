@@ -1860,6 +1860,19 @@ final class ContactServer: @unchecked Sendable {
     }
 }
 
+/* Shares as `SharedWithMeView` writes them, as `/shares/received` puts them: each granter once beside the rows, and their id in each. */
+func receivedByPerson(_ shares: [Any]) -> [String: Any] {
+    var people: [String: Any] = [:]
+    let rows = shares.compactMap { $0 as? [String: Any] }.map { share in
+        var row = share
+        guard let granter = row.removeValue(forKey: "granter") as? [String: Any], let id = granter["id"] as? String else { return row }
+        people[id] = granter
+        row["granterId"] = id
+        return row
+    }
+    return ["people": Array(people.values), "shares": rows]
+}
+
 /* What a server from before the lists by person (v1.0 to v1.16) answers when asked for one: as for any Drive route it doesn't have. */
 var noSuchList: (Int, [String: Any]) { (501, ["message": "This server needs an update first.", "code": "unsupported"]) }
 
