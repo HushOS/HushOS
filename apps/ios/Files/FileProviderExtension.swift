@@ -28,6 +28,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         },
         // The drive's location is another account's (before the app replaces it): copies not of the account signed in go.
         refusedForeign: { owner in TemporaryCopies.claim(owner) },
+        over: { $0.close() },
         make: { Vault(api: DriveAPI(session: $0), session: $0) }
     )
 
@@ -136,7 +137,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         case DriveAPIError.notAuthenticated:
             SignInPrompt.ask(domain)
             return NSFileProviderError(.notAuthenticated)
-        case DriveAPIError.transport, is CatchingUp:
+        // Or of a session that ended under it: Files asks again, under the next one or to be told to sign in.
+        case DriveAPIError.transport, is CatchingUp, is SessionOver:
             // Out of reach, or catching up with the server before a write: Files tries again, and nothing was lost.
             return NSFileProviderError(.serverUnreachable)
         case is CancellationError:

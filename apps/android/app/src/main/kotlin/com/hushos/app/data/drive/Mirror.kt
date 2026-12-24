@@ -26,7 +26,7 @@ import org.json.JSONObject
  * `nodes`, `cursors`, `purged` and `resets` are this account's own drive. The family folders have tables of their own in
  * the same file (FamilyMirror), written through the same `write` and emptied by the same `clear`.
  */
-class Mirror private constructor(private val store: Store, val accountGeneration: Long?) {
+class Mirror private constructor(private val store: Store, val accountGeneration: Long?, private val over: () -> Boolean = { false }) {
     private class Store(context: Context) : SQLiteOpenHelper(context, "mirror.db", null, 1) {
         /* Mirror.feedLock: one for every handle. */
         val feedLock = Any()
@@ -66,8 +66,8 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         /* The whole store, unfenced: the wipe that clears it, and reads that belong to no session. */
         fun shared(context: Context): Mirror = Mirror(store(context), null)
 
-        /* A session's handle: its writes land only while no wipe has happened since `generation` (Reservations.generation). */
-        fun forAccount(context: Context, generation: Long): Mirror = Mirror(store(context), generation)
+        /* A session's handle: its writes land only while no wipe has happened since `generation` (Reservations.generation), and not once it is `over`. */
+        fun forAccount(context: Context, generation: Long, over: () -> Boolean = { false }): Mirror = Mirror(store(context), generation, over)
     }
 
     internal val readableDatabase: SQLiteDatabase get() = store.readableDatabase
@@ -82,6 +82,7 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         db.beginTransaction()
         try {
             if (accountGeneration != null && accountGeneration != Reservations.generation) throw NotAuthenticated()
+            if (over()) throw com.hushos.app.data.vault.SessionEnded()
             if (since != null) refusalSince(since)?.let { throw it }
             val out = body(db)
             db.setTransactionSuccessful()

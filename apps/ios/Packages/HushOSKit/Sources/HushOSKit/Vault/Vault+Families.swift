@@ -591,7 +591,7 @@ extension Vault {
     func writableKey(of item: Opened) async throws -> Data {
         try await requireGuardKept(item.node.workspaceId)
         guard let held = try areaLedger.writableNodeKey(workspaceId: item.node.workspaceId, nodeId: item.id) else {
-            throw DriveAPIError.server(500, "Open the containing folder first.")
+            throw notOpened("Open the containing folder first.")
         }
         guard held.epoch == item.node.keyEpoch else { throw DriveAPIError.stale(Self.changedSinceOpened) }
         return held.key

@@ -456,7 +456,7 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
         val key = trying { nodeOpen(keyContext(row), under, base64urlDecode(row.keyEnvelope)) } ?: return
         if (held != null && heldEpoch != null) {
             previous[parentId] = heldEpoch to held
-            rotatedKeys[ws to parentId] = RotatedKey(rootId, row.keyEpoch, heldEpoch, held)
+            holding { rotatedKeys[ws to parentId] = RotatedKey(rootId, row.keyEpoch, heldEpoch, held) }
         } else row.previousKey?.let { before ->
             val above = parentKey(row.parentId, before.parentEpoch) ?: return@let
             trying { nodeOpen(NodeKeyContext(ws, parentId, row.parentId ?: ws, before.parentEpoch, before.epoch), above, base64urlDecode(before.envelope)) }
@@ -691,7 +691,7 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
                             if (id !in kept) continue
                             val epoch = epochs[id]
                             val prior = previous[id]
-                            if (epoch != null && prior != null && prior.first != epoch) rotatedKeys[ws to id] = RotatedKey(rootId, epoch, prior.first, prior.second)
+                            if (epoch != null && prior != null && prior.first != epoch) holding { rotatedKeys[ws to id] = RotatedKey(rootId, epoch, prior.first, prior.second) }
                             // Its row first, then its key: nothing reads the new key beside the row from before.
                             nodes.forget(ws, id)
                             pending.remove(id)?.let { nodes.putKey(ws, id, it) }

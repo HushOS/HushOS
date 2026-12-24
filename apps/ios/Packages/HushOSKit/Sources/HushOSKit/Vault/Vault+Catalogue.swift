@@ -292,8 +292,9 @@ extension Vault {
     }
 
     /* Signed out here, or a 401 anywhere: nothing of this device's copy may be taken in or shown under it. */
-    func sessionEnded() -> DriveAPIError? {
-        copySession.stands && !SessionVerdicts.isOut(session) ? nil : .notAuthenticated(session: session.tag)
+    func sessionEnded() -> (any Error)? {
+        if isOver { return SessionOver() }
+        return copySession.stands && !SessionVerdicts.isOut(session) ? nil : DriveAPIError.notAuthenticated(session: session.tag)
     }
 
     /*
@@ -305,6 +306,7 @@ extension Vault {
      * verdict, it is the session's end. The first refusal withdraws what was drawn.
      */
     func refuseEndedSession() throws {
+        try standing()
         guard sessionEnded() != nil else { return }
         _ = catalogueStands()
         if !copySession.stands { throw CancellationError() }
@@ -337,7 +339,7 @@ extension Vault {
      */
     static func failure(_ error: Error) -> HushOSClient.Failure {
         switch error {
-        case DriveAPIError.notAuthenticated: .signedOut
+        case DriveAPIError.notAuthenticated, is SessionOver: .signedOut
         case DriveAPIError.notFound, DriveAPIError.server(404, _): .refused
         case DriveAPIError.server(401, _): .signedOut
         // Said by the server before it reads anything: trying again won't mend it.
@@ -754,6 +756,7 @@ extension Vault {
      */
     @discardableResult
     public func sync() async throws -> Set<String>? {
+        try standing()
         guard mirror != nil else { return nil }
         // Superseded here: given up, as cancelled, before anything is asked or built, what was drawn withdrawn first
         // (`refuseEndedSession`).

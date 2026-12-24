@@ -110,3 +110,8 @@ struct NodeTable<Value> {
 
     var values: Dictionary<NodeRef, Value>.Values { entries.values }
 }
+
+extension NodeTable where Value == Data {
+    /* Every key's bytes overwritten, but for the copies somebody else holds (`Data.wipe`). */
+    mutating func wipe() { for ref in Array(entries.keys) { entries[ref]?.wipe() } }
+}

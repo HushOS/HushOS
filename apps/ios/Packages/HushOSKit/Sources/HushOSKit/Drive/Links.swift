@@ -198,7 +198,7 @@ extension Vault {
 
     private func createOwnLink(for item: Opened, password: String?, expiresAt: Date?, expectedVersionId: String? = nil) async throws -> (link: LinkView, url: URL) {
         try refuseFamilyWrite(item.node.workspaceId)
-        guard let nodeKey = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+        guard let nodeKey = nodeKey(of: item) else { throw notOpened() }
         let made = try mint(.link, in: item.node.workspaceId)
         let ctx = LinkContext(workspaceId: item.node.workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, linkId: made.id)
         let created = try linkCreate(ctx: ctx, nodeKey: nodeKey, password: password)

@@ -301,7 +301,7 @@ extension Vault {
 
     private func openTags(_ document: DocumentView, of workspaceId: String) throws -> TagList {
         // Read with the copy kept here while out of reach; a save seals under the server's key alone (`saveOwnTags`).
-        guard let key = displayKeyData() else { throw DriveAPIError.server(500, "Workspace not opened") }
+        guard let key = displayKeyData() else { throw notOpened("Workspace not opened") }
         if let suite = document.envelopeSuite, suite != NodeView.readableEnvelopeSuite { throw DriveAPIError.newerEnvelope }
         let json = try documentOpen(
             ctx: DocumentContext(workspaceId: workspaceId, kind: Self.tagsKind, version: UInt64(document.version)),
@@ -311,7 +311,7 @@ extension Vault {
     }
 
     private func ownTags(_ workspaceId: String) async throws -> TagList {
-        guard displayKeyData() != nil else { throw DriveAPIError.server(500, "Workspace not opened") }
+        guard displayKeyData() != nil else { throw notOpened("Workspace not opened") }
         // Kept sealed in the mirror, so the registry reads without network too.
         let document: DocumentView?
         var fromServer = true
@@ -398,7 +398,7 @@ extension Vault {
     }
 
     private func saveOwnTagsInTurn(_ workspaceId: String, _ change: @Sendable (inout TagRegistry) throws -> Void) async throws -> TagList {
-        guard let key = workspaceKeyData() else { throw DriveAPIError.server(500, "Workspace not opened") }
+        guard let key = workspaceKeyData() else { throw notOpened("Workspace not opened") }
         var attempt = 0
         while true {
             let read = try await ownTags(workspaceId)

@@ -417,11 +417,26 @@ class Vault(internal val context: Context, val api: DriveApi) {
     // account's, after its wipe. First, before anything here reads or writes.
     init { if (api.session.generation != Reservations.generation) throw NotAuthenticated() }
 
-    private var accountKey: ByteArray? = null
+    /*
+     * A key this vault holds while its session lasts. Once that ended it is refused, also to a call under way that has just
+     * opened it, and let go of. Never written over with zeroes: a seal still running on it would go on under those.
+     */
+    private inner class Held : kotlin.properties.ReadWriteProperty<Any?, ByteArray?> {
+        @Volatile private var key: ByteArray? = null
+        init { heldKeys += this }
+        override fun getValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>): ByteArray? { standing(); return key }
+        override fun setValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>, value: ByteArray?) {
+            key = value
+            if (closed) { key = null; throw SessionEnded() }
+        }
+        fun drop() { key = null }
+    }
+    private val heldKeys = ArrayList<Held>()
+    private var accountKey: ByteArray? by Held()
     private var workspace: WorkspaceView? = null
-    private var workspaceKey: ByteArray? = null
+    private var workspaceKey: ByteArray? by Held()
     /* The tree mirror on disk and the catalogue built from it (see Catalogue.kt); nothing is written once the account left (Mirror.write). */
-    internal val mirror = Mirror.forAccount(context, api.session.generation)
+    internal val mirror = Mirror.forAccount(context, api.session.generation) { closed }
     /* The family folders' part of it. */
     internal val familyMirror = com.hushos.app.data.drive.FamilyMirror(mirror)
     /* Family folders let go of whose sealed rows the mirror couldn't delete yet (`rowsGone`). Under `familyCopiesLock`. */
@@ -556,7 +571,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val sentProven: MutableSet<String> = ConcurrentHashMap.newKeySet()
     internal val sentAsked = ConcurrentHashMap<String, TakenAsk>()
     /* The settings key, opened under the account key once the server served it (or this device made it). */
-    private var settingsKey: ByteArray? = null
+    private var settingsKey: ByteArray? by Held()
     /* The envelope `settingsKey` came out of, as the server keeps it: kept beside the rollback marks. */
     private var settingsKeyEnvelope: com.hushos.core.SettingsKeyEnvelope? = null
     /* Lookups kept for display, people found changed, the trust generation, the tests' hooks (ContactTrust.kt). */
@@ -600,6 +615,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val familyCopiesLock: Any get() = FamilyCopies.LOCK
     /* Set once this vault's session ended (close, by this vault or another of the session): nothing it downloads is written after. */
     internal val closed: Boolean get() = familyState.closed
+    /* Refuses once the session ended: an error, never an answer that reads as nothing here or gone. */
+    internal fun standing() { if (closed) throw SessionEnded() }
+    /* What a call opened, put where it is held: refused once the session ended, and let go of when it ended as it was put there. */
+    internal fun <T> holding(put: () -> T): T {
+        standing()
+        return put().also { if (closed) { letGo(); throw SessionEnded() } }
+    }
     /* What this phone keeps of its family folders' lists, for as long as this vault's session lasts (made with the vault). */
     internal val familyShares = com.hushos.app.data.families.FamilySharesStore.of(context) { !closed }
     /* Families with a guard owed (an acceptance's, in any vault of the session): nothing is written into them meanwhile (the write barrier). */
@@ -668,6 +690,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // A job's process may start without the app's: the folders this account's device records kept as family folders
         // are family folders here too, before any sync of this process proves them again.
         seedFamilyAreas()
+        familyState.joined(this)
     }
 
     companion object {
@@ -722,6 +745,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         saveIndex()
     }
 
+    /* Never from what the phone remembers now once this session ended: that may be the next person's. */
     internal fun unlockAccount(): ByteArray {
         accountKey?.let { return it }
         val device = Shared.device(context) ?: throw NotAuthenticated()
@@ -2990,7 +3014,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     fun resolve(id: String): Opened {
         nodes.find(id)?.let { return it }
         if (id == rootId) listChildren(id) else parents[id]?.let { listChildren(it) }
-            ?: throw ApiError(500, "Open this item again, then try again.")
+            ?: run { standing(); throw ApiError(500, "Open this item again, then try again.") }
         nodes.find(id)?.let { return it }
         // There, where it was looked for, and not opening here: never taken for gone.
         if (nodes.unread(parents[id]?.let { workspaceOf(it) } ?: workspaceId, id) != null) throw ItemUnreadable()
@@ -3120,12 +3144,29 @@ class Vault(internal val context: Context, val api: DriveApi) {
     fun close(deleteCopies: Boolean = false) {
         synchronized(familyCopiesLock) {
             // The session's end for every vault of it (the Files app's, a job's): the next vault of the session starts afresh.
-            familyState.closed = true
+            familyState.close()
             for (ws in familyAreas.keys + familyNodes.values.map { it.lowercase() } + familyEpochs.keys)
                 familyEpochs.compute(ws) { _, old -> ((old?.first ?: 0L) + 1) to FamilyWords.OPEN_AGAIN }
             if (deleteCopies) for (folder in DecryptedCopies.FOLDERS) File(context.cacheDir, folder).deleteRecursively()
         }
         familyState.revoked()
+    }
+
+    /*
+     * The session is over (FamilySessionState.close), and everything here refuses already: no key and no name stays in this
+     * vault, whoever still holds it, and its requests end. What a call under way opened itself it finishes with, and files nowhere.
+     */
+    internal fun letGo() {
+        heldKeys.forEach { it.drop() }
+        nodes.shut()
+        rotatedKeys.clear()
+        ownIdentities.shut()
+        areaLedger.clear()
+        areaIndexes.clear()
+        catalogueDevice = null
+        catalogueRecent = null
+        memory.letGo()
+        api.calls.end()
     }
 
     fun thumbnail(id: String, workspaceId: String? = null): ByteArray? {

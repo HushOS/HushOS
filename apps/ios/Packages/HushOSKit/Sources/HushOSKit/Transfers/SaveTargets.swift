@@ -128,6 +128,7 @@ public struct SaveTargets: Sendable {
         case .send: try requireStands()
         case let .retry(error), let .failed(error): throw error
         case .landed, .landedUnopened, .reseal: throw DriveAPIError.server(409, StagedSave.failed)
+        case .left: throw SessionOver()
         }
     }
 

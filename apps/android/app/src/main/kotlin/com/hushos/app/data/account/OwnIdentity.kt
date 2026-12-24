@@ -97,9 +97,14 @@ internal class OpenedIdentities(private val open: () -> IdentityKeys, private va
     /* Newest first; null until asked (shares sealed to earlier keys need them). */
     @Volatile private var earlier: List<IdentityKeys>? = null
     private val lock = Any()
+    /* The session ended: nothing is held, and nobody is given one again. */
+    @Volatile private var over = false
+    fun shut() { over = true; identity = null; earlier = null }
+    private fun standing() { if (over) { identity = null; earlier = null; throw com.hushos.app.data.vault.SessionEnded() } }
+    private fun opened(): IdentityKeys { standing(); return identity ?: open().also { identity = it; standing() } }
 
     /* The identity in use (see openOwnIdentity). */
-    fun current(): IdentityKeys = identity ?: synchronized(lock) { identity ?: open().also { identity = it } }
+    fun current(): IdentityKeys { standing(); return identity ?: synchronized(lock) { opened() } }
 
     /*
      * The identity in use, checked against the one the server serves now: when that is another (the keys were replaced
@@ -126,14 +131,15 @@ internal class OpenedIdentities(private val open: () -> IdentityKeys, private va
     fun all(strict: Boolean = false): List<IdentityKeys> {
         while (true) {
             // The identity and the history kept beside it, taken together: never a cached history from after a forget.
-            val (current, kept) = synchronized(lock) { (identity ?: open().also { identity = it }) to earlier }
+            val (current, kept) = synchronized(lock) { opened() to earlier }
             val read = if (kept != null) null else if (strict) history() else runCatching(history).getOrNull()
             // Kept only when every one opened: the next caller asks again.
             val opened = read?.let { all -> if (strict) all.map { it.getOrThrow() } else all.mapNotNull { it.getOrNull() } }
             val loaded = kept ?: opened?.takeIf { it.size == read?.size }
             // Forgotten while it was read (and perhaps opened again since): it may be the history before a succession.
             val consistent = synchronized(lock) {
-                (identity === current).also { same -> if (same && kept == null && loaded != null) earlier = loaded }
+                standing()
+                (identity === current).also { same -> if (same && kept == null && loaded != null) { earlier = loaded; standing() } }
             }
             if (!consistent) continue
             return listOf(current) + (loaded ?: opened).orEmpty().filter { it.signingPublicKey != current.signingPublicKey }

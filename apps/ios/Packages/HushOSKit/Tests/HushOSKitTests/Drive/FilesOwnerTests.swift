@@ -73,12 +73,14 @@ import Testing
         var made: [SharedKeychain.Session] = []
         var served: [AccountOwner?] = []
         var foreign: [AccountOwner] = []
+        var over: [String] = []
         lazy var gate = FilesGate<String>(
             owner: { [unowned self] in owner },
             session: { [unowned self] in session },
             account: CopyEpoch(),
             changed: { [unowned self] in served.append($0) },
             refusedForeign: { [unowned self] in foreign.append($0) },
+            over: { [unowned self] in over.append($0) },
             make: { [unowned self] in made.append($0); return "vault for \($0.userId)" }
         )
     }
@@ -181,6 +183,8 @@ import Testing
         // From the Files sheet: Bob's session lands, Alice's location stays until the app replaces it.
         harness.session = session(bob)
         #expect(refused(harness), "Alice's vault was handed out under Bob's session")
+        // Closed then, not only left out: its keys don't wait in the extension for whatever still holds it.
+        #expect(harness.over == ["vault for \(alice.userId)"])
         // The app replaced the location for Bob: served again, by a vault made for Bob.
         harness.owner = bob
         #expect(try harness.gate.open() == "vault for \(bob.userId)")

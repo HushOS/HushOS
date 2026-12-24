@@ -100,6 +100,9 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         trustLoad.reset(null) { trust = TrustState.Loading }
     }
 
+    /* The app's session ended: this one's vault and families, with their names, don't stay until Files asks for something. */
+    internal fun sessionEnded() = background.execute { if (vault?.closed == true) dropVault() }
+
     /*
      * The picker starts this for a result, in its own task, so no FLAG_ACTIVITY_NEW_TASK (a new task answers
      * RESULT_CANCELED at once). PickerSignInActivity finishes with RESULT_OK once the account is open, and the
@@ -118,6 +121,10 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     } catch (e: NotAuthenticated) {
         dropVault()
         throw authenticationRequired()
+    } catch (e: com.hushos.app.data.vault.SessionEnded) {
+        // It ended under this request: never an answer, and the next one opens the session signed in then.
+        dropVault()
+        throw if (Shared.session(context!!) == null) authenticationRequired() else FileNotFoundException(e.message)
     } catch (e: AuthenticationRequiredException) {
         throw e
     } catch (e: FileNotFoundException) {

@@ -295,7 +295,7 @@ extension Vault {
                 // A write like any other, each in its own turn: the item and its key are read once the rows are the server's.
                 try await inWriteTurn {
                     guard let item = await openAnywhere(share.node), let nodeKey = nodeKey(of: item) else {
-                        throw DriveAPIError.notFound("A shared item couldn’t be opened to seal it again.")
+                        throw notThere("A shared item couldn’t be opened to seal it again.")
                     }
                     let ctx = ShareContext(workspaceId: item.node.workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, granteeUserId: pin.userId, granterUserId: session.userId)
                     let envelope = try shareSeal(ctx: ctx, nodeKey: nodeKey, granter: keys, granteePublicKey: sealing.publicKey, granteeKemPublicKey: sealing.kem)

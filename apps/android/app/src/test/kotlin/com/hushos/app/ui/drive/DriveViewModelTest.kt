@@ -29,6 +29,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -420,6 +421,26 @@ class DriveViewModelTest {
         assertEquals("a folder of the account before", false to false, model.state.value.let { (trips in it.folders) to (trips in it.failedFolders) })
     }
 
+    /*
+     * Another screen still holds the vault as its person signs out. Fails if it goes on answering, or if the next session's is closed
+     * with it.
+     */
+    @Test
+    fun aSignOutClosesTheVaultWhoeverHoldsIt() {
+        val app = RuntimeEnvironment.getApplication()
+        val (held, first) = model.currentVault!! to Shared.session(app)!!
+        model.signOut()
+        eventually("signed out") { signOutEnded() && model.state.value.gate == Gate.SIGNED_OUT }
+        assertThrows(com.hushos.app.data.vault.SessionEnded::class.java) { held.list(server.root) }
+        assertEquals("nothing is said of it", null to false, model.state.value.let { it.error to it.signedOutNotice })
+        Shared.writeDevice(app, com.hushos.core.deviceRemember(server.userId, server.accountKey, 1uL, 1uL, java.util.UUID.randomUUID().toString()))
+        signedInAgain(first)
+        model.resumed()
+        eventually("the next session opens") { model.state.value.gate == Gate.SIGNED_IN && model.currentVault != null }
+        assertEquals(true to false, held.closed to model.currentVault!!.closed)
+        assertTrue(model.currentVault!!.list(server.root).rows.isNotEmpty())
+    }
+
     private fun figuresAsked() = synchronized(server.requests) { server.requests.count { "/storage" in it } }
 
     /*
@@ -578,6 +599,7 @@ class DriveViewModelTest {
             eventually("$what: the session stored since opens") { model.state.value.gate == Gate.SIGNED_IN && model.currentVault != null && model.currentVault !== before }
             settle()
             assertNotEquals(what, asked.token, Shared.session(app)?.token)
+            assertEquals("$what: the vault it takes over from is closed, its own is not", true to false, before!!.closed to model.currentVault!!.closed)
             assertEquals("$what: the app signed in over it", emptyList<String>(), signInsAsked())
         }
         model.rotated(rotated(), first, stillOpen = true, user, model.foreground.stay)

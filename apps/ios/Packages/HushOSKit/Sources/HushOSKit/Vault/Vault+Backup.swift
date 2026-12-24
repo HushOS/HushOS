@@ -226,7 +226,7 @@ extension Vault {
                     if let mark = write.mark { keepBackupWrite(mark, entry: nil) }
                     return [.ready, .new].contains(reading.state()) ? .saved : .wait(reading.state())
                 }
-                guard let key = workspaceKeyData() else { throw DriveAPIError.server(500, "Workspace not opened") }
+                guard let key = workspaceKeyData() else { throw notOpened("Workspace not opened") }
                 let envelope = try documentSeal(ctx: DocumentContext(workspaceId: drive, kind: Self.backupKind, version: write.over + 1), workspaceKey: key, json: document)
                 do {
                     _ = try await api.putDocument(workspaceId: drive, kind: Self.backupKind, version: Int(write.over), envelope: base64urlEncode(bytes: envelope))

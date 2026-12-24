@@ -475,6 +475,10 @@ final class AppModel {
         NoticeCenter.shared.clear()
         // What lands from here on waits for the next drive on screen.
         if let driveStore { BackgroundTransfers.shared.landings.leave(driveStore) }
+        // Last, whoever still holds them: the vault answers nobody any more, and the store keeps no name.
+        driveStore?.vault.close()
+        vault?.close()
+        driveStore?.empty()
         driveStore = nil
         signedUpHere = false
     }

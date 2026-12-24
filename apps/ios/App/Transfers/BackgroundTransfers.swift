@@ -448,6 +448,8 @@ final class BackgroundTransfers {
         let running = Set(await allTasks().compactMap(\.taskDescription))
         for id in records.map(\.id) {
             takeLanded(id)
+            // Its session ended during the pass: what waits is the next one's (UploadSetback.left).
+            guard !vault.isOver else { pumpAgain = true; break }
             guard outdated == nil else { continue }
             guard let record = records.first(where: { $0.id == id }), runnable(record) else { continue }
             var asked = false
@@ -502,6 +504,7 @@ final class BackgroundTransfers {
                 // The server completed it; only its row didn't open in this process.
                 land(id, opened: false)
             } catch {
+                if vault.isOver { continue }
                 await refused(id, error, asked: asked, vault)
             }
         }
@@ -602,6 +605,8 @@ final class BackgroundTransfers {
         let setback = await vault.setback(of: error, on: sealed, restarts: record.restarts ?? 0, asked: asked, in: folder(id))
         // Cancelled, or sealed again, meanwhile.
         guard let now = self.record(id), now.sealed?.uploadId == sealed.uploadId else { return }
+        // Its session ended meanwhile, which says nothing of the upload: the record stays as the disk has it.
+        if setback == .left { return }
         // Refused before anything was done, and now it waits, maybe for days: nothing had landed by then.
         if !asked, refusedOutright(error) { update(id) { $0.asked = nil } }
         switch setback {
@@ -620,6 +625,8 @@ final class BackgroundTransfers {
             fail(id, error)
         case .fail:
             await end(id, error, vault)
+        case .left:
+            break
         }
     }
 
@@ -627,6 +634,7 @@ final class BackgroundTransfers {
     private func end(_ id: UUID, _ error: Error, _ vault: Vault) async {
         let refused = record(id)
         let stopped = await intoFolder(error, id, vault)
+        if vault.isOver { return }
         if let now = record(id), now.state != refused?.state || now.sealed?.uploadId != refused?.sealed?.uploadId { return }
         // Not in the family any more: its file goes with it, as in `endFamily`.
         if FamilyUploads.notInFamily(stopped) { try? FileManager.default.removeItem(at: folder(id)) }
@@ -692,6 +700,7 @@ final class BackgroundTransfers {
                 if let sealed = upload.sealed { await vault.abortUpload(sealed) }
                 return
             }
+            if case .left = step { return goOn() }
             apply(step, upload, to: id)
             // A slot is free: the next family upload waiting for one goes.
             Task { await BackgroundTransfers.shared.pump() }
@@ -708,6 +717,7 @@ final class BackgroundTransfers {
             defer { sealing[id] = nil }
             let step = await FamilyUploads(vault: vault, families: families).finish(&upload, in: directory, asked: asked)
             guard self.record(id) != nil, !Task.isCancelled else { return }
+            if case .left = step { return goOn() }
             // Its answer came: nothing had landed by then.
             switch step {
             case .retry(let error) where !asked && (!Resumable.retryable(error) || refusedOutright(error)) && !(error is UploadLanded): update(id) { $0.asked = nil }
@@ -719,6 +729,9 @@ final class BackgroundTransfers {
     }
 
     /* What a family upload's step means for its row and its parts. */
+    /* A family's transfer whose session ended under it: looked at again from its record, once its turn here is over. */
+    private func goOn() { Task { await pump() } }
+
     private func apply(_ step: FamilyUploadStep, _ upload: FamilyUpload, to id: UUID) {
         update(id) { $0.take(upload) }
         switch step {
@@ -747,6 +760,8 @@ final class BackgroundTransfers {
         case .failed(let error):
             fail(id, error)
             save()
+        case .left:
+            break
         }
     }
 
@@ -795,6 +810,8 @@ final class BackgroundTransfers {
                     return
                 case .failed(let error):
                     fail(id, error)
+                case .left:
+                    return goOn()
                 }
                 familyWaits[groupId] = nil
                 save()
@@ -1266,7 +1283,7 @@ final class BackgroundTransfers {
     /* The signed-in account's vault: one held for an account that is no longer signed in is let go. */
     private func currentVault() -> Vault? {
         // And one whose session ended (signed out or in since): what it would copy or clean up is the next session's.
-        if let held = vault, held.api.session != SharedKeychain.sessionInUse || !held.copySession.stands { vault = nil }
+        if let held = vault, held.api.session != SharedKeychain.sessionInUse || !held.copySession.stands || held.isOver { vault = nil }
         if vault == nil { vault = Vault.fromKeychain() }
         return vault
     }

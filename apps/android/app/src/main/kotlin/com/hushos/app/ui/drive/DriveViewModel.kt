@@ -731,7 +731,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private var userConfirmed = false
 
     /* The Files app and pickers ask again: the root says signed in or out, and its listing is this account's drive. */
-    private fun filesAppChanged() = com.hushos.app.data.drive.FilesRoots.changed(context)
+    private fun filesAppChanged() {
+        com.hushos.app.files.HushOSDocumentsProvider.current?.sessionEnded()
+        com.hushos.app.data.drive.FilesRoots.changed(context)
+    }
 
     private fun signedIn(user: SessionUser) { signedIn(user, null) }
 
@@ -778,7 +781,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         endTextEdit()
         _state.update { it.copy(editing = null, editingImage = null) }
         vault?.close()
-        vault?.areaLedger?.clear()
         families.reset()
         addLinks.reset()
         trustJoins.clear()
@@ -787,7 +789,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         looseWaits.clear()
         keptFamiliesAt = 0L
         // Its start opens from the workspace saved on the phone; the server's is asked for after (loadRoot).
-        vault = (opened ?: Vault.fromShared(context))?.also {
+        // One made above for the very session just closed is of it: made again, it starts afresh.
+        vault = (if (opened == null || opened.closed) Vault.fromShared(context) else opened)?.also {
             it.savedWorkspaceFirst = true
             it.onDriveRefused = { workspaceId, items -> driveRefused(it, workspaceId, items) }
         }
@@ -1163,7 +1166,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         endFamilyCleanups()
         letGoCopies(vault)
         vault?.close()
-        vault?.areaLedger?.clear()
         vault = null
         families.reset()
         addLinks.reset()
@@ -1530,7 +1532,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                 ending?.close()
-                ending?.areaLedger?.clear()
                 Auth.signOut(context, ending?.api?.session)
             }
             filesAppChanged()
@@ -1616,7 +1617,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         endFamilyCleanups()
         letGoCopies(vault)
         vault?.close()
-        vault?.areaLedger?.clear()
         vault = null
         families.reset()
         addLinks.reset()
@@ -1760,6 +1760,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         } catch (error: NotAuthenticated) {
             // Only the session in use: an old one's 401 that lands after another sign-in says nothing about this one.
             if (this.vault === vault) sessionLost()
+            null
+        } catch (_: com.hushos.app.data.vault.SessionEnded) {
+            // Asked of a vault whose session ended meanwhile, which is said where it ended.
             null
         } catch (error: Exception) {
             // Cancelled because the screen that asked went away (left the composition, a restarted
@@ -4047,14 +4050,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val asked = Shared.session(context)
         val result = change {
             Auth.deleteAccount(context, password, twoStep)
-            // Off the main thread: closing the vault waits for the family copies' lock. The copies were wiped already: what a
-            // download wrote since goes too, and none writes again. Then what is drawn, on the main thread (accountDeleted).
             endFamilyCleanups()
-            vault?.close(deleteCopies = true)
-            vault?.areaLedger?.clear()
-            filesAppChanged()
         }
-        if (result.isSuccess) accountDeleted()
+        if (result.isSuccess) {
+            // What is drawn goes first: nothing on screen asks a closed vault. Off the main thread, since closing waits for the
+            // family copies' lock. The copies were wiped already: what a download wrote since goes too, and none writes again.
+            val ended = vault
+            accountDeleted()
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { ended?.close(deleteCopies = true); filesAppChanged() }
+        }
         result.exceptionOrNull()?.let { failure -> if (failure is NotAuthenticated) sessionEnded(asked) else done(failure) } ?: done(null)
     }
 

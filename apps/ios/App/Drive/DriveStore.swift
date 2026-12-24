@@ -446,6 +446,24 @@ final class DriveStore {
     /* Its session is over (AppModel.sessionClosed): what is still being copied for the queue is all that goes on from here. */
     @ObservationIgnored private(set) var closed = false
     func close() { closed = true }
+    /*
+     * Its session is over, and nobody shows it any more: no row, name or picture stays in it, whoever still holds it. Uploads being
+     * copied out for the queue (`queueSession`) go on.
+     */
+    func empty() {
+        (folders, unreadable, names, folderProblems) = ([:], [:], [:], [:])
+        (recents, latest, searchShown, deepSiblings) = ([], [], [], [])
+        (catalogue, familyIndexed, thumbnails, opening) = ([:], [:], [:], [:])
+        (trashes, tagLists, sharing, pins) = ([:], TagLists(), [:], [:])
+        (mounts, sharesEnded, sharedFoldersOnScreen, sharedOnScreen) = ([], [], [], nil)
+        (clipboard, deepFile, infoBeside, contactFlow) = (nil, nil, nil, nil)
+        (familyNames, familyShown, familyRoots, familyFolders) = ([:], [:], [:], [:])
+        (accountAllowance, accountBilling, accountBreakdown, accountInvite) = (nil, nil, nil, nil)
+        (catalogueReady, recentsRead) = (false, false)
+        verdicts = VerdictCache()
+        createdFolders.reset()
+        pendingFolders.reset()
+    }
     /* An operation's session, taken once at its outermost entry and passed down (SessionGate). */
     typealias Session = SessionGate<Vault>.Token
     /* Each family's name as route 2 last listed it, kept after it stops listing one (a removal's page names it). */
@@ -764,7 +782,10 @@ final class DriveStore {
 
     func adopt(_ next: Vault) async {
         guard next !== vault else { return }
+        let last = vault
         vault = next
+        // The one it takes over from answers nobody any more, whoever still holds it. What waits on the phone is the new one's.
+        last.close()
         closed = false
         restoredMarks = RestoredMarks(next)
         // Folders made under the last session are this one's to list again, never to know from memory.

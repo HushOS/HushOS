@@ -467,8 +467,8 @@ public actor FamilySync: FamilyJudge {
         private var latest: UInt64 = 0
         func sync(for vault: Vault) -> FamilySync? {
             lock.withLock {
-                if let current, self.vault === vault, vault.copySession.stands { return current }
-                guard vault.serial >= latest, vault.copySession.stands else { return nil }
+                if let current, self.vault === vault, vault.copySession.stands, !vault.isOver { return current }
+                guard vault.serial >= latest, vault.copySession.stands, !vault.isOver else { return nil }
                 latest = vault.serial
                 let made = FamilySync(vault: vault)
                 self.vault = vault

@@ -103,7 +103,7 @@ extension Vault {
                 return (made.key, made.keyEnvelope)
             }
         }
-        guard let parentKey = nodeKey(of: parent) else { throw DriveAPIError.server(500, "Open the containing folder first.") }
+        guard let parentKey = nodeKey(of: parent) else { throw notOpened("Open the containing folder first.") }
         let key = try randomBytes(length: 32)
         let ctx = NodeKeyContext(workspaceId: workspaceId, nodeId: id, parentId: parent.id, parentKeyEpoch: parent.node.keyEpoch, keyEpoch: keyEpoch)
         return (key, try nodeWrap(ctx: ctx, parentKey: parentKey, nodeKey: key))
@@ -131,7 +131,7 @@ extension Vault {
     func exactRow(_ ref: NodeRef) async throws -> Opened {
         if let item = trustedRow(ref) { return item }
         let found = try await resolve(ref.nodeId)
-        guard found.ref == ref else { throw DriveAPIError.notFound("Open this item again, then try again.") }
+        guard found.ref == ref else { throw notThere("Open this item again, then try again.") }
         return found
     }
 
@@ -225,7 +225,7 @@ extension Vault {
         if family {
             key = try await writableKey(of: item)
         } else {
-            guard let opened = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+            guard let opened = nodeKey(of: item) else { throw notOpened() }
             key = opened
         }
         let name = try await sealedName(of: item, as: metadata, key: key, family: family, named: named)
@@ -276,7 +276,7 @@ extension Vault {
                                                          parentKeyEpoch: parent.node.keyEpoch, keyEpoch: item.node.keyEpoch))
             }
         }
-        guard let key = nodeKey(of: item), let parentKey = nodeKey(of: parent) else { throw DriveAPIError.server(500, "Node not opened") }
+        guard let key = nodeKey(of: item), let parentKey = nodeKey(of: parent) else { throw notOpened() }
         // The epochs sent are the rows', so each key has to be its row's: an older one named as the current one would pass the
         // server's check and replace the envelope of the key the item has now.
         guard item.node.opens(under: key), parent.node.opens(under: parentKey) else { throw DriveAPIError.stale(Self.changedSinceOpened) }
@@ -521,7 +521,7 @@ extension Vault {
         // Within one family folder through the ledger (see `rewrap`); across spaces `relocate` moves through uploads instead.
         _ = try await familyTarget(item.node.workspaceId)
         _ = try await familyTarget(parent.node.workspaceId)
-        guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+        guard let key = nodeKey(of: item) else { throw notOpened() }
         try await sendingIntoFamily(item.node.workspaceId)
         try await sendingIntoFamily(parent.node.workspaceId)
         let node = try await api.move(
@@ -791,7 +791,7 @@ extension Vault {
                 if parentTrashed, top == nil { throw FamilyWriteError.unavailable }
                 _ = try await familyTarget(item.node.workspaceId)
             }
-            guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+            guard let key = nodeKey(of: item) else { throw notOpened() }
             var toRoot: DriveAPI.Rewrapped? = nil
             if parentTrashed {
                 let root = family ? try await familyTop(top ?? "", in: item.node.workspaceId) : try await resolve(try rootId())
@@ -878,7 +878,7 @@ extension Vault {
         return try await writing {
             let item = try await exactRow(ref)
             _ = try await familyTarget(item.node.workspaceId)
-            guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+            guard let key = nodeKey(of: item) else { throw notOpened() }
             try await sendingIntoFamily(item.node.workspaceId)
             let node = try await api.restoreVersion(version.id, workspaceId: item.node.workspaceId)
             return try adopt(node, nodeKey: key, metadata: item.metadata, in: item.node.workspaceId)
@@ -1097,7 +1097,7 @@ extension Vault {
             // person's own drive, after waiting out a key change, which re-keyed them. A file replaced, in the folder it is in.
             try await lookAgain(given?.node.parentId ?? parentId, in: workspace.workspaceId)
             if let given {
-                guard let fresh = opened[given.ref] else { throw DriveAPIError.notFound("This item no longer exists.") }
+                guard let fresh = opened[given.ref] else { throw notThere("This item no longer exists.") }
                 // Looked up again, it is still the version the caller meant to replace, on the first try too: a newer one someone
                 // saved since is never overwritten. Where the caller names the version itself, the server compares that one.
                 if expected == nil, fresh.node.currentVersion?.id != given.node.currentVersion?.id { throw DriveAPIError.server(409, KeyChangeWait.versionMoved) }
@@ -1134,7 +1134,7 @@ extension Vault {
             if family {
                 nodeKey = try await writableKey(of: replacing)
             } else {
-                guard let key = self.nodeKey(of: replacing) else { throw DriveAPIError.server(500, "Node not opened") }
+                guard let key = self.nodeKey(of: replacing) else { throw notOpened() }
                 nodeKey = key
             }
             let expectedVersion = expected ?? replacing.node.currentVersion?.id
@@ -1298,7 +1298,7 @@ extension Vault {
                     if opened[ref] == nil { _ = try await resolve(nodeId) }
                     if let row = opened[ref], let key = familyName?.key ?? nodeKeys[ref] { held = (key, row.node.keyEpoch) }
                 }
-                guard let held else { throw DriveAPIError.server(500, "Node not opened") }
+                guard let held else { throw notOpened() }
                 // The name kept from the record as the server holds it now: vouched for again only if that verified.
                 let prior: Integrity
                 if let familyName { prior = familyName.prior } else { prior = try await priorMetadata(of: node, family: false) }
@@ -1753,7 +1753,7 @@ extension Vault {
             if there.node.currentVersion?.id != moved.currentVersion?.id { throw DriveAPIError.server(409, KeyChangeWait.versionMoved) }
             return there
         }
-        throw DriveAPIError.notFound("This item no longer exists.")
+        throw notThere("This item no longer exists.")
     }
 
     private func sealUploadOnce(fileURL: URL, photo: PhotoSaid, name: String, mime: String?, in parentId: String, replacing: Opened?,
@@ -1862,7 +1862,7 @@ extension Vault {
         guard item.node.metadataVersion == published.metadataVersion, item.node.currentVersion?.id == published.versionId else { return false }
         let family = try await familyTarget(workspaceId)
         let ref = NodeRef(workspaceId: workspaceId, nodeId: nodeId)
-        guard let nodeKey = family ? try await writableKey(of: item) : nodeKeys[ref] else { throw DriveAPIError.server(500, "Node not opened") }
+        guard let nodeKey = family ? try await writableKey(of: item) : nodeKeys[ref] else { throw notOpened() }
         let prior = try await priorMetadata(of: item.node, family: family)
         _ = try await resignLanded(item.node, nodeKey: nodeKey, epoch: item.node.keyEpoch, prior: prior, final: final)
         return true
