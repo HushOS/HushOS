@@ -4349,15 +4349,16 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* `restored`: the write takes something out of the trash (see sync). */
     /* `answered`: runs once the server took the write, before the feed is pulled (a new folder's row drawn from its answer). */
+    /* `drive`: whose `folder` is in where that is somebody else's: listed there, and only while it is open here. */
     private suspend fun write(folder: String?, failure: ((String) -> Unit)? = null, restored: Boolean = false, answered: (() -> Unit)? = null,
-                              refused: String? = null, block: (Vault) -> Unit): Boolean {
+                              refused: String? = null, drive: String? = null, block: (Vault) -> Unit): Boolean {
         _state.update { it.copy(busy = true) }
         // Cancelled too (a caller's screen went away): busy ends with it.
-        try { return writing(folder, failure, restored, answered, refused, block) } finally { _state.update { it.copy(busy = false) } }
+        try { return writing(folder, failure, restored, answered, refused, drive, block) } finally { _state.update { it.copy(busy = false) } }
     }
 
     private suspend fun writing(folder: String?, failure: ((String) -> Unit)?, restored: Boolean = false, answered: (() -> Unit)? = null,
-                                refused: String? = null, block: (Vault) -> Unit): Boolean {
+                                refused: String? = null, drive: String? = null, block: (Vault) -> Unit): Boolean {
         // A copy made without what in it doesn't open says so as a failure, and what it made is in the drive all the same.
         var inPart = false
         val vault = vault
@@ -4372,8 +4373,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // The catalogue answers listings, so pull the feed first: the write is in it already.
         if (landed) sync(restored = restored)
         if (landed && folder != null) families.relist(listOf(folder)).forEach { plain ->
+            if (drive != null && vault?.nodes?.row(drive, plain) == null) return@forEach
             val since = DriveState.stamp()
-            load { it.list(plain) }?.let { listed -> _state.update { it.with(plain, listed, since) } }
+            load { it.list(plain, drive) }?.let { listed -> _state.update { it.with(plain, listed, since) } }
         }
         if (landed) context.contentResolver.notifyChange(android.provider.DocumentsContract.buildRootsUri("${context.packageName}.documents"), null)
         // A change made here inside a kept folder of a share isn't in this drive's feed: look at those now too.
@@ -6121,10 +6123,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 if (!queued) notAdded() else if (name != item.name) pick.renamed.add(item.name to name)
                 continue
             }
-            val kept = hold(staged.first, name, staged.third, folder, share ?: from.workspaceOf(folder), item.replacing, from, place)
+            val kept = hold(staged.first, name, staged.third, folder, share ?: from.workspaceOf(folder), item.replacing, from, place) { open.remove(place) }
             dropStaged(staged.first)
             if (kept == null) { notAdded(); continue }
-            open.remove(place)
             held.add(kept)
             if (name != item.name) pick.renamed.add(item.name to name)
         }
@@ -6397,13 +6398,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /*
      * Takes `file` in for a folder in somebody else's drive (`drive`), as `queue` does for the queue: null when it can't be kept,
-     * and it is where it was.
+     * and it is where it was. `filled`: once it is in, before anybody else could have it.
      */
-    private suspend fun hold(file: File, name: String, mime: String?, folder: String, drive: String, replacing: Opened?, from: Vault, id: java.util.UUID): com.hushos.app.data.transfers.FailedTransfer? {
+    private suspend fun hold(file: File, name: String, mime: String?, folder: String, drive: String, replacing: Opened?, from: Vault, id: java.util.UUID, filled: () -> Unit = {}): com.hushos.app.data.transfers.FailedTransfer? {
         if (replacing == null) pendingUploads.claim(id, folder, name)
         return handedOver({ it?.let(::leaveHeld) }) {
             try {
-                com.hushos.app.data.TransferQueue.hold(context, file, name, mime, folder, drive, replacing?.id, replacing?.node?.currentVersion?.id, from.api.session, id, from.ledgerGeneration)
+                com.hushos.app.data.TransferQueue.hold(context, file, name, mime, folder, drive, replacing?.id, replacing?.node?.currentVersion?.id, from.api.session, id, from.ledgerGeneration).also { filled() }
             } catch (_: com.hushos.app.data.TransferQueue.NotQueued) {
                 null
             }
@@ -6439,7 +6440,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         try {
             val thumbnail = withContext(Dispatchers.IO) { from.makeThumbnail(File(held.file!!), held.name, held.mime) }
             // A video's picture can take half a minute: signed out or in again meanwhile, nothing is sent.
-            sent = current(pick) && write(held.folder, { reason = it }) { vault ->
+            sent = current(pick) && write(held.folder, { reason = it }, drive = held.workspace) { vault ->
                 com.hushos.app.data.TransferQueue.sendHeld(context, vault, held, thumbnail) { fraction -> progress(ticket, fraction) }
             }
         } finally {

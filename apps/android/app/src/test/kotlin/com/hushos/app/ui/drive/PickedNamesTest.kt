@@ -740,24 +740,98 @@ class PickedNamesTest {
      */
     @Test
     fun everyFolderOfAPickIsKeptBeforeTheFirstFileIsSent() {
-        val shared = graces()
+        val inner = twoIn(graces())
+        var early = -1
+        fun soon(check: () -> Boolean) { val until = System.currentTimeMillis() + 1_500; while (!check() && System.currentTimeMillis() < until) Thread.sleep(20) }
+        pickFor(inner, {}) {
+            soon { copies().isNotEmpty() }
+            soon { begun() > 0 }
+            early = begun()
+            model.currentVault!!.nodes.forgetRows()
+        }
+        eventually("both arrived") { inner.map(::namesIn) == listOf(listOf("One.txt"), listOf("Two.txt")) }
+        assertEquals(0, early)
+    }
+
+    /* Two folders in `shared`, on screen. */
+    private fun twoIn(shared: String): List<String> {
         val inner = listOf("Lisbon", "Porto").map { server.folder(shared, it) }
         model.refresh(shared)
         eventually("both are there") { model.state.value.folders[shared]?.size == 2 }
         inner.forEach { model.refresh(it) }
         eventually("both listed") { inner.all { model.state.value.folders[it] != null } }
-        var early = -1
-        fun soon(check: () -> Boolean) { val until = System.currentTimeMillis() + 1_500; while (!check() && System.currentTimeMillis() < until) Thread.sleep(20) }
+        return inner
+    }
+
+    /* One pick of One.txt for the first of `folders` and Two.txt for the second, each reading as told while it is copied. */
+    private fun pickFor(folders: List<String>, one: () -> Unit, two: () -> Unit) {
         val pick = Pick(model.currentVault).apply { hold() }
-        val files = listOf(picked("One.txt") to "One.txt", picked("Two.txt") {
-            soon { copies().isNotEmpty() }
-            soon { begun() > 0 }
-            early = begun()
-            model.currentVault!!.nodes.forgetRows()
-        } to "Two.txt")
-        model.uploadAnswered(inner.zip(files) { folder, (uri, name) -> DriveViewModel.Clash(uri, name, folder, "", null, pick) to (Conflict.KEEP_BOTH to name) })
-        eventually("both arrived") { inner.map(::namesIn) == listOf(listOf("One.txt"), listOf("Two.txt")) }
-        assertEquals(0, early)
+        val files = listOf(picked("One.txt", one) to "One.txt", picked("Two.txt", two) to "Two.txt")
+        model.uploadAnswered(folders.zip(files) { folder, (uri, name) -> DriveViewModel.Clash(uri, name, folder, "", null, pick) to (Conflict.KEEP_BOTH to name) })
+    }
+
+    /* Whether something comes to wait for the queue in `step`. Runs nothing on the main thread. */
+    private fun blockedIn(step: String): Boolean {
+        val until = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < until) {
+            if (Thread.getAllStackTraces().any { (thread, trace) -> thread.state == Thread.State.BLOCKED && trace.any { it.methodName == step } }) return true
+            Thread.sleep(20)
+        }
+        return false
+    }
+
+    /*
+     * The screen goes as the queue takes in the first of two files, the second still being copied. The next screen sends the first
+     * again, and only then does the copying end. Fails if that takes the first away from who has it now: a row with Retry beside
+     * a file on its way.
+     */
+    @Test
+    fun aScreenThatEndsLateLeavesAloneWhatTheNextOneSends() {
+        val shared = graces()
+        val inner = twoIn(shared)
+        val old = model.viewModelScope
+        val (copied, asked, answer) = List(3) { CountDownLatch(1) }
+        // Its first use sweeps under the lock held below, on the main thread.
+        model.currentVault!!.families
+        var waited = false
+        pickFor(inner, {
+            val held = CountDownLatch(1)
+            kotlin.concurrent.thread { Reservations.whileAccount(Reservations.generation) { held.countDown(); waited = blockedIn("takeIn"); old.cancel() } }
+            held.await()
+        }) { copied.await(20, TimeUnit.SECONDS) }
+        eventually("the screen went") { !old.coroutineContext[kotlinx.coroutines.Job]!!.isActive }
+        assertTrue("while the queue took it in", waited)
+        reopened(shared)
+        eventually("its row") { toRetry() == listOf("One.txt") }
+        server.beforeAnswer = { method, path -> if (method == "POST" && path == "drive/uploads") { asked.countDown(); answer.await(20, TimeUnit.SECONDS) } }
+        model.state.value.queued.single { it.retry != null }.retry!!()
+        eventually("asked") { asked.count == 0L }
+        copied.countDown()
+        eventually("the second is said, to be picked again") { model.state.value.queued.any { it.name == "Two.txt" && it.failed } }
+        assertEquals(emptyList<String>(), toRetry())
+        answer.countDown()
+        eventually("arrived") { namesIn(inner[0]) == listOf("One.txt") }
+    }
+
+    /*
+     * An upload into a folder inside Grace's landed, its answer lost, and the app started again with nothing of hers open. Fails
+     * if its Retry, which finds it there, then says "It’s no longer here" for having looked in this person's own drive.
+     */
+    @Test
+    fun aRetryThatFindsItsFileThereSaysNothingOfTheFolder() {
+        val inner = twoIn(graces()).first()
+        server.dropReply = { _, path -> path.endsWith("/complete") || path.endsWith("/abort") }
+        val upload = model.upload(listOf(Outgoing(picked("One.txt"), "One.txt")), inner)
+        eventually("its row") { upload.isCompleted && toRetry() == listOf("One.txt") }
+        server.dropReply = null
+        model.viewModelScope.cancel()
+        WaitingCopies.forgetClaims()
+        model = DriveViewModel(app)
+        eventually("signed in, its row") { model.state.value.gate == Gate.SIGNED_IN && toRetry() == listOf("One.txt") }
+        assertEquals(null, model.state.value.error)
+        model.state.value.queued.single().retry!!()
+        eventually("done") { model.state.value.error != null || (unsent() == 0 && model.state.value.transfers.none { !it.done } && !model.state.value.busy) }
+        assertEquals(null to listOf("One.txt"), model.state.value.error to namesIn(inner))
     }
 
     /*
@@ -795,10 +869,7 @@ class PickedNamesTest {
             busy.await()
             start()
             // The press alone gets it there. The main thread stands still meanwhile: what else it has to do may want the same lock.
-            fun there() = Thread.getAllStackTraces().any { (thread, trace) -> thread.state == Thread.State.BLOCKED && trace.any { it.methodName == step } }
-            val until = System.currentTimeMillis() + 10_000
-            while (!there() && System.currentTimeMillis() < until) Thread.sleep(20)
-            assertTrue("in $step", there())
+            assertTrue("in $step", blockedIn(step))
             val old = model.viewModelScope
             old.cancel()
             go.countDown()
