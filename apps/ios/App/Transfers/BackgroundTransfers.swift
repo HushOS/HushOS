@@ -377,19 +377,26 @@ final class BackgroundTransfers {
         // Off the disk in one write before anything is waited for: the app may end here, and half a Live Photo would go on alone.
         let gone = LivePhoto.takeOut(id, of: &records)
         guard !gone.isEmpty else { return }
-        save()
         sayLeftVideos()
-        for record in gone { await stop(record) }
+        await giveUp(gone)
     }
 
-    /* What is left of an upload already off the queue. */
-    private func stop(_ record: Record) async {
+    /* What is left of uploads already off the queue. */
+    private func giveUp(_ gone: [Record]) async {
+        await LivePhoto.giveUp(gone, save: save, endHere: endHere, tellServer: tellServer)
+    }
+
+    private func endHere(_ record: Record) async {
         let id = record.id
         sealing.removeValue(forKey: id)?.cancel()
         inFlight[id] = nil
         endMark(id)
         try? FileManager.default.removeItem(at: folder(id))
         for task in await allTasks() where task.taskDescription?.hasPrefix(id.uuidString) == true { task.cancel() }
+    }
+
+    private func tellServer(_ record: Record) async {
+        let id = record.id
         // Aborted only under the session of the account that began it; another account's session never names its upload.
         if let upload = record.familyUpload, TransferOwnership.of(record.owner, signedIn: AccountOwner.signedIn) == .run, let vault = currentVault(),
            let families = FamilySync.shared(for: vault) {
@@ -1220,7 +1227,7 @@ final class BackgroundTransfers {
         // The video alone can't be sent, ever: the picture goes without it, now or already.
         if let half = failed.half, half.part == .video, LivePhoto.isLost(error) {
             records.removeAll { $0.id == id }
-            Task { await stop(failed) }
+            Task { await giveUp([failed]) }
             if let other { update(other.id) { $0.half = nil; $0.videoLeft = true } } else { leftVideo(of: failed.owner) }
             save()
             drained()

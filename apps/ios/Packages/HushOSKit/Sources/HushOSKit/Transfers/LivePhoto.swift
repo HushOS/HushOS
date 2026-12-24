@@ -55,13 +55,14 @@ public enum LivePhoto {
     }
 
     /*
-     * Whether `error` says that the video itself is the reason it can't come: it can't be read, or it was refused for what it is.
+     * Whether `error` says that the video itself is the reason it can't come: it can't be read, or is over the server's limit.
+     * No status alone says so: a 400 is as much a signature that didn't fit.
      * Then its picture goes without it. Named one by one, so that an answer nobody thought of never costs a photo its video:
      * anything else may still work out (Retry), or stops the picture as much.
      */
     public static func isLost(_ error: Error) -> Bool {
         switch error {
-        case DriveAPIError.server(let status, _): return [400, 422].contains(status)
+        case DriveAPIError.server(413, DriveAPIError.fileTooLarge): return true
         // Not for want of permission: the file is the app's own, so that only means the phone is locked.
         case let error as CocoaError: return [.fileNoSuchFile, .fileReadNoSuchFile, .fileReadCorruptFile, .fileReadUnknown].contains(error.code)
         case let error as PHPhotosError: return [.invalidResource, .missingResource, .requestNotSupportedForAsset].contains(error.code)
@@ -81,6 +82,18 @@ public enum LivePhoto {
         let gone = [record] + [other(of: record, in: records)].compactMap { $0 }
         records.removeAll { record in gone.contains { $0.id == record.id } }
         return gone
+    }
+
+    /*
+     * Gives up uploads already taken out of the queue. The queue is written first; again once their files are gone, if a full
+     * phone refused it, or they would be back at the next start. Everything of all of them here ends before the server is told
+     * of any: it may never answer, and the app may end meanwhile.
+     */
+    @MainActor public static func giveUp<R>(_ gone: [R], save: () -> Bool, endHere: @MainActor (R) async -> Void, tellServer: @MainActor (R) async -> Void) async {
+        let saved = save()
+        for record in gone { await endHere(record) }
+        if !saved { _ = save() }
+        for record in gone { await tellServer(record) }
     }
 
     /* Called by an upload once all its bytes are at the server: it lands when this returns, and is given up when it throws. */

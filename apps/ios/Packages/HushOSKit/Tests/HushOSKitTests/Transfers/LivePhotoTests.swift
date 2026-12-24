@@ -45,6 +45,19 @@ struct LivePhotoTests {
         #expect(LivePhoto.takeOut(plain.id, of: &queue).count == 1 && queue.count == 1)
     }
 
+    /* On a full phone the queue can't be written until the files are gone, and the server may never answer: by then both must be over here, on disk too. */
+    @MainActor @Test func aCancelIsOverOnThePhoneBeforeTheServerIsTold() async {
+        for full in [true, false] {
+            var log: [String] = [], onDisk = false
+            await LivePhoto.giveUp(["picture", "video"], save: {
+                let room = !full || log.filter { $0.hasPrefix("ended") }.count == 2
+                if room { onDisk = true }
+                return room
+            }, endHere: { log.append("ended " + $0) }, tellServer: { log.append("told " + $0 + (onDisk ? "" : ", still in the queue")) })
+            #expect(log == ["ended picture", "ended video", "told picture", "told video"])
+        }
+    }
+
     /* The folder and the file it was to replace are gone: a new file in My files, never a version of what isn't there, which is refused for ever. */
     @Test func aPhotoWhoseFolderIsGoneGoesIntoMyFilesAsANewOne() {
         let family = FamilyUpload.Family(groupId: "g", workspaceId: "w")
@@ -67,15 +80,15 @@ struct LivePhotoTests {
     @Test func onlyAVideoThatCanNeverBeSentIsLeftBehind() throws {
         let gone = FileManager.default.temporaryDirectory.appendingPathComponent("gone-" + UUID().uuidString)
         let unreadable = try #require(throws: (any Error).self) { try FileHandle(forReadingFrom: gone) }
-        for error in [unreadable, DriveAPIError.server(400, "Bad size."), DriveAPIError.server(422, "No."), PHPhotosError(.missingResource)] as [any Error] {
+        for error in [unreadable, DriveAPIError.server(413, DriveAPIError.fileTooLarge), PHPhotosError(.missingResource)] as [any Error] {
             #expect(LivePhoto.isLost(error), "\(error) would keep the picture out for good")
         }
-        // No network, a full drive, a full phone, a locked one, signed out, a key change, an app too old, a pause, access gone, a check of the folder, a
+        // No network, a full drive, a full phone, a locked one, signed out, a signature that didn't fit, a key change, an app too old, a pause, access gone, a check of the folder, a
         // video still in iCloud, and an answer nobody thought of: these pass, or stop the picture as much.
         let passing: [Error] = [
             DriveAPIError.transport("offline"), DriveAPIError.server(503, "busy"), DriveAPIError.server(402, "full"), DriveAPIError.server(413, "full"),
             CocoaError(.fileWriteOutOfSpace), CocoaError(.fileReadNoPermission), DriveAPIError.notAuthenticated(), DriveAPIError.server(409, KeyChangeWait.versionMoved),
-            DriveAPIError.server(426, "Update the app."), DriveAPIError.server(418, "New."), PHPhotosError(.networkError), PHPhotosError(.networkAccessRequired), DriveAPIError.server(409, KeyChangeWait.gaveUp), DriveAPIError.held("Paused."),
+            DriveAPIError.server(426, "Update the app."), DriveAPIError.server(400, "This change was not signed by your keys."), DriveAPIError.server(422, "No."), PHPhotosError(.networkError), PHPhotosError(.networkAccessRequired), DriveAPIError.server(409, KeyChangeWait.gaveUp), DriveAPIError.held("Paused."),
             DriveAPIError.forbidden("No."), DriveAPIError.trashed("Gone."), UploadSetback.unsureWords, FolderGone(), GuardError.late, CancellationError(),
         ]
         for error in passing { #expect(!LivePhoto.isLost(error), "\(error) would cost the photo its video") }

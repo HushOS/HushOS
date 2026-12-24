@@ -139,10 +139,10 @@ extension OnFakeDrive {
 
     /*
      * Sent from here into somebody's shared folder: the picture lands only once its video is at the server too, then the video.
-     * A drive with room for the picture alone gets neither, and what the picture reserved is let go; a video refused for what it
-     * is doesn't keep its picture out.
+     * A drive with room for the picture alone gets neither, nor when the video's signature doesn't fit, and what the picture
+     * reserved is let go; a video over the server's limit doesn't keep its picture out.
      */
-    @Test(arguments: [(nil, 2, 0), (402, 0, 1), (422, 1, 0)] as [(Int?, Int, Int)])
+    @Test(arguments: [(nil, 2, 0), (402, 0, 1), (400, 0, 1), (413, 1, 0)] as [(Int?, Int, Int)])
     func aLivePhotoSentFromHereLandsWholeOrNotAtAll(refused: Int?, landed: Int, aborted: Int) async throws {
         let server = try FakeDrive()
         let vault = try await ready(server)
@@ -153,7 +153,7 @@ extension OnFakeDrive {
             // How many were begun as each landed: the picture may not land before the video is there.
             if path.last == "complete" { completed.withLock { $0.append(server.begins.count - begun) } }
             guard path.last == "uploads", server.begins.count == begun + 1, let refused else { return nil }
-            return (refused, ["code": "refused", "message": "No."])
+            return (refused, ["code": refused == 413 ? "too-large" : "refused", "message": "No."])
         }
         let folder = server.a
         var stopped: Int?
@@ -165,7 +165,7 @@ extension OnFakeDrive {
             }
             #expect((left == nil) == (refused == nil))
         } catch DriveAPIError.server(let status, _) { stopped = status }
-        #expect(stopped == (refused == 402 ? 402 : nil))
+        #expect(stopped == (refused == 413 ? nil : refused))
         #expect(completed.withLock { $0 } == Array(repeating: refused == nil ? 2 : 1, count: landed))
         #expect(server.aborted.count == aborted)
     }

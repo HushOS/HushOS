@@ -121,7 +121,7 @@ private struct UploadFlow: ViewModifier {
                 .interactiveDismissDisabled()
             }
             .sheet(isPresented: Binding(get: { questions.naming }, set: { questions.naming = $0 })) {
-                KeepBothSheet(entries: questions.keeping, taken: questions.taken) { names in
+                KeepBothSheet(entries: questions.keeping, taken: questions.stillTaken) { names in
                     send(renamed: names)
                 } cancel: { cancelQuestions() }
             }
@@ -482,6 +482,15 @@ private final class UploadQuestions {
         }
     }
 
+    /* What the new names are checked against: without a name that was held for a Live Photo which isn't going under it after all. */
+    var stillTaken: [String: [String]] {
+        var left = taken
+        for clash in clashes where answers[clash.id]?.choice != .replace {
+            for name in clash.held { if let at = left[clash.folderId]?.lastIndex(of: name) { left[clash.folderId]?.remove(at: at) } }
+        }
+        return left
+    }
+
     func reset() {
         clashes = []
         answers = [:]
@@ -503,6 +512,10 @@ private struct UploadClash: Identifiable {
     let replaces: Opened?
     let replacesVideo: Opened?
     var live: Bool { file.video != nil }
+    /* The names it would add there, held for it while it is asked about (`UploadNames.place`). */
+    var held: [String] {
+        live ? zip([replaces, replacesVideo], UploadNames.both(file.name, true)).compactMap { there, name in there == nil ? name : nil } : []
+    }
     /* What is there already, by name: the video's when only that is. */
     var there: String { replaces == nil ? replacesVideo?.name ?? file.name : file.name }
 }
@@ -778,7 +791,7 @@ private struct PickedPhoto: Transferable {
             file.video = try await video(of: live, beside: file)
         } catch {
             // Not fetched, or no room for both: added again, it can still come whole.
-            guard LivePhoto.isLost(error) else {
+            guard !UploadFlow.outOfSpace(error), LivePhoto.isLost(error) else {
                 file.discard()
                 throw error
             }

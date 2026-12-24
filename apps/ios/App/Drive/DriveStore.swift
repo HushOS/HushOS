@@ -725,8 +725,9 @@ final class DriveStore {
     func retry(_ id: UUID) {
         guard let upload = pendingUploads.removeValue(forKey: id) else { return }
         transfers.removeAll { $0.id == id }
+        let session = queueSession
         Task {
-            _ = await uploadNow(upload)
+            if !(await uploadNow(upload)), closed || !session.stands { sayStopped(dropping: upload.copies, in: session) }
             BackgroundTransfers.shared.sayLeftVideos()
         }
     }
@@ -808,7 +809,8 @@ final class DriveStore {
         if ok {
             try? FileManager.default.removeItem(at: upload.url)
             if upload.videoLeft { BackgroundTransfers.shared.leftVideo(of: account) }
-        } else if FileManager.default.fileExists(atPath: upload.url.path), let index = transfers.firstIndex(where: { $0.id == ticket }) {
+        // A closed store keeps nothing: whoever sent it says that it stopped, and drops it.
+        } else if !closed, FileManager.default.fileExists(atPath: upload.url.path), let index = transfers.firstIndex(where: { $0.id == ticket }) {
             pendingUploads[ticket] = upload
             transfers[index].canRetry = true
         }
@@ -3656,10 +3658,10 @@ final class DriveStore {
                 // A shared folder lives in someone else's drive: uploaded here and now, as before. Its session over, it can't be.
                 if closed { return sayStopped(dropping: rest(), in: session) }
                 let halves = item.video.map { ($0, PhotoHalf.both()) }
+                // One that fails keeps its own row, with Retry, and the next goes on. Only the session's end stops them all.
                 if !(await uploadNow(PendingUpload(url: item.file.url, name: item.name, mime: mime, folder: folder, replacing: item.replacing, half: halves?.1.picture,
-                                                   video: halves.map { ($0.0, $0.1.video) }, videoLeft: item.file.videoLeft))) {
-                    if closed { sayStopped(dropping: rest(), in: session) }
-                    return
+                                                   video: halves.map { ($0.0, $0.1.video) }, videoLeft: item.file.videoLeft))), closed || !session.stands {
+                    return sayStopped(dropping: rest(), in: session)
                 }
             }
         }
