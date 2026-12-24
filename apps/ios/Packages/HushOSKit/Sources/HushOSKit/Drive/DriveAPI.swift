@@ -669,11 +669,11 @@ public final class DriveAPI: Sendable {
         return try await perform(try mutation("/uploads", body: full), as: UploadBegun.self)
     }
 
-    public func partUrls(uploadId: String, workspaceId: String, from: Int, count: Int) async throws -> PartUrls {
+    public func partUrls(uploadId: String, workspaceId: String, from: Int, count: Int, certain: Bool = false) async throws -> PartUrls {
         try await perform(try request("/uploads/\(uploadId)/parts", query: query(workspaceId, [
             URLQueryItem(name: "from", value: String(from)),
             URLQueryItem(name: "count", value: String(count)),
-        ])), as: PartUrls.self)
+        ])), as: PartUrls.self, certain: certain)
     }
 
     /* `name`: the file's record, put in with its version in one step (docs/drive-design.md, "Complete"). */

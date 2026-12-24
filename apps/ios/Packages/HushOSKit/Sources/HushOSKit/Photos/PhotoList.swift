@@ -42,7 +42,8 @@ struct ListedPhoto: Equatable {
  * picture until it is a file, the video until the picture is one. A row whose other one isn't here any more is let go of. None
  * where HushOS had the other half already. `noVideo`: a Live Photo that goes without one, since Photos holds none of it.
  *
- * `choice`: of its folder, as its run began (`Mirror.photosChoice`).
+ * `choice`: of its folder, as its run began (`Mirror.photosChoice`). `large`: of a large video, for as long as not every part of
+ * it is at the server.
  */
 struct WaitingBackup: Codable, Sendable {
     var upload: BackupUpload
@@ -54,8 +55,26 @@ struct WaitingBackup: Codable, Sendable {
     var other: String? = nil
     var noVideo: Bool? = nil
     var choice = 0
+    var large: LargeWaiting? = nil
 
     var sent: BackupSent? { etags.map { BackupSent(upload: upload, etags: $0) } }
+}
+
+/*
+ * What the phone keeps of a large video on its way (docs/photos-design.md 3.8). `parts`: the hash of each and the small picture,
+ * sealed (`LargeBackup`). The photo as it was read, so that it isn't read whole again to go on with it (`PhotoFinder.remember`).
+ * `etags`: of the parts that are at the server, from the first on. `wave`: how many after those were given to the system.
+ */
+struct LargeWaiting: Codable, Sendable {
+    let parts: Data
+    let id: String
+    let era: String
+    let mark: String?
+    let blanked: Bool
+    var etags: [String] = []
+    var wave = 0
+
+    var photo: PhotoRef { PhotoRef(id: id) }
 }
 
 /*

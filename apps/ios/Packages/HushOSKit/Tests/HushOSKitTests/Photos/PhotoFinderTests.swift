@@ -44,6 +44,7 @@ extension OnFakeDrive {
             try take(bytes.prefix(1))
             try take(bytes.dropFirst(1))
         }
+        func file(of photo: PhotoRef) async throws -> PhotoFile? { nil }
     }
 
     /* The feed's server, which hands back what the store was given as well. */
@@ -66,7 +67,7 @@ extension OnFakeDrive {
                 return
             }
             let upload = server.uploads.first { $0.value["versionId"] as? String == parts[1] }?.key ?? ""
-            let whole = server.stored.filter { $0.key.hasPrefix(upload + "/") }.sorted { $0.key < $1.key }.reduce(into: Data()) { $0 += $1.value }
+            let whole = server.stored.filter { $0.key.hasPrefix(upload + "/") }.sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }.reduce(into: Data()) { $0 += $1.value }
             let range = (request.value(forHTTPHeaderField: "Range") ?? "").dropFirst("bytes=".count).split(separator: "-").compactMap { Int($0) }
             guard range.count == 2, range[0] <= range[1], range[1] < whole.count else { client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse)); return }
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 206, httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)

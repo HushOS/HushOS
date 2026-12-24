@@ -30,7 +30,9 @@ public protocol BackupCarrier: Sendable {
     /* Where the parts of an upload are written before `carry`; the carrier's own from then on. */
     func directory(for uploadId: String) -> URL
     /*
-     * Sends the `part-N` in there, each to its address and to a fresh one where that expired.
+     * Sends the `part-N` in there, each to its address and to a fresh one where that expired: the parts `urls` names, which may be
+     * a few in the middle of a large video. `sent` then has the etags of just those, in order. Once it was told to forget them it
+     * may be given others of the same upload.
      *
      * `session`: the one they were sealed in, by its tag (`SharedKeychain.Session.tag`). A sign-out can fall between the last look
      * at it and this. So it is compared with the one signed in now in the very step that takes the upload, and with another there,
@@ -111,10 +113,16 @@ public struct BackupRan: Sendable {
  * iOS lets the app run for minutes and sends for hours: photos are sealed ahead, as many as the phone has room for, and handed to
  * the system (`BackupCarrier`). So a run may be stopped at any point. What the system has goes on, and the next run finishes it;
  * whatever else was begun is let go of there, and its photo found again.
+ *
+ * A large video goes after every other photo, one at a time and a wave of parts after another (`backupWave`), each read straight
+ * from the library: there is never a copy of it on the phone, nor more than one wave of it sealed. What is at the server of it
+ * stays there for the next run.
  */
 public actor BackupRun {
     private struct Stop: Error { let ends: BackupEnds }
     private struct NoRoom: Error {}
+    /* A photo came while a large video is sent, which goes on after it. */
+    private struct Newer: Error {}
 
     /* What goes up of one photo: its file, or both halves of a Live Photo, the picture first. */
     private struct Going {
@@ -143,6 +151,8 @@ public actor BackupRun {
     private let now: @Sendable () -> Date
     /* Between two looks at what the system has sent. */
     private let rest: @Sendable () async throws -> Void
+    /* How many parts of a large video are sealed at once: `backupWave`. */
+    private let waves: @Sendable (UInt64, UInt64) -> UInt64
     private var spot: BackupSpot { BackupSpot(place: place) }
     private var target: PhotoTarget { PhotoTarget(space: place.space, folder: place.folder, open: false) }
 
@@ -169,6 +179,8 @@ public actor BackupRun {
     /* The names an edit can't have, for as long as a turn goes on: those of all that go now under their own, of the edits so far, and once one is `named` all there are. */
     private var names: [String] = []
     private var named = false
+    /* Whether the large videos go now. */
+    private var larges = false
 
     /* At once: how many photos in a look and a batch, and how much of the phone those on their way may take; a larger video goes alone. */
     private static let atOnce = 50
@@ -183,10 +195,10 @@ public actor BackupRun {
         self.init(vault, library, to: place, phone: phone, carrier: carrier, key: nil, thumbnail: thumbnail) { try await Task.sleep(for: .seconds(5)) }
     }
     init(_ vault: Vault, _ library: any PhotoLibrary, to place: BackupPlace, phone: any BackupPhone, carrier: any BackupCarrier, key: Data?,
-         now: @escaping @Sendable () -> Date = { Date() }, thumbnail: @escaping @Sendable (URL, String, String?) async -> Data? = { _, _, _ in nil },
+         waves: @escaping @Sendable (UInt64, UInt64) -> UInt64 = { backupWave(free: $0, left: $1) }, now: @escaping @Sendable () -> Date = { Date() }, thumbnail: @escaping @Sendable (URL, String, String?) async -> Data? = { _, _, _ in nil },
          rest: @escaping @Sendable () async throws -> Void) {
         (self.vault, self.library, self.place, self.phone, self.carrier) = (vault, library, place, phone, carrier)
-        (self.key, self.now, self.thumbnail, self.rest) = (key, now, thumbnail, rest)
+        (self.key, self.waves, self.now, self.thumbnail, self.rest) = (key, waves, now, thumbnail, rest)
     }
 
     /* One run at a time in the app, whoever asked for it. */
@@ -230,11 +242,16 @@ public actor BackupRun {
             let all = try await photos().filter { seen.insert($0.photo).inserted }.sorted { ($0.modified ?? .distantPast) > ($1.modified ?? .distantPast) }
             let listed = Set(all.map(\.photo))
             for photo in stands.keys where !listed.contains(photo) { stand(photo, nil) }
+            for one in try await waiting() where isHere(one) && one.large.map({ !listed.contains($0.photo) }) == true { try await drop(one) }
+            larges = false
             if try await !step(all, newer, told) { continue }
             if try await !readAgain(all, newer, told) { continue }
             if try await !arrived(newer, told) { continue }
             // Once more: the second of a photo the library has twice is there by now, and what held the phone's room is gone.
-            if try await !step(standing([.waits, .noRoom], all), newer, told) { continue }
+            // The large videos go only now, those first that are partly there: the server keeps them for a week.
+            larges = true
+            let partly = Set(try await waiting().compactMap(\.large?.photo)), left = standing([.waits, .noRoom], all)
+            if try await !step(left.filter { partly.contains($0.photo) } + left.filter { !partly.contains($0.photo) }, newer, told) { continue }
             if try await !arrived(newer, told) { continue }
             // A look reads only so much. As long as one gets through a file, there may be another to do.
             var again = false
@@ -285,7 +302,10 @@ public actor BackupRun {
     /* False when new ones came. */
     private func step(_ some: [PickedPhoto], compareAll: Bool = false, _ newer: @Sendable () -> Bool, _ told: @Sendable ([PhotoRef: BackupStands?]) -> Void) async throws -> Bool {
         for from in stride(from: 0, to: some.count, by: Self.atOnce) {
-            try await turn(Array(some[from ..< min(from + Self.atOnce, some.count)]), compareAll)
+            do { try await turn(Array(some[from ..< min(from + Self.atOnce, some.count)]), compareAll, newer) } catch is Newer {
+                tell(told)
+                return false
+            }
             tell(told)
             if newer() { return false }
         }
@@ -335,14 +355,15 @@ public actor BackupRun {
         try Task.checkCancellation()
     }
 
-    private func turn(_ some: [PickedPhoto], _ compareAll: Bool) async throws {
+    private func turn(_ some: [PickedPhoto], _ compareAll: Bool, _ newer: @Sendable () -> Bool) async throws {
         try Task.checkCancellation()
         try held()
         (names, named) = ([], false)
         try await settle()
         let finder = try await finder(), list = try await list()
         // On its way already: sent again it would be there twice.
-        let waiting = Set(try await waiting().filter(isHere).map(\.print))
+        let rows = try await waiting().filter(isHere), waiting = Set(rows.filter { $0.large == nil }.map(\.print))
+        let begun = Dictionary(rows.compactMap { row in row.large.map { ($0.photo, row) } }) { first, _ in first }
         let files = some.flatMap(\.files)
         var back: [String: HeldPhoto] = [:]
         for photo in some {
@@ -350,7 +371,19 @@ public actor BackupRun {
             back[photo.photo.id] = its
             if !its.anyway { await remember(photo, its, finder) }
         }
-        let found = Dictionary(zip(files, try await finder.find(files, compareAll: compareAll))) { first, _ in first }
+        for photo in some {
+            guard let row = begun[photo.photo], let its = row.large else { continue }
+            if let fingerprint = await vault.largeFingerprint(row.upload) { await finder.remember(its, fingerprint, size: row.size) }
+        }
+        let found = Dictionary(zip(files, try await finder.find(files, compareAll: compareAll, inParts: Set(some.filter(Self.mayBeLarge).map(\.photo))))) { first, _ in first }
+        // Changed, gone, or there by now: nobody needs the rest of it.
+        for (photo, row) in begun {
+            switch found[photo] {
+            case .goes(let one) where list.keyed(one.fingerprint) != row.print: try await drop(row)
+            case .settled, .gone: try await drop(row)
+            default: break
+            }
+        }
         // Nobody answers there: the rest of the library would be read for nothing.
         let unheard = await finder.unheard
         var goes: [(photo: PickedPhoto, files: [PhotoGoing])] = []
@@ -373,10 +406,121 @@ public actor BackupRun {
             goes.append((photo, going))
         }
         if unheard { throw Stop(ends: .stopped(.later)) }
-        var left = try await paired(goes, finder)[...]
+        let all = try await paired(goes, finder)
         // Before any edit is named: it may go first.
-        names = left.filter { !$0.edited }.map(\.photo.name)
+        names = all.filter { !$0.edited }.map(\.photo.name)
+        var left = all.filter { !Self.isLarge($0) }[...]
         while !left.isEmpty { left = left.dropFirst(try await send(Array(left))) }
+        if !larges { return }
+        for one in all where Self.isLarge(one) { try await sendLarge(one, newer) }
+    }
+
+    /* A video that may be too large to be copied before it is sent, by what the library says of it. A picture is copied whatever its size, and so is a Live Photo's video, which is a few seconds long. */
+    private static func mayBeLarge(_ photo: PickedPhoto) -> Bool {
+        ItemKind.file(name: photo.name, mime: photo.mime) == .video && photo.video == nil && photo.size.map(backupIsLarge) != false
+    }
+    private static func isLarge(_ one: Going) -> Bool { mayBeLarge(one.photo) && backupIsLarge(size: one.size) }
+
+    /* One large video, from where an earlier run left off, or from its beginning. Whatever stops it, the parts that are there stay, unless the video itself changed. */
+    private func sendLarge(_ one: Going, _ newer: @Sendable () -> Bool) async throws {
+        let goes = one.files[0].goes, photo = one.photo.photo, print = try await list().keyed(goes.fingerprint)
+        try held()
+        try await agreed()
+        // Open to others only since this look: what counts as there was found by the other rule.
+        if audience.isEmpty == made?.open { throw Stop(ends: .stopped(.later)) }
+        func now() async throws -> WaitingBackup? { try await waiting().first { isHere($0) && $0.large?.photo == photo && $0.print == print } }
+        do {
+            if try await now() == nil, try await !beginLarge(one) { return }
+            while let row = try await now(), let its = row.large {
+                going[row.upload.id] = (goes, [goes.fingerprint])
+                try Task.checkCancellation()
+                try held()
+                if newer() { throw Newer() }
+                if its.wave == 0 {
+                    if try await !wave(row, its) { return }
+                } else {
+                    try await settle()
+                    if let left = try await now()?.large, left.wave > 0 { try await rest() }
+                }
+            }
+            // The folder may have been taken out meanwhile, in another vault too: its row isn't among those that wait any more.
+            if try await list().choice(of: target) != choice { try await agreed() }
+        } catch {
+            if error is CancellationError || Task.isCancelled || error is Stop || error is Newer || error is PhotosClosed || Vault.endsPhotoLook(error) || endsSession(error) { throw error }
+            guard error is SourceChanged || error is Vault.UploadOver || error is NoSuchPhoto else { return try miss() }
+            if let row = try await now() { try await drop(row) }
+            await made?.finder.forget(photo)
+            if error is NoSuchPhoto { stand(photo, nil) }
+        }
+    }
+
+    /* False if it doesn't go now, or went another way. */
+    private func beginLarge(_ one: Going) async throws -> Bool {
+        let goes = one.files[0].goes, photo = one.photo
+        // What was read of it was for an upload that was let go of: the next look reads its parts.
+        guard let parts = goes.parts else {
+            await made?.finder.forget(photo.photo)
+            return false
+        }
+        // Without a file nothing can be said of when and where it was taken, nor a small picture made of it: copied, as any other.
+        guard let file = try await library.file(of: photo.photo) else {
+            _ = try await send([one])
+            return false
+        }
+        guard waves(phone.room ?? .max, UInt64(parts.count / 32)) > 0 else {
+            stand(photo.photo, .noRoom)
+            return false
+        }
+        let name = try await self.name(of: one)
+        let sent = BackupFile(url: file.url, name: name, mime: photo.mime, thumbnail: await thumbnail(file.url, name, photo.mime), fingerprint: goes.fingerprint,
+                              modified: photo.modified, large: true)
+        let began = try await vault.beginBackup(in: place, audience: audience, [sent])
+        withExtendedLifetime(file) {}
+        switch began[0] {
+        case .stopped(let why):
+            if why == .tooLarge { stand(photo.photo, .tooLarge) }
+            if let why = Self.ending([why], of: 1) { throw Stop(ends: .stopped(why)) }
+            return false
+        case .ready(let begun):
+            let list = try await list()
+            var row = self.row(goes, begun, list, nil, photo)
+            do {
+                row.large = LargeWaiting(parts: try await vault.largeParts(of: begun, parts), id: photo.photo.id, era: goes.era, mark: goes.compared.list?.mark, blanked: goes.compared.list?.blanked ?? false)
+                try list.wait(row)
+            } catch {
+                try? await letGo(row)
+                throw error
+            }
+            return true
+        }
+    }
+
+    /* Seals the next parts of a large video and gives them to the system. False: there is no room for any, and those that are there stay. */
+    private func wave(_ row: WaitingBackup, _ its: LargeWaiting) async throws -> Bool {
+        let id = row.upload.id
+        // The last one's files, or those of one that was never handed over.
+        await carrier.forget(id)
+        let count = Int(waves(phone.room ?? .max, UInt64(row.upload.partCount - its.etags.count)))
+        if count == 0 {
+            stand(its.photo, .noRoom)
+            return false
+        }
+        do {
+            let urls = try await vault.sealLarge(row.upload, its, count, of: row.size, into: carrier.directory(for: id)) { [library] parts, each in
+                try await PhotoParts.read(its.photo, of: library, parts, size: row.size, each)
+            }
+            try held()
+            var row = row
+            row.large?.wave = count
+            // Before the system has them: what it says of this upload from here on is about these parts.
+            try await list().wait(row)
+            try await carrier.carry(id, in: row.upload.space, urls: urls, mobileData: phone.mobileData, for: vault.api.session.tag)
+        } catch {
+            await carrier.forget(id)
+            try? await list().wait(row)
+            throw error
+        }
+        return true
     }
 
     private static func held(_ its: HeldPhoto) -> BackupStands { its.unread ? .placeUnread(its.asks) : .placeInVideo(its.asks) }
@@ -474,12 +618,7 @@ public actor BackupRun {
             }
             try Task.checkCancellation()
             taken += 1
-            var name = one.photo.name
-            if one.edited {
-                if !named { (names, named) = (try await names + namesThere(), true) }
-                name = editedName(name: name, taken: names)
-                names.append(name)
-            }
+            let name = try await self.name(of: one)
             guard let its = try await copies(of: one, named: name, in: directory, as: "\(taken)", needs: needs) else { continue }
             bytes += one.size
             unsealed += sealed
@@ -492,6 +631,17 @@ public actor BackupRun {
         if audience.isEmpty == made?.open { throw Stop(ends: .stopped(.later)) }
         try await batch(copied)
         return taken
+    }
+
+    /* What it is called in HushOS. An edit's name is taken from then on, for as long as this turn goes on. */
+    private func name(of one: Going) async throws -> String {
+        var name = one.photo.name
+        if one.edited {
+            if !named { (names, named) = (try await names + namesThere(), true) }
+            name = editedName(name: name, taken: names)
+            names.append(name)
+        }
+        return name
     }
 
     /* What its parts take on the phone. */
@@ -633,7 +783,8 @@ public actor BackupRun {
     // MARK: What is on its way
 
     private func isHere(_ one: WaitingBackup) -> Bool { one.upload.space == place.space.lowercased() && one.upload.folder.lowercased() == place.folder.lowercased() }
-    private func sending() async throws -> [WaitingBackup] { try await waiting().filter { $0.etags == nil } }
+    /* But for the large videos: one of them may be on its way for days, and what it takes of the phone is gone from `room`. */
+    private func sending() async throws -> [WaitingBackup] { try await waiting().filter { $0.etags == nil && $0.large == nil } }
     /* What takes up room on the phone: sent, a photo's parts are gone from it. */
     private func ahead() async throws -> (Int, UInt64) {
         let some = try await sending()
@@ -661,7 +812,9 @@ public actor BackupRun {
             }
             // The other half of a Live Photo was let go of, for whatever reason, by this run or another.
             if let other = one.other, !rows.contains(where: { $0.upload.id == other }) { try await drop(one); continue }
-            if one.etags == nil {
+            if let large = one.large {
+                guard try await settle(&one, large, carried[one.upload.id]) else { continue }
+            } else if one.etags == nil {
                 switch carried[one.upload.id] {
                 case .going:
                     if isHere(one) { left += 1 }
@@ -689,6 +842,30 @@ public actor BackupRun {
         guard all || left == 0 || whole.count >= Self.atOnce || now().timeIntervalSince(since) >= 60 else { return }
         try await finish(whole)
         wholeSince = nil
+    }
+
+    /*
+     * Notes the wave the system has sent of a large video, or that it lost it: those parts are sealed anew. True once every part is
+     * there. Their etags and that there is no wave any more are written down as one: if the app is stopped before the system
+     * forgot them, they aren't taken for the next parts.
+     */
+    private func settle(_ one: inout WaitingBackup, _ its: LargeWaiting, _ carried: BackupCarried?) async throws -> Bool {
+        if its.wave == 0, carried == nil { return false }
+        var (its, lost) = (its, false)
+        switch carried {
+        case .going where its.wave > 0: return false
+        case .sent(let etags) where its.wave > 0 && etags.count == its.wave:
+            failed = 0
+            its.etags += etags
+        default: lost = its.wave > 0 && going[one.upload.id] != nil
+        }
+        its.wave = 0
+        let whole = its.etags.count == one.upload.partCount
+        (one.large, one.etags) = whole ? (nil, its.etags) : (its, nil)
+        try await list().wait(one)
+        await carrier.forget(one.upload.id)
+        if lost { try miss() }
+        return whole
     }
 
     /*
