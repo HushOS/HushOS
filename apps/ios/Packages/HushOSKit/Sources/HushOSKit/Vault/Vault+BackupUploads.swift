@@ -10,12 +10,13 @@ import HushOSCore
  * Every photo goes up as a new file. Nothing here can replace, move or delete one.
  */
 
-/* One photo to send. */
+/* One photo to send. `fingerprint`: what the caller found its bytes to be. With others it isn't sent (`BackupStop.again`). */
 struct BackupFile: Sendable {
     let url: URL
     let name: String
     let mime: String?
     var thumbnail: Data? = nil
+    var fingerprint: String? = nil
 }
 
 /*
@@ -43,7 +44,7 @@ enum BackupBegun: Sendable {
     /* Its bytes are sealed now (`sealBackup`), or it is let go of (`dropBackup`). The key is in memory alone. */
     struct Ready: Sendable {
         let upload: BackupUpload
-        /* The hash of the bytes its record speaks of; nil where they couldn't be read ahead. */
+        /* The hash its bytes have to have as they are sent; nil where nobody could read them ahead. */
         let fingerprint: String?
         fileprivate let file: BackupFile
         fileprivate let content: Content
@@ -132,6 +133,8 @@ extension Vault {
             guard let photo = read[at] else { continue }
             do {
                 sealed[at] = try await sealPhoto(files[at], photo, under: parent, keyEpoch: from.map { $0 + UInt64(at) } ?? 1, family: family)
+            } catch is SourceChanged {
+                begun[at] = .stopped(.again)
             } catch let error where !ErrorWords.isCancellation(error) && !endsSession(error) {
                 failure = error
             }
@@ -183,6 +186,7 @@ extension Vault {
     }
 
     private func sealPhoto(_ file: BackupFile, _ photo: PhotoSaid, under parent: Opened, keyEpoch: UInt64, family: Bool) async throws -> Sealing {
+        if let its = file.fingerprint, let read = photo.fingerprint, its != read { throw SourceChanged() }
         let space = parent.node.workspaceId
         let (node, version, object) = (try mint(.node, in: space), try mint(.version, in: space), try mint(.object, in: space))
         let facts = try PlainSource.file(file.url).facts()
@@ -200,7 +204,7 @@ extension Vault {
         input.merge(["node": wire, "versionId": version.id, "versionIdSeed": version.seed, "objectId": object.id, "objectIdSeed": object.seed,
                      "contentNonce": base64urlEncode(bytes: content.nonce), "contentSuite": Int(content.suite), "chunkCount": Int(layout.chunkCount),
                      "ciphertextSize": String(layout.ciphertextSize)]) { $1 }
-        return Sealing(nodeId: node.id, versionId: version.id, input: input, content: content, chunks: (layout.chunkCount, layout.chunkBytes), fingerprint: photo.fingerprint, kept: kept)
+        return Sealing(nodeId: node.id, versionId: version.id, input: input, content: content, chunks: (layout.chunkCount, layout.chunkBytes), fingerprint: file.fingerprint ?? photo.fingerprint, kept: kept)
     }
 
     private func waitingPlace(_ space: String, _ versionId: String) -> WaitingPlace { WaitingPlace(userId: session.userId, workspaceId: space, versionId: versionId) }
@@ -232,6 +236,7 @@ extension Vault {
      * lets go of the upload (`dropBackup`): also a photo that changed since it was begun (SourceChanged).
      */
     func sealBackup(_ photo: BackupBegun.Ready, into directory: URL) async throws -> BackupUpload {
+        try standing()
         var upload = photo.upload
         upload.urls = try await sealParts(of: photo.file.url, fingerprint: photo.fingerprint, as: photo.content, chunks: photo.chunks, thumbnail: photo.file.thumbnail,
                                           into: directory, uploadId: upload.id, urls: upload.urls)
@@ -251,42 +256,59 @@ extension Vault {
     }
 
     /*
-     * Makes files of these, all of one drive, and answers for each, in order. `audience`: as the person agreed to it now, which
-     * may be more than as they were begun. One whose folder changed its keys meanwhile is given new ones, by `attach-batch`, and
-     * no byte of it is sent again; that needs the folder as it is now, so the drive is brought up to date before. `keep`: takes
-     * the place of what the caller's list has of that upload before it is asked, since with no answer the file may be there.
+     * Makes files of these, all of one drive, and answers for each, in order, and at once (`ended`). `audience`: as the person
+     * agreed to it now, which may be more than as they were begun. Asked before every request that makes files of any, also one
+     * that is repeated: what it throws ends this, with nothing more asked for. One whose folder changed its keys meanwhile is
+     * given new ones, by `attach-batch`, and no byte of it is sent again; that needs the folder as it is now, so the drive is
+     * brought up to date before. `keep`: takes the place of what the caller's list has of that upload before it is asked, since
+     * with no answer the file may be there.
      *
      * What lands isn't filed here: the drive's own feed brings it, as it does on the person's other devices.
      */
-    func finishBackup(_ photos: [BackupSent], audience: [String], keep: @Sendable (BackupSent) async throws -> Void) async throws -> [BackupEnd] {
-        let digest = uploadAudienceDigest(audience: audience)
+    func finishBackup(_ photos: [BackupSent], audience: @Sendable () async throws -> [String], ended: @Sendable (BackupSent, BackupEnd) async throws -> Void = { _, _ in },
+                      keep: @Sendable (BackupSent) async throws -> Void) async throws -> [BackupEnd] {
+        func digest() async throws -> String {
+            do { return uploadAudienceDigest(audience: try await audience()) } catch { throw NotAgreed(why: error) }
+        }
         var ends: [BackupEnd] = []
         while ends.count < photos.count {
             let left = photos[ends.count...]
             let some = Array(left.prefix(Int(backupBatch(parts: left.map { UInt64($0.etags.count) }))))
             var came = try await finishSome(some, digest: digest)
             let held = some.indices.filter { if case .stopped(let refused) = came[$0] { refused.why == .newKeys } else { false } }
-            if !held.isEmpty { for (at, end) in zip(held, try await rekeySome(held.map { some[$0] }, digest: digest, keep: keep)) { came[at] = end } }
             // One the server didn't let go of stays with the caller: it is refused and let go of again the next time.
-            for at in some.indices {
-                if case .stopped(let refused) = came[at], !refused.kept, await !dropBackup(some[at].upload) { came[at] = .stopped(BackupRefused(why: refused.why, kept: true)) }
+            func settle(_ one: BackupSent, _ end: BackupEnd) async throws -> BackupEnd {
+                var end = end
+                if case .stopped(let refused) = end, !refused.kept, await !dropBackup(one.upload) { end = .stopped(BackupRefused(why: refused.why, kept: true)) }
+                try await ended(one, end)
+                return end
+            }
+            // The caller knows of those that are there before the next request is asked for.
+            for at in some.indices where !held.contains(at) { came[at] = try await settle(some[at], came[at]) }
+            if !held.isEmpty {
+                for (at, end) in zip(held, try await rekeySome(held.map { some[$0] }, digest: digest, keep: keep)) { came[at] = try await settle(some[at], end) }
             }
             ends += came
         }
         return ends
     }
 
-    private func finishSome(_ photos: [BackupSent], digest: String) async throws -> [BackupEnd] {
+    /* The caller doesn't let the photos become files any more. */
+    private struct NotAgreed: Error { let why: any Error }
+
+    private func finishSome(_ photos: [BackupSent], digest: () async throws -> String) async throws -> [BackupEnd] {
         let space = photos[0].upload.space
         do {
             let answers = try await writing {
                 _ = try await backupTarget(space)
                 return try await untilAnswered {
                     try await sendingIntoFamily(space)
-                    return try await api.completeUploads(workspaceId: space, audience: digest, uploads: photos.map { ($0.upload.id, $0.etags) })
+                    return try await api.completeUploads(workspaceId: space, audience: digest(), uploads: photos.map { ($0.upload.id, $0.etags) })
                 }
             }
             return zip(photos, answers).map { ended($0.upload, $1) { code, conflicted, _ in backupNotLanded(code: code, conflicted: conflicted) } }
+        } catch let stop as NotAgreed {
+            throw stop.why
         } catch {
             // Every byte is there, so none is given up for an answer that didn't come, or for a drive that can't be written to now.
             let why = try stopsAll(error)
@@ -314,7 +336,7 @@ extension Vault {
     }
 
     /* Of the photos the server holds for new keys: each as a new file in its folder as that is now, of the bytes that are there. */
-    private func rekeySome(_ photos: [BackupSent], digest: String, keep: @Sendable (BackupSent) async throws -> Void) async throws -> [BackupEnd] {
+    private func rekeySome(_ photos: [BackupSent], digest: () async throws -> String, keep: @Sendable (BackupSent) async throws -> Void) async throws -> [BackupEnd] {
         let space = photos[0].upload.space
         var ends: [BackupEnd?] = photos.map { _ in nil }
         var asked: [(at: Int, upload: BackupUpload)] = []
@@ -355,14 +377,15 @@ extension Vault {
                     }
                 }
                 if asked.isEmpty { return }
-                let request = try api.attachBatchRequest(workspaceId: space, audience: digest, uploads: zip(asked, attaches).map { ($0.upload.id, $1) })
                 let ids = asked.map(\.upload.id)
                 let answers = try await untilAnswered {
                     try await sendingIntoFamily(space)
-                    return try await api.attachUploads(request, ids)
+                    return try await api.attachUploads(api.attachBatchRequest(workspaceId: space, audience: digest(), uploads: zip(asked, attaches).map { ($0.upload.id, $1) }), ids)
                 }
                 for (one, answer) in zip(asked, answers) { ends[one.at] = ended(one.upload, answer) { backupNotRekeyed(code: $0, conflicted: $1, finishing: $2) } }
             }
+        } catch let stop as NotAgreed {
+            throw stop.why
         } catch {
             let why = try stopsAll(error)
             ends = ends.map { $0 ?? .stopped(BackupRefused(why: why, kept: why != .folderGone)) }

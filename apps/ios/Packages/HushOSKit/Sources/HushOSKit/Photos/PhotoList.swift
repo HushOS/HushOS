@@ -35,13 +35,15 @@ struct ListedPhoto: Equatable {
 /*
  * A photo the server holds room for. On the list from the moment it was begun, since nothing else knows of it, until it is a
  * file or is let go of. `print`: of its bytes, under this phone's key; it isn't sent again while it waits. `size`: what it takes
- * on the phone until it is sent. `etags`: once every byte is at the server.
+ * on the phone until it is sent. `etags`: once every byte is at the server. `left`: let go of, and the server hasn't said so
+ * yet. Nothing finishes it any more, whatever the person chooses since.
  */
 struct WaitingBackup: Codable, Sendable {
     var upload: BackupUpload
     let print: String
     let size: UInt64
     var etags: [String]? = nil
+    var left: Bool? = nil
 
     var sent: BackupSent? { etags.map { BackupSent(upload: upload, etags: $0) } }
 }
@@ -96,15 +98,15 @@ struct PhotoList {
     func waited(_ uploadId: String) throws { try mirror.photoWaited(uploadId, gate: gate) }
 
     /*
-     * The month's reading of every photo of a place whose library's marks prove little: when the last one ended, and how far one
-     * that has begun is.
+     * The month's reading of every photo of a library whose marks prove little (`source`), for one place: when the last one ended,
+     * and how far one that has begun is.
      */
-    func reading(at place: PhotoTarget) throws -> (ended: Date, upTo: String?)? {
-        guard let said = try mirror.photosReading(at: place)?.split(separator: " ", maxSplits: 1), let ended = said.first.flatMap({ Double($0) }) else { return nil }
+    func reading(at place: PhotoTarget, of source: String) throws -> (ended: Date, upTo: String?)? {
+        guard let said = try mirror.photosReading(at: place, of: source)?.split(separator: " ", maxSplits: 1), let ended = said.first.flatMap({ Double($0) }) else { return nil }
         return (Date(timeIntervalSince1970: ended), said.count > 1 ? String(said[1]) : nil)
     }
-    func keepReading(at place: PhotoTarget, ended: Date, upTo: String?) throws {
-        try mirror.putPhotosReading(["\(ended.timeIntervalSince1970)", upTo].compactMap(\.self).joined(separator: " "), at: place, gate: gate)
+    func keepReading(at place: PhotoTarget, of source: String, ended: Date, upTo: String?) throws {
+        try mirror.putPhotosReading(["\(ended.timeIntervalSince1970)", upTo].compactMap(\.self).joined(separator: " "), at: place, of: source, gate: gate)
     }
 
     /* A fingerprint as this phone keeps and compares it. */

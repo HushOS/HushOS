@@ -68,6 +68,7 @@ class BackupRunTest {
         val broken = HashSet<String>()
         var reads = 0
         override val era = "library-1"
+        override var source = "the phone"
         override var exact = true
         /* What it gives instead at its so-manieth opening, the first being 1. */
         var tears: (Int) -> Boolean = { false }
@@ -128,7 +129,7 @@ class BackupRunTest {
 
     private fun view(row: Pair<Int, String>) = JSONObject().put("kind", "backup").put("version", row.first).put("envelope", row.second).put("updatedAt", "")
     private var clock = 1_800_000_000_000L
-    private fun run(at: BackupPlace = place, newer: () -> Boolean = { false }, told: (Map<PhotoRef, BackupStands>) -> Unit = {}, check: () -> Unit = {}) =
+    private fun run(at: BackupPlace = place, newer: () -> Boolean = { false }, told: (Map<PhotoRef, BackupStands?>) -> Unit = {}, check: () -> Unit = {}) =
         BackupRun(vault, gallery, at, phone, now = { clock }).run({ gallery.listed() }, newer, told, check)!!
     private fun BackupRan.standing(where: BackupStands) = photos.filterValues { it == where }.keys.map { it.id }.toSet()
     /* The folder's files as another device of the account opens them, in the order they were begun. */
@@ -280,7 +281,9 @@ class BackupRunTest {
         gallery.take("new", "a new one", 4)
         val newThere = ArrayList<Boolean>()
         val run = BackupRun(vault, gallery, place, phone)
-        val ran = run.run({ gallery.listed() }, told = { stands ->
+        val stands = HashMap<PhotoRef, BackupStands?>()
+        val ran = run.run({ gallery.listed() }, told = {
+            stands += it
             if (stands.containsValue(BackupStands.COMPARES)) newThere += stands[PhotoRef("new")] == BackupStands.IN_HUSHOS
         })!!
         assertEquals(setOf("a", "b", "c", "new"), ran.standing(BackupStands.IN_HUSHOS))
@@ -432,7 +435,7 @@ class BackupRunTest {
         repeat(3) { list.breaks(server.node(broken).version!!.id) }
         onStore = { method -> if (method == "GET") 404 else null }
         var looks = 0
-        val ran = run(told = { if (++looks > 20) throw AssertionError("no end to it") })
+        val ran = run(newer = { if (++looks > 20) throw AssertionError("no end to it"); false })
         assertEquals(setOf("1"), ran.standing(BackupStands.COMPARES))
     }
 
@@ -476,13 +479,19 @@ class BackupRunTest {
         assertEquals("the one that is whole", 1, server.uploadsHeld.size)
     }
 
-    /* Fails if what a screen was told about the photos changes under it. */
+    /*
+     * Fails if a screen that follows what it is told ends up with another picture than the run, a photo deleted meanwhile among
+     * it, or if it is told of the whole library again after every fifty.
+     */
     @Test
-    fun whatWasToldStaysAsItWas() {
+    fun aScreenIsToldWhatChanged() {
         for (day in 1..60) gallery.take("$day", "photo $day", day)
-        val told = ArrayList<Map<PhotoRef, BackupStands>>()
-        run(told = { told += it })
-        assertEquals(50 to 60, told.first().size to told.last().size)
+        val told = ArrayList<Map<PhotoRef, BackupStands?>>()
+        val ran = run(newer = { gallery.photos.remove("60") != null }, told = { told += it })
+        val seen = HashMap<PhotoRef, BackupStands?>().also { all -> told.forEach(all::putAll) }
+        assertEquals(ran.photos, seen.filterValues { it != null })
+        assertEquals(59, ran.photos.size)
+        assertEquals("fifty, the one that is gone with the next, and the rest", listOf(50, 2, 9), told.map { it.size })
     }
 
     /*
@@ -514,5 +523,128 @@ class BackupRunTest {
         run()
         assertEquals("the edit is a file of its own", 61, server.children(camera).size)
         assertEquals(0, reads())
+        gallery.take("55", "ANOTHER1", 55)
+        gallery.broken += "55"
+        clock += 31L * 86_400_000
+        run()
+        gallery.broken.clear()
+        phone.charging = false
+        run()
+        assertEquals("one that couldn't be read then", 62, server.children(camera).size)
+    }
+
+    /* The person picked two folders, both for one in HushOS. Fails if one's month counts for the other, whose edits are never found then. */
+    @Test
+    fun eachPickedFolderHasItsMonth() {
+        gallery.exact = false
+        phone.charging = true
+        for (day in 1..3) gallery.take("$day", "photo $day", day)
+        fun reads(from: String): Int { gallery.source = from; return gallery.reads.let { before -> run(); gallery.reads - before } }
+        reads("one")
+        reads("two")
+        clock += 31L * 86_400_000
+        assertEquals(listOf(3, 3, 0, 0), listOf(reads("one"), reads("two"), reads("one"), reads("two")))
+    }
+
+    /* Photos wait at the server with every byte, more than one request takes. */
+    private fun many(how: String): Vault {
+        for (day in 1..60) gallery.take("$how $day", "photo $day, $how", day)
+        val first = HashSet<String>()
+        val inner = server.extraRoutes!!
+        server.extraRoutes = { method, path, query, body ->
+            if (path.last() == "complete-batch") first += body.getJSONArray("uploads").getJSONObject(0).getString("id")
+            inner(method, path, query, body)
+        }
+        server.refusesInBatch = { id -> if (id in server.uploadsHeld && id !in first) "unavailable" else null }
+        run()
+        server.extraRoutes = inner
+        server.refusesInBatch = { null }
+        return launched()
+    }
+
+    /*
+     * The person turns backup off on another screen while the server makes files of what waits. Fails if one more request goes out
+     * for the old folder: the next fifty, the same fifty once more because no answer came, or the ones that need new keys.
+     */
+    @Test
+    fun nothingBecomesAFileOnceBackupIsOff() {
+        for (how in listOf("answered", "no answer", "new keys")) {
+            assertEquals(BackupSaved.Saved, vault.backup.choose("Phone") { listOf(place) })
+            val other = many(how)
+            assertTrue("$how: ${vault.keptBackups().size}", vault.keptBackups().size > 50)
+            val before = server.children(camera).size
+            val asked = ArrayList<String>()
+            val inner = server.extraRoutes!!
+            server.extraRoutes = { method, path, query, body ->
+                if (path.last() in listOf("complete-batch", "attach-batch")) {
+                    asked += path.last()
+                    if (how == "new keys" && asked.size == 1) server.rekeyFolderAs(camera)
+                }
+                if (how == "no answer" && path.last() == "complete-batch") 503 to JSONObject().put("message", "Down.") else inner(method, path, query, body)
+            }
+            // As this run looks at the record next.
+            var turned = false
+            server.beforeAnswer = { method, path ->
+                if (method == "GET" && path.endsWith("documents/backup") && asked.isNotEmpty() && !turned) {
+                    turned = true
+                    assertEquals(BackupSaved.Saved, other.backup.choose("Phone") { emptyList() })
+                }
+            }
+            assertEquals(how, BackupEnds.NotChosen, run().ends)
+            server.beforeAnswer = null
+            server.extraRoutes = inner
+            assertEquals(how, listOf("complete-batch"), asked)
+            assertEquals(how, if (how == "answered") 50 else 0, server.children(camera).size - before)
+            assertEquals(how, emptySet<String>() to emptyList<BackupSent>(), server.uploadsHeld to vault.keptBackups())
+            assertEquals("$how: turned on again by nobody", emptyList<BackupPlace>(), other.backup.places())
+            gallery.photos.clear()
+            vault = launched()
+        }
+    }
+
+    /*
+     * The person chose another folder, nobody answered as the photo was let go of, and the phone's disk was full. Then the first
+     * folder again. Fails if the photo turns up there all the same: it may be deleted from the phone by now.
+     */
+    @Test
+    fun whatWasLetGoOfIsNeverFinished() {
+        gallery.take("1", "a photo", 1)
+        val inner = server.extraRoutes!!
+        server.extraRoutes = { method, path, query, body -> if (path.last() == "complete-batch") 503 to JSONObject().put("message", "Down.") else inner(method, path, query, body) }
+        run()
+        gallery.photos.clear()
+        val other = BackupPlace(server.workspace, server.folder(server.root, "Other"))
+        vault.listChildren(server.root)
+        assertEquals(BackupSaved.Saved, vault.backup.choose("Phone") { listOf(other) })
+        server.extraRoutes = { method, path, query, body -> if (path.last() == "abort") 503 to JSONObject().put("message", "Down.") else inner(method, path, query, body) }
+        val rename = Reservations.rename
+        Reservations.rename = { _, _ -> false }
+        try { run(other) } finally { Reservations.rename = rename }
+        // Closed, the app knows what is on its disk.
+        Reservations.forgetHeld()
+        vault = launched()
+        assertEquals(1, server.uploadsHeld.size)
+        assertEquals(BackupSaved.Saved, vault.backup.choose("Phone") { listOf(place) })
+        assertEquals(BackupEnds.Through, run().ends)
+        server.extraRoutes = inner
+        vault = launched()
+        run()
+        assertEquals(0 to 0, server.children(camera).size to server.uploadsHeld.size)
+    }
+
+    /* The copy is changed after it was compared and before it is begun. Fails if those bytes go up, and the photo counts as backed up. */
+    @Test
+    fun aCopyThatChangedIsNotSent() {
+        gallery.take("1", "a photo", 1)
+        val inner = server.extraRoutes!!
+        server.extraRoutes = { method, path, query, body ->
+            if (path.takeLast(2) == listOf("documents", "backup"))
+                app.cacheDir.listFiles().orEmpty().filter { it.name.startsWith("copy-") }.forEach { copies -> copies.listFiles().orEmpty().forEach { it.writeText("b photo") } }
+            inner(method, path, query, body)
+        }
+        assertEquals(setOf("1"), run().standing(BackupStands.WAITS))
+        assertEquals(0, server.begins.size)
+        server.extraRoutes = inner
+        assertEquals(setOf("1"), run().standing(BackupStands.IN_HUSHOS))
     }
 }

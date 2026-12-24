@@ -1,5 +1,6 @@
 package com.hushos.app.data.vault
 
+import android.database.sqlite.SQLiteException
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.UploadSaid
 import com.hushos.app.data.drive.IdField
@@ -62,24 +63,25 @@ import org.json.JSONObject
  * Every photo goes up as a new file. Nothing here can replace, move or delete one.
  */
 
-/* One photo to send. `fingerprint`: what the caller found its bytes to be, for when they can't be read once more here. */
+/* One photo to send. `fingerprint`: what the caller found its bytes to be. With others it isn't sent (`BackupStop.AGAIN`). */
 internal class BackupFile(val plain: Plain, val name: String, val mime: String?, val thumbnail: ByteArray? = null, val fingerprint: String? = null)
 
 /*
  * A photo whose bytes are all at the server: what finishes it, also on another day. `print`: its fingerprint as the phone's list
  * keeps it, or a photo that waits would be sent a second time. `sealed`: its own key and its name, which only this account opens
  * (`waitingPhotoSeal`): what makes a file of the same bytes if the folder's keys change while it waits. `seed`: of `copy`'s id,
- * once it was given new keys, so that a second try is for the same file.
+ * once it was given new keys, so that a second try is for the same file. `left`: let go of, and the server hasn't said so yet.
+ * Nothing finishes it any more, whatever the person chooses since.
  */
 internal data class BackupSent(val uploadId: String, val space: String, val folder: String, val copy: Copy, val etags: List<String>, val print: String?,
-                               val sealed: String, val seed: String? = null) {
+                               val sealed: String, val seed: String? = null, val left: Boolean = false) {
     fun record(): JSONObject = JSONObject().put("upload", uploadId).put("space", space).put("folder", folder).put("node", copy.id).put("version", copy.versionId)
-        .put("etags", JSONArray(etags)).put("print", print).put("sealed", sealed).put("seed", seed)
+        .put("etags", JSONArray(etags)).put("print", print).put("sealed", sealed).put("seed", seed).put("left", if (left) true else null)
 
     companion object {
         fun from(record: JSONObject) = BackupSent(record.getString("upload"), record.getString("space"), record.getString("folder"),
             Copy(record.getString("node"), record.getString("version")), record.getJSONArray("etags").let { all -> List(all.length(), all::getString) },
-            if (record.has("print")) record.getString("print") else null, record.getString("sealed"), if (record.has("seed")) record.getString("seed") else null)
+            if (record.has("print")) record.getString("print") else null, record.getString("sealed"), if (record.has("seed")) record.getString("seed") else null, record.optBoolean("left"))
     }
 }
 
@@ -88,7 +90,7 @@ internal sealed interface BackupBegun {
     class Ready internal constructor(
         internal val file: BackupFile, internal val space: String, internal val folder: String, internal val copy: Copy, internal val upload: UploadBegun,
         internal val content: Content, internal val layout: ContentLayout,
-        /* The hash of its bytes; null where nobody could read them ahead. */
+        /* The hash its bytes have to have as they are sent; null where nobody could read them ahead. */
         val fingerprint: String?,
         internal val sealed: String,
     ) : BackupBegun
@@ -145,7 +147,9 @@ private fun Vault.beginSome(some: List<BackupFile>, parent: Opened, family: Bool
         val from = if (ws == this.workspaceId.lowercase()) null else api.allocateEpochs(ws, some.size)
         var failure: Exception? = null
         some.forEachIndexed { at, file ->
-            if (begun[at] == null) try { sealed[at] = sealPhoto(file, parent, from?.plus(at.toULong()) ?: Vault.OWN_DRIVE_EPOCH, family) } catch (error: Exception) {
+            if (begun[at] == null) try { sealed[at] = sealPhoto(file, parent, from?.plus(at.toULong()) ?: Vault.OWN_DRIVE_EPOCH, family) } catch (_: SourceChanged) {
+                begun[at] = BackupBegun.Stopped(BackupStop.AGAIN)
+            } catch (error: Exception) {
                 error.rethrowIfCancelled()
                 if (error is NotAuthenticated || error is SessionEnded) throw error
                 failure = error
@@ -213,6 +217,7 @@ private fun Vault.sealPhoto(file: BackupFile, parent: Opened, keyEpoch: ULong, f
     val ws = parent.node.workspaceId
     val (node, version, stored) = listOf(IdField.NODE, IdField.VERSION, IdField.OBJECT).map { it.mint(ws) }
     val photo = photoRead(file.plain, file.name, file.mime)
+    if (file.fingerprint != null && photo.fingerprint != null && photo.fingerprint != file.fingerprint) throw SourceChanged()
     val size = file.plain.size.toULong()
     val content = Content(ws, stored.id, contentSuite(), randomBytes(32u), randomBytes(16u), size, (file.thumbnail?.size ?: 0).toUInt())
     val whole = WaitingPhoto(content, newFileMetadata(file.name, file.mime, size, Instant.ofEpochMilli(file.plain.modified).toString(),
@@ -222,7 +227,7 @@ private fun Vault.sealPhoto(file: BackupFile, parent: Opened, keyEpoch: ULong, f
     body.putId(version).putId(stored).put("contentNonce", base64urlEncode(content.nonce))
         .put("contentSuite", content.suite.toInt()).put("chunkCount", layout.chunkCount.toLong()).put("ciphertextSize", layout.ciphertextSize.toString())
         .getJSONObject("node").put("existing", false)
-    return Sealing(parent.id.lowercase(), node.id, version.id, body, content, layout, photo.fingerprint ?: file.fingerprint, kept)
+    return Sealing(parent.id.lowercase(), node.id, version.id, body, content, layout, file.fingerprint ?: photo.fingerprint, kept)
 }
 
 private fun Vault.waitingPlace(ws: String, versionId: String) = WaitingPlace(api.session.userId, ws, versionId)
@@ -269,17 +274,21 @@ internal fun Vault.sendBackup(photo: BackupBegun.Ready, before: () -> Unit = {},
 
 private fun Vault.waitingPhotos() = PhotoList(context, mirror, api.session.userId)
 
-/* The photos whose bytes are all at the server, of every folder and every run before. */
-internal fun Vault.keptBackups(): List<BackupSent> = waitingPhotos().waiting()
+/* The photos whose bytes are all at the server, of every folder and every run before; and those of them that are only to be let go of. */
+internal fun Vault.keptBackups(): List<BackupSent> = waitingPhotos().waiting().filterNot { it.left }
+internal fun Vault.leftBackups(): List<BackupSent> = waitingPhotos().waiting().filter { it.left }
 
 /* Whether the server let go of it. Without `ask` it is only left on the record of uploads to let go of, for the next start to ask. */
 internal fun Vault.dropBackup(photo: BackupBegun.Ready, ask: Boolean = true): Boolean = letGo(photo.upload.uploadId, photo.space, photo.copy, ask)
 /*
- * One that was kept, for good: the person chose another folder, or it goes from its beginning. It is back on the record of uploads
- * to let go of before it leaves the photos' list, so that the next start asks again when no answer came to this. Where the disk
- * refuses that, it stays on the list until an answer comes.
+ * One that was kept, for good: the person chose another folder, or it goes from its beginning. Its row says so before anything
+ * else is done, so nothing finishes it from here on, also after the app was stopped. It is back on the record of uploads to let
+ * go of before it leaves the photos' list, so that the next start asks again when no answer came to this. Where the disk refuses
+ * that, it stays on the list, as one that is only to be let go of (`leftBackups`). Asked for whatever `ask` says where neither
+ * could be written down.
  */
 internal fun Vault.dropBackup(photo: BackupSent, ask: Boolean = true): Boolean {
+    val noted = try { waitingPhotos().wait(photo.copy(left = true)); true } catch (_: SQLiteException) { false }
     val back = try {
         val now = Reservations.now()
         Reservations.reserved(context, photo.uploadId, photo.space, "", now, now + KEPT_MS, ledgerGeneration)
@@ -289,7 +298,7 @@ internal fun Vault.dropBackup(photo: BackupSent, ask: Boolean = true): Boolean {
     } catch (_: IOException) {
         false
     }
-    val gone = letGo(photo.uploadId, photo.space, photo.copy, ask)
+    val gone = letGo(photo.uploadId, photo.space, photo.copy, ask || !noted && !back)
     if (gone || back) waitingPhotos().waited(photo.uploadId)
     return gone
 }
@@ -308,30 +317,40 @@ private fun Vault.letGo(uploadId: String, ws: String, copy: Copy, ask: Boolean):
 }
 
 /*
- * Makes files of these, all of one drive, and answers for each, in order. `audience`: as the person agreed to it now, which may
- * be more than as they were begun. One whose folder changed its keys meanwhile is given new ones, by `attach-batch`, and no byte of
- * it is sent again; that needs the folder as it is now, so the drive is brought up to date before. One that waits stays on the phone's list, whatever ends this halfway; the others go from it.
+ * Makes files of these, all of one drive, and answers for each, in order, and at once (`ended`). `audience`: as the person agreed
+ * to it now, which may be more than as they were begun. Asked before every request that makes files of any, also one that is
+ * repeated: what it throws ends this, with nothing more asked for. One whose folder changed its keys meanwhile is given new ones,
+ * by `attach-batch`, and no byte of it is sent again; that needs the folder as it is now, so the drive is brought up to date
+ * before. One that waits stays on the phone's list, whatever ends this halfway; the others go from it.
  *
  * What lands isn't filed here: the drive's own feed brings it, as it does on the person's other devices.
  */
-internal fun Vault.finishBackup(photos: List<BackupSent>, audience: List<String>): List<BackupEnd> {
-    val digest = uploadAudienceDigest(audience)
+internal fun Vault.finishBackup(photos: List<BackupSent>, audience: () -> List<String>, ended: (BackupSent, BackupEnd) -> Unit = { _, _ -> }): List<BackupEnd> {
+    fun digest() = uploadAudienceDigest(try { audience() } catch (error: Exception) { throw NotAgreed(error) })
     val list = waitingPhotos()
     val ends = ArrayList<BackupEnd>()
     while (ends.size < photos.size) {
         val left = photos.subList(ends.size, photos.size)
         val some = left.take(backupBatch(left.map { it.etags.size.toULong() }).toInt())
-        val came = finishSome(some, digest).toMutableList()
+        val came = finishSome(some, ::digest).toMutableList()
         val held = some.indices.filter { at -> came[at].let { it is BackupEnd.Stopped && it.refused.why == BackupStop.NEW_KEYS } }
-        if (held.isNotEmpty()) held.zip(rekeySome(held.map(some::get), digest, list)) { at, end -> came[at] = end }
-        some.zip(came) { photo, end -> if (end is BackupEnd.Landed) list.waited(photo.uploadId) else if (end is BackupEnd.Stopped && !end.refused.kept) dropBackup(photo) }
+        fun settle(at: Int) = came[at].let { end ->
+            if (end is BackupEnd.Landed) list.waited(some[at].uploadId) else if (end is BackupEnd.Stopped && !end.refused.kept) dropBackup(some[at])
+            ended(some[at], end)
+        }
+        // Those that are there are off the list before the next request is asked for.
+        for (at in some.indices) if (at !in held) settle(at)
+        if (held.isNotEmpty()) held.zip(rekeySome(held.map(some::get), ::digest, list)) { at, end -> came[at] = end; settle(at) }
         ends += came
     }
     return ends
 }
 
+/* The caller doesn't let the photos become files any more. */
+private class NotAgreed(val why: Exception) : Exception(why)
+
 /* Of the photos the server holds for new keys: each as a new file in its folder as that is now, of the bytes that are there. */
-private fun Vault.rekeySome(photos: List<BackupSent>, digest: String, list: PhotoList): List<BackupEnd> {
+private fun Vault.rekeySome(photos: List<BackupSent>, digest: () -> String, list: PhotoList): List<BackupEnd> {
     val ends = arrayOfNulls<BackupEnd>(photos.size)
     val ws = photos.first().space
     val asked = ArrayList<Pair<Int, BackupSent>>()
@@ -364,9 +383,11 @@ private fun Vault.rekeySome(photos: List<BackupSent>, digest: String, list: Phot
                 }
             }
             if (asked.isEmpty()) return@writing
-            val answers = untilAnswered { api.attachUploads(ws, digest, asked.zip(attaches) { (_, photo), body -> photo.uploadId to body }) }
+            val answers = untilAnswered { api.attachUploads(ws, digest(), asked.zip(attaches) { (_, photo), body -> photo.uploadId to body }) }
             asked.zip(answers) { (at, photo), answer -> ends[at] = ended(photo, answer) { backupNotRekeyed(it.code, it.conflicted, it.finishing) } }
         }
+    } catch (stop: NotAgreed) {
+        throw stop.why
     } catch (error: Exception) {
         val why = stopsAll(error)
         for (at in ends.indices) if (ends[at] == null) ends[at] = BackupEnd.Stopped(BackupRefused(why, kept = why != BackupStop.FOLDER_GONE))
@@ -383,13 +404,15 @@ private fun ended(photo: BackupSent, answer: UploadSaid, refused: (UploadSaid.Re
     else -> BackupEnd.Stopped(BackupRefused(BackupStop.LATER, true))
 }
 
-private fun Vault.finishSome(photos: List<BackupSent>, digest: String): List<BackupEnd> = try {
+private fun Vault.finishSome(photos: List<BackupSent>, digest: () -> String): List<BackupEnd> = try {
     val ws = photos.first().space
     val answers = writing {
         backupTarget(ws)
-        untilAnswered { api.completeUploads(ws, digest, photos.map { UploadToFinish(it.uploadId, it.parts()) }) }
+        untilAnswered { api.completeUploads(ws, digest(), photos.map { UploadToFinish(it.uploadId, it.parts()) }) }
     }
     photos.zip(answers) { photo, answer -> ended(photo, answer) { backupNotLanded(it.code, it.conflicted) } }
+} catch (stop: NotAgreed) {
+    throw stop.why
 } catch (error: Exception) {
     // Every byte is there, so none is given up for an answer that didn't come, or for a drive that can't be written to now.
     val why = stopsAll(error)

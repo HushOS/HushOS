@@ -20,6 +20,7 @@ extension OnFakeDrive {
         var bytes: [String: String] = [:]
         var marks: [String: String] = [:]
         var era = "library-1"
+        var source: String { "the phone" }
         var exact = true
         var shows = true
         var reads = 0

@@ -17,17 +17,16 @@ import com.hushos.app.data.vault.beginBackup
 import com.hushos.app.data.vault.dropBackup
 import com.hushos.app.data.vault.finishBackup
 import com.hushos.app.data.vault.keptBackups
+import com.hushos.app.data.vault.leftBackups
 import com.hushos.app.data.vault.sendBackup
 import com.hushos.core.BackupHold
 import com.hushos.core.BackupNow
 import com.hushos.core.BackupPlace
 import com.hushos.core.BackupStop
 import com.hushos.core.backupHeld
-import com.hushos.core.base64urlEncode
 import com.hushos.core.photoReadAgain
 import java.io.File
 import java.io.IOException
-import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.locks.ReentrantLock
 
@@ -92,7 +91,9 @@ class BackupRun internal constructor(
     private var audience = emptyList<String>()
     private var restartedBy: String? = null
     private var finder: Pair<Boolean, PhotoFinder>? = null
-    private var stands = LinkedHashMap<PhotoRef, BackupStands>()
+    private val stands = LinkedHashMap<PhotoRef, BackupStands>()
+    /* Of `stands`, what nobody was told yet; null for a photo that is gone. */
+    private var untold = HashMap<PhotoRef, BackupStands?>()
     /* Sent by this run and not finished yet, by upload: the list hears of these as they land. Of another run's, the next look does. */
     private val going = HashMap<String, PhotoFound.Goes>()
     /* Missed one after another, by the photo or the store. */
@@ -102,10 +103,10 @@ class BackupRun internal constructor(
 
     /*
      * `photos`: those of the phone, read anew at each round. `newer`: whether some came since; the round begins again then, for
-     * they go before the old ones. `told`: where each stands, after every step. `check`: throws to stop. Null while another run
-     * goes on.
+     * they go before the old ones. `told`: after every step, where those stand now that stood elsewhere before; null for a photo
+     * that is gone from the phone. `check`: throws to stop. Null while another run goes on.
      */
-    fun run(photos: () -> List<PickedPhoto>, newer: () -> Boolean = { false }, told: (Map<PhotoRef, BackupStands>) -> Unit = {}, check: () -> Unit = {}): BackupRan? {
+    fun run(photos: () -> List<PickedPhoto>, newer: () -> Boolean = { false }, told: (Map<PhotoRef, BackupStands?>) -> Unit = {}, check: () -> Unit = {}): BackupRan? {
         if (!ONE.tryLock()) return null
         try {
             failed = 0
@@ -121,24 +122,26 @@ class BackupRun internal constructor(
             } catch (_: PhotoPlaceClosed) {
                 BackupEnds.Stopped(BackupStop.FOLDER_GONE)
             }
-            told(stands.toMap())
+            tell(told)
             return BackupRan(ends, stands.toMap(), restartedBy)
         } finally {
             ONE.unlock()
         }
     }
 
-    private fun through(photos: () -> List<PickedPhoto>, newer: () -> Boolean, told: (Map<PhotoRef, BackupStands>) -> Unit, check: () -> Unit) {
+    private fun through(photos: () -> List<PickedPhoto>, newer: () -> Boolean, told: (Map<PhotoRef, BackupStands?>) -> Unit, check: () -> Unit) {
         held()
+        vault.leftBackups().forEach(::letGo)
         agreed()
         // Those of an earlier run first: their bytes are there, and they hold room.
         finish()
         finder().recheck(check = check)
         while (true) {
             val all = photos().sortedByDescending { it.modified ?: Long.MIN_VALUE }
-            stands.keys.retainAll(all.mapTo(HashSet()) { it.photo })
+            val listed = all.mapTo(HashSet()) { it.photo }
+            for (photo in stands.keys.filter { it !in listed }) stand(photo, null)
             /* False when new ones came. */
-            fun step(some: List<PickedPhoto>, compareAll: Boolean = false): Boolean = some.chunked(AT_ONCE).all { turn(it, compareAll, check); told(stands.toMap()); !newer() }
+            fun step(some: List<PickedPhoto>, compareAll: Boolean = false): Boolean = some.chunked(AT_ONCE).all { turn(it, compareAll, check); tell(told); !newer() }
             fun standing(where: BackupStands) = all.filter { stands[it.photo] == where }
             if (!step(all)) continue
             if (!readAgain(all) { step(it, compareAll = true) }) continue
@@ -157,22 +160,29 @@ class BackupRun internal constructor(
         }
     }
 
+    private fun stand(photo: PhotoRef, now: BackupStands?) {
+        if (now == null) { if (stands.remove(photo) != null) untold[photo] = null } else if (stands.put(photo, now) != now) untold[photo] = now
+    }
+    private fun tell(told: (Map<PhotoRef, BackupStands?>) -> Unit) {
+        if (untold.isNotEmpty()) untold.also { untold = HashMap() }.let(told)
+    }
+
     /*
      * Every photo is read again once a month, while the phone charges, where an edit can keep the mark (a picked folder's size and
      * date). It goes on where the last run left off. False when new ones came.
      */
     private fun readAgain(all: List<PickedPhoto>, step: (List<PickedPhoto>) -> Boolean): Boolean {
         if (library.exact) return true
-        val (ended, upTo) = list.reading(target) ?: return true.also { list.keepReading(target, now(), null) }
+        val (ended, upTo) = list.reading(target, library.source) ?: return true.also { list.keepReading(target, library.source, now(), null) }
         if (upTo == null && now() - ended < MONTH_MS) return true
         fun name(one: PickedPhoto) = "${one.photo.id} ${one.photo.role}"
         for (some in all.filter { upTo == null || name(it) > upTo }.sortedBy(::name).chunked(AT_ONCE)) {
             if (!phone.charging) return true
             val more = step(some)
-            list.keepReading(target, ended, name(some.last()))
+            list.keepReading(target, library.source, ended, name(some.last()))
             if (!more) return false
         }
-        list.keepReading(target, now(), null)
+        list.keepReading(target, library.source, now(), null)
         return true
     }
 
@@ -183,14 +193,14 @@ class BackupRun internal constructor(
         // On its way already, and waiting there: sent again it would be there twice.
         val waiting = vault.keptBackups().filter(::here).mapTo(HashSet()) { it.print }
         for (found in finder.find(some.map { it.photo }, compareAll, check)) when (found) {
-            is PhotoFound.Settled -> stands[found.photo] = BackupStands.IN_HUSHOS
-            is PhotoFound.Hidden -> stands[found.photo] = BackupStands.HIDDEN
-            is PhotoFound.Waits -> stands[found.photo] = BackupStands.WAITS
-            is PhotoFound.Compares -> stands[found.photo] = BackupStands.COMPARES
-            is PhotoFound.MayBeThere -> stands[found.photo] = BackupStands.MAY_BE_THERE
-            is PhotoFound.Gone -> stands -= found.photo
+            is PhotoFound.Settled -> stand(found.photo, BackupStands.IN_HUSHOS)
+            is PhotoFound.Hidden -> stand(found.photo, BackupStands.HIDDEN)
+            is PhotoFound.Waits -> stand(found.photo, BackupStands.WAITS)
+            is PhotoFound.Compares -> stand(found.photo, BackupStands.COMPARES)
+            is PhotoFound.MayBeThere -> stand(found.photo, BackupStands.MAY_BE_THERE)
+            is PhotoFound.Gone -> stand(found.photo, null)
             is PhotoFound.Goes -> {
-                stands[found.photo] = BackupStands.WAITS
+                stand(found.photo, BackupStands.WAITS)
                 if (list.keyed(found.fingerprint) !in waiting) goes += found
             }
         }
@@ -214,7 +224,7 @@ class BackupRun internal constructor(
                 if (files.isNotEmpty() && bytes + one.size > COPIES) break
                 check()
                 taken++
-                copied(photo, one.fingerprint, File(directory, "$taken"), check)?.let { file ->
+                copied(photo, File(directory, "$taken"), check)?.let { file ->
                     bytes += one.size
                     files += one to BackupFile(Plain.OnDisk(file), photo.name, photo.mime, vault.makeThumbnail(file, photo.name, photo.mime), one.fingerprint)
                 }
@@ -242,7 +252,7 @@ class BackupRun internal constructor(
                 files.drop(asked).zip(some) { (goes, _), begun ->
                     when (begun) {
                         is BackupBegun.Ready -> ready += goes to begun
-                        is BackupBegun.Stopped -> whys += begun.why.also { if (it == BackupStop.TOO_LARGE) stands[goes.photo] = BackupStands.TOO_LARGE }
+                        is BackupBegun.Stopped -> whys += begun.why.also { if (it == BackupStop.TOO_LARGE) stand(goes.photo, BackupStands.TOO_LARGE) }
                     }
                 }
                 asked += some.size
@@ -294,14 +304,12 @@ class BackupRun internal constructor(
             for (one in elsewhere) if (one.space to one.folder !in chosen) letGo(one)
         }
         if (here.isEmpty()) return
-        agreed()
-        val ends = vault.finishBackup(here, audience)
         val whys = ArrayList<BackupStop>()
-        here.zip(ends) { one, end ->
+        vault.finishBackup(here, { agreed(); audience }) { one, end ->
             when (end) {
                 is BackupEnd.Landed -> {
                     // Stopped before this, the next run finds the photo in HushOS by its fingerprint.
-                    going.remove(one.uploadId)?.let { finder().landed(it, end.copy); stands[it.photo] = BackupStands.IN_HUSHOS }
+                    going.remove(one.uploadId)?.let { finder().landed(it, end.copy); stand(it.photo, BackupStands.IN_HUSHOS) }
                 }
                 is BackupEnd.Stopped -> {
                     whys += end.refused.why
@@ -350,23 +358,21 @@ class BackupRun internal constructor(
 
     /*
      * The photo's bytes in one place, since its record says what they are before the first is sent. Null for one that can't be had
-     * now, or whose bytes aren't those that were compared (`fingerprint`): it changed since, perhaps under this very reading, and
-     * the next look reads it anew.
+     * now. Whether they are those that were compared is asked as it is begun, and as it is sealed.
      */
-    private fun copied(photo: PickedPhoto, fingerprint: String, to: File, check: () -> Unit): File? = try {
-        val hash = MessageDigest.getInstance("SHA-256")
+    private fun copied(photo: PickedPhoto, to: File, check: () -> Unit): File? = try {
         library.open(photo.photo).use { from ->
             to.outputStream().use { into ->
                 val piece = ByteArray(1 shl 20)
-                while (true) { check(); val read = from.read(piece); if (read < 0) break; into.write(piece, 0, read); hash.update(piece, 0, read) }
+                while (true) { check(); val read = from.read(piece); if (read < 0) break; into.write(piece, 0, read) }
             }
         }
         photo.modified?.let(to::setLastModified)
-        if (base64urlEncode(hash.digest()) == fingerprint) to else null.also { to.delete() }
+        to
     } catch (closed: PhotosClosed) {
         throw closed
     } catch (_: NoSuchPhoto) {
-        stands -= photo.photo
+        stand(photo.photo, null)
         null
     } catch (_: IOException) {
         to.delete()

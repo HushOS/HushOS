@@ -18,6 +18,8 @@ public struct PhotoRef: Hashable, Sendable {
 public protocol PhotoLibrary: Sendable {
     /* Which library this is, and since when its marks count: another value and no mark kept from before means anything. */
     var era: String { get async }
+    /* Which of the libraries with that `era` it is, where there may be several. No name of anything. */
+    var source: String { get async }
     /* Every change moves the mark. */
     var exact: Bool { get async }
     /* Whether the phone shows photos with their place now. */

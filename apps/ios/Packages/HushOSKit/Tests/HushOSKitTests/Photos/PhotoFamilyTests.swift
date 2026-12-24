@@ -12,6 +12,7 @@ extension OnFakeDrive {
     private struct Phone: PhotoLibrary {
         var text = "a photo"
         let era = "library-1"
+        let source = "the phone"
         let exact = true
         func whole() -> Bool { true }
         func mark(of photo: PhotoRef) -> String? { "7" }

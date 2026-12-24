@@ -242,9 +242,9 @@ final class Mirror: AccountDatabase {
     }
 
     /* How far the month's reading of a place's photos is, as `PhotoList` puts it. */
-    func photosReading(at place: PhotoTarget) throws -> String? { try photoState("reading \(place.space) \(place.folder)") }
-    func putPhotosReading(_ value: String, at place: PhotoTarget, gate: FamilyCopyGate) throws {
-        try keepingPhotos(gate) { says("reading \(place.space) \(place.folder)", value) }
+    func photosReading(at place: PhotoTarget, of source: String) throws -> String? { try photoState("reading \(place.space) \(place.folder) \(source)") }
+    func putPhotosReading(_ value: String, at place: PhotoTarget, of source: String, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) { says("reading \(place.space) \(place.folder) \(source)", value) }
     }
 
     /* How many readings of this version from HushOS were begun and never came to their end. */

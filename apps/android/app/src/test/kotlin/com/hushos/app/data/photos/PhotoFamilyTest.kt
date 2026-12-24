@@ -41,6 +41,7 @@ class PhotoFamilyTest {
 
     private object Phone : PhotoLibrary {
         override val era = "library-1"
+        override var source = "the phone"
         override val exact = true
         override fun whole() = true
         override fun mark(photo: PhotoRef) = "7"

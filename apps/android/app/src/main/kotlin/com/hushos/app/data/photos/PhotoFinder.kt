@@ -142,10 +142,9 @@ class PhotoFinder internal constructor(
                 PhotoStep.LEAVE -> found[photo] = PhotoFound.Settled(photo)
                 PhotoStep.HIDDEN -> found[photo] = PhotoFound.Hidden(photo)
                 else -> try {
+                    // Without its mark until it is settled: one that can't be read now, or an edit that can't be sent, stays due for the next look.
+                    if (compareAll) list.change(place, photo, era) { row -> row?.let { it.copy(sent = it.sent.copy(mark = null)) } }
                     val reading = (if (compareAll) null else begun(photo, whole, era)) ?: read(photo, whole, check)
-                    // An edit under the mark the photo was sent with: without it the next look finds the edit too, if this one can't send it.
-                    if (compareAll && listed != null && !listed.sent.blanked && listed.sent.fingerprint != reading.read.fingerprint)
-                        list.change(place, photo, era) { row -> row?.takeIf { it.copy == listed.copy }?.let { it.copy(sent = it.sent.copy(mark = null)) } }
                     // It changed while it was read. Its mark goes now, whatever becomes of this look: the library may come back to it.
                     if (reading.read.before != reading.read.after) found[photo] = settle(photo, listed, reading, photoCompare(listed?.sent, reading.read, false), era)
                     else read += Triple(photo, listed, reading)

@@ -13,6 +13,8 @@ data class PhotoRef(val id: String, val role: String = "")
 interface PhotoLibrary {
     /* Which library this is, and since when its marks count: another value and no mark kept from before means anything. */
     val era: String
+    /* Which of the libraries with that `era` it is: the person may have picked several folders. No name of anything. */
+    val source: String
     /* Every change moves the mark. Not in a picked folder, whose size and date an edit can keep. */
     val exact: Boolean
 

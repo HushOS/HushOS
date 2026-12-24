@@ -77,6 +77,7 @@ class PhotoFinderTest {
         val bytes = HashMap<String, ByteArray>()
         val marks = HashMap<String, String?>()
         override var era = "library-1"
+        override var source = "the phone"
         override var exact = true
         var shows = true
         var reads = 0
