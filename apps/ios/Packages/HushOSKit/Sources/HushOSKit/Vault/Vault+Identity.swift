@@ -94,6 +94,8 @@ extension Vault {
                 // Opening proves each is this account's own (sealed under its root, its keys matching), not one the server added.
                 do { earlier.append(try identityOpen(userId: session.userId, accountKey: accountKey, envelope: envelope)) } catch { shut.append(envelope) }
             }
+            // Forgotten while it was read: what didn't open belongs to the identity before, and says nothing of this one.
+            guard generation == identityGeneration else { continue }
             let lasting = shut.contains { unopenedIdentities.contains($0) }
             unopenedIdentities = shut
             guard shut.isEmpty else { throw AccountPartUnopened(lasting: lasting) }
@@ -218,8 +220,15 @@ extension Vault {
         // From here the keys are replaced: what is left is re-sealing, which the next Drive open finishes if this one can't.
         ResealPending.set(for: succession.identity.signingPublicKey)
         forgetIdentity()
-        _ = try await allIdentities()
-        return try await upgradeShares()
+        // Whatever happens next is said, never as a failure to try again: that would replace them once more.
+        do {
+            // Sealing takes the new keys only, so an earlier one that doesn't open holds nothing up.
+            do { _ = try await allIdentities() } catch is AccountPartUnopened {}
+            return try await upgradeShares()
+        } catch where Self.triesResealAgain(error) {
+            resealsOwed = true
+            return RotationOutcome(unfinished: true)
+        }
     }
 
     /*

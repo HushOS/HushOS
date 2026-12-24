@@ -430,6 +430,28 @@ class ContactTrustTest {
         assertEquals("Notes", server.record(notes).name)
     }
 
+    /*
+     * The keys are replaced, and the next question gets no answer: that is done, with work left for the next open. Fails if it
+     * is said as a failure, after which the person replaces them again.
+     */
+    @Test
+    fun aReplacementThatLandedIsDoneWhateverCanBeReadAfter() {
+        vault.identityKeys()
+        val served = server.extraRoutes
+        var landed = 0
+        server.extraRoutes = { method, segments, query, body ->
+            when {
+                method == "POST" && segments == listOf("auth", "identity", "succession") -> { landed++; 200 to JSONObject() }
+                landed > 0 && method == "GET" && segments == listOf("auth", "identity") -> 503 to JSONObject().put("message", "Unavailable.")
+                else -> served?.invoke(method, segments, query, body)
+            }
+        }
+        val done = vault.replaceSharingKeys()
+        assertEquals(listOf("Some shares aren’t updated yet. HushOS tries again the next time you open it."), done.skipped)
+        assertEquals(1, landed)
+        assertEquals(server.me.keys.keyVersion + 1uL, ShareSeals.of(context).pending)
+    }
+
     @Test
     fun aReSealPassJudgesARequestOnlyAgainstSettingsAtLeastAsNewAsIt() {
         val seals = ShareSeals.of(context)

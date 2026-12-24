@@ -284,14 +284,19 @@ extension FamilySync {
      * ended is kept to be said before the removal is let go of. By user id, for the page: `landed` or `stale` when the family
      * is to be read again. Whoever has other keys than the list names goes first: removing anyone else would take those keys
      * in (`RemovalFirst`). Before all go those only to be let go of: kept too long, or of a membership that is another one now.
+     * Where this account manages the family no more, all are, in any order: only a manager is told whose keys are other ones.
+     * Without an answer to that, all wait for the next opening, and what landed before is still told.
      */
     func continueRemovals(_ groupId: String, names: [String: String]) async throws -> [String: CallEnd] {
         guard let summary = summaries[groupId], try records.outboxList(userId: userId, groupId: groupId).isEmpty else { return [:] }
         var out: [String: CallEnd] = [:]
         let kept = try records.removals(userId: userId, groupId: groupId)
-        let changed = kept.count < 2 ? [] : Self.changedKeys(try await api.managersDue(groupId))
         var view: FamilyView?
         if kept.count > 1, case .accepted(let now) = await revisedInTurn(summary).state { view = now }
+        var changed: Set<String> = []
+        if kept.count > 1, view.map(manages) ?? true {
+            do { changed = Set(Self.changedKeys(try await api.managersDue(groupId))) } catch where Self.transient(error) { return out }
+        }
         let over = { (removal: KeptRemoval) in
             Self.tooLongAgo(removal) || view.map { !$0.members.contains { $0.userId.lowercased() == removal.userId && removal.holds($0) } } ?? false
         }

@@ -108,7 +108,7 @@ internal class OpenedIdentities(private val open: () -> IdentityKeys, private va
     @Volatile private var identity: IdentityKeys? = null
     /* Newest first; null until asked (shares sealed to earlier keys need them). */
     @Volatile private var earlier: List<IdentityKeys>? = null
-    /* What the last answer held that didn't open: the same again in the next one is there to stay. */
+    /* What the last answer for this identity held that didn't open: the same again in the next one is there to stay. */
     @Volatile private var unopened: Set<Any> = emptySet()
     private val lock = Any()
 
@@ -130,6 +130,7 @@ internal class OpenedIdentities(private val open: () -> IdentityKeys, private va
     fun forget() = synchronized(lock) {
         identity = null
         earlier = null
+        unopened = emptySet()
     }
 
     /*
@@ -143,17 +144,16 @@ internal class OpenedIdentities(private val open: () -> IdentityKeys, private va
             val (current, kept) = synchronized(lock) { (identity ?: open().also { identity = it }) to earlier }
             val read = if (kept != null) null else if (strict) history() else runCatching(history).getOrNull()
             val shut = read?.filter { it.keys.isFailure }.orEmpty()
-            val lasting = shut.any { it.stored in unopened }
-            if (read != null) unopened = shut.map { it.stored }.toSet()
-            if (strict) shut.firstOrNull()?.let { throw AccountPartUnopened(lasting, it.keys.exceptionOrNull()!!) }
             // Kept only when every one opened: the next caller asks again.
             val opened = read?.mapNotNull { it.keys.getOrNull() }
             val loaded = kept ?: opened?.takeIf { it.size == read?.size }
             // Forgotten while it was read (and perhaps opened again since): it may be the history before a succession.
-            val consistent = synchronized(lock) {
-                (identity === current).also { same -> if (same && kept == null && loaded != null) earlier = loaded }
-            }
-            if (!consistent) continue
+            val lasting = synchronized(lock) {
+                if (identity !== current) return@synchronized null
+                if (kept == null && loaded != null) earlier = loaded
+                shut.any { it.stored in unopened }.also { if (read != null) unopened = shut.map { it.stored }.toSet() }
+            } ?: continue
+            if (strict) shut.firstOrNull()?.let { throw AccountPartUnopened(lasting, it.keys.exceptionOrNull()!!) }
             return listOf(current) + (loaded ?: opened).orEmpty().filter { it.signingPublicKey != current.signingPublicKey }
         }
     }

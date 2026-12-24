@@ -750,6 +750,24 @@ class FamilyRemovalTest {
     }
 
     /*
+     * A page answers in the server's place (a Wi-Fi sign-in, with a 200): nothing landed, so nobody is said to be out, and
+     * the same call goes again at the next open. Fails if the page counts as the server's yes.
+     */
+    @Test
+    fun aPageInTheServersPlaceTakesNobodyOut() {
+        val phone = phone()
+        val page = object : JSONObject() { override fun toString() = "<!doctype html><title>Sign in</title>" }
+        repeat(8) { family.rotatingAnswers.add { _, _ -> 200 to page } }
+        assertTrue(remove(phone) is RemovalEnd.Pending)
+        family.rotatingAnswers.clear()
+        assertTrue(view(phone).members.any { it.userId.equals(graceId, ignoreCase = true) })
+        assertEquals(1, kept(phone).size)
+        val (next, _) = reopened(phone)
+        assertEquals(listOf("Grace is no longer in ${summary.name}."), said(next))
+        assertEquals("the same call, never one signed again", 1, bodies("remove").map { it.toString() }.toSet().size)
+    }
+
+    /*
      * That call goes unanswered, pressed once or twice, and the no comes when it is sent again at the next open: Grace's
      * removal is over and said once. Fails if it goes on over that no, since nothing says the call was the removal's.
      */
@@ -1078,6 +1096,60 @@ class FamilyRemovalTest {
         assertTrue(family.rotatingCalls.isEmpty())
         back()
         assertTrue(phone.sync.runDue(summary).tookKeys)
+    }
+
+    /*
+     * Sam is owed the folder's key, and the folder a new one; once his is sent, the server's next answer leaves out what is due.
+     * Fails if the rest goes on as the answer before it said.
+     */
+    @Test
+    fun anAnswerWithoutWhatIsDueEndsThePass() {
+        val phone = phone()
+        family.dueGrants = listOf(family.workspaceId to samId)
+        family.dueRotations = listOf(family.workspaceId)
+        val left = withoutDue()
+        familyRead { answered -> if (family.grantPosts.isEmpty()) answered else left(answered) }
+        assertEquals(DueDone(), phone.sync.runDue(summary))
+        assertEquals(1 to 0, family.grantPosts.size to family.rotatingCalls.size)
+    }
+
+    /* Grace's removal and Ada's, both kept with nothing signed. */
+    private fun twoKept(): FamilyFixture.Phone {
+        val phone = phone()
+        val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
+        keptUnsigned(phone)
+        val entry = view(phone).members.single { it.userId.equals(ada.id, ignoreCase = true) }
+        unanswered { assertTrue(phone.sync.removeMember(summary, ada.id, "Ada", entry) is RemovalEnd.Pending) }
+        return phone
+    }
+
+    /*
+     * Two removals wait, and Maya manages the family no more: both end, and are said, though nobody tells her whose keys are
+     * new. Fails if they stay, and go on by themselves should she manage it again.
+     */
+    @Test
+    fun removalsOfWhoeverManagesNoMoreAllEnd() {
+        val phone = twoKept()
+        family.samTakesManaging()
+        familyRead(withoutDue("markLeft", "foldIn"))
+        val (next, ended) = reopened(phone)
+        assertEquals(setOf("Grace", "Ada").map { RemovalEnd.Failed("$it wasn’t removed from ${summary.name}.") }.toSet<RemovalEnd>(), ended.toSet())
+        assertTrue(intents(next).isEmpty() && family.rotatingCalls.isEmpty())
+    }
+
+    /*
+     * Two removals wait, and whose keys are new can't be learnt: both wait on, and the opening goes on with the rest. Fails if
+     * the whole opening fails over it, or one goes without knowing who comes first.
+     */
+    @Test
+    fun removalsWaitWhereWhoComesFirstIsLeftOut() {
+        val phone = twoKept()
+        val back = familyRead(withoutDue("foldIn"))
+        val (next, ended) = reopened(phone)
+        assertTrue(ended.isEmpty() && family.rotatingCalls.isEmpty())
+        assertEquals(2, intents(next).size)
+        back()
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed, RemovalEnd.Removed), reopened(next).second)
     }
 
     /*

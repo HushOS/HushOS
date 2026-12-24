@@ -134,6 +134,32 @@ class OpenedIdentitiesTest {
     }
 
     /*
+     * What didn't open is told apart by whose history it was. Fails if damage read before the keys were replaced counts as
+     * the first of two for the new ones, or if an answer from before that is what the caller hears.
+     */
+    @Test
+    fun whatDidNotOpenBelongsToItsIdentity() {
+        val server = Server(old, listOf(earliest)).apply { broken = listOf(earliest) }
+        val identities = OpenedIdentities(server::open, server::history)
+        fun lasting() = assertThrows(AccountPartUnopened::class.java) { identities.all(strict = true) }.lasting
+        assertFalse(lasting())
+        identities.forget()
+        assertFalse(lasting())
+        // The keys are replaced while the damaged answer is on its way, and what is served then opens.
+        server.holdHistory = true
+        var read: Result<List<IdentityKeys>>? = null
+        val reader = thread { read = runCatching { identities.all(strict = true) } }
+        assertTrue(server.arrived.await(10, TimeUnit.SECONDS))
+        server.current = next
+        server.earlier = listOf(old, earliest)
+        server.broken = emptyList()
+        identities.forget()
+        server.release.countDown()
+        reader.join(10_000)
+        assertEquals(keys(listOf(next, old, earliest)), keys(read!!.getOrThrow()))
+    }
+
+    /*
      * The person is sent to support only once the same damage came twice. Fails if one bad answer is enough, if damage that
      * differs from answer to answer (a bad connection's) is taken for damage that stays, or if it is still said after the key opened.
      */

@@ -568,6 +568,8 @@ class GroupsApi(private val session: Shared.Session) {
         }
         if (status == 401) throw NotAuthenticated()
         val json = runCatching { JSONObject(text) }.getOrNull()
+        // A page in the server's place (a Wi-Fi sign-in) says nothing landed: the same call goes again.
+        if (json == null && status in 200..299) return CallAnswer(0, null, null, GroupsApiError.NO_ANSWER)
         return CallAnswer(status, json?.optString("code")?.ifEmpty { null }, json?.optJSONObject("data"), json?.optString("message")?.ifEmpty { null })
     }
 

@@ -341,9 +341,12 @@ public struct RotationOutcome: Sendable {
     public var skipped: [String] = []
     /* The item itself was set aside: nothing opens it, and it has no new keys. */
     var aside = false
+    /* The shares are still to be sealed again, and will be without anybody asking (`ResealPending`). */
+    public var unfinished = false
 
     func joined(_ more: RotationOutcome) -> RotationOutcome {
-        RotationOutcome(rotated: rotated + more.rotated, skipped: skipped + more.skipped.filter { !skipped.contains($0) }, aside: aside || more.aside)
+        RotationOutcome(rotated: rotated + more.rotated, skipped: skipped + more.skipped.filter { !skipped.contains($0) }, aside: aside || more.aside,
+                        unfinished: unfinished || more.unfinished)
     }
 }
 

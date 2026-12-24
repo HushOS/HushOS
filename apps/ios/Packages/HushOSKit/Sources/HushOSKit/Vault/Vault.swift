@@ -904,6 +904,7 @@ public actor Vault {
         identity = nil
         identityEnvelope = nil
         earlierIdentities = nil
+        unopenedIdentities = []
         forgetSigners()
     }
 

@@ -475,6 +475,74 @@ extension OnFakeDrive {
             await #expect(throws: GuardError.unreadable) { _ = try await locked.contactGuard.entries() }
         }
 
+        /*
+         * What didn't open is told apart by whose history it was. Fails if damage read before the keys were replaced counts as
+         * the first of two for the new ones, or if an answer from before that is what the caller hears.
+         */
+        @Test func whatDidNotOpenBelongsToItsIdentity() async throws {
+            defer { done() }
+            let server = ContactServer(me: me, identity: own)
+            let phone = await phone(server)
+            let damaged = try identityCreate(userId: me, accountKey: randomBytes(length: 32), keyVersion: 1)
+            func lasting() async -> Bool? {
+                do { _ = try await phone.vault.allIdentities(); return nil } catch { return (error as? AccountPartUnopened)?.lasting }
+            }
+            server.history = [damaged]
+            #expect(await lasting() == false)
+            await phone.vault.forgetIdentity()
+            #expect(await lasting() == false)
+            #expect(await lasting() == true)
+            // The keys are replaced while the damaged answer is on its way, and what is served then opens.
+            server.onHistory = {
+                let forgotten = DispatchSemaphore(value: 0)
+                Task { await phone.vault.forgetIdentity(); forgotten.signal() }
+                _ = forgotten.wait(timeout: .now() + 10)
+                server.history = []
+                server.onHistory = nil
+            }
+            #expect(await lasting() == nil)
+        }
+
+        /*
+         * The keys are replaced, and then an earlier one comes back damaged, or nothing more is answered: that is done, what was
+         * shared sealed again at once or left for the next opening. Fails if it is said as a failure, after which the person
+         * replaces them again.
+         */
+        @Test(arguments: [false, true]) func aReplacementThatLandedIsDoneWhateverCanBeReadAfter(unanswered: Bool) async throws {
+            defer { done(); ResealPending.clear() }
+            let server = server(maya: try makeIdentity(maya).envelope)
+            let phone = await phone(server)
+            _ = try await phone.vault.addContact(email: "maya@example.com")
+            let (workspace, nodeId) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
+            var document = try server.document(root: root)
+            document["sharing"] = ["shares": [nodeId: [maya]], "links": [String: Any]()]
+            try server.replace(document, root: root)
+            let node = try JSONDecoder().decode(NodeView.self, from: JSONSerialization.data(withJSONObject: [
+                "id": nodeId, "workspaceId": workspace, "kind": "file", "keyEpoch": 3, "parentKeyEpoch": 1, "keyEnvelope": "k",
+                "metadataVersion": 1, "metadataEnvelope": "m",
+            ]))
+            _ = try await phone.vault.hold(node, nodeKey: randomBytes(length: 32), metadata: NodeMetadata(name: "plan.md", mime: nil, size: 3, modified: nil, attributes: [:]),
+                                           in: workspace)
+            await phone.vault.adopt(workspace: WorkspaceView(workspaceId: workspace, changeSeq: nil, grant: nil, root: nil), key: try randomBytes(length: 32))
+            server.sharesMine = [[
+                "id": "share-1", "role": "viewer", "keyEpoch": 3, "createdAt": "2026-10-30T00:00:00Z", "suite": 4,
+                "grantee": ["id": maya, "name": "Maya Lind", "email": "maya@example.com"], "node": try JSONSerialization.jsonObject(with: JSONEncoder().encode(node)),
+            ]]
+            let damaged = try identityCreate(userId: me, accountKey: randomBytes(length: 32), keyVersion: 1)
+            var landed = 0
+            server.routes = { method, path, json in
+                guard method == "POST", path == "/api/auth/identity/succession" else { return nil }
+                landed += 1
+                let next = Auth.identityEnvelope(from: json["identity"] as? [String: Any] ?? [:])
+                (server.identity, server.history, server.sharesFail) = (next, [damaged], unanswered)
+                return (200, [:])
+            }
+            let outcome = try await phone.vault.replaceSharingKeys()
+            #expect(landed == 1)
+            #expect(outcome.unfinished == unanswered && outcome.rotated == (unanswered ? 0 : 1) && outcome.skipped.isEmpty, "\(outcome)")
+            #expect(ResealPending.isSet(for: server.identity.signingPublicKey) == unanswered)
+        }
+
         @Test func aContinueFinishedAfterItsAppStoppedStillResealsWhatWasShared() async throws {
             defer { done() }
             let server = server(maya: try makeIdentity(maya).envelope)
@@ -1636,6 +1704,10 @@ final class ContactServer: @unchecked Sendable {
     var onSettingsPut: (() -> Void)?
     /* What `/shares/mine` lists, and the envelopes put back by share id. */
     var sharesMine: [[String: Any]] = []
+    var sharesFail = false
+    /* The identities before the current one, and what happens once that answer is made, before it leaves. */
+    var history: [IdentityEnvelope] = []
+    var onHistory: (() -> Void)?
     /* Requests for somebody's links. */
     var linksAsked = 0
     /* Requests counted: contact lookups and settings reads. */
@@ -1691,7 +1763,10 @@ final class ContactServer: @unchecked Sendable {
         let json = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
         switch (request.httpMethod ?? "GET", path) {
         case ("GET", "/api/auth/identity"): return (200, ["identity": Auth.json(identity)])
-        case ("GET", "/api/auth/identity/history"): return (200, ["identities": []])
+        case ("GET", "/api/auth/identity/history"):
+            let answer = ["identities": history.map(Auth.json)]
+            onHistory?()
+            return (200, answer)
         case ("GET", "/api/auth/settings"):
             settingsReads += 1
             return (200, ["settings": settings as Any, "settingsKey": settingsKey as Any, "settingsVersion": settingsVersion])
@@ -1714,7 +1789,7 @@ final class ContactServer: @unchecked Sendable {
             }
             return (200, ["settingsVersion": settingsVersion])
         case ("GET", "/api/drive/shares/mine"):
-            return (200, ["shares": sharesMine, "links": []])
+            return sharesFail ? (503, ["message": "Unavailable."]) : (200, ["shares": sharesMine, "links": []])
         case ("POST", "/api/auth/contacts/lookup"):
             lookups += 1
             guard let email = json["email"] as? String, let person = people[email] else { return (404, ["message": "No HushOS account uses that email."]) }

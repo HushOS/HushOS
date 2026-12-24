@@ -741,6 +741,24 @@ extension OnFakeDrive {
         }
 
         /*
+         * A page answers in the server's place (a Wi-Fi sign-in, with a 200): nothing landed, so nobody is said to be out,
+         * and the same call goes again at the next opening. Fails if the page counts as the server's yes.
+         */
+        @Test func aPageInTheServersPlaceTakesNobodyOut() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            Self.answers(m, Array(repeating: { _ in (200, Data("<!doctype html><title>Sign in</title>".utf8)) }, count: 8))
+            #expect(Self.isPending(try await Self.remove(m)))
+            Self.answers(m, [])
+            #expect(try await Self.isIn(m, on: m.phone))
+            #expect(try m.kept.count == 1)
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(next.said == ["Grace is no longer in \(m.summary.name)."], "\(next.said)")
+            #expect(Set(Self.raw(m)).count == 1, "the same call, never one signed again")
+        }
+
+        /*
          * That call goes unanswered, pressed once or twice, and the no comes when it is sent again at the next opening:
          * Grace's removal is over and said once. Fails if it goes on over that no, since nothing says the call was the
          * removal's.
@@ -1039,6 +1057,71 @@ extension OnFakeDrive {
             }
             #expect(try await !FamilyManageTests.quickly { try await m.phone.sync.runDue(m.summary) }.changed)
             #expect(server.lock.withLock { server.manage.callBodies.isEmpty && server.manage.rosterCalls.isEmpty })
+        }
+
+        /* `person`'s removal kept with nothing signed: its first question gets no answer. */
+        private static func keptUnsigned(_ m: Managed, _ person: String, _ first: String) async throws {
+            let entry = try #require(try await view(m).members.first { $0.userId.lowercased() == person })
+            m.server.lock.withLock { m.server.manage.previewAnswer = (503, ["message": "No."]) }
+            #expect(isPending(try await FamilyManageTests.quickly { try await m.phone.sync.removeMember(m.summary, entry, first: first) { _ in } }))
+            m.server.lock.withLock { m.server.manage.previewAnswer = nil }
+        }
+        private static func withoutDue(_ m: Managed, _ keys: [String]) {
+            m.server.lock.withLock {
+                m.server.detailRow = { detail in
+                    var due = detail["due"] as? [String: Any] ?? [:]
+                    for key in keys { due[key] = nil }
+                    detail["due"] = due
+                }
+            }
+        }
+
+        /*
+         * Two removals wait, and Maya manages the family no more: both end, and are said, though nobody tells her whose keys
+         * are new. Fails if they stay, and go on by themselves should she manage it again.
+         */
+        @Test func removalsOfWhoeverManagesNoMoreAllEnd() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let ada = try await Self.letAdaIn(m)
+            try await Self.keptUnsigned(m, Self.grace(m), "Grace")
+            try await Self.keptUnsigned(m, ada, "Ada")
+            try m.server.creatorSetsRoles([m.me.lowercased(): []])
+            m.server.lock.withLock { m.server.manage.rosterCalls = [] }
+            Self.withoutDue(m, ["markLeft", "foldIn"])
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(Set(next.said) == ["Grace wasn’t removed from \(m.summary.name).", "Ada wasn’t removed from \(m.summary.name)."], "\(next.said)")
+            #expect(try Self.intents(m).isEmpty && m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+        }
+
+        /*
+         * Two removals wait behind a third whose call lands at this opening, and whose keys are new can't be learnt: what landed
+         * is told, and the two wait on. Fails if the opening throws it away over the question it couldn't get answered.
+         */
+        @Test func whatLandedIsToldThoughTheRemovalsWait() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let (server, ada) = (m.server, try await Self.letAdaIn(m))
+            let ben = try await onLargeStack { try FamilyPerson() }
+            server.waiting(ben, email: "ben@example.com", name: "Ben Okri")
+            let waiting = try #require(try await m.phone.sync.waitingToJoin(m.family.groupId).first { $0.userId == ben.userId.lowercased() })
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, waiting) } == .landed)
+            try await Self.keptUnsigned(m, ada, "Ada")
+            try await Self.keptUnsigned(m, ben.userId.lowercased(), "Ben")
+            Self.answers(m, Array(repeating: Self.noAnswer, count: 3))
+            #expect(Self.isPending(try await Self.remove(m)))
+            let call = try #require(try m.phone.records.outboxList(userId: m.me, groupId: m.family.groupId).first).outboxId
+            Self.withoutDue(m, ["foldIn"])
+            let next = try await Self.relaunched(m)
+            next.phone.done()
+            #expect(next.ends[call] == .landed, "\(next.ends)")
+            #expect(try Set(Self.intents(m).map(\.userId)).isSuperset(of: [ada, ben.userId.lowercased()]))
+            server.lock.withLock { server.detailRow = nil }
+            let last = try await Self.relaunched(m)
+            defer { last.phone.done() }
+            #expect(try Self.intents(m).isEmpty)
+            #expect(Set(next.said + last.said).isSuperset(of: ["Ada is no longer in \(m.summary.name).", "Ben is no longer in \(m.summary.name)."]), "\(last.said)")
         }
 
         /*

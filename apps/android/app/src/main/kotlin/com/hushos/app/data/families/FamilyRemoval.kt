@@ -367,12 +367,20 @@ private fun FamilySync.unresolved(groupId: String, removal: FamilyOutbox.Removal
  * Removals a person confirmed that stopped part way, continued at an open once nothing is kept unresolved (resumeOutbox):
  * each as it was asked for (the plans confirmed then, a demotion first). `continued` hears each end; one still pending stays.
  * Whoever has other keys than the list names goes first: removing anyone else would take those keys in (RemovalFirst).
- * Before all go those only to be let go of: kept too long, or of a membership that is another one now.
+ * Before all go those only to be let go of: kept too long, or of a membership that is another one now. Where this account
+ * manages the family no more, all are, in any order: only a manager is told whose keys are other ones. Without an answer to
+ * that, all wait for the next open.
  */
 internal fun FamilySync.continueRemovals(summary: GroupSummary, names: (String) -> String?, continued: (FamilyOutbox.Removal, RemovalEnd) -> Unit) {
     val kept = outbox.removals(userId, summary.id)
-    val changed = if (kept.size < 2) emptyList() else api.managersDue(summary.id).foldIn
     val view = if (kept.size < 2) null else (syncRevised(summary).state as? FamilyState.Accepted)?.view
+    val changed = if (kept.size < 2 || view != null && !manages(view, userId)) emptyList() else try {
+        api.managersDue(summary.id).foldIn
+    } catch (error: Exception) {
+        error.rethrowIfCancelled()
+        if (!FamilySync.transient(error)) throw error
+        return
+    }
     fun over(removal: FamilyOutbox.Removal) = tooLongAgo(removal) ||
         view != null && view.members.none { it.userId.equals(removal.userId, ignoreCase = true) && removal.bound(it) }
     for (removal in kept.sortedBy { if (over(it)) 0 else if (it.userId.lowercase() in changed) 1 else 2 }) {
@@ -1115,7 +1123,7 @@ private fun FamilySync.dueSteps(summary: GroupSummary, names: (String) -> String
     // Grants any member can fill first, as the web's runDue does: a call owing more than fit left the rest here.
     if (due.grants.isNotEmpty()) {
         if (fillDueGrants(summary, due.grants)) return DueDone()
-        due = api.group(summary.id).due ?: due
+        due = api.group(summary.id).due ?: return pass.done()
     }
     // The rest is a manager's, who is told who left and whose keys are other ones.
     if (!due.whole) return pass.done()

@@ -989,7 +989,9 @@ struct ReplaceKeysSheet: View {
                 }
                 if let outcome {
                     Section {
-                        Text(outcome.rotated == 1 ? "Done. 1 share was sealed again." : "Done. \(outcome.rotated) shares were sealed again.").foregroundStyle(Alpine.ink).alpineRow()
+                        Text(outcome.unfinished ? "Done. Some shares aren’t updated yet. HushOS tries again the next time you open it."
+                            : outcome.rotated == 1 ? "Done. 1 share was sealed again." : "Done. \(outcome.rotated) shares were sealed again.")
+                            .foregroundStyle(Alpine.ink).alpineRow()
                         ForEach(outcome.skipped, id: \.self) { reason in
                             Text(reason).font(Theme.Text.footnote).foregroundStyle(Alpine.danger).alpineRow()
                         }
