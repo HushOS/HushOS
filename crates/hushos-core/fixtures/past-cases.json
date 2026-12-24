@@ -8610,6 +8610,77 @@
             }
         },
         {
+            "name": "whose list has no signature, while its signer may have had another key",
+            "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
+            "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "presentKey": "4GyAfwWf9tI0QvLG4pk413WHES8UIxPHH5XcvWSkQ1g",
+            "version": {
+                "id": "62c9d472-2eb9-4dc7-8c00-cca94b67a7f4",
+                "objectId": "dfa917cb-9c91-418b-8544-ae1ebe8c3edd",
+                "contentSuite": 3,
+                "contentKeyEnvelope": "QU8qkfwAwRpTo-sNcwjCTnykdLnl-eHz-CLL8zBxWqal4i42EGVvDOA4n22L1c4Cmq2bxbcHzqo2og4PwCjYx7YWGWN_yi923Gmh_HSq-IKE7Vkh",
+                "signer": "e2ef51a7-1ad4-46c8-8924-cf20af110c8c",
+                "signature": "HvB9vvYse4j9bMBUUKsUg6ogDasNeVSeR-6PMDC55pbcGl1lUlXkXp8TcT1lB-vU5j76OZamdrE_DXVENGdUog",
+                "pastKey": {
+                    "keyId": "SsGJemMd90QomikCDGd1ZQ",
+                    "keyEnvelope": "8qdXvexKE9gWwqj_h4eUaxHh8is6_yyq7PHO0u-zN_QvZYHOxX0eCYP65qQL8BIlcTw0Am3IbxLuzreJBpFvYsaZNUaAaF_81KcQnQPaZrMbXJXucrrXZBH5K4PuJkhGHvx_ebhs3ps4orb7h4zTd0KIOMLJbwFZO1UD_IguZw4l3DsXw4cAAKevLwTNCZeMsDdqQll1qOUvEYcn9FiLhmHsgW8lxXRn",
+                    "keyEpoch": 3,
+                    "ofEpoch": 1,
+                    "listed": "8pL4dEGMdi9g7xTfudViPYkN_KBMjjorbNx61ruHKHA",
+                    "signerId": "e2ef51a7-1ad4-46c8-8924-cf20af110c8c",
+                    "signerKeyVersion": 1,
+                    "signature": ""
+                }
+            },
+            "signers": [
+                {
+                    "userId": "e2ef51a7-1ad4-46c8-8924-cf20af110c8c",
+                    "keys": ["cO7tpF20ufN9I6esaWWzZ0Fi9i2MtsL3AK2wnzVimrM"],
+                    "linksLoaded": false
+                }
+            ],
+            "expected": {
+                "key": "nL5luBZ-CU4KQLJUK0Xb0C7tEkCtYnKwduANk5IkFZQ",
+                "epoch": 1,
+                "listed": "unlisted"
+            }
+        },
+        {
+            "name": "whose list has no signature, while its signer can’t be told",
+            "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
+            "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "presentKey": "4GyAfwWf9tI0QvLG4pk413WHES8UIxPHH5XcvWSkQ1g",
+            "version": {
+                "id": "62c9d472-2eb9-4dc7-8c00-cca94b67a7f4",
+                "objectId": "dfa917cb-9c91-418b-8544-ae1ebe8c3edd",
+                "contentSuite": 3,
+                "contentKeyEnvelope": "QU8qkfwAwRpTo-sNcwjCTnykdLnl-eHz-CLL8zBxWqal4i42EGVvDOA4n22L1c4Cmq2bxbcHzqo2og4PwCjYx7YWGWN_yi923Gmh_HSq-IKE7Vkh",
+                "signer": "e2ef51a7-1ad4-46c8-8924-cf20af110c8c",
+                "signature": "HvB9vvYse4j9bMBUUKsUg6ogDasNeVSeR-6PMDC55pbcGl1lUlXkXp8TcT1lB-vU5j76OZamdrE_DXVENGdUog",
+                "pastKey": {
+                    "keyId": "SsGJemMd90QomikCDGd1ZQ",
+                    "keyEnvelope": "8qdXvexKE9gWwqj_h4eUaxHh8is6_yyq7PHO0u-zN_QvZYHOxX0eCYP65qQL8BIlcTw0Am3IbxLuzreJBpFvYsaZNUaAaF_81KcQnQPaZrMbXJXucrrXZBH5K4PuJkhGHvx_ebhs3ps4orb7h4zTd0KIOMLJbwFZO1UD_IguZw4l3DsXw4cAAKevLwTNCZeMsDdqQll1qOUvEYcn9FiLhmHsgW8lxXRn",
+                    "keyEpoch": 3,
+                    "ofEpoch": 1,
+                    "listed": "8pL4dEGMdi9g7xTfudViPYkN_KBMjjorbNx61ruHKHA",
+                    "signerId": "e2ef51a7-1ad4-46c8-8924-cf20af110c8c",
+                    "signerKeyVersion": 1,
+                    "signature": ""
+                }
+            },
+            "signers": [
+                {
+                    "userId": "e2ef51a7-1ad4-46c8-8924-cf20af110c8c",
+                    "unchecked": true
+                }
+            ],
+            "expected": {
+                "key": "nL5luBZ-CU4KQLJUK0Xb0C7tEkCtYnKwduANk5IkFZQ",
+                "epoch": 1,
+                "listed": "unlisted"
+            }
+        },
+        {
             "name": "without the file’s key here",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
