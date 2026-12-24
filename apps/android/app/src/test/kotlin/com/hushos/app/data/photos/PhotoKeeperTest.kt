@@ -44,7 +44,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -52,7 +51,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import java.io.File
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -78,7 +76,8 @@ class PhotoKeeperTest {
     @Volatile private var record: String? = null
     @Volatile private var recordDown = false
 
-    private val kept get() = File(File(context.noBackupFilesDir, PhotoFile.DIR), server.workspace)
+    /* What the disk has. */
+    private fun kept(): ByteArray? = Mirror.shared(context).photoIndex(server.workspace)
 
     @Before
     fun signIn() {
@@ -138,8 +137,20 @@ class PhotoKeeperTest {
     private fun quick(between: (() -> Unit)? = null) = PhotoKeeper.Pace(rows = 2, values = 1, tell = 1, keep = 1, again = 5, backup = 300_000, between = between)
 
     private fun keeper(vault: Vault, pace: PhotoKeeper.Pace = quick()) = PhotoKeeper(server.workspace, vault, pace).also {
+        // As a start finds it where the server had them switched on.
+        vault.photosAreOn()
         vault.begin(it)
         it.start(scope)
+    }
+
+    private fun Vault.photosAreOn() = mirror.putPhotos(true, "photos-on:${server.userId}")
+
+    /* From now on the server refuses the drive. */
+    private fun refuse() {
+        val other = server.extraRoutes!!
+        server.extraRoutes = { method, path, query, body ->
+            if (path.lastOrNull() == "changes") 404 to JSONObject().put("code", "not-found").put("message", "Gone.") else other(method, path, query, body)
+        }
     }
 
     private fun photos(keeper: PhotoKeeper) = keeper.index?.let { index ->
@@ -159,7 +170,7 @@ class PhotoKeeperTest {
     /* Has `wanted`, at the latest after some seconds. */
     private fun settles(keeper: PhotoKeeper, vararg wanted: String) = assertEquals(wanted.toList(), eventually({ it == wanted.toList() }) { ids(keeper) })
 
-    private fun keptBytes(): ByteArray = eventually({ it != null }) { kept.takeIf { it.exists() }?.readBytes() }!!
+    private fun keptBytes(): ByteArray = eventually({ it != null }) { kept() }!!
 
     /* A start before this one, that kept its photos. */
     private fun lastStart(vararg wanted: String): Vault {
@@ -273,40 +284,48 @@ class PhotoKeeperTest {
         settles(keeper)
     }
 
-    /* A tree that stops answering halfway through a walk has named only some of them: the rest aren't gone. */
-    @Test
-    fun aWalkBrokenOffTakesNothingAway() {
+    /*
+     * A tree that stops answering halfway through a walk, or lacks some of it by then, has named only some of them: the rest
+     * aren't gone.
+     */
+    private fun walkBrokenOff(stop: (Vault) -> Unit, goOn: (Vault) -> Unit) {
         val all = (0 until 6).map { picture("$it.jpg", a, noon - it * day) }.toTypedArray()
         lastStart(*all)
         val vault = start()
         server.bury(all[5])
         val walked = CountDownLatch(1)
-        // As a key change on this phone leaves the catalogue while it goes on.
-        val keeper = keeper(vault, quick { if (walked.count > 0) vault.catalogueState = CatalogueState.IDLE; walked.countDown() })
+        val keeper = keeper(vault, quick { if (walked.count > 0) stop(vault); walked.countDown() })
         vault.buildCatalogue()
         assertTrue(walked.await(10, TimeUnit.SECONDS))
         Thread.sleep(80)
         assertEquals(all.toList(), ids(keeper))
         // It goes on: looked through again, and what isn't there goes.
-        vault.catalogueState = CatalogueState.READY
+        goOn(vault)
         settles(keeper, *all.copyOf(5).requireNoNulls())
     }
 
-    /* A disk that doesn't answer is no empty index: written over, everything is read anew. A folder in the file's place stands for it. */
+    // As a key change on this phone leaves the catalogue while it goes on, and as a refill that didn't end does.
+    @Test
+    fun aWalkBrokenOffTakesNothingAway() = walkBrokenOff({ it.catalogueState = CatalogueState.IDLE }) { it.catalogueState = CatalogueState.READY }
+
+    @Test
+    fun aWalkOfATreeThatLacksSomeTakesNothingAway() = walkBrokenOff({ it.catalogueWhole = false }) { it.catalogueWhole = true }
+
+    /* A disk that doesn't answer is no empty index: written over, everything is read anew. */
     @Test
     fun aKeptIndexThatCantBeReadJustNowIsTriedAgainAndNeverReplaced() {
         val one = picture("one.jpg", a, noon)
         lastStart(one)
-        val was = kept.readBytes()
-        val aside = File(kept.parentFile, "aside")
-        assertTrue(kept.renameTo(aside) && kept.mkdir())
+        val was = kept()
+        val change = { sql: String -> Mirror.shared(context).write { it.execSQL(sql) } }
+        change("ALTER TABLE photo_index RENAME COLUMN bytes TO away")
         val vault = start()
         val keeper = keeper(vault)
         vault.buildCatalogue()
         Thread.sleep(80)
         assertNull(keeper.index)
-        assertTrue("nothing written there", kept.isDirectory && kept.delete() && aside.renameTo(kept))
-        assertArrayEquals(was, kept.readBytes())
+        change("ALTER TABLE photo_index RENAME COLUMN away TO bytes")
+        assertArrayEquals(was, kept())
         settles(keeper, one)
     }
 
@@ -314,31 +333,89 @@ class PhotoKeeperTest {
     @Test
     fun aKeptIndexThatDoesntOpenIsReadAnew() {
         val one = picture("one.jpg", a, noon)
-        kept.parentFile!!.mkdirs()
-        kept.writeBytes(ByteArray(500) { 7 })
         val vault = start()
+        vault.photosAreOn()
+        assertTrue(vault.keepPhotoIndex(vault.openPhotoIndex(server.workspace), ByteArray(500) { 7 }))
         val keeper = keeper(vault)
         vault.buildCatalogue()
         settles(keeper, one)
     }
 
-    /* What the keeper had in hand as the account left the phone is never written behind the wipe, by it or by another vault of that session. */
+    /* Larger than a part, and smaller after that: read back as it was written. */
     @Test
-    fun nothingIsWrittenOnceTheAccountLeft() {
+    fun theWholeIndexComesBack() {
+        val vault = start()
+        vault.photosAreOn()
+        val book = vault.openPhotoIndex(server.workspace)
+        for (size in listOf(2_500_000, 1_000_000, 7)) {
+            val sealed = ByteArray(size) { (it / 1_000 + it).toByte() }
+            assertTrue(vault.keepPhotoIndex(book, sealed))
+            assertArrayEquals(sealed, kept())
+        }
+    }
+
+    /*
+     * The index is written while the account leaves the phone, the drive is refused by any vault, or Photos is switched off.
+     * Fails if it is kept all the same: it would stay on a phone somebody signed out of, or be drawn from at the next start.
+     */
+    private fun writtenTooLate(leaves: ByteArray? = null, meanwhile: (Vault) -> Unit) {
+        val vault = start()
+        vault.photosAreOn()
+        val book = vault.openPhotoIndex(server.workspace)
+        assertTrue(vault.keepPhotoIndex(book, byteArrayOf(1)))
+        meanwhile(vault)
+        assertFalse(vault.keepPhotoIndex(book, byteArrayOf(2)))
+        assertArrayEquals(leaves, kept())
+    }
+
+    @Test
+    fun nothingIsWrittenOnceTheAccountLeft() = writtenTooLate { AccountStore.of(context).wipe() }
+
+    // It leaves what there is to the next session.
+    @Test
+    fun nothingIsWrittenOnceTheSessionEnded() = writtenTooLate(byteArrayOf(1)) { it.close() }
+
+    @Test
+    fun nothingIsWrittenOnceTheDriveWasRefused() = writtenTooLate {
+        refuse()
+        assertNotNull(runCatching { start().buildCatalogue() }.exceptionOrNull())
+    }
+
+    @Test
+    fun nothingIsWrittenOncePhotosAreOff() = writtenTooLate { on = false; it.keepPhotos(scope) }
+
+    /* The server's answer comes after another account signed in here. Fails if "off" takes that account's index with it. */
+    @Test
+    fun anAnswerToAnAccountThatLeftTouchesNothingOfTheNext() {
+        val vault = start()
+        assertNotNull(vault.loadSavedWorkspace() ?: vault.workspaceId)
+        AccountStore.of(context).wipe()
+        val session = Shared.Session(server.origin, server.token, server.userId, "me@example.org")
+        Shared.writeSession(context, session)
+        Shared.writeDevice(context, deviceRemember(server.userId, server.accountKey, 1uL, 1uL, UUID.randomUUID().toString()))
+        val next = start()
+        next.photosAreOn()
+        assertTrue(next.keepPhotoIndex(next.openPhotoIndex(server.workspace), byteArrayOf(1)))
+        on = false
+        assertTrue(runCatching { vault.keepPhotos(scope) }.isFailure)
+        assertArrayEquals(byteArrayOf(1), kept())
+    }
+
+    /* The session ended, whoever closed its vault: the photos leave memory, and nothing begins to keep them again. */
+    @Test
+    fun anEndedVaultLetsGoOfThePhotosAndLeavesTheDiskAlone() {
         val one = picture("one.jpg", a, noon)
         val vault = start()
-        val (_, file) = vault.openPhotoIndex(server.workspace)
-        assertTrue(file.keep(byteArrayOf(1)))
         val keeper = keeper(vault)
         vault.buildCatalogue()
         settles(keeper, one)
-        AccountStore.of(context).wipe()
-        assertFalse(kept.exists())
-        assertFalse(file.keep(byteArrayOf(1)))
-        assertThrows(com.hushos.app.data.drive.NotAuthenticated::class.java) { vault.openPhotoIndex(server.workspace) }
-        keeper.hear()
-        Thread.sleep(80)
-        assertFalse(kept.exists())
+        keptBytes()
+        vault.close()
+        assertNull(eventually({ it == null }) { keeper.index })
+        assertNull(vault.photoKeeper)
+        assertNotNull(kept())
+        assertTrue(runCatching { vault.keepPhotos(scope) }.isFailure)
+        assertNull(vault.photoKeeper)
     }
 
     /* The server refuses the drive: its photos go from the screen and from the disk, and none is written from what was out. */
@@ -350,45 +427,109 @@ class PhotoKeeperTest {
         vault.buildCatalogue()
         settles(keeper, one)
         keptBytes()
-        val (_, file) = vault.openPhotoIndex(server.workspace)
-        val other = server.extraRoutes!!
-        server.extraRoutes = { method, path, query, body ->
-            if (path.lastOrNull() == "changes") 404 to JSONObject().put("code", "not-found").put("message", "Gone.") else other(method, path, query, body)
-        }
+        refuse()
         assertNotNull(runCatching { vault.sync() }.exceptionOrNull())
-        assertFalse(kept.exists())
+        assertNull(kept())
         settles(keeper)
-        assertFalse(file.keep(byteArrayOf(1)))
-        assertFalse(kept.exists())
+        Thread.sleep(80)
+        assertNull(kept())
     }
 
-    /* The disk doesn't let go of the index just then. Fails if the drive's own copy goes without it: nothing would try again. */
+    /*
+     * The disk doesn't let go of the refused drive's copy just then. Fails if its photos are drawn again from the index that is
+     * still there, if what was asked for before counts as said after, or if the index isn't gone once the disk lets go.
+     */
     @Test
-    fun aRefusedDriveWhoseIndexDidntGoIsOwedWhole() {
+    fun aRefusedDrivesPhotosArentReadAgainWhileTheyAreStillThere() {
         val one = picture("one.jpg", a, noon)
         val vault = start()
         val keeper = keeper(vault)
         vault.buildCatalogue()
         settles(keeper, one)
         keptBytes()
-        keeper.stop()
-        val folder = kept.parentFile!!
-        val copy = { Mirror.shared(context).document("workspace:${server.userId}") }
+        val change = { sql: String -> Mirror.shared(context).write { it.execSQL(sql) } }
+        change("CREATE TRIGGER held BEFORE DELETE ON photo_index BEGIN SELECT RAISE(ABORT, 'held'); END")
+        refuse()
+        val before = vault.mirror.refusals
+        assertNotNull(runCatching { vault.sync() }.exceptionOrNull())
+        assertTrue(vault.mirror.refusals > before)
+        assertNull(eventually({ it == null }) { keeper.index })
+        Thread.sleep(80)
+        assertNull(keeper.index)
+        assertNotNull(kept())
+        change("DROP TRIGGER held")
+        settles(keeper)
+        assertNull(kept())
+        assertNull(Mirror.shared(context).document("workspace:${server.userId}"))
+    }
+
+    /* The photos are there while the server hasn't answered yet, however long it takes. */
+    @Test
+    fun whatWasKeptIsThereWhileTheServerIsStillAsked() {
+        val one = picture("one.jpg", a, noon)
+        lastStart(one)
+        val vault = start()
+        assertNotNull(vault.loadSavedWorkspace())
+        val answer = CountDownLatch(1)
         val other = server.extraRoutes!!
         server.extraRoutes = { method, path, query, body ->
-            if (path.lastOrNull() == "changes") 404 to JSONObject().put("code", "not-found").put("message", "Gone.") else other(method, path, query, body)
+            if (path.lastOrNull() == "capabilities") answer.await(20, TimeUnit.SECONDS)
+            other(method, path, query, body)
         }
-        assertTrue(folder.setWritable(false))
+        val asking = Thread { runCatching { vault.keepPhotos(scope) } }.apply { start() }
         try {
-            assertNotNull(runCatching { vault.sync() }.exceptionOrNull())
-            assertTrue(kept.exists())
-            assertNotNull(copy())
+            assertEquals(listOf(one), eventually({ it == listOf(one) }) { vault.photoKeeper?.let(::ids) })
         } finally {
-            folder.setWritable(true)
+            answer.countDown()
+            asking.join()
         }
-        assertNotNull(runCatching { vault.sync() }.exceptionOrNull())
-        assertFalse(kept.exists())
-        assertNull(copy())
+    }
+
+    /*
+     * The app leaves the screen while the tree is still being gone through, for minutes at 50,000. Fails if what was read by
+     * then waits for the end of it: the system may stop the app first.
+     */
+    @Test
+    fun leavingInTheMiddleOfAWalkKeepsWhatWasRead() {
+        repeat(6) { picture("$it.jpg", a, noon - it * day) }
+        val vault = start()
+        val (reached, goOn) = CountDownLatch(1) to CountDownLatch(1)
+        val pace = PhotoKeeper.Pace(rows = 4, values = 1, tell = 1, keep = 300_000, again = 5, backup = 300_000, between = { reached.countDown(); goOn.await(20, TimeUnit.SECONDS) })
+        val keeper = keeper(vault, pace)
+        try {
+            vault.buildCatalogue()
+            assertTrue(reached.await(10, TimeUnit.SECONDS))
+            runBlocking { kotlinx.coroutines.withTimeout(5_000) { keeper.keepNow() } }
+            assertNotNull(kept())
+        } finally {
+            goOn.countDown()
+        }
+    }
+
+    /*
+     * The catalogue was built from a drive still being fetched, and another vault of this app (the Files app's) finished that.
+     * Fails if it counts as unfinished ever after: no photo would come or go until the app starts anew.
+     */
+    @Test
+    fun aDriveAnotherVaultFinishedFetchingIsWhole() {
+        val one = picture("one.jpg", a, noon)
+        start().buildCatalogue()
+        val vault = start()
+        assertNotNull(vault.loadSavedWorkspace())
+        vault.mirror.filling(server.workspace)
+        val other = server.extraRoutes!!
+        server.extraRoutes = { method, path, query, body ->
+            if (path.lastOrNull() == "changes") 503 to JSONObject().put("message", "Down.") else other(method, path, query, body)
+        }
+        runCatching { vault.buildCatalogue() }
+        assertEquals(CatalogueState.READY, vault.catalogueState)
+        assertFalse(vault.catalogueWhole)
+        val keeper = keeper(vault)
+        server.extraRoutes = other
+        Mirror.shared(context).refilled(server.workspace)
+        val two = picture("two.jpg", a, noon + day)
+        vault.sync()
+        settles(keeper, two, one)
     }
 
     @Test
@@ -416,7 +557,7 @@ class PhotoKeeperTest {
         on = false
         second.keepPhotos(scope)
         assertNull(second.photoKeeper)
-        assertFalse(kept.exists())
+        assertNull(kept())
     }
 
     /* A picture without a day of its own is a photo where another of the account's phones backs up to, at any depth. */
@@ -440,5 +581,26 @@ class PhotoKeeperTest {
         val second = start()
         second.buildCatalogue()
         assertEquals(listOf(true), second.photoRows(listOf(plain), second.photoLife)!!.rows.map { it.backedUp })
+    }
+
+    /* Another phone begins to back up to a folder: no row changes with it. Fails if its pictures wait for one that does. */
+    @Test
+    fun aFolderBackedUpToSinceIsHeardOfWithASyncThatBringsNothing() {
+        val plain = picture("screen.png", a, null)
+        val vault = start()
+        vault.backup.deviceId = UUID.randomUUID().toString()
+        val asked = CountDownLatch(1)
+        val other = server.extraRoutes!!
+        server.extraRoutes = { method, path, query, body -> other(method, path, query, body).also { if (path.lastOrNull() == "backup") asked.countDown() } }
+        val keeper = keeper(vault, PhotoKeeper.Pace(rows = 2, values = 1, tell = 1, keep = 1, again = 5, backup = 0))
+        vault.buildCatalogue()
+        assertTrue(asked.await(10, TimeUnit.SECONDS))
+        assertEquals(emptyList<String>(), ids(keeper))
+        val begun = backupRecordRead(BackupRow.Missing, null, UUID.randomUUID().toString())
+            .change(listOf(BackupChange.Start(UUID.randomUUID().toString()), BackupChange.Device("Tablet", listOf(BackupPlace(server.workspace, a)))))
+        record = base64urlEncode(documentSeal(DocumentContext(server.workspace, "backup", 1uL), server.workspaceKey, begun.document!!))
+        Thread.sleep(80)
+        vault.sync()
+        settles(keeper, plain)
     }
 }

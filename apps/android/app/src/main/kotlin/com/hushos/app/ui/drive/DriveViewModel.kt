@@ -1879,6 +1879,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (vault !== from) return
         saved?.let { (id, ws) -> _state.update { it.copy(rootId = id, ownWorkspace = ws) } }
         folders.complete(Unit)
+        // Photos as this phone kept them, whether the server answers or not.
+        if (saved != null) photos.follow(from)
         if (saved != null) load(from) { it.openRecentFromDevice() }
         recent.complete(Unit)
         if (vault !== from) return

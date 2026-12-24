@@ -1,6 +1,7 @@
 package com.hushos.app.data.photos
 
 import com.hushos.app.data.drive.NotAuthenticated
+import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.PhotoIndex
 import com.hushos.core.PhotoProgress
@@ -45,24 +46,21 @@ class PhotoKeeper internal constructor(private val space: String, private val va
         val between: (() -> Unit)? = null,
     )
 
+    @Volatile private var book: PhotoBook? = null
     /* What Photos draws from; null until the kept one was read, and between two lives of a drive. */
-    @Volatile var index: PhotoIndex? = null
-        private set
+    val index: PhotoIndex? get() = book?.index
     private val said = MutableStateFlow<PhotoProgress?>(null)
     val progress: StateFlow<PhotoProgress?> get() = said
 
     private val news = Channel<Unit>(Channel.CONFLATED)
     private var work: Job? = null
-    /* The work, and `keepNow` between two steps of it. */
-    private val turn = Mutex()
+    @Volatile private var stopped = false
+    /* One write to the disk at a time: the work's, or `keepNow`'s, which waits for nothing else of it. */
+    private val writing = Mutex()
 
-    /* As the index was opened: another number, and it is begun again (`photoLife`). */
-    private var life = 0
-    private var file: PhotoFile? = null
     /* A whole tree was handed over: the backup folders are asked for after it, never ahead of the photos. */
     private var walked = false
-    private var keptRevision: ULong? = null
-    private var keptAt = 0L
+    @Volatile private var keptAt = 0L
     private var refused = 0
     private var failed = 0
     private var toldAt = 0L
@@ -75,16 +73,21 @@ class PhotoKeeper internal constructor(private val space: String, private val va
         if (work != null) return
         hear()
         work = scope.launch(Dispatchers.Default) {
-            for (one in news) delay(turn.withLock { step(this@launch) } ?: break)
+            for (one in news) delay(step(this@launch) ?: break)
         }
     }
 
     /* For good: the vault begins another. */
     internal fun stop() {
+        stopped = true
         work?.cancel()
         news.close()
-        index = null
-        said.value = null
+        draw(null)
+    }
+
+    private fun draw(book: PhotoBook?) = synchronized(this) {
+        this.book = if (stopped) null else book
+        said.value = this.book?.index?.progress()
     }
 
     /* How long until it may hear of something again; null once it is over. */
@@ -94,6 +97,8 @@ class PhotoKeeper internal constructor(private val space: String, private val va
         pace.tell
     } catch (stopped: CancellationException) {
         throw stopped
+    } catch (_: SessionEnded) {
+        null
     } catch (_: NotAuthenticated) {
         // Heard of again once the session stands and the tree with it.
         pace.tell
@@ -110,15 +115,15 @@ class PhotoKeeper internal constructor(private val space: String, private val va
     private fun now() = System.nanoTime() / 1_000_000
 
     private suspend fun catchUp(scope: CoroutineScope) {
-        val index = opened()
+        val book = opened()
         // Where the tree isn't whole and open, it is heard of once it is.
         while (true) {
             coroutineContext.ensureActive()
-            val changed = vault.takePhotoNews(life) ?: break
-            if (changed.all) walk(index) else handOver(changed.files, index)
-            val more = read(index)
-            tell(index, due = more)
-            keep(index, scope, ended = !more)
+            val changed = vault.takePhotoNews(book.life) ?: break
+            if (changed.all) walk(book) else handOver(changed.files, book)
+            val more = read(book)
+            tell(book.index, due = more)
+            keep(book, scope, ended = !more)
             if (!more) break
         }
         if (walked && askedBackup?.let { now() - it >= pace.backup } != false) {
@@ -128,52 +133,46 @@ class PhotoKeeper internal constructor(private val space: String, private val va
         }
     }
 
-    private suspend fun opened(): PhotoIndex {
-        val now = vault.photoLife
-        index?.let { if (now == life) return it }
-        index = null
+    private suspend fun opened(): PhotoBook {
+        book?.let { if (vault.photoLife == it.life) return it }
+        draw(null)
         walked = false
-        val (begun, at) = withContext(Dispatchers.IO) { vault.openPhotoIndex(space) }
-        val progress = begun.progress()
-        file = at
-        life = now
+        val begun = withContext(Dispatchers.IO) { vault.openPhotoIndex(space) }
         // As it was kept: nothing to keep until something changes.
-        keptRevision = progress.revision
         keptAt = now() - pace.keep
         toldAt = now()
-        index = begun
-        said.value = progress
+        draw(begun)
         return begun
     }
 
     /* The whole tree. Broken off, it hasn't ended: what it didn't name yet stays, and the vault says so once it can go on. */
-    private suspend fun walk(index: PhotoIndex) {
-        val ids = vault.photoFiles(life) ?: return
-        index.walkBegins()
-        if (!handOver(ids, index)) return
-        index.walkEnds()
+    private suspend fun walk(book: PhotoBook) {
+        val ids = vault.photoFiles(book.life) ?: return
+        book.index.walkBegins()
+        if (!handOver(ids, book)) return
+        book.index.walkEnds()
         walked = true
     }
 
-    private suspend fun handOver(ids: List<String>, index: PhotoIndex): Boolean {
+    private suspend fun handOver(ids: List<String>, book: PhotoBook): Boolean {
         for (some in ids.chunked(pace.rows)) {
             coroutineContext.ensureActive()
-            val found = vault.photoRows(some, life) ?: return false
-            each(found.rows, index::rows)
-            each(found.gone, index::gone)
-            tell(index, due = true)
+            val found = vault.photoRows(some, book.life) ?: return false
+            each(found.rows, book.index::rows)
+            each(found.gone, book.index::gone)
+            tell(book.index, due = true)
             pace.between?.invoke()
         }
         return true
     }
 
     /* The next few values; whether there are more. */
-    private fun read(index: PhotoIndex): Boolean {
-        val due = index.due(pace.values.toUInt())
+    private fun read(book: PhotoBook): Boolean {
+        val due = book.index.due(pace.values.toUInt())
         if (due.isEmpty()) return false
-        val found = vault.photoValues(due, life) ?: return false
-        each(found.values, index::opened)
-        each(found.gone, index::gone)
+        val found = vault.photoValues(due, book.life) ?: return false
+        each(found.values, book.index::opened)
+        each(found.gone, book.index::gone)
         // Rows on their way back in (a key change) are neither: heard of when they are.
         return found.values.isNotEmpty() || found.gone.isNotEmpty()
     }
@@ -190,30 +189,28 @@ class PhotoKeeper internal constructor(private val space: String, private val va
         said.value = index.progress()
     }
 
-    private suspend fun keep(index: PhotoIndex, scope: CoroutineScope, ended: Boolean) {
-        if (index.progress().revision == keptRevision) return
-        val rest = pace.keep shl min(refused, 4)
-        val since = now() - keptAt
-        if (since < rest) {
-            if (ended) later(scope, rest - since)
-            return
-        }
-        val took = seal(index)
+    private suspend fun keep(book: PhotoBook, scope: CoroutineScope, ended: Boolean) {
+        // Its time first: the revision is told by going through all of them, and this is asked after every handful.
+        val left = (pace.keep shl min(refused, 4)) - (now() - keptAt)
+        if (left > 0 && !ended || book.index.progress().revision == book.kept) return
+        if (left > 0) return later(scope, left)
+        val took = save(book)
         refused = if (took) 0 else refused + 1
         if (!took) later(scope, pace.keep shl min(refused, 4))
     }
 
-    private suspend fun seal(index: PhotoIndex): Boolean = withContext(Dispatchers.IO) {
-        val sealed = index.seal()
-        val took = file?.keep(sealed.bytes) == true
-        keptAt = now()
-        if (took) keptRevision = sealed.revision
-        took
+    /* As it is now, also in the middle of a walk: what was read before that ended counts too. */
+    private suspend fun save(book: PhotoBook): Boolean = writing.withLock {
+        withContext(Dispatchers.IO) {
+            val sealed = book.index.seal()
+            if (sealed.revision == book.kept) return@withContext true
+            vault.keepPhotoIndex(book, sealed.bytes).also { took ->
+                keptAt = now()
+                if (took) book.kept = sealed.revision
+            }
+        }
     }
 
-    /* The app goes out of sight, and may be stopped there: what changed since is kept now. */
-    suspend fun keepNow() = turn.withLock {
-        val index = index ?: return@withLock
-        if (index.progress().revision != keptRevision) runCatching { seal(index) }
-    }
+    /* The app goes out of sight, and may be stopped there: what changed since is kept now, whatever the work is at. */
+    suspend fun keepNow() { book?.let { save(it) } }
 }

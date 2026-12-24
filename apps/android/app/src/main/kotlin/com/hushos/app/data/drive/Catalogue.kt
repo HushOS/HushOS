@@ -84,8 +84,13 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
     Pulled(arrived, reset)
 }
 
-/* All the feed brought is filed, by a pull begun when `emptyings` said `since`: the catalogue answers for the Trash, unless some of it was emptied meanwhile. */
+/*
+ * All the feed brought is filed, by a pull begun when `emptyings` said `since`: the catalogue answers for the Trash, unless
+ * some of it was emptied meanwhile. It is whole too, also one built while the mirror was still being filled: another vault
+ * finished that, and what came after this catalogue's cursor came with the pull.
+ */
 private fun Vault.filedWhole(since: Int) {
+    catalogueWhole = true
     catalogueFiled = Any()
     if (emptyings.get() != since) catalogueFiled = null
 }
@@ -387,7 +392,7 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
     catalogueFiled = null
     try {
         // One workspace per device: another account's tree is not kept beside this one.
-        for (other in mirror.workspaces()) if (other != workspaceId) mirror.clear(other)
+        for (other in mirror.workspaces()) if (other != workspaceId) { mirror.clear(other); mirror.forgetPhotoIndex(other) }
         // No network: the tree already on this phone opens as it was; the next sync catches up.
         val pulled = atHead || try { pullFeed(workspaceId, null); true } catch (error: Unreachable) { if (mirror.cursor(workspaceId) == 0) throw error; false }
         // Where the mirror stands read with its rows, so the cursor this catalogue keeps is the one those rows are at.
@@ -509,7 +514,10 @@ fun Vault.redrawn(owed: Map<String, Long>) {
 }
 
 /* One sync, under `syncLock`: what it filed, as `sync` says, without what a preflight owes. */
-private fun Vault.syncOnce(): Set<String>? = unlessRefused { pullAndFile() }
+private fun Vault.syncOnce(): Set<String>? = unlessRefused { pullAndFile() }.also {
+    // The feed says nothing of the backup record, which the photos' keeper asks for again in its own time.
+    photos.news.nudge()
+}
 
 private fun Vault.pullAndFile(): Set<String>? {
     // Not ready with a catalogue already filed (a rebuild threw, or a sync found rows under a folder it never saw):

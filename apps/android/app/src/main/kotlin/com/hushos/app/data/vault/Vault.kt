@@ -110,8 +110,7 @@ import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.families.catchUpFamily
 import com.hushos.app.data.families.GuardDebt
 import com.hushos.app.data.families.pending
-import com.hushos.app.data.photos.dropPhotoIndex
-import com.hushos.app.data.photos.forgetPhotos
+import com.hushos.app.data.photos.closePhotos
 import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.Resumable
 import com.hushos.app.data.transfers.UploadFinish
@@ -463,6 +462,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
     /* The catalogue holds the whole drive as of its cursor: not one built from a mirror cut off mid-refill. */
     @Volatile internal var catalogueWhole = false
+        set(value) {
+            val was = field
+            field = value
+            if (value && !was) photos.news.everything()
+        }
     /* What this vault holds for Photos (data/photos). */
     internal val photos = com.hushos.app.data.photos.PhotosHere()
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
@@ -920,12 +924,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* Whether nothing is left on disk of a drive the server refused, tried again here when the disk failed. */
-    private fun refusedCopyGone(): Boolean {
+    internal fun refusedCopyGone(): Boolean {
         val (workspaceId, because, heard) = refusedCopy ?: return true
         // Another vault of this app took it since: what is there is a newer copy.
         if (mirror.forgets != heard) return true.also { refusedCopy = null }
-        // Its photos' index first: once the copy itself is gone, nothing here knows that something is owed.
-        if (!dropPhotoIndex()) return false
         try {
             mirror.forgetDrive(workspaceId, "workspace:${api.session.userId}", because, thumbnails)
         } catch (_: NotAuthenticated) {
@@ -989,7 +991,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 }
             }
         }
-        forgetPhotos()
+        photos.news.everything()
         // Refused again with nothing of it left here (each sync asks): nobody has anything to let go of.
         if (!held && items.isEmpty()) return
         FilesRoots.foldersChanged(context, folders, top)
@@ -3210,6 +3212,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         areaIndexes.clear()
         catalogueDevice = null
         catalogueRecent = null
+        closePhotos()
         memory.letGo()
         api.calls.end()
     }

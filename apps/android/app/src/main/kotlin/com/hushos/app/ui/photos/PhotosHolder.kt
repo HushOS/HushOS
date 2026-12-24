@@ -16,11 +16,14 @@ import kotlinx.coroutines.withContext
  */
 class PhotosHolder(private val scope: CoroutineScope) {
     private var of: Vault? = null
+    /* Followed again while the server was still asked: another time then, if it doesn't answer. */
+    private var again = false
 
-    /* Whenever the server was reached: asks it once for a vault, and again after a time it didn't answer. */
+    /* As soon as the vault's drive is open, and whenever the server was reached: asks it once, and again after a time it didn't answer. */
     fun follow(vault: Vault) {
-        if (of === vault) return
+        if (of === vault) { again = true; return }
         of = vault
+        again = false
         scope.launch {
             val answered = withContext(Dispatchers.IO) {
                 try {
@@ -32,7 +35,10 @@ class PhotosHolder(private val scope: CoroutineScope) {
                 }
             }
             // Left while it asked.
-            if (of !== vault) vault.closePhotos() else if (!answered) of = null
+            if (of !== vault) vault.closePhotos() else if (!answered) {
+                of = null
+                if (again) follow(vault)
+            }
         }
     }
 

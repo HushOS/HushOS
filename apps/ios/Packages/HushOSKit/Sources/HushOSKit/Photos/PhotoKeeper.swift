@@ -26,18 +26,18 @@ public actor PhotoKeeper {
         var between: (@Sendable () async -> Void)?
     }
 
-    public nonisolated let space: String
     /* What Photos draws from; nil until the kept one was read, and between two lives of a drive. */
-    public private(set) var index: PhotoIndex?
+    public var index: PhotoIndex? { book?.index }
+    private(set) var book: PhotoBook?
+    /* The drive it is of, which the server may say is another one than the copy kept here. */
+    private var space: String
     private weak var vault: Vault?
     private let pace: Pace
-    private let told: @Sendable (PhotoProgress) -> Void
+    private let told: @Sendable (PhotoProgress?) -> Void
     private nonisolated let news = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     private var run: Task<Void, Never>?
     private let clock = ContinuousClock()
 
-    /* The refusals the drive had as the index was opened: another number, and it is begun again (`Vault.driveRefusals`). */
-    private var life: UInt64 = 0
     /* A whole tree was handed over: the backup folders are asked for after it, never ahead of the photos. */
     private var walked = false
     private var kept: (revision: UInt64, at: ContinuousClock.Instant)?
@@ -46,7 +46,7 @@ public actor PhotoKeeper {
     private var toldAt: ContinuousClock.Instant?
     private var askedBackup: ContinuousClock.Instant?
 
-    init(space: String, vault: Vault, pace: Pace = Pace(), told: @escaping @Sendable (PhotoProgress) -> Void) {
+    init(space: String, vault: Vault, pace: Pace = Pace(), told: @escaping @Sendable (PhotoProgress?) -> Void) {
         (self.space, self.vault, self.pace, self.told) = (space, vault, pace, told)
     }
 
@@ -71,7 +71,7 @@ public actor PhotoKeeper {
     public func stop() {
         run?.cancel()
         news.continuation.finish()
-        index = nil
+        book = nil
     }
 
     /* How long until it may hear of something again; nil once it is over. */
@@ -81,6 +81,8 @@ public actor PhotoKeeper {
             failed = 0
             return pace.tell
         } catch is CancellationError {
+            return nil
+        } catch is SessionOver {
             return nil
         } catch DriveAPIError.notAuthenticated {
             // Heard of again once the session stands and the tree with it.
@@ -103,14 +105,14 @@ public actor PhotoKeeper {
 
     private func catchUp() async throws {
         guard let vault else { throw CancellationError() }
-        let index = try await opened(vault)
+        let book = try await opened(vault)
         // The tree isn't whole and open: it is heard of once it is.
-        while let news = await vault.takePhotoNews(life: life) {
+        while let news = await vault.takePhotoNews(life: book.life) {
             try Task.checkCancellation()
-            if news.all { await walk(index, vault) } else if !news.ids.isEmpty { await handOver(Array(news.ids), to: index, vault) }
-            let more = await read(index, vault)
-            tell(index, ifDue: more)
-            try await keep(index, vault, ended: !more)
+            if news.all { await walk(book, vault) } else if !news.ids.isEmpty { await handOver(Array(news.ids), to: book, vault) }
+            let more = await read(book, vault)
+            tell(book.index, ifDue: more)
+            try await keep(book, vault, ended: !more)
             if !more { break }
         }
         if walked, askedBackup.map({ clock.now - $0 >= pace.backup }) ?? true {
@@ -120,13 +122,15 @@ public actor PhotoKeeper {
         }
     }
 
-    private func opened(_ vault: Vault) async throws -> PhotoIndex {
-        let now = await vault.driveRefusals
-        if let index, now == life { return index }
-        (index, walked, kept) = (nil, false, nil)
+    private func opened(_ vault: Vault) async throws -> PhotoBook {
+        if let book, await vault.photoLife == book.life { return book }
+        if book != nil { told(nil) }
+        (book, walked, kept) = (nil, false, nil)
         let begun = try await vault.openPhotoIndex(space)
-        (index, life) = (begun, now)
-        let progress = begun.progress()
+        // Stopped meanwhile.
+        try Task.checkCancellation()
+        (book, space) = (begun, begun.space)
+        let progress = begun.index.progress()
         // As it was kept: nothing to keep until something changes.
         kept = (progress.revision, clock.now - pace.keep)
         toldAt = clock.now
@@ -135,32 +139,32 @@ public actor PhotoKeeper {
     }
 
     /* The whole tree. Broken off, it hasn't ended: what it didn't name yet stays, and the vault says so once it can go on. */
-    private func walk(_ index: PhotoIndex, _ vault: Vault) async {
-        guard let ids = await vault.photoFiles() else { return }
-        index.walkBegins()
-        guard await handOver(ids, to: index, vault) else { return }
-        index.walkEnds()
+    private func walk(_ book: PhotoBook, _ vault: Vault) async {
+        guard let ids = await vault.photoFiles(life: book.life) else { return }
+        book.index.walkBegins()
+        guard await handOver(ids, to: book, vault), await vault.photosStand(book.life) else { return }
+        book.index.walkEnds()
         walked = true
     }
 
     @discardableResult
-    private func handOver(_ ids: [String], to index: PhotoIndex, _ vault: Vault) async -> Bool {
+    private func handOver(_ ids: [String], to book: PhotoBook, _ vault: Vault) async -> Bool {
         for start in stride(from: 0, to: ids.count, by: pace.rows) {
-            guard !Task.isCancelled, let (rows, gone) = await vault.photoRows(Array(ids[start ..< min(start + pace.rows, ids.count)]), life: life) else { return false }
-            each(rows) { try index.rows(rows: $0) }
-            each(gone) { try index.gone(ids: $0) }
-            tell(index, ifDue: true)
+            guard !Task.isCancelled, let (rows, gone) = await vault.photoRows(Array(ids[start ..< min(start + pace.rows, ids.count)]), life: book.life) else { return false }
+            each(rows) { try book.index.rows(rows: $0) }
+            each(gone) { try book.index.gone(ids: $0) }
+            tell(book.index, ifDue: true)
             if let between = pace.between { await between() }
         }
         return true
     }
 
     /* The next few values; whether there are more. */
-    private func read(_ index: PhotoIndex, _ vault: Vault) async -> Bool {
-        let due = index.due(limit: pace.values)
-        guard !due.isEmpty, let (values, gone) = await vault.photoValues(due, life: life) else { return false }
-        each(values) { try index.opened(values: $0) }
-        each(gone) { try index.gone(ids: $0) }
+    private func read(_ book: PhotoBook, _ vault: Vault) async -> Bool {
+        let due = book.index.due(limit: pace.values)
+        guard !due.isEmpty, let (values, gone) = await vault.photoValues(due, life: book.life) else { return false }
+        each(values) { try book.index.opened(values: $0) }
+        each(gone) { try book.index.gone(ids: $0) }
         // Rows on their way back in (a key change) are neither: heard of when they are.
         return !(values.isEmpty && gone.isEmpty)
     }
@@ -177,16 +181,15 @@ public actor PhotoKeeper {
         told(index.progress())
     }
 
-    private func keep(_ index: PhotoIndex, _ vault: Vault, ended: Bool) async throws {
-        let revision = index.progress().revision
-        guard revision != kept?.revision else { return }
+    private func keep(_ book: PhotoBook, _ vault: Vault, ended: Bool) async throws {
         let rest = pace.keep * (1 << min(refused, 4))
-        if let kept, clock.now - kept.at < rest {
-            if ended { later(rest - (clock.now - kept.at)) }
-            return
-        }
-        let sealed = try index.seal()
-        let took = await vault.keepPhotoIndex(space, sealed.bytes, life: life)
+        // Its time first: the revision is told by going through all of them, and this is asked after every handful.
+        let left = kept.map { rest - (clock.now - $0.at) } ?? .zero
+        if left > .zero, !ended { return }
+        guard book.index.progress().revision != kept?.revision else { return }
+        if left > .zero { return later(left) }
+        let sealed = try book.index.seal()
+        let took = await vault.keepPhotoIndex(book, sealed.bytes)
         kept = (took ? sealed.revision : kept?.revision ?? 0, clock.now)
         refused = took ? 0 : refused + 1
         if !took { later(pace.keep * (1 << min(refused, 4))) }
@@ -194,8 +197,7 @@ public actor PhotoKeeper {
 
     /* The app goes out of sight, and may be stopped there: what changed since is kept now. */
     public func keepNow() async {
-        guard let index, let vault, let sealed = try? index.seal(), sealed.revision != kept?.revision,
-              await vault.keepPhotoIndex(space, sealed.bytes, life: life) else { return }
+        guard let book, let vault, let sealed = try? book.index.seal(), sealed.revision != kept?.revision, await vault.keepPhotoIndex(book, sealed.bytes) else { return }
         kept = (sealed.revision, clock.now)
     }
 }

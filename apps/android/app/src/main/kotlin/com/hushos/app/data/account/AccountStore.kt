@@ -12,7 +12,6 @@ import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.ThumbnailStore
 import com.hushos.app.data.editor.DraftStore
 import com.hushos.app.data.families.FamilyRecords
-import com.hushos.app.data.photos.PhotoFile
 import com.hushos.app.data.platform.PushAsk
 import com.hushos.app.data.platform.PushNotifications
 import com.hushos.app.data.transfers.ArchiveSessions
@@ -146,7 +145,6 @@ class AccountStore(
         gone = ContactGuard.deleteAll(noBackup) && gone
         // The editor's drafts, sealed: nothing typed and not saved outlives the account here.
         gone = DraftStore.deleteAll(noBackup) && gone
-        gone = PhotoFile.letGo(File(noBackup, PhotoFile.DIR)) && gone
         // Sign-out and removal: no recovery waits any more. Another account signing in keeps only its own (claim).
         RecoveryWords.keepOnlyFor(keepRecoveryFor)
         // The cache is all account data (opened files, links, the Files app's copies and

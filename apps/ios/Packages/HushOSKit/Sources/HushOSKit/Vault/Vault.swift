@@ -264,6 +264,8 @@ public actor Vault {
     /* What keeps this account's photos (Vault+Photos), and what it hasn't heard of yet. */
     public internal(set) var photoKeeper: PhotoKeeper?
     let photoNews = PhotoNews()
+    /* Another number since the keeper opened its index: that drive was refused, or this account's is another one. */
+    var photoLife: UInt64 = 0
     let photoName = photoAttribute()
     /* The folders the account's devices back up to, once known, and for each folder asked about whether it stands in one. */
     var backupFolders: Set<String>?
@@ -704,6 +706,7 @@ public actor Vault {
         (lookedUp, lastPins, trustedSigners, noticedChanges) = ([:], [:], nil, [:])
         (feedClient, catalogueClosed, areaIndexes) = (nil, [:], [:])
         (photosRead, keptWalks, replacedWalks, backupHeld) = ([:], [:], [:], nil)
+        letGoOfPhotos()
         (sentProven, sentAsked, shareRoles, sharesTaken, unopenedIdentities) = ([], [:], [:], nil, [])
     }
 
@@ -825,7 +828,7 @@ public actor Vault {
     private func letGoOfOpened(_ workspaceId: String?, because error: Error) {
         driveRefusals &+= 1
         lastRefusal = error
-        forgetPhotos()
+        beginPhotosAgain()
         func of(_ other: String?) -> Bool { workspaceId == nil || other?.lowercased() == workspaceId?.lowercased() }
         if of(savedWorkspace?.workspaceId) { (savedWorkspace, savedWorkspaceKey) = (nil, nil) }
         if of(workspace?.workspaceId) { (workspace, workspaceKey) = (nil, nil) }
@@ -850,8 +853,7 @@ public actor Vault {
     }
 
     /*
-     * Whether nothing is left on disk of a drive the server refused, tried again here when the disk was busy. Its photos' index
-     * first: once the copy itself is gone, nothing here knows that something is owed.
+     * Whether nothing is left on disk of a drive the server refused, tried again here when the disk was busy.
      */
     func refusedCopyGone() -> Bool {
         guard let mirror else { return true }
@@ -859,7 +861,7 @@ public actor Vault {
         guard let refused = refusedCopy else { return true }
         if let heard = refused.heard, let now = mirror.driveRefusals, now != heard {
             // Gone already.
-        } else if copySession.whileOpen({ PhotoFile.wipe(photoFolder) && mirror.forgetDrive(refused.workspaceId, document: key) }) == false { return false }
+        } else if copySession.whileOpen({ mirror.forgetDrive(refused.workspaceId, document: key) }) == false { return false }
         // Its own, heard here already.
         if refusalsRead != nil { refusalsRead = mirror.driveRefusals }
         refusedCopy = nil
@@ -915,6 +917,7 @@ public actor Vault {
             workspaceKeyChanges &+= 1
             feedHasTree = false
             catalogueWhole = false
+            beginPhotosAgain()
             if catalogueState == .ready { catalogueState = .idle }
             return
         }

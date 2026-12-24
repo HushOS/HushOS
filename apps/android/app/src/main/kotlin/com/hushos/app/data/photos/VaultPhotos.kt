@@ -1,9 +1,8 @@
 package com.hushos.app.data.photos
 
+import android.database.sqlite.SQLiteException
 import com.hushos.app.data.drive.CatalogueState
-import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.liveRule
-import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
@@ -17,7 +16,6 @@ import com.hushos.core.photoAttribute
 import com.hushos.core.photoIndex
 import kotlinx.coroutines.CoroutineScope
 import org.json.JSONArray
-import java.io.File
 import java.time.Instant
 
 /*
@@ -37,9 +35,15 @@ internal class PhotosHere {
     @Volatile var backedUp: Set<String>? = null
 }
 
-/* Another number since: the drive was refused, or what is kept let go of, and what was read before counts for nothing. */
-internal val Vault.photoLife: Int get() = mirror.refusals + PhotoFile.lives(photoFolder)
-private val Vault.photoFolder get() = File(context.noBackupFilesDir, PhotoFile.DIR)
+/* Another number since: the drive was refused, by whichever vault heard it, and what was read before counts for nothing. */
+internal val Vault.photoLife: Int get() = mirror.refusals
+
+/* An index opened; `life`: `photoLife` from before it was. */
+internal class PhotoBook(val space: String, val index: PhotoIndex, val life: Int) {
+    /* What of it is on the disk. */
+    @Volatile var kept: ULong = index.progress().revision
+}
+
 private val Vault.photosOnKey get() = "photos-on:${api.session.userId}"
 private val Vault.backedUpKey get() = "photo-folders:${api.session.userId}"
 
@@ -52,16 +56,26 @@ val Vault.photoKeeper: PhotoKeeper? get() = photos.keeper
  * the server didn't answer: ask again. Off the main thread.
  */
 fun Vault.keepPhotos(scope: CoroutineScope) {
-    if (mirror.document(photosOnKey) == "true") beginPhotos(scope)
+    keptPhotos(scope)
     val on = api.photosOn()
-    keepDocument(photosOnKey, on.toString())
-    if (on) beginPhotos(scope) else endPhotos()
+    if (!on) closePhotos()
+    // Written first, or the keeper couldn't keep what it reads; that it couldn't be is said once there is a keeper.
+    val written = runCatching { mirror.putPhotos(on, photosOnKey) }
+    if (on) beginPhotos(scope)
+    written.getOrThrow()
+}
+
+/* The first half of it, with nothing asked of the server: as it said last. */
+internal fun Vault.keptPhotos(scope: CoroutineScope) {
+    if (mirror.document(photosOnKey) == "true") beginPhotos(scope)
 }
 
 private fun Vault.beginPhotos(scope: CoroutineScope) {
     val space = workspaceId
     synchronized(photos) {
         if (photos.keeper != null) return
+        // Under the lock a session's end takes too: it comes before, or stops this one.
+        standing()
         PhotoKeeper(space, this).also(::begin)
     }.start(scope)
 }
@@ -72,36 +86,36 @@ internal fun Vault.begin(keeper: PhotoKeeper) {
     photos.news.listen(keeper::hear)
 }
 
-private fun Vault.endPhotos() {
-    closePhotos()
-    PhotoFile.letGo(photoFolder)
-}
-
-/* The session's end here, or another vault's turn: nothing keeps them any more. What was kept stays until the account is wiped. */
+/* The session's end (`letGo`), another vault's turn, or Photos switched off: nothing keeps them any more. The disk isn't touched. */
 internal fun Vault.closePhotos() {
     synchronized(photos) {
         photos.keeper?.stop()
         photos.keeper = null
         nodes.onOwnRow = null
         photos.news.listen(null)
+        photos.backedUp = null
     }
 }
 
-/* The drive was refused: its photos go with the rest of its copy, from the disk too, and the keeper begins again. */
-internal fun Vault.forgetPhotos() {
-    dropPhotoIndex()
-    photos.news.everything()
+/*
+ * The keeper's index: as this phone kept it, or an empty one. Throws where that can't be told just now, and while a refused
+ * drive's copy is still on the disk.
+ */
+internal fun Vault.openPhotoIndex(space: String): PhotoBook {
+    standing()
+    if (!refusedCopyGone()) throw SQLiteException("a refused drive is still on disk")
+    // The refusals first: one heard after this has moved them, and nothing is written behind it.
+    val life = photoLife
+    return PhotoBook(space, photoIndex(PhotoOwner(api.session.userId, unlockAccount()), space, mirror.photoIndex(space)), life)
 }
 
-/* Whether none is left on the disk. What is still to be written of the one there was, isn't. */
-internal fun Vault.dropPhotoIndex(): Boolean = PhotoFile.letGo(photoFolder)
-
-/* The keeper's index: as this phone kept it, or an empty one. Throws where that can't be told just now. */
-internal fun Vault.openPhotoIndex(space: String): Pair<PhotoIndex, PhotoFile> {
-    val file = PhotoFile(photoFolder, space)
-    // After the file: a sign-out either moved this first, or finds what is written from here refused.
-    if (api.session.generation != Reservations.generation) throw NotAuthenticated()
-    return photoIndex(PhotoOwner(api.session.userId, unlockAccount()), space, file.read()) to file
+/* Whether it was kept; `Mirror.keepPhotoIndex` says when it isn't. */
+internal fun Vault.keepPhotoIndex(book: PhotoBook, sealed: ByteArray): Boolean = try {
+    mirror.keepPhotoIndex(book.space, sealed, photosOnKey, book.life)
+} catch (error: Exception) {
+    // The disk, a refusal, or the session's end.
+    error.rethrowIfCancelled()
+    false
 }
 
 /* The own workspace, while the catalogue can say everything that is in it: not while it is built, nor since the drive was refused. */

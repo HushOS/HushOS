@@ -7,22 +7,41 @@ import HushOSCore
  * hundred at a time, and what their `photo` values open with. This account's own drive alone. The catalogue decides what is
  * there: nothing is asked of the server but the backup record, for the folders photos are backed up to.
  */
+struct PhotoBook {
+    let space: String
+    let index: PhotoIndex
+    /* `Vault.photoLife` and `Mirror.driveRefusals` from before it was opened. */
+    let life: UInt64
+    let asked: Int
+}
+
 extension Vault {
     /*
      * Keeps this account's photos in step from now on, where the server has Photos switched on: what it said last until it
      * answers, so they are there without a network too. Where it hasn't, there is no keeper (`photoKeeper`), and nothing is
      * kept. `told` hears of every change, a few times a second at most. Throws where the server didn't answer: ask again.
      */
-    public func keepPhotos(_ told: @escaping @Sendable (PhotoProgress) -> Void) async throws {
-        if mirror?.document(photosOnKey) == Data("true".utf8) { try await beginPhotos(told) }
-        guard try await api.photosOn() else { return await endPhotos() }
-        try? mirror?.putDocument(photosOnKey, Data("true".utf8), gate: copyGate(familyWorkspace: nil))
-        try await beginPhotos(told)
+    public func keepPhotos(_ told: @escaping @Sendable (PhotoProgress?) -> Void) async throws {
+        try await keptPhotos(told)
+        let on = try await api.photosOn()
+        guard !isOver else { throw SessionOver() }
+        if !on { await endPhotos() }
+        // Written first, or the keeper couldn't keep what it reads; that it couldn't be is said once there is a keeper.
+        let written = Result { try mirror?.putPhotos(on, as: photosOnKey, gate: copyGate(familyWorkspace: nil)) }
+        if on { try await beginPhotos(told) }
+        try written.get()
+    }
+
+    /* The first half of it, with nothing asked of the server: as it said last. */
+    @discardableResult
+    public func keptPhotos(_ told: @escaping @Sendable (PhotoProgress?) -> Void) async throws -> PhotoKeeper? {
+        if mirror?.hasPhotos(photosOnKey) == true { try await beginPhotos(told) }
+        return photoKeeper
     }
 
     private var photosOnKey: String { "photos-on:\(session.userId)" }
 
-    private func beginPhotos(_ told: @escaping @Sendable (PhotoProgress) -> Void) async throws {
+    private func beginPhotos(_ told: @escaping @Sendable (PhotoProgress?) -> Void) async throws {
         guard photoKeeper == nil else { return }
         let space = try await displayWorkspace().workspaceId
         guard photoKeeper == nil, sessionEnded() == nil else { return }
@@ -33,12 +52,17 @@ extension Vault {
 
     private func endPhotos() async {
         let keeper = photoKeeper
+        letGoOfPhotos()
+        await keeper?.stop()
+    }
+
+    /* Nothing keeps them any more; the session's end here comes this way too (`letGo`). What is on the disk isn't touched. */
+    func letGoOfPhotos() {
+        if let photoKeeper { Task { await photoKeeper.stop() } }
         photoKeeper = nil
         photoNews.wake = nil
         opened.changed = nil
-        try? mirror?.putDocument(photosOnKey, Data("false".utf8), gate: copyGate(familyWorkspace: nil))
-        copySession.whileOpen { PhotoFile.wipe(photoFolder) }
-        await keeper?.stop()
+        (backupFolders, photoBackedUp) = (nil, [:])
     }
 
     func begin(_ keeper: PhotoKeeper) {
@@ -50,50 +74,61 @@ extension Vault {
 
     /* A write here took it out of view, or brought it back, before its row says so. */
     func photoMoved(_ ref: NodeRef) {
-        if opened[ref]?.isFolder ?? true { photoNews.everything() } else { photoNews.file(ref.nodeId) }
+        guard let row = opened[ref] else { return photoNews.moved(ref.nodeId) }
+        if row.isFolder { photoNews.everything() } else { photoNews.file(ref.nodeId) }
     }
 
-    /* The drive was refused: its photos go with the rest of its copy, from the disk too, and the keeper begins again. */
-    func forgetPhotos() {
-        copySession.whileOpen { PhotoFile.wipe(photoFolder) }
+    /* The drive was refused (its index went from the disk with the rest of its copy), or is another one: the keeper opens one anew. */
+    func beginPhotosAgain() {
+        photoLife &+= 1
         photoNews.everything()
     }
 
-    /* The keeper's index: as this phone kept it, or an empty one. Throws where that can't be told just now. */
-    func openPhotoIndex(_ space: String) throws -> PhotoIndex {
-        guard copySession.stands else { throw CancellationError() }
-        if let ended = sessionEnded() { throw ended }
-        let account = try unlockAccount()
-        let kept = try PhotoFile(space: space, in: photoFolder).read()
-        return try photoIndex(owner: PhotoOwner(userId: session.userId, accountKey: account), workspaceId: space, sealed: kept)
+    /*
+     * The index of the drive the screens show, or of `last` while none is: as this phone kept it, or an empty one. Throws where
+     * that can't be told just now, and while a refused drive's copy is still on the disk.
+     */
+    func openPhotoIndex(_ last: String) throws -> PhotoBook {
+        if let ended = sessionEnded() { throw copySession.stands ? ended : CancellationError() }
+        // The refusals first: whoever takes the index away after this, in any process, has moved them.
+        guard let mirror, refusedCopyGone(), let asked = mirror.driveRefusals else { throw Mirror.PhotosUnkept() }
+        let space = shownWorkspace?.workspaceId ?? last
+        let owner = PhotoOwner(userId: session.userId, accountKey: try unlockAccount())
+        return PhotoBook(space: space, index: try photoIndex(owner: owner, workspaceId: space, sealed: try mirror.photoIndex(of: space)), life: photoLife, asked: asked)
     }
 
-    /* Under the copies' lock, while the session stands: a sign-out's wipe comes before or after, and nothing is written behind it. */
-    func keepPhotoIndex(_ space: String, _ sealed: Data, life: UInt64) -> Bool {
-        guard life == driveRefusals else { return false }
-        return copySession.whileOpen { PhotoFile(space: space, in: photoFolder).keep(sealed) } ?? false
+    /* Whether it was kept; `Mirror.keepPhotoIndex` says when it isn't. */
+    func keepPhotoIndex(_ book: PhotoBook, _ sealed: Data) -> Bool {
+        guard !isOver, book.life == photoLife, let mirror else { return false }
+        return (try? mirror.keepPhotoIndex(book.space, sealed, on: photosOnKey, gate: copyGate(familyWorkspace: nil), asked: book.asked)) != nil
     }
 
     /*
-     * What changed since it was last asked; nil while the catalogue can't say it all (it is being built, was withdrawn, or the
-     * drive was refused since `life`). It says so once it can, as news of everything.
+     * The tree, while it can say all that is in the drive: not while it is built, was withdrawn, or lacks some of it, nor once
+     * the drive was refused or is another one (`life`). A refusal another process heard is found out here too.
      */
+    private func photoFeed(_ life: UInt64) -> HushOSClient.Feed? {
+        guard catalogueStands(), life == photoLife, catalogueWhole else { return nil }
+        return catalogueFeed
+    }
+
+    /* Whether a walk under way named all there is. */
+    func photosStand(_ life: UInt64) -> Bool { photoFeed(life) != nil }
+
+    /* What changed since it was last asked; nil while the catalogue can't say it all. It says so once it can, as news of everything. */
     func takePhotoNews(life: UInt64) -> (all: Bool, ids: Set<String>)? {
-        guard life == driveRefusals, sessionEnded() == nil, catalogueWhole, catalogueFeed != nil else { return nil }
+        guard photosStand(life) else { return nil }
         let news = photoNews.take()
         if news.all { photoBackedUp = [:] }
         return (news.all, news.files)
     }
 
     /* Everything the tree has: walked a few hundred at a time (`photoRows`). Nil while it can't be told. */
-    func photoFiles() -> [String]? {
-        guard sessionEnded() == nil, catalogueWhole, let feed = catalogueFeed else { return nil }
-        return feed.all(standing: .live)
-    }
+    func photoFiles(life: UInt64) -> [String]? { photoFeed(life)?.all(standing: .live) }
 
     /* As `ids` stand now: the files among them, and what isn't there to be seen any more. A row that waits to be opened is neither. */
     func photoRows(_ ids: [String], life: UInt64) -> (rows: [PhotoRow], gone: [String])? {
-        guard life == driveRefusals, sessionEnded() == nil, let feed = catalogueFeed else { return nil }
+        guard let feed = photoFeed(life) else { return nil }
         var rows: [PhotoRow] = []
         var gone: [String] = []
         for id in ids {
@@ -108,7 +143,7 @@ extension Vault {
 
     /* What the index asked for next, with the keys of their contents. */
     func photoValues(_ due: [PhotoDue], life: UInt64) -> (values: [PhotoValue], gone: [String])? {
-        guard life == driveRefusals, sessionEnded() == nil, let feed = catalogueFeed else { return nil }
+        guard let feed = photoFeed(life) else { return nil }
         var values: [PhotoValue] = []
         var gone: [String] = []
         for ask in due {

@@ -53,6 +53,7 @@ class Mirror private constructor(private val store: Store, val accountGeneration
             db.execSQL("CREATE TABLE IF NOT EXISTS purged (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL)")
             db.execSQL("CREATE TABLE IF NOT EXISTS resets (workspace_id TEXT PRIMARY KEY, generation INTEGER NOT NULL, refilling INTEGER NOT NULL)")
             PhotoList.TABLES.forEach(db::execSQL)
+            db.execSQL("CREATE TABLE IF NOT EXISTS photo_index (space TEXT NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (space, part))")
             FamilyMirror.create(db)
         }
     }
@@ -62,6 +63,8 @@ class Mirror private constructor(private val store: Store, val accountGeneration
 
         /* One helper per process: the app and the documents provider share its connection, so their writes never lock each other out. */
         private fun store(context: Context): Store = instance ?: synchronized(this) { instance ?: Store(context.applicationContext).also { instance = it } }
+
+        private const val PART = 1_000_000
 
         fun tagsKey(workspaceId: String) = "tags:$workspaceId"
 
@@ -156,7 +159,7 @@ class Mirror private constructor(private val store: Store, val accountGeneration
     val forgets: Int get() = store.forgets.get()
 
     /*
-     * The drive kept here goes: its rows, where they stood, its small pictures in `pictures` and its tags, and the workspace
+     * The drive kept here goes: its rows, where they stood, its small pictures in `pictures`, its tags and its index of photos, and the workspace
      * document `key` that opens them. The pictures first, in a file of their own: when they don't go nothing here does, and it
      * throws, so whoever asks again still finds whose they are. `workspaceId` is the drive the server refused, whose document stays when it is of
      * another by now; null is the one this account had (the mirror holds one, see buildCatalogue). Counted first, so nothing
@@ -172,7 +175,10 @@ class Mirror private constructor(private val store: Store, val accountGeneration
             val whose = (drives + listOfNotNull(workspaceId ?: named)).distinctBy { it.lowercase() }
             if (!pictures.letGo(whose)) throw SQLiteException("the small pictures are still there")
             for (drive in drives) clear(drive)
-            for (drive in whose) db.delete("documents", "key = ? COLLATE NOCASE", arrayOf(tagsKey(drive)))
+            for (drive in whose) {
+                db.delete("documents", "key = ? COLLATE NOCASE", arrayOf(tagsKey(drive)))
+                forgetPhotoIndex(drive)
+            }
             // Those from before `ThumbnailStore` don't all say whose they are.
             db.execSQL("DROP TABLE IF EXISTS thumbnails")
         }
@@ -185,6 +191,42 @@ class Mirror private constructor(private val store: Store, val accountGeneration
 
     /* The same with `change` made to what is there, in one transaction: another vault writes here too. */
     fun changeDocument(key: String, change: (String?) -> String) = write { putDocument(key, change(document(key))) }
+
+    /*
+     * The index of `space`'s photos as this phone kept it (PhotoKeeper), sealed by the core under the account key; null where
+     * there is none. Throws where that couldn't be read just now: an empty one begun then would be written over it. In a
+     * transaction, or a write between two of its parts would be read half.
+     */
+    fun photoIndex(space: String): ByteArray? = write { db ->
+        db.rawQuery("SELECT bytes FROM photo_index WHERE space = ? ORDER BY part", arrayOf(space.lowercase())).use {
+            val sealed = java.io.ByteArrayOutputStream()
+            while (it.moveToNext()) sealed.write(it.getBlob(0))
+            if (it.count == 0) null else sealed.toByteArray()
+        }
+    }
+
+    /*
+     * In place of the one there was; whether it was kept. Not once the drive was refused `since` it was opened, nor unless the
+     * document `on` says that Photos is switched on: whoever takes the index away moves one of them first, so nothing written
+     * late brings it back.
+     */
+    fun keepPhotoIndex(space: String, sealed: ByteArray, on: String, since: Int): Boolean = write(since) { db ->
+        if (document(on) != "true") return@write false
+        forgetPhotoIndex(space)
+        // In parts: a row larger than a cursor's window can't be read.
+        for (at in sealed.indices step PART) db.insertOrThrow("photo_index", null, ContentValues().apply {
+            put("space", space.lowercase()); put("part", at / PART); put("bytes", sealed.copyOfRange(at, minOf(at + PART, sealed.size)))
+        })
+        true
+    }
+
+    /* Whether the server has Photos switched on, kept as the document `key`. Off, every index goes with it. */
+    fun putPhotos(on: Boolean, key: String) = write { db ->
+        putDocument(key, on.toString())
+        if (!on) db.delete("photo_index", null, null)
+    }
+
+    internal fun forgetPhotoIndex(space: String) = write { it.delete("photo_index", "space = ?", arrayOf(space.lowercase())) }
 
     /* The last change sequence applied for this workspace; 0 when nothing has been. */
     fun cursor(workspaceId: String): Int = readableDatabase.rawQuery("SELECT cursor FROM cursors WHERE workspace_id = ?", arrayOf(workspaceId)).use {
@@ -295,7 +337,7 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         if (workspaceId == null) {
             write { db ->
                 db.execSQL("DROP TABLE IF EXISTS thumbnails")
-                for (table in listOf("nodes", "cursors", "documents", "purged", "resets") + PhotoList.NAMES + FamilyMirror.TABLES) db.delete(table, null, null)
+                for (table in listOf("nodes", "cursors", "documents", "purged", "resets", "photo_index") + PhotoList.NAMES + FamilyMirror.TABLES) db.delete(table, null, null)
             }
             store.writableDatabase.leaveNothing()
             return

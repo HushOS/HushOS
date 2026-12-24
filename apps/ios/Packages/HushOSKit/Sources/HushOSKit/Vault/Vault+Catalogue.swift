@@ -329,7 +329,7 @@ extension Vault {
      * another process heard the server refuse the drive. The first read after it withdraws what was drawn
      * (`withdrawCatalogue`), so the screens let go of it (docs/fast-open-design.md, rule 9).
      */
-    private func catalogueStands() -> Bool {
+    func catalogueStands() -> Bool {
         guard let ended = sessionEnded() else {
             return !((catalogueState == .ready || catalogueState == .building) && refusedElsewhere())
         }
@@ -762,6 +762,7 @@ extension Vault {
         // Withdrawn meanwhile (the workspace's read refused): not caught up with anything.
         guard catalogueWithdrawals == withdrawals else { return false }
         catalogueCaughtUp = true
+        photoNews.wake?()
         return true
     }
 
@@ -806,6 +807,8 @@ extension Vault {
             throw failed
         }
         if feedClient === feed { catalogueCaughtUp = true }
+        // The feed says nothing of the backup record, which the photos' keeper asks for again in its own time.
+        photoNews.wake?()
         // Given up meanwhile: its answer is dropped, so what changed stays owed to the next.
         if Task.isCancelled {
             catalogueOwed.formUnion(touched)

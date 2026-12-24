@@ -61,6 +61,9 @@ internal class PhotoNews {
         }?.invoke()
     }
 
+    /* Nothing changed here, but the server was reached. */
+    fun nudge() { synchronized(this) { wake }?.invoke() }
+
     fun take(): Changed = synchronized(this) {
         Changed(all, files.toList()).also {
             all = false

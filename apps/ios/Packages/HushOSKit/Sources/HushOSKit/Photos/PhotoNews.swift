@@ -34,6 +34,11 @@ final class PhotoNews {
         if away.removeValue(forKey: id) == nil { file(id) } else { everything() }
     }
 
+    /* It moved here before its row says so. Its row may have been let go of just now; one never seen may be a folder. */
+    func moved(_ id: String) {
+        if away.removeValue(forKey: id) != nil || !files.contains(id) { everything() }
+    }
+
     func file(_ id: String) {
         guard let wake, !all else { return }
         files.insert(id)

@@ -85,6 +85,7 @@ final class Mirror: AccountDatabase {
             """,
         "photos_read": "(version_id TEXT PRIMARY KEY, print TEXT NOT NULL)",
         "photos_state": "(name TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        "photo_index": "(space TEXT NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (space, part))",
     ]
     /* Asked for again before each use: another process's long write refuses making them, and a wipe needs them there. */
     @discardableResult
@@ -226,6 +227,42 @@ final class Mirror: AccountDatabase {
     func putPhotoRead(_ versionId: String, _ print: String, gate: FamilyCopyGate) throws {
         try keepingPhotos(gate) { run("INSERT OR REPLACE INTO photos_read (version_id, print) VALUES (?, ?)", bind: [versionId, print]) }
     }
+
+    // MARK: The photos' index (PhotoKeeper)
+
+    /*
+     * The index of `space` as this phone kept it, sealed by the core under the account key; nil where there is none. Throws where
+     * that couldn't be read just now, which is another answer: an empty one begun then would be written over it.
+     */
+    func photoIndex(of space: String) throws -> Data? {
+        let parts = try photos("SELECT bytes FROM photo_index WHERE space = ? ORDER BY part", bind: [space.lowercased()]) { blob($0, 0) }
+        return parts.isEmpty ? nil : parts.reduce(into: Data(capacity: parts.reduce(0) { $0 + $1.count })) { $0.append($1) }
+    }
+
+    /*
+     * In place of the one there was. Not once the drive was refused, whichever process heard it, since the index was opened
+     * (`asked`: `driveRefusals` from then), nor unless the document `on` says that Photos is switched on: whoever takes the
+     * index away moves one of them in the same transaction, so nothing written late brings it back.
+     */
+    func keepPhotoIndex(_ space: String, _ sealed: Data, on: String, gate: FamilyCopyGate, asked: Int) throws {
+        // In parts, as Android keeps it, where a row can't be read that is larger than a cursor's window.
+        let parts = stride(from: 0, to: sealed.count, by: 1_000_000).map { sealed.dropFirst($0).prefix(1_000_000) }
+        try keepingPhotos(gate) {
+            driveRefusals == asked && document(on) == Self.photosOn && forgetPhotoIndex(of: space)
+                && parts.enumerated().allSatisfy { run("INSERT INTO photo_index (space, part, bytes) VALUES (?, ?, ?)", bind: [space.lowercased(), $0, Data($1)]) }
+        }
+    }
+
+    /* Whether the server has Photos switched on, as the document `key` keeps it. Off, every index goes with it. */
+    func hasPhotos(_ key: String) -> Bool { document(key) == Self.photosOn }
+    func putPhotos(_ on: Bool, as key: String, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) {
+            run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [key, on ? Self.photosOn : Data("false".utf8)]) && (on || exec("DELETE FROM photo_index"))
+        }
+    }
+    private static let photosOn = Data("true".utf8)
+
+    private func forgetPhotoIndex(of space: String) -> Bool { run("DELETE FROM photo_index WHERE space = ?", bind: [space.lowercased()]) }
 
     /* `confirm`'s mark. Tried again where it is written: another process's long write refuses the ALTER. Where the column is, this fails at once. */
     private func addConfirmed() { exec("ALTER TABLE feed_states ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0") }
@@ -513,11 +550,12 @@ final class Mirror: AccountDatabase {
         exec("BEGIN")
         run("DELETE FROM feed_rows WHERE workspace_id = ?", bind: [workspaceId])
         run("DELETE FROM feed_states WHERE workspace_id = ?", bind: [workspaceId])
+        _ = makePhotos() && forgetPhotoIndex(of: workspaceId)
         exec("COMMIT")
     }
 
     /*
-     * The drive kept here goes: its rows, where they stood, its small pictures and tags, and the workspace document `key` that
+     * The drive kept here goes: its rows, where they stood, its small pictures, tags and index of photos, and the workspace document `key` that
      * opens them; whether none of it is left. The pictures first, in a file of their own: when they don't go nothing here does,
      * so whoever asks again still finds whose they are, and the count hasn't moved. `workspaceId` is the drive the server refused, whose document stays
      * when it is of another by now; nil is whichever this account had: the one the document names, or without one (the disk was
@@ -528,7 +566,7 @@ final class Mirror: AccountDatabase {
         transaction {
             guard let unwiped = unwiped() else { return false }
             guard unwiped else { return true }
-            guard let refusals = driveRefusals,
+            guard makePhotos(), let refusals = driveRefusals,
                   setCount(Self.refusalsKey, refusals + 1) else { return false }
             guard let kept = checkedQuery("SELECT json FROM documents WHERE key = ?", bind: [key], row: { blob($0, 0) }) else { return false }
             let named = kept.first.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }?["workspaceId"] as? String
@@ -543,6 +581,7 @@ final class Mirror: AccountDatabase {
                 run("DELETE FROM feed_rows WHERE workspace_id = ? COLLATE NOCASE", bind: [drive])
                     && run("DELETE FROM feed_states WHERE workspace_id = ? COLLATE NOCASE", bind: [drive])
                     && run("DELETE FROM documents WHERE key = ? COLLATE NOCASE", bind: [Self.tagsKey(drive)])
+                    && forgetPhotoIndex(of: drive)
             }
         }
     }
@@ -551,7 +590,7 @@ final class Mirror: AccountDatabase {
     private func ofNoFamily() -> [String]? {
         guard let families = letGoes(), let pictures = inMemory ? [] : thumbnails?.workspaces() else { return nil }
         let rows = checkedQuery("""
-            SELECT workspace_id FROM feed_states UNION SELECT workspace_id FROM feed_rows
+            SELECT workspace_id FROM feed_states UNION SELECT workspace_id FROM feed_rows UNION SELECT space FROM photo_index
             UNION SELECT substr(key, ?) FROM documents WHERE key LIKE ?
             """, bind: [Self.tagsKey("").count + 1, Self.tagsKey("") + "%"]) { text($0, 0) }
         return rows.map { Set($0 + pictures).filter { families[$0.lowercased()] == nil } }

@@ -63,7 +63,6 @@ extension OnFakeDrive {
         let feed: FeedServer
         let accountKey: Data
         let mirror = CatalogueFeedTests.newMirror()
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("photo-index-\(UUID().uuidString)", isDirectory: true)
         let session = CopyEpoch()
         private let lock = NSLock()
         private var says = true
@@ -90,7 +89,7 @@ extension OnFakeDrive {
         func start(_ page: Int = 50) async throws -> Vault {
             let vault = try await CatalogueFeedTests().vault(feed, page: page, at: mirror, account: session)
             await vault.adopt(accountKey: accountKey)
-            await vault.useTestPhotos(in: folder)
+            try await vault.photosAreOn()
             return vault
         }
 
@@ -115,7 +114,8 @@ extension OnFakeDrive {
             feed.show(id, at: next())
         }
 
-        var kept: URL { folder.appendingPathComponent(drive.workspace) }
+        /* What the disk has, by another process's own look at it. */
+        func kept(_ space: String? = nil) throws -> Data? { try #require(Mirror(url: mirror)).photoIndex(of: space ?? drive.workspace) }
     }
 
     private static func quick(_ change: (inout PhotoKeeper.Pace) -> Void = { _ in }) -> PhotoKeeper.Pace {
@@ -123,6 +123,9 @@ extension OnFakeDrive {
         change(&pace)
         return pace
     }
+
+    /* While another connection, as Files has one, does `sql` to the disk. */
+    private func other(_ phone: Phone, _ sql: String) throws { try #expect(#require(Mirror(url: phone.mirror)).exec(sql)) }
 
     private func keeper(_ vault: Vault, _ phone: Phone, pace: PhotoKeeper.Pace = quick()) async -> PhotoKeeper {
         let keeper = PhotoKeeper(space: phone.drive.workspace, vault: vault, pace: pace) { _ in }
@@ -148,7 +151,7 @@ extension OnFakeDrive {
 
     private func isKept(_ phone: Phone, within seconds: Double = 5) async -> Data? {
         for _ in 0 ..< Int(seconds * 200) {
-            if let data = try? Data(contentsOf: phone.kept) { return data }
+            if let data = try? phone.kept() { return data }
             try? await Task.sleep(for: .milliseconds(5))
         }
         return nil
@@ -269,7 +272,7 @@ extension OnFakeDrive {
     }
 
     /* A tree that stops answering halfway through a walk has named only some of them: the rest aren't gone. */
-    @Test func aWalkBrokenOffTakesNothingAway() async throws {
+    @Test(arguments: ["stops answering", "lacks some of it"]) func aWalkBrokenOffTakesNothingAway(tree: String) async throws {
         let phone = try Phone()
         var all: [String] = []
         for n in 0 ..< 6 { all.append(try phone.picture("\(n).jpg", in: phone.drive.a, taken: Self.noon - Int64(n) * Self.day)) }
@@ -287,7 +290,7 @@ extension OnFakeDrive {
         let walked = AsyncStream<Void>.makeStream()
         let again = await keeper(second, phone, pace: Self.quick { pace in
             pace.between = { [weak second] in
-                if phone.isFirst() { await second?.stopAnswering() }
+                if phone.isFirst() { await second?.stopAnswering(whole: tree == "stops answering") }
                 walked.continuation.yield()
             }
         })
@@ -312,14 +315,14 @@ extension OnFakeDrive {
         let kept = try #require(await isKept(phone))
         await begun.stop()
 
-        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: phone.kept.path)
+        try other(phone, "ALTER TABLE photo_index RENAME COLUMN bytes TO away")
         let second = try await phone.start()
         let again = await keeper(second, phone)
         #expect(await second.buildCatalogue())
         try await Task.sleep(for: .milliseconds(80))
         #expect(await again.index == nil)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: phone.kept.path)
-        #expect(try Data(contentsOf: phone.kept) == kept)
+        try other(phone, "ALTER TABLE photo_index RENAME COLUMN away TO bytes")
+        #expect(try phone.kept() == kept)
         #expect(await settles(again, on: [one]) == [one])
     }
 
@@ -327,28 +330,54 @@ extension OnFakeDrive {
     @Test func aKeptIndexThatDoesntOpenIsReadAnew() async throws {
         let phone = try Phone()
         let one = try phone.picture("one.jpg", in: phone.drive.a, taken: Self.noon)
-        try FileManager.default.createDirectory(at: phone.folder, withIntermediateDirectories: true)
-        try Data(repeating: 7, count: 500).write(to: phone.kept)
         let vault = try await phone.start()
+        #expect(await vault.keepPhotoIndex(try vault.openedPhotos(), Data(repeating: 7, count: 500)))
         let keeper = await keeper(vault, phone)
         #expect(await vault.buildCatalogue())
         #expect(await settles(keeper, on: [one]) == [one])
     }
 
-    @Test func nothingIsWrittenOnceTheSessionEnded() async throws {
-        let phone = try Phone()
-        try phone.picture("one.jpg", in: phone.drive.a, taken: Self.noon)
-        let vault = try await phone.start()
-        #expect(await vault.keepPhotoIndex(phone.drive.workspace, Data([1]), life: 0))
-        try FileManager.default.removeItem(at: phone.folder)
-        TemporaryCopies.forgetLock.withLock { phone.session.value += 1 }
-        #expect(await !vault.keepPhotoIndex(phone.drive.workspace, Data([1]), life: 0))
-        #expect(!FileManager.default.fileExists(atPath: phone.kept.path))
-        #expect(AccountStore.accountFiles.contains("local/" + PhotoFile.folder.lastPathComponent))
+    /*
+     * The index is written while the session ends, the drive is refused or Photos is switched off. Fails if it is kept all the
+     * same: it would stay on a phone somebody signed out of, or be drawn from at the next start.
+     */
+    @Test(arguments: ["signed out", "suspended", "closed", "refused by Files", "switched off"]) func anIndexWrittenTooLateIsNotKept(meanwhile: String) async throws {
+        try await CatalogueFeedTests().sessions {
+            let phone = try Phone()
+            let vault = try await phone.start()
+            let book = try await vault.openedPhotos()
+            #expect(await vault.keepPhotoIndex(book, Data([1])))
+            switch meanwhile {
+            case "signed out":
+                TemporaryCopies.endAccount(phone.session)
+                #expect(try #require(Mirror(url: phone.mirror)).wipe())
+            case "suspended": SessionVerdicts.suspend(phone.drive.session)
+            case "closed": vault.close()
+            case "refused by Files": #expect(try #require(Mirror(url: phone.mirror)).forgetDrive(phone.drive.workspace, document: "workspace:"))
+            default:
+                phone.on = false
+                try await vault.keepPhotos { _ in }
+            }
+            #expect(await !vault.keepPhotoIndex(book, Data([2])))
+            // A session that only ended here leaves what there is to the next one.
+            #expect(try phone.kept() == (["suspended", "closed"].contains(meanwhile) ? Data([1]) : nil))
+        }
     }
 
-    /* The server refuses the drive: its photos go from the screen and from the disk, and none is written from what was out. */
-    @Test func aRefusedDrivesPhotosGo() async throws {
+    /* Larger than a part, and smaller after that: read back as it was written. */
+    @Test func theWholeIndexComesBack() async throws {
+        let phone = try Phone()
+        let vault = try await phone.start()
+        let book = try await vault.openedPhotos()
+        for size in [2_500_000, 1_000_000, 7] {
+            let sealed = Data((0 ..< size).map { UInt8(truncatingIfNeeded: $0 / 1_000 &+ $0) })
+            #expect(await vault.keepPhotoIndex(book, sealed))
+            #expect(try phone.kept() == sealed)
+        }
+    }
+
+    /* The server refuses the drive, and says so to the app or to Files: its photos go from the screen and from the disk. */
+    @Test(arguments: [false, true]) func aRefusedDrivesPhotosGo(heardByFiles: Bool) async throws {
         let phone = try Phone()
         let one = try phone.picture("one.jpg", in: phone.drive.a, taken: Self.noon)
         let vault = try await phone.start()
@@ -357,14 +386,23 @@ extension OnFakeDrive {
         #expect(await settles(keeper, on: [one]) == [one])
         #expect(await isKept(phone) != nil)
         phone.feed.refusing = true
-        await #expect(throws: DriveAPIError.self) { try await vault.sync() }
-        #expect(!FileManager.default.fileExists(atPath: phone.kept.path))
+        if heardByFiles {
+            #expect(try #require(Mirror(url: phone.mirror)).forgetDrive(phone.drive.workspace, document: "workspace:"))
+            #expect(await vault.catalogueRecents() == nil)
+        } else {
+            await #expect(throws: DriveAPIError.self) { try await vault.sync() }
+        }
+        #expect(try phone.kept() == nil)
         #expect(await settles(keeper, on: []) == [])
-        #expect(await !vault.keepPhotoIndex(phone.drive.workspace, Data([1]), life: 0))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(try phone.kept() == nil)
     }
 
-    /* The disk doesn't let go of the index just then. Fails if the drive's own copy goes without it: nothing would try again. */
-    @Test func aRefusedDriveWhoseIndexDidntGoIsOwedWhole() async throws {
+    /*
+     * Another process is writing as the drive is refused, so its copy stays for now. Fails if the photos are drawn again from
+     * the index that is still there, or if it isn't gone once the disk lets go.
+     */
+    @Test func aRefusedDrivesPhotosArentReadAgainWhileTheyAreStillThere() async throws {
         let phone = try Phone()
         let one = try phone.picture("one.jpg", in: phone.drive.a, taken: Self.noon)
         let vault = try await phone.start()
@@ -372,20 +410,89 @@ extension OnFakeDrive {
         #expect(await vault.buildCatalogue())
         #expect(await settles(keeper, on: [one]) == [one])
         #expect(await isKept(phone) != nil)
-        await keeper.stop()
-        func hold(_ held: Bool) throws { try FileManager.default.setAttributes([.posixPermissions: held ? 0o500 : 0o700], ofItemAtPath: phone.folder.path) }
-        func copied() throws -> Bool { try !#require(Mirror(url: phone.mirror)).workspaces().isEmpty }
-        try hold(true)
-        defer { try? hold(false) }
+        let files = try #require(Mirror(url: phone.mirror))
+        #expect(files.exec("BEGIN IMMEDIATE"))
         phone.feed.refusing = true
         await #expect(throws: DriveAPIError.self) { try await vault.sync() }
-        #expect(FileManager.default.fileExists(atPath: phone.kept.path))
-        #expect(try copied())
-        try hold(false)
-        #expect(await vault.workspaceFromDevice() == nil)
-        #expect(await vault.refusedCopyGone())
-        #expect(!FileManager.default.fileExists(atPath: phone.kept.path))
-        #expect(try !copied())
+        for _ in 0 ..< 200 where await keeper.index != nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await ids(keeper) == nil)
+        #expect(try phone.kept() != nil)
+        #expect(files.exec("COMMIT"))
+        #expect(await settles(keeper, on: []) == [])
+        #expect(try phone.kept() == nil)
+    }
+
+    /*
+     * The server says the account's drive is another one than the copy kept here. Fails if the keeper goes on with the old
+     * drive's index: its photos stay on the screen, and the new one's are kept as the old one's.
+     */
+    @Test func anotherDriveHasPhotosOfItsOwn() async throws {
+        let copy = try await CatalogueFeedTests().openable()
+        let (feed, server) = (copy.feed, copy.feed.drive)
+        let one = try server.picture("one.jpg", in: server.a, taken: Self.noon)
+        feed.show(one, at: 200)
+        server.intercept = { _, parts, _ in if parts.last == "workspace" { throw URLError(.notConnectedToInternet) } else { nil } }
+        let vault = try await CatalogueFeedTests().launched(copy)
+        try await vault.photosAreOn()
+        let keeper = try #require(await vault.keptPhotos { _ in })
+        #expect(await vault.buildCatalogue())
+        #expect(await settles(keeper, on: [one]) == [one])
+
+        let another = UUID().uuidString.lowercased()
+        let grant = try workspaceGrantCreate(userId: server.session.userId, accountKey: copy.accountKey, workspaceId: another, keyVersion: 1)
+        let view = WorkspaceView(workspaceId: another, changeSeq: nil, grant: CatalogueFeedTests.view(server, grant).grant, root: copy.current.root)
+        server.intercept = { _, parts, _ in parts.last == "workspace" ? (200, try JSONSerialization.jsonObject(with: JSONEncoder().encode(view))) : nil }
+        await vault.confirmWorkspace()?.value
+        #expect(await settles(keeper, on: []) == [])
+        #expect(await keeper.book?.space == another)
+    }
+
+    /* The session ended, whoever closed its vault: the photos leave memory, and the keeper asks nothing more. */
+    @Test func anEndedVaultLetsGoOfThePhotosAndLeavesTheDiskAlone() async throws {
+        let phone = try Phone()
+        let one = try phone.picture("one.jpg", in: phone.drive.a, taken: Self.noon)
+        let vault = try await phone.start()
+        let keeper = await keeper(vault, phone)
+        #expect(await vault.buildCatalogue())
+        #expect(await settles(keeper, on: [one]) == [one])
+        #expect(await isKept(phone) != nil)
+        vault.close()
+        for _ in 0 ..< 1_000 where await keeper.index != nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await keeper.index == nil)
+        #expect(await vault.photoKeeper == nil)
+        #expect(try phone.kept() != nil)
+        await #expect(throws: SessionOver.self) { try await vault.keepPhotos { _ in } }
+        #expect(await vault.photoKeeper == nil)
+    }
+
+    /* The photos are there while the server hasn't answered yet, however long it takes. */
+    @Test func whatWasKeptIsThereWhileTheServerIsStillAsked() async throws {
+        let phone = try Phone()
+        let one = try phone.picture("one.jpg", in: phone.drive.a, taken: Self.noon)
+        let first = try await phone.start()
+        let begun = await keeper(first, phone)
+        #expect(await first.buildCatalogue())
+        #expect(await settles(begun, on: [one]) == [one])
+        await begun.keepNow()
+        await begun.stop()
+
+        let second = try await phone.start()
+        phone.drive.intercept = { _, parts, _ in Issue.record("asked for \(parts.last ?? "")"); return nil }
+        let keeper = try #require(await second.keptPhotos { _ in })
+        #expect(await settles(keeper, on: [one]) == [one])
+    }
+
+    /* Fails if every photo put in the Trash here has the keeper go through the whole drive. */
+    @Test func aPhotoPutInTheTrashHereIsNewsOfItAlone() async throws {
+        let phone = try Phone()
+        let one = try phone.picture("one.jpg", in: phone.drive.a, taken: Self.noon)
+        let vault = try await phone.start()
+        #expect(await vault.buildCatalogue())
+        await vault.listenForPhotoNews()
+        await vault.remove(NodeRef(workspaceId: phone.drive.workspace, nodeId: one), as: .trashed)
+        #expect(await !vault.isAllPhotoNews())
+        await vault.remove(NodeRef(workspaceId: phone.drive.workspace, nodeId: phone.drive.a), as: .trashed)
+        #expect(await vault.isAllPhotoNews())
     }
 
     @Test func photosAreKeptOnlyWhereTheServerHasThemSwitchedOn() async throws {
@@ -414,7 +521,7 @@ extension OnFakeDrive {
         phone.drive.intercept = { _, parts, _ in parts.last == "capabilities" ? (200, [:]) : nil }
         try await second.keepPhotos { _ in }
         #expect(await second.photoKeeper == nil)
-        #expect(!FileManager.default.fileExists(atPath: phone.kept.path))
+        #expect(try phone.kept() == nil)
     }
 
     /* A picture without a day of its own is a photo where another of the account's phones backs up to, at any depth. */
@@ -446,11 +553,31 @@ extension OnFakeDrive {
         let rows = try #require(await second.photoRows([plain], life: 0)).rows
         #expect(rows.map(\.backedUp) == [true])
     }
+
+    /* Another phone begins to back up to a folder: no row changes with it. Fails if its pictures wait for one that does. */
+    @Test func aFolderBackedUpToSinceIsHeardOfWithASyncThatBringsNothing() async throws {
+        let phone = try Phone()
+        let plain = try phone.picture("screen.png", in: phone.drive.a, taken: nil)
+        let record = BackupRecordTests.Served(phone.drive)
+        let vault = try await phone.start()
+        await vault.useTestDevice(UUID().uuidString.lowercased())
+        let keeper = await keeper(vault, phone, pace: Self.quick { $0.backup = .zero })
+        #expect(await vault.buildCatalogue())
+        for _ in 0 ..< 1_000 where record.reads == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await ids(keeper) == [])
+        let begun = try record.reading().change(changes: [.start(id: UUID().uuidString.lowercased()), .device(name: "Tablet", to: [BackupPlace(space: phone.drive.workspace, folder: phone.drive.a)])])
+        try record.store(try #require(begun.document))
+        try await Task.sleep(for: .milliseconds(50))
+        _ = try await vault.sync()
+        #expect(await settles(keeper, on: [plain]) == [plain])
+    }
 }
 }
 
 extension Vault {
-    func useTestPhotos(in folder: URL) { photoFolder = folder }
+    /* As a start finds it where the server had them switched on. */
+    func photosAreOn() throws { try mirror?.putPhotos(true, as: "photos-on:\(session.userId)", gate: copyGate(familyWorkspace: nil)) }
+    func openedPhotos() throws -> PhotoBook { try openPhotoIndex("") }
     /* As a keeper does, without one that takes them. */
     func listenForPhotoNews() {
         photoNews.wake = {}
@@ -458,7 +585,7 @@ extension Vault {
     }
     func isAllPhotoNews() -> Bool { photoNews.take().all }
     func useTestDevice(_ id: String) { backupDeviceId = id }
-    /* As a key change on this phone leaves the catalogue while it goes on; and as it is again after it. */
-    func stopAnswering() { catalogueState = .idle }
-    func answerAgain() { catalogueState = .ready }
+    /* As a key change on this phone leaves the catalogue while it goes on, or a refill that didn't end; and as it is again after it. */
+    func stopAnswering(whole: Bool) { if whole { catalogueState = .idle } else { catalogueWhole = false } }
+    func answerAgain() { (catalogueState, catalogueWhole) = (.ready, true) }
 }
