@@ -121,6 +121,9 @@ const MAX_LEN: Record<RunTarget, number> = {
     look: 32768,
     // With what was replaced of each, and what the item's versions are now.
     replaced: 32768,
+    // A file's past keys, a few of each kind.
+    ring: 16384,
+    past: 16384,
     // A zip with a few entries; the fixtures larger than this are cut, which is itself a test.
     archive: 65536,
     // A tar's headers are 512 bytes and its records 10 KiB: a few entries, or a tar.gz of a few.

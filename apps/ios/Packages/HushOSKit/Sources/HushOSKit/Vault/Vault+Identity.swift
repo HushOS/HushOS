@@ -8,7 +8,7 @@ extension Auth {
      */
     static func identityHistory(as owner: SharedKeychain.Session? = nil) async throws -> [IdentityEnvelope] {
         let reply = try await read("/api/auth/identity/history", as: owner)
-        guard let identities = reply["identities"] as? [[String: Any]] else { throw AuthError.message(AuthError.unreachable) }
+        guard let identities = reply["identities"] as? [[String: Any]] else { throw noAnswer }
         return identities.map { identityEnvelope(from: $0) }
     }
 

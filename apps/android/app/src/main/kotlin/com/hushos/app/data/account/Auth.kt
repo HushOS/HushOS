@@ -1,9 +1,11 @@
 package com.hushos.app.data.account
 
 import android.content.Context
+import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.CLIENT_HEADER
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.data.trust.CHAIN_FROM
 import com.hushos.app.data.trust.Contact
@@ -1108,14 +1110,29 @@ object Auth {
         else -> true
     }
 
+    /*
+     * What a drive's own work asks of the account on its way: its keys, to sign and to open with. No answer, or a server that can't
+     * for now, is said as the drive's calls say it, so whatever waits for those (a transfer's job, a kept folder, a key change)
+     * waits for this too, by the same rule (`Resumable.retryable`). A refusal, a session that is over and a version no longer served
+     * stay what they are.
+     */
+    private fun <T> onTheWay(ask: () -> T): T = try {
+        ask()
+    } catch (_: AuthUnreachable) {
+        throw Unreachable()
+    } catch (error: AuthFailure) {
+        throw if (error.status == 408 || error.status == 429 || error.status >= 500) ApiError(error.status, error.message.orEmpty()) else error
+    }
+
     /* The identity envelope the server keeps for this account. A 200 without it (a Wi-Fi sign-in page's) isn't the server's answer. */
-    fun identity(context: Context, `as`: Shared.Session? = null): com.hushos.core.IdentityEnvelope =
+    fun identity(context: Context, `as`: Shared.Session? = null): com.hushos.core.IdentityEnvelope = onTheWay {
         identityEnvelope(call(context, "/api/auth/identity", `as` = `as`).optJSONObject("identity") ?: throw AuthUnreachable())
+    }
 
     /* The account's earlier identities, oldest first, still sealed under the root: shares sealed to earlier keys open only with them. */
-    fun identityHistory(context: Context, `as`: Shared.Session? = null): List<com.hushos.core.IdentityEnvelope> {
+    fun identityHistory(context: Context, `as`: Shared.Session? = null): List<com.hushos.core.IdentityEnvelope> = onTheWay {
         val list = call(context, "/api/auth/identity/history", `as` = `as`).optJSONArray("identities") ?: throw AuthUnreachable()
-        return (0 until list.length()).map { identityEnvelope(list.getJSONObject(it)) }
+        (0 until list.length()).map { identityEnvelope(list.getJSONObject(it)) }
     }
 
     /* Stores the next identity, vouched for by the current signing key; the server keeps the current one in the history. */
@@ -1128,8 +1145,9 @@ object Auth {
      * ML-DSA and the keys statement); returns the identity the server stored. A 409 (`status`) means another device
      * upgraded first: read the identity again and open that one.
      */
-    fun upgradeIdentity(context: Context, identity: com.hushos.core.IdentityEnvelope, `as`: Shared.Session? = null): com.hushos.core.IdentityEnvelope =
+    fun upgradeIdentity(context: Context, identity: com.hushos.core.IdentityEnvelope, `as`: Shared.Session? = null): com.hushos.core.IdentityEnvelope = onTheWay {
         identityEnvelope(call(context, "/api/auth/identity/upgrade", JSONObject().put("identity", json(identity)), `as` = `as`).getJSONObject("identity"))
+    }
 
     /*
      * A contact's whole chain of links, in order, for the device to check link by link. Asked from the first version

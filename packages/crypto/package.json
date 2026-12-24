@@ -65,6 +65,7 @@
         "fixtures:kept": "bun scripts/kept-cases.ts && cd ../.. && bun --bun oxfmt --write crates/hushos-core/fixtures/kept-cases.json",
         "fixtures:replaced": "bun scripts/replaced-cases.ts && cd ../.. && bun --bun oxfmt --write crates/hushos-core/fixtures/replaced-cases.json",
         "fixtures:history": "bun scripts/history-cases.ts && cd ../.. && bun --bun oxfmt --write crates/hushos-core/fixtures/history-cases.json",
+        "fixtures:past": "bun scripts/past-cases.ts && cd ../.. && bun --bun oxfmt --write crates/hushos-core/fixtures/past-cases.json",
         "fixtures:earlier-grants": "bun scripts/earlier-grant-cases.ts && cd ../.. && bun --bun oxfmt --write crates/hushos-core/fixtures/earlier-grant-cases.json",
         "fixtures:device-ledger": "bun scripts/device-ledger-cases.ts",
         "fixtures:look": "bun scripts/look-cases.ts && cd ../.. && bun --bun oxfmt --write crates/hushos-core/fixtures/look-cases.json",

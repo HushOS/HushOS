@@ -2795,7 +2795,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             }.getOrNull()
         }
         val metadata = metadataOpen(MetadataContext(node.workspaceId, node.id, node.metadataVersion), key, base64urlDecode(node.metadataEnvelope))
-        val result = openedRow(node, metadata, key)
+        val result = oneCopy(openedRow(node, metadata, key))
         if (family) {
             // Kept under the lock a forget clears the cache under, and only while the folder stands: a stale open keeps nothing.
             synchronized(familyCopiesLock) {
@@ -2823,6 +2823,20 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
         return result
     }
+
+    /*
+     * The session has a vault for the app, one for Files and one for each transfer job, in one process: a row that another of
+     * them (`others`) holds just as this one read or opened it is kept once, as the same object. Only an equal one, all of it,
+     * and only in place of what this vault made itself: it took no less to get there. Its key, and what this vault knows of
+     * where it came from, stay its own. An `Opened` and what is in it are never changed once made, but for its name's place
+     * (`NameOrder`), the same for every vault.
+     */
+    internal fun oneCopy(row: Opened, others: List<Vault> = familyState.others(this)): Opened =
+        others.firstNotNullOfOrNull { other -> other.nodes.row(row.node.workspaceId, row.id)?.takeIf { it == row } } ?: row
+
+    /* The same for a row as the mirror has it, not opened yet. */
+    internal fun oneCopy(node: NodeView, others: List<Vault>): NodeView =
+        others.firstNotNullOfOrNull { other -> other.nodes.row(node.workspaceId, node.id)?.node?.takeIf { it == node } } ?: node
 
     /* A node whose key this device made or already held (a write), kept under its own workspace. */
     private fun adopt(node: NodeView, key: ByteArray, metadata: NodeMetadata): Opened {
@@ -4140,7 +4154,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal data class Expected(val versionId: String?)
 
     /* An abort of this vault's reservation, applied to the ledger: its record goes only when the answer settled it (true). */
-    private fun abortReserved(uploadId: String, workspaceId: String): Boolean =
+    internal fun abortReserved(uploadId: String, workspaceId: String): Boolean =
         Reservations.aborted(context, uploadId, api.abortUpload(uploadId, workspaceId, afterTheEnd = true))
 
     /* A record put in with a version, and the metadata it seals. */
@@ -4316,31 +4330,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
                                keptName: Integrity?, madeKey: String?, begun: UploadBegun, layout: com.hushos.core.ContentLayout, content: Content,
                                thumbnail: ByteArray?, thumbnailBytes: UInt, size: ULong, modified: String, family: Boolean, job: String,
                                moved: Boolean, progress: (Float) -> Unit, result: Boolean = false, onCompleting: (String) -> Unit = {}): Opened {
-        val urls = HashMap<Int, String>()
-        for (part in begun.parts) urls[part.partNumber] = part.url
-        val etags = JSONArray()
-        try {
-            HashingReader(plain.open()).use { raf ->
-                for (index in 0uL until layout.chunkCount) {
-                    val partNumber = index.toInt() + 1
-                    if (!urls.containsKey(partNumber)) for (part in api.partUrls(begun.uploadId, ws, partNumber)) urls[part.partNumber] = part.url
-                    // The file's own bytes for this chunk (none in the padding past its end); the core adds the zeros.
-                    val plaintext = plain.chunk(raf, (index * layout.chunkBytes).toLong(), chunkLength(size, index).toInt())
-                    var sealed = chunkEncrypt(content, index, plaintext)
-                    if (index == layout.chunkCount - 1uL && thumbnail != null && thumbnailBytes > 0u) sealed += thumbnailEncrypt(content, thumbnail)
-                    // A part the network dropped is sent again; an expired address is fetched fresh first.
-                    val etag = Resumable.run(online = { Resumable.online(context) }, onExpired = {
-                        urls.remove(partNumber)
-                        for (part in api.partUrls(begun.uploadId, ws, partNumber)) urls[part.partNumber] = part.url
-                    }) {
-                        if (!urls.containsKey(partNumber)) for (part in api.partUrls(begun.uploadId, ws, partNumber)) urls[part.partNumber] = part.url
-                        api.putPart(urls[partNumber] ?: throw ApiError(500, "No URL for part $partNumber"), sealed)
-                    }
-                    etags.put(JSONObject().put("partNumber", partNumber).put("etag", etag))
-                    progress(Resumable.fraction(index + 1uL, layout.chunkCount, layout.chunkBytes.toLong(), size.toLong()))
-                }
-                if (fingerprint != null && raf.fingerprint() != fingerprint) throw SourceChanged()
-            }
+        val etags = try {
+            sendParts(plain, fingerprint, ws, begun, layout, content, thumbnail, progress = progress)
         } catch (error: Exception) {
             abortReserved(begun.uploadId, ws)
             madeKey?.let { areaLedger.forgetNodeKey(ws, it) }
@@ -4408,6 +4399,41 @@ class Vault(internal val context: Context, val api: DriveApi) {
         } catch (error: Exception) {
             throw Reservations.Landed(error)
         }
+    }
+
+    /*
+     * Seals `plain` a part at a time and sends each, and answers how the store calls them, in order. `before`: asked before each
+     * try of each part, and throws to stop. `fingerprint`: as `uploadReserved`'s.
+     */
+    internal fun sendParts(plain: Plain, fingerprint: String?, ws: String, begun: UploadBegun, layout: com.hushos.core.ContentLayout, content: Content,
+                           thumbnail: ByteArray?, before: () -> Unit = {}, progress: (Float) -> Unit = {}): JSONArray {
+        val urls = HashMap<Int, String>()
+        for (part in begun.parts) urls[part.partNumber] = part.url
+        val etags = JSONArray()
+        val size = content.plaintextSize
+        HashingReader(plain.open()).use { raf ->
+            for (index in 0uL until layout.chunkCount) {
+                val partNumber = index.toInt() + 1
+                if (!urls.containsKey(partNumber)) for (part in api.partUrls(begun.uploadId, ws, partNumber)) urls[part.partNumber] = part.url
+                // The file's own bytes for this chunk (none in the padding past its end); the core adds the zeros.
+                val plaintext = plain.chunk(raf, (index * layout.chunkBytes).toLong(), chunkLength(size, index).toInt())
+                var sealed = chunkEncrypt(content, index, plaintext)
+                if (index == layout.chunkCount - 1uL && thumbnail != null && content.thumbnailBytes > 0u) sealed += thumbnailEncrypt(content, thumbnail)
+                // A part the network dropped is sent again; an expired address is fetched fresh first.
+                val etag = Resumable.run(online = { Resumable.online(context) }, onExpired = {
+                    urls.remove(partNumber)
+                    for (part in api.partUrls(begun.uploadId, ws, partNumber)) urls[part.partNumber] = part.url
+                }) {
+                    before()
+                    if (!urls.containsKey(partNumber)) for (part in api.partUrls(begun.uploadId, ws, partNumber)) urls[part.partNumber] = part.url
+                    api.putPart(urls[partNumber] ?: throw ApiError(500, "No URL for part $partNumber"), sealed)
+                }
+                etags.put(JSONObject().put("partNumber", partNumber).put("etag", etag))
+                progress(Resumable.fraction(index + 1uL, layout.chunkCount, layout.chunkBytes.toLong(), size.toLong()))
+            }
+            if (fingerprint != null && raf.fingerprint() != fingerprint) throw SourceChanged()
+        }
+        return etags
     }
 
     /*

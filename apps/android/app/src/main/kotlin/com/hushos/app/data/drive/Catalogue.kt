@@ -377,7 +377,9 @@ private fun <T> Vault.unlessRefused(body: () -> T): T {
 }
 
 /* `atHead`: the caller's pull just reached the head, so the build files from the mirror as it stands rather than asking again. */
-private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLock) {
+private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLock) { synchronized(familyState.buildTurn) { buildInTurn(atHead) } }
+
+private fun Vault.buildInTurn(atHead: Boolean): Boolean {
     standing()
     if (catalogueState == CatalogueState.READY) return false
     val workspaceId = loadWorkspace().workspaceId
@@ -391,8 +393,9 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
         // No network: the tree already on this phone opens as it was; the next sync catches up.
         val pulled = atHead || try { pullFeed(workspaceId, null); true } catch (error: Unreachable) { if (mirror.cursor(workspaceId) == 0) throw error; false }
         // Where the mirror stands read with its rows, so the cursor this catalogue keeps is the one those rows are at.
+        val others = familyState.others(this)
         fun read() = synchronized(mirror.feedLock) {
-            val rows = mirror.rows(workspaceId)
+            val rows = mirror.rows(workspaceId) { oneCopy(it, others) }
             cataloguePurged.addAll(mirror.purged(workspaceId))
             if (pulled) mirror.prunePurged(workspaceId, rows)
             rows to mirror.state(workspaceId)
@@ -478,7 +481,7 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
                 }
             }
         }
-        pulled
+        return pulled
     } catch (error: Exception) {
         catalogueState = CatalogueState.FAILED
         throw error

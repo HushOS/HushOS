@@ -980,6 +980,60 @@ class FakeDrive : AutoCloseable {
     /* A create-folders request the server takes up later (its answer already lost): the folders appear now. */
     fun createFoldersLate(body: JSONObject) { synchronized(lock) { makeFolders(body) } }
 
+    /* Who may open a folder, as this server has it, for uploads in batches; a server from before them answers 501. */
+    val audiences = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+    @Volatile var batches = true
+    /* What it says of one file of a batch instead, by its version's id as it begins and its upload's as it is completed. */
+    @Volatile var refusesInBatch: (id: String) -> String? = { null }
+    /* The uploads begun in a batch: only a batch completes them. */
+    private val batched = HashSet<String>()
+    /* Those it still has, begun and not finished or let go of. */
+    val uploadsHeld: Set<String> get() = synchronized(lock) { uploads.keys.toSet() }
+
+    /* As packages/drive/src/server.ts (beginUploads, completeUploads): each file as if it came alone, held to who it names. */
+    private fun uploadBatch(step: String, body: JSONObject, linkToken: String?): Pair<Int, JSONObject> {
+        if (!batches) return 501 to JSONObject().put("code", "unsupported").put("message", "This server can’t do that yet.")
+        val begins = step == "begin-batch"
+        val asked = body.getJSONArray(if (begins) "files" else "uploads").let { all -> (0 until all.length()).map { all.getJSONObject(it) } }
+        if (asked.isEmpty() || asked.size > 50) return 400 to JSONObject().put("code", "invalid").put("message", "Send between 1 and 50 files at a time.")
+        fun opens(folder: String, audience: String) = com.hushos.core.uploadAudienceDigest(audiences[folder].orEmpty()) == audience
+        val results = asked.map { file ->
+            val id = file.getString(if (begins) "versionId" else "id")
+            fun refused(code: String, data: JSONObject = JSONObject()) = JSONObject().put("id", id).put("status", "refused").put("code", code).put("message", "No.").put("data", data)
+            refusesInBatch(id)?.let { return@map refused(it) }
+            val folder = nodes[if (begins) body.getString("parentId") else uploads[id]?.body?.getJSONObject("node")?.getString("parentId").orEmpty()]
+            val trashed = folder?.let { listOf(it) + above(it) }.orEmpty().any { it.trashedAt != null }
+            var again = false
+            val (status, answer) = if (begins) {
+                if (folder == null) return 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
+                if (trashed) return@map refused("trashed")
+                if (!opens(folder.id, body.getString("audience"))) return@map refused("audience-changed", JSONObject().put("audience", JSONArray(audiences[folder.id].orEmpty())))
+                val before = uploads.entries.firstOrNull { it.value.body.getString("versionId") == id }?.key
+                if (before != null) ok(JSONObject().put("upload", JSONObject().put("id", before)).put("parts", JSONArray()))
+                else route("POST", "drive/uploads", emptyMap(), JSONObject(file.toString()).put("workspaceId", body.getString("workspaceId"))
+                    .put("node", JSONObject(file.getJSONObject("node").toString()).put("parentId", folder.id)), linkToken)!!
+                    .also { (status, begun) -> if (status == 200) batched += begun.getJSONObject("upload").getString("id") }
+            } else {
+                val upload = uploads[id]
+                if (upload != null) {
+                    val kept = JSONObject().put("keptUntil", "2099-01-01T00:00:00Z")
+                    if (folder == null) { uploads.remove(id); return@map refused("not-found") }
+                    if (upload.parts.size != file.getJSONArray("parts").length()) return@map refused("invalid")
+                    if (trashed) return@map refused("parent-trashed", kept)
+                    if (folder.keyEpoch != upload.body.getJSONObject("node").getLong("parentKeyEpoch")) return@map refused("conflict", kept.put("conflicted", true))
+                    if (!opens(folder.id, file.getString("audience"))) return@map refused("audience-changed", kept.put("audience", JSONArray(audiences[folder.id].orEmpty())))
+                }
+                batched -= id
+                again = id in completedUploads
+                route("POST", "drive/uploads/$id/complete", emptyMap(), file, linkToken)!!
+            }
+            if (status != 200) return@map refused(answer.optString("code").ifEmpty { "not-found" })
+            if (begins) answer.getJSONObject("upload").put("status", "open").put("versionId", id).put("nodeId", file.getJSONObject("node").getString("id")).put("chunkCount", file.getLong("chunkCount"))
+            answer.put("id", id).put("status", if (begins) "begun" else "completed").also { if (!begins) it.put("published", !again) }
+        }
+        return ok(JSONObject().put("results", JSONArray(results)))
+    }
+
     private fun route(method: String, path: String, query: Map<String, String>, body: JSONObject, linkToken: String?): Pair<Int, JSONObject>? {
         val segments = path.trim('/').split("/")
         extraRoutes?.invoke(method, segments, query, body)?.let { return it }
@@ -1263,6 +1317,7 @@ class FakeDrive : AutoCloseable {
                 ok(JSONObject().put("upload", JSONObject().put("id", id).put("expiresAt", uploadExpiresAt().toString()))
                     .put("parts", JSONArray((1..count).map { JSONObject().put("partNumber", it).put("url", "$origin/store/parts/$id/$it") })))
             }
+            post && (at("drive", "uploads", "begin-batch") || at("drive", "uploads", "complete-batch")) -> uploadBatch(segments.last(), body, linkToken)
             get && at("drive", "uploads", "*", "parts") -> {
                 val from = query.getValue("from").toInt()
                 val last = minOf(uploads.getValue(segments[2]).body.getLong("chunkCount").toInt(), from + 63)
@@ -1276,6 +1331,7 @@ class FakeDrive : AutoCloseable {
                 else -> 404 to JSONObject().put("message", "This upload no longer exists.")
             }
             post && at("drive", "uploads", "*", "complete") -> {
+                if (segments[2] in batched) return 409 to JSONObject().put("code", "invalid").put("message", "This upload can’t be finished this way.")
                 // A repeated complete is answered with the finished node, as the server does.
                 completedUploads[segments[2]]?.let { return ok(JSONObject().put("node", node(it).json())) }
                 val upload = uploads.remove(segments[2]) ?: return 404 to JSONObject().put("message", "This upload no longer exists.")

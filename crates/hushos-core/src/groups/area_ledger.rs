@@ -53,6 +53,7 @@ use crate::drive::drive::{
 };
 use crate::drive::kept::{judge_kept_in, KeptFamily, KeptKeys, KeptWorkspaceKey};
 use crate::drive::look::{judge_look_in, KeptLook, LookPaths};
+use crate::drive::past::{VersionRead, VersionToRead};
 use crate::drive::walk_looks::{LookStep, WalkLooks};
 use crate::groups::area_batch::{AheadKeys, Unwrapped};
 use crate::groups::device_people::DevicePeople;
@@ -60,13 +61,14 @@ use crate::groups::family_shares::{EndedShare, FamilyCarry};
 use crate::groups::group_trust::{AcceptedRosters, GroupPin};
 use crate::groups::group_trust::{GroupReading, GroupVerdict, SuccessionCache};
 use crate::groups::group_verdicts::{
-    copy_prior, GroupWriter, Judge, RecordReader, RecordStatement, RecordVerdict, ServedRecord,
+    copy_prior, Closers, GroupWriter, Judge, PastSigners, RecordReader, RecordStatement, RecordVerdict,
+    ServedRecord,
 };
 use crate::groups::groups::{area_key_commitment, area_root_check, area_write_version};
 use crate::groups::replaced_look::{Asking, Ground, PutBack, Waiting};
 use crate::groups::rotation_records::{
-    carried_only, carry_items, opens_whole, rekey_node_records, reseal_grants, OldKeys, ResealedGrants,
-    RotatedNode, RotatingNode,
+    carried_only, carry_items, opens_whole, rekey_node_records, rekey_past, reseal_grants, OldKeys,
+    ResealedGrants, RotatedNode, RotatingNode,
 };
 use crate::primitives::bytes::{random, SecretBytes};
 use crate::primitives::canonical::uuid;
@@ -438,6 +440,8 @@ struct State {
     devices: HashMap<String, Device>,
     /* What a look at a member's batch still asks of an item, or puts back in its key change (replaced_look.rs). */
     waiting: HashMap<Slot, Waiting>,
+    /* Per folder, who may close a file's past keys (use_past_signers). */
+    past_signers: HashMap<String, Arc<PastSigners>>,
 }
 
 /*
@@ -926,6 +930,7 @@ impl State {
         self.lineage.retain(|(ws, _), _| ws != workspace_id);
         self.pending.retain(|(ws, _), _| ws != workspace_id);
         self.waiting.retain(|(ws, _), _| ws != workspace_id);
+        self.past_signers.remove(workspace_id);
     }
 
     fn pool(&self, workspace_id: &str) -> &HashMap<Slot, Held> {
@@ -1502,6 +1507,16 @@ impl State {
         Some(ServedAccount { user_id, signing_public_key, store_key, generation: self.generation })
     }
 
+    /* Who may close a past key in a folder now, once a walk said whom its work names (use_past_signers). */
+    fn closers_of(&self, workspace_id: &str) -> Option<Closers> {
+        let (user_id, signing_public_key) = self.account.clone()?;
+        // Said for keys the account has renewed since: they would sign as the version before.
+        let past = self.past_signers.get(workspace_id);
+        let past = Arc::clone(past.filter(|past| past.signing_public_key == signing_public_key)?);
+        let chain = Arc::clone(self.chains.get(&self.family_of(workspace_id)?)?);
+        Some(Closers { past, chain, user_id })
+    }
+
     /*
      * The verdict glue's view of a family (the worker's verdicts): its
      * committed chain, or the fork its last acceptance was, or nothing; the
@@ -2000,7 +2015,7 @@ impl AreaLedger {
     ///     kind: NodeKind::File, metadata_version: 1, metadata_envelope: vec![0; 64],
     ///     metadata_signer: None, metadata_signature: None, metadata_rekey: None,
     ///     versions: vec![], share_ids: vec![], link_ids: vec![], shares: vec![], links: vec![],
-    ///     metadata_unopened: false, again_at: None, name_before: None, parts: None, change_seq: None,
+    ///     metadata_unopened: false, again_at: None, name_before: None, parts: None, change_seq: None, history: None,
     /// };
     /// // Another identity's seed is refused before anything is made.
     /// let other = ledger.rotate_node(personal.into(), node.clone(), 2, random_bytes(32)?).unwrap_err();
@@ -2212,6 +2227,79 @@ impl AreaLedger {
             (state.judge(&group_id, workspace_id, reader, writers, cache), node_key)
         };
         Ok(judge.record(&record, node_key.map(Zeroizing::new)))
+    }
+
+    /// Who may close a past key in this family folder, before a walk that
+    /// carries files' past keys ([`RotatingNode::history`]): `writers`, as
+    /// [`AreaLedger::record_verdict`] has them, for everybody the walk's work
+    /// names as having closed one. It takes the place of what was said before;
+    /// whether they are members still is looked up at each file. `reader` is
+    /// the walker, who signs with the keys of `key_version`: once the account
+    /// has others, a file's past keys are refused until it is said again.
+    pub fn use_past_signers(
+        &self,
+        group_id: String,
+        workspace_id: String,
+        reader: RecordReader,
+        writers: Vec<GroupWriter>,
+        key_version: u64,
+        cache: Option<Arc<SuccessionCache>>,
+    ) -> CoreResult<()> {
+        let (generation, judge) = {
+            let state = self.lock();
+            state.check_reader(&reader)?;
+            state.check_family(&group_id, &workspace_id)?;
+            (state.generation, state.judge(&group_id, &workspace_id, reader.clone(), writers, cache))
+        };
+        // Outside the lock: a chain of successions takes its time.
+        let signing_public_key = reader.keys.current.clone();
+        let past = PastSigners { key_version, signing_public_key, signers: judge.list_signers() };
+        let mut state = self.lock();
+        if state.generation != generation {
+            return Err(refused(NOT_THIS_ACCOUNT));
+        }
+        // The account's keys may have been renewed meanwhile.
+        state.check_reader(&reader)?;
+        state.check_family(&group_id, &workspace_id)?;
+        state.past_signers.insert(workspace_id, Arc::new(past));
+        Ok(())
+    }
+
+    /// A version of a file in a family folder, opened under the file's key at
+    /// `key_epoch` as this ledger holds it (or the past key that one opens),
+    /// and checked as [`AreaLedger::record_verdict`] checks a record. Any
+    /// member's device closes a past key, so `writers` has whoever closed this
+    /// one too. In a drive that is no family's, [`crate::version_read`].
+    pub fn version_read(
+        &self,
+        group_id: String,
+        reader: RecordReader,
+        writers: Vec<GroupWriter>,
+        version: VersionToRead,
+        key_epoch: u64,
+        cache: Option<Arc<SuccessionCache>>,
+    ) -> CoreResult<VersionRead> {
+        let (judge, node_key) = {
+            let state = self.lock();
+            state.check_reader(&reader)?;
+            state.check_family(&group_id, &version.workspace_id)?;
+            let node_key = state.key_at_epoch(&version.workspace_id, &version.node_id, key_epoch);
+            (state.judge(&group_id, &version.workspace_id, reader, writers, cache), node_key)
+        };
+        let of = &version.version;
+        let verdict = |key: Option<&Zeroizing<Vec<u8>>>, epoch: Option<u64>| {
+            let record = ServedRecord {
+                statement: RecordStatement::Version { statement: version.statement() },
+                key_epoch: Some(epoch.unwrap_or(key_epoch)),
+                envelope: of.envelope.clone(),
+                signer: of.signer.clone(),
+                signature: of.signature.clone(),
+                rekey: of.rekey.clone(),
+            };
+            judge.record(&record, key.cloned())
+        };
+        let node_key = node_key.map(Zeroizing::new);
+        Ok(version.read(node_key.as_ref(), &|id| judge.list_signer(id), verdict, Judge::prior_of))
     }
 
     /// How a copy of `record` out of a family folder signs it: the prior to
@@ -2655,10 +2743,16 @@ impl AreaLedger {
         if let Some(due) = &due {
             node.parts = Some(due.parts(&node));
         }
+        // Its earlier versions that go back are sealed under its new key as well (rekeyNode's `earlier`).
+        if let (Some(due), Some(_)) = (&due, &node.history) {
+            node.versions.extend(due.earlier.iter().cloned());
+        }
         let node = node;
+        let closers = state.closers_of(workspace_id);
         let whole = |key: &[u8]| opens_whole(workspace_id, &node, key);
         // Whoever has kept keys was served them, which the server does for a holder alone.
         let relabel = (kept.is_some() && due.is_none()).then_some(&whole as Whole);
+        let again = node.history.as_ref().is_some_and(|history| history.from_before);
         let had = due.as_ref().and_then(|due| due.key.as_ref());
         let due = due.as_deref();
         let rotation =
@@ -2670,7 +2764,18 @@ impl AreaLedger {
                         reseal_grants(workspace_id, &node, old, fresh, target_epoch, user_id, keys)
                     })
                     .transpose()?;
-                Ok((records, grants))
+                let ring = rekey_past(
+                    workspace_id,
+                    &node,
+                    old,
+                    kept,
+                    fresh,
+                    target_epoch,
+                    signing_seed,
+                    due,
+                    closers.as_ref(),
+                )?;
+                Ok((records, grants, ring))
             })?;
         Ok(match rotation {
             Rotation::Rewrap { key_envelope, .. } => RotatedNode {
@@ -2687,8 +2792,10 @@ impl AreaLedger {
                 metadata_from_replaced: None,
                 hold: false,
                 prev_key_envelope: None,
+                ring: None,
+                past_from_replaced: false,
             },
-            Rotation::Fresh { key_envelope, result: (records, grants), corrected_prev, .. } => {
+            Rotation::Fresh { key_envelope, result: (records, grants, ring), corrected_prev, .. } => {
                 let ResealedGrants { shares, links, unsealable_links, unopened_links } =
                     grants.unwrap_or_default();
                 RotatedNode {
@@ -2705,6 +2812,8 @@ impl AreaLedger {
                     metadata_from_replaced: records.from_replaced,
                     hold: node.parts.is_some_and(|parts| parts.hold),
                     prev_key_envelope: corrected_prev,
+                    past_from_replaced: ring.is_some() && !again && due.is_some_and(|due| due.past.is_some()),
+                    ring,
                 }
             }
         })
@@ -3490,6 +3599,7 @@ pub(crate) mod tests {
         MemberStatus, Roster, RosterArea,
     };
 
+    mod past;
     mod replaced;
 
     /* What these tests give an area's top level at an area version, and a folder's key. */
@@ -4521,6 +4631,7 @@ pub(crate) mod tests {
             name_before: None,
             parts: None,
             change_seq: None,
+            history: None,
         }
     }
     /* The node's key as a listing serves it, opened on `ledger`. */

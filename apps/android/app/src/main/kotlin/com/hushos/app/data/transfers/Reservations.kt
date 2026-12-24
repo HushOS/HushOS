@@ -1,6 +1,7 @@
 package com.hushos.app.data.transfers
 
 import android.content.Context
+import com.hushos.app.data.photos.PhotoList
 import com.hushos.app.data.vault.SessionEnded
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -236,9 +237,17 @@ object Reservations {
      */
     class Landed(cause: Throwable? = null) : Exception("Uploaded.", cause)
 
-    /* Settles every record no upload in this process is still running (another job's leftovers, a dead process's). */
+    /*
+     * Settles every record no upload in this process is still running (another job's leftovers, a dead process's). Never a photo
+     * that waits to be finished with every byte sent, which goes by the photos' own list; where that can't be read, nothing does.
+     */
     fun settleAll(context: Context, abort: (uploadId: String, workspaceId: String) -> Abort) {
-        for (record in all(context).filter { !it.landed && it.uploadId !in active }) {
+        val left = all(context).filter { !it.landed && it.uploadId !in active }
+        if (left.isEmpty()) return
+        val waiting = runCatching { PhotoList.waitingUploads(context) }.getOrElse { return }
+        for (record in left) {
+            // On both when the app stopped between the two writes, or this one failed.
+            if (record.uploadId in waiting) { settled(context, record.uploadId); continue }
             runCatching { aborted(context, record.uploadId, abort(record.uploadId, record.workspaceId)) }
         }
     }

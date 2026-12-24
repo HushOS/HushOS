@@ -373,11 +373,10 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
             if (body != null) {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json")
-                connection.outputStream.use { it.write(body.toString().toByteArray()) }
+                calls.sent { connection.outputStream.use { it.write(body.toString().toByteArray()) } }
             }
-            status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            status = calls.sent { connection.responseCode }
+            text = calls.sent { (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: "" }
         } catch (ended: com.hushos.app.data.vault.SessionEnded) {
             throw ended
         } catch (error: java.io.IOException) {
@@ -561,10 +560,9 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
             connection.readTimeout = 60_000
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/json")
-            connection.outputStream.use { it.write(body.toByteArray()) }
-            status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            calls.sent { connection.outputStream.use { it.write(body.toByteArray()) } }
+            status = calls.sent { connection.responseCode }
+            text = calls.sent { (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: "" }
         } catch (ended: com.hushos.app.data.vault.SessionEnded) {
             // Never sent. One cut off on its way may have landed: no answer, below.
             throw ended

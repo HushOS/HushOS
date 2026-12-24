@@ -6,7 +6,8 @@
 
 use hushos_core::{
     base64url_decode, base64url_encode, judge_replaced_in, CoreResult, JudgedReplaced, KeptFamily,
-    KeptWorkspaceKey, ReplacedAnswer, ReplacedAsk, ReplacedPartAsk, ReplacedVerdict, ReplacedWait,
+    KeptWorkspaceKey, ListSigner, PastTrust, ReplacedAnswer, ReplacedAsk, ReplacedPartAsk, ReplacedVerdict,
+    ReplacedWait,
 };
 use serde_json::{json, Value};
 
@@ -28,6 +29,8 @@ fn waits_for(reason: ReplacedWait) -> &'static str {
         ReplacedWait::Signature => "signature",
         ReplacedWait::File => "file",
         ReplacedWait::Fetch => "fetch",
+        ReplacedWait::List => "list",
+        ReplacedWait::Unnamed => "unnamed",
     }
 }
 
@@ -39,6 +42,9 @@ pub fn verdict_written(verdict: &ReplacedVerdict) -> Value {
         }),
         ReplacedAnswer::Wait { reason } => json!({ "do": "wait", "for": waits_for(*reason) }),
     };
+    if verdict.past {
+        out["past"] = json!(true);
+    }
     out["id"] = json!(verdict.id);
     out["changeSeq"] = json!(verdict.change_seq);
     out
@@ -61,10 +67,35 @@ pub fn ask_written(ask: &ReplacedAsk) -> Value {
             out
         })
         .collect();
-    json!({
+    let mut out = json!({
         "id": ask.id, "changeSeq": ask.change_seq, "key": ask.key, "name": name, "versions": versions,
         "unsettled": ask.unsettled.map(waits_for), "within": ask.within,
-    })
+    });
+    if let Some(by) = &ask.past {
+        out["past"] = json!({ "by": by });
+    }
+    out
+}
+
+/* Who may close a key, as a case with past keys says it (`signers` in past-cases.md). */
+fn signers(case: &Value) -> Option<Vec<(String, ListSigner)>> {
+    if case["signers"].is_null() {
+        return Some(vec![]);
+    }
+    let signer = |each: &Value| {
+        let keys = || -> Option<Vec<Vec<u8>>> {
+            let keys = each["keys"].as_array()?.iter();
+            keys.map(|key| base64url_decode(key.as_str()?.to_owned()).ok().filter(|key| key.len() == 32))
+                .collect()
+        };
+        let signer = if each["unchecked"] == true {
+            ListSigner::Unchecked
+        } else {
+            ListSigner::Known { keys: keys()?, links_loaded: each["linksLoaded"].as_bool()? }
+        };
+        Some((each["userId"].as_str()?.to_owned(), signer))
+    };
+    case["signers"].as_array()?.iter().map(signer).collect()
 }
 
 fn whole(value: &Value) -> Option<u64> {
@@ -98,7 +129,25 @@ pub fn judged(case: &Value, page: &str) -> Option<CoreResult<JudgedReplaced>> {
         changing => changing.as_bool()?,
     };
     let workspace_id = case["workspaceId"].as_str()?;
-    Some(judge_replaced_in(workspace_id, &workspace_keys, family.as_ref(), page, changing, tries))
+    let signers = signers(case)?;
+    let trust = PastTrust {
+        signer: &|user_id| {
+            let found = signers.iter().find(|(id, _)| id == user_id);
+            found.map_or(ListSigner::Nobody, |(_, signer)| signer.clone())
+        },
+        here: &|user_id| {
+            case["here"].as_array().is_some_and(|here| here.iter().any(|id| id.as_str() == Some(user_id)))
+        },
+    };
+    Some(judge_replaced_in(
+        workspace_id,
+        &workspace_keys,
+        family.as_ref(),
+        page,
+        changing,
+        tries,
+        Some(&trust),
+    ))
 }
 
 /// The keys an asked item's kept records opened with, as `expected` has them.

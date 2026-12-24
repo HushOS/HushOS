@@ -86,7 +86,9 @@ final class AppModel {
      */
     func start() async {
         defer { if let url = deferredSignup { deferredSignup = nil; open(url) } }
-        // A wipe an earlier run began or put off: before anything opens.
+        // Installed again: what the deleted HushOS left in the keychain is a wipe owed. While that can't be told, nobody is signed in.
+        guard await NewInstallation.settle() else { state = .signedOut; return }
+        // A wipe an earlier run began or put off, or that one: before anything opens.
         if let owed = AccountStore.shared.owed() {
             let removed = SharedKeychain.session.map { SessionVerdicts.of($0) == .removed } ?? false
             switch await wipe(owed) {
@@ -391,6 +393,7 @@ final class AppModel {
     @ObservationIgnored private var accountChecks: OneAtATime!
 
     private func checkAccountOnce() async {
+        if state == .signedOut { guard await NewInstallation.settle() else { return } }
         guard state == .signedIn || state == .signedOut, wiping == nil else { return }
         if state == .signedOut, let owed = AccountStore.shared.owed() {
             guard signingIn == 0, await wipe(owed) == .replaced else { return }
