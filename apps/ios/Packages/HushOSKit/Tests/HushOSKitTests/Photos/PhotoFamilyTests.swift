@@ -27,6 +27,8 @@ extension OnFakeDrive {
         var clock = Date(timeIntervalSince1970: 1_800_000_000)
         /* The server refuses the question about copies. */
         var refuses = false
+        /* What the keychain keeps for photo codes. */
+        private var codes: PhotoCodeKeys?
         /* What it says of each. */
         var state = "there"
         /* What this phone's photo is. */
@@ -40,9 +42,11 @@ extension OnFakeDrive {
             for phone in [phone, other] {
                 guard case .accepted = await phone.sync.sync(family.summary) else { throw FamilyFailure(message: "not accepted") }
             }
-            await phone.vault.useMirror(try #require(Mirror(url: file)), page: 100)
+            try await equip()
             server.rotations.feedBySequence = true
             server.keptRoute = { [unowned self] _, rest, sent, _ in
+                // She backs nothing up yet, on any phone.
+                if rest.suffix(2) == ["documents", "backup"] { return (200, ["document": NSNull()]) }
                 guard rest.suffix(2) == ["copies", "check"] else { return nil }
                 if refuses { return (404, ["code": "not-found", "message": "No."]) }
                 return (200, ["results": (sent["items"] as? [[String: String]] ?? []).map { ["id": $0["id"]!, "state": state, "placed": true] as [String: Any] }])
@@ -60,7 +64,14 @@ extension OnFakeDrive {
         /* The app as its next launch finds this phone: what is on disk, the family let go of. */
         func launchWithoutTheFamily() async throws {
             phone = try await family.phone(server)
+            try await equip()
+        }
+        /* What the app gives a vault of this phone: its mirror, and its keychain. */
+        private func equip() async throws {
             await phone.vault.useMirror(try #require(Mirror(url: file)), page: 100)
+            let account = (version: UInt64(1), key: family.member.root)
+            await phone.vault.adopt(photoCodes: PhotoCodeStore(account: { account }, read: { [unowned self] in codes }, write: { [unowned self] _, change in codes = try change() }),
+                                    device: "11111111-0000-4000-8000-000000000001")
         }
         /* Her other phone puts the photo into the family's folder. */
         @discardableResult

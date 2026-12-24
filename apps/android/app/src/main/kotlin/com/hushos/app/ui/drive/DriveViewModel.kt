@@ -109,6 +109,7 @@ import com.hushos.app.data.vault.tryAgain
 import com.hushos.app.data.vault.checkKept
 import com.hushos.app.data.vault.keptToCheck
 import com.hushos.app.data.drive.VersionListView
+import com.hushos.app.data.vault.settlePhotoKeys
 import com.hushos.app.ui.account.SignupFlow
 import com.hushos.app.ui.NoticeQueue
 import com.hushos.app.ui.account.ApprovalInbox
@@ -2014,7 +2015,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (touched != null) {
             viewModelScope.launch { finishRotations(again = true) }
             // A tool's new version that landed without its record gets it now. On its own: nothing of the sync waits for it.
-            viewModelScope.launch { quietly { it.payOwedPhotos() } }
+            viewModelScope.launch { quietly { it.payOwedPhotos(); it.settlePhotoKeys() } }
             settleKept()
         }
         return touched != null

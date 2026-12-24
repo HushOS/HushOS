@@ -12,6 +12,7 @@ import {
 import { rewrapIdentity, type IdentityEnvelope } from '../account/identity';
 import { rewrapSettingsKey, type SettingsKeyEnvelope } from './contacts';
 import { createRecovery, type RecoveryEnvelope } from '../account/recovery';
+import { sealPhotoKeyBefore } from '../drive/photo';
 import {
     rewrapAreaSelfGrant,
     rewrapWorkspaceGrant,
@@ -109,6 +110,9 @@ export function createSecurityChange() {
     // or a new master key replaces the phrase, and the old one stops working once the server
     // accepts the change.
     let madePhrase = '';
+    // The key photo tags were made with under the account key a rotation replaces, sealed under the
+    // new one (sealPhotoKeyBefore), until it is taken.
+    let photoKey = '';
     function reset() {
         pending = undefined;
     }
@@ -116,6 +120,11 @@ export function createSecurityChange() {
         const phrase = madePhrase;
         madePhrase = '';
         return phrase;
+    }
+    function takePhotoKey() {
+        const sealed = photoKey;
+        photoKey = '';
+        return sealed;
     }
     async function start(input: {
         password: string;
@@ -145,6 +154,7 @@ export function createSecurityChange() {
         const attempt = pending;
         reset();
         madePhrase = '';
+        photoKey = '';
         if (!attempt || attempt.action !== input.action)
             throw new CryptoError('Security change expired. Please try again.');
         const secrets: Uint8Array[] = [];
@@ -208,6 +218,11 @@ export function createSecurityChange() {
                       )
                     : undefined;
             madePhrase = made?.phrase ?? '';
+            if (input.action === 'master-key')
+                photoKey = await sealPhotoKeyBefore(
+                    { userId: input.userId, accountKey: root },
+                    nextRoot,
+                );
             return {
                 finishLoginRequest: login.finishLoginRequest,
                 registrationRecord: registration.registrationRecord,
@@ -239,5 +254,5 @@ export function createSecurityChange() {
             for (const secret of secrets) secret.fill(0);
         }
     }
-    return { start, finish, reset, takePhrase };
+    return { start, finish, reset, takePhrase, takePhotoKey };
 }

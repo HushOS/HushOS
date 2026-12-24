@@ -9,6 +9,7 @@ import com.hushos.app.data.trust.CHAIN_FROM
 import com.hushos.app.data.trust.Contact
 import com.hushos.app.data.trust.ServedIdentity
 import com.hushos.app.data.trust.settingsEnvelope
+import com.hushos.app.data.vault.PhotoCodeKeys
 import com.hushos.core.AccountKeyEnvelope
 import com.hushos.core.accountSeal
 import com.hushos.core.accountUnlock
@@ -1257,7 +1258,12 @@ object Auth {
         val by = SignInBy.change(session)
         by.require(context)
         // Asked again before the request that makes it: another account can sign in from a file picker while the challenge is out.
-        val made = rotateKeysAt(session, password, twoStep) { by.require(context) }
+        val made = rotateKeysAt(session, password, twoStep) { oldRoot, version ->
+            by.require(context)
+            // The key photos were coded with until now, for the record to get once the account is seen with its new one. Kept
+            // before the request, whose answer may never come; if nothing was replaced, it is the present key and stays here.
+            runCatching { PhotoCodeKeys.change(context, session) { it.remember(PhotoCodeKeys.keyOf(session, oldRoot, version)) } }
+        }
         // From here nothing may throw but an answered refusal: the phrase is the account's, or may be.
         // (An answered refusal changed nothing: the session is still this one, and nothing is tried with the password.)
         val proved = if (made.sent is Reset.Sent.Refused) Reset.Proved.Unknown
@@ -1287,9 +1293,9 @@ object Auth {
     }
 
     /* The rotation itself, up to and including `security/finish`, under the session named and in its turn. A refusal is thrown: nothing changed. */
-    internal fun rotateKeysAt(session: Shared.Session, password: String, twoStep: StepAnswer?, goes: () -> Unit = {}): ResetMade = passwordTurn { rotateKeysNow(session, password, twoStep, goes) }
+    internal fun rotateKeysAt(session: Shared.Session, password: String, twoStep: StepAnswer?, goes: (oldRoot: ByteArray, version: ULong) -> Unit = { _, _ -> }): ResetMade = passwordTurn { rotateKeysNow(session, password, twoStep, goes) }
 
-    private fun rotateKeysNow(session: Shared.Session, typed: String, twoStep: StepAnswer?, goes: () -> Unit): ResetMade {
+    private fun rotateKeysNow(session: Shared.Session, typed: String, twoStep: StepAnswer?, goes: (ByteArray, ULong) -> Unit): ResetMade {
         // The password goes on under the new key as it opened the old one, so each try registers the one it proves.
         lateinit var registration: com.hushos.core.RegistrationStart
         val opened = TypedPassword.open(typed, session, { AuthFailure("The password is not right.") }) { password, request ->
@@ -1329,7 +1335,7 @@ object Auth {
             .put("recovery", kit).put("identity", json(identity)).put("workspaces", workspaces)
             .put("identityHistory", history).apply { settingsKey?.let { put("settingsKey", json(it)) } }
             .apply { twoStep?.let { put("twoStep", it.json()) } }
-        goes()
+        goes(oldRoot, old.keyVersion)
         // From here the new phrase may be the account's only one: a reply that never arrives must not cost it. Only an
         // answered refusal says nothing changed; anything else is kept for the caller to settle.
         val reply = try { requestAt(session, "/api/auth/security/finish", body) } catch (error: Exception) { null }
@@ -1543,7 +1549,11 @@ object Auth {
 
     /* The key that opens `session`'s account here, after a server's answer: not kept if the person signed out while it was awaited. */
     internal fun rememberDevice(context: Context, session: Shared.Session, memory: com.hushos.core.DeviceMemory) =
-        SessionGuard.storing { if (stillHere(context, session)) Shared.writeDevice(context, memory) }
+        ifStillHere(context, session) { Shared.writeDevice(context, memory) }
+
+    /* `write` in one step with the look, so never after the account's wipe. */
+    internal fun ifStillHere(context: Context, session: Shared.Session, write: () -> Unit) =
+        SessionGuard.storing { if (stillHere(context, session)) write() }
 
     /*
      * The server says this phone was removed from the account: everything of the account on the phone

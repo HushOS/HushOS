@@ -24,6 +24,8 @@ public enum SharedKeychain {
     public static let deviceIdentityAccount = "device-identity"
     /* The key this phone's list of backed-up photos keeps their fingerprints under (PhotoList); goes with the account. */
     static let photoListAccount = "photo-list"
+    /* The keys this phone's photo codes were made with (PhotoCodeKeys): as the device key, they outlive a session and go on sign-out. */
+    static let photoCodesAccount = "photo-codes"
 
     public struct Session: Codable, Sendable, Hashable {
         public let origin: String
@@ -142,7 +144,7 @@ public enum SharedKeychain {
      */
     @discardableResult
     public static func deleteAccount() -> Bool {
-        ![sessionAccount, deviceAccount, deviceIdentityAccount, photoListAccount].map { delete($0) }.contains(false)
+        ![sessionAccount, deviceAccount, deviceIdentityAccount, photoListAccount, photoCodesAccount].map { delete($0) }.contains(false)
     }
 
     public static var session: Session? { read(sessionAccount, as: Session.self) }

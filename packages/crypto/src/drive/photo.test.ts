@@ -15,7 +15,9 @@ import {
 import {
     openPhoto,
     photoTaggedBefore,
+    openPhotoKeyBefore,
     photoTagKey,
+    sealPhotoKeyBefore,
     refillPhoto,
     sealPhoto,
     UNKNOWN_PHOTO,
@@ -115,6 +117,20 @@ describe('the sealed photo value', () => {
         await expect(photoTaggedBefore('2.', key.slice(1), ctx, [kept])).rejects.toThrow(
             'content key',
         );
+    });
+
+    it('hands the key before on only to the account with the key that came after it', async () => {
+        const next = { userId: owner.userId.toUpperCase(), accountKey: other.accountKey };
+        const sealed = await sealPhotoKeyBefore(owner, next.accountKey);
+        expect(encode((await openPhotoKeyBefore(sealed, next))!)).toBe(shared.tagKey);
+        // Never replaced after all; replaced once more; and somebody else's.
+        const later = { ...next, accountKey: new Uint8Array(32).fill(9) };
+        for (const at of [owner, later, { ...next, userId: elsewhere }])
+            expect(await openPhotoKeyBefore(sealed, at)).toBeNull();
+        const bytes = decode(sealed);
+        bytes[30]! ^= 1;
+        for (const text of ['', shared.tagKey, encode(bytes)])
+            expect(await openPhotoKeyBefore(text, next)).toBeNull();
     });
 
     it('is one’s own only under one’s own tag for this object', async () => {

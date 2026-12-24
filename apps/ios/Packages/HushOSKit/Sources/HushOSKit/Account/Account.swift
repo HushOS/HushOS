@@ -629,6 +629,9 @@ extension Auth {
         let memory = try? deviceRemember(userId: userId, accountKey: newRoot, keyVersion: sealed.keyVersion, credentialVersion: sealed.credentialVersion, deviceKeyId: UUID().uuidString.lowercased())
         // Another account signed in on this phone while the challenge was out: nothing of this one's is changed any more.
         try SignInBy.change(asked).require()
+        // The key photos were coded with until now, for the record to get once the account is seen with its new one. Kept before
+        // the request, whose answer may never come; if nothing was replaced, it is the present key and stays here.
+        try? await rememberPhotoCodes(of: oldRoot, version: old.keyVersion, for: asked)
         // From here the new phrase may be the account's only one: a reply that never arrives must not cost it.
         let sent = try finishSent(try? await request("/api/auth/security/finish", method: "POST", body: body, as: asked))
         let proved: Reset.Proved
@@ -644,6 +647,11 @@ extension Auth {
             // Never over what the phone remembers of an account signed in since, or after this one's wipe.
             try await AccountWipe.ifHere(asked) { try SharedKeychain.write(SharedKeychain.deviceAccount, SharedKeychain.Device(memory: memory)) }
         }
+    }
+
+    static func rememberPhotoCodes(of accountKey: Data, version: UInt64, for session: SharedKeychain.Session, in store: PhotoCodeStore = .keychain) async throws {
+        let key = PhotoCodeKeys.Key(version: version, key: try photoTagKey(owner: PhotoOwner(userId: session.userId, accountKey: accountKey)))
+        try await store.change(for: session) { $0.remember(key) }
     }
 
     /*

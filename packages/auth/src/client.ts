@@ -84,6 +84,12 @@ export type AuthClientOptions = {
     identities?: DeviceIdentityStore;
     describeDevice?: () => { kind: DeviceKind; name: string };
     onRemoved?: () => Promise<void> | void;
+    /*
+     * The account key was replaced here, or may have been (no answer came): `sealed` holds the key photo tags
+     * were made with before, for `driveKeepPhotoKey`. It opens only for the account with its new key, so it
+     * may be kept anywhere.
+     */
+    onPhotoKeyReplaced?: (userId: string, sealed: string) => void;
     /* How this device talks to passkeys and security keys; without it, it names none. */
     passkeys?: PasskeyDriver;
 };
@@ -382,7 +388,7 @@ export function createAuthClient(
     createTransport: () => CryptoTransport,
     deviceKeys: DeviceKeyStore,
     api: AuthApi,
-    { identities, describeDevice, onRemoved, passkeys }: AuthClientOptions = {},
+    { identities, describeDevice, onRemoved, onPhotoKeyReplaced, passkeys }: AuthClientOptions = {},
 ) {
     /*
      * What this device can answer a step with beyond a code and the phrase, as it tells the
@@ -1582,6 +1588,8 @@ export function createAuthClient(
                 // A rotation's new words, out of the worker before anything is sent.
                 const fresh =
                     action === 'password' ? null : (await own('recoveredPhrase', {})).phrase;
+                const photoKey =
+                    action === 'master-key' ? (await own('replacedPhotoKey', {})).sealed : null;
                 if (epoch !== changeEpoch)
                     throw new Error('Your account was locked. Please try again.');
                 let committed = true;
@@ -1612,6 +1620,8 @@ export function createAuthClient(
                     committed = false;
                     failure = error;
                 }
+                // Not for a change that was refused: one still waiting from an earlier change stays.
+                if (photoKey) onPhotoKeyReplaced?.(user.id, photoKey);
                 lock();
                 store.setState({
                     device: null,

@@ -894,12 +894,14 @@ function changing(
     items.clear();
     const signed: string[] = [];
     const reached: string[] = [];
+    const replaced: string[][] = [];
     let signedOut = 0;
     const transport: CryptoTransport = {
         request: async (operation, input) => {
             if (operation === 'recoverFinish' || operation === 'securityFinish')
                 return MADE as never;
             if (operation === 'recoveredPhrase') return { phrase: fresh } as never;
+            if (operation === 'replacedPhotoKey') return { sealed: 'the photo key' } as never;
             if (operation === 'twoStepPhrase') {
                 signed.push((input as { phrase: string }).phrase);
                 return { signature: 's'.repeat(86) } as never;
@@ -917,18 +919,25 @@ function changing(
         load: async () => null,
         clear: async () => {},
     };
-    const client = createAuthClient(() => transport, keys, {
-        loginStart: async () => {
-            reached.push('loginStart');
-            return { attemptToken: 'attempt' };
+    const client = createAuthClient(
+        () => transport,
+        keys,
+        {
+            loginStart: async () => {
+                reached.push('loginStart');
+                return { attemptToken: 'attempt' };
+            },
+            loginFinish: async () => afterChange,
+            logout: async () => {
+                signedOut++;
+            },
+            ...server,
+        } as unknown as AuthApi,
+        {
+            onPhotoKeyReplaced: (...of) => void replaced.push(of),
         },
-        loginFinish: async () => afterChange,
-        logout: async () => {
-            signedOut++;
-        },
-        ...server,
-    } as unknown as AuthApi);
-    return { client, signed, reached, signedOut: () => signedOut };
+    );
+    return { client, signed, reached, replaced, signedOut: () => signedOut };
 }
 
 describe('a reset with the recovery phrase', () => {
@@ -1153,7 +1162,7 @@ describe.each(['recovery-key', 'master-key'] as const)(
                 : 'Your recovery phrase wasn’t replaced. Try again.';
 
         test('only a refusal in the server’s own words says nothing changed: then no new words are handed over, and nothing is cleared', async () => {
-            const { change, reached } = rotating({
+            const { change, reached, replaced } = rotating({
                 securityFinish: () =>
                     Promise.reject(
                         answered('That couldn’t be changed. Sign in again, then retry.', 409),
@@ -1162,13 +1171,15 @@ describe.each(['recovery-key', 'master-key'] as const)(
             const said = await change().catch((error: Error) => error.message);
             expect(said).toBe(`That couldn’t be changed. Sign in again, then retry. ${notRotated}`);
             expect(reached).toEqual([]);
+            // One kept from an earlier change isn't put out by this one.
+            expect(replaced).toEqual([]);
         });
 
         describe.each(lostReplies)('when the reply is lost (%s)', (_name, securityFinish) => {
             const lost = { securityFinish: securityFinish as never };
 
             test('the step names the recovery key this change sent: it landed, the new phrase answers the step, and the person is signed in', async () => {
-                const { change, signed } = rotating(lost);
+                const { change, signed, replaced } = rotating(lost);
                 expect(await change()).toEqual({
                     signedIn: true,
                     uncertain: false,
@@ -1177,6 +1188,10 @@ describe.each(['recovery-key', 'master-key'] as const)(
                 });
                 // Only the phrase could answer, and only the new one: the old is dead.
                 expect(signed).toEqual([fresh]);
+                // The photo key before goes to the page, with a new account key alone.
+                expect(replaced).toEqual(
+                    action === 'master-key' ? [[user.id, 'the photo key']] : [],
+                );
             });
 
             test.each([

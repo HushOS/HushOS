@@ -420,6 +420,13 @@ class FakeDrive : AutoCloseable {
         id
     }
 
+    /* The current version of `id` handed out as one `signer` wrote, with this signature. */
+    fun signed(id: String, signer: String, signature: String) = synchronized(lock) {
+        val node = node(id)
+        node.version!!.let { it.signer = signer; it.signature = signature }
+        bump(node)
+    }
+
     /* Its workspace's owner renames `id`, as another member's device would: the name sealed one metadata version up and signed. */
     fun renameAs(id: String, name: String, attributes: Map<String, String> = emptyMap()) = synchronized(lock) {
         val node = node(id)

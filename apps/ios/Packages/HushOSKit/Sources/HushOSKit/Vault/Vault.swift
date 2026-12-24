@@ -249,6 +249,9 @@ public actor Vault {
     var backupHeld: BackupKept?
     /* This device's id in the account, in place of the keychain's: a test's own. */
     var backupDeviceId: String?
+    /* The keys photo codes were made with here (PhotoKeys), and whether the record has been offered the earlier ones. */
+    var photoCodes = PhotoCodeStore.keychain
+    var photoKeysSettled = false
     /* A yes is written right after the share it is for, so a look in between finds the share alone: the rest before the second. */
     var backupRest: Duration = .seconds(5)
     /* How long a walk rests when the server has had too many looks from this account (429). */
@@ -953,6 +956,8 @@ public actor Vault {
 
     /* Tests: the account key, without this device's keychain. */
     func adopt(accountKey key: Data) { accountKey = key }
+    /* Tests: what the keychain keeps of the account, and which device of it this is. */
+    func adopt(photoCodes store: PhotoCodeStore, device: String) { (photoCodes, backupDeviceId) = (store, device) }
 
     /* Tests: an identity already opened, without the account key from this device's keychain. `earlier` nil: asked of the server. */
     func adopt(identity keys: IdentityKeys, earlier: [IdentityKeys]? = [], envelope: IdentityEnvelope? = nil) {

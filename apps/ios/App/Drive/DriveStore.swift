@@ -998,7 +998,10 @@ final class DriveStore {
         guard touched != nil, current(session) else { return false }
         Task { await finishOwed() }
         // A tool's new version that landed without its record gets it now. On its own: nothing of the sync waits for it.
-        Task { [vault] in await vault.payOwedPhotos() }
+        Task { [vault] in
+            await vault.payOwedPhotos()
+            await vault.settlePhotoKeys()
+        }
         return true
     }
 

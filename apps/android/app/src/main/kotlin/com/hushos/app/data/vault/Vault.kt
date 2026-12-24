@@ -638,6 +638,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     val families: FamilySync by lazy { FamilySync(this) }
     /* The `backup` record: where this account's devices back photos up to, and who may see them there. */
     val backup: Backup by lazy { Backup(this) }
+    /* Whether the backup record has been offered the earlier keys of photo codes (PhotoKeys). */
+    @Volatile internal var photoKeysSettled = false
     /*
      * A transfer job's own family sync (FamilyUploads): it accepts the family into this vault's ledger as the app's does,
      * but never sweeps family copies (the app's are not its to judge). Only a job's vault takes this one.

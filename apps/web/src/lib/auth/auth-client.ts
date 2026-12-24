@@ -10,6 +10,7 @@ import { afterSignOut } from '@/lib/auth/sign-in-gate';
 import { describeBrowser } from '@/lib/account/device-name';
 import { pastGuard } from '@/lib/trust/guard-turn';
 import { passkeys } from '@/lib/auth/passkeys';
+import { keepReplacedPhotoKey } from '@/lib/drive/replaced-photo-key';
 
 /*
  * Workers that check signatures beside the one that holds the keys (docs/fast-open-design.md,
@@ -36,6 +37,7 @@ const client = afterSignOut(
             // and a failure is reported so the wipe is tried again. Loaded on demand; the dynamic
             // import keeps sign-out.ts out of this module.
             onRemoved: () => import('@/lib/auth/sign-out').then(({ clearDevice }) => clearDevice()),
+            onPhotoKeyReplaced: keepReplacedPhotoKey,
             passkeys,
         },
     ),

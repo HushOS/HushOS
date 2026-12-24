@@ -72,13 +72,29 @@ extension OnFakeDrive {
         }
     }
 
+    /* What the keychain keeps for photo codes, and the account key as this phone remembers it. */
+    private final class Codes: @unchecked Sendable {
+        var kept: PhotoCodeKeys?
+        var account: (version: UInt64, key: Data)
+        init(_ key: Data) { account = (1, key) }
+        var store: PhotoCodeStore {
+            PhotoCodeStore(account: { [self] in account }, read: { [self] in kept }, write: { [self] _, change in kept = try change() })
+        }
+    }
+
     /* This phone, its account and the server. */
     private final class Here: @unchecked Sendable {
         let feed: FeedServer
         var file = AppGroup.temporary.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
         let phone = Phone()
-        let accountKey: Data
+        var accountKey: Data { codes.account.key }
+        let codes: Codes
         var key: Data
+        /* The backup record as the server has it, and what it answers a read or write of it with instead. */
+        var record: (version: Int, envelope: String)?
+        var recordDown: Int?
+        var recordFull = false
+        var writes = 0
         var clock = Date(timeIntervalSince1970: 1_800_000_000)
         var vault: Vault!
         let epoch = CopyEpoch()
@@ -98,7 +114,7 @@ extension OnFakeDrive {
 
         init() async throws {
             feed = try FeedServer()
-            (accountKey, key) = (try randomBytes(length: 32), try randomBytes(length: 32))
+            (codes, key) = (Codes(try randomBytes(length: 32)), try randomBytes(length: 32))
             FakeDrive.current = feed.drive
             FeedServer.current = feed
             server.intercept = { [unowned self] method, path, body in answer(method, path, body) }
@@ -106,6 +122,15 @@ extension OnFakeDrive {
         }
 
         private func answer(_ method: String, _ path: [String], _ body: [String: Any]) -> (Int, Any)? {
+            if path.suffix(2) == ["documents", "backup"] {
+                if method != "GET" {
+                    writes += 1
+                    if recordFull { return (503, ["message": "Down."]) }
+                    record = ((record?.version ?? 0) + 1, body["envelope"] as? String ?? "")
+                }
+                if let recordDown { return (recordDown, ["message": "Down."]) }
+                return (200, ["document": record.map { ["kind": "backup", "version": $0.version, "envelope": $0.envelope, "updatedAt": ""] as [String: Any] as Any } ?? NSNull()])
+            }
             if path.suffix(2) == ["copies", "check"] {
                 asked.append(body)
                 whileAsked()
@@ -136,6 +161,7 @@ extension OnFakeDrive {
             await vault.adopt(identity: server.identity)
             await vault.adopt(signers: try server.ownerTrusts())
             await vault.adopt(accountKey: accountKey)
+            await vault.adopt(photoCodes: codes.store, device: "11111111-0000-4000-8000-000000000001")
             await vault.useMirror(try #require(Mirror(url: file)), page: 100)
             if whole { #expect(await vault.buildCatalogue()) }
         }
@@ -189,6 +215,37 @@ extension OnFakeDrive {
             changed(id)
         }
 
+        /* The current version of `id` as a server hands it out that says `signer` wrote it. */
+        func version(of id: String, signedBy signer: String, _ signature: String?) throws {
+            let old = try #require(server.nodes[id])
+            var version = try #require(old.currentVersion)
+            (version.signer, version.signature) = (Signer(id: signer), signature)
+            var node = NodeView(id: old.id, workspaceId: old.workspaceId, parentId: old.parentId, kind: old.kind, keyEpoch: old.keyEpoch, parentKeyEpoch: old.parentKeyEpoch,
+                                keyEnvelope: old.keyEnvelope, metadataVersion: old.metadataVersion, metadataEnvelope: old.metadataEnvelope, currentVersion: version,
+                                trashedAt: nil, changeSeq: nil, createdAt: nil, updatedAt: nil)
+            (node.metadataSigner, node.metadataSignature) = (old.metadataSigner, old.metadataSignature)
+            server.nodes[id] = node
+            changed(id)
+        }
+
+        /* The account key is replaced: every session ends, and the person signs in again with the new one. */
+        func replaceAccountKey() async throws {
+            codes.account = (codes.account.version + 1, try randomBytes(length: 32))
+            try await launch()
+        }
+        func code(_ key: Data) throws -> Data { try photoTagKey(owner: PhotoOwner(userId: server.session.userId, accountKey: key)) }
+        private func context(_ version: Int) -> DocumentContext { DocumentContext(workspaceId: server.workspace, kind: "backup", version: UInt64(version)) }
+        private func reading() throws -> BackupReading {
+            backupRecordRead(row: try record.map { .served(version: UInt64($0.version), document: try documentOpen(ctx: context($0.version), workspaceKey: server.workspaceKey, envelope: try base64urlDecode(value: $0.envelope)), age: nil) } ?? .missing,
+                             mark: nil, me: "11111111-0000-4000-8000-000000000002")
+        }
+        /* Another device of the account has begun the record. */
+        func startRecord() throws {
+            let write = try reading().change(changes: [.start(id: UUID().uuidString.lowercased())])
+            let version = (record?.version ?? 0) + 1
+            record = (version, base64urlEncode(bytes: try documentSeal(ctx: context(version), workspaceKey: server.workspaceKey, json: try #require(write.document))))
+        }
+        func recorded() throws -> [Data] { try reading().photoKeys() }
         func month() async throws -> Int {
             clock += 31 * 24 * 60 * 60
             _ = try await vault.sync()
@@ -316,6 +373,137 @@ extension OnFakeDrive {
         try here.says(other.id, [photoAttribute(): try photoSeal(details: says, contentKey: content.key, ctx: PhotoContext(workspaceId: here.server.workspace, objectId: content.objectId), owner: nil)])
         _ = try here.goes(.send, try await here.look())
         #expect(here.asked.isEmpty)
+    }
+
+    /*
+     * Sent before the account key was replaced, and the phone's list is gone: known all the same, on this phone and on a new
+     * one, without a byte fetched. Fails if a whole library goes up again, or comes down, because somebody replaced a key.
+     */
+    @Test func aPhotoSentBeforeTheAccountKeyWasReplacedIsStillKnown() async throws {
+        let here = try await Here()
+        try here.startRecord()
+        here.phone.take("1", "a|home", "7")
+        _ = try await here.send(try here.goes(.send, try await here.look()))
+        let old = here.accountKey
+        #expect(try here.writes == 0 && here.recorded().isEmpty, "the key in use isn't the record's")
+        try await here.replaceAccountKey()
+        let fetched = Store.fetched
+        #expect(try await here.look() == .settled(Self.one))
+        #expect(try here.recorded() == [here.code(old)])
+        // Another phone, which never saw the old key: by the record alone.
+        here.codes.kept = nil
+        here.key = try randomBytes(length: 32)
+        try await here.launch()
+        #expect(try await here.look() == .settled(Self.one))
+        #expect(Store.fetched == fetched && here.files == 1)
+        #expect(try here.recorded() == [here.code(old)])
+    }
+
+    /* While the record doesn't answer, nobody knows what was sent under an earlier key: nothing goes up, and nothing comes down. */
+    @Test func nothingIsDecidedWithoutTheEarlierKeys() async throws {
+        let here = try await Here()
+        try here.startRecord()
+        here.phone.take("1", "a|home", "7")
+        _ = try await here.send(try here.goes(.send, try await here.look()))
+        try await here.replaceAccountKey()
+        let fetched = Store.fetched
+        here.recordDown = 503
+        #expect(try await here.look() == .waits(Self.one))
+        here.recordDown = nil
+        // It answers and takes nothing: the phone goes by its own key, keeps it, and offers it again.
+        here.recordFull = true
+        #expect(try await here.look() == .settled(Self.one))
+        #expect(try here.recorded().isEmpty)
+        await here.vault.settlePhotoKeys()
+        here.recordFull = false
+        await here.vault.settlePhotoKeys()
+        #expect(try here.recorded().count == 1)
+        #expect(Store.fetched == fetched)
+    }
+
+    /*
+     * Whoever has had the old account key can code under it for good, so a key goes into the record only once the account has a
+     * newer one: not for a replacement that never was, an account key served older than the one this phone knew, or somebody
+     * else's keys. Fails if the record ever holds the key in use, which would let them plant photos that count everywhere.
+     */
+    @Test func theKeyInUseNeverReachesTheRecord() async throws {
+        let here = try await Here()
+        try here.startRecord()
+        let (first, session) = (here.accountKey, here.server.session)
+        // The phone asks for the replacement, and the server refuses it or never hears of it.
+        try await Auth.rememberPhotoCodes(of: first, version: 1, for: session, in: here.codes.store)
+        try await here.launch()
+        await here.vault.settlePhotoKeys()
+        #expect(try await here.vault.photoKeysBefore() == [])
+        #expect(here.writes == 0)
+        // Made: the old one goes in, once.
+        try await here.replaceAccountKey()
+        let second = here.accountKey
+        #expect(try await here.vault.photoKeysBefore() == [here.code(first)])
+        #expect(try here.recorded() == [here.code(first)])
+        // The server hands out the account's older envelope again: the newer key stays on the phone.
+        here.codes.account = (1, first)
+        try await here.launch()
+        await here.vault.settlePhotoKeys()
+        #expect(try await here.vault.photoKeysBefore() == [], "and the present one is never among those before it")
+        #expect(try here.recorded() == [here.code(first)])
+        // Another account's, left here: not this one's to hand over.
+        here.codes.account = (3, try randomBytes(length: 32))
+        var others = PhotoCodeKeys(SharedKeychain.Session(origin: session.origin, token: "t", userId: UUID().uuidString.lowercased()))
+        others.remember(.init(version: 1, key: try here.code(second)))
+        here.codes.kept = others
+        try await here.launch()
+        await here.vault.settlePhotoKeys()
+        #expect(try here.recorded() == [here.code(first)])
+    }
+
+    /* A phone that backs nothing up replaces the account key before there is any record: it keeps the old one until there is. */
+    @Test func anEarlierKeyWaitsForARecord() async throws {
+        let here = try await Here()
+        let old = here.accountKey
+        try await Auth.rememberPhotoCodes(of: old, version: 1, for: here.server.session, in: here.codes.store)
+        try await here.replaceAccountKey()
+        await here.vault.settlePhotoKeys()
+        #expect(here.record == nil, "nothing begins a record for it")
+        try here.startRecord()
+        try await here.launch()
+        await here.vault.settlePhotoKeys()
+        #expect(try here.recorded() == [here.code(old)])
+    }
+
+    /*
+     * A code under an earlier key isn't this account's word by itself: whoever had that key can make one. Fails if a file whose
+     * version somebody else signed, or nobody, leaves the photo without a backup.
+     */
+    @Test func aCodeUnderAnEarlierKeyNeedsThisAccountsSignature() async throws {
+        let here = try await Here()
+        try here.startRecord()
+        here.phone.take("1", "a|home", "7")
+        let going = try here.goes(.send, try await here.look())
+        let old = here.accountKey
+        let other = try await here.send(Data("something else entirely".utf8))
+        try await here.replaceAccountKey()
+        _ = try await here.vault.sync()
+        let item = try #require(await here.vault.item(other.id))
+        let content = try await here.vault.openVersion(item).content
+        var says = photoUnread(name: "IMG_1.HEIC", mime: "image/heic")
+        says.fingerprint = going.fingerprint
+        func coded(under key: Data) throws {
+            try here.says(other.id, [photoAttribute(): try photoSeal(
+                details: says, contentKey: content.key, ctx: PhotoContext(workspaceId: here.server.workspace, objectId: content.objectId), owner: PhotoOwner(userId: here.server.session.userId, accountKey: key))])
+        }
+        try coded(under: old)
+        let (me, signed) = (here.server.session.userId, try #require(here.server.nodes[other.id]?.currentVersion?.signature))
+        for (signer, signature) in [(UUID().uuidString.lowercased(), signed), (me, base64urlEncode(bytes: Data(count: 64))), (me, nil)] {
+            try here.version(of: other.id, signedBy: signer, signature)
+            _ = try here.goes(.send, try await here.look())
+        }
+        // Signed by this account it counts, but only with a code this account made: anybody who may rename the file can change that.
+        try here.version(of: other.id, signedBy: me, signed)
+        try coded(under: try randomBytes(length: 32))
+        _ = try here.goes(.send, try await here.look())
+        try coded(under: old)
+        #expect(try await here.look() == .settled(Self.one))
     }
 
     /* An older app's upload says nothing of its bytes: one of the same exact size is read from HushOS, once, and compared. */

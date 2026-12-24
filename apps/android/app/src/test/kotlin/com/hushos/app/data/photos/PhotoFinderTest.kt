@@ -13,15 +13,30 @@ import com.hushos.app.data.drive.sync
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.transfers.Resumable
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.PhotoCodeKeys
 import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.photoKeysBefore
+import com.hushos.app.data.vault.settlePhotoKeys
+import com.hushos.core.BackupChange
+import com.hushos.core.BackupRow
 import com.hushos.core.PhotoLoss
 import com.hushos.core.PhotoSent
+import com.hushos.core.backupRecordRead
+import com.hushos.core.base64urlDecode
+import com.hushos.core.base64urlEncode
 import com.hushos.core.PhotoStep
 import com.hushos.core.base64urlEncode
 import com.hushos.core.deviceRemember
+import com.hushos.core.DocumentContext
+import com.hushos.core.documentOpen
+import com.hushos.core.documentSeal
 import com.hushos.core.photoAttribute
+import com.hushos.core.PhotoContext
+import com.hushos.core.PhotoOwner
 import com.hushos.core.photoSeal
+import com.hushos.core.photoTagKey
+import com.hushos.core.randomBytes
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
@@ -67,6 +82,11 @@ class PhotoFinderTest {
     @Volatile private var noAddress: Pair<Int, JSONObject>? = null
     @Volatile private var whileAsked: () -> Unit = {}
     private val asked = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
+    // The backup record as the server has it.
+    @Volatile private var record: Pair<Int, String>? = null
+    @Volatile private var recordDown = false
+    @Volatile private var recordFull = false
+    @Volatile private var writes = 0
 
     /* A library that can do what the real ones do. */
     private class Phone : PhotoLibrary {
@@ -102,6 +122,13 @@ class PhotoFinderTest {
         Resumable.pause = {}
         server.extraRoutes = handler@{ method, path, _, body ->
             when {
+                path.takeLast(2) == listOf("documents", "backup") -> when {
+                    recordDown || method != "GET" && recordFull -> 503 to JSONObject().put("message", "Down.")
+                    else -> {
+                        if (method != "GET") { writes++; record = (record?.first ?: 0) + 1 to body.getString("envelope") }
+                        200 to JSONObject().put("document", record?.let { JSONObject().put("kind", "backup").put("version", it.first).put("envelope", it.second).put("updatedAt", "") } ?: JSONObject.NULL)
+                    }
+                }
                 path.takeLast(2) == listOf("copies", "check") -> {
                     asked += body
                     whileAsked()
@@ -126,7 +153,32 @@ class PhotoFinderTest {
     }
 
     /* The app as its next launch finds this phone: what is on disk. */
-    private fun launched() = Vault(context, DriveApi(Shared.session(context)!!)).also { it.listChildren(server.root); it.buildCatalogue() }
+    private fun launched() = started().also { it.buildCatalogue() }
+    private fun started() = Vault(context, DriveApi(Shared.session(context)!!)).also {
+        it.backup.deviceId = "11111111-0000-4000-8000-000000000001"
+        it.listChildren(server.root)
+    }
+
+    /* This phone remembers the account key as its `version`th. The fake has one, so an earlier one is made up beside it. */
+    private fun signedInWith(version: ULong, key: ByteArray = server.accountKey) = Shared.writeDevice(context, deviceRemember(server.userId, key, version, 1uL, UUID.randomUUID().toString()))
+    private fun code(key: ByteArray) = photoTagKey(PhotoOwner(server.userId, key))
+    private fun remember(key: ByteArray, version: ULong) = Shared.session(context)!!.let { session -> PhotoCodeKeys.change(context, session) { it.remember(PhotoCodeKeys.keyOf(session, key, version)) } }
+    private fun sealed(version: Int) = DocumentContext(server.workspace, "backup", version.toULong())
+    private fun reading() = backupRecordRead(record?.let { BackupRow.Served(it.first.toULong(), documentOpen(sealed(it.first), server.workspaceKey, base64urlDecode(it.second)), null) } ?: BackupRow.Missing,
+        null, "11111111-0000-4000-8000-000000000002")
+    /* Another device of the account has begun the record. */
+    private fun startRecord() {
+        val document = reading().change(listOf(BackupChange.Start(UUID.randomUUID().toString()))).document!!
+        record = 1 to base64urlEncode(documentSeal(sealed(1), server.workspaceKey, document))
+    }
+    private fun recorded() = reading().photoKeys().map(::base64urlEncode)
+    /* A file whose record says it is the photo of `goes`, coded under `key`. */
+    private fun coded(id: String, goes: PhotoFound.Goes, key: ByteArray) {
+        val content = vault.openVersion(vault.item(id)!!).content
+        val says = com.hushos.core.photoUnread("IMG_1.HEIC", "image/heic").copy(fingerprint = goes.fingerprint)
+        server.renameAs(id, "IMG_1.HEIC", mapOf(photoAttribute() to photoSeal(says, content.key, PhotoContext(server.workspace, content.objectId), PhotoOwner(server.userId, key))))
+    }
+    private fun fetched() = server.requests.count { "/store/objects/" in it }
 
     @After
     fun close() {
@@ -252,9 +304,152 @@ class PhotoFinderTest {
         vault.sync()
         val content = vault.openVersion(vault.item(planted.id)!!).content
         val says = com.hushos.core.photoUnread("IMG_1.HEIC", "image/heic").copy(fingerprint = goes.fingerprint)
-        val value = photoSeal(says, content.key, com.hushos.core.PhotoContext(server.workspace, content.objectId), null)
+        val value = photoSeal(says, content.key, PhotoContext(server.workspace, content.objectId), null)
         server.renameAs(planted.id, "IMG_1.HEIC", mapOf(photoAttribute() to value))
         goes(PhotoStep.SEND, look())
+    }
+
+    /*
+     * Sent before the account key was replaced, and the phone's list is gone: known all the same, on this phone and on a new
+     * one, without a byte fetched. Fails if a whole library goes up again, or comes down, because somebody replaced a key.
+     */
+    @Test
+    fun aPhotoSentBeforeTheAccountKeyWasReplacedIsStillKnown() {
+        startRecord()
+        phone.take("1", "a|home", "7")
+        val goes = goes(PhotoStep.SEND, look())
+        val old = randomBytes(32u)
+        coded(send(goes).id, goes, old)
+        assertEquals("the key in use isn't the record's", 0 to emptyList<String>(), writes to recorded())
+        val session = Shared.session(context)!!
+        assertEquals("it is remembered for that day", listOf(PhotoCodeKeys.keyOf(session, server.accountKey, 1uL)), PhotoCodeKeys.kept(context, session).keys)
+        Shared.writePhotoCodes(context, JSONObject())
+        remember(old, 1uL)
+        signedInWith(2uL)
+        vault = launched()
+        val before = fetched()
+        assertEquals(PhotoFound.Settled(one), look())
+        assertEquals(listOf(base64urlEncode(code(old))), recorded())
+        // Another phone, which never saw the old key: by the record alone.
+        Shared.writePhotoCodes(context, JSONObject())
+        freshMirror()
+        vault = launched()
+        assertEquals(PhotoFound.Settled(one), look())
+        assertEquals(before to 1, fetched() to files())
+        assertEquals(listOf(base64urlEncode(code(old))), recorded())
+    }
+
+    /* While the record doesn't answer, nobody knows what was sent under an earlier key: nothing goes up, and nothing comes down. */
+    @Test
+    fun nothingIsDecidedWithoutTheEarlierKeys() {
+        startRecord()
+        phone.take("1", "a|home", "7")
+        val goes = goes(PhotoStep.SEND, look())
+        val old = randomBytes(32u)
+        coded(send(goes).id, goes, old)
+        Shared.writePhotoCodes(context, JSONObject())
+        remember(old, 1uL)
+        signedInWith(2uL)
+        vault = launched()
+        val before = fetched()
+        recordDown = true
+        assertEquals(PhotoFound.Waits(one), look())
+        recordDown = false
+        // It answers and takes nothing: the phone goes by its own key, keeps it, and offers it again.
+        recordFull = true
+        assertEquals(PhotoFound.Settled(one), look())
+        assertEquals(emptyList<String>(), recorded())
+        runCatching { vault.settlePhotoKeys() }
+        recordFull = false
+        vault.settlePhotoKeys()
+        assertEquals(1, recorded().size)
+        assertEquals(before, fetched())
+    }
+
+    /*
+     * Whoever has had the old account key can code under it for good, so a key goes into the record only once the account has a
+     * newer one: not for a replacement that never was, an account key served older than the one this phone knew, or somebody
+     * else's keys. Fails if the record ever holds the key in use, which would let them plant photos that count everywhere.
+     */
+    @Test
+    fun theKeyInUseNeverReachesTheRecord() {
+        startRecord()
+        // The phone asks for the replacement, and the server refuses it or never hears of it.
+        remember(server.accountKey, 1uL)
+        vault.settlePhotoKeys()
+        assertEquals(0, vault.photoKeysBefore()!!.size)
+        assertEquals(0, writes)
+        // The server hands out an older envelope of the account than the one this phone knew: the newer key stays on the phone.
+        val newer = randomBytes(32u)
+        remember(newer, 2uL)
+        vault = launched()
+        vault.settlePhotoKeys()
+        assertEquals(0, vault.photoKeysBefore()!!.size)
+        assertEquals(0, writes)
+        // Another account's, left here: not this one's to hand over.
+        val session = Shared.session(context)!!
+        val other = session.copy(userId = UUID.randomUUID().toString())
+        Shared.writePhotoCodes(context, PhotoCodeKeys.of(other, null).remember(PhotoCodeKeys.keyOf(session, newer, 1uL)).json())
+        signedInWith(3uL)
+        vault = launched()
+        vault.settlePhotoKeys()
+        assertEquals(0 to emptyList<String>(), writes to recorded())
+        // Made: the old one goes in, once, and the present one is never among those before it.
+        Shared.writePhotoCodes(context, JSONObject())
+        remember(newer, 1uL)
+        vault = launched()
+        assertEquals(listOf(base64urlEncode(code(newer))), vault.photoKeysBefore()!!.map(::base64urlEncode))
+        assertEquals(listOf(base64urlEncode(code(newer))), recorded())
+        assertEquals(1, writes)
+    }
+
+    /* A phone that backs nothing up replaces the account key before there is any record: it keeps the old one until there is. Signed out, it is gone. */
+    @Test
+    fun anEarlierKeyWaitsForARecordAndGoesWithTheAccount() {
+        val old = randomBytes(32u)
+        remember(old, 1uL)
+        signedInWith(2uL)
+        vault = launched()
+        vault.settlePhotoKeys()
+        assertNull("nothing begins a record for it", record)
+        startRecord()
+        vault = launched()
+        vault.settlePhotoKeys()
+        assertEquals(listOf(base64urlEncode(code(old))), recorded())
+        remember(randomBytes(32u), 3uL)
+        assertTrue(Shared.photoCodes(context) != null)
+        Shared.clearAccount(context)
+        assertNull(Shared.photoCodes(context))
+    }
+
+    /*
+     * A code under an earlier key isn't this account's word by itself: whoever had that key can make one. Fails if a file whose
+     * version somebody else signed, or nobody, leaves the photo without a backup.
+     */
+    @Test
+    fun aCodeUnderAnEarlierKeyNeedsThisAccountsSignature() {
+        startRecord()
+        phone.take("1", "a|home", "7")
+        val goes = goes(PhotoStep.SEND, look())
+        val old = randomBytes(32u)
+        val other = server.file(camera, "IMG_1.HEIC", "something else entirely".toByteArray())
+        vault.sync()
+        coded(other, goes, old)
+        Shared.writePhotoCodes(context, JSONObject())
+        remember(old, 1uL)
+        signedInWith(2uL)
+        vault = launched()
+        val signed = server.node(other).version!!.signature
+        for ((signer, signature) in listOf(UUID.randomUUID().toString() to signed, server.userId to base64urlEncode(ByteArray(64)), server.userId to "")) {
+            server.signed(other, signer, signature)
+            goes(PhotoStep.SEND, look())
+        }
+        // Signed by this account it counts, but only with a code this account made: anybody who may rename the file can change that.
+        server.signed(other, server.userId, signed)
+        coded(other, goes, randomBytes(32u))
+        goes(PhotoStep.SEND, look())
+        coded(other, goes, old)
+        assertEquals(PhotoFound.Settled(one), look())
     }
 
     /* An older app's upload says nothing of its bytes: one of the same exact size is read from HushOS, once, and compared. */
@@ -269,7 +464,6 @@ class PhotoFinderTest {
         assertEquals(1, asked.size)
         assertEquals(PhotoFound.Settled(one), look())
         assertEquals(old, row()!!.copy.id)
-        fun fetched() = server.requests.count { "/store/objects/" in it }
         val (before, disk) = fetched() to kept()
         goes(PhotoStep.SEND, look(PhotoRef("2")))
         assertEquals("each of the two read once", 2, fetched().also { assertEquals(before, it) })
@@ -510,7 +704,7 @@ class PhotoFinderTest {
         // Started without a connection: what the phone holds opens, and is of yesterday.
         server.changePagesLeft = null
         server.dropReply = { _, path -> path.endsWith("/changes") }
-        vault = Vault(context, DriveApi(Shared.session(context)!!)).also { it.listChildren(server.root) }
+        vault = started()
         assertEquals(PhotoFound.Waits(one), finder().find(listOf(one)).single())
         server.dropReply = null
         val folder = server.folder(camera, "2026")
@@ -529,7 +723,7 @@ class PhotoFinderTest {
         freshMirror()
         server.changesPage = 1
         server.changePagesLeft = 2
-        vault = Vault(context, DriveApi(Shared.session(context)!!)).also { it.listChildren(server.root) }
+        vault = started()
         assertEquals("half a fill", PhotoFound.Waits(one), finder().find(listOf(one)).single())
         server.changesPage = null
         server.changePagesLeft = null

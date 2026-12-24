@@ -30,6 +30,7 @@ object Shared {
     private const val PUSH_PENDING = "push-pending-deletions"
     private const val STEP_ADVERTS = "step-adverts"
     private const val PHOTO_LIST = "photo-list"
+    private const val PHOTO_CODES = "photo-codes"
 
     /*
      * `email`: for the Files app's root, which names the account; empty for a session saved before it was kept.
@@ -146,7 +147,7 @@ object Shared {
      */
     fun clearAccount(context: Context): Boolean {
         com.hushos.app.data.vault.SavedHere.forget()
-        val gone = runCatching { prefs(context).edit().remove(SESSION).remove(DEVICE).remove(DEVICE_IDENTITY).remove(PHOTO_LIST).commit() }.getOrDefault(false)
+        val gone = runCatching { prefs(context).edit().remove(SESSION).remove(DEVICE).remove(DEVICE_IDENTITY).remove(PHOTO_LIST).remove(PHOTO_CODES).commit() }.getOrDefault(false)
         FilesRoots.changed(context)
         return gone
     }
@@ -164,6 +165,14 @@ object Shared {
         val made = randomBytes(32u)
         val written = runCatching { prefs(context).edit().putString(PHOTO_LIST, JSONObject().put("key", base64urlEncode(made)).toString()).commit() }.getOrDefault(false)
         if (written) made else null
+    }
+
+    /* The keys this phone's photo codes were made with (PhotoCodeKeys): as the device key, they outlive a session and go on sign-out. */
+    internal fun photoCodes(context: Context): JSONObject? = readAccount(context, PHOTO_CODES)
+
+    /* On disk before anything relies on it: the account key may be replaced right after. */
+    internal fun writePhotoCodes(context: Context, codes: JSONObject) {
+        prefs(context).edit().putString(PHOTO_CODES, codes.toString()).commit()
     }
 
     fun clearPhotoListKey(context: Context) {

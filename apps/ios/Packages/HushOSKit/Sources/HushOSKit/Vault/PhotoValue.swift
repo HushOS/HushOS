@@ -92,6 +92,22 @@ extension Vault {
     }
 
     /*
+     * The same for one coded under a key of `keys`, the ones the account had before (PhotoKeys). Whoever has had one of those
+     * account keys can still make its codes, so it counts only with this account's own signature on the version, checked here:
+     * never on a file somebody else wrote to since, nor by who the server says wrote it. It is good for one thing, that a photo
+     * needn't be sent again (docs/photos-design.md 5.2).
+     */
+    func ownPhoto(of item: Opened, codedUnder keys: [Data], trusting signers: TrustedSigners) -> PhotoSaid? {
+        guard !keys.isEmpty, let version = item.node.currentVersion, version.rekey == nil, version.signer?.id.lowercased() == session.userId.lowercased(),
+              let value = item.metadata.attributes[photoAttribute()], let content = try? openVersion(item).content else { return nil }
+        let context = PhotoContext(workspaceId: item.node.workspaceId, objectId: content.objectId)
+        guard (try? photoTaggedBefore(value: value, contentKey: content.key, ctx: context, keys: keys)) == true,
+              signers.version(version, of: item.node) == .verified,
+              case .open(let details, _) = try? photoOpen(value: value, contentKey: content.key, ctx: context, owner: nil) else { return nil }
+        return details
+    }
+
+    /*
      * Whether `item`'s record says when or where its photo was taken and `said`, of the bytes that are to replace it, doesn't:
      * "Remove details". The value of a version that went without its record doesn't open; the one owed to it says the same of the
      * photo. Where neither opens (an older app's save), it is for any photo or video that has neither.

@@ -33,6 +33,7 @@ import {
 import { familiesSyncAllKey } from '@/lib/families/families-keys';
 import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 import { forgetSpaceReads } from '@/lib/drive/forget-space';
+import { settleReplacedPhotoKey } from '@/lib/drive/backup-here';
 import { useChangeFeed } from '@/lib/drive/feed';
 import { watchArrivals } from '@/lib/drive/arrivals';
 import { watchKept } from '@/lib/drive/kept-items';
@@ -183,6 +184,8 @@ export function DriveRuntime({ user }: { user: SessionUser }) {
                     // or to keys of their own they replaced, are sealed again. Nothing here follows
                     // a contact's served keys: only the person's own Check again does.
                     void driveClient.upgradeShares().catch(() => {});
+                    // Tried again the next time Drive opens.
+                    void settleReplacedPhotoKey(user.id).catch(() => {});
                     // Consent for this account's own earlier key replacements that went up without
                     // it: families check it on the links they follow (docs/groups-server.md 5).
                     void backfillOwnConsent(user.id).catch(() => {});

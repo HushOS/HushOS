@@ -69,7 +69,14 @@ import {
     type FileHash,
     type SentHash,
 } from './drive/file-hash';
-import { openPhoto, sealPhoto, type OpenedPhoto, type PhotoDetails } from './drive/photo';
+import {
+    openPhoto,
+    openPhotoKeyBefore,
+    photoTagKey,
+    sealPhoto,
+    type OpenedPhoto,
+    type PhotoDetails,
+} from './drive/photo';
 import { openPhotoIndex, sealPhotoIndex, type PhotoIndexPlace } from './drive/photo-index-seal';
 import {
     BACKUP_DOCUMENT,
@@ -281,6 +288,11 @@ type BaseRequests = {
      * answers that sign-in's second step (docs/two-step-design.md 5).
      */
     recoveredPhrase: Record<string, never>;
+    /*
+     * After a rotation's `securityFinish`, once: the key photo tags were made with until then, sealed under the
+     * new account key, for `driveKeepPhotoKey` after the sign-in that follows. Null after any other change.
+     */
+    replacedPhotoKey: Record<string, never>;
     /* A phrase being typed, word by word, against the list (`readPhrase`). Touches nothing held here. */
     phraseRead: { words: string[] };
     registerFinish: { registrationResponse: string; userId: string; profileVersion: number };
@@ -670,6 +682,11 @@ type BaseRequests = {
     driveChangeBackup: BackupAt & {
         changes: readonly Exclude<BackupChange, { do: 'old-key' }>[];
     };
+    /*
+     * The same with `sealed`, from `replacedPhotoKey`, added to the keys in the record; nothing is added
+     * when it doesn't open under this account's present key.
+     */
+    driveKeepPhotoKey: BackupAt & { sealed: string };
     /*
      * After the server answers a rotation batch: the nodes it applied (ok or
      * already) take the keys driveRotateNodes made as their own, the old ones
@@ -1207,6 +1224,7 @@ type BaseResults = {
         signature: string;
     };
     recoveredPhrase: { phrase: string };
+    replacedPhotoKey: { sealed: string | null };
     phraseRead: PhraseReading;
     remember: RememberedAccount;
     restore: { userId: string };
@@ -1315,16 +1333,8 @@ type BaseResults = {
     /* `version`: the number the envelope is sealed to and opened under. */
     driveOpenDocument: { document: unknown; workspaceKeyVersion: number; version: number };
     driveReadBackup: BackupSeen;
-    driveChangeBackup: BackupSeen & {
-        /* Null without a record to change. */
-        write: {
-            applied: boolean[];
-            /* Null when nothing changes. `over`: the version it was made on. */
-            sealed: { over: number; envelope: string; workspaceKeyVersion: number } | null;
-            /* To keep once the server took it. */
-            mark: BackupMark | null;
-        } | null;
-    };
+    driveChangeBackup: BackupChanged;
+    driveKeepPhotoKey: BackupChanged;
     driveRotateCommit: { committed: number };
     driveRotateDrop: { dropped: number };
     driveCreateNodes: {
@@ -1436,6 +1446,18 @@ type BaseResults = {
     contactGuardSeal: { rows: { id: string; envelope: string }[] };
     contactGuardOpen: { rows: ({ contactId: string; value: unknown } | null)[] };
 };
+/* A record as it was read, and what is to be written of it. */
+type BackupChanged = BackupSeen & {
+    /* Null without a record to change. */
+    write: {
+        applied: boolean[];
+        /* Null when nothing changes. `over`: the version it was made on. */
+        sealed: { over: number; envelope: string; workspaceKeyVersion: number } | null;
+        /* To keep once the server took it. */
+        mark: BackupMark | null;
+    } | null;
+};
+
 export type CryptoResults = BaseResults & GroupResults & AddLinkResults;
 export type DownloadChunkResult =
     | { ok: true; plaintext: Uint8Array; index: number }
@@ -2381,6 +2403,17 @@ export function createCryptoSession() {
         const served = { version: row.version, document: opened?.document ?? null, age: null };
         return readBackupRecord(served, mark, me);
     }
+    async function changeBackup(at: BackupAt, changes: readonly BackupChange[]) {
+        const reading = await readBackup(at);
+        const seen = backupSeen(reading);
+        if (!seen.record) return { ...seen, write: null };
+        const { document, over, applied, mark } = changeBackupRecord(reading, changes);
+        const sealed = document && {
+            over,
+            ...(await sealWorkspaceDocument(at.workspaceId, BACKUP_DOCUMENT, over + 1, document)),
+        };
+        return { ...seen, write: { applied, sealed, mark } };
+    }
     /*
      * How a personal rotation re-signs each record, from the record as served,
      * exactly as before re-keyed records (they wait for the shipped apps,
@@ -2856,6 +2889,8 @@ export function createCryptoSession() {
                 resetPhrase = security.takePhrase();
                 return update;
             }
+            case 'replacedPhotoKey':
+                return { sealed: security.takePhotoKey() || null };
             case 'initialize': {
                 if (!accountKey || unlockedUserId !== message.input.userId)
                     throw new CryptoError('Unlock your account to finish setup.');
@@ -3975,24 +4010,28 @@ export function createCryptoSession() {
             case 'driveReadBackup':
                 return backupSeen(await readBackup(message.input));
             case 'driveChangeBackup': {
-                const { workspaceId, changes } = message.input;
+                const { changes } = message.input;
                 // The type says so too, but a message can hold anything: one could push the kept keys out.
                 if ((changes as readonly BackupChange[]).some((change) => change.do === 'old-key'))
                     throw new CryptoError('A page adds no key to the backup record.');
-                const reading = await readBackup(message.input);
-                const seen = backupSeen(reading);
-                if (!seen.record) return { ...seen, write: null };
-                const { document, over, applied, mark } = changeBackupRecord(reading, changes);
-                const sealed = document && {
-                    over,
-                    ...(await sealWorkspaceDocument(
-                        workspaceId,
-                        BACKUP_DOCUMENT,
-                        over + 1,
-                        document,
-                    )),
-                };
-                return { ...seen, write: { applied, sealed, mark } };
+                return changeBackup(message.input, changes);
+            }
+            case 'driveKeepPhotoKey': {
+                if (!accountKey || !unlockedUserId) throw new CryptoError('Unlock your account.');
+                const owner = { userId: unlockedUserId, accountKey };
+                const key = await openPhotoKeyBefore(message.input.sealed, owner);
+                const now = await photoTagKey(owner);
+                try {
+                    const old = key && {
+                        do: 'old-key' as const,
+                        key: encode(key),
+                        now: encode(now),
+                    };
+                    return await changeBackup(message.input, old ? [old] : []);
+                } finally {
+                    key?.fill(0);
+                    now.fill(0);
+                }
             }
             case 'driveRotateCommit':
             case 'driveRotateDrop': {

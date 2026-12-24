@@ -36,6 +36,8 @@ const node = (at: string, name: string, parentId: string, more = {}) =>
 const summer = node(SUMMER, 'Summer', TRIPS);
 const place = { space: DRIVE, folder: SUMMER };
 
+const [KEY, FOREIGN] = ['A'.repeat(43), 'of another account'];
+
 type Row = { version: number; document: unknown };
 function setup() {
     let row: Row | null = null;
@@ -99,6 +101,7 @@ function setup() {
             mark: BackupMark | null;
             me: string;
             changes: BackupChange[];
+            sealed: string;
         },
     ) => {
         const served = input.row && (JSON.parse(input.row.envelope) as Row);
@@ -118,7 +121,14 @@ function setup() {
         await whileOpen?.();
         if (operation === 'driveReadBackup') return backupSeen(read);
         if (!read.record) return { ...backupSeen(read), write: null };
-        const { document, over, applied, mark } = changeBackupRecord(read, input.changes);
+        // The worker opens a key only this account's new key opens (packages/crypto).
+        const changes =
+            operation === 'driveKeepPhotoKey'
+                ? input.sealed === FOREIGN
+                    ? []
+                    : [{ do: 'old-key' as const, key: input.sealed, now: 'Q'.repeat(43) }]
+                : input.changes;
+        const { document, over, applied, mark } = changeBackupRecord(read, changes);
         const envelope = JSON.stringify({ version: over + 1, document });
         const sealed = document && { over, envelope, workspaceKeyVersion: 1 };
         return { ...backupSeen(read), write: { applied, sealed, mark } };
@@ -438,4 +448,30 @@ test('a record started again takes the place of the one it replaced, at a lower 
     server.onRead = () => ({ version: 1, document: { ...document, id: id(8), replaces: [id(9)] } });
     expect(await browser.said(summer)).not.toBeNull();
     expect(server.mark).toMatchObject({ version: 1, id: id(8) });
+});
+
+describe('the photo key before an account key this browser replaced', () => {
+    const keys = (row: Row | null) => (row!.document as { keys?: string[] }).keys;
+
+    test('waits for a record, and is added to the newest one', async () => {
+        const { browser, phone, server } = setup();
+        expect(await browser.keepPhotoKey(KEY)).toBe(false);
+        expect(server.puts).toBe(0);
+        phone([{ do: 'start', id: id(9) }]);
+        // A phone writes first: its change stays, and the key goes over it.
+        server.onPut.push(() => phone([{ do: 'device', name: 'Maya’s iPhone', to: [place] }]));
+        expect(await browser.keepPhotoKey(KEY)).toBe(true);
+        expect(keys(server.row)).toEqual([KEY]);
+        expect((await browser.said(summer))?.folders).toHaveLength(1);
+    });
+
+    test('is still to be done when the server doesn’t take it, and nothing is left to do with another account’s', async () => {
+        const { browser, server } = backingUp();
+        server.onPut.push(() => {
+            throw new DriveApiError('Try again.', 'unavailable', 503);
+        });
+        await expect(browser.keepPhotoKey(KEY)).rejects.toThrow('Try again');
+        expect(await browser.keepPhotoKey(FOREIGN)).toBe(true);
+        expect(keys(server.row) ?? []).toEqual([]);
+    });
 });

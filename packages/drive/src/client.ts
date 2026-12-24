@@ -1160,6 +1160,7 @@ const OPERATIONS: { [K in DriveOperation]: KindOf<K> } = {
     driveAddLinkMake: 'own',
     driveChangeBackup: 'own',
     driveDraftSeal: 'own',
+    driveKeepPhotoKey: 'own',
     driveLinkNoteSeal: 'own',
     drivePhotoIndexSeal: 'own',
     driveSealPageReport: 'own',

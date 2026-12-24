@@ -13,6 +13,10 @@ import {
 import { createIdentity } from './account/identity';
 import { createRecovery } from './account/recovery';
 import { createCryptoSession } from './session';
+import { BACKUP_DOCUMENT } from './drive/backup-record';
+import { photoTagKey } from './drive/photo';
+import { openDocument, sealDocument } from './drive/drive';
+import { createWorkspaceGrant, openWorkspaceKey } from './drive/workspace';
 import {
     recoveryStepKey,
     signTwoStepPhrase,
@@ -221,7 +225,7 @@ describe('the phrase a reset makes', () => {
  * worker hands the new words over the same way a reset's are. A password change makes none.
  */
 describe('the phrase a rotation makes', () => {
-    async function change(action: 'recovery-key' | 'master-key' | 'password') {
+    async function change(action: 'recovery-key' | 'master-key' | 'password', drive?: string) {
         await ready;
         const serverSetup = server.createSetup();
         const registration = client.startRegistration({ password: PASSWORD });
@@ -265,6 +269,7 @@ describe('the phrase a rotation makes', () => {
             password: PASSWORD,
             newPassword: 'another password entirely',
         })) as { startLoginRequest: string; registrationRequest: string };
+        const grant = drive ? await createWorkspaceGrant(root.slice(), USER, drive, 1) : null;
         const update = (await call('securityFinish', {
             action,
             userId: USER,
@@ -287,9 +292,40 @@ describe('the phrase a rotation makes', () => {
             identity: await createIdentity(root.slice(), USER),
             identityHistory: [],
             settingsKey: null,
-            workspaces: [],
-        })) as { recovery?: { publicKey: string; wrappingSalt: string; recoveryVersion: number } };
-        return { call, old, update };
+            workspaces: grant ? [grant] : [],
+        })) as {
+            recovery?: { publicKey: string; wrappingSalt: string; recoveryVersion: number };
+            registrationRecord: string;
+            envelope: typeof envelope;
+            workspaces: NonNullable<typeof grant>[];
+        };
+        /* A worker of its own, signed in to the account as the server has it: before the change, or after. */
+        async function signedIn(changed: boolean) {
+            const session = createCryptoSession();
+            const call = (operation: string, input: unknown) =>
+                session.handle({ id: ++id, operation, input } as Parameters<
+                    typeof session.handle
+                >[0]);
+            const { startLoginRequest } = (await call('loginStart', { password: PASSWORD })) as {
+                startLoginRequest: string;
+            };
+            const { loginResponse } = server.startLogin({
+                serverSetup,
+                userIdentifier: USER,
+                registrationRecord: (changed ? update : registered).registrationRecord,
+                startLoginRequest,
+                identifiers: OPAQUE_IDENTIFIERS,
+            });
+            await call('loginFinish', { loginResponse, profileVersion: OPAQUE_PROFILE_VERSION });
+            await call('unlock', { userId: USER, envelope: changed ? update.envelope : envelope });
+            await call('driveOpenWorkspace', {
+                userId: USER,
+                workspaceId: drive,
+                grant: changed ? update.workspaces[0] : grant,
+            });
+            return call;
+        }
+        return { call, old, update, root, grant, signedIn };
     }
 
     test.each(['recovery-key', 'master-key'] as const)(
@@ -321,6 +357,64 @@ describe('the phrase a rotation makes', () => {
                 ),
             ).toBe(false);
             await expect(call('recoveredPhrase', {})).rejects.toBeInstanceOf(RefusedError);
+        },
+    );
+
+    test('the photo key a new account key replaces reaches the backup record, once the account has that new key', async () => {
+        const drive = '22222222-2222-4222-8222-222222222222';
+        const { call, root, grant, signedIn } = await change('master-key', drive);
+        const { sealed } = (await call('replacedPhotoKey', {})) as { sealed: string };
+        expect((await call('replacedPhotoKey', {})) as object).toEqual({ sealed: null });
+
+        const workspaceKey = await openWorkspaceKey(root.slice(), USER, grant!);
+        const at = { workspaceId: drive, kind: BACKUP_DOCUMENT };
+        const phone = '33333333-3333-4333-8333-333333333333';
+        const document = {
+            version: 1,
+            id: '44444444-4444-4444-8444-444444444444',
+            by: phone,
+            replaces: [],
+            undone: 0,
+            devices: [],
+            folders: [],
+            families: [],
+            keys: [],
+        };
+        const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+        const row = {
+            version: 1,
+            envelope: b64(await sealDocument(document, workspaceKey, { ...at, version: 1 })),
+        };
+        const keep = async (worker: typeof call, value: string) =>
+            (await worker('driveKeepPhotoKey', {
+                workspaceId: drive,
+                row,
+                mark: null,
+                me: phone,
+                sealed: value,
+            })) as { write: { applied: boolean[]; sealed: { envelope: string } | null } };
+
+        // The server refused the change after all: the key is still in use, and stays out.
+        const before = await signedIn(false);
+        expect((await keep(before, sealed)).write).toMatchObject({ applied: [], sealed: null });
+
+        const after = await signedIn(true);
+        const answer = await keep(after, sealed);
+        const bytes = Buffer.from(answer.write.sealed!.envelope, 'base64url');
+        const old = b64(await photoTagKey({ userId: USER, accountKey: root }));
+        expect(
+            await openDocument(new Uint8Array(bytes), workspaceKey, { ...at, version: 2 }),
+        ).toEqual({ ...document, keys: [old] });
+        // The page is told nothing of it, and can't name a key itself.
+        expect(JSON.stringify(answer)).not.toContain(old);
+        expect((await keep(after, old)).write).toMatchObject({ applied: [], sealed: null });
+    });
+
+    test.each(['password', 'recovery-key'] as const)(
+        'a %s change replaces no photo key',
+        async (action) => {
+            const { call } = await change(action);
+            expect(await call('replacedPhotoKey', {})).toEqual({ sealed: null });
         },
     );
 

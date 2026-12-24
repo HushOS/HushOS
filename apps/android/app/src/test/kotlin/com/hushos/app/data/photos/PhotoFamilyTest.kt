@@ -57,13 +57,15 @@ class PhotoFamilyTest {
         Phone.text = "a photo"
         val route = server.extraRoutes
         server.extraRoutes = { method, path, query, body ->
-            if (path.takeLast(2) != listOf("copies", "check")) route?.invoke(method, path, query, body)
+            // She backs nothing up yet, on any phone.
+            if (path.takeLast(2) == listOf("documents", "backup")) 200 to JSONObject().put("document", JSONObject.NULL)
+            else if (path.takeLast(2) != listOf("copies", "check")) route?.invoke(method, path, query, body)
             else if (refuses) 404 to JSONObject().put("code", "not-found").put("message", "No.")
             else 200 to JSONObject().put("results", JSONArray(body.getJSONArray("items").let { all -> (0 until all.length()).map(all::getJSONObject) }
                 .map { JSONObject().put("id", it.getString("id")).put("state", state).put("placed", true) }))
         }
         freshMirror()
-        vault = family.phone().vault
+        vault = launched()
         assertTrue(vault.families.sync(family.summary) is FamilyState.Accepted)
         vault.buildCatalogue()
     }
@@ -75,6 +77,8 @@ class PhotoFamilyTest {
         assertEquals("routes the fake does not serve", emptyList<String>(), server.unknown)
     }
 
+    /* A vault of this phone, whose backup record knows it by an id of its own. */
+    private fun launched() = family.phone().vault.also { it.backup.deviceId = "11111111-0000-4000-8000-000000000001" }
     private fun finder() = PhotoFinder(vault, Phone, PhotoTarget(family.workspaceId, family.rootId, open = true)) { clock }
     private fun look(photo: PhotoRef = one) = finder().find(listOf(photo)).single()
     private fun month(): Int { clock += 31L * 24 * 60 * 60_000; return finder().recheck() }
@@ -100,10 +104,10 @@ class PhotoFamilyTest {
     @Test
     fun aVaultWithoutTheFamilysKeysOpensItFirst() {
         server.fileAs(server.me, family.rootId, "IMG_1.jpg", "a photo".toByteArray())
-        vault = family.phone().vault
+        vault = launched()
         assertEquals(PhotoFound.Settled(one), look())
         // Nor where it can't: the list it would open it by isn't answered.
-        vault = family.phone().vault
+        vault = launched()
         family.groupsFail = true
         val two = PhotoRef("2")
         assertEquals(PhotoFound.Waits(two), look(two))
@@ -153,7 +157,7 @@ class PhotoFamilyTest {
         val hers = server.fileAs(server.me, family.rootId, "IMG_1.jpg", "a photo".toByteArray())
         assertEquals(PhotoFound.Settled(one), look())
         server.bury(hers)
-        vault = family.phone().vault
+        vault = launched()
         vault.familyState.noneChecked()
         val two = PhotoRef("2")
         family.groupsFail = true
@@ -232,7 +236,7 @@ class PhotoFamilyTest {
         family.notMember = true
         vault.families.sync(family.summary)
         vault.close()
-        vault = family.phone().vault
+        vault = launched()
         assertEquals("nothing here knows the folder", null, vault.familyOf(family.workspaceId))
         assertEquals(1, month())
         assertEquals(mapOf(PhotoLoss.LOST_THERE to 1), finder().lost())

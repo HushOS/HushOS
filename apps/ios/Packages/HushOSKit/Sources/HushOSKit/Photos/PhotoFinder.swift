@@ -66,6 +66,8 @@ public actor PhotoFinder {
     /* Fingerprints of files already opened here, by version and value, held by this phone's key; `none` where the record doesn't say. In memory alone. */
     private var prints: [String: String] = [:]
     private static let none = ""
+    /* The keys this account's files may be coded with besides the present one, and whose signatures count beside such a code. */
+    private var before: (keys: [Data], signers: TrustedSigners)?
     private static let month: TimeInterval = 30 * 24 * 60 * 60
 
     private struct Reading {
@@ -136,7 +138,8 @@ public actor PhotoFinder {
         guard await library.era == era else { return photos.map { .waits($0) } }
         if !read.isEmpty {
             // Without the whole tree as it is now nobody knows what is there already: nothing is sent, and nothing left out.
-            if let tree = try await vault.photoTree(in: place, families, of: family()) { try await decide(read, among: tree, into: &found, era) } else {
+            // Nor without the account's earlier keys: what was sent under one would look like something that was never sent.
+            if let tree = try await vault.photoTree(in: place, families, of: family()), try await knowsKeysBefore() { try await decide(read, among: tree, into: &found, era) } else {
                 for (photo, _, _) in read { found[photo] = .waits(photo) }
             }
         }
@@ -346,13 +349,22 @@ public actor PhotoFinder {
 
     // MARK: HushOS
 
+    private func knowsKeysBefore() async throws -> Bool {
+        if before != nil { return true }
+        guard let keys = try await vault.photoKeysBefore() else { return false }
+        before = (keys, keys.isEmpty ? TrustedSigners() : try await vault.signers())
+        return true
+    }
+
     /* What the file's bytes are, by this account's own word alone: whoever can edit a file can write any fingerprint into its record. */
     private func print(of file: Opened) async throws -> String? {
         guard let version = file.node.currentVersion?.id else { return nil }
         let name = version + "|" + (file.metadata.attributes[photoAttribute()] ?? "")
         let print: String
         if let held = prints[name] { print = held } else {
-            print = await vault.ownPhoto(of: file)?.fingerprint.map(list.keyed) ?? Self.none
+            var said = await vault.ownPhoto(of: file)
+            if said == nil, let before { said = await vault.ownPhoto(of: file, codedUnder: before.keys, trusting: before.signers) }
+            print = said?.fingerprint.map(list.keyed) ?? Self.none
             prints[name] = print
         }
         return try print == Self.none ? mirror.photoRead(version) : print

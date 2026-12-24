@@ -76,6 +76,7 @@ export const PHOTO_BODY_BYTES = SEALED_BYTES - NONCE_BYTES - 16;
 const TAG_AT = 78;
 const TAG_BYTES = 16;
 const TAG_LABEL = 'hushos/photo-tag/v1';
+const BEFORE_LABEL = 'hushos/drive/photo-key-before';
 
 const KINDS: PhotoDetails['kind'][] = ['unknown', 'other', 'picture', 'video'];
 const TIMES = ['unknown', 'none', 'local', 'local-no-offset', 'utc'] as const;
@@ -213,6 +214,51 @@ export function photoTagKey(owner: PhotoOwner) {
         throw new CryptoError('Invalid account key.');
     return deriveStoreKey(owner.accountKey, JSON.stringify([TAG_LABEL, userId]));
 }
+
+/*
+ * For a browser that replaces the account key: the key `old`'s tags were made with, for the page to hold until
+ * the record can take it (`driveKeepPhotoKey`). Sealed under the account key that comes after it, so it opens
+ * only once the account has that one: a replacement that never went through can't put the key in use in the record.
+ */
+export async function sealPhotoKeyBefore(
+    old: PhotoOwner,
+    nextAccountKey: PhotoOwner['accountKey'],
+) {
+    const tagKey = await photoTagKey(old);
+    const userId = old.userId.toLowerCase();
+    const key = await beforeKey(userId, nextAccountKey);
+    try {
+        const nonce = crypto.getRandomValues(new Uint8Array(NONCE_BYTES));
+        const sealed = await encryptKey(tagKey, key, nonce, ascii([BEFORE_LABEL, userId]));
+        return encode(new Uint8Array([...nonce, ...sealed]));
+    } finally {
+        tagKey.fill(0);
+        key.fill(0);
+    }
+}
+/* That key again, or null where `now` isn't the account it was sealed for, with the key that came next. */
+export async function openPhotoKeyBefore(sealed: string, now: PhotoOwner) {
+    const userId = now.userId.toLowerCase();
+    const key = await beforeKey(userId, now.accountKey);
+    try {
+        const bytes = decode(sealed, NONCE_BYTES + 32 + 16);
+        const context = ascii([BEFORE_LABEL, userId]);
+        return await decryptKey(
+            bytes.subarray(NONCE_BYTES),
+            key,
+            bytes.subarray(0, NONCE_BYTES),
+            context,
+        );
+    } catch (error) {
+        if (error instanceof CryptoError) return null;
+        throw error;
+    } finally {
+        key.fill(0);
+    }
+}
+const beforeKey = (userId: string, accountKey: PhotoOwner['accountKey']) =>
+    deriveStoreKey(accountKey, JSON.stringify([BEFORE_LABEL, userId]));
+
 function tagOf(body: Uint8Array, key: Uint8Array, ctx: PhotoContext) {
     if (key.length !== 32) throw new CryptoError('Invalid photo tag key.');
     const whole = body.slice().fill(0, TAG_AT, TAG_AT + TAG_BYTES);

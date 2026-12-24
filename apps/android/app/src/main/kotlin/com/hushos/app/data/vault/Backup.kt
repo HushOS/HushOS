@@ -180,6 +180,9 @@ class Backup internal constructor(private val vault: Vault) {
         keep(kept.copy(answered = (kept.answered.filter { it.record == record && it.undone == undone } + now).distinct()))
     }
 
+    /* Keys of photo codes from before the account's present one, which is `now` (PhotoKeys): the record never holds that one. */
+    internal fun recordPhotoKeys(keys: List<ByteArray>, now: ByteArray): BackupSaved = write(whole = true) { keys.map { BackupChange.OldKey(it, now) } }
+
     // The record.
 
     /* The device this phone is in the account. */

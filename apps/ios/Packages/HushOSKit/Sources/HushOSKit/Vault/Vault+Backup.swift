@@ -150,6 +150,11 @@ extension Vault {
         }
     }
 
+    /* Keys of photo codes from before the account's present one, which is `now` (PhotoKeys): the record never holds that one. */
+    func recordPhotoKeys(_ keys: [Data], now: Data) async throws -> BackupSaved {
+        try await writeBackup(whole: true) { _ in keys.map { .oldKey(key: $0, now: now) } }
+    }
+
     private func keepAnswers(_ question: BackupQuestion) {
         var kept = backupKept()
         // Of this record, at this count: whatever is older holds nothing any more. A first record's id is the write's own.

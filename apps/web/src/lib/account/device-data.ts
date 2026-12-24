@@ -60,6 +60,9 @@ export const ACCOUNT_DATA = {
             // The newest record of the account's photo backup this browser has seen
             // (lib/drive/backup-here.ts): a version number and random ids, in the clear while locked.
             'hushos.backup-mark:',
+            // The key photo tags were made with before this browser replaced the account key, until it is in the
+            // backup record (lib/drive/replaced-photo-key.ts): sealed under the account's new key.
+            'hushos.photo-key-before:',
             // Items this browser restored after someone else's change, until seen (lib/drive/restored.ts):
             // item and account ids and a time, as the tree mirror holds them, in the clear while locked.
             'hushos.restored:',
@@ -211,6 +214,7 @@ export const STORAGE_OWNERS: Record<
     },
     'apps/web/src/lib/drive/unopened-items.ts': { local: ['hushos.unopened-said:'] },
     'apps/web/src/lib/drive/backup-here.ts': { local: ['hushos.backup-mark:'] },
+    'apps/web/src/lib/drive/replaced-photo-key.ts': { local: ['hushos.photo-key-before:'] },
     'apps/web/src/lib/drive/kept-items.ts': { local: ['hushos.kept-checked:'] },
     'apps/web/src/lib/drive/restored.ts': { local: ['hushos.restored:'] },
     'apps/web/src/lib/drive/owed-photos.ts': { local: ['hushos.photo-owed:'] },

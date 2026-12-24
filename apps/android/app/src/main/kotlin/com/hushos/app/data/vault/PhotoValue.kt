@@ -4,6 +4,9 @@ import com.hushos.app.data.transfers.FileLocalSource
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.wellFormed
+import com.hushos.app.data.trust.Trust
+import com.hushos.app.data.trust.versionVerdict
+import com.hushos.core.Integrity
 import com.hushos.core.LocalSource
 import com.hushos.core.OpenedPhoto
 import com.hushos.core.PhotoContext
@@ -18,6 +21,7 @@ import com.hushos.core.photoAttribute
 import com.hushos.core.photoCopied
 import com.hushos.core.photoOpen
 import com.hushos.core.photoSeal
+import com.hushos.core.photoTaggedBefore
 import com.hushos.core.photoUnread
 import com.hushos.core.toolWatchdogMillis
 import java.security.MessageDigest
@@ -128,6 +132,27 @@ internal fun Vault.ownPhoto(item: Opened): PhotoDetails? {
         return null
     }
     return (opened as? OpenedPhoto.Open)?.takeIf { it.own }?.details
+}
+
+/*
+ * The same for one coded under a key of `keys`, the ones the account had before (PhotoKeys). Whoever has had one of those account
+ * keys can still make its codes, so it counts only with this account's own signature on the version, checked here: never on a file
+ * somebody else wrote to since, nor by who the server says wrote it. It is good for one thing, that a photo needn't be sent again
+ * (docs/photos-design.md 5.2).
+ */
+internal fun Vault.ownPhoto(item: Opened, codedUnder: List<ByteArray>, trust: Trust): PhotoDetails? {
+    if (codedUnder.isEmpty() || !item.node.currentVersion?.signer?.id.equals(api.session.userId, ignoreCase = true)) return null
+    if (JSONObject(item.node.rawJson).optJSONObject("currentVersion")?.isNull("rekey") == false) return null
+    val value = item.metadata.attributes[photoAttribute()] ?: return null
+    return try {
+        val content = openVersion(item).content
+        val context = PhotoContext(item.node.workspaceId, content.objectId)
+        if (!photoTaggedBefore(value, content.key, context, codedUnder) || versionVerdict(item.node, trust) != Integrity.VERIFIED) null
+        else (photoOpen(value, content.key, context, null) as? OpenedPhoto.Open)?.details
+    } catch (error: Exception) {
+        error.rethrowIfCancelled()
+        null
+    }
 }
 
 /*

@@ -11,6 +11,7 @@ import { sessionNow } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
 import { clientFor, driveClient } from '@/lib/drive/drive';
 import { driveApi } from '@/lib/drive/drive-api';
+import { dropReplacedPhotoKey, replacedPhotoKey } from '@/lib/drive/replaced-photo-key';
 import { settingsQueryOptions } from '@/lib/trust/contacts';
 
 /*
@@ -34,6 +35,13 @@ export function backupRecord(userId: string) {
         marks: marksOf(userId),
         pathOf: pathHere,
     });
+}
+
+/* Puts the key photo tags were made with before an account key this browser replaced into the record. */
+export async function settleReplacedPhotoKey(userId: string) {
+    const sealed = replacedPhotoKey(userId);
+    if (sealed && (await backupRecord(userId).keepPhotoKey(sealed)))
+        dropReplacedPhotoKey(userId, sealed);
 }
 
 /* The ids of all of them, for telling what is a photo (lib/photos/photos.ts). */

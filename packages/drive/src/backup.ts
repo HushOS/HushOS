@@ -1,6 +1,7 @@
 import type { DriveApi } from './api';
 import { DriveApiError } from './api';
 import type { DriveNode, Rpc } from './client';
+import type { CryptoResults } from '@hushos/crypto';
 import {
     BACKUP_DOCUMENT,
     isBackupId,
@@ -179,13 +180,18 @@ export function createBackupRecord(deps: {
         return new Set(record.devices.flatMap(({ to }) => to.map(({ folder }) => folder)));
     }
 
-    /* Makes `changes` on the newest record there is, and again on the next one when another device wrote first. */
-    function change(changes: readonly PageChange[]): Promise<boolean[]> {
+    /*
+     * Writes what `make` has the worker make of the newest record there is, and again of the next one when another
+     * device wrote first. Null when there is no record to change.
+     */
+    function write(
+        make: (at: Awaited<ReturnType<typeof row>>) => Promise<CryptoResults['driveChangeBackup']>,
+    ): Promise<boolean[] | null> {
         return marks.alone(async () => {
             const me = idOf(await deps.device());
             for (let tries = 0; tries < TRIES; tries++) {
                 const at = await row(me);
-                const { mark, write } = await rpc('driveChangeBackup', { ...at, changes });
+                const { mark, write } = await make(at);
                 if (!keep(mark)) continue;
                 if (!write) break;
                 if (!write.sealed) return write.applied;
@@ -204,9 +210,21 @@ export function createBackupRecord(deps: {
                 keep(write.mark);
                 return write.applied;
             }
-            return changes.map(() => false);
+            return null;
         });
     }
+    const change = async (changes: readonly PageChange[]) =>
+        (await write((at) => rpc('driveChangeBackup', { ...at, changes }))) ??
+        changes.map(() => false);
+
+    /*
+     * After this browser replaced the account key: the key photo tags were made with before, as the worker
+     * sealed it (`replacedPhotoKey`), into the record, so that phones still know those photos as this person's.
+     * True once there is nothing left to do with it: it is there, or it isn't this account's. False without a
+     * record to add it to, which a phone may still make.
+     */
+    const keepPhotoKey = async (sealed: string) =>
+        (await write((at) => rpc('driveKeepPhotoKey', { ...at, sealed }))) !== null;
 
     /*
      * The yes the person gave by letting a person or a link in, once that is done: by the account's id and
@@ -267,5 +285,5 @@ export function createBackupRecord(deps: {
         return applied !== null && applied.slice(folders.length).every(Boolean);
     }
 
-    return { said, inside, everywhere, agreed, moved };
+    return { said, inside, everywhere, agreed, moved, keepPhotoKey };
 }

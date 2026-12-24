@@ -13,10 +13,12 @@ import com.hushos.app.data.drive.unplaced
 import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.families.GroupsApiError
 import com.hushos.app.data.transfers.rethrowIfCancelled
+import com.hushos.app.data.trust.Trust
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.familyOf
 import com.hushos.app.data.vault.ownPhoto
+import com.hushos.app.data.vault.photoKeysBefore
 import com.hushos.core.CopySaid
 import com.hushos.core.CoreException
 import com.hushos.core.PhotoAnswer
@@ -88,6 +90,8 @@ class PhotoFinder internal constructor(
 
     /* Fingerprints of files already opened here, by version and value, NONE where the record doesn't say. In memory alone. */
     private val prints = HashMap<Pair<String, String?>, String>()
+    /* The keys this account's files may be coded with besides the present one, and whose signatures count beside such a code. */
+    private var before: Pair<List<ByteArray>, Trust?>? = null
 
     private class Reading(val read: PhotoRead, val fingerprint: String, val size: Long)
     private class Look(val photo: PhotoRef, val listed: ListedPhoto?, val reading: Reading, val copies: List<Copy>)
@@ -129,7 +133,8 @@ class PhotoFinder internal constructor(
         if (library.era != era) return photos.map { PhotoFound.Waits(it) }
         if (read.isNotEmpty()) {
             // Without the whole tree as it is now nobody knows what is there already: nothing is sent, and nothing left out.
-            val there = thereNow()
+            // Nor without the account's earlier keys: what was sent under one would look like something that was never sent.
+            val there = thereNow()?.takeIf { knowsKeysBefore() }
             if (there == null) read.forEach { found[it.first] = PhotoFound.Waits(it.first) } else decide(read, there, found, era, check)
         }
         // The library has one photo twice: the second is found there once the first has landed.
@@ -330,6 +335,13 @@ class PhotoFinder internal constructor(
         return writer.equals(vault.api.session.userId, ignoreCase = true)
     }
 
+    private fun knowsKeysBefore(): Boolean {
+        if (before != null) return true
+        val keys = vault.photoKeysBefore() ?: return false
+        before = keys to if (keys.isEmpty()) null else vault.trust()
+        return true
+    }
+
     /* All that is known of the contents of a file that doesn't open here. */
     private fun length(file: NodeView): ShutFile = JSONObject(file.rawJson).getJSONObject("currentVersion")
         .let { ShutFile(it.getInt("contentSuite").toUInt(), it.optString("ciphertextSize").toULongOrNull()) }
@@ -337,7 +349,10 @@ class PhotoFinder internal constructor(
     /* What the file's bytes are, by this account's own word alone: whoever can edit a file can write any fingerprint into its record. */
     private fun printOf(file: Opened): String? {
         val version = file.node.currentVersion!!.id
-        return prints.getOrPut(version to file.metadata.attributes[ATTRIBUTE]) { vault.ownPhoto(file)?.fingerprint?.let(list::keyed) ?: NONE }
+        return prints.getOrPut(version to file.metadata.attributes[ATTRIBUTE]) {
+            val said = vault.ownPhoto(file) ?: before?.let { (keys, trust) -> trust?.let { vault.ownPhoto(file, keys, it) } }
+            said?.fingerprint?.let(list::keyed) ?: NONE
+        }
             .takeIf { it != NONE } ?: list.read(version)
     }
 
