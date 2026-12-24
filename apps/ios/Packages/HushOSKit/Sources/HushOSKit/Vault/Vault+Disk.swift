@@ -273,13 +273,7 @@ extension Vault: DiskDrive {
     /* What is written about the folder on disk is this session's account's, and nothing of it once another is signed in, or nobody. */
     private nonisolated var diskWrites: DiskWrites {
         let gate = copyGate(familyWorkspace: nil)
-        let session = api.session
-        return { body in
-            // The app signs out in another process: its session goes first and these files after it, so a write that finds the
-            // session gone after it is taken away again, and one that finds it gone before isn't made.
-            guard SharedKeychain.sessionInUse == session, (try? gate.perform(body)) != nil else { return true }
-            return SharedKeychain.session == session
-        }
+        return accountWrites(of: api.session) { body in try? gate.perform(body) }
     }
 
     private nonisolated var diskJournal: DiskJournal { DiskJournal(writes: diskWrites) }

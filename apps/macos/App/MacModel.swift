@@ -342,7 +342,7 @@ final class MacModel {
             saving = 0
             return
         }
-        let found = await FilesDomain.refused()
+        let found = await FilesDomain.refused(DiskRefusals(of: session))
         guard state == .signedIn, SharedKeychain.sessionInUse == session, FilesDomainOwner.shared.read() == AccountOwner(session) else { return }
         if uploads == nil { uploads = FilesDomain.uploads() }
         let left = uploads.map { $0.isFinished ? 0 : max(0, ($0.fileTotalCount ?? 0) - ($0.fileCompletedCount ?? 0)) } ?? 0

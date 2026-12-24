@@ -172,11 +172,12 @@ fun Vault.tags(ws: String = workspaceId): TagList {
     if (isFamilyWorkspace(ws)) return familyTags(ws)
     if (!ws.equals(workspaceId, ignoreCase = true)) throw Refused("Tags aren’t available here", "Only your own files and family folders have tags.")
     // Kept sealed in the mirror, so the registry reads without network too.
-    val key = "tags:$ws"
+    val key = Mirror.tagsKey(ws)
+    val since = mirror.refusals
     var fromServer = true
     val document = try {
         ofDrive { api.document(ws, TAGS_KIND) }.also { fetched ->
-            keepDocument(key, org.json.JSONObject().put("envelope", fetched?.first ?: org.json.JSONObject.NULL).put("version", fetched?.second ?: 0).toString())
+            keepDocument(key, org.json.JSONObject().put("envelope", fetched?.first ?: org.json.JSONObject.NULL).put("version", fetched?.second ?: 0).toString(), since)
         }
     } catch (error: Unreachable) {
         val cached = mirror.document(key)?.let { org.json.JSONObject(it) } ?: throw error
@@ -190,7 +191,7 @@ fun Vault.tags(ws: String = workspaceId): TagList {
 /* This account's own list as the sealed copy kept here has it, with nothing asked; null without one, or when it doesn't open. */
 fun Vault.tagsFromDevice(): TagRegistry? {
     val ws = (loadSavedWorkspace() ?: return null).workspaceId
-    val kept = mirror.document("tags:$ws")?.let { org.json.JSONObject(it) }?.takeIf { !it.isNull("envelope") } ?: return null
+    val kept = mirror.document(Mirror.tagsKey(ws))?.let { org.json.JSONObject(it) }?.takeIf { !it.isNull("envelope") } ?: return null
     return runCatching {
         TagRegistry.parse(documentOpen(DocumentContext(ws, TAGS_KIND, kept.getInt("version").toULong()), workspaceKey(), base64urlDecode(kept.getString("envelope"))))
     }.getOrNull()

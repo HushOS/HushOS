@@ -15,6 +15,7 @@ import {
     removeContact,
     TrustMovedError,
     type Lookup,
+    type Pin,
 } from '@/lib/trust/contacts';
 import { driveClient, driveError, driveKeys, formatDay } from '@/lib/drive/drive';
 import { vouchLine } from '@/lib/families/family-pin';
@@ -49,8 +50,8 @@ export function CheckContactStep({
     userId: string;
     person: Checking;
     onDone: () => void;
-    /* They match went through: what waited on them may run now. */
-    onResolved?: () => void;
+    /* They match went through, with the pin it made: what waited on them may run now. */
+    onResolved?: (pin: Pin) => void;
 }) {
     const queryClient = useQueryClient();
     const found = useQuery({
@@ -81,7 +82,7 @@ export function CheckContactStep({
             if (pin.resealShares) void driveClient.upgradeShares().catch(() => {});
             cue('success');
             toast.add({ type: 'success', title: `${name} verified` });
-            onResolved?.();
+            onResolved?.(pin);
             onDone();
         } catch (cause) {
             cue('error');
