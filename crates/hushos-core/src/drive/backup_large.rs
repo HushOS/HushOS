@@ -1,4 +1,4 @@
-//! A video too large to be copied and sealed in one go (docs/photos-design.md 3.9). Its parts are read
+//! A video too large to be copied and sealed in one go (docs/photos-design.md 3.8). Its parts are read
 //! straight from the phone's library, some now and others on another day, and the library may hand over
 //! other bytes by then. A part's nonce is fixed by its number, so other bytes sealed for the same part
 //! would use one key and nonce twice. So the phone keeps the SHA-256 of every part from the one reading

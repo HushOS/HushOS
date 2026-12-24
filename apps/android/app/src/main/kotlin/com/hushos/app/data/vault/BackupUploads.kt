@@ -18,7 +18,9 @@ import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.families.unanswered
 import com.hushos.app.data.photos.Copy
+import com.hushos.app.data.photos.PART_BYTES
 import com.hushos.app.data.photos.PhotoList
+import com.hushos.app.data.photos.PhotoRef
 import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.Resumable
 import com.hushos.app.data.transfers.rethrowIfCancelled
@@ -37,7 +39,9 @@ import com.hushos.core.backupBatch
 import com.hushos.core.backupNotBegun
 import com.hushos.core.backupNotLanded
 import com.hushos.core.backupNotRekeyed
+import com.hushos.core.LargeBackup
 import com.hushos.core.backupTakes
+import com.hushos.core.chunkLength
 import com.hushos.core.contentLayout
 import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
@@ -63,8 +67,11 @@ import org.json.JSONObject
  * Every photo goes up as a new file. Nothing here can replace, move or delete one.
  */
 
-/* One photo to send. `fingerprint`: what the caller found its bytes to be. With others it isn't sent (`BackupStop.AGAIN`). */
-internal class BackupFile(val plain: Plain, val name: String, val mime: String?, val thumbnail: ByteArray? = null, val fingerprint: String? = null)
+/*
+ * One photo to send. `fingerprint`: what the caller found its bytes to be. With others it isn't sent (`BackupStop.AGAIN`).
+ * `large`: it is sent by `holdLarge` and `sendLarge`, which compare every part, so it isn't read whole as it is begun.
+ */
+internal class BackupFile(val plain: Plain, val name: String, val mime: String?, val thumbnail: ByteArray? = null, val fingerprint: String? = null, val large: Boolean = false)
 
 /*
  * A photo whose bytes are all at the server: what finishes it, also on another day. `print`: its fingerprint as the phone's list
@@ -72,16 +79,30 @@ internal class BackupFile(val plain: Plain, val name: String, val mime: String?,
  * (`waitingPhotoSeal`): what makes a file of the same bytes if the folder's keys change while it waits. `seed`: of `copy`'s id,
  * once it was given new keys, so that a second try is for the same file. `left`: let go of, and the server hasn't said so yet.
  * Nothing finishes it any more, whatever the person chooses since. `choice`: of its folder, as its run began (`PhotoList.choice`).
+ * `large`: it is a large video, and only the parts in `etags` are there so far.
  */
 internal data class BackupSent(val uploadId: String, val space: String, val folder: String, val copy: Copy, val etags: List<String>, val print: String?,
-                               val sealed: String, val seed: String? = null, val left: Boolean = false, val choice: Int = 0) {
+                               val sealed: String, val seed: String? = null, val left: Boolean = false, val choice: Int = 0, val large: LargeSent? = null) {
     fun record(): JSONObject = JSONObject().put("upload", uploadId).put("space", space).put("folder", folder).put("node", copy.id).put("version", copy.versionId)
-        .put("etags", JSONArray(etags)).put("print", print).put("sealed", sealed).put("seed", seed).put("left", if (left) true else null).put("choice", choice)
+        .put("etags", JSONArray(etags)).put("print", print).put("sealed", sealed).put("seed", seed).put("left", if (left) true else null).put("choice", choice).put("large", large?.record())
 
     companion object {
         fun from(record: JSONObject) = BackupSent(record.getString("upload"), record.getString("space"), record.getString("folder"),
             Copy(record.getString("node"), record.getString("version")), record.getJSONArray("etags").let { all -> List(all.length(), all::getString) },
-            if (record.has("print")) record.getString("print") else null, record.getString("sealed"), if (record.has("seed")) record.getString("seed") else null, record.optBoolean("left"), record.optInt("choice"))
+            if (record.has("print")) record.getString("print") else null, record.getString("sealed"), if (record.has("seed")) record.getString("seed") else null, record.optBoolean("left"), record.optInt("choice"), record.optJSONObject("large")?.let(LargeSent::from))
+    }
+}
+
+/*
+ * What the phone keeps of a large video on its way, beside its row: `parts`, the hash of each and the small picture, sealed
+ * (`LargeBackup`), and the photo as it was read (`PhotoFinder.remember`), so that it isn't read whole again to go on with it.
+ */
+internal data class LargeSent(val parts: String, val photo: PhotoRef, val era: String, val mark: String?, val blanked: Boolean, val size: Long) {
+    fun record(): JSONObject = JSONObject().put("parts", parts).put("photo", photo.id).put("role", photo.role).put("era", era).put("mark", mark).put("blanked", blanked).put("size", size)
+
+    companion object {
+        fun from(record: JSONObject) = LargeSent(record.getString("parts"), PhotoRef(record.getString("photo"), record.getString("role")), record.getString("era"),
+            if (record.has("mark")) record.getString("mark") else null, record.getBoolean("blanked"), record.getLong("size"))
     }
 }
 
@@ -218,7 +239,7 @@ private fun Vault.onRecord(upload: UploadBegun, ws: String, began: Long): Boolea
 private fun Vault.sealPhoto(file: BackupFile, parent: Opened, keyEpoch: ULong, family: Boolean): Sealing {
     val ws = parent.node.workspaceId
     val (node, version, stored) = listOf(IdField.NODE, IdField.VERSION, IdField.OBJECT).map { it.mint(ws) }
-    val photo = photoRead(file.plain, file.name, file.mime)
+    val photo = photoRead(file.plain, file.name, file.mime, hash = file.fingerprint.takeIf { file.large })
     if (file.fingerprint != null && photo.fingerprint != null && photo.fingerprint != file.fingerprint) throw SourceChanged()
     val size = file.plain.size.toULong()
     val content = Content(ws, stored.id, contentSuite(), randomBytes(32u), randomBytes(16u), size, (file.thumbnail?.size ?: 0).toUInt())
@@ -276,8 +297,70 @@ internal fun Vault.sendBackup(photo: BackupBegun.Ready, before: () -> Unit = {},
 
 private fun Vault.waitingPhotos() = PhotoList(context, mirror, api.session.userId)
 
-/* The photos whose bytes are all at the server, of every folder and every run before; and those of them that are only to be let go of. */
-internal fun Vault.keptBackups(): List<BackupSent> = waitingPhotos().waiting().filterNot { it.left }
+/*
+ * A large video as it is begun goes on the photos' list at once, to be sent on from there by whichever run comes to it, also
+ * after the app was stopped. `hashes`: of each part, as they were read with the fingerprint.
+ */
+internal fun Vault.holdLarge(photo: BackupBegun.Ready, hashes: ByteArray, from: (parts: String) -> LargeSent): BackupSent = try {
+    val at = waitingPlace(photo.space, photo.copy.versionId)
+    val parts = LargeBackup(waitingPhotoOpen(unlockAccount(), at, base64urlDecode(photo.sealed)), hashes, photo.file.thumbnail).use { base64urlEncode(it.kept(unlockAccount(), at)) }
+    val list = waitingPhotos()
+    BackupSent(photo.upload.uploadId, photo.space, photo.folder, photo.copy, emptyList(), photo.fingerprint?.let(list::keyed), photo.sealed, choice = photo.choice, large = from(parts)).also {
+        list.wait(it)
+        Reservations.settled(context, it.uploadId)
+        Reservations.idle(it.uploadId)
+    }
+} catch (error: Exception) {
+    dropBackup(photo)
+    throw error
+}
+
+/* Nothing is left of the upload at the server, or it takes no more of it: the video goes from its beginning. */
+internal class UploadOver : Exception()
+
+/*
+ * Sends what is still missing of a large video, a part at a time, straight from `plain`: none but the very bytes it was found to
+ * have (SourceChanged for others, and nothing of them is sealed). Each part that is there is noted before the next, so whatever
+ * stops it (`before`, asked before each) costs no more than one. The answer is the row as it waits to be finished.
+ * `urls`: what the server gave as it was begun; asked for again, they give the upload more time.
+ */
+internal fun Vault.sendLarge(row: BackupSent, plain: Plain, urls: MutableMap<Int, String>, before: () -> Unit): BackupSent {
+    val large = row.large ?: return row
+    val list = waitingPhotos()
+    val video = try {
+        LargeBackup.open(unlockAccount(), waitingPlace(row.space, row.copy.versionId), base64urlDecode(row.sealed), base64urlDecode(large.parts))
+    } catch (_: CoreException) { throw UploadOver() }
+    return video.use {
+        var now = row
+        plain.open().use { reader ->
+            for (index in row.etags.size until video.count().toInt()) {
+                before()
+                val sealed = video.part(index.toULong(), plain.chunk(reader, index * PART_BYTES, chunkLength(large.size.toULong(), index.toULong()).toInt())) ?: throw SourceChanged()
+                val etag = try { sendPart(row.uploadId, row.space, index + 1, sealed, urls, before) } catch (error: ApiError) {
+                    throw if (error.code in listOf("expired", "conflict")) UploadOver() else error
+                } catch (error: NotFound) {
+                    throw if (error.said) UploadOver() else error
+                }
+                now = now.copy(etags = now.etags + etag)
+                list.wait(now)
+            }
+        }
+        now.copy(large = null).also(list::wait)
+    }
+}
+
+/* What a large video's bytes are, as its own record has it; null where that doesn't open any more. */
+internal fun Vault.largeFingerprint(row: BackupSent): String? = try {
+    val whole = waitingPhotoOpen(unlockAccount(), waitingPlace(row.space, row.copy.versionId), base64urlDecode(row.sealed))
+    saidOf(whole)?.fingerprint
+} catch (_: CoreException) { null }
+
+/*
+ * The photos whose bytes are all at the server, of every folder and every run before; the large videos that are partly there; and
+ * those that are only to be let go of.
+ */
+internal fun Vault.keptBackups(): List<BackupSent> = waitingPhotos().waiting().filter { !it.left && it.large == null }
+internal fun Vault.largeBackups(): List<BackupSent> = waitingPhotos().waiting().filter { !it.left && it.large != null }
 internal fun Vault.leftBackups(): List<BackupSent> = waitingPhotos().waiting().filter { it.left }
 
 /* What the files of these are named, as far as they open here. */
@@ -310,8 +393,8 @@ internal fun Vault.dropBackup(photo: BackupSent, ask: Boolean = true): Boolean {
     return gone
 }
 
-/* How long the server keeps one it refused (packages/db/src/drive.ts KEPT_UPLOAD_HOURS), and none is open for longer. */
-private const val KEPT_MS = 72 * 60 * 60 * 1000L
+/* The longest the server keeps one: a large video that is still sent. One it refused, three days (packages/drive/src/server.ts, packages/db/src/drive.ts). */
+private const val KEPT_MS = 7 * 24 * 60 * 60 * 1000L
 
 /* Whether the server's answer settled it. */
 private fun Vault.letGo(uploadId: String, ws: String, copy: Copy, ask: Boolean): Boolean {

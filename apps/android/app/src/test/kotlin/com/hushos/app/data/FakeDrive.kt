@@ -1378,7 +1378,8 @@ class FakeDrive : AutoCloseable {
             post && at("drive", "uploads", "attach-batch") -> attachBatch(body)
             get && at("drive", "uploads", "*", "parts") -> {
                 val from = query.getValue("from").toInt()
-                val last = minOf(uploads.getValue(segments[2]).body.getLong("chunkCount").toInt(), from + 63)
+                val upload = uploads[segments[2]] ?: return 404 to JSONObject().put("code", "not-found").put("message", "This upload no longer exists.")
+                val last = minOf(upload.body.getLong("chunkCount").toInt(), from + 63)
                 ok(JSONObject().put("parts", JSONArray((from..last).map { JSONObject().put("partNumber", it).put("url", "$origin/store/parts/${segments[2]}/$it") })))
             }
             // As packages/db/src/drive.ts abortUpload answers: open or aborted → 200, completed → 409, no row → 404.
@@ -1404,12 +1405,14 @@ class FakeDrive : AutoCloseable {
                             .put("data", JSONObject().put("move", true))
                 }
                 val listed = body.getJSONArray("parts")
-                val bytes = ByteArrayOutputStream()
-                for (i in 0 until listed.length()) bytes.write(upload.parts.getValue(listed.getJSONObject(i).getInt("partNumber")))
+                val parts = (0 until listed.length()).map { upload.parts.getValue(listed.getJSONObject(it).getInt("partNumber")) }
+                // In one piece at once: a large video's would not fit in the tests' memory twice.
+                val bytes = ByteArray(parts.sumOf { it.size })
+                parts.fold(0) { at, part -> part.copyInto(bytes, at); at + part.size }
                 val objectId = b.getString("objectId")
-                objects[objectId] = bytes.toByteArray()
+                objects[objectId] = bytes
                 val version = Version(b.getString("versionId"), objectId, b.getString("contentKeyEnvelope"), b.getInt("contentSuite").toUInt(), b.getLong("chunkCount"),
-                    b.getString("contentNonce"), userId, b.getString("versionSignature")).also { it.stored = bytes.size() }
+                    b.getString("contentNonce"), userId, b.getString("versionSignature")).also { it.stored = bytes.size }
                 val node = if (n.getBoolean("existing")) {
                     val existing = node(n.getString("id"))
                     val expected = if (n.isNull("expectedVersionId")) null else n.getString("expectedVersionId")
