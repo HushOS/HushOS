@@ -705,9 +705,11 @@ public final class DriveAPI: Sendable {
     static let abortFinishing = "This upload is finishing and cannot be cancelled."
     static let abortFinished = "This upload already finished."
 
-    public func abortUploadFate(uploadId: String, workspaceId: String) async -> AbortFate {
+    /* `certain`: only the server's own no is one, not that of a page in front of it. */
+    public func abortUploadFate(uploadId: String, workspaceId: String, certain: Bool = false) async -> AbortFate {
         guard let request = try? mutation("/uploads/\(uploadId)/abort", body: ["workspaceId": workspaceId]),
               let (status, data) = try? await send(request) else { return .unknown }
+        if certain, status == 403 || status == 404, !Self.isOwnRefusal(status, try? JSONSerialization.jsonObject(with: data) as? [String: Any]) { return .unknown }
         switch status {
         case 200 ..< 300: return .aborted
         case 404: return .gone

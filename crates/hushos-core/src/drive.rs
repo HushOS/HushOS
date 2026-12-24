@@ -5,6 +5,7 @@ pub(crate) mod add_links;
 pub(crate) mod backup_photo;
 pub(crate) mod backup_record;
 pub(crate) mod backup_run;
+pub(crate) mod backup_send;
 pub(crate) mod batch;
 pub(crate) mod colour;
 pub(crate) mod content_root;

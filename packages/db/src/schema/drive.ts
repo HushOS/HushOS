@@ -543,6 +543,12 @@ export const driveUploads = pgTable(
          * upload, and once it ended.
          */
         audience: bytea(),
+        /*
+         * Who began such an upload, also once it ended: a file deleted for good names nobody any more,
+         * and the one who sent it is told that it had landed (hadLanded). No foreign key, as `edited_by`.
+         * Null for every other upload.
+         */
+        begunBy: uuid('begun_by'),
         refusedFor: text('refused_for').$type<UploadRefusal>(),
         refusedAt: timestamp('refused_at', { withTimezone: true }),
     },

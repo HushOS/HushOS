@@ -1,0 +1,469 @@
+import Foundation
+import HushOSCore
+import Testing
+@testable import HushOSKit
+
+/*
+ * Photos sent to HushOS in batches (Vault+BackupUploads.swift), through the real Vault against FakeDrive. Going wrong shows photos
+ * to people the person never agreed to, sends a long video over and over, or has the phone call a photo backed up that isn't.
+ * Android's twin is BackupUploadsTest.kt; how the server's words are read is held in the core.
+ */
+extension Vault {
+    fileprivate func use(backupPause: @escaping @Sendable (Double) async throws -> Void) { self.backupPause = backupPause }
+}
+
+extension OnFakeDrive {
+@Suite struct BackupUploadsTests {
+    private final class Here: @unchecked Sendable {
+        let server: FakeDrive
+        let routes: BatchRoutes
+        let vault: Vault
+        let folder = AppGroup.temporary.appendingPathComponent("backup-\(UUID().uuidString)")
+
+        var place: BackupPlace { BackupPlace(space: server.workspace, folder: server.a) }
+
+        init() async throws {
+            let server = try FakeDrive()
+            let routes = BatchRoutes(folder: { server.nodes[$0] }) { path, body in
+                (try? server.answerLater("POST", parts: ["api", "drive"] + path.split(separator: "/").map(String.init), body: JSONSerialization.data(withJSONObject: body))) ?? (500, [:])
+            }
+            (self.server, self.routes) = (server, routes)
+            vault = try await RotationTests().readyVault(server)
+            server.intercept = { method, path, body in try routes.answer(method, Array(path.dropFirst(2)), body) }
+            await vault.use(backupPause: { _ in })
+            _ = try await vault.listChildren(of: server.a)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        deinit { try? FileManager.default.removeItem(at: folder) }
+
+        func photo(_ text: String, _ name: String = "IMG_1.HEIC") throws -> BackupFile {
+            let url = folder.appendingPathComponent(UUID().uuidString)
+            try Data(text.utf8).write(to: url)
+            return BackupFile(url: url, name: name, mime: "image/heic")
+        }
+        /* As many batches as it takes. */
+        func begin(_ photos: [BackupFile], _ audience: [String] = []) async throws -> [BackupBegun] {
+            var all: [BackupBegun] = []
+            while all.count < photos.count { all += try await vault.beginBackup(in: place, audience: audience, Array(photos[all.count...])) }
+            return all
+        }
+        /* Sealed, and sent as the system does it: from the files alone. */
+        func send(_ begun: BackupBegun) async throws -> BackupSent { try await Self.send(begun, vault, into: folder.appendingPathComponent(UUID().uuidString)) }
+        static func send(_ begun: BackupBegun, _ vault: Vault, into parts: URL) async throws -> BackupSent {
+            guard case .ready(let ready) = begun else { Issue.record("\(begun)"); throw CancellationError() }
+            let upload = try await vault.sealBackup(ready, into: parts)
+            var etags: [String] = []
+            for part in 1 ... upload.partCount {
+                let url = try #require(upload.urls[part].flatMap(URL.init(string:)))
+                etags.append(try await vault.api.putPart(url, data: try Data(contentsOf: parts.appendingPathComponent("part-\(part)"))))
+            }
+            return BackupSent(upload: upload, etags: etags)
+        }
+        func sent(_ photos: BackupFile..., audience: [String] = []) async throws -> [BackupSent] {
+            var all: [BackupSent] = []
+            for one in try await begin(photos, audience) { all.append(try await send(one)) }
+            return all
+        }
+        func finish(_ photos: [BackupSent], _ audience: [String] = []) async throws -> [BackupEnd] { try await vault.finishBackup(photos, audience: audience) }
+
+        /* What another device reads of a photo: its name, and its bytes as the store has them. */
+        func read(_ copy: PhotoCopy) async throws -> String {
+            let other = try await RotationTests().readyVault(server)
+            _ = try await other.listChildren(of: server.a)
+            let item = try #require(await other.item(copy.id))
+            let upload = try #require(server.uploads.first { $0.value["versionId"] as? String == copy.versionId }?.key)
+            let content = try await other.openVersion(item).content
+            return item.name + ": " + String(decoding: try chunkDecrypt(content: content, index: 0, ciphertext: try #require(server.stored["\(upload)/1"])), as: UTF8.self)
+        }
+        var there: Set<String> { Set(server.nodes.values.filter { $0.parentId == server.a && !$0.isFolder }.map(\.id)) }
+    }
+
+    private static func landed(_ end: BackupEnd) throws -> PhotoCopy {
+        guard case .landed(let copy) = end else { Issue.record("\(end)"); throw CancellationError() }
+        return copy
+    }
+    private static func stopped(_ why: BackupStop, _ kept: Bool) -> BackupEnd { .stopped(BackupRefused(why: why, kept: kept)) }
+    private static func why(_ begun: BackupBegun) -> BackupStop? { if case .stopped(let why) = begun { why } else { nil } }
+
+    /*
+     * More photos than one request takes, and another device opens each. Fails if they go one at a time or through the routes
+     * that ask nobody who may open the folder, or if one is given another's name or bytes.
+     */
+    @Test func aFolderOfPhotosGoesUpInBatches() async throws {
+        let here = try await Here()
+        var photos: [BackupSent] = []
+        for one in try await here.begin((1 ... 51).map { try here.photo("photo \($0)", "IMG_\($0).HEIC") }) { photos.append(try await here.send(one)) }
+        let ends = try await here.finish(photos).map(Self.landed)
+        for at in [1, 2, 50, 51] { #expect(try await here.read(ends[at - 1]) == "IMG_\(at).HEIC: photo \(at)") }
+        #expect(here.there.isSuperset(of: ends.map(\.id)) && Set(ends).count == 51)
+        #expect(here.routes.count("begin-batch") == 2 && here.routes.count("complete-batch") == 2 && here.routes.alone == 0)
+    }
+
+    /* Fails if a second batch is begun before the first is in anybody's hands: the app closed then, nobody could send those. */
+    @Test func oneBatchAtATime() async throws {
+        let here = try await Here()
+        #expect(try await here.vault.beginBackup(in: here.place, audience: [], (1 ... 51).map { try here.photo("photo \($0)") }).count == 50)
+        #expect(here.routes.count("begin-batch") == 1)
+        #expect(try await here.vault.beginBackup(in: here.place, audience: [], []).isEmpty)
+    }
+
+    /* The system stops the app as photos are begun. Fails if those begun before it hold room that nobody knows of. */
+    @Test func oneStoppedHalfwayLeavesNoRoomHeld() async throws {
+        let here = try await Here()
+        var failed: String?
+        here.routes.refuses = { id in failed = failed ?? id; return id == failed ? "unavailable" : nil }
+        await here.vault.use(backupPause: { _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+            throw CancellationError()
+        })
+        let beginning = Task { try await here.begin([here.photo("one"), here.photo("two")]) }
+        await #expect(throws: CancellationError.self) { try await beginning.value }
+        #expect(here.server.begins.count == 1)
+        #expect(here.routes.held.isEmpty)
+    }
+
+    /* The store fails for one photo of a batch. Fails if it is begun a second time under other ids, for the first may hold room by then. */
+    @Test func oneTheStoreFailedForGoesAgainAsItWas() async throws {
+        let here = try await Here()
+        func files() -> [[Data]] {
+            here.routes.asked.map { ($0.body["files"] as? [[String: Any]] ?? []).compactMap { try? JSONSerialization.data(withJSONObject: $0, options: .sortedKeys) } }
+        }
+        var first: String?
+        var fails = 2
+        here.routes.refuses = { id in
+            first = first ?? id
+            guard id == first, fails > 0 else { return nil }
+            fails -= 1
+            return "unavailable"
+        }
+        let begun = try await here.begin([here.photo("one"), here.photo("two")])
+        #expect(begun.map(Self.why) == [nil, nil])
+        #expect(files().map(\.count) == [2, 1, 1])
+        #expect(Set(files().dropFirst().joined()) == [files()[0][0]], "the same request")
+        here.routes.refuses = { _ in "unavailable" }
+        #expect(try await here.begin([here.photo("three")]).map(Self.why) == [.later])
+        #expect(here.routes.count("begin-batch") == 6, "and not for ever")
+    }
+
+    /* A video longer than one upload can be. Fails if the whole batch is refused for it, or if it is read through for that. */
+    @Test func aVideoOfTooManyPartsHoldsUpNoOther() async throws {
+        let here = try await Here()
+        let video = try here.photo("")
+        let file = try FileHandle(forWritingTo: video.url)
+        try file.truncate(atOffset: 10_001 * 8 * 1_048_576)
+        try file.close()
+        #expect(try await here.begin([video, here.photo("one")]).map(Self.why) == [.tooLarge, nil])
+    }
+
+    /* Fails if photos go the old way to a server that can't hold them to who may open the folder. */
+    @Test func aServerFromBeforeGetsNothing() async throws {
+        let here = try await Here()
+        here.routes.batches = false
+        #expect(try await here.begin([here.photo("one")]).map(Self.why) == [.server])
+        #expect(here.server.begins.isEmpty && here.routes.count("begin-batch") == 1 && here.routes.alone == 0)
+    }
+
+    /* Fails if one that is refused takes the others down with it, or if its answer is taken for another's. */
+    @Test func eachIsAnsweredForItself() async throws {
+        let here = try await Here()
+        var full: String?
+        here.routes.refuses = { id in if full == nil { full = id }; return id == full ? "over-quota" : nil }
+        let begun = try await here.begin([here.photo("one"), here.photo("two")])
+        #expect(Self.why(begun[0]) == .full)
+        let photos = [try await here.send(begun[1])] + (try await here.sent(here.photo("three")))
+        here.routes.refuses = { $0 == photos[0].upload.id ? "frozen" : nil }
+        let ends = try await here.finish(photos)
+        #expect(ends[0] == Self.stopped(.setAside, false))
+        #expect(try await here.read(Self.landed(ends[1])) == "IMG_1.HEIC: three")
+        #expect(here.routes.held.isEmpty, "what won't be finished keeps no room")
+    }
+
+    /* Fails if a photo is begun in a folder that somebody else can open, unknown to the person. */
+    @Test func aFolderOthersCanOpenTakesNothingUnasked() async throws {
+        let here = try await Here()
+        here.routes.audiences[here.server.a] = ["somebody", "another"]
+        #expect(try await here.begin([here.photo("one")]).map(Self.why) == [.audience])
+        #expect(try await here.begin([here.photo("one")], ["another", "somebody"]).map(Self.why) == [nil])
+    }
+
+    /*
+     * Somebody is let into the folder while a video goes up. It waits at the server, and once the person agreed it is finished
+     * without a byte sent again, also by the app's next launch. Fails if it shows before, or is let go of.
+     */
+    @Test func oneThatWaitsIsFinishedLater() async throws {
+        let here = try await Here()
+        let before = here.there
+        let photos = try await here.sent(here.photo("a long video"))
+        here.routes.audiences[here.server.a] = ["somebody"]
+        #expect(try await here.finish(photos) == [Self.stopped(.audience, true)])
+        #expect(here.there == before && Array(here.routes.held.keys) == [photos[0].upload.id])
+        let kept = try JSONDecoder().decode([BackupSent].self, from: JSONEncoder().encode(photos))
+        let next = try await RotationTests().readyVault(here.server)
+        #expect(try await next.finishBackup(kept, audience: ["somebody"]) == [.landed(photos[0].upload.copy)])
+        #expect(try await here.read(photos[0].upload.copy) == "IMG_1.HEIC: a long video")
+        #expect(here.routes.count("begin-batch") == 1)
+    }
+
+    /*
+     * The server did its part and its answer was lost. Fails if the photo is there twice, if an upload is left behind, or if
+     * one that landed is said not to have.
+     */
+    @Test func aLostAnswerIsAskedForAgain() async throws {
+        let here = try await Here()
+        let before = here.there
+        var lost: Set<String> = []
+        here.routes.loses = { lost.insert($0).inserted }
+        let ends = try await here.finish(try await here.sent(here.photo("one"), here.photo("two"))).map(Self.landed)
+        #expect(lost == ["begin-batch", "complete-batch"])
+        #expect(here.there == before.union(ends.map(\.id)) && here.routes.held.isEmpty)
+    }
+
+    /*
+     * The server is down as the bytes are all there. Fails if they are given up, or if it is asked without end; and too many
+     * requests in a minute, whose code says something else of one file, is no reason to begin a photo again either.
+     */
+    @Test(arguments: [503, 429]) func noByteIsGivenUpForAServerThatIsDown(_ status: Int) async throws {
+        let here = try await Here()
+        let photos = try await here.sent(here.photo("one"))
+        here.routes.instead = { _, _ in (status, ["code": status == 429 ? "conflict" : "down", "message": "No."]) }
+        #expect(try await here.finish(photos) == [Self.stopped(.later, true)])
+        #expect(here.routes.count("complete-batch") <= 3 && here.routes.held.count == 1)
+        here.routes.instead = { _, _ in nil }
+        #expect(try await here.finish(photos) == [.landed(photos[0].upload.copy)])
+    }
+
+    /* Fails if anything but the server's plain word on this very photo counts: the phone would call one backed up that isn't. */
+    @Test func anAnswerForAnotherFileIsNone() async throws {
+        let here = try await Here()
+        let other = try Self.landed(try await here.finish(here.sent(here.photo("one")))[0])
+        let photos = try await here.sent(here.photo("two"))
+        let there = try JSONEncoder().encode(try #require(here.server.nodes[other.id]))
+        let node = try #require(try JSONSerialization.jsonObject(with: there) as? [String: Any])
+        let its = node.merging(["id": photos[0].upload.nodeId]) { $1 }
+        for (what, said) in [
+            ("another file", ["status": "completed", "node": node]),
+            ("one of this name in another drive", ["status": "completed", "node": its.merging(["workspaceId": "55555555-0000-4000-8000-000000000005"]) { $1 }]),
+            ("no word of the file at all", ["status": "completed"]),
+            ("a word this app doesn't know", ["status": "waiting", "node": its]),
+            ("the word of another request", ["status": "begun", "node": its]),
+            ("a word in the file's place", ["status": "completed", "node": "gone"]),
+            ("a list in the file's place", ["status": "completed", "node": [its]]),
+            ("a file that can't be read", ["status": "completed", "node": ["id": photos[0].upload.nodeId]]),
+            ("made just now, and nothing there", ["status": "completed", "node": NSNull()]),
+            // `its` is the first photo's file under this one's id: another version.
+            ("made just now, of other bytes", ["status": "completed", "node": its]),
+            ("no word of when it was made", ["status": "completed", "node": its, "published": NSNull()]),
+        ] as [(String, [String: Any])] {
+            here.routes.instead = { _, _ in (200, ["results": [["published": true].merging(said) { $1 }.merging(["id": photos[0].upload.id]) { $1 }]]) }
+            #expect(try await here.finish(photos) == [Self.stopped(.later, true)], "\(what)")
+        }
+        // One that can't be read holds up no other of its batch.
+        here.routes.instead = { _, _ in nil }
+        let some = try await here.sent(here.photo("four"), here.photo("five"))
+        let fifth = its.merging(["id": some[1].upload.nodeId]) { $1 }
+        here.routes.instead = { _, _ in (200, ["results": zip(some, ["gone", fifth] as [Any]).map { ["id": $0.upload.id, "status": "completed", "published": false, "node": $1] as [String: Any] }]) }
+        #expect(try await here.finish(some) == [Self.stopped(.later, true), .landed(some[1].upload.copy)])
+        // Each answer is good, and in the other's place.
+        here.routes.instead = { _, _ in nil }
+        let two = photos + (try await here.sent(here.photo("three")))
+        here.routes.instead = { _, _ in (200, ["results": two.reversed().map { ["id": $0.upload.id, "status": "refused", "code": "frozen"] }]) }
+        #expect(try await here.finish(two) == [Self.stopped(.later, true), Self.stopped(.later, true)])
+    }
+
+    /*
+     * The photo landed, and no answer came. By the next look it was edited on another device, or deleted for good. Fails if the
+     * phone waits for ever for the file as it sent it, or sends it again: it would be back in a folder it was deleted from.
+     */
+    @Test func whatBecameOfItSinceIsNotThisPhonesToMend() async throws {
+        let here = try await Here()
+        let photos = try await here.sent(here.photo("one"), here.photo("two"))
+        here.routes.loses = { $0 == "complete-batch" }
+        #expect(try await here.finish(photos) == [Self.stopped(.later, true), Self.stopped(.later, true)])
+        here.routes.loses = { _ in false }
+        let there = try JSONEncoder().encode(try #require(here.server.nodes[photos[0].upload.nodeId]))
+        var edited = try #require(try JSONSerialization.jsonObject(with: there) as? [String: Any])
+        let version = try #require(edited["currentVersion"] as? [String: Any])
+        edited["currentVersion"] = version.merging(["id": "55555555-0000-4000-8000-000000000005"]) { $1 }
+        let now = [edited, NSNull()] as [Any]
+        here.routes.instead = { _, _ in (200, ["results": zip(photos, now).map { ["id": $0.upload.id, "status": "completed", "published": false, "node": $1] as [String: Any] }]) }
+        #expect(try await here.finish(photos) == photos.map { .landed($0.upload.copy) })
+    }
+
+    /*
+     * The server refuses a photo for good, or the person chooses another folder, and letting go of it gets no answer. Fails if the
+     * caller is told that it is gone: nobody would ask again, and its room would be held for days.
+     */
+    @Test func oneLetGoOfWithoutAnAnswerStaysOnTheList() async throws {
+        let here = try await Here()
+        let photos = try await here.sent(here.photo("one"), here.photo("two"))
+        here.routes.refuses = { $0 == photos[0].upload.id ? "frozen" : nil }
+        // The second is a hotel's sign-in page.
+        for page in [(503, ["message": "Down."]), (404, [:])] {
+            here.routes.instead = { step, _ in step == "abort" ? page : nil }
+            #expect(try await here.finish([photos[0]]) == [Self.stopped(.setAside, true)])
+            #expect(await !here.vault.dropBackup(photos[1].upload))
+        }
+        #expect(here.routes.held.count == 2)
+        here.routes.instead = { _, _ in nil }
+        #expect(try await here.finish([photos[0]]) == [Self.stopped(.setAside, false)])
+        #expect(await here.vault.dropBackup(photos[1].upload))
+        #expect(here.routes.held.isEmpty)
+    }
+
+    /* The system stops the app while a photo is sealed. Fails if the request that lets go of it is stopped with the rest. */
+    @Test func oneStoppedWhileItIsSealedHoldsNoRoom() async throws {
+        let here = try await Here()
+        guard case .ready(let begun) = try await here.begin([here.photo("one")])[0] else { Issue.record("not begun"); return }
+        let parts = here.folder.appendingPathComponent("parts")
+        let sealing = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await here.vault.sealBackup(begun, into: parts)
+        }
+        await #expect(throws: CancellationError.self) { try await sealing.value }
+        #expect(here.routes.held.isEmpty)
+    }
+
+    /*
+     * The same as photos are begun. Fails if a byte is sent on an answer that is about another upload: it would lie there under
+     * a record that isn't its own.
+     */
+    @Test func anUploadThatIsNotThisPhotosTakesNoBytes() async throws {
+        let here = try await Here()
+        func answered(_ word: String = "begun", _ change: @escaping ([[String: Any]]) -> [[String: Any]]) {
+            here.routes.instead = { _, body in
+                let files = body["files"] as? [[String: Any]] ?? []
+                let uploads = change(files.map { file in
+                    ["id": "of-\(file["versionId"] ?? "")", "status": "open", "versionId": file["versionId"] ?? "", "nodeId": (file["node"] as? [String: Any])?["id"] ?? "", "chunkCount": file["chunkCount"] ?? 0]
+                })
+                return (200, ["results": zip(files, uploads).map { ["id": $0["versionId"] ?? "", "status": word, "upload": $1, "parts": [String]()] as [String: Any] }])
+            }
+        }
+        func both() async throws -> [BackupStop?] { try await here.begin([here.photo("one"), here.photo("two")]).map(Self.why) }
+        answered { $0.reversed() }
+        #expect(try await both() == [.later, .later], "swapped")
+        for (field, wrong) in [("versionId", "another"), ("nodeId", "another"), ("chunkCount", 2)] as [(String, Any)] {
+            answered { $0.map { $0.merging([field: wrong]) { $1 } } }
+            #expect(try await both() == [.later, .later], "\(field)")
+        }
+        for word in ["completed", "taken"] {
+            answered(word) { $0 }
+            #expect(try await both() == [.later, .later], "\(word)")
+        }
+        answered { $0 }
+        #expect(try await both() == [nil, nil])
+    }
+
+    /*
+     * The folder is gone, by the server's own word. Fails if the photos are asked about for ever, or if a hotel's sign-in page,
+     * which says "not found" of everything, has the phone ask for another folder and give up what is sent already.
+     */
+    @Test func onlyTheServerSaysThatTheFolderIsGone() async throws {
+        let here = try await Here()
+        let photos = try await here.sent(here.photo("one"))
+        for (status, page, why) in [(404, [:], BackupStop.later), (501, [:], .later), (404, ["code": "not-found", "message": "No."], .folderGone)] {
+            here.routes.instead = { step, _ in step == "abort" ? nil : (status, page) }
+            #expect(try await here.begin([here.photo("two")]).map(Self.why) == [why])
+            #expect(try await here.finish(photos) == [Self.stopped(why, why == .later)])
+        }
+        #expect(here.routes.held.isEmpty)
+    }
+
+    /*
+     * The person signs out while photos are begun or finished. Fails if that is taken for the photos' trouble or the folder's:
+     * the run would go on, or let go of what the next session finishes.
+     */
+    @Test(arguments: ["begin-batch", "complete-batch"]) func aSessionThatEndsEndsItAll(_ when: String) async throws {
+        let here = try await Here()
+        let photos = try await here.sent(here.photo("one"), here.photo("two")), more = try here.photo("three")
+        here.routes.instead = { step, _ in
+            if step == when { here.vault.close() }
+            if step == "abort" { Issue.record("let go of") }
+            return nil
+        }
+        await #expect(throws: SessionOver.self) {
+            if when == "begin-batch" { _ = try await here.begin([more]) } else { _ = try await here.finish(photos) }
+        }
+    }
+
+    /* The upload the server names is over already. Fails if bytes are sent for it. */
+    @Test func anUploadThatIsOverTakesNoBytes() async throws {
+        let here = try await Here()
+        here.routes.instead = { _, body in
+            let file = (body["files"] as? [[String: Any]])?.first ?? [:], id = file["versionId"] ?? "", node = (file["node"] as? [String: Any])?["id"] ?? ""
+            return (200, ["results": [["id": id, "status": "begun", "parts": [String](), "upload": ["id": "over", "nodeId": node, "versionId": id, "status": "aborted", "chunkCount": 1] as [String: Any]] as [String: Any]]])
+        }
+        #expect(try await here.begin([here.photo("one")]).map(Self.why) == [.again])
+    }
+
+    /* The photo is edited as it goes up. Fails if what the record says isn't what is sent, or if room is held for it. */
+    @Test func aPhotoThatChangesOnTheWayIsLetGoOf() async throws {
+        let here = try await Here()
+        let photo = try here.photo("as it was")
+        let begun = try await here.begin([photo])[0]
+        try Data("as it is!".utf8).write(to: photo.url)
+        await #expect(throws: SourceChanged.self) { try await here.send(begun) }
+        #expect(here.routes.held.isEmpty && here.server.begins.count == 1)
+    }
+
+    /*
+     * Into a family's folder: at an epoch the server gave, under keys this phone forgets for what never got there. Fails if
+     * another phone can't open the photo, or if the ledger fills with the keys of files that don't exist.
+     */
+    @Test func aFamilyFolderTakesThemToo() async throws {
+        let family = try FamilyFixture()
+        let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+        let phone = try await family.phone(server), other = try await family.phone(server)
+        defer { phone.done(); other.done() }
+        for one in [phone, other] { guard case .accepted = await one.sync.sync(family.summary) else { Issue.record("not accepted"); return } }
+        let routes = BatchRoutes(folder: { id in server.lock.withLock { server.tree[id] } }) { path, body in
+            var request = URLRequest(url: URL(string: "https://family.test/api/drive/\(path)")!)
+            request.httpMethod = "POST"
+            return server.answer(request, body: try? JSONSerialization.data(withJSONObject: body))
+        }
+        // The fake's own single routes are asked through the same door: only what the phone sends is looked at.
+        nonisolated(unsafe) var within = false, page = true
+        server.keptRoute = { method, rest, sent, _ in
+            if within { return nil }
+            if page, rest.last == "epochs" { return (404, ["code": "not-found", "message": "No."]) }
+            within = true
+            defer { within = false }
+            return (try? routes.answer(method, rest, sent)) ?? nil
+        }
+        let files = AppGroup.temporary.appendingPathComponent("backup-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: files) }
+        func photo(_ text: String) throws -> BackupFile {
+            let url = files.appendingPathComponent(UUID().uuidString)
+            try Data(text.utf8).write(to: url)
+            return BackupFile(url: url, name: "IMG_1.HEIC", mime: "image/heic")
+        }
+        let place = BackupPlace(space: family.workspaceId, folder: family.rootId)
+        _ = try await phone.vault.listChildren(of: family.rootId, in: family.workspaceId)
+        var full: String?
+        routes.refuses = { id in if full == nil { full = id }; return id == full ? "over-quota" : nil }
+        #expect(try await phone.vault.beginBackup(in: place, audience: [], [photo("one")]).map(Self.why) == [.later], "another request's 404 is no folder that is gone")
+        page = false
+        let begun = try await phone.vault.beginBackup(in: place, audience: [], [photo("no"), photo("yes"), photo("dropped")])
+        #expect(Self.why(begun[0]) == .full)
+        let sent = try await Here.send(begun[1], phone.vault, into: files.appendingPathComponent("parts"))
+        // A start of the app, before the family was checked: its folder is no drive of the person's own.
+        let next = try await family.phone(server)
+        defer { next.done() }
+        let asked = routes.asked.count
+        #expect(try await next.vault.finishBackup([sent], audience: []) == [Self.stopped(.keys, true)])
+        #expect(routes.asked.count == asked, "nothing was asked")
+        let copy = try Self.landed(try await phone.vault.finishBackup([sent], audience: [])[0])
+        guard case .ready(let dropped) = begun[2] else { Issue.record("\(begun[2])"); return }
+        await phone.vault.dropBackup(dropped.upload)
+        let ids = (routes.asked[0].body["files"] as? [[String: Any]] ?? []).compactMap { ($0["node"] as? [String: Any])?["id"] as? String }
+        var keys: [Bool] = []
+        for id in ids { keys.append(phone.vault.areaLedger.nodeKey(workspaceId: family.workspaceId, nodeId: id) != nil) }
+        #expect(keys == [false, true, false])
+        _ = try await other.vault.listChildren(of: family.rootId, in: family.workspaceId)
+        let item = try #require(await other.vault.item(copy.id))
+        #expect(item.name == "IMG_1.HEIC")
+        let part = try #require(server.putParts(sent.upload.id)[1])
+        #expect(String(decoding: try chunkDecrypt(content: try await other.vault.openVersion(item).content, index: 0, ciphertext: part), as: UTF8.self) == "yes")
+    }
+}
+}

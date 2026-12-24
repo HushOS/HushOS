@@ -271,7 +271,14 @@ data class ChangeFeed(
 }
 data class PartUrl(val partNumber: Int, val url: String)
 /* `expiresAt`: when the server lets the reservation go (epoch ms), as begin's answer says, if it does. */
-data class UploadBegun(val uploadId: String, val parts: List<PartUrl>, val expiresAt: Long? = null)
+data class UploadBegun(val uploadId: String, val parts: List<PartUrl>, val expiresAt: Long? = null) {
+    companion object {
+        fun from(json: JSONObject): UploadBegun = json.getJSONObject("upload").let { upload ->
+            UploadBegun(upload.getString("id"), json.getJSONArray("parts").objects().map { PartUrl(it.getInt("partNumber"), it.getString("url")) },
+                upload.optString("expiresAt").takeIf { it.isNotEmpty() }?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() })
+        }
+    }
+}
 data class VersionListView(
     val id: String, val objectId: String, val contentKeyEnvelope: String, val status: String, val contentSuite: UInt,
     val contentNonce: String, val plaintextSize: String?, val current: Boolean, val createdAt: String,
@@ -1004,11 +1011,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
     fun restoreVersion(versionId: String, workspaceId: String): NodeView =
         NodeView.from(write(workspaceId, "/versions/$versionId/restore", JSONObject().put("workspaceId", workspaceId)).getJSONObject("node"))
 
-    fun beginUpload(workspaceId: String, body: JSONObject): UploadBegun = write(workspaceId, "/uploads", body.put("workspaceId", workspaceId)).let {
-        val upload = it.getJSONObject("upload")
-        UploadBegun(upload.getString("id"), it.getJSONArray("parts").objects().map { p -> PartUrl(p.getInt("partNumber"), p.getString("url")) },
-            upload.optString("expiresAt").takeIf { at -> at.isNotEmpty() }?.let { at -> runCatching { java.time.Instant.parse(at).toEpochMilli() }.getOrNull() })
-    }
+    fun beginUpload(workspaceId: String, body: JSONObject): UploadBegun = UploadBegun.from(write(workspaceId, "/uploads", body.put("workspaceId", workspaceId)))
 
     fun partUrls(uploadId: String, workspaceId: String, from: Int): List<PartUrl> =
         get("/uploads/$uploadId/parts" + q("workspaceId" to workspaceId, "from" to from.toString(), "count" to "64"))
