@@ -1,0 +1,37 @@
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_55024c01b07472 200
+apps/ios/App/Account/SignInView.swift
+  s_4677cab5ae2f49::t_448d578926ece9 34,37
+apps/ios/App/Drive/ActionSheets.swift
+  s_4677cab5ae2f49::t_9085492a355534 694,696
+apps/ios/App/Drive/RecentsView.swift
+  s_4677cab5ae2f49::t_5db3689b8dcf91 128,156,159,176,838
+apps/ios/App/Drive/SearchView.swift
+  s_4677cab5ae2f49::t_fdc8869713b7ea 108
+apps/ios/App/Drive/TagsView.swift
+  s_4677cab5ae2f49::t_2c557196afafda 138
+apps/ios/App/Families/FamilyCheck.swift
+  s_4677cab5ae2f49::t_dd40db692c5a70 138
+apps/ios/App/Sharing/Contacts.swift
+  s_4677cab5ae2f49::t_a73228eb6d0dd7 433,435
+apps/ios/App/Sharing/Received.swift
+  s_4677cab5ae2f49::t_7cdf45fd6505c7 102-103,653
+apps/ios/App/Sharing/Sharing.swift
+  s_4677cab5ae2f49::t_3e2b7447a80e32 331,1124,1349
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e3876ff40d66a130080d68f992f4c62b46ab6f5b",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
