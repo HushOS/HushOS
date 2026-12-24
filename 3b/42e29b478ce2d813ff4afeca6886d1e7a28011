@@ -1,0 +1,19 @@
+apps/ios/App/Viewers/Viewer.swift
+  s_d0255dfed6834b::t_2cbab97b99e51b 621,626
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3b42e29b478ce2d813ff4afeca6886d1e7a28011",
+  "prompts": {},
+  "sessions": {
+    "s_d0255dfed6834b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a57e-1e69-75d2-893a-8b30fd3e3bd8",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
