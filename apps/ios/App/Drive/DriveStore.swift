@@ -422,6 +422,7 @@ final class DriveStore {
     @ObservationIgnored private var verdicts = VerdictCache()
     /* The key changes still owed for stopped shares and links, and when each is tried again (HushOSKit). */
     let keyChanges = OwedKeyChanges()
+    let photos = PhotosStore()
     /* What came through this person's links, taken into their folders (Arrivals.swift), and what they agreed to of files that can run. */
     let takingIn = TakingIn()
     var runAgreed = RunAgreed()
@@ -880,6 +881,7 @@ final class DriveStore {
         pendingFolders.reset()
         keyChanges.reset()
         shareQuestions.reset()
+        photos.leave()
         incomingFiles.account = AccountOwner(next.api.session)
         queueSession = BackgroundTransfers.shared.queueSession(of: AccountOwner(next.api.session))
         // An open editor's text belonged to the last session: emptied, not handed to this one.
@@ -1004,6 +1006,7 @@ final class DriveStore {
             myWorkspace = try? await vault.displayWorkspaceId()
             Task { await refreshSharing() }
             Task { await refreshSigners() }
+            photos.follow(asked)
             // Shares still in an older suite, a re-seal a succession left unfinished, grantees with new keys: sealed again now.
             Task { [vault] in _ = try? await vault.upgradeShares() }
             // The catalogue: the whole tree from the mirror on disk, then only the feed's changes.
@@ -1111,6 +1114,7 @@ final class DriveStore {
         Task { await finishOwed() }
         // A tool's new version that landed without its record gets it now. On its own: nothing of the sync waits for it.
         Task { [vault] in await vault.payOwedPhotos() }
+        photos.follow(vault)
         return true
     }
 

@@ -17,7 +17,7 @@ SwiftUI app for iOS 26 and later, on the App Store (Android is on Google Play). 
 - HushOSKit sits over `Packages/HushOSCore`, the UniFFI bindings of the Rust crates, which are built into one library (`crates/hushos-native`).
     - `HushOSCore` is `crates/hushos-core`. `HushOSClient` is `crates/hushos-client`: the feed, the tree and the rules for saves (`docs/client-design.md`).
 - Feature folders:
-    - HushOSKit's `Sources/HushOSKit` and `Tests/HushOSKitTests`: `Account`, `Vault`, `Trust`, `Families`, `Drive`, `Transfers`, `Editor`, `Platform`. Each suite sits in its code's folder. `Resources/` holds the BIP-39 list.
+    - HushOSKit's `Sources/HushOSKit` and `Tests/HushOSKitTests`: `Account`, `Vault`, `Trust`, `Families`, `Drive`, `Transfers`, `Editor`, `Photos`, `Platform`. Each suite sits in its code's folder. `Resources/` holds the BIP-39 list.
     - `App/`: `Account`, `Drive`, `Sharing`, `Viewers`, `Transfers`, `Families`. The shell (`HushOSApp`, `AppModel`, `MainView`, `TabSidebar`, `Theme`, notices, the privacy cover, quick actions, push) stays at the root, beside the plist, entitlements and xcconfig.
     - Suites that read the checkout's fixtures go through `Checkout.file(_:)` (`Tests/HushOSKitTests/Platform/Checkout.swift`), never a walk up from `#filePath`.
 
@@ -491,6 +491,17 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
     - Tests: `FamilyIndexTests`, `FamilyMirrorTests` (the store, two mirrors of one file as the app and the extension).
 - The Files extension never reads the mirror's feed. It reads the server's from its own anchor (`changes(since:)`), where `resync` on any page is right: it answers `syncAnchorExpired`, and the anchor after re-enumerating is the head. Whether it moves to the crate is still to be decided.
 - Tests: `CatalogueFeedTests` (the device-first ones use `setAfterOpenBatch`, which runs between two batches, and `pickRecent`). The family stub's sequence mode (`feedBySequence`) serves pages the crate accepts; its default mode, which pages by row index, does not.
+
+## The photos' index
+
+- `PhotoKeeper` (HushOSKit, `Photos/`) keeps this account's photos in step with the tree for Photos to draw from: the core's `PhotoIndex`, one for a space (docs/photos-design.md 4.2). Android's twin is `data/photos/PhotoKeeper.kt`, the web's `packages/drive/src/photos.ts`. What a photo is, its order and its sections are the core's; never decide them here.
+- `PhotosStore` (App/Photos) starts it with a session and stops it with it, and only where the server has Photos switched on (`/capabilities`, remembered in the mirror's documents for a start without a network). Switched off, nothing of it is kept.
+- The tree tells it what changed (`PhotoNews`, by the vault's table of opened rows and the feed's report), and it asks a few hundred rows at a time (`Vault+Photos.swift`). A folder that moved, was trashed or went is news of the whole tree, since no row below it changes; a folder read anew where it was is none. Its row may come with a listing before the tree has it there: the feed's report of the move says it once more.
+- A walk of the whole tree ends (`walkEnds`, which drops what it didn't name) only if the tree was whole and could answer all through it (`photoFeed`, which asks the feed itself: `catalogueWhole` says only after a sync that a refill began in it) and no row waited to be opened (`away`). Otherwise it is walked again after a while, later each time.
+- It is kept sealed in the mirror's database (`photo_index`, in parts of 1 MB), at most every ten seconds and as the app leaves the screen: what was read before a walk ended counts too, since every start walks the whole tree again. One that can't be read just now is tried again, never replaced: only a missing one begins an empty index.
+- It goes with the rest of the drive's copy, and the folders it goes by (`photo-folders:`) with it: a sign-out, a refused drive (`forgetDrive`) and Photos switched off (`putPhotos`) delete them in the transaction that says so, and `keepPhotoIndex` and `keepPhotoFolders` write only while the drive wasn't refused since it was opened, by any process, and Photos is on. Never keep any of it in a file beside: everything the mirror does would have to be done a second time.
+- Its look at the backup record (`foldersBackedUpTo`) notes nothing: that another device started the record again is said once, to whoever checks it.
+- Nothing is done with a photo on the index's word: an action asks the vault for the row.
 
 ### Which photos still have to go up
 

@@ -89,9 +89,11 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
 
 /*
  * All the feed brought is filed, by a pull begun when `emptyings` said `since`: the catalogue answers for the Trash, unless some of
- * it was emptied meanwhile, or a row that couldn't be read back is still to be filed.
+ * it was emptied meanwhile, or a row that couldn't be read back is still to be filed. It is whole too, also one built while the
+ * mirror was still being filled: another vault finished that, and what came after this catalogue's cursor came with the pull.
  */
 private fun Vault.filedWhole(since: Int) {
+    catalogueWhole = true
     catalogueFiled = Any()
     if (emptyings.get() != since || rowsMissed.isNotEmpty()) catalogueFiled = null
 }
@@ -433,7 +435,7 @@ private fun Vault.buildInTurn(atHead: Boolean): Boolean {
     catalogueFiled = null
     try {
         // One workspace per device: another account's tree is not kept beside this one.
-        for (other in mirror.workspaces()) if (other != workspaceId) mirror.clear(other)
+        for (other in mirror.workspaces()) if (other != workspaceId) { mirror.clear(other); mirror.forgetPhotoIndex(other) }
         // No network: the tree already on this phone opens as it was; the next sync catches up.
         val pulled = atHead || try { pullFeed(workspaceId, null); true } catch (error: Unreachable) { if (mirror.cursor(workspaceId) == 0) throw error; false }
         // Where the mirror stands read with its rows, so the cursor this catalogue keeps is the one those rows are at.
@@ -519,6 +521,8 @@ private fun Vault.buildInTurn(atHead: Boolean): Boolean {
                         mirror.refusalSince(refusals)?.let { throw it }
                         for ((parent, children) in filed) catalogueChildren[parent] = children
                         catalogueChildren.keys.retainAll(filed.keys)
+                        catalogueUnder = refusals
+                        catalogueWhole = !at.refilling
                         catalogueState = CatalogueState.READY
                         // Every row filed from a mirror the feed was read to the head of: writes need not wait any more.
                         if (pulled && !at.refilling) { earlyAtHead = true; filedWhole(emptied) }
@@ -560,7 +564,10 @@ fun Vault.redrawn(owed: Map<String, Long>) {
 }
 
 /* One sync, under `syncLock`: what it filed, as `sync` says, without what a preflight owes. */
-private fun Vault.syncOnce(): Set<String>? = unlessRefused { pullAndFile() }
+private fun Vault.syncOnce(): Set<String>? = unlessRefused { pullAndFile() }.also {
+    // The feed says nothing of the backup record, which the photos' keeper asks for again in its own time.
+    photos.news.nudge()
+}
 
 private fun Vault.pullAndFile(): Set<String>? {
     // Not ready with a catalogue already filed (a rebuild threw, or a sync found rows under a folder it never saw):
@@ -569,6 +576,8 @@ private fun Vault.pullAndFile(): Set<String>? {
     if (catalogueState != CatalogueState.READY && (owedFiled != null || catalogueChildren.isNotEmpty())) return rebuildCatalogue(loadWorkspace().workspaceId)
     if (catalogueState != CatalogueState.READY) return if (buildCatalogue()) emptySet() else null
     val workspaceId = loadWorkspace().workspaceId
+    // Refused since, as another vault heard, and served again: never gone on with what is from before.
+    if (catalogueUnder != mirror.refusals) return rebuildCatalogue(workspaceId)
     val emptied = emptyings.get()
     val pulled = try { pullFeed(workspaceId, catalogueCursor) } catch (stale: StaleCursor) { null }
     // The mirror was cleared (by this pull's resync or another vault's) or is mid-refill: the catalogue starts again from it.
@@ -584,8 +593,10 @@ private fun Vault.pullAndFile(): Set<String>? {
 
 /* The cursor is past `changes` already: any of them left unfiled, the catalogue is built again rather than answered from. */
 private fun Vault.fileOrRebuild(workspaceId: String, changes: List<NodeChange>, emptied: Int): Set<String> = try {
+    val lacked = rowsMissed.isNotEmpty()
     for (change in changes) rowsMissed.remove(change.node?.id ?: change.nodeId ?: continue)
-    fileChanges(workspaceId, changes, emptied)
+    // The photos stood still while a row was missing (`photoSpace`): a walk may have broken off there.
+    fileChanges(workspaceId, changes, emptied).also { if (lacked && rowsMissed.isEmpty()) photos.news.everything() }
 } catch (error: Throwable) {
     catalogueState = CatalogueState.IDLE
     throw error
@@ -773,7 +784,7 @@ fun Vault.catalogueAll(): List<Opened> {
 }
 
 /* catalogueAll's rule for one row, its answers remembered for as long as the rule is kept. */
-private fun Vault.liveRule(ws: String): (Opened) -> Boolean {
+internal fun Vault.liveRule(ws: String): (Opened) -> Boolean {
     val live = HashMap<String, Boolean>()
     fun isLive(item: Opened): Boolean = live[item.id] ?: run {
         var value = item.node.trashedAt == null

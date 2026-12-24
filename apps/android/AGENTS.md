@@ -76,7 +76,7 @@ Toolchain on this Mac:
 
 Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folders.
 
-- `data/` by feature: `account` (sign-in, two-step, identity, settings marks), `vault`, `trust` (contacts, pins, the guard), `families`, `drive` (API, mirror, catalogue, links, offline), `transfers` (uploads, saves, file tools, archives), `photos` (which of the phone's photos still have to go up), `editor`, `platform` (app links, notifications, problems).
+- `data/` by feature: `account` (sign-in, two-step, identity, settings marks), `vault`, `trust` (contacts, pins, the guard), `families`, `drive` (API, mirror, catalogue, links, offline), `transfers` (uploads, saves, file tools, archives), `photos` (the photos' index, and which of the phone's photos still have to go up), `editor`, `platform` (app links, notifications, problems).
 - `ui/` by surface: `account`, `drive`, `sharing`, `viewers`, `families`; shared pieces (`Components`, `Theme`, `Adaptive`, `Screens`, `HushOSApp`) stay in `ui/`.
 - `TransferQueue.kt`, `FamilyWalkWork.kt`, `PushTokens.kt` and `TransferNotices.kt` stay in `data/` (package `com.hushos.app.data`): the manifest names `RetryReceiver` and `PushService` by class, and WorkManager stores its workers' class names on the phone, so moving them would drop queued work on update.
 - Tests mirror the packages under `app/src/test/kotlin/com/hushos/app/`.
@@ -606,6 +606,19 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - the pass runs through the family session gate (`FamiliesModel.index`): a pass of an ended session drops its answer and its 401;
     - a family's clear takes its rows out of `recents` and `latest` in the same update, and every Recent read publishes through `stillShown`, so a read begun before the clear never puts them back.
     - Tests: `AreaIndexTest`, `FamilyMirrorTest` (the store), `FamiliesModelRacesTest` (marks, removal), `FamiliesModelSessionTest` (ended session's 401).
+
+### The photos' index
+
+- `PhotoKeeper` (`data/photos/`) keeps this account's photos in step with the tree for Photos to draw from: the core's `PhotoIndex`, one for a space (docs/photos-design.md 4.2). The iPhone's twin is HushOSKit's `Photos/PhotoKeeper.swift`, the web's `packages/drive/src/photos.ts`. What a photo is, its order and its sections are the core's; never decide them here.
+- `PhotosHolder` (`ui/photos/`, held by `DriveViewModel`) starts it with a vault and stops it with it, and only where the server has Photos switched on (`/capabilities`, remembered in the mirror's documents for a start without a network). Switched off, nothing of it is kept.
+- The catalogue's rows tell it what changed (`NodeCache.onOwnRow`, `PhotoNews`), and it asks a few hundred at a time (`VaultPhotos.kt`). A folder that moved, was trashed or went is news of the whole tree, since no row below it changes; a folder read anew where it was is none.
+- A walk of the whole tree ends (`walkEnds`, which drops what it didn't name) only if the catalogue was whole and could answer all through it, asked again right before (`photoSpace`), and no row of it was away to be read again (`PhotoRows.away`). Otherwise it is walked again after a while, later each time. News is gone from the vault once it is taken: what fails on the way comes back as news of everything.
+- The catalogue says something of the photos only while it was built under the refusals there are now (`catalogueUnder`): another vault may hear the refusal while this one's stays ready. The index is of the drive the vault has open, never of the one its keeper began with.
+- It is kept sealed in the mirror's database (`photo_index`, in parts of 1 MB, since a cursor's window holds no larger row), at most every ten seconds and as the app leaves the screen: what was read before a walk ended counts too, since every start walks the whole tree again. One that can't be read just now is tried again, never replaced: only a missing one begins an empty index.
+- While a row the feed brought couldn't be read back (`rowsMissed`), the photos stand still (`photoSpace`): what that row was would count as gone. The sync that brings the last of them says "look through all of it". A value's envelopes are read back many at a time (`whole`), and one that can't be is asked for again, never handed over without its key: the core would hold it for damaged. It is passed over until then, since `due` names the newest first and the rest would wait behind it.
+- It goes with the rest of the drive's copy, and the folders it goes by (`photo-folders:`) with it: a wipe (`clear`), a refused drive (`forgetDrive`) and Photos switched off (`putPhotos`) delete them in the transaction that says so, and `keepPhotoIndex` and `keepPhotoFolders` write only while the drive wasn't refused since it was opened and Photos is on. Never keep any of it in a file beside: everything the mirror does would have to be done a second time.
+- Its look at the backup record (`Backup.folders`) notes nothing: that another device started the record again is said once, to whoever checks it.
+- Nothing is done with a photo on the index's word: an action asks the vault for the row.
 
 ### Feed cursors
 

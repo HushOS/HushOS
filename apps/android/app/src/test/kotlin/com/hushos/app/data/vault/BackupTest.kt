@@ -400,6 +400,8 @@ class BackupTest {
         // As the tablet's core writes it over one it couldn't use twice.
         val unread = backupRecordRead(BackupRow.Served(at, null, null), BackupMark(at, reading().asked().record, true, emptyList(), at), tablet)
         store(unread.change(listOf(BackupChange.Start(tablet), BackupChange.Device("Tablet", listOf(BackupPlace(server.workspace, b))))).document!!)
+        // Photos looked at its folders first: that says nothing to anybody, and leaves it to be said.
+        assertEquals(setOf(b), vault.backup.folders())
         val check = vault.backup.check(listOf(BackupSpot(summer)))
         assertEquals("Tablet" to listOf<BackupDecision>(BackupDecision.Ask), check.restartedBy to check.decisions.values.toList())
         assertEquals(listOf(summer), reading().devices().single { it.id == phone }.to)

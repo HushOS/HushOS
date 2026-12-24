@@ -14,6 +14,7 @@ import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.signOutEnded
 import com.hushos.app.data.account.SessionUser
+import com.hushos.app.data.photos.photoKeeper
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.saveTags
@@ -111,6 +112,28 @@ class DriveViewModelTest {
         repeat(20) { main(); Thread.sleep(20) }
         val after = model.state.value
         assertEquals(emptyList<String>(), (after.recents + after.latest + after.folders.values.flatten()).map { it.name })
+    }
+
+    /*
+     * A start on a slow line, where the server had Photos switched on. Fails if the photos this phone kept wait for its answer
+     * about the drive.
+     */
+    @Test
+    fun aStartOpensTheKeptPhotosBeforeTheServerAnswers() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        com.hushos.app.data.drive.Mirror.shared(app).putPhotos(true, "photos-on:${server.userId}")
+        val let = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, asks -> if (!asks.startsWith("auth")) let.await(30, java.util.concurrent.TimeUnit.SECONDS) }
+        try {
+            model = DriveViewModel(app)
+            eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
+            model.loadRoot()
+            eventually("the photos are open") { model.currentVault?.photoKeeper?.index != null }
+        } finally {
+            let.countDown()
+            server.beforeAnswer = null
+        }
     }
 
     /*

@@ -553,6 +553,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private var sharesEnded: Set<ShareCopies.Place> = emptySet()
     /* Those of them the app has told of, and what it named: whatever else was open through that share closes without a second notice. */
     private var endedTold: Set<ShareCopies.Place> = emptySet()
+    internal val photos = com.hushos.app.ui.photos.PhotosHolder(viewModelScope)
     /* The person's own pictures opened last; they go with the vault or the drive, and when the app leaves the screen. */
     private val lastPictures = com.hushos.app.ui.viewers.LastPictures<androidx.compose.ui.graphics.ImageBitmap>()
     /* Out of sight, or short of memory: of the small pictures all but some screens' go too. */
@@ -575,6 +576,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 sharesEnded = emptySet()
                 endedTold = emptySet()
                 endQuestions = EndQuestions()
+                photos.leave(field)
                 lastPictures.clear()
                 _state.update { it.copy(adding = emptyList(), creating = emptyList(), ahead = emptyMap()) }
             }
@@ -1882,6 +1884,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (vault !== from) return
         saved?.let { (id, ws) -> _state.update { it.copy(rootId = id, ownWorkspace = ws) } }
         folders.complete(Unit)
+        // Photos as this phone kept them, whether the server answers or not.
+        if (saved != null) photos.follow(from)
         if (saved != null) load(from) { it.openRecentFromDevice() }
         recent.complete(Unit)
         if (vault !== from) return
@@ -1941,6 +1945,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* Builds the catalogue once, then redraws every list from it. */
     private suspend fun buildCatalogue() {
+        vault?.let(photos::follow)
         val ready = load { vault -> vault.buildCatalogue(); vault.catalogueState == CatalogueState.READY } ?: false
         // Behind the first screen, off the main thread: thousands of kept files take seconds. Without a connection it may have to
         // wait. It reads no list, so what it runs into isn't said here: a refused drive was said by `load`, in the list's place.
@@ -2029,6 +2034,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val touched = if (quiet) quietly { it.sync() } else load { it.sync() }
         if (touched != null) {
             if (vault === from) pendingUploads.pulled(asked)
+            if (vault === from) from?.let(photos::follow)
             // The feed answered: whatever the last request said, the server is reachable now.
             if (state.value.unreachable) _state.update { it.copy(unreachable = false) }
             servedAgain()
@@ -4226,7 +4232,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* The app's time on screen (MainActivity), and in which of them new words were asked for. */
-    internal val foreground = com.hushos.app.data.account.Foreground()
+    internal val foreground = com.hushos.app.data.account.Foreground().also { it.onLeave { photos.keepNow(vault) } }
     private var phraseMade: com.hushos.app.data.account.Foreground.Stay? = null
 
     /*

@@ -172,6 +172,8 @@ data class VersionView(
     val signer: Signer?,
     /* Whether the store holds the version's bytes: `missing` when the server found them gone. */
     val objectStatus: String?,
+    /* When it was begun, and when it was whole; absent from an older server. */
+    val createdMillis: Long?, val readyMillis: Long?,
     /* What it holds came through a link that lets people add files, and is still that. */
     val byLink: Boolean,
     /* Its envelope, nonce and signature (null before signatures): its row's, when it came with one. */
@@ -179,8 +181,8 @@ data class VersionView(
 ) {
     constructor(
         id: String, objectId: String, contentKeyEnvelope: String, status: String, contentSuite: UInt, chunkCount: Int, contentNonce: String, plaintextSize: String?,
-        signer: Signer? = null, signature: String? = null, objectStatus: String? = null, byLink: Boolean = false,
-    ) : this(id, objectId, status, contentSuite, chunkCount, plaintextSize, signer, objectStatus, byLink,
+        signer: Signer? = null, signature: String? = null, objectStatus: String? = null, createdAt: String? = null, readyAt: String? = null, byLink: Boolean = false,
+    ) : this(id, objectId, status, contentSuite, chunkCount, plaintextSize, signer, objectStatus, createdAt?.let(::millisOf), readyAt?.let(::millisOf), byLink,
         Sealed(SealedParts(contentKeyEnvelope = contentKeyEnvelope, contentNonce = contentNonce, contentSignature = signature)))
 
     /* Each throws RowUnread where the row is only kept and can't be read back. */
@@ -193,7 +195,8 @@ data class VersionView(
             json.rowId("id"), json.getString("objectId"), json.getString("contentKeyEnvelope"), json.getString("status"),
             json.getInt("contentSuite").toUInt(), json.getInt("chunkCount"), json.getString("contentNonce"),
             json.optString("plaintextSize").takeIf { !json.isNull("plaintextSize") },
-            Signer.from(json.optJSONObject("signer")), json.nullableString("signature"), json.nullableString("objectStatus"), json.optBoolean("byLink"),
+            Signer.from(json.optJSONObject("signer")), json.nullableString("signature"), json.nullableString("objectStatus"),
+            json.nullableString("createdAt"), json.nullableString("readyAt"), json.optBoolean("byLink"),
         )
     }
 }
@@ -557,6 +560,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
     fun storage(workspaceId: String): StorageBreakdown = get("/workspaces/$workspaceId/storage").let {
         StorageBreakdown(it.getString("trashBytes").toLong(), it.getInt("trashItems"), it.getString("supersededBytes").toLong(), it.getInt("supersededVersions"))
     }
+
+    /* Whether the server has Photos switched on. */
+    internal fun photosOn(): Boolean = get("/capabilities").optBoolean("photos")
 
     fun changes(workspaceId: String, since: Int, limit: Int = 500): ChangeFeed =
         ChangeFeed.from(JSONObject(changesBody(workspaceId, since.toLong(), limit)))

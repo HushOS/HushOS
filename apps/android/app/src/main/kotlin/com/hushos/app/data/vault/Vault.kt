@@ -121,6 +121,7 @@ import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.families.catchUpFamily
 import com.hushos.app.data.families.GuardDebt
 import com.hushos.app.data.families.pending
+import com.hushos.app.data.photos.closePhotos
 import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.Resumable
 import com.hushos.app.data.transfers.UploadFinish
@@ -242,6 +243,8 @@ data class Opened(
     val contentSize: Long? = null,
     /* In Recent: when it sorts there (`collapseRecents`), which a folder takes from the newest of what it stands in for. */
     val recentMillis: Long? = null,
+    /* Whether the current version carries a small picture, by its envelope. */
+    val hasPicture: Boolean = false,
 ) {
     /* Where its name sorts in the phone's language, made once for the row (NameOrder). */
     @Volatile internal var nameKey: com.hushos.app.data.drive.NameOrder.Key? = null
@@ -334,7 +337,9 @@ class Recents(items: List<Opened>, limit: Int, keep: (Opened) -> Boolean, parent
  * still describes the newer upload; the envelope is what the file is now.
  */
 /* Its place among names is worked out here, off the main thread, so a list or a search of thousands sorts as it is drawn. */
-internal fun openedRow(node: NodeView, metadata: NodeMetadata, key: ByteArray, alike: Alike? = null) = Opened(if (alike == null) node.light() else node.light(alike), metadata.lean(alike), sealedSize(node, key)).also(com.hushos.app.data.drive.NameOrder::place)
+internal fun openedRow(node: NodeView, metadata: NodeMetadata, key: ByteArray, alike: Alike? = null) = sealedVersion(node, key).let {
+    Opened(if (alike == null) node.light() else node.light(alike), metadata.lean(alike), it?.plaintextSize?.toLong(), hasPicture = (it?.thumbnailBytes ?: 0u) > 0u)
+}.also(com.hushos.app.data.drive.NameOrder::place)
 
 /* As the core opened it, with no map of its own for no attribute or one (a map to build in has room for more), and what many say alike once. */
 internal fun NodeMetadata.lean(alike: Alike?) = copy(mime = mime?.let { alike?.of(it) ?: it }, attributes = when (attributes.size) {
@@ -344,12 +349,14 @@ internal fun NodeMetadata.lean(alike: Alike?) = copy(mime = mime?.let { alike?.o
 })
 
 /* The current version's size from its own envelope, or null when it doesn't open with this key. */
-internal fun sealedSize(node: NodeView, key: ByteArray): Long? {
+internal fun sealedSize(node: NodeView, key: ByteArray): Long? = sealedVersion(node, key)?.plaintextSize?.toLong()
+
+private fun sealedVersion(node: NodeView, key: ByteArray): ContentKey? {
     val version = node.currentVersion ?: return null
     if (node.isFolder) return null
     return runCatching {
         versionOpen(VersionContext(node.workspaceId, node.id, version.id, version.objectId), version.contentSuite, key,
-            base64urlDecode(version.contentKeyEnvelope), version.plaintextSize?.toULongOrNull()).plaintextSize.toLong()
+            base64urlDecode(version.contentKeyEnvelope), version.plaintextSize?.toULongOrNull())
     }.getOrNull()
 }
 
@@ -468,6 +475,23 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* Family folders let go of whose sealed rows or small pictures couldn't be deleted yet (`rowsGone`). Under `familyCopiesLock`. */
     internal val rowsOwed = HashSet<String>()
     @Volatile internal var catalogueState: CatalogueState = CatalogueState.IDLE
+        set(value) {
+            val was = field
+            field = value
+            // What changed while it couldn't be asked is known to nobody.
+            if (value == CatalogueState.READY && was != value) photos.news.everything()
+        }
+    /* How often the drive had been refused (`Mirror.refusals`) when the catalogue was built: another number since, and it is of a drive that is gone. */
+    @Volatile internal var catalogueUnder = -1
+    /* The catalogue holds the whole drive as of its cursor: not one built from a mirror cut off mid-refill. */
+    @Volatile internal var catalogueWhole = false
+        set(value) {
+            val was = field
+            field = value
+            if (value && !was) photos.news.everything()
+        }
+    /* What this vault holds for Photos (data/photos). */
+    internal val photos = com.hushos.app.data.photos.PhotosHere()
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
     internal var rotationPartBytes = ROTATION_REQUEST_BYTES
     /*
@@ -947,7 +971,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* Whether nothing is left on disk of a drive the server refused, tried again here when the disk failed. */
-    private fun refusedCopyGone(): Boolean {
+    internal fun refusedCopyGone(): Boolean {
         val (workspaceId, because, heard) = refusedCopy ?: return true
         // Another vault of this app took it since: what is there is a newer copy.
         if (mirror.forgets != heard) return true.also { refusedCopy = null }
@@ -1014,6 +1038,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 }
             }
         }
+        photos.news.everything()
         // Refused again with nothing of it left here (each sync asks): nobody has anything to let go of.
         if (!held && items.isEmpty()) return
         FilesRoots.foldersChanged(context, folders, top)
@@ -3303,7 +3328,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         eachStep(allHeld.map { { it.drop() } } + listOf(
             { latestSettings.set(null) }, { sentAsked.clear() }, { sentProven.clear() }, { nodes.shut() }, { rotatedKeys.clear() },
             { ownIdentities.shut() }, { areaLedger.clear() }, { areaIndexes.clear() }, { catalogueDevice = null; catalogueRecent = null },
-            { memory.letGo() }, { api.calls.end() },
+            { closePhotos() }, { memory.letGo() }, { api.calls.end() },
         ))
     }
 

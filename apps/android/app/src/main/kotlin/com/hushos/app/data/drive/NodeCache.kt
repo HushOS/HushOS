@@ -44,9 +44,10 @@ class NodeCache(private val ownWorkspace: () -> String?) {
         return at
     }
 
-    /* What is held of this node in this workspace as `now` makes it, in one step; nothing of it once it has neither key nor row. */
-    private fun change(workspaceId: String, nodeId: String, now: (key: ByteArray?, row: Opened?) -> Pair<ByteArray?, Opened?>) {
+    /* What is held of this node in this workspace as `now` makes it, in one step; nothing of it once it has neither key nor row. The row there was. */
+    private fun change(workspaceId: String, nodeId: String, now: (key: ByteArray?, row: Opened?) -> Pair<ByteArray?, Opened?>): Opened? {
         val ws = canonical(workspaceId)
+        var was: Opened? = null
         held.compute(nodeId) { _, first ->
             var mine: Held? = null
             var others: Held? = null
@@ -55,9 +56,11 @@ class NodeCache(private val ownWorkspace: () -> String?) {
                 if (at.workspaceId == ws) mine = at else others = Held(at.workspaceId, at.key, at.row, others)
                 at = at.more
             }
+            was = mine?.row
             val (key, row) = now(mine?.key, mine?.row)
             if (key == null && row == null) others else Held(ws, key, row, others)
         }
+        return was
     }
 
     /*
@@ -83,12 +86,19 @@ class NodeCache(private val ownWorkspace: () -> String?) {
      * through them: a folder shows that they are there, and a kept copy of one stays.
      */
     private val unread = ConcurrentHashMap<String, NodeView>()
+    /* Hears of each of this account's own rows that came or was dropped: what was there, what is, and whether the server says it is gone. */
+    @Volatile internal var onOwnRow: ((id: String, was: Opened?, now: Opened?, gone: Boolean) -> Unit)? = null
+    private fun tell(workspaceId: String, id: String, was: Opened?, now: Opened?, gone: Boolean = false) {
+        val hear = onOwnRow ?: return
+        if (ownWorkspace()?.let(::canonical) == canonical(workspaceId)) hear(id, was, now, gone)
+    }
 
     fun unread(workspaceId: String, nodeId: String): NodeView? { open(); return unread[entry(workspaceId, nodeId)] }
 
     fun putUnread(node: NodeView) = kept {
         unread[entry(node.workspaceId, node.id)] = node.light()
         gone[node.id]?.remove(canonical(node.workspaceId))
+        tell(node.workspaceId, node.id, null, null)
     }
 
     fun unreadIn(workspaceId: String): List<NodeView> = canonical(workspaceId).let { ws -> open(); unread.filterKeys { it.startsWith("$ws|") }.values.toList() }
@@ -172,24 +182,25 @@ class NodeCache(private val ownWorkspace: () -> String?) {
     fun put(row: Opened, key: ByteArray, viaLedger: Boolean = false) = kept {
         putKey(row.node.workspaceId, row.id, key)
         if (viaLedger) ledgerOpened.add(entry(row.node.workspaceId, row.id)) else ledgerOpened.remove(entry(row.node.workspaceId, row.id))
-        change(row.node.workspaceId, row.id) { mine, _ -> mine to row }
+        val was = change(row.node.workspaceId, row.id) { mine, _ -> mine to row }
         unread.remove(entry(row.node.workspaceId, row.id))
         gone[row.id]?.remove(canonical(row.node.workspaceId))
+        tell(row.node.workspaceId, row.id, was, row)
     }
 
     /* The same row held another way, its key and where it came from as they are; not once another took its place. */
-    fun replace(was: Opened, now: Opened) = kept { change(was.node.workspaceId, was.id) { key, row -> key to if (row === was) now else row } }
+    fun replace(was: Opened, now: Opened) { kept { change(was.node.workspaceId, was.id) { key, row -> key to if (row === was) now else row } } }
 
     /* Drops the row to be read again (its key stays, for children still wrapped under it). */
     fun forget(workspaceId: String, nodeId: String) {
-        change(workspaceId, nodeId) { key, _ -> key to null }
+        change(workspaceId, nodeId) { key, _ -> key to null }?.let { tell(workspaceId, nodeId, it, null) }
     }
 
     /* Drops the row because the server said it is gone: `gone` answers for it until it comes back. */
     fun remove(workspaceId: String, nodeId: String) {
         gone.getOrPut(nodeId) { ConcurrentHashMap.newKeySet() }.add(canonical(workspaceId))
         unread.remove(entry(workspaceId, nodeId))
-        forget(workspaceId, nodeId)
+        tell(workspaceId, nodeId, change(workspaceId, nodeId) { key, _ -> key to null }, null, gone = true)
     }
 
     /* The server has it again, or still: no row of it is held, and it isn't gone. */
