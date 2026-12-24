@@ -1359,14 +1359,15 @@ object TransferQueue {
  * A vault for a job, with the drive's tree at the server's head, so a folder or file is found without the app. The app's own
  * while the app is open (LiveVaults), brought up to date first as before a write of the app's (what that files is owed to the
  * screens): a phone's heap has no room for one more copy of a large drive. One of the job's own where the app isn't open or its
- * tree can't be brought up to date now, since a job never goes by a tree that may be behind. A family's job always has one of its
+ * tree can't be brought up to date now, a row of it still to be read (`rowsMissed`) included, since a job never goes by a tree
+ * that may be behind. A family's job always has one of its
  * own, for its own check of the family (Vault.jobFamilies), and without the drive's tree: it finds everything in the family's folder.
  */
 private fun jobVault(context: Context, family: Boolean): Vault? {
     if (family) return Vault.fromShared(context)?.also { runCatching { it.loadWorkspace() } }
     val open = Shared.session(context)?.let(LiveVaults::of)
     if (open != null) {
-        val atHead = runCatching { open.requireAtHead(); open.pullForWrite() != null && open.catalogueState == CatalogueState.READY }.getOrDefault(false)
+        val atHead = runCatching { open.requireAtHead(); open.pullForWrite() != null && open.catalogueState == CatalogueState.READY && open.rowsMissed.isEmpty() }.getOrDefault(false)
         // Its session ended meanwhile: it refuses everything, and the job ends by it, as by one of its own. None afresh for a session that is over.
         if (atHead || open.closed) return open
     }
