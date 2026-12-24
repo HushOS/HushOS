@@ -13,6 +13,16 @@ import HushOSCore
 /* What a file's bytes say of themselves. By another name here, where PhotoDetails is the words of Info's screen. */
 public typealias PhotoSaid = HushOSCore.PhotoDetails
 
+extension PhotoSaid {
+    /* The same, said of one half of a Live Photo. */
+    func `as`(_ half: PhotoHalf?) -> PhotoSaid {
+        guard let half else { return self }
+        var said = self
+        said.pair = half.said
+        return said
+    }
+}
+
 /* The bytes sent weren't those read for the value: the upload is begun again, and its value says "not known". */
 struct SourceChanged: Error {}
 

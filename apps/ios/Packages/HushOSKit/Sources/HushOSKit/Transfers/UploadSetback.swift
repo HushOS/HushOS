@@ -67,6 +67,33 @@ public struct FolderGone: WordedError, Equatable {
     public static let words = "Its folder is gone. Retry saves it in Files."
     public init() {}
     public var errorDescription: String? { Self.words }
+
+    /*
+     * Where they go instead: My files (`root`), as new files, whatever they were to replace being gone with the folder.
+     * `goals`: one upload, or a Live Photo's picture and its video, which keep one name.
+     */
+    public static func inFiles(_ goals: [UploadGoal], root: String, among taken: [String]) -> [UploadGoal] {
+        guard let first = goals.first else { return [] }
+        let name = UploadNames.freeName(first.name, live: goals.count > 1, among: taken)
+        return zip(goals, UploadNames.both(name, goals.count > 1)).map { _, name in UploadGoal(folderId: root, name: name) }
+    }
+}
+
+/* Where an upload goes and what it is there: a new file, or a new version of the file it replaces. */
+public struct UploadGoal: Sendable, Equatable {
+    public var folderId: String?
+    public var family: FamilyUpload.Family?
+    public var name: String
+    public var replacingId: String?
+    public var replacingVersionId: String?
+
+    public init(folderId: String?, family: FamilyUpload.Family? = nil, name: String, replacingId: String? = nil, replacingVersionId: String? = nil) {
+        self.folderId = folderId
+        self.family = family
+        self.name = name
+        self.replacingId = replacingId
+        self.replacingVersionId = replacingVersionId
+    }
 }
 
 extension Vault {

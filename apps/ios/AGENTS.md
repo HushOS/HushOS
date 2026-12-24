@@ -238,6 +238,9 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 ### Files
 
 - The tree, with search, tag filters and a floating add button.
+- A photo out of the picker comes as a file under its own name (`PickedPhoto`, Uploads.swift), a Live Photo's video beside it (`StagedFile.video`): the item's types don't say it is one, only asking for a `PHLivePhoto` does. Never load it as `Data`, and never name it.
+- A Live Photo's two uploads are one (`LivePhoto` and `PhotoHalf`, HushOSKit; `Record.half` in the queue): one name, one question, queued in one save, live only as `LivePhoto.mayFinish` says, and cancelled, removed and retried together. Whatever is new in the queue asks `otherHalf(of:)`. Into somebody's shared folder, which the queue doesn't serve, `LivePhoto.send` keeps the same order; one that fails there keeps its row, and the rest of the pick goes on. Only an error `LivePhoto.isLost` names leaves the video behind, counted in `leftVideo`: no status alone is one, and a new error isn't until it says that the video itself is the reason.
+- Take photo keeps the camera's own details in the JPEG (`CameraPhoto`), never a place. Names made here use the phone's own time zone (`DatedName`).
 - Scan document is VisionKit's document camera. Its pages are made into one PDF on the phone by `ScannedPDF` in `Uploads.swift`.
 - Select mode with copy, cut, move and trash for many.
 - A paste bar while the clipboard holds items.

@@ -105,7 +105,7 @@ pub fn copy_names(names: Vec<String>, taken: Vec<String>) -> Vec<String> {
 /// "name (3).ext", and so on. For more than one, [`FreeNames`] goes through what is taken once.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn next_name(name: String, taken: Vec<String>) -> String {
-    Names::of(taken).next(&name)
+    Names::of(taken).next(&name, None)
 }
 
 struct Names {
@@ -117,13 +117,16 @@ impl Names {
     fn of(taken: Vec<String>) -> Self {
         Self { held: keys(taken), reached: HashMap::new() }
     }
-    fn next(&mut self, name: &str) -> String {
+    /* `other`: another ending that is to be free with the same number, and is taken with it. */
+    fn next(&mut self, name: &str, other: Option<&str>) -> String {
         let (base, ending) = split_name(name);
-        let from = self.reached.entry(name_key(name)).or_default();
-        *from = free(base, &[ending], &self.held, &NEXT, *from);
-        let given = marked(base, &NEXT, *from, room_for([ending].into_iter())) + ending;
-        self.held.insert(name_key(&given));
-        given
+        let endings: Vec<&str> = std::iter::once(ending).chain(other).collect();
+        let from =
+            self.reached.entry(format!("{}/{}", name_key(name), other.unwrap_or_default())).or_default();
+        *from = free(base, &endings, &self.held, &NEXT, *from);
+        let stem = marked(base, &NEXT, *from, room_for(endings.iter().copied()));
+        self.held.extend(endings.iter().map(|ending| name_key(&format!("{stem}{ending}"))));
+        stem + ending
     }
 }
 
@@ -152,7 +155,11 @@ impl FreeNames {
     }
     /// The name this one goes under, as [`next_name`] says it; it is taken from now on.
     pub fn next(&self, name: String) -> String {
-        self.names().next(&name)
+        self.names().next(&name, None)
+    }
+    /// The same, free with this ending in its own's place as well: a Live Photo's picture and its video.
+    pub fn next_with(&self, name: String, ending: &str) -> String {
+        self.names().next(&name, Some(ending))
     }
     /// These are taken too.
     pub fn hold(&self, names: Vec<String>) {
