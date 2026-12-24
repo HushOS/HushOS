@@ -29,6 +29,7 @@ import { ownStorage, poolName, storageFigures } from './pool';
 import { pgCode } from './readiness';
 import { keyedHash } from './hash-key';
 import {
+    driveUploads,
     folderRegistrations,
     notificationRegistrations,
     personalWorkspaces,
@@ -1344,6 +1345,7 @@ async function deleteAccountRow(tx: Tx, user: { id: string; normalizedEmail: str
         .delete(accountEnrollments)
         .where(eq(accountEnrollments.normalizedEmail, user.normalizedEmail));
     await forgetInviter(tx, user.id);
+    await forgetUploader(tx, user.id);
     await tx.delete(users).where(eq(users.id, user.id));
 }
 
@@ -1373,6 +1375,21 @@ async function forgetInviter(tx: Tx, userId: string) {
         .update(accountIntents)
         .set({ referralCode: null })
         .where(sql`lower(${accountIntents.referralCode}) = ${invite.code}`);
+}
+
+/*
+ * What this account sent into other people's drives stays there, and the record of the upload stays
+ * as long as the file: it names nobody from here on. Neither column is a foreign key, so nothing
+ * clears them by itself. An editing session goes whole, as the table asks: it was this account's
+ * alone, so no later save can amend what it saved.
+ */
+async function forgetUploader(tx: Tx, userId: string) {
+    await tx.update(driveUploads).set({ begunBy: null }).where(eq(driveUploads.begunBy, userId));
+    await tx
+        .update(driveUploads)
+        .set({ editSessionId: null, editedBy: null, amendsVersionId: null })
+        // The session named too: the index on saves from an editor holds only those.
+        .where(and(isNotNull(driveUploads.editSessionId), eq(driveUploads.editedBy, userId)));
 }
 
 export async function getAccountSetup(userId: string) {
