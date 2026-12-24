@@ -141,7 +141,10 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
     fun family(space: String): String? = mirror.photosRead { said(it, "family ${space.lowercase()}") }
     fun keepFamily(space: String, group: String) { if (family(space) != group) mirror.photoRows { say(it, "family ${space.lowercase()}", group) } }
 
-    /* What reading a file from HushOS found its contents to be, where its record doesn't say: read once, not at every look. */
+    /*
+     * What this version of a file holds, where its record doesn't say: this phone sent those bytes, or read them from HushOS, once
+     * and not at every look. A file that was changed since has another version, of which this says nothing.
+     */
     fun read(versionId: String): String? = mirror.photosRead { db ->
         db.rawQuery("SELECT print FROM photos_read WHERE version_id = ?", arrayOf(versionId)).use { if (it.moveToFirst()) it.getString(0) else null }
     }

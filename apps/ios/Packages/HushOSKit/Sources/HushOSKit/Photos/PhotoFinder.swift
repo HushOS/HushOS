@@ -225,6 +225,7 @@ public actor PhotoFinder {
     /* The copy that was found stands for the photo from now on. What the month's question found meanwhile is in the row as it is now. */
     private func keep(_ look: Look, _ copy: PhotoCopy, _ compared: PhotoCompared, _ era: String, deleted: Bool) throws -> PhotoFound {
         try mirror.changePhoto(look.photo, at: place, era: era, gate: list.gate) { row in inHushOS(compared, asRead: true, row, copy, deleted: deleted) }
+        try holds(copy, look.reading.fingerprint)
         return .settled(look.photo)
     }
 
@@ -271,6 +272,15 @@ public actor PhotoFinder {
      */
     public func landed(_ going: PhotoGoing, as copy: PhotoCopy, asRead: Bool) throws {
         try mirror.changePhoto(going.photo, at: place, era: going.era, gate: list.gate) { row in inHushOS(going.compared, asRead: asRead, row, copy) }
+        if asRead { try holds(copy, going.fingerprint) }
+    }
+
+    /*
+     * What this very version holds, for the day its record no longer says so to this account (a new account key): or every later
+     * photo of the same size would have it fetched. Not taken from the photo's row, which goes on to what the phone reads later.
+     */
+    private func holds(_ copy: PhotoCopy, _ fingerprint: String) throws {
+        try mirror.putPhotoRead(copy.versionId, list.keyed(fingerprint), gate: list.gate)
     }
 
     /*

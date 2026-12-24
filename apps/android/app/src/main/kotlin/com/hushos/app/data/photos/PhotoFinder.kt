@@ -204,6 +204,7 @@ class PhotoFinder internal constructor(
     /* The copy that was found stands for the photo from now on. What the month's question found meanwhile is in the row as it is now. */
     private fun keep(look: Look, copy: Copy, compared: PhotoCompared, era: String, deleted: Boolean): PhotoFound {
         list.change(place, look.photo, era) { row -> inHushOS(compared, true, row, copy, deleted) }
+        holds(copy, look.reading.fingerprint)
         return PhotoFound.Settled(look.photo)
     }
 
@@ -234,7 +235,14 @@ class PhotoFinder internal constructor(
      */
     fun landed(goes: PhotoFound.Goes, copy: Copy, asRead: Boolean) {
         list.change(place, goes.photo, goes.era) { row -> inHushOS(goes.compared, asRead, row, copy) }
+        if (asRead) holds(copy, goes.fingerprint)
     }
+
+    /*
+     * What this very version holds, for the day its record no longer says so to this account (a new account key): or every later
+     * photo of the same size would have it fetched. Not taken from the photo's row, which goes on to what the phone reads later.
+     */
+    private fun holds(copy: Copy, fingerprint: String) = list.keepRead(copy.versionId, list.keyed(fingerprint))
 
     /*
      * The month's question: whether what this phone sent is still there. At most `most` photos, those asked about longest ago
