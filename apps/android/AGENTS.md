@@ -784,7 +784,9 @@ Design: `docs/identity-pq-design.md`.
 - `OpenedIdentities` (in `OwnIdentity.kt`) keeps the opened identity and the history for `Vault`.
     - Opened under its lock; `forget` waits for an open under way.
     - A history read is kept only while the identity it was read beside is still the one in use.
-    - `OpenedIdentitiesTest` holds the fake server's reply to prove both.
+    - What didn't open (`unopened`) is written under the lock for the identity in use, and forgotten with it.
+    - `OpenedIdentitiesTest` holds the fake server's reply to prove each.
+- Once a replacement landed, `Vault.replaceSharingKeys` doesn't fail for want of an answer: it says some shares wait, and the next open finishes it.
 - Trust loads overlap, handled in `Integrity.kt`:
     - The view model's `refreshTrust` (each call follows a change) keeps only the latest one begun (`TrustLoads`).
     - The provider's `trustFor` (asked from many threads per listing) shares one load (`SharedLoad`).

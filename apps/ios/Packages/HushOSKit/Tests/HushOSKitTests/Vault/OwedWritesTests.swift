@@ -712,6 +712,9 @@ extension OnFakeDrive {
         }
         #expect(words(.person("Maya"), CatchingUp()).hasPrefix("Maya can’t open “Trip” any more"))
         for reason in [RotationError.stuck, .blocked, .outdated] { #expect(!words(.link, reason).contains("tries again")) }
+        // A part of the account that stays shut: another try won't bring it.
+        #expect(words(.link, RotationError.unopened)
+            == "The link to “Trip” is turned off, but its keys haven’t changed yet. Part of your account couldn’t be opened. If this stays, contact support.")
         // Not written down on this phone: that stays said, whatever else waits.
         for name in ["Trip", nil] {
             #expect(KeysStillToChange(stopped: .link, item: "a", name: name, reason: RotationError.outdated, kept: false).localizedDescription.contains("couldn’t be saved"))

@@ -827,6 +827,8 @@ See `docs/identity-pq-design.md`.
     - `forgetIdentity` raises `identityGeneration`; `forgetSigners` raises `signersGeneration`.
     - `identityKeys`, `allIdentities` and `signers` keep what they read only if the generation they began under is still current; otherwise they read again.
     - Any cache built from the identity across an `await` needs the same check.
+    - So does what didn't open (`unopenedIdentities`): it is forgotten with its identity.
+- Once a replacement landed, `Vault.replaceSharingKeys` doesn't fail over what comes after it: `RotationOutcome.unfinished`, and `ResealPending` finishes it.
 - Report operators and rotation grantees use the served-identity shape (`ServedIdentity`, `ReportOperator.keys`). The core decides which operator KEM key counts.
 
 ### Signing writes

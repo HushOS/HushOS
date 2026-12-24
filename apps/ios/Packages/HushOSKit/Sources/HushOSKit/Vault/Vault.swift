@@ -139,6 +139,8 @@ public actor Vault {
     /* The identity in use, and the earlier ones (newest first) that shares sealed before a succession still need; see Vault+Identity. */
     var identity: IdentityKeys?
     var earlierIdentities: [IdentityKeys]?
+    /* What the last answer held of them that didn't open: the same again in the next one is there to stay. */
+    var unopenedIdentities: [IdentityEnvelope] = []
     /* The envelope `identity` was opened from, as served: what a later serving is compared with (see signingSeed). */
     var identityEnvelope: IdentityEnvelope?
     /* When the identity in use was last compared with the one the server serves (see signingSeed). */
@@ -912,6 +914,7 @@ public actor Vault {
         identity = nil
         identityEnvelope = nil
         earlierIdentities = nil
+        unopenedIdentities = []
         forgetSigners()
     }
 
