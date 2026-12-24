@@ -91,6 +91,7 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
 | `data/drive/KeptReadable.kt`                               | What an earlier HushOS kept readable: opening it by its entry, and sealing it                         |
 | `data/photos/PhotoFinder.kt`, `data/photos/PhotoList.kt`   | Which photos still have to go up, and this phone's list of what it sent; nothing calls it yet         |
 | `data/vault/BackupUploads.kt`                              | Photos sent in batches, held to who may open the folder; nothing calls it yet                         |
+| `data/photos/PickedFolder.kt`                              | The photos in a folder picked with Android’s own picker, without a permission; nothing calls it yet   |
 | `data/drive/FamilyKeeps.kt`                                | Keep on this phone for family folders: the job, and what a folder's feed says of a kept copy          |
 | `data/drive/KeptRemovals.kt`                               | What must leave the phone of a family's kept copies, on disk until it has                             |
 | `data/drive/Links.kt`                                      | Owner link views, `PublicApi` without a cookie, `LinkVault` for a visitor, `Reports`                  |
@@ -593,7 +594,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - a refill lets go of a row the whole feed no longer names, unless that row changed after where the feed stands: it is kept, and judged again at each pull's end until the feed is past it (`ahead`);
     - rows the disk wouldn't delete are owed (`rowsOwed`): the record that names their folder stays until `rowsGone` says none is left, so the next check tries again;
     - search leaves an indexed folder's cached listings out (`searchableRows`' `indexed`), and `FamiliesModel.rejudge` judges Recent's rows and Search's hits (`showing`) again too;
-    - photo backup (`PhotoFinder.thereNow`) asks for more: this vault's own ledger has the folder open (`acceptedCheck` is shared by every vault of the session, the keys aren't), and every row the feed has at its head is told, those in a folder the feed never named among them (`areaHeld`). What doesn't open is never left out in silence: a photo of about its length isn't sent (`PhotoFound.MayBeThere`);
+    - photo backup (`PhotoFinder.thereNow`) asks for more: this vault's own ledger has the folder open (`acceptedCheck` is shared by every vault of the session, the keys aren't), and every row the feed has at its head is told, those in a folder the feed never named among them (`areaHeld`). What doesn't open is never left out in silence: a photo of about its length isn't sent (`PhotoFound.MayBeThere`); nor is a file read to compare it unless `mayRead` says so (the rule for uploads, the core's `backupHeld`): that photo is `PhotoFound.Compares`, neither backed up nor waiting to go up;
     - only the openable folders of families accepted now, or still shown after no answer (`FamiliesModel.indexable`);
     - an index stands only while its folder's invalidation count is the one it was built under (a removal, fork or refusal moves it) and the session is open;
     - Recent collapses own and family rows together (`catalogueRecents(families = true)`); the Files app's Recent stays personal;

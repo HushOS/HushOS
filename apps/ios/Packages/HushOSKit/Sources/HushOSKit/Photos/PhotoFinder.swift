@@ -11,6 +11,11 @@ public enum PhotoFound: Sendable, Equatable {
     /* Nothing could be decided: it changed while it was read, or HushOS didn't answer. The next look asks again. */
     case waits(PhotoRef)
     /*
+     * HushOS has a file of its size whose contents aren't known yet, and this look didn't read it: the network is to be spared,
+     * the battery is low, or it had read enough. It is neither backed up nor about to go up.
+     */
+    case compares(PhotoRef)
+    /*
      * It would go up, but HushOS has a file that doesn't open on this phone and may be this very photo. Not sent for as long as
      * that lasts, which may be for good: a screen has to say so.
      */
@@ -52,11 +57,15 @@ public struct PhotoPlaceClosed: Error {}
  * Asked right before a batch is sent, and `landed` as each of its files is in HushOS. Between the two the phone may stop: then
  * the list knows nothing of the file, and the next look finds it by its fingerprint and asks the server for it, so it isn't
  * sent a second time. That is why the tree is brought up to date each time.
+ *
+ * `mayRead`: whether files may be read from HushOS now to compare them, by the rule for uploads (`backupHeld`). Asked before
+ * each piece.
  */
 public actor PhotoFinder {
     private let vault: Vault
     private let library: any PhotoLibrary
     private let place: PhotoTarget
+    private let mayRead: @Sendable () -> Bool
     private let now: @Sendable () -> Date
     private let list: PhotoList
     private var mirror: Mirror { list.mirror }
@@ -82,11 +91,45 @@ public actor PhotoFinder {
     }
     /* HushOS couldn't be asked now. */
     private struct NoAnswer: Error {}
+    /* A file that may not be read from HushOS now, or not in this look any more. */
+    private struct Unread: Error {}
 
-    init(_ vault: Vault, _ library: any PhotoLibrary, _ place: PhotoTarget, key: Data? = nil, families: FamilySync? = nil, now: @escaping @Sendable () -> Date = { Date() }) async throws {
+    /*
+     * What one look asks HushOS, and what it reads from there to compare it. The server is asked about `files` a question at a
+     * time, as they come up: about one at a time they would use up what it answers in a minute, and about all of them when only a
+     * few are read, too. Once a question went unanswered it is asked nothing more: a photo that waits for one answer has left out
+     * what else could be compared with it, so an answer that came later in the same look would send it.
+     */
+    private struct Reads {
+        var said: [PhotoCopy: CopySaid] = [:]
+        /* What the files read in this look hold, by version; `none` for one that can't be read. */
+        var prints: [String: String] = [:]
+        var bytes: UInt64 = 0
+        var files: [PhotoCopy] = []
+        var next = 0
+        var unanswered = false
+    }
+
+    private func ask(_ copies: Set<PhotoCopy>, _ reads: inout Reads) async throws {
+        if reads.unanswered || copies.isEmpty { return }
+        reads.said.merge(try await answers(copies)) { $1 }
+        reads.unanswered = copies.contains { reads.said[$0] == nil }
+    }
+
+    private func word(on copy: PhotoCopy, _ reads: inout Reads) async throws -> CopySaid? {
+        while reads.said[copy] == nil, !reads.unanswered, reads.next < reads.files.count {
+            let asked = reads.files[reads.next...].prefix(200)
+            reads.next += asked.count
+            try await ask(Set(asked), &reads)
+        }
+        return reads.said[copy]
+    }
+
+    init(_ vault: Vault, _ library: any PhotoLibrary, _ place: PhotoTarget, key: Data? = nil, families: FamilySync? = nil, mayRead: @escaping @Sendable () -> Bool, now: @escaping @Sendable () -> Date = { Date() }) async throws {
         self.vault = vault
         self.library = library
         self.place = place
+        self.mayRead = mayRead
         self.now = now
         given = families
         // Its own connection to the vault's store: over one, a write here would land inside whatever the vault was writing then.
@@ -159,18 +202,30 @@ public actor PhotoFinder {
             // Its record doesn't say what its bytes are: compared by reading it once, if one of the same exact size comes up.
             else if let size = file.size { silent[size, default: []].append(file) } else { shut.append(file.node) }
         }
-        // All of them asked about at once, and each answer used to the end: one at a time they would use up what the server answers
-        // in a minute, and the photo would never get to the last.
-        let alike = try Set(read.map(\.2.size)).flatMap { silent[$0] ?? [] }.compactMap(\.photoCopy).filter { try mirror.photoRead($0.versionId) == nil }
-        var said = try await answers(Set(alike))
+        // A photo that wouldn't go up whatever HushOS has needs nothing looked up. Nor does one that is there by a file's own word.
+        let open = read.filter { photoCompare(listed: $0.1?.sent, read: $0.2.read, matched: true).step == .ask }
+        var reads = Reads()
+        try await ask(Set(open.flatMap { known[$0.2.read.fingerprint] ?? [] }), &reads)
+        let ofKnown = reads.said
+        let undecided = open.filter { !Self.decided(known[$0.2.read.fingerprint] ?? [], ofKnown) }
+        let compared = Dictionary(undecided.map { ($0.0, silent[$0.2.size] ?? []) }) { first, _ in first }
+        // By length, and not by photo: a thousand raw photos of one length would name a thousand files each.
+        var lengths: Set<UInt64> = []
+        reads.files = undecided.map(\.2.size).filter { lengths.insert($0).inserted }.flatMap { (silent[$0] ?? []).compactMap(\.photoCopy) }
         var looks: [Look] = []
         var asks: Set<PhotoCopy> = []
         for (photo, listed, reading) in read {
             var copies = known[reading.read.fingerprint] ?? []
             do {
-                for file in silent[reading.size] ?? [] { if let copy = try await sameBytes(file, reading, said) { copies.append(copy) } }
+                for file in compared[photo] ?? [] {
+                    if Self.decided(copies, reads.said) { break }
+                    if let copy = try await sameBytes(file, reading, &reads) { copies.append(copy) }
+                }
             } catch is NoAnswer {
                 found[photo] = .waits(photo)
+                continue
+            } catch is Unread {
+                found[photo] = .compares(photo)
                 continue
             }
             let look = Look(photo: photo, listed: listed, reading: reading, copies: copies)
@@ -180,7 +235,8 @@ public actor PhotoFinder {
         }
         // What is lost of an earlier picture of a photo may be back, too: out of the Trash, or from another phone.
         let owed = Dictionary(uniqueKeysWithValues: try mirror.photosOwed(at: place).map { ($0, known[$0] ?? []) })
-        said.merge(try await answers(asks.union(owed.values.joined()).subtracting(said.keys))) { $1 }
+        try await ask(asks.union(owed.values.joined()).subtracting(reads.said.keys), &reads)
+        let said = reads.said
         let back = owed.filter { $1.contains { said[$0]?.placed == true && said[$0]?.state == "there" } }
         if !back.isEmpty { try mirror.photosBack(Set(back.keys), at: place, gate: list.gate) }
         var going: [Look] = []
@@ -193,6 +249,15 @@ public actor PhotoFinder {
         guard !going.isEmpty, !shut.isEmpty else { return }
         for (look, mayBe) in zip(going, photosMayBe(photos: going.map(\.reading.size), shut: Array(Set(shut.map(Self.length))))) where mayBe {
             found[look.photo] = .mayBeThere(look.photo)
+        }
+    }
+
+    /* Whether these copies settle the photo without another being looked at: one is there, or nobody could say. */
+    private static func decided(_ copies: [PhotoCopy], _ said: [PhotoCopy: CopySaid]) -> Bool {
+        guard !copies.isEmpty else { return false }
+        switch photoAnswered(asked: UInt32(copies.count), said: copies.compactMap { said[$0] }) {
+        case .kept, .wait: return true
+        case .deleted, .send: return false
         }
     }
 
@@ -351,6 +416,7 @@ public actor PhotoFinder {
                 size += UInt64(piece.count)
             }
         }
+        var taken: UInt64 { lock.withLock { size } }
         func end() -> (String, UInt64) { lock.withLock { (base64urlEncode(bytes: Data(hash.finalize())), size) } }
     }
 
@@ -372,24 +438,34 @@ public actor PhotoFinder {
      * The file, if its bytes are the photo's: read from HushOS once, and what they are is kept. One in the Trash too, or a photo
      * she threw away would come back. NoAnswer where that can't be told now.
      */
-    private func sameBytes(_ file: Opened, _ reading: Reading, _ said: [PhotoCopy: CopySaid]) async throws -> PhotoCopy? {
+    private func sameBytes(_ file: Opened, _ reading: Reading, _ reads: inout Reads) async throws -> PhotoCopy? {
         guard let copy = file.photoCopy else { return nil }
-        if let print = try mirror.photoRead(copy.versionId) { return print == reading.read.fingerprint ? copy : nil }
+        if let print = reads.prints[copy.versionId] { return print == reading.read.fingerprint ? copy : nil }
+        guard mayRead(), photoReadFits(already: reads.bytes, size: reading.size) else { throw Unread() }
         // Only one that would count is worth fetching.
-        guard let word = said[copy] else { throw NoAnswer() }
-        guard word.placed, ["there", "trashed"].contains(word.state), let print = try await fetched(file, copy) else { return nil }
+        guard let word = try await word(on: copy, &reads) else { throw NoAnswer() }
+        guard word.placed, ["there", "trashed"].contains(word.state) else { return nil }
+        let print = try await fetched(file, copy, &reads)
+        reads.prints[copy.versionId] = print
         return print == reading.read.fingerprint ? copy : nil
     }
 
-    /* Nil for one HushOS hasn't got whole: the photo goes up, for a copy nobody can read is none. */
-    private func fetched(_ file: Opened, _ copy: PhotoCopy) async throws -> String? {
+    /* `none` for one HushOS hasn't got whole: the photo goes up, for a copy nobody can read is none. */
+    private func fetched(_ file: Opened, _ copy: PhotoCopy, _ reads: inout Reads) async throws -> String {
         let hashing = Hashing()
-        do { try await vault.readThrough(file, versionId: copy.versionId) { try hashing.take($0) } } catch {
+        defer { reads.bytes += hashing.taken }
+        // The phone may leave its Wi-Fi in the middle of a file.
+        do { try await vault.readThrough(file, versionId: copy.versionId, before: { [mayRead] in if !mayRead() { throw Unread() } }) { try hashing.take($0) } } catch is Unread { throw Unread() } catch {
             try Task.checkCancellation()
             if error is CancellationError || Vault.endsPhotoLook(error) { throw error }
             switch error {
-            // A piece came whole and isn't of the file; or the server's own word, or its store's, that there are no bytes.
-            case is CoreError, DriveAPIError.notFound, DriveAPIError.server(404, _), DriveAPIError.server(409, _): return nil
+            // A piece came whole and isn't of the file. Kept as what this version holds, or it would be read again at every look and
+            // those behind it never.
+            case is CoreError:
+                try mirror.putPhotoRead(copy.versionId, Self.none, gate: list.gate)
+                return Self.none
+            // The server's own word, or its store's, that there are no bytes.
+            case DriveAPIError.notFound, DriveAPIError.server(404, _), DriveAPIError.server(409, _): return Self.none
             // Anything else says nothing of the copy: no network, half an answer, a family that was closed.
             default: throw NoAnswer()
             }

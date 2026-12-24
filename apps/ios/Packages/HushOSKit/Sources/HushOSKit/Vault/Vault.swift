@@ -1634,9 +1634,10 @@ public actor Vault {
     /*
      * The contents of a file at the version the caller saw, handed over piece by piece to be looked at. Unlike a download's,
      * nothing of them is written anywhere, so nothing can be left on the phone. For no longer than a download would go on: until
-     * the session ends or, for a family's file, its folder is let go of.
+     * the session ends or, for a family's file, its folder is let go of. `before` each piece is fetched, and fetched again:
+     * throws to stop.
      */
-    func readThrough(_ item: Opened, versionId: String, take: @Sendable (Data) throws -> Void) async throws {
+    func readThrough(_ item: Opened, versionId: String, before: @Sendable () throws -> Void = {}, take: @Sendable (Data) throws -> Void) async throws {
         let workspace = item.node.workspaceId
         let beganFamily = isFamilyWorkspace(workspace)
         let gate = copyGate(familyWorkspace: beganFamily ? workspace.lowercased() : nil)
@@ -1648,6 +1649,7 @@ public actor Vault {
                 #if DEBUG
                 if let beforeChunk { await beforeChunk(index) }
                 #endif
+                try before()
                 let range = try opened.range(index)
                 let sealed = try await api.range(url, range)
                 // An answer that was cut short doesn't open either, and would pass for a file whose bytes are broken.

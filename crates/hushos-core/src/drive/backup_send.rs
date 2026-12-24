@@ -133,5 +133,9 @@ pub fn backup_batch(parts: Vec<u64>) -> u32 {
         all <= PARTS_AT_ONCE
     });
     let fit = fit.count();
-    if parts.is_empty() { 0 } else { fit.max(1) as u32 }
+    if parts.is_empty() {
+        0
+    } else {
+        fit.max(1) as u32
+    }
 }
