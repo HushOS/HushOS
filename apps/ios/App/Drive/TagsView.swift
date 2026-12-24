@@ -135,7 +135,7 @@ struct TagsView: View {
     @ViewBuilder private func row(_ placed: PlacedTag, several: Bool) -> some View {
         HStack(spacing: Alpine.Space.s1) {
             if browse {
-                NavigationLink { TagItemsView(place: placed.place, tagId: placed.tag.id) } label: { label(placed, several: several) }
+                NavigationLink { TagItemsView(place: placed.place, tagId: placed.tag.id).environment(store) } label: { label(placed, several: several) }
                     .navigationLinkIndicatorVisibility(.hidden)
             } else {
                 label(placed, several: several)

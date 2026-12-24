@@ -87,7 +87,8 @@ final class AppModel {
     func start() async {
         defer { if let url = deferredSignup { deferredSignup = nil; open(url) } }
         // Installed again: what the deleted HushOS left in the keychain is a wipe owed. While that can't be told, nobody is signed in.
-        guard await NewInstallation.settle() else { state = .signedOut; return }
+        // Waited for only then: a stored session is decided before the window begins to appear (`RootView.appearing`).
+        if NewInstallation.unsettled { guard await NewInstallation.settle() else { state = .signedOut; return } }
         // A wipe an earlier run began or put off, or that one: before anything opens.
         if let owed = AccountStore.shared.owed() {
             let removed = SharedKeychain.session.map { SessionVerdicts.of($0) == .removed } ?? false
