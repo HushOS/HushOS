@@ -291,6 +291,7 @@ test('what they sent into a family stays there, and no record of an upload names
         envelopes: rootEnvelopes,
     });
     if (root.status !== 'created') throw new Error(`createRoot ${root.status}`);
+    const audience = (await drive.audienceOf(workspaceId, rootId))!;
     // A photo as a phone backs it up, and a save of it from an editor.
     async function send(userId: string) {
         const nodeId = randomUUID();
@@ -307,7 +308,7 @@ test('what they sent into a family stays there, and no record of an upload names
                 workspaceId,
                 userId,
                 ...(versionId === first
-                    ? { node, audience: drive.audienceDigest([organizer.userId, leaver.userId]) }
+                    ? { node, audience: drive.audienceDigest(audience) }
                     : {
                           node: {
                               existing: true as const,
