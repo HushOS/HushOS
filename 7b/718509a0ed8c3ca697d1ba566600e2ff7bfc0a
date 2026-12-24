@@ -1,0 +1,45 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyRemoval.kt
+  s_3ffe5644f464b2::t_90eb589993d236 865,868-869,922-923,929-935,938,944-945
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_87ed9a3b36917d 1534
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyRemovalTest.kt
+  s_65325265831d11::t_febed42a41151b 527-564,1352
+apps/android/app/src/test/kotlin/com/hushos/app/data/trust/ContactTrustTest.kt
+  s_4677cab5ae2f49::t_721600ab6160c9 442,446,454-456
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyDue.swift
+  s_4677cab5ae2f49::t_fb35933ec50e46 272,279-280,368-369,384-393,398-399,404
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyRemovalTests.swift
+  s_4677cab5ae2f49::t_d88338df0a875d 579-623,1294
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7b718509a0ed8c3ca697d1ba566600e2ff7bfc0a",
+  "prompts": {},
+  "sessions": {
+    "s_3ffe5644f464b2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5c296612-d426-41ff-b9ad-246c0c9bceda",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_65325265831d11": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a59d-5d1d-7a42-9a1f-0dfce15d8f5d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
