@@ -237,9 +237,10 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         write { db -> for (id in empty) db.delete("purged", "id = ?", arrayOf(id)) }
     }
 
-    fun rows(workspaceId: String): List<NodeView> = readableDatabase.rawQuery("SELECT json FROM nodes WHERE workspace_id = ?", arrayOf(workspaceId)).use { cursor ->
+    /* `keep`: what stands for a row as it was read, so that one held already is not held twice (`Vault.oneCopy`). */
+    fun rows(workspaceId: String, keep: (NodeView) -> NodeView = { it }): List<NodeView> = readableDatabase.rawQuery("SELECT json FROM nodes WHERE workspace_id = ?", arrayOf(workspaceId)).use { cursor ->
         val out = ArrayList<NodeView>()
-        while (cursor.moveToNext()) runCatching { NodeView.from(JSONObject(cursor.getString(0))) }.onSuccess { out.add(it) }
+        while (cursor.moveToNext()) runCatching { NodeView.from(JSONObject(cursor.getString(0))) }.getOrNull()?.let { out.add(keep(it)) }
         out
     }
 

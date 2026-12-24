@@ -115,7 +115,7 @@ struct SharedHoldTests {
         let first = Task { try await vault.listShares() }
         let asked = try await SharesAnswer.request(1)
         let second = Task { try await vault.listShares() }
-        try await SharesAnswer.request(2).answer(Data(#"{"shares":[]}"#.utf8))
+        try await SharesAnswer.request(2).answer(Data(#"{"people":[],"shares":[]}"#.utf8))
         let newer = try await second.value
         asked.answer(shared)
         let late = try await first.value
@@ -137,7 +137,7 @@ struct SharedHoldTests {
         let own = try await SharesAnswer.request(2)
         let newer = OSAllocatedUnfairLock<ShareList?>(initialState: nil)
         let second = Task { let list = try await vault.listShares(); newer.withLock { $0 = list } }
-        try await SharesAnswer.request(3).answer(Data(#"{"shares":[]}"#.utf8))
+        try await SharesAnswer.request(3).answer(Data(#"{"people":[],"shares":[]}"#.utf8))
         for _ in 0 ..< 400 where newer.withLock({ $0 }) == nil { try await Task.sleep(for: .milliseconds(5)) }
         #expect(newer.withLock { $0 }?.mounts.isEmpty == true)
         own.answer(Data())
@@ -151,9 +151,9 @@ struct SharedHoldTests {
         let id = UUID().uuidString.lowercased()
         let node = NodeView(id: id, workspaceId: sam, parentId: nil, kind: "folder", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "", metadataVersion: 1,
                             metadataEnvelope: "", currentVersion: nil, trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil)
-        let share = SharedWithMeView(id: "share", workspaceId: sam, role: "editor", keyEpoch: 1, shareEnvelope: "", prevShareEnvelope: nil, prevKeyEpoch: nil, createdAt: "",
-                                     granter: .init(id: "sam", name: "Sam", email: "sam@example.com", encryptionPublicKey: ""), node: node)
-        return Data(#"{"shares":["#.utf8) + (try JSONEncoder().encode(share)) + Data("]}".utf8)
+        let share: [String: Any] = ["id": "share", "workspaceId": sam, "role": "editor", "keyEpoch": 1, "shareEnvelope": "", "createdAt": "", "granterId": "sam",
+                                    "node": try JSONSerialization.jsonObject(with: JSONEncoder().encode(node))]
+        return try JSONSerialization.data(withJSONObject: ["people": [["id": "sam", "name": "Sam", "email": "sam@example.com", "encryptionPublicKey": ""]], "shares": [share]])
     }
 }
 
@@ -187,7 +187,7 @@ private final class SharesAnswer: URLProtocol {
         guard let status = Self.status else { client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost)); return }
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        (thread, body) = (Thread.current, Data(status == 200 ? #"{"shares":[]}"#.utf8 : #"{"message":"No"}"#.utf8))
+        (thread, body) = (Thread.current, Data(status == 200 ? #"{"people":[],"shares":[]}"#.utf8 : #"{"message":"No"}"#.utf8))
         let waits = Self.state.withLockUnchecked { state in
             state.held?.append(self)
             return state.held != nil

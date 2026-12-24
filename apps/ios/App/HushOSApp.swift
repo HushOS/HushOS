@@ -4,6 +4,8 @@ import SwiftUI
 
 @main
 struct HushOSApp: App {
+    /* Before anything is made in the group's folder: properties are made in this order. */
+    private let newInstallation: Void = NewInstallation.note()
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var model = AppModel()

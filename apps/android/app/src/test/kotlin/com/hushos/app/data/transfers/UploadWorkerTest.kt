@@ -139,6 +139,44 @@ class UploadWorkerTest {
     }
 
     /*
+     * An upload reads this account's keys to sign with, and gets no answer, or a busy server's: it is tried again with its copy kept,
+     * and lands once they are answered. Fails if that is taken for a refusal, which ends the upload and leaves it to the person; or if
+     * a session the server says is over is waited for too, and an upload of an account that signed out goes on asking.
+     */
+    @Test
+    fun anUploadThatCantReadItsKeysForNowRetries() {
+        val id = UUID.randomUUID()
+        val file = staged(id)
+        val request = TransferQueue.uploadRequest(id, file, "text/plain", server.root, null, session = TransferQueue.accountTag(Shared.session(app)!!))
+        JobNames.of(app).put(id.toString(), "Notes.txt")
+        fun job() = run(TestListenableWorkerBuilder<UploadWorker>(app).setId(id).setInputData(request.workSpec.input).setTags(request.tags.toList()).build())
+        server.dropReply = { _, path -> path == "auth/identity" }
+        assertEquals("no answer", ListenableWorker.Result.retry(), job())
+        server.dropReply = null
+        val inner = server.extraRoutes!!
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments == listOf("auth", "identity")) 503 to org.json.JSONObject() else inner(method, segments, query, body)
+        }
+        assertEquals("a busy server", ListenableWorker.Result.retry(), job())
+        server.extraRoutes = inner
+        assertTrue("its copy is kept", file.exists())
+        assertEquals("nothing was begun", 0, begins())
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments == listOf("auth", "identity")) 401 to org.json.JSONObject() else inner(method, segments, query, body)
+        }
+        assertTrue("signed out by the server", job() is ListenableWorker.Result.Failure)
+        assertEquals(listOf("Sign in again to finish this."), FailedTransfers.of(app).all().map { it.reason })
+        server.extraRoutes = inner
+        val session = Shared.session(app)!!
+        Shared.clearSession(app)
+        val asked = server.requests.size
+        assertTrue("signed out here", job() is ListenableWorker.Result.Failure)
+        assertEquals("nobody is asked", asked, server.requests.size)
+        Shared.writeSession(app, session)
+        assertTrue(job() is ListenableWorker.Result.Success)
+    }
+
+    /*
      * A queued family upload meets another job's check that takes longer than the write's wait: the job goes back in the
      * queue with its copy and no failed row, and its next run lands the file once the check has ended. Fails if a check that
      * is merely slow ends an upload for good.

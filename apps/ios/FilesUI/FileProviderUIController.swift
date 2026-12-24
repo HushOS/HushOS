@@ -24,6 +24,8 @@ final class FileProviderUIController: FPUIActionExtensionViewController {
     }
 
     override func prepare(forError error: Error) {
+        // Files may still have this sheet for a HushOS that was deleted, and no other process of ours has run since.
+        NewInstallation.note()
         ended = false
         show(SignInView(onDone: { [weak self] in self?.complete() },
                         onCancel: { [weak self] in self?.cancel() }))
@@ -32,7 +34,8 @@ final class FileProviderUIController: FPUIActionExtensionViewController {
         // location is told so and the sheet ends at once, rather than asking for the password twice.
         Task { @MainActor [weak self] in
             // A suspended one too: this is the question that lifts it. One that is over answers so at once.
-            guard let session = SharedKeychain.session,
+            // Nor one that a wipe is owed to.
+            guard await NewInstallation.settle(), let session = SharedKeychain.session, !SharedKeychain.isLeaving(session),
                   FilesDomainOwner.admit(recorded: FilesDomainOwner.shared.read(), session: session) != nil,
                   case .signedIn = try? await Auth.checkSession(session)
             else { return }

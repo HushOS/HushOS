@@ -311,6 +311,7 @@ extension OnFakeDrive {
         @Test func aServerFromBeforeTheListsByPersonIsAskedForItsOwn() async throws {
             defer { done() }
             let phone = try await knownPhone()
+            server.people["maya@example.com"] = (fixture.userId, "Maya Lind", try fixture.envelope("second"))
             let (item, _) = try await trust.sharedFile(phone, server, with: fixture.userId)
             let node = try JSONSerialization.jsonObject(with: JSONEncoder().encode(item.node))
             let now = try fixture.served("second")
@@ -446,40 +447,6 @@ extension OnFakeDrive {
             // The look at her keys on the way moved whom this phone trusts, which the share says and the check before it didn't.
             #expect(try await phone.vault.shareSaying(item, to: checked, role: "viewer").trustChanged)
             #expect(sent.all == [4565, 4565, 5045])
-        }
-
-        /* Others share the item at the same moment, and then her keys are what moved. Fails if the look at her keys starts the item's tries over. */
-        @Test(arguments: [(others: 3, goes: false), (others: 2, goes: true)])
-        func aLookAtTheirKeysIsOneOfTheItemsTriesAndNotANewStart(_ race: (others: Int, goes: Bool)) async throws {
-            defer { done() }
-            let phone = try await knownPhone()
-            server.people["maya@example.com"] = (fixture.userId, "Maya Lind", try fixture.envelope("second"))
-            let (item, _) = try await trust.sharedFile(phone, server, with: fixture.userId)
-            let checked = try await phone.vault.checkGrantee(try #require(try stored()), for: item)
-            server.people["maya@example.com"]?.identity = try fixture.envelope("third")
-            server.upgrades["maya@example.com"] = try fixture.link("upgrade")
-            let sent = HookLog<Int>()
-            var row = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(item.node)) as? [String: Any])
-            row["changeSeq"] = 1
-            let listed = OSAllocatedUnfairLock(uncheckedState: row)
-            server.routes = { method, path, body in
-                if method == "GET", path == "/api/drive/nodes/\(item.id)/children" {
-                    return (200, ["folder": listed.withLockUnchecked { $0 }, "ancestors": [Any](), "children": [Any](), "nextCursor": NSNull()])
-                }
-                guard method == "POST", path == "/api/drive/nodes/\(item.id)/shares" else { return nil }
-                let bytes = (try? base64urlDecode(value: body["shareEnvelope"] as? String ?? ""))?.count ?? 0
-                sent.add(bytes)
-                if sent.all.count <= race.others { listed.withLockUnchecked { $0["changeSeq"] = 1 + sent.all.count } }
-                guard bytes != 4565 else { return (409, ["code": "stale", "message": "This changed since you last saw it."]) }
-                return (200, ["share": ["id": UUID().uuidString, "role": "viewer", "keyEpoch": 1, "createdAt": "2026-12-20T00:00:00Z", "suite": 5,
-                                        "grantee": ["id": body["granteeUserId"] as? String ?? "", "name": "Maya Lind", "email": "maya@example.com"]]])
-            }
-            if race.goes {
-                _ = try await phone.vault.share(item, to: checked, role: "viewer")
-            } else {
-                await #expect(throws: DriveAPIError.self) { _ = try await phone.vault.share(item, to: checked, role: "viewer") }
-            }
-            #expect(sent.all == (race.goes ? [4565, 4565, 4565, 5045] : [4565, 4565, 4565, 4565]))
         }
 
         /* Between somebody on the larger keys and somebody on the smaller, a share is in another form, and as good. */

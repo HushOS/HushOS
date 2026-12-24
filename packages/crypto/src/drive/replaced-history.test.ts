@@ -184,6 +184,7 @@ async function after(
     const fresh = await keyAt(4);
     const ring = await rekeyRing({
         ...at,
+        kind: 'file',
         history: {
             entries: of.past.entries.map((each) => ({
                 ...each,

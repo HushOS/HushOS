@@ -27,12 +27,15 @@ import type { PastRepair } from './replaced-history';
  * A file's past keys in the key change that gives it a new one (docs/version-history-design.md 4): the entries
  * sealed again, one made for each key that ends with a version under it, that key's list signed once, and the
  * versions nobody named the key of given the name of the one that opens them. Nothing of an earlier version is
- * sealed again. The hushos-core crate gets its twin with the phones' part of this.
+ * sealed again. The twin is crates/hushos-core/src/drive/ring.rs; past-cases.json holds
+ * both to one answer.
  *
  * A key this device can't open the entry of goes along as it is: said to be missing, never left out.
  */
 
 const LIST_VERSION = 1;
+/* As many past keys, and versions named at once, as the server takes with a file. */
+export const MOST_WITH_A_FILE = 1000;
 
 /* An earlier version whose key the server has no name of, as the work serves it. */
 export type UnnamedVersion = DriveVersionEnvelope & {
@@ -104,6 +107,8 @@ export function listOf(had: Uint8Array, found: readonly Uint8Array[]) {
 export async function rekeyRing(input: {
     workspaceId: string;
     nodeId: string;
+    /* Only a file has past keys: a folder said to have some is refused. */
+    kind: 'folder' | 'file';
     history: ServedHistory | null;
     /*
      * The keys the file has had that this device has, its own first: at its epoch (rotation-records.ts, `old` and
@@ -127,6 +132,19 @@ export async function rekeyRing(input: {
     const back = input.back ?? null;
     const at = { workspaceId, nodeId };
     const history = input.history ?? { entries: [], open: [], unnamed: [] };
+    if (input.kind !== 'file') throw new CryptoError('Invalid list.');
+    // More than the server takes with one file, before any work on them: what is here goes into the ring whole, but
+    // for the versions somebody else settles, and that adds to it (counted again below).
+    const settled = new Set([
+        ...(back?.names.keys() ?? []),
+        ...(input.leave ?? []).map(({ id }) => id),
+    ]);
+    const toName = history.unnamed.filter(({ id }) => !settled.has(id));
+    if (
+        history.entries.length + history.open.length > MOST_WITH_A_FILE ||
+        toName.length + (back?.names.size ?? 0) > MOST_WITH_A_FILE
+    )
+        throw new CryptoError('Invalid list.');
     // A key is ended once. Said twice, the second word would stand in for what its entry holds.
     const said = [...history.entries, ...history.open].map(({ keyId }) => keyId);
     const ends = encode(await historyKeyId(keys[0]!.key));
@@ -195,10 +213,7 @@ export async function rekeyRing(input: {
             const line = await lineOf(version);
             found.set(key.id, [...(found.get(key.id) ?? []), ...(line ? [line] : [])]);
         };
-        const leave = new Set(input.leave?.map(({ id }) => id));
-        for (const version of history.unnamed)
-            if (!back?.names.has(version.id) && !leave.has(version.id))
-                await name(version, await nameOf(version));
+        for (const version of toName) await name(version, await nameOf(version));
         // The comparison goes by what was kept there; a key this device has of before may still open it.
         const moved: Uint8Array[] = [];
         for (const version of input.leave ?? []) {
@@ -267,6 +282,8 @@ export async function rekeyRing(input: {
                 keyEnvelope: entry ? encode(await sealHistoryEntry(context, fresh, entry)) : null,
             });
         }
+        if (Math.max(entries.length, closes.length, named.length) > MOST_WITH_A_FILE)
+            throw new CryptoError('Invalid list.');
         return { keyId: encode(await historyKeyId(fresh)), entries, closes, named };
     } finally {
         for (const { key } of past.values()) key.fill(0);

@@ -8,7 +8,7 @@ extension Auth {
      */
     static func identityHistory(as owner: SharedKeychain.Session? = nil) async throws -> [IdentityEnvelope] {
         let reply = try await read("/api/auth/identity/history", as: owner)
-        guard let identities = reply["identities"] as? [[String: Any]] else { throw AuthError.message(AuthError.unreachable) }
+        guard let identities = reply["identities"] as? [[String: Any]] else { throw noAnswer }
         return identities.map { identityEnvelope(from: $0) }
     }
 
@@ -38,7 +38,7 @@ extension Auth {
      */
     static func succession(of userId: String, as owner: SharedKeychain.Session? = nil) async throws -> [IdentityLink] {
         let reply = try await read("/api/auth/contacts/\(userId.lowercased())/succession?from=1", as: owner)
-        guard let links = reply["links"] as? [Any] else { throw AuthError.message(AuthError.unreachable) }
+        guard let links = reply["links"] as? [Any] else { throw noAnswer }
         return try identityLinksRead(json: String(decoding: JSONSerialization.data(withJSONObject: links), as: UTF8.self))
     }
 }

@@ -144,18 +144,24 @@ public enum ShareOpener {
 }
 
 extension Auth {
-    /* `call` for what is only read: the server's for now (throttled, a timeout, an outage) keeps its status, so whoever waits on it can wait on. */
+    /*
+     * `call` for what is only read on the way to something of the drive's: no answer is the drive's own (`DriveAPIError.transport`), and
+     * the server's for now (throttled, a timeout, an outage) keeps its status, so whoever waits on it can wait on.
+     */
     static func read(_ path: String, as owner: SharedKeychain.Session? = nil) async throws -> [String: Any] {
-        let reply = try await request(path, as: owner)
+        let reply: SessionReply
+        do { reply = try await request(path, as: owner) } catch AuthError.message(AuthError.unreachable) { throw noAnswer }
         guard let refused = refusal(reply, whole: false, lost: StepWords.lostChange) else { return reply.body }
         guard [408, 429].contains(reply.status) || reply.status >= 500 else { throw refused }
         throw DriveAPIError.server(reply.status, (refused as? AuthError)?.errorDescription ?? ErrorWords.generic)
     }
 
+    static var noAnswer: DriveAPIError { .transport(AuthError.unreachable) }
+
     /* The identity envelope the server keeps for this account. A 200 without it (a Wi-Fi sign-in page's) isn't the server's answer. */
     public static func identity(as owner: SharedKeychain.Session? = nil) async throws -> IdentityEnvelope {
         let reply = try await read("/api/auth/identity", as: owner)
-        guard let json = reply["identity"] as? [String: Any] else { throw AuthError.message(AuthError.unreachable) }
+        guard let json = reply["identity"] as? [String: Any] else { throw noAnswer }
         return identityEnvelope(from: json)
     }
 }

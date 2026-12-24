@@ -95,6 +95,31 @@ extension OnFakeDrive {
             #expect(granted.made.count == (race.goes ? 1 : 0))
         }
 
+        /*
+         * Others share the item at the same moment, and then it is the person's keys that moved: the look at those is one of the
+         * item's own tries. Fails if it is made while the item still explains the refusal, or if it starts the tries over.
+         */
+        @Test(arguments: [(others: 3, helps: true, looks: 0), (others: 2, helps: true, looks: 1), (others: 2, helps: false, looks: 1)])
+        func aLookAtTheirKeysIsOneOfTheItemsTriesAndNotANewStart(_ race: (others: Int, helps: Bool, looks: Int)) async throws {
+            let server = try FakeDrive()
+            let (vault, shown, _, _) = try await sheet(server)
+            let sends = HookLog<Int?>(), looks = HookLog<Bool>()
+            @Sendable func send(_ now: Opened) throws {
+                sends.add(now.node.changeSeq)
+                guard sends.all.count < 10 else { throw CancellationError() }
+                if sends.all.count <= race.others { server.locked { server.nodes[server.g] = server.nodes[server.g]?.with() } }
+                if looks.all.isEmpty || !race.helps { throw DriveAPIError.stale("This item changed.") }
+            }
+            let goes = race.helps && race.looks > 0
+            do {
+                try await vault.asShown(shown, unexplained: { looks.add(true); return true }) { try send($0) }
+                #expect(goes)
+            } catch is DriveAPIError {
+                #expect(!goes)
+            }
+            #expect(sends.all.count == 4 && looks.all.count == race.looks)
+        }
+
         /* Re-keyed on another device, its name and contents as shown: sealed under the key it has now. */
         @Test func anItemOnlyReKeyedSinceGoesUnderItsNewKey() async throws {
             let server = try FakeDrive()
