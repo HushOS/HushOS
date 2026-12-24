@@ -562,6 +562,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private val leavesScreen = object : android.content.ComponentCallbacks2 {
         override fun onTrimMemory(level: Int) {
             dropThumbnails(thumbnailsAsked.allBut(100))
+            photos.pictures.keepOnlyShown()
             if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) lastPictures.clear()
         }
         override fun onConfigurationChanged(newConfig: android.content.res.Configuration) = Unit
@@ -579,6 +580,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 endedTold = emptySet()
                 endQuestions = EndQuestions()
                 photos.leave(field)
+                value?.let { photos.isOf(it.api.session.origin) }
                 lastPictures.clear()
                 _state.update { it.copy(adding = emptyList(), creating = emptyList(), ahead = emptyMap()) }
             }

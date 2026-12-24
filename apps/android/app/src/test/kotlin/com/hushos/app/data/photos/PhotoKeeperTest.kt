@@ -10,10 +10,13 @@ import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.buildCatalogue
+import com.hushos.app.data.drive.openFromDevice
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.vault.BackupSent
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.ui.photos.PhotoPictures
 import com.hushos.app.ui.photos.PhotosHolder
+import com.hushos.app.ui.photos.PhotosNow
 import com.hushos.core.BackupChange
 import com.hushos.core.BackupPlace
 import com.hushos.core.BackupRow
@@ -39,6 +42,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
@@ -54,9 +58,12 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.time.ZoneId
 import java.time.ZoneOffset
+import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
 /*
@@ -628,6 +635,149 @@ class PhotoKeeperTest {
         assertNotNull(runCatching { vault.sync() }.exceptionOrNull())
         assertNull(eventually({ it == null }) { page.drawn })
         assertEquals(0, page.now?.count ?: 0)
+    }
+
+    /*
+     * Changes that come faster than a phone draws, as in a first look through a large drive. Fails if a drawing under way is thrown
+     * away for the next, so nothing new shows until the changes end, or if one is made for every change.
+     */
+    @Test
+    fun aDrawingUnderWayIsShownWhileMoreComesAndThenTheNewestOnce() {
+        val one = picture("one.jpg", a, noon)
+        val vault = start()
+        vault.buildCatalogue()
+        val keeper = keeper(vault)
+        settles(keeper, one)
+        val main = Dispatchers.Default.limitedParallelism(1)
+        val (drawings, zones) = Semaphore(0) to Collections.synchronizedList(ArrayList<ZoneId>())
+        val page = PhotosHolder(context, CoroutineScope(scope.coroutineContext + main)) { index, zone, looked ->
+            zones += zone
+            assertTrue(drawings.tryAcquire(10, TimeUnit.SECONDS))
+            PhotosNow.of(index, zone, looked)
+        }
+        runBlocking(main) { page.follow(vault) }
+        assertNotNull(eventually({ it != null }) { page.keeper })
+        val hours = (0..3).map { ZoneOffset.ofHours(it) }
+        // As the page asks: each change ends the wait for the last.
+        fun ask(zone: ZoneId) = runBlocking(main) { scope.launch(main) { page.draw(keeper, zone) } }
+        var asking = ask(hours[0])
+        assertEquals(listOf<ZoneId>(hours[0]), eventually({ it.size == 1 }) { zones.toList() })
+        for (hour in hours.drop(1)) { asking.cancel(); asking = ask(hour) }
+        drawings.release()
+        assertEquals("shown, though more came", listOf(one), eventually({ it == listOf(one) }) { page.now?.ids(0, 9) })
+        drawings.release(9)
+        runBlocking { asking.join() }
+        assertEquals("the newest, once", listOf<ZoneId>(hours[0], hours[3]), zones.toList())
+    }
+
+    /*
+     * The page while the first photo couldn't be read just now and the next waits its turn. Fails if it says there are no photos
+     * then, or never, once that one can't be read either.
+     */
+    @Test
+    fun nobodyIsToldTheyHaveNoPhotosWhileOneWaitsToBeRead() {
+        picture("drawing.png", a, null)
+        val some = listOf(picture("one.jpg", a, noon), picture("two.jpg", a, noon))
+        val vault = start()
+        vault.buildCatalogue()
+        for (photo in some) onDisk("UPDATE nodes SET json = '{' WHERE id = '$photo'")
+        val reads = Semaphore(1)
+        val keeper = keeper(vault, PhotoKeeper.Pace(rows = 2, values = 1, tell = 0, keep = 60_000, again = 60_000, asked = { reads.tryAcquire(20, TimeUnit.SECONDS) }))
+        val main = Dispatchers.Default.limitedParallelism(1)
+        val page = PhotosHolder(context, CoroutineScope(scope.coroutineContext + main))
+        fun shows() = runBlocking(main) {
+            page.keeper?.let { page.draw(it, ZoneOffset.UTC) }
+            page.shows
+        }
+        runBlocking(main) { page.follow(vault) }
+        assertNotNull(eventually({ it != null }) { page.keeper })
+        assertTrue(eventually({ it }) { keeper.progress.value?.settled == true })
+        assertEquals(2u, keeper.progress.value?.toRead)
+        assertEquals(PhotosHolder.Shows.READING, shows())
+        reads.release()
+        assertEquals(PhotosHolder.Shows.NONE, eventually({ it == PhotosHolder.Shows.NONE }, ::shows))
+    }
+
+    /*
+     * A photo's row for the page's pictures and for opening it. Fails if one that was replaced opens under its old picture, or if a
+     * drive that Files heard refused is still looked into, for the photo or for those beside it.
+     */
+    @Test
+    fun aPhotoOpensOnlyAsItWasDrawnAndFromADriveThatStands() {
+        val all = (0L..2L).map { picture("$it.jpg", a, noon - it * day) }
+        val vault = start()
+        val keeper = keeper(vault)
+        vault.buildCatalogue()
+        settles(keeper, *all.toTypedArray())
+        val drawn = photos(keeper)!!
+        fun now(photo: com.hushos.core.Photo) = vault.photo(photo.id, photo.versionId)
+        assertEquals(all[0], (now(drawn[0]) as PhotoRowNow.There).item.id)
+        assertEquals(all, vault.livePhotos(drawn).map { it.id })
+
+        server.newVersion(all[1], "again".toByteArray(), thumbnail = ByteArray(900))
+        describe(all[1], "1.jpg", noon - day)
+        server.trash(all[2])
+        vault.sync()
+        assertEquals(PhotoRowNow.Gone, now(drawn[1]))
+        assertEquals(PhotoRowNow.Gone, now(drawn[2]))
+        assertEquals(listOf(all[0]), vault.livePhotos(drawn).map { it.id })
+
+        refuse()
+        assertNotNull(runCatching { start().buildCatalogue() }.exceptionOrNull())
+        assertEquals(CatalogueState.READY, vault.catalogueState)
+        assertEquals(PhotoRowNow.Unread, now(drawn[0]))
+        assertEquals(emptyList<String>(), vault.livePhotos(drawn).map { it.id })
+    }
+
+    /* The start before the tree is built: what this phone kept opens, and not once the drive was refused elsewhere. */
+    @Test
+    fun aPhotoOpensFromThePhonesOwnCopy() {
+        val one = picture("one.jpg", a, noon)
+        lastStart(one)
+        val vault = start()
+        vault.loadSavedWorkspace()
+        assertTrue(vault.openFromDevice(a))
+        val keeper = keeper(vault)
+        settles(keeper, one)
+        val drawn = photos(keeper)!!.single()
+        assertEquals(one, (vault.photo(drawn.id, drawn.versionId) as? PhotoRowNow.There)?.item?.id)
+        refuse()
+        assertNotNull(runCatching { start().buildCatalogue() }.exceptionOrNull())
+        assertEquals(PhotoRowNow.Unread, vault.photo(drawn.id, drawn.versionId))
+    }
+
+    /* Fails if the tab is shown for another server than the one that had it, or is forgotten with a sign-out. */
+    @Test
+    fun theTabIsRememberedForItsServer() {
+        val vault = start()
+        val main = Dispatchers.Default.limitedParallelism(1)
+        fun page() = PhotosHolder(context, CoroutineScope(scope.coroutineContext + main))
+        fun on(server: String) = page().also { it.isOf(server) }.on
+        assertFalse(on(server.origin))
+        val page = page()
+        runBlocking(main) { page.isOf(server.origin); page.follow(vault) }
+        assertTrue(eventually({ it }) { page.on && on(server.origin) })
+        assertFalse(on("https://other.example"))
+        runBlocking(main) { page.leave(vault) }
+        AccountStore.of(context).wipe()
+        assertTrue(on(server.origin))
+    }
+
+    /*
+     * A thin month beside a full one: more is just beside the screen than three screens of what is on it. Fails if any of it goes
+     * for another that is wanted too, which would be fetched again without end, or if what is far away stays.
+     */
+    @Test
+    fun picturesThatAreWantedStayHoweverManyThereAre() {
+        val pictures = PhotoPictures(scope)
+        fun photo(n: Int) = com.hushos.core.Photo(0u, id = "$n", versionId = "$n", clock = 0, dated = true, video = false, lengthMs = null, thumbnail = true)
+        val all = (0 until 200).map(::photo)
+        pictures.show(all.take(2), all.drop(2), 100)
+        val slots = all.map(pictures::slot)
+        pictures.show(all.take(2), all.drop(2), 100)
+        all.zip(slots).forEach { (photo, slot) -> assertTrue(slot === pictures.slot(photo)) }
+        pictures.show(listOf(photo(500)), listOf(photo(501)), 100)
+        assertFalse(slots[0] === pictures.slot(all[0]))
     }
 
     /*

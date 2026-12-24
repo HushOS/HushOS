@@ -1,8 +1,5 @@
 package com.hushos.app.ui.photos
 
-import android.content.ComponentCallbacks2
-import android.content.Context
-import android.content.res.Configuration
 import android.graphics.ImageDecoder
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
@@ -11,6 +8,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.hushos.app.data.photos.PhotoAsks
+import com.hushos.app.data.photos.PhotoRowNow
+import com.hushos.app.data.photos.photo
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.Photo
@@ -26,10 +25,10 @@ import kotlin.math.min
 
 /*
  * The small pictures the timeline shows, decoded: about three screens of them at the most, and those on the screen alone once the
- * system asks for memory. A photo's picture is fetched once its row is open (`Vault.liveItem`): the index is only a copy. On the
+ * system asks for memory. A photo's picture is fetched once its row is open (`Vault.photo`): the index is only a copy. On the
  * main thread.
  */
-class PhotoPictures(private val scope: CoroutineScope, context: Context) {
+class PhotoPictures(private val scope: CoroutineScope) {
     data class Key(val id: String, val version: String) {
         constructor(photo: Photo) : this(photo.id, photo.versionId)
     }
@@ -55,14 +54,6 @@ class PhotoPictures(private val scope: CoroutineScope, context: Context) {
     private var timer: Job? = null
     /* Which session's pictures these are: an answer to an earlier one's counts for nothing. */
     private var life = 0
-
-    init {
-        context.registerComponentCallbacks(object : ComponentCallbacks2 {
-            override fun onTrimMemory(level: Int) = keepOnlyShown()
-            override fun onConfigurationChanged(now: Configuration) {}
-            @Deprecated("Deprecated in Java") override fun onLowMemory() = keepOnlyShown()
-        })
-    }
 
     fun slot(photo: Photo): Slot = slots.getOrPut(Key(photo)) { Slot().also { it.none = !photo.thumbnail } }
 
@@ -107,8 +98,8 @@ class PhotoPictures(private val scope: CoroutineScope, context: Context) {
         while (slots.size > limit && all.hasNext()) all.next().key.let { if (it !in shown && it !in near) all.remove() }
     }
 
-    /* The slots stay: a tile beside the screen holds its own. */
-    private fun keepOnlyShown() { for ((key, slot) in slots) if (key !in shown) slot.picture = null }
+    /* The phone is short of memory. The slots stay: a tile beside the screen holds its own. */
+    fun keepOnlyShown() { for ((key, slot) in slots) if (key !in shown) slot.picture = null }
 
     private fun begin() {
         val vault = vault() ?: return
@@ -137,10 +128,10 @@ class PhotoPictures(private val scope: CoroutineScope, context: Context) {
     }
 
     private fun fetch(vault: Vault, key: Key, side: Int): Any = try {
-        val space = vault.ownWorkspaceId
-        val item = space?.let { vault.liveItem(key.id, it) }
-        if (item == null || item.node.currentVersion?.id != key.version) Answer.NOT_YET
-        else vault.thumbnail(key.id, space)?.let { decoded(it, side) } ?: Answer.NONE
+        when (val now = vault.photo(key.id, key.version)) {
+            is PhotoRowNow.There -> vault.thumbnail(key.id, now.item.node.workspaceId)?.let { decoded(it, side) } ?: Answer.NONE
+            else -> Answer.NOT_YET
+        }
     } catch (error: Exception) {
         error.rethrowIfCancelled()
         Answer.FAILED

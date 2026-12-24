@@ -1,7 +1,7 @@
 import type { PhotoDetails, PhotoSpot, PhotoTaken } from '@hushos/crypto/photo-details';
 import { UNKNOWN_PHOTO } from '@hushos/crypto/photo-details';
 import { needsDate } from '@hushos/crypto/photo-index';
-import type { ReadPhoto } from '@hushos/drive/transfers';
+import { PHOTO_READ_MAX, type ReadPhoto } from '@hushos/drive/transfers';
 import { extensionOf, previewKindOf } from '@/lib/viewers/previews';
 import type { PhotoInfo } from './photo-info';
 
@@ -27,13 +27,16 @@ export const readPhoto: ReadPhoto = async ({ name, type }, bytes) => {
 
 /*
  * How many of the files just uploaded the Photos page won't have: pictures without a date taken, in no format a camera writes
- * (packages/crypto/src/drive/photo-index.ts).
+ * (packages/crypto/src/drive/photo-index.ts). `name`: the one each goes under. A larger one goes up unread, so without its date.
  */
-export async function leftOutOfPhotos(files: readonly File[]) {
+export async function leftOutOfPhotos(files: readonly { file: File; name: string }[]) {
     let count = 0;
-    for (const file of files) {
-        if (kindOf(file.name, file.type) !== 'picture' || !needsDate(file.name, file.type))
+    for (const { file, name } of files) {
+        if (kindOf(name, file.type) !== 'picture' || !needsDate(name, file.type)) continue;
+        if (file.size > PHOTO_READ_MAX) {
+            count++;
             continue;
+        }
         const { readPhotoInfo } = await import('./photo-info');
         // A file that can't be read fails its upload, which says so.
         const info = await readPhotoInfo({

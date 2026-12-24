@@ -72,6 +72,23 @@ import Testing
         #expect(!all.hasHandle(screen: 0, had: true))
     }
 
+    /*
+     * VoiceOver's step of a year. Fails if the page, asked for a month, stands where the handle says another: several years on the
+     * last screen each left it at its end, so nobody got past them.
+     */
+    @Test(arguments: [[3, 1, 2, 1, 1, 4], [400, 1, 1, 1, 1], [1, 1, 900, 1, 1], [60, 60, 60]]) func theHandleComesToEachMonthItIsSentTo(_ counts: [Int]) {
+        let all = places(counts)
+        for part in [1.5, 1.8, 2.0, 3.0, 9.0] {
+            let screen = all.height / part
+            for month in all.months.indices {
+                let top = all.top(handleIn: month, screen: screen)
+                #expect(top >= 0 && top <= all.height - screen)
+                // As a page that stands on whole pixels has it.
+                #expect(all.month(handleAt: (top * 3).rounded() / 3, screen: screen) == month, "\(month) of \(counts), \(part) screens")
+            }
+        }
+    }
+
     @Test func wordsAreTheWebs() {
         #expect(PhotoWords.name(video: false, clock: 1_798_070_400_000) == "Photo, 24 December 2026")
         #expect(PhotoWords.name(video: true, clock: -1) == "Video, 31 December 1969")
@@ -158,6 +175,36 @@ import Testing
         asks.want([2])
         asks.failed(1, now: start)
         #expect(asks.due == nil)
+    }
+
+    /* Fails if the page looks again and again for a place while all are taken: the next that ends begins what waits. */
+    @Test func nothingIsDueWhileNoMoreMayBegin() {
+        var asks = PhotoAsks<Int>(atOnce: 2)
+        asks.want([1, 2, 3])
+        _ = asks.begin(now: start) { _ in false }
+        asks.failed(1, now: start)
+        #expect(asks.begin(now: start) { _ in false } == [3])
+        #expect(asks.due == nil)
+        asks.came(2)
+        #expect(asks.due == start + .seconds(10))
+    }
+
+    /*
+     * A thin month beside a full one: more is just beside the screen than three screens of what is on it. Fails if any of it goes
+     * for another that is wanted too, which would be fetched again without end, or if what is far away stays.
+     */
+    @Test func whatIsWantedStaysHoweverMuchItIs() {
+        var held = PhotosHeld<Int>(limit: 10)
+        held.show([0, 1], beside: Array(2 ..< 50))
+        var here: Set<Int> = []
+        for key in 0 ..< 50 { here.insert(key); here.subtract(held.came(key)) }
+        #expect(here == Set(0 ..< 50))
+        // Scrolled on: what is neither there nor beside it any more goes.
+        held.show([100, 101], beside: [102])
+        for key in 100 ..< 103 { here.insert(key); here.subtract(held.came(key)) }
+        #expect(here.isSuperset(of: [100, 101, 102]) && here.count <= 10)
+        here.subtract(held.onlyShown())
+        #expect(here == [100, 101])
     }
 
     @Test func anotherSessionsAnswerCountsForNothing() {

@@ -84,6 +84,7 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
     private var now: PhotosNow?
     /* Newer than what is shown: it waits while a finger is down, the page moves, or a photo is open over it. */
     private var waiting: PhotosNow?
+    private var later: Task<Void, Never>?
     /* The photos as they were asked for, a page at a time. */
     private var pages: [Int: [Photo]] = [:]
     private static let page = 120
@@ -109,7 +110,7 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
         handle.onYear = { [weak self] in self?.goToYear($0) }
         panGestureRecognizer.require(toFail: handle.press)
         pictures.came = { [weak self] in self?.came($0) }
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: Self, _) in view.lay(anew: true) }
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: Self, _) in view.lay(anew: true, at: view.lookedAt()) }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -136,7 +137,16 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
     private var moving: Bool { isTracking || isDragging || isDecelerating || handle.held }
 
     private func settle() {
-        guard let next = waiting, !moving, !covered else { return }
+        guard let next = waiting, !covered else { return }
+        later?.cancel()
+        // A finger that was lifted without a drag is said by nobody, so it is looked at again meanwhile.
+        guard !moving else {
+            later = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(200))
+                if !Task.isCancelled { self?.settle() }
+            }
+            return
+        }
         waiting = nil
         let spot = lookedAt()
         (now, pages) = (next, [:])
@@ -203,8 +213,7 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
         super.layoutSubviews()
         standAbove(width)
         bringSubviewToFront(handle)
-        handle.stand(places: places, top: topSeen, screen: bounds.height - adjustedContentInset.top - adjustedContentInset.bottom,
-                     edge: contentOffset.y + adjustedContentInset.top, right: contentOffset.x + bounds.width - safeAreaInsets.right)
+        handle.stand(places: places, top: topSeen, screen: screen, edge: contentOffset.y + adjustedContentInset.top, right: contentOffset.x + bounds.width - safeAreaInsets.right)
         // One or the other: which is known once everything stands.
         if showsVerticalScrollIndicator == handle.wanted { showsVerticalScrollIndicator = !handle.wanted }
         ask()
@@ -244,14 +253,16 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
 
     // MARK: The date's handle
 
+    /* What of the page is between the bars. */
+    private var screen: CGFloat { bounds.height - adjustedContentInset.top - adjustedContentInset.bottom }
+
     /* `part`: how much of the timeline is above, from 0 to 1. */
     private func reach(_ part: CGFloat) {
-        let screen = bounds.height - adjustedContentInset.top - adjustedContentInset.bottom
         put(part * max(0, places.height - screen))
     }
 
     private func goToYear(_ month: Int) {
-        put(places.months[month].top)
+        put(places.top(handleIn: month, screen: screen))
         layoutIfNeeded()
         UIAccessibility.post(notification: .layoutChanged, argument: handle)
     }
@@ -266,6 +277,9 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
         if let photo = photo(places.months[path.section].first + path.item) { cell.set(photo, pictures) }
         return cell
     }
+
+    /* It may have been made ready before its picture came. */
+    func collectionView(_: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt _: IndexPath) { (cell as? PhotoCell)?.show(pictures) }
 
     func collectionView(_ view: UICollectionView, viewForSupplementaryElementOfKind kind: String, at path: IndexPath) -> UICollectionReusableView {
         let heading = view.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: "month", for: path) as! MonthHeading

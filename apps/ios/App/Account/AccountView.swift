@@ -191,13 +191,7 @@ struct SettingsPage: View {
         // Evidence runs: -HushOSPeople YES opens Contacts (DebugStart).
         .task { if DebugStart.people { showingPeople = true } }
         #endif
-        .alert("Sign out of HushOS?", isPresented: $signingOut) {
-            Button("Cancel", role: .cancel) {}
-            Button("Sign out", role: .destructive) { Task { await model.signOut() } }
-        } message: {
-            // Signing out removes the kept copies; say so when there are some, or when that can't be told.
-            Text("You’ll need your email and password to get back in." + (Offline.isKnown() && Offline.entries().isEmpty && store.unopened.isEmpty ? "" : " Files kept on this iPhone are removed."))
-        }
+        .signOutQuestion($signingOut, model: model, store: store)
         // A link to the Trash pushes it once Settings has finished appearing, as a tap would (Appeared.swift).
         .onFinishedAppearing { stack.onScreen = true }
         .refreshable {

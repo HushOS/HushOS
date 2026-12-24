@@ -87,6 +87,19 @@ class PhotoPlaces(counted: List<PhotoMonth>, val width: Int, val heading: Int, v
         return if (under < 0) month.line else month.line + 1 + min(month.rows - 1, under / step)
     }
 
+    /* The month beside the date's handle, with `top` of the photos above the page: the first and the last are both reached. */
+    fun monthBeside(top: Int, screen: Int): Int {
+        val rest = max(1, height - screen)
+        return monthAt((top.coerceIn(0, rest).toLong() * height / rest).toInt())
+    }
+
+    /*
+     * Where the page's top is with the handle beside `month`. Not that month's own place: of those that stand together on the
+     * last screen each would leave the page at its end, and nobody would come from one to the next.
+     */
+    fun topBeside(month: Int, screen: Int): Int =
+        if (month == 0) 0 else ((months[month].top + heading / 2).toLong() * max(1, height - screen) / height).toInt()
+
     /* The date's handle: there from two screens of photos until they are down to one and a half, so that it doesn't come and go with one photo. */
     fun hasHandle(screen: Int, had: Boolean): Boolean = screen > 0 && height >= (if (had) 1.5f else 2f) * screen
 }

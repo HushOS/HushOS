@@ -44,6 +44,7 @@ import { familiesSyncAllKey } from '@/lib/families/families-keys';
 import { useFamilyIndex } from '@/lib/families/family-index';
 import { useFamilyStanding } from '@/lib/families/your-family';
 import { usePaletteOpen } from '@/lib/drive/palette';
+import type { QueuedFile } from '@/lib/drive/transfers/uploads';
 import { leftOutOfPhotos, leftOutWords } from '@/lib/images/photo-value';
 import { groupOf, libraryOf, whoseOf, type Source, type Whose } from '@/lib/photos/library';
 import { usePhotoSelection, type PhotoSelection } from '@/lib/photos/selecting';
@@ -60,7 +61,7 @@ const page = getRouteApi('/_authenticated/app/_drive/photos');
 const NEIGHBOURS = 50;
 
 /* Someone who adds a photo here looks for it here. */
-async function sayLeftOut(files: File[]) {
+async function sayLeftOut(files: QueuedFile[]) {
     const title = leftOutWords(await leftOutOfPhotos(files));
     if (title) toast.add({ title });
 }

@@ -90,6 +90,19 @@ public struct PhotoPlaces: Equatable, Sendable {
         return photos(of: first, from: top, to: bottom).lowerBound ..< photos(of: last, from: top, to: bottom).upperBound
     }
 
+    /* The month beside the date's handle, with `top` of the photos above the page: the first and the last are both reached. */
+    public func month(handleAt top: CGFloat, screen: CGFloat) -> Int {
+        month(at: min(1, max(0, top / max(1, height - screen))) * height)
+    }
+
+    /*
+     * Where the page's top is with the handle beside `month`. Not that month's own place: of those that stand together on the
+     * last screen each would leave the page at its end, and nobody would come from one to the next.
+     */
+    public func top(handleIn month: Int, screen: CGFloat) -> CGFloat {
+        month == 0 ? 0 : (months[month].top + heading / 2) * max(1, height - screen) / height
+    }
+
     /*
      * The date's handle: there from two screens of photos until they are down to one and a half, so that it doesn't come and go
      * with one photo.

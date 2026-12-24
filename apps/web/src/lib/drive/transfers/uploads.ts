@@ -21,6 +21,9 @@ import { makeSharedFolders } from '@/lib/drive/shared-folder';
 import { DESTINATION_CHANGED, type EnqueueInput } from '@hushos/drive/transfers';
 import { wellFormed } from '@hushos/crypto/drive';
 
+/* A file on its way up, and the name it goes under. */
+export type QueuedFile = { file: File; name: string };
+
 /*
  * From dropped or picked files to queued uploads. A dropped folder merges into
  * what is already there: at every depth, a folder of the same name is reused and
@@ -131,9 +134,9 @@ export async function enqueueDropped(
         }
         return names;
     };
-    const free: (EnqueueInput & { file: File })[] = [];
+    const free: (EnqueueInput & QueuedFile)[] = [];
     const collisions: {
-        input: EnqueueInput & { file: File; name: string };
+        input: EnqueueInput & QueuedFile;
         replaces: DriveNode;
     }[] = [];
     for (const entry of files) {
@@ -151,10 +154,10 @@ export async function enqueueDropped(
         taken.add(name);
         free.push({ ...input, name });
     }
-    const queued: File[] = [];
-    const enqueue = (inputs: (EnqueueInput & { file: File })[]) => {
+    const queued: QueuedFile[] = [];
+    const enqueue = (inputs: (EnqueueInput & QueuedFile)[]) => {
         transfers.enqueue(inputs, from);
-        queued.push(...inputs.map(({ file }) => file));
+        queued.push(...inputs.map(({ file, name }) => ({ file, name })));
     };
     enqueue(free);
     // A file in someone else's drive may be this person's only to view, in a folder they may add to.

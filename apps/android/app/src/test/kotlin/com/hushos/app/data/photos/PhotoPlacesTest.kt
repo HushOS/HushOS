@@ -70,6 +70,22 @@ class PhotoPlacesTest {
         assertFalse(all.hasHandle(0, had = true))
     }
 
+    /*
+     * TalkBack's step of a year. Fails if the page, asked for a month, stands where the handle says another: several years on the
+     * last screen each left it at its end, so nobody got past them.
+     */
+    @Test fun theHandleComesToEachMonthItIsSentTo() {
+        for (all in listOf(places(3, 1, 2, 1, 1, 4), places(400, 1, 1, 1, 1), places(1, 1, 900, 1, 1), places(60, 60, 60)))
+            for (part in listOf(1.5, 1.8, 2.0, 3.0, 9.0)) {
+                val screen = (all.height / part).toInt()
+                for (month in all.months.indices) {
+                    val top = all.topBeside(month, screen)
+                    assertTrue(top in 0..all.height - screen)
+                    assertEquals("$part screens", month, all.monthBeside(top, screen))
+                }
+            }
+    }
+
     @Test fun wordsAreTheWebs() {
         assertEquals("Photo, 24 December 2026", PhotoWords.name(false, 1_798_070_400_000))
         assertEquals("Video, 31 December 1969", PhotoWords.name(true, -1))
@@ -154,6 +170,18 @@ class PhotoAsksTest {
         asks.want(listOf(2))
         asks.failed(1, 0)
         assertNull(asks.due)
+    }
+
+    /* Fails if the page looks again and again for a place while all are taken: the next that ends begins what waits. */
+    @Test fun nothingIsDueWhileNoMoreMayBegin() {
+        val asks = PhotoAsks<Int>(2)
+        asks.want(listOf(1, 2, 3))
+        asks.begin(0) { false }
+        asks.failed(1, 0)
+        assertEquals(listOf(3), asks.begin(0) { false })
+        assertNull(asks.due)
+        asks.came(2)
+        assertEquals(10_000L, asks.due)
     }
 
     @Test fun anotherSessionsAnswerCountsForNothing() {

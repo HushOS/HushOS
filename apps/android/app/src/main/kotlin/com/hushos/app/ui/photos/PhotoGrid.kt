@@ -50,6 +50,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
@@ -102,11 +103,12 @@ fun PhotoGrid(
     val density = LocalDensity.current
     val list = photos.list
     var held by remember { mutableStateOf(false) }
+    var pressed by remember { mutableStateOf(false) }
     val newest = photos.now
     if (photos.drawn == null) photos.drawn = newest
     // Nothing that is looked at moves: newer photos come in once no finger is down, the page is still, and nothing is open over it.
-    LaunchedEffect(newest, covered, held, list.isScrollInProgress) {
-        if (newest != null && newest !== photos.drawn && !covered && !held && !list.isScrollInProgress) photos.drawn = newest
+    LaunchedEffect(newest, covered, held, pressed, list.isScrollInProgress) {
+        if (newest != null && newest !== photos.drawn && !covered && !held && !pressed && !list.isScrollInProgress) photos.drawn = newest
     }
     val now = photos.drawn ?: return@BoxWithConstraints
     val width = constraints.maxWidth
@@ -119,7 +121,7 @@ fun PhotoGrid(
     remember(places) { Snapshot.withoutReadObservation { stay(photos, now, places) } }
 
     val foot = 16.dp + LocalFootBars.current
-    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = foot)) {
+    LazyColumn(Modifier.fillMaxSize().watchFingers { pressed = it }, state = list, contentPadding = PaddingValues(bottom = foot)) {
         item(contentType = "above") { above() }
         items(places.lines, contentType = { if (places.photosOf(it).isEmpty()) "month" else "photos" }) { line ->
             val some = places.photosOf(line)
@@ -129,6 +131,17 @@ fun PhotoGrid(
     }
     Pictures(photos, now, places, screen)
     DateHandle(list, places, screen - with(density) { foot.roundToPx() }, held) { held = it }
+}
+
+/* Whether a finger is down anywhere on it, whoever takes the touch; nothing is taken from them. */
+private fun Modifier.watchFingers(down: (Boolean) -> Unit) = pointerInput(Unit) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        down(true)
+        try {
+            while (awaitPointerEvent(PointerEventPass.Final).changes.any { it.pressed }) Unit
+        } finally { down(false) }
+    }
 }
 
 /* What the page last stood on, found again among what is drawn now. At the very top it stays there, where new photos come in. */
@@ -240,8 +253,7 @@ private fun DateHandle(list: LazyListState, places: PhotoPlaces, screen: Int, he
     val travel = max(1, screen - side - 2 * edge)
     val rest = max(1, places.height - screen)
     val gone by remember(list, places, rest) { derivedStateOf { (list.top(places).toFloat() / rest).coerceIn(0f, 1f) } }
-    // The month beside the handle, so that the first and the last are both reached.
-    val month by remember(places, rest) { derivedStateOf { places.monthAt((gone * places.height).toInt()) } }
+    val month by remember(list, places, screen) { derivedStateOf { places.monthBeside(list.top(places), screen) } }
     val months = places.months
     val years = remember(places) { months.map { it.year }.distinct().reversed() }
 
@@ -268,7 +280,7 @@ private fun DateHandle(list: LazyListState, places: PhotoPlaces, screen: Int, he
                     // The same month of that year, or the one that comes after it; the year's last where there is none.
                     val aim = year * 12 + months[month].month
                     val found = months.indexOfFirst { it.year * 12 + it.month <= aim }.let { if (it >= 0 && months[it].year == year) it else months.indexOfLast { month -> month.year == year } }
-                    list.goTo(places, months[found].top)
+                    list.goTo(places, places.topBeside(found, screen))
                     true
                 }
             }

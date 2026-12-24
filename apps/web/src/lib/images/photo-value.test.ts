@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { UNKNOWN_PHOTO } from '@hushos/crypto/photo-details';
+import { PHOTO_READ_MAX } from '@hushos/drive/transfers';
 import { describe, expect, it } from 'vitest';
 import Vips from 'wasm-vips';
 import { openBytes, startVips } from './engine';
@@ -120,12 +121,19 @@ it('counts the pictures the Photos page leaves out', async () => {
         new File([text], 'film.mov', { type: 'video/quicktime' }),
         new File([text], 'notes.txt', { type: 'text/plain' }),
     ];
-    expect(await leftOutOfPhotos(files)).toBe(2);
+    const under = (file: File, name = file.name) => ({ file, name });
+    expect(await leftOutOfPhotos(files.map((file) => under(file)))).toBe(2);
+    // By the name it goes up under, and not by one it was given up for.
+    expect(await leftOutOfPhotos([under(files[3]!, 'drawing.jpg')])).toBe(0);
+    expect(await leftOutOfPhotos([under(new File([text], 'scan.jpg'), 'scan.png')])).toBe(1);
+    // Too large to be read on its way up, so its record has no date whatever it holds.
+    const large = Object.defineProperty(files[2]!, 'size', { value: PHOTO_READ_MAX + 1 });
+    expect(await leftOutOfPhotos([under(large)])).toBe(1);
     // Gone from the disk since it was picked: its upload says so, and this neither fails nor counts it.
     const lost = Object.assign(new File([text], 'lost.png'), {
         slice: () => {
             throw new Error('gone');
         },
     });
-    expect(leftOutWords(await leftOutOfPhotos([lost]))).toBeNull();
+    expect(leftOutWords(await leftOutOfPhotos([under(lost)]))).toBeNull();
 });

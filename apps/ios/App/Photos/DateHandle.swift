@@ -68,8 +68,7 @@ final class DateHandle: UIView {
         travel = max(1, screen - Self.side - 2 * room)
         gone = min(1, max(0, top / max(1, places.height - screen)))
         frame = CGRect(x: right - Self.side, y: edge + room + gone * travel, width: Self.side, height: Self.side)
-        // The month beside the handle, so that the first and the last are both reached.
-        say(places.month(at: gone * places.height))
+        say(places.month(handleAt: top, screen: screen))
     }
 
     private func say(_ now: Int) {

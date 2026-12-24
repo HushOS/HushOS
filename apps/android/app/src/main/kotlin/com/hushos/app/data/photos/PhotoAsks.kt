@@ -35,8 +35,8 @@ class PhotoAsks<Key : Any>(
         return begun
     }
 
-    /* When one that waits is due, if none of its kind ends before. */
-    val due: Long? get() = later.filterKeys { it !in running }.values.minOfOrNull { it.at }
+    /* When one that waits is due, if none of its kind ends before; null while no more may begin, as the next that ends says so. */
+    val due: Long? get() = if (running.size >= atOnce) null else later.filterKeys { it !in running }.values.minOfOrNull { it.at }
 
     fun came(key: Key) {
         running.remove(key)

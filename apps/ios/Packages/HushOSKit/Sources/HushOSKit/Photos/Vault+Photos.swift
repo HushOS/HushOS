@@ -141,27 +141,36 @@ extension Vault {
 
     /*
      * A photo's own row, for whatever is done with it: its picture, opening it. The index is only a copy, so it is the tree that
-     * says whether it is still there. `unread`: its row isn't open yet, and it may be asked for again.
+     * says whether it is still there, and the tree only while it stands (`catalogueStands`), asked at every look. `gone`: not
+     * there as it was drawn, in the Trash or replaced by another version. `unread`: its row isn't open yet, and it may be asked for again.
      */
     public enum PhotoRowNow: Sendable { case there(Opened), gone, unread }
 
-    public func photo(_ id: String) async -> PhotoRowNow {
-        if let item = await whileOpening({ livePhoto(id) }) { return .there(item) }
-        guard let feed = catalogueFeed else { return .unread }
-        return switch standing(id, in: feed) {
-        case .there(let item): .there(item)
+    public func photo(_ id: String, version: String) async -> PhotoRowNow {
+        let look = { () -> PhotoRowNow in
+            guard self.catalogueStands(), let feed = self.openingFeed else { return .unread }
+            return self.photo(id, version: version, in: feed)
+        }
+        let found = await whileOpening { () -> PhotoRowNow? in
+            let now = look()
+            if case .unread = now { return nil }
+            return now
+        }
+        return found ?? look()
+    }
+
+    /* Those of them that are there as they were drawn, in their order: the photos on either side of one that is opened. */
+    public func photos(_ drawn: [Photo]) -> [Opened] {
+        guard catalogueStands(), let feed = openingFeed else { return [] }
+        return drawn.compactMap { if case .there(let item) = photo($0.id, version: $0.versionId, in: feed) { item } else { nil } }
+    }
+
+    private func photo(_ id: String, version: String, in feed: HushOSClient.Feed) -> PhotoRowNow {
+        switch standing(id, in: feed) {
+        case .there(let item): item.node.trashedAt == nil && item.node.currentVersion?.id == version ? .there(item) : .gone
         case .gone: .gone
         case .unread: .unread
         }
-    }
-
-    /* Those of `ids` whose rows are here, in their order: the photos on either side of one that is opened. */
-    public func photos(_ ids: [String]) -> [Opened] { ids.compactMap { livePhoto($0) } }
-
-    /* Its row, unless it or a folder above it is in the Trash. */
-    private func livePhoto(_ id: String) -> Opened? {
-        guard let item = own(id), item.node.trashedAt == nil, let place = feedClient?.place(id: id), place.standing == .live else { return nil }
-        return item
     }
 
     /* As `ids` stand now: the files among them, and what isn't there to be seen any more. A row that waits to be opened is neither, and `away` says there was one. */

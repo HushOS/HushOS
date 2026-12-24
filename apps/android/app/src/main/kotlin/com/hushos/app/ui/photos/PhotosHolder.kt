@@ -9,6 +9,7 @@ import com.hushos.app.data.photos.PhotoKeeper
 import com.hushos.app.data.photos.PhotoPlaces
 import com.hushos.app.data.photos.PhotoZones
 import com.hushos.app.data.photos.closePhotos
+import com.hushos.app.data.photos.isWhole
 import com.hushos.app.data.photos.keepPhotos
 import com.hushos.app.data.photos.keptPhotos
 import com.hushos.app.data.photos.photoKeeper
@@ -27,7 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.ZoneId
 
-/* The photos as they are drawn: in order, as they were when it was asked for. `settled`: all of the drive was looked at by then. */
+/* The photos as they are drawn: in order, as they were when it was asked for. `settled`: all of the drive was looked at by then, and read. */
 class PhotosNow(val settled: Boolean, private val timeline: PhotoTimeline, val months: List<PhotoMonth>) {
     val count = timeline.count().toInt()
     /* As they were asked for, a page at a time; about ten screens. */
@@ -41,14 +42,14 @@ class PhotosNow(val settled: Boolean, private val timeline: PhotoTimeline, val m
         return pages.getOrPut(page) { timeline.photos((page * PAGE).toUInt(), PAGE.toUInt()) }.getOrNull(at % PAGE)
     }
 
+    fun photos(first: Int, count: Int): List<Photo> = timeline.photos(first.toUInt(), count.toUInt())
     fun ids(first: Int, count: Int): List<String> = timeline.ids(first.toUInt(), count.toUInt())
     fun indexOf(id: String): Int? = timeline.indexOf(id)?.toInt()
 
     companion object {
         private const val PAGE = 120
 
-        fun of(index: PhotoIndex, zone: ZoneId, looked: Boolean): PhotosNow {
-            val settled = looked || index.progress().settled
+        fun of(index: PhotoIndex, zone: ZoneId, settled: Boolean): PhotosNow {
             val timeline = photoTimeline(listOf(PhotoSpace(index, ownOnly = false)), PhotoZones.of(zone))
             return PhotosNow(settled, timeline, timeline.months())
         }
@@ -59,16 +60,22 @@ class PhotosNow(val settled: Boolean, private val timeline: PhotoTimeline, val m
  * This account's photos as the app holds them: the keeper of their index while the server has Photos switched on, what the page
  * draws and where it stands. One vault's at a time; a session's end takes them with it. On the main thread.
  */
-class PhotosHolder(private val context: Context, private val scope: CoroutineScope) {
+class PhotosHolder(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    /* Tests: a drawing that takes its time. */
+    private val order: (PhotoIndex, ZoneId, Boolean) -> PhotosNow = { index, zone, settled -> PhotosNow.of(index, zone, settled) },
+) {
     enum class Shows { PHOTOS, READING, NONE, FAILED }
 
     private val prefs get() = context.getSharedPreferences("photos", Context.MODE_PRIVATE)
     /*
      * Whether Photos has its tab. As this server said last, until it says it again: the tabs don't jump at every start. It is
-     * the server's setting and nothing of the account's.
+     * the server's setting and nothing of the account's, so a sign-out leaves it: the last server that had it on.
      */
-    var on by mutableStateOf(prefs.getBoolean("on", false))
+    var on by mutableStateOf(false)
         private set
+    private var server: String? = null
     var keeper by mutableStateOf<PhotoKeeper?>(null)
         private set
     /* What is known now, and what the page draws: the newer waits while somebody looks (`PhotoGrid`). */
@@ -84,13 +91,15 @@ class PhotosHolder(private val context: Context, private val scope: CoroutineSco
     internal var stood: Pair<PhotosNow, PhotoPlaces>? = null
     /* The drive couldn't be read when it was last asked, so more may be missing than what waits its turn. */
     var unanswered by mutableStateOf(false)
-    val pictures = PhotoPictures(scope, context)
+    val pictures = PhotoPictures(scope)
     private var of: Vault? = null
     private var hearing: Job? = null
     /* The index what is drawn comes from. */
     private var from: PhotoIndex? = null
     /* Followed again while the server was still asked: another time then, if it doesn't answer. */
     private var again = false
+    private var drawing: Job? = null
+    private var asked: Pair<PhotoKeeper, ZoneId>? = null
 
     /* None, not read yet, and couldn't be read are three things: nobody is told they have no photos before all of them were looked at. */
     val shows: Shows
@@ -150,9 +159,15 @@ class PhotosHolder(private val context: Context, private val scope: CoroutineSco
     }
 
     private fun say(now: Boolean) {
-        if (on == now) return
         on = now
-        prefs.edit().putBoolean("on", now).apply()
+        val last = prefs.getString("server", null)
+        if (now != (last == server)) prefs.edit().putString("server", server.takeIf { now }).apply()
+    }
+
+    /* A session's vault begins: of this server. */
+    fun isOf(server: String) {
+        this.server = server
+        on = prefs.getString("server", null) == server
     }
 
     /* Another session, or none: nothing of the last one's photos stays. */
@@ -164,12 +179,30 @@ class PhotosHolder(private val context: Context, private val scope: CoroutineSco
         vault?.closePhotos()
     }
 
-    /* What there is now, in order, for the page while it is on the screen. */
+    /*
+     * What there is now, in order, for the page while it is on the screen: again at every change, one drawing at a time. The
+     * changes of a first look through a large drive come faster than a slow phone draws it, so a drawing under way is finished
+     * and shown, never begun anew, and then the newest is drawn once.
+     */
     suspend fun draw(keeper: PhotoKeeper, zone: ZoneId) {
+        asked = keeper to zone
+        val under = drawing?.takeIf { it.isActive } ?: scope.launch {
+            while (true) {
+                val (of, by) = asked ?: break
+                asked = null
+                drawOnce(of, by)
+            }
+        }.also { drawing = it }
+        under.join()
+    }
+
+    private suspend fun drawOnce(keeper: PhotoKeeper, zone: ZoneId) {
         val index = keeper.index ?: return
         if (this.keeper !== keeper) return
         turnTo(index)
-        val next = withContext(Dispatchers.Default) { PhotosNow.of(index, zone, looked === index) }
+        // As it was said before the drawing: that has it all.
+        val settled = looked === index || keeper.progress.value?.isWhole == true
+        val next = withContext(Dispatchers.Default) { order(index, zone, settled) }
         if (from !== index) return
         now = next
         if (next.settled) looked = index

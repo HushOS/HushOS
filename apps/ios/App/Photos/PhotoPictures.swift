@@ -19,9 +19,8 @@ final class PhotoPictures {
     var came: ((Key) -> Void)?
     weak var store: DriveStore?
     private var held: [Key: Held] = [:]
-    private var turns = LastAsked<Key>(limit: 60)
+    private var stay = PhotosHeld<Key>()
     private var asks = PhotoAsks<Key>(atOnce: 32)
-    private var shown: Set<Key> = []
     /* A tile's side in pixels. */
     private var side: CGFloat = 390
     private var timer: Task<Void, Never>?
@@ -39,21 +38,15 @@ final class PhotoPictures {
     /* What is on the screen, and what is just beside it: in place of what was asked for before. */
     func show(_ photos: [Photo], beside: [Photo], side: CGFloat) {
         self.side = side
-        let keys = photos.lazy.filter(\.thumbnail).map(Key.init)
-        shown = Set(keys)
-        if turns.limit < 3 * photos.count {
-            var more = LastAsked<Key>(limit: 3 * photos.count)
-            for key in held.keys { more.ask(key) }
-            turns = more
-        }
-        for key in keys where held[key] != nil { turns.ask(key) }
-        asks.want(Array(keys) + beside.lazy.filter(\.thumbnail).map(Key.init))
+        let (keys, near) = (photos.filter(\.thumbnail).map(Key.init), beside.filter(\.thumbnail).map(Key.init))
+        stay.show(keys, beside: near)
+        asks.want(keys + near)
         begin()
     }
 
     /* The page isn't on the screen: nothing more is fetched for it. */
     func hide() {
-        shown = []
+        stay.hide()
         asks.want([])
         timer?.cancel()
     }
@@ -66,18 +59,12 @@ final class PhotoPictures {
 
     func leave() {
         life += 1
-        (held, shown) = ([:], [])
-        turns = LastAsked(limit: turns.limit)
+        (held, stay) = ([:], PhotosHeld())
         asks.forget()
         timer?.cancel()
     }
 
-    private func keepOnlyShown() { letGo(turns.allBut(0)) }
-
-    /* Never one on the screen, however long ago it was asked for. */
-    private func letGo(_ gone: Set<Key>) {
-        for key in gone { if shown.contains(key) { turns.ask(key) } else { held[key] = nil } }
-    }
+    private func keepOnlyShown() { for key in stay.onlyShown() { held[key] = nil } }
 
     private func begin() {
         guard let store, let session = store.beginSession() else { return }
@@ -106,8 +93,7 @@ final class PhotoPictures {
     private func keep(_ key: Key, _ picture: Held) {
         asks.came(key)
         held[key] = picture
-        turns.ask(key)
-        letGo(turns.land(key).gone)
+        for gone in stay.came(key) { held[gone] = nil }
         came?(key)
     }
 
@@ -116,7 +102,7 @@ final class PhotoPictures {
     private static func fetch(_ key: Key, side: CGFloat, in session: DriveStore.Session, _ store: DriveStore) async -> Answer {
         do {
             let answer: (row: Bool, data: Data?)? = try await store.inSession(session) { vault in
-                guard case .there(let item) = await vault.photo(key.id), item.node.currentVersion?.id == key.version else { return (false, nil) }
+                guard case .there(let item) = await vault.photo(key.id, version: key.version) else { return (false, nil) }
                 return (true, try await vault.thumbnail(of: item))
             }
             guard let answer else { return .failed }

@@ -617,10 +617,11 @@ struct QuickLookView: UIViewControllerRepresentable {
  */
 @MainActor
 enum Opener {
-    static func open(_ tapped: Opened, store: DriveStore, show: @escaping (Opened) -> Void) {
+    /* What it gives back ends once it opened, or didn't. */
+    @discardableResult static func open(_ tapped: Opened, store: DriveStore, show: @escaping (Opened) -> Void) -> Task<Void, Never>? {
         // Taken at the tap: an answer that comes once that session ended opens nothing.
-        guard store.opening[tapped.ref] == nil, let session = store.beginSession() else { return }
-        Task {
+        guard store.opening[tapped.ref] == nil, let session = store.beginSession() else { return nil }
+        return Task {
             let item = await store.newest(tapped)
             guard store.current(session) else { return }
             // A zip is never fetched whole: the viewer reads its list and the entries asked for by range.

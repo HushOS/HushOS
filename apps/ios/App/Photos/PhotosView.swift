@@ -12,7 +12,8 @@ struct PhotosView: View {
     @State private var viewing: Opened?
     /* The photos on either side of the one that is open. */
     @State private var among: [Opened] = []
-    @State private var opening = false
+    /* The photo on its way down. Another one tapped meanwhile opens in its place. */
+    @State private var opening: String?
     @State private var showingPhotos = false
     @State private var showingImporter = false
     /* The viewer goes to the next photos either way; it is given no more of them at a time. */
@@ -21,8 +22,8 @@ struct PhotosView: View {
     private var photos: PhotosStore { store.photos }
     private var shows: PhotosStore.Shows { photos.shows }
 
-    private struct Due: Equatable { let keeper: ObjectIdentifier?, revision: UInt64?, settled: Bool?, zone: String }
-    private var due: Due { Due(keeper: photos.keeper.map(ObjectIdentifier.init), revision: photos.progress?.revision, settled: photos.progress?.settled, zone: zone.identifier) }
+    private struct Due: Equatable { let keeper: ObjectIdentifier?, revision: UInt64?, whole: Bool?, zone: String }
+    private var due: Due { Due(keeper: photos.keeper.map(ObjectIdentifier.init), revision: photos.progress?.revision, whole: photos.progress?.isWhole, zone: zone.identifier) }
 
     var body: some View {
         NavigationStack {
@@ -78,24 +79,28 @@ struct PhotosView: View {
             .accessibilityLabel("Upload photos").disabled(store.rootId == nil)
     }
 
-    /* Opened as the tree has it now, never on the index's word; and one at a time, however often it is tapped. */
+    /* Opened as the tree has it now, never on the index's word; and once, however often it is tapped. */
     private func open(_ at: Int, _ now: PhotosNow) {
-        guard !opening, viewing == nil, let id = now.timeline.ids(first: UInt32(at), count: 1).first else { return }
-        opening = true
+        guard viewing == nil, let photo = now.timeline.photos(first: UInt32(at), count: 1).first, opening != photo.id else { return }
+        opening = photo.id
         Task {
-            defer { opening = false }
+            var ends = true
+            defer { if ends, opening == photo.id { opening = nil } }
             let first = max(0, at - Self.neighbours)
-            let around = now.timeline.ids(first: UInt32(first), count: UInt32(2 * Self.neighbours + 1))
+            let around = now.timeline.photos(first: UInt32(first), count: UInt32(2 * Self.neighbours + 1))
             guard let session = store.beginSession(),
-                  let row = try? await store.inSession(session, { await $0.photo(id) }),
+                  let row = try? await store.inSession(session, { await $0.photo(photo.id, version: photo.versionId) }),
                   let beside = try? await store.inSession(session, { await $0.photos(around) }) else { return }
             switch row {
             case .there(let item):
-                Opener.open(item, store: store) { shown in
+                // Tapped before, and another since: it is still on its way, and opens once it is here.
+                if store.opening[item.ref] != nil { ends = false; return }
+                await Opener.open(item, store: store) { shown in
+                    guard opening == photo.id, viewing == nil else { return }
                     among = beside.contains { $0.ref == shown.ref } ? beside.map { $0.ref == shown.ref ? shown : $0 } : [shown]
                     viewing = shown
-                }
-            // The index hears of it in a moment, and it leaves the page.
+                }?.value
+            // The index hears of it in a moment: it leaves the page, or has its new picture there.
             case .gone: break
             case .unread: store.notify("Couldn’t open this. Try again.")
             }

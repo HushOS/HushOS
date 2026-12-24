@@ -422,7 +422,7 @@ final class DriveStore {
     @ObservationIgnored private var verdicts = VerdictCache()
     /* The key changes still owed for stopped shares and links, and when each is tried again (HushOSKit). */
     let keyChanges = OwedKeyChanges()
-    let photos = PhotosStore()
+    let photos: PhotosStore
     /* What came through this person's links, taken into their folders (Arrivals.swift), and what they agreed to of files that can run. */
     let takingIn = TakingIn()
     var runAgreed = RunAgreed()
@@ -948,7 +948,7 @@ final class DriveStore {
         pendingFolders.reset()
         keyChanges.reset()
         shareQuestions.reset()
-        photos.leave()
+        photos.leave(for: next.api.session.origin)
         incomingFiles.account = AccountOwner(next.api.session)
         queueSession = BackgroundTransfers.shared.queueSession(of: AccountOwner(next.api.session))
         // An open editor's text belonged to the last session: emptied, not handed to this one.
@@ -988,6 +988,7 @@ final class DriveStore {
 
     init(vault: Vault) {
         self.vault = vault
+        photos = PhotosStore(server: vault.api.session.origin)
         queueSession = BackgroundTransfers.shared.queueSession(of: AccountOwner(vault.api.session))
         restoredMarks = RestoredMarks(vault)
         sessionGate.session = { [weak self] in self?.vault }
@@ -1178,7 +1179,8 @@ final class DriveStore {
         // a new folder drawn before its answer.
         await settleIncoming()
         await settlePendingFolders()
-        if current(session) { photos.unanswered = touched == nil }
+        // Given up because its screen went away: the server didn't fail to answer.
+        if current(session), !Task.isCancelled { photos.unanswered = touched == nil }
         guard touched != nil, current(session) else { return false }
         Task { await finishOwed() }
         // A tool's new version that landed without its record gets it now. On its own: nothing of the sync waits for it.

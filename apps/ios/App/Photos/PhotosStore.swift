@@ -5,7 +5,7 @@ import Observation
 
 /* The photos as they are drawn: in order, as they were when it was asked for. */
 struct PhotosNow: Sendable {
-    /* All of the drive was looked at by then. */
+    /* All of the drive was looked at by then, and read. */
     let settled: Bool
     let timeline: PhotoTimeline
     let months: [PhotoMonth]
@@ -20,10 +20,13 @@ struct PhotosNow: Sendable {
 final class PhotosStore {
     /*
      * Whether Photos has its tab. As this server said last, until it says it again: the tabs don't jump at every start. It is
-     * the server's setting and nothing of the account's.
+     * the server's setting and nothing of the account's, so a sign-out leaves it (`remembered`: the last server that had it on).
      */
-    private(set) var on = UserDefaults.standard.bool(forKey: "photosOn") {
-        didSet { if on != oldValue { UserDefaults.standard.set(on, forKey: "photosOn") } }
+    private(set) var on: Bool
+    @ObservationIgnored private var server: String
+    private static var remembered: String? {
+        get { UserDefaults.standard.string(forKey: "photosServer") }
+        set { UserDefaults.standard.set(newValue, forKey: "photosServer") }
     }
     private(set) var keeper: PhotoKeeper?
     private(set) var progress: PhotoProgress?
@@ -36,6 +39,19 @@ final class PhotosStore {
     @ObservationIgnored private var asking: Task<Void, Never>?
     /* The server hasn't said whether they are on, or not since this vault began. */
     @ObservationIgnored private var owed = true
+    /* One drawing at a time, and the newest once more after it. */
+    @ObservationIgnored private var drawings: OneAtATime!
+    @ObservationIgnored private var zone = TimeZone.autoupdatingCurrent
+
+    init(server: String) {
+        (self.server, on) = (server, Self.remembered == server)
+        drawings = OneAtATime { [weak self] in await self?.drawOnce() }
+    }
+
+    private func say(_ now: Bool) {
+        on = now
+        if now { Self.remembered = server } else if Self.remembered == server { Self.remembered = nil }
+    }
 
     enum Shows { case photos, reading, none, failed }
 
@@ -46,8 +62,9 @@ final class PhotosStore {
         return unanswered ? .failed : .reading
     }
 
-    /* Another session, or none: nothing of the last one's photos stays. */
-    func leave() {
+    /* Another session, of this server: nothing of the last one's photos stays. */
+    func leave(for server: String) {
+        (self.server, on) = (server, Self.remembered == server)
         asking?.cancel()
         let left = keeper
         (keeper, progress, now, asking, owed, unanswered) = (nil, nil, nil, nil, true, false)
@@ -64,7 +81,7 @@ final class PhotosStore {
             }
             // As this phone kept them, before the server is asked: that may take as long as it likes.
             if let kept = try? await vault.keptPhotos(told) {
-                on = true
+                say(true)
                 await show(kept)
             }
             var answered = false
@@ -74,7 +91,7 @@ final class PhotosStore {
             } catch {}
             await show(vault.photoKeeper)
             guard !Task.isCancelled else { return }
-            if answered || keeper != nil { on = keeper != nil }
+            if answered || keeper != nil { say(keeper != nil) }
             asking = nil
             owed = !answered
         }
@@ -101,18 +118,26 @@ final class PhotosStore {
         pictures.leave()
     }
 
-    /* What there is now, in order, for the page while it is on the screen: again at every change, one at a time. */
+    /*
+     * What there is now, in order, for the page while it is on the screen: again at every change. The changes of a first look
+     * through a large drive come faster than a slow phone draws it, so a drawing under way is finished and shown, never begun anew.
+     */
     func draw(zone: TimeZone) async {
-        guard let index = await keeper?.index, !Task.isCancelled else { return }
-        let next = await Self.timeline(of: index, zone: zone, looked: looked === index)
-        // One begun later may have come first, and a session may have ended meanwhile.
-        guard !Task.isCancelled, await keeper?.index === index, !Task.isCancelled else { return }
+        self.zone = zone
+        await drawings.run()
+    }
+
+    private func drawOnce() async {
+        guard let index = await keeper?.index else { return }
+        // As it was said before the drawing: that has it all.
+        let next = await Self.timeline(of: index, zone: zone, settled: looked === index || progress?.isWhole == true)
+        // A session may have ended meanwhile, or the drive been refused.
+        guard let keeper, await keeper.index === index, self.keeper === keeper else { return }
         now = next
         if next.settled { looked = index }
     }
 
-    @concurrent private static func timeline(of index: PhotoIndex, zone: TimeZone, looked: Bool) async -> PhotosNow {
-        let settled = looked || index.progress().settled
+    @concurrent private static func timeline(of index: PhotoIndex, zone: TimeZone, settled: Bool) async -> PhotosNow {
         let timeline = photoTimeline(spaces: [PhotoSpace(index: index, ownOnly: false)], zone: PhotoZones.of(zone))
         return PhotosNow(settled: settled, timeline: timeline, months: timeline.months(), count: Int(timeline.count()))
     }

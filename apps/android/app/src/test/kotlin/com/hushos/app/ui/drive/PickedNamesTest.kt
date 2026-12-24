@@ -533,6 +533,23 @@ class PickedNamesTest {
     }
 
     /*
+     * Three drawings added on Photos, two of names that are taken: one is skipped and one kept beside. Fails if the skipped one
+     * is counted among those Photos won't have, or the other isn't.
+     */
+    @Test
+    fun photosCountsNothingThatWasSkipped() {
+        for (name in listOf("Map.png", "Sign.png")) server.file(trips, name, "theirs".toByteArray())
+        model.refresh(trips)
+        eventually("listed") { model.state.value.folders.getValue(trips).map { it.name }.containsAll(listOf("Map.png", "Sign.png")) }
+        var asked = emptyList<DriveViewModel.Clash>()
+        model.uploadPicked(listOf("Map.png", "Sign.png", "Plan.png").map { picked(it) }, trips, "Trips", UploadPlace.OWN, fromPhotos = true) { clashes, _ -> asked = clashes }
+        eventually("asked") { asked.size == 2 }
+        model.uploadAnswered(asked.zip(listOf(Conflict.SKIP to "Map.png", Conflict.KEEP_BOTH to "Sign (2).png")))
+        eventually("told") { notices.isNotEmpty() }
+        assertEquals(listOf("2 photos have no date, so they’ll only show in My files."), notices)
+    }
+
+    /*
      * One pick with a free file and two to ask about, in two folders, each name then taken by another device: nothing is said
      * while its questions are open, and one notice counts all three once they are answered. A pick whose questions are
      * cancelled still says what became of its free file. Fails if a pick says a notice per upload or folder, or none.

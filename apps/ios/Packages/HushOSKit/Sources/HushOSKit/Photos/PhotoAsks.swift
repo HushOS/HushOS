@@ -36,8 +36,10 @@ public struct PhotoAsks<Key: Hashable & Sendable>: Sendable {
         return begun
     }
 
-    /* When one that waits is due, if none of its kind ends before. */
-    public var due: ContinuousClock.Instant? { later.lazy.filter { !running.contains($0.key) }.map(\.value.at).min() }
+    /* When one that waits is due, if none of its kind ends before; nil while no more may begin, as the next that ends says so. */
+    public var due: ContinuousClock.Instant? {
+        running.count < atOnce ? later.lazy.filter { !running.contains($0.key) }.map(\.value.at).min() : nil
+    }
 
     public mutating func came(_ key: Key) {
         running.remove(key)
@@ -60,4 +62,40 @@ public struct PhotoAsks<Key: Hashable & Sendable>: Sendable {
 
     /* Another session's: what is on its way is nobody's any more. */
     public mutating func forget() { (wanted, running, later) = ([], [], [:]) }
+}
+
+/*
+ * Which of the timeline's decoded pictures stay: about three screens of them, those asked for last, and always the ones on the
+ * screen and just beside it. Let go of, those would be fetched at once again, in the place of others, without end.
+ */
+public struct PhotosHeld<Key: Hashable & Sendable>: Sendable {
+    private var turns: LastAsked<Key>
+    private var shown: Set<Key> = []
+    private var near: Set<Key> = []
+
+    public init(limit: Int = 60) { turns = LastAsked(limit: limit) }
+
+    /* In place of what was on the screen, and beside it, before. */
+    public mutating func show(_ keys: [Key], beside: [Key]) {
+        (shown, near) = (Set(keys), Set(beside))
+        turns.limit = max(turns.limit, 3 * keys.count)
+        for key in keys where turns.counts(key) { turns.ask(key) }
+    }
+
+    /* One came: what goes for it. */
+    public mutating func came(_ key: Key) -> Set<Key> {
+        turns.ask(key)
+        return keep(shown.union(near), of: turns.land(key).gone)
+    }
+
+    /* The phone is short of memory: all that goes. */
+    public mutating func onlyShown() -> Set<Key> { keep(shown, of: turns.allBut(0)) }
+
+    /* Nothing is on the screen any more: they go in their turn. */
+    public mutating func hide() { (shown, near) = ([], []) }
+
+    private mutating func keep(_ wanted: Set<Key>, of gone: Set<Key>) -> Set<Key> {
+        for key in gone.intersection(wanted) { turns.ask(key) }
+        return gone.subtracting(wanted)
+    }
 }

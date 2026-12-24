@@ -6,11 +6,13 @@
  * a large display): under that, those let go of would be asked for at once, in the place of others on the same screen, without end.
  */
 public struct LastAsked<Key: Hashable & Sendable>: Sendable {
-    public let limit: Int
+    public var limit: Int
     private var turns: [Key: Int] = [:]
     private var turn = 0
 
     public init(limit: Int = 1_000) { self.limit = limit }
+
+    func counts(_ key: Key) -> Bool { turns[key] != nil }
 
     public mutating func ask(_ key: Key) {
         turn += 1

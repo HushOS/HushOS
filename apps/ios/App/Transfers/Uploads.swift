@@ -24,6 +24,8 @@ struct StagedFile: Sendable {
     /* A Live Photo's video, which goes with it; `videoLeft`: it has one that can't. */
     var video: URL?
     var videoLeft = false
+    /* Picked on Photos: what its bytes say, for whether it will be there. */
+    var said: PhotoSaid?
 
     var copies: [URL] { [url] + [video].compactMap { $0 } }
     func discard() { for copy in copies { try? FileManager.default.removeItem(at: copy) } }
@@ -166,11 +168,12 @@ private struct UploadFlow: ViewModifier {
                 }
             }
             let into = await place?.value
-            let leftOut = fromPhotos && into != nil ? await Self.leftOut(staged) : 0
+            if fromPhotos, into != nil { staged = await Self.read(staged) }
             store.dismiss(ticket)
             // Signed out while a photo was on its way: what came goes, and nobody is told.
             guard session.keeps(staged.flatMap(\.copies)) else { return }
-            if let into { await queue(staged, into: into, in: session) }
+            var leftOut = 0
+            if let into { leftOut = await queue(staged, into: into, in: session) }
             sayMissing(items.count - staged.count, of: " from Photos", full: full, then: photosLeftOut(count: UInt32(leftOut)))
         }
     }
@@ -232,20 +235,24 @@ private struct UploadFlow: ViewModifier {
      * Picked files for this folder: the free names go at once, each taken one is asked about. `asks`: false for a photo or a scan
      * just taken, which is nowhere else, so nothing is waited for before it is kept; it is named by the time it was taken.
      */
-    private func queue(_ files: [StagedFile], into place: UploadPlace, in session: QueueSession, asks: Bool = true) async {
-        guard !files.isEmpty, let folderId else { return }
+    @discardableResult private func queue(_ files: [StagedFile], into place: UploadPlace, in session: QueueSession, asks: Bool = true) async -> Int {
+        guard !files.isEmpty, let folderId else { return 0 }
         // Told by a sign-out while the names are asked for.
         let count = files.reduce(0) { $0 + $1.copies.count }
         store.making(count)
         defer { store.making(-count) }
         let children = await holding(folderId, in: place, for: files, asks: asks)
-        guard session.keeps(files.flatMap(\.copies)) else { return }
+        guard session.keeps(files.flatMap(\.copies)) else { return 0 }
         var taken = children.map(\.name)
         let (free, clashing) = Self.sort(files, into: folderId, named: folderName, holding: children, taken: &taken)
         if !free.isEmpty { store.upload([(folderId, free)], into: place, in: session) }
         // The session ended while they were copied: there is no screen left to ask on.
-        if store.closed, !clashing.isEmpty { return store.sayStopped(dropping: clashing.flatMap(\.file.copies), in: session) }
-        questions.start(clashing, taken: [folderId: taken], into: place, in: session)
+        if store.closed, !clashing.isEmpty {
+            store.sayStopped(dropping: clashing.flatMap(\.file.copies), in: session)
+        } else {
+            questions.start(clashing, taken: [folderId: taken], into: place, in: session)
+        }
+        return Self.leftOut(free)
     }
 
     /*
@@ -435,6 +442,7 @@ private struct UploadFlow: ViewModifier {
             }
         }
         store.upload(order.map { (folder: $0, items: outgoing[$0] ?? []) }.filter { !$0.items.isEmpty }, into: place, in: session)
+        if let words = photosLeftOut(count: UInt32(Self.leftOut(Array(outgoing.values.joined())))) { store.notify(words) }
     }
 
     /* The session ended by itself under an open question: its files can't be asked about any more. */
@@ -488,9 +496,17 @@ private struct UploadFlow: ViewModifier {
         return StagedFile(url: url, name: name, type: type)
     }
 
-    /* How many of them Photos won't have. */
-    @concurrent nonisolated private static func leftOut(_ files: [StagedFile]) async -> Int {
-        files.count { leftOutOfPhotos($0.url, name: $0.name, mime: $0.type?.preferredMIMEType) }
+    @concurrent nonisolated private static func read(_ files: [StagedFile]) async -> [StagedFile] {
+        files.map { file in
+            var file = file
+            file.said = saidOfPhoto(file.url, name: file.name, mime: file.type?.preferredMIMEType)
+            return file
+        }
+    }
+
+    /* How many of those that go up from Photos it won't have, by the names they go under. */
+    private static func leftOut(_ files: [DriveStore.Outgoing]) -> Int {
+        files.count { file in file.file.said.map { photoLeftOut(name: file.name, mime: file.file.type?.preferredMIMEType, said: $0) } == true }
     }
 
     /* Whether `error`, or what it came from, is a full phone. */

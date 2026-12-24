@@ -36,6 +36,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.hushos.app.data.photos.PhotoRowNow
+import com.hushos.app.data.photos.livePhotos
+import com.hushos.app.data.photos.photo
 import com.hushos.app.data.vault.drawn
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.Button
@@ -84,23 +87,22 @@ fun PhotosScreen(model: DriveViewModel, state: DriveState) {
     /* Opened as the tree has it now, never on the index's word; and one at a time, however often it is tapped. */
     var opening by remember { mutableStateOf(false) }
     val open = open@{ at: Int, now: PhotosNow ->
-        val id = now.ids(at, 1).firstOrNull()
+        val photo = now.photo(at)
         val vault = model.currentVault
-        if (opening || id == null || vault == null) return@open
+        if (opening || photo == null || vault == null) return@open
         opening = true
         scope.launch {
             try {
                 val first = max(0, at - NEIGHBOURS)
-                val (item, beside) = withContext(Dispatchers.Default) {
-                    vault.drawn { held ->
-                        val space = held.ownWorkspaceId
-                        held.liveItem(id, space) to now.ids(first, at - first + NEIGHBOURS + 1).mapNotNull { held.liveItem(it, space) }
-                    }
+                val (row, beside) = withContext(Dispatchers.Default) {
+                    vault.drawn { it.photo(photo.id, photo.versionId) to it.livePhotos(now.photos(first, at - first + NEIGHBOURS + 1)) }
                 } ?: return@launch
                 if (model.currentVault !== vault) return@launch
-                when {
-                    item == null -> if (vault.drawn { it.item(id) } == null) model.notify("Couldn’t open this. Try again.")
-                    !model.showViewer(item, beside) -> model.downloadOpened(item)?.let { openWith(context, it, model) }
+                when (row) {
+                    is PhotoRowNow.There -> if (!model.showViewer(row.item, beside)) model.downloadOpened(row.item)?.let { openWith(context, it, model) }
+                    // The index hears of it in a moment: it leaves the page, or has its new picture there.
+                    PhotoRowNow.Gone -> Unit
+                    PhotoRowNow.Unread -> model.notify("Couldn’t open this. Try again.")
                 }
             } finally {
                 opening = false
