@@ -194,6 +194,38 @@ class ProviderFamiliesTest {
     }
 
     /*
+     * The app's session ends while Files has a family's folder open. Fails if Files' vault, with the family's keys and names, stays
+     * in memory until Files asks for something, or if Files then gets an empty folder rather than being told to sign in.
+     */
+    @Test
+    fun theSessionsEndLetsGoOfFilesVault() {
+        val provider = provider()
+        fun held(field: String) = HushOSDocumentsProvider::class.java.getDeclaredField(field).apply { isAccessible = true }.get(provider)
+        // On a thread of its own, as Files loads the families: one that stays when the session doesn't.
+        val keeps = ArrayList<Any?>()
+        provider.runFamilyLoad = { load -> Thread { load.run(); keeps += (held("served") as ThreadLocal<*>).get() }.apply { start(); join() } }
+        familyRoots(provider)
+        assertEquals("the loading thread keeps the vault", listOf<Any?>(null), keeps.distinct())
+        fun shown() = rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
+        assertEquals(listOf(file), shown())
+        val first = held("vault") as Vault
+        Vault.fromShared(app)!!.close()
+        assertTrue("one session, whoever made the vault", first.closed)
+        val until = System.currentTimeMillis() + 5_000
+        while (held("vault") != null && System.currentTimeMillis() < until) Thread.sleep(10)
+        assertEquals(null to null, held("vault") to held("families"))
+        // The same session still stored: opened afresh.
+        assertEquals(listOf(file), shown())
+        // A request of the ended session's that comes back only now, refused: the vault in use since stays, with what it loaded.
+        val second = held("vault")
+        HushOSDocumentsProvider::class.java.getDeclaredMethod("dropVault", Vault::class.java).apply { isAccessible = true }.invoke(provider, first)
+        assertTrue("the next session's vault went with the ended one's", second != null && held("vault") === second)
+        (second as Vault).close()
+        Shared.clearSession(app)
+        assertThrows(android.app.AuthenticationRequiredException::class.java) { shown() }
+    }
+
+    /*
      * A family not let in yet (accepted the invitation, waiting) and one whose member list was shown differently have no
      * root, and nothing of them opens through the provider. Fails if a family route 2 lists but the ledger didn't accept
      * is shown.
@@ -722,6 +754,62 @@ class ProviderFamiliesTest {
         assertTrue(provider.pollOnce())
         assertEquals(before + 1, told())
         assertTrue("Budget.txt" in rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DISPLAY_NAME))
+    }
+
+    /*
+     * A family folder Files shows doesn't answer the next poll: Files is told that it is gone only for the server's own word,
+     * from a family folder it serves, and is told of nothing for any other answer. Fails if a refused family folder, one
+     * refused for a moment or from the second question on, this account's own drive refused, a 404 from something in between,
+     * an error or no answer closes the folder in Files; if one let go of or signed out of meanwhile does, or asks anything more;
+     * or if Files isn't told of what changed in a folder that answers the second time.
+     */
+    @Test
+    fun aPollTakesAFamilyFolderForGoneOnlyByTheServersWord() {
+        val answers = listOf("refused", "in between", "own drive refused", "no words", "other words", "busy", "no answer", "let go at first", "let go", "let go at last",
+            "session lost", "a moment", "a moment, changed", "signed out", "gone")
+        for (answer in answers) {
+            val vault = Vault(app, DriveApi(Shared.session(app)!!))
+            val families = ProviderFamilies(vault, FamilySync(vault, sweeps = false, tellsFiles = false)) { 0L }
+            val top = FamilyDoc.Node(family.groupId, family.workspaceId, family.rootId)
+            families.children(top)
+            assertEquals(emptyList<FamilyDoc.Node>(), families.refreshShown(60_000L))
+            if (answer == "own drive refused") vault.dropDrive()
+            val inner = server.extraRoutes!!
+            fun said(status: Int, code: String?, message: String) = status to org.json.JSONObject().put("message", message).apply { code?.let { put("code", it) } }
+            val gone = said(404, "not-found", "This item no longer exists.")
+            val asked = java.util.Collections.synchronizedList(ArrayList<String>())
+            server.extraRoutes = { method, segments, query, body ->
+                val ours = segments == listOf("drive", "nodes", family.rootId, "children")
+                if (ours || segments.last() == "changes") asked.add(segments.last())
+                val time = asked.count { it == "children" }
+                if (answer == "let go at first" && ours || segments.last() == "changes" && (answer == "let go" || (answer == "let go at last" && time == 2)))
+                    vault.familyEpochs.compute(family.workspaceId.lowercase()) { _, old -> ((old?.first ?: 0L) + 1) to "Let go." }
+                when {
+                    segments == listOf("drive", "workspace") && answer == "own drive refused" -> gone
+                    segments.last() == "changes" -> {
+                        if (answer == "signed out") vault.close()
+                        if (answer == "refused" || (answer == "in between" && time == 2)) gone
+                        else if (answer == "session lost") said(401, null, "Sign in.")
+                        else inner(method, segments, query, body)
+                    }
+                    !ours -> inner(method, segments, query, body)
+                    answer == "a moment" && time == 2 -> inner(method, segments, query, body)
+                    answer == "a moment, changed" && time == 2 -> { server.trash(family.fileId); inner(method, segments, query, body) }
+                    answer == "no words" -> 404 to org.json.JSONObject()
+                    answer == "other words" -> said(404, null, "Not found.")
+                    answer == "busy" -> said(503, null, "Try again.")
+                    answer == "no answer" -> throw java.io.IOException("dropped")
+                    else -> gone
+                }
+            }
+            val told = try { runCatching { families.refreshShown(60_000L) } } finally { server.extraRoutes = inner }
+            if (answer == "a moment, changed") server.putBack(family.fileId)
+            if (answer == "session lost") assertTrue(answer, told.exceptionOrNull() is com.hushos.app.data.drive.NotAuthenticated)
+            else assertEquals(answer, if (answer == "gone" || answer == "a moment, changed") listOf(top) else emptyList(), told.getOrThrow())
+            if (answer != "signed out") assertEquals(answer, answer != "gone", vault.item(family.workspaceId, family.rootId) != null)
+            if (answer == "let go at first") assertEquals(answer, listOf("children"), asked.toList())
+            if (answer == "let go" || answer == "signed out") assertEquals(answer, listOf("children", "changes"), asked.toList())
+        }
     }
 
     /*

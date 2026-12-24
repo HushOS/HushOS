@@ -4,6 +4,12 @@ import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.webkit.MimeTypeMap
 import com.hushos.app.data.families.AreaWrite
+import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.DriveRefused
+import com.hushos.app.data.drive.kept
+import com.hushos.app.data.drive.copyKept
+import com.hushos.app.data.drive.inPlace
+import com.hushos.app.data.drive.KeptFile
 import com.hushos.app.data.drive.FamilyCopies
 import com.hushos.app.data.families.FamilyRecords
 import com.hushos.app.data.drive.FamilyRootsSignal
@@ -13,6 +19,7 @@ import com.hushos.app.data.families.FamilyView
 import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.drive.FilesRoots
 import com.hushos.app.data.drive.NotAuthenticated
+import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.keepKey
 import com.hushos.app.data.drive.keptCopy
 import com.hushos.app.data.drive.Offline
@@ -23,6 +30,7 @@ import com.hushos.app.data.transfers.WriteBacks
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.familyWordsSince
 import com.hushos.app.data.vault.familyEpoch
+import com.hushos.app.data.vault.requireFamilyEpoch
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -368,22 +376,23 @@ class ProviderFamilies internal constructor(
         for ((doc, seen) in shown) {
             if (now - seen.first >= window) { shown.remove(doc); continue }
             val listed = try {
-                folderOf(doc)
-                relist(doc.workspaceId, doc.nodeId)
+                relistUnlessSurelyGone(doc)
             } catch (error: NotAuthenticated) {
                 throw error
-            } catch (error: Exception) {
-                // Gone or in the trash for good (the server said so; a failure to answer stays silent): its rows forgotten,
-                // and Files told, the folder's listing and the one above it, so it shows neither the folder nor its children.
-                if (com.hushos.app.data.families.FamilyUploads.folderGone(error)) {
-                    val parent = vault.item(doc.workspaceId, doc.nodeId)?.node?.parentId
-                    for (row in vault.nodes.rowsIn(doc.workspaceId)) if (row.node.parentId == doc.nodeId) vault.forget(row.node.workspaceId, row.id)
-                    vault.forget(doc.workspaceId, doc.nodeId)
-                    shown.remove(doc)
-                    told.add(doc)
-                    for (id in listOfNotNull(doc.nodeId, parent))
-                        runCatching { vault.context.contentResolver.notifyChange(DocumentsContract.buildChildDocumentsUri(FilesRoots.authority(vault.context), id), null) }
-                }
+            } catch (_: Exception) {
+                // A failure to answer stays silent, and the folder is asked for again at the next poll.
+                continue
+            }
+            if (listed == null) {
+                // Gone or in the trash for good: its rows forgotten, and Files told, the folder's listing and the one above it,
+                // so it shows neither the folder nor its children.
+                val parent = vault.item(doc.workspaceId, doc.nodeId)?.node?.parentId
+                for (row in vault.nodes.rowsIn(doc.workspaceId)) if (row.node.parentId == doc.nodeId) vault.forget(row.node.workspaceId, row.id)
+                vault.forget(doc.workspaceId, doc.nodeId)
+                shown.remove(doc)
+                told.add(doc)
+                for (id in listOfNotNull(doc.nodeId, parent))
+                    runCatching { vault.context.contentResolver.notifyChange(DocumentsContract.buildChildDocumentsUri(FilesRoots.authority(vault.context), id), null) }
                 continue
             }
             val signature = signature(listed)
@@ -394,6 +403,29 @@ class ProviderFamilies internal constructor(
         }
         return told
     }
+
+    /*
+     * `doc` listed again; null when it is gone or in the trash. Of a family folder it refuses, the server says that of
+     * everything in it, so it counts only said twice, with the family folder served in between and after. Each step only
+     * while the family stands as it was first asked under: refused, let go of or signed out meanwhile, its epoch has moved.
+     */
+    private fun relistUnlessSurelyGone(doc: FamilyDoc.Node): List<Opened>? {
+        val epoch = folderOf(doc).second.epoch
+        fun listed(): List<Opened>? = try { relist(doc.workspaceId, doc.nodeId) } catch (error: Exception) { if (saidGone(error)) null else throw error }
+        fun served() {
+            vault.requireFamilyEpoch(doc.workspaceId, epoch)
+            vault.api.changes(doc.workspaceId, 0, 1)
+            vault.requireFamilyEpoch(doc.workspaceId, epoch)
+        }
+        listed()?.let { return it }
+        served()
+        listed()?.let { return it }
+        served()
+        return null
+    }
+
+    /* Whether the server itself says that a folder is gone or in the trash. This account's own drive refused says nothing of a family's. */
+    private fun saidGone(error: Exception): Boolean = (error is NotFound && error.said && error !is DriveRefused) || (error as? ApiError)?.code == "trashed"
 
     /* Each row's mark as the family's member list judges it (the app's family rows), in the mark's own word. */
     private fun summaries(groupId: String, items: List<Opened>): List<String?> =
@@ -463,7 +495,20 @@ class ProviderFamilies internal constructor(
         val landing = WriteBacks.landing(vault.context, slotOf(doc))
         if (entry.behind || (landing != null && landing.version != entry.versionId)) return null
         vault.item(doc.workspaceId, doc.nodeId)?.node?.currentVersion?.let { if (it.id != entry.versionId) return null }
-        return Offline.file(vault.context, entry).takeIf { it.isFile }
+        val kept = Offline.kept(vault.context, entry) ?: return null
+        vault.inPlace(kept)?.let { return it }
+        val copy = File(FamilyCopies.folder(vault.context.cacheDir, doc.workspaceId) ?: return null, "files/${doc.nodeId.lowercase()}/${entry.versionId}")
+        // Made for this read alone, so two reads never write one file; the first to be whole stays.
+        return if (copy.isFile || copied(kept, copy, doc.workspaceId, vault.familyEpoch(doc.workspaceId))) copy else null
+    }
+
+    /* A kept file, readable at `file` for the app that asked, under the family folder's copies. */
+    private fun copied(kept: KeptFile?, file: File, workspaceId: String, epoch: Long): Boolean {
+        val incoming = File(file.parentFile, "incoming-${java.util.UUID.randomUUID()}")
+        try {
+            if (!vault.copyKept(kept, incoming, workspaceId, epoch)) return false
+            return synchronized(FamilyCopies.LOCK) { file.isFile || incoming.renameTo(file) }
+        } finally { incoming.delete() }
     }
 
     /*
@@ -484,7 +529,8 @@ class ProviderFamilies internal constructor(
         landing?.let { WriteBacks.caughtUp(vault.context, slotOf(doc), it.id, vault.ledgerGeneration) }
         afterAccessChecked?.invoke()
         val version = item.node.currentVersion?.id ?: throw FileNotFoundException("This file has no content yet.")
-        vault.keptCopy(item)?.let { return it }
+        val kept = vault.keptCopy(item)
+        vault.inPlace(kept)?.let { return it }
         val copies = FamilyCopies.folder(vault.context.cacheDir, folder.workspaceId) ?: throw FileNotFoundException(FamilyWords.COULDNT_CHECK_KEYS)
         val file = File(copies, "files/${item.id.lowercase()}/$version")
         if (file.isFile) return file
@@ -493,7 +539,7 @@ class ProviderFamilies internal constructor(
         // account it opens for is still here; one kept meanwhile by another open stays, and this one goes.
         val incoming = File(copies, "incoming/${java.util.UUID.randomUUID()}")
         try {
-            vault.download(item.id, incoming, expectedVersionId = version, workspaceId = folder.workspaceId, familyEpochAt = epoch)
+            if (!vault.copyKept(kept, incoming, folder.workspaceId, epoch)) vault.download(item.id, incoming, expectedVersionId = version, workspaceId = folder.workspaceId, familyEpochAt = epoch)
             synchronized(FamilyCopies.LOCK) {
                 if (vault.closed) throw SessionEnded()
                 vault.familyWordsSince(folder.workspaceId, epoch)?.let { throw FileNotFoundException(it) }

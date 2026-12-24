@@ -4,7 +4,7 @@ import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { closeDatabase, resetDatabase } from '../../../../../packages/db/test/helpers';
 import { deviceOf, family, type Device, type Person } from '@/lib/families/db-testkit';
 import { joinStatus } from '@/lib/groups/join';
-import { stageChange } from '@/lib/groups/outbox';
+import { markDepartedLeft, stageChange } from '@/lib/groups/outbox';
 import { continueFoldIn, removeMember, runDue } from '@/lib/groups/removal';
 import { syncGroup } from '@/lib/groups/sync';
 import { pinOf } from '@/lib/groups/worker-testkit';
@@ -131,6 +131,68 @@ describe('a departure and members’ new keys, on one member list', () => {
         ).toMatchObject({ status: 'sent', outcome: { status: 'landed' } });
     });
 
+    test('a manager whose new keys nobody vouched for keeps nobody else from the family’s key', async () => {
+        const f = await family();
+        for (const { userId } of [f.bob, f.mallory])
+            await stageChange(f.a.ctx, f.groupId, { kind: 'roles', userId, roles: ['members'] });
+        await f.bob.startOver();
+        await f.mallory.replaceKeys(f.m);
+        await work(f.a, f.groupId);
+        expect(await groups.getKeySeal(f.mallory.userId, f.groupId)).toMatchObject({
+            holderKeyVersion: 2,
+        });
+    });
+
+    test('a departure marked stays marked when the family’s key can’t be sealed after it, and the manager with new keys goes on managing', async () => {
+        const f = await family();
+        await stageChange(f.a.ctx, f.groupId, {
+            kind: 'roles',
+            userId: f.bob.userId,
+            roles: ['members'],
+        });
+        await groups.leave(f.mallory.userId, f.groupId);
+        await f.bob.replaceKeys(f.b);
+        const put = vi.spyOn(f.a.ctx.api, 'putKeySeals').mockRejectedValue(new Error('offline'));
+        expect(await markDepartedLeft(f.a.ctx, f.groupId, [f.mallory.userId])).toMatchObject({
+            status: 'sent',
+            outcome: { status: 'landed' },
+        });
+        expect(put).toHaveBeenCalledOnce();
+        // The seal Bob has names the keys he had: a device of his that never held the family's key opens it.
+        expect(await groups.getKeySeal(f.bob.userId, f.groupId)).toMatchObject({
+            holderKeyVersion: 1,
+        });
+        const another = await deviceOf(f.bob, []);
+        expect(
+            await stageChange(another.ctx, f.groupId, {
+                kind: 'policies',
+                policies: { sharing: 'managers' },
+            }),
+        ).toMatchObject({ status: 'sent', outcome: { status: 'landed' } });
+    });
+
+    test('a pause by the manager being removed offers no first step that can’t land', async () => {
+        const f = await family();
+        for (const { userId } of [f.bob, f.mallory])
+            await stageChange(f.a.ctx, f.groupId, { kind: 'roles', userId, roles: ['members'] });
+        const { synced } = await f.a.open(f.groupId);
+        const removal = { confirmed: entryOf(synced.view, f.bob), first: 'Bob' };
+        await f.b.ctx.api.hold(f.groupId, f.alice.userId);
+        // Bob can be stopped managing first, until somebody else has left and he has other keys.
+        expect(await removeMember(f.a.ctx, f.groupId, removal)).toEqual({
+            status: 'held',
+            heldBy: f.bob.userId,
+            targetManages: true,
+        });
+        await groups.leave(f.mallory.userId, f.groupId);
+        await f.bob.startOver();
+        const sent = sending(f.a);
+        expect(
+            await removeMember(f.a.ctx, f.groupId, { ...removal, demoteFirst: true }),
+        ).toMatchObject({ status: 'held', targetManages: false });
+        expect(sent()).toEqual([]);
+    });
+
     test('somebody who left is not asked about, whatever their keys are now', async () => {
         const f = await family();
         await f.a.open(f.groupId);
@@ -227,6 +289,15 @@ describe('a departure and members’ new keys, on one member list', () => {
         expect(await groups.getKeySeal(f.mallory.userId, f.groupId)).toMatchObject({
             holderKeyVersion: 2,
         });
+    });
+
+    test('a manager’s own departure is refused before anything is sent', async () => {
+        const f = await family();
+        const before = (await groups.getGroup(f.alice.userId, f.groupId)).head;
+        await expect(markDepartedLeft(f.a.ctx, f.groupId, [f.alice.userId])).rejects.toThrow(
+            'another holder signs a departure',
+        );
+        expect((await groups.getGroup(f.alice.userId, f.groupId)).head).toEqual(before);
     });
 
     test('another member whose account was started over is asked about before somebody is removed', async () => {

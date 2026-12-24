@@ -176,6 +176,16 @@ public enum TextEditing {
         return row.node.currentVersion?.id == versionId && destination.holds(row)
     }
 
+    /*
+     * The row later copies are signed as, once `made` landed as `versionId`: the row the text was read from (`source`), or
+     * `made` itself where it left that row's drive for the person's own files. It was signed as its source is, and that
+     * drive may be closed to them by the next copy (a family's, once they left it).
+     */
+    public static func signedAs(_ source: Opened, made: Opened, versionId: String?, at destination: EditDestination?) -> Opened {
+        let moved = made.node.workspaceId.lowercased() != source.node.workspaceId.lowercased()
+        return moved && speaksFor(made, versionId: versionId, at: destination) ? made : source
+    }
+
     public static func target(in listing: Listing, for file: Opened,
                               at destination: EditDestination? = nil) throws -> (folder: NodeView, file: NodeView?) {
         let at = destination ?? EditDestination(of: file)
@@ -204,6 +214,9 @@ public struct EditDestination: Equatable, Sendable {
         workspaceId = file.node.workspaceId.lowercased()
         parentId = parent
     }
+
+    /* Into `folder`: the top of the person's own files, once the file's folder is no longer theirs to open. */
+    public init(in folder: Opened) { (workspaceId, parentId) = (folder.node.workspaceId.lowercased(), folder.id) }
 
     /* Whether `row` is a file in this folder of this workspace: only then may it set the version a save goes on from. */
     public func holds(_ row: Opened) -> Bool {
@@ -448,6 +461,29 @@ extension Vault {
     }
 
     /*
+     * The same for a save, nil when the server itself says that folder isn't there for this person: their share ended, or it
+     * is gone or in the Trash. A failure that isn't its own answer throws. A family's folder that isn't there never answers nil,
+     * as the family may have let them go, and what was written there isn't carried out of it; one in the Trash still knows them.
+     */
+    public func editTargetIfThere(_ file: Opened, at destination: EditDestination? = nil) async throws -> (folder: Opened, file: Opened?)? {
+        do { return try await editTarget(file, at: destination) } catch DriveAPIError.trashed {
+            return nil
+        } catch DriveAPIError.notFound(let words) {
+            guard !isFamilyWorkspace(file.node.workspaceId), let at = destination ?? EditDestination(of: file),
+                  try await answersGone(NodeRef(workspaceId: at.workspaceId, nodeId: at.parentId), isFolder: true) else { throw DriveAPIError.notFound(words) }
+            return nil
+        }
+    }
+
+    /* The top of the person's own files, as the server lists it now: where an edited file goes once its share ended. */
+    public func myFiles() async throws -> Opened {
+        let (own, root) = (try await workspaceId(), try await rootId())
+        let folder = try await listChildren(of: root, in: own).folder
+        guard folder.id == root, folder.isFolder, folder.workspaceId.lowercased() == own.lowercased() else { throw TextEditing.WrongFolder() }
+        return try open(folder, replacing: true)
+    }
+
+    /*
      * The bytes of `file`'s version, the one its row names, read in its own workspace (its key by its
      * ref) into memory: never a copy on disk, never a kept copy of whatever version that happens to be,
      * at most `limit` + 1 bytes. A sign-out (the task cancelled) stops the read.
@@ -499,12 +535,13 @@ extension Vault {
 
     private func copySource(of file: Opened) async throws -> SaveSource {
         guard let version = file.node.currentVersion else { throw DriveAPIError.notFound("This file has no content yet.") }
+        let sent = SentBy.carried(file.metadata.attributes)
         if isFamilyWorkspace(file.node.workspaceId) {
             let metadata = try await familyPrior(FamilySync.metadataRecord(of: file.node), in: file.node.workspaceId, copying: true)
             let current = try await familyPrior(FamilySync.versionRecord(version, of: file.node), in: file.node.workspaceId, copying: true)
-            return .file(metadata: metadata, version: current, fromLink: false)
+            return .file(metadata: metadata, version: current, fromLink: false, sent: sent)
         }
         let trusted = try await copySigners()
-        return .file(metadata: trusted.metadata(of: file.node), version: trusted.version(version, of: file.node), fromLink: false)
+        return .file(metadata: trusted.metadata(of: file.node), version: trusted.version(version, of: file.node), fromLink: false, sent: sent)
     }
 }

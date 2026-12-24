@@ -24,6 +24,7 @@ import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.StillKept
 import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilySessions
@@ -155,6 +156,9 @@ object TransferQueue {
         1 -> "“${names[0]}” wasn’t added. Free up some space, then add it again."
         else -> "${names.size} files weren’t added. Free up some space, then add them again."
     }
+
+    /* What is said of picked files no row stands for, once their session ended while they were on their way. */
+    const val STOPPED = "An upload stopped when you were signed out. Add it again."
 
     /* What is said of a file that stays with the app because the phone couldn't write down its upload. */
     const val NOT_KEPT = com.hushos.app.data.trust.GuardWords.UNSAVED
@@ -388,24 +392,29 @@ object TransferQueue {
     /*
      * Rows for jobs WorkManager failed that the app has no row of (the panel's watchQueue): only this account's, each written
      * under the wipe's lock while it is still the one here, and never one whose upload landed (its LandedJobs mark, left
-     * when a removal ended it as uploaded), so a pruned-late FAILED entry never says "pick it again" for a file that's there.
+     * when a removal ended it as uploaded), so a pruned-late FAILED entry never says "pick it again" for a file that's there. False when one
+     * couldn't be written, or its session is over: it is written once the account is signed in again, if WorkManager has it still.
      */
-    internal fun recordUnrecordedFailures(context: Context, infos: List<WorkInfo>, hidden: Set<UUID>, generation: Long, nameOf: (WorkInfo) -> String) {
+    internal fun recordUnrecordedFailures(context: Context, infos: List<WorkInfo>, hidden: Set<UUID>, generation: Long, nameOf: (WorkInfo) -> String): Boolean {
+        var said = true
         val records = FailedTransfers.of(context)
         val landed = LandedJobs.of(context)
         for (info in infos) {
-            if (info.state != WorkInfo.State.FAILED || info.id in hidden || info.id.toString() in sentOn || !sessionCurrent(context, info.tags) || sentAgain(info, infos, records)) continue
+            if (info.state != WorkInfo.State.FAILED || info.id in hidden || info.id.toString() in sentOn || sentAgain(info, infos, records)) continue
             // The panel's watch must go on when a row can't be written (a full disk, a list that can't be read): looked at again.
             runCatching {
                 Reservations.whileAccount(generation) {
-                    if (sessionCurrent(context, info.tags) && !records.has(info.id.toString()) && !landed.has(info.id.toString()) && !obsolete(context, info))
-                        records.record(FailedTransfer.fromWork(info, nameOf(info)))
+                    sessionCurrent(context, info.tags).also { here ->
+                        if (here && !records.has(info.id.toString()) && !landed.has(info.id.toString()) && !obsolete(context, info))
+                            records.record(FailedTransfer.fromWork(info, nameOf(info)))
+                    }
                 }
-            }.onFailure { android.util.Log.w("HushOS", "a failed transfer wasn't listed: ${it.javaClass.name}") }
+            }.onFailure { android.util.Log.w("HushOS", "a failed transfer wasn't listed: ${it.javaClass.name}") }.getOrNull().let { if (it != true) said = false }
         }
         // A row whose Retry has its job, the process gone before the row was: that job says how it goes.
         runCatching { Reservations.whileAccount(generation) { records.forgetWhere { row -> infos.any { takesOver(it, row) } } } }
             .onFailure { android.util.Log.w("HushOS", "a retried transfer stayed listed: ${it.javaClass.name}") }
+        return said
     }
 
     /*
@@ -690,7 +699,7 @@ object TransferQueue {
                 val node = failed.node ?: return Retry.GONE
                 Reservations.whileAccount(generation) {
                     keep(context, node, failed.name, folder = failed.isFolder, again = true, shareRoot = failed.shareRoot,
-                        family = failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } })
+                        family = failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } }, workspaceId = failed.workspace)
                 } ?: throw SessionEnded()
             }
             else -> return Retry.GONE
@@ -788,6 +797,9 @@ object TransferQueue {
         // rewritten after the wipe would bring the account's rows back).
         val generation = Reservations.generation
         Reservations.whileAccount(generation) { dismissHere(context, failed) }
+        // Outside that lock: the kept files' own comes before it.
+        if (failed.kind == KEEP) runCatching { GivenUp.of(failed)?.let { dropCutOff(context, it) } }
+            .onFailure { android.util.Log.w("HushOS", "a dismissed keep's part stayed: ${it.javaClass.name}") }
     }
 
     private fun dismissHere(context: Context, failed: FailedTransfer) {
@@ -839,6 +851,10 @@ object TransferQueue {
         Reservations.settleAll(context) { uploadId, workspaceId -> vault.api.abortUpload(uploadId, workspaceId) }
         if (Reservations.landed(context, job)) throw Reservations.Landed()
         fun keep(write: () -> Unit) { if (!keeping(write)) throw JobStopped() }
+        // Once, before any look: a video's can take half a minute. Asked after it: whether the job was stopped, or its account left.
+        val thumbnail = vault.makeThumbnail(file, name, mime)
+        progress(0f)
+        keep {}
         val mark = { at: Long -> keep { record.waitsSince(at) } }
         // The file as a look found it: refused once it is at another version than the one this goes over.
         val chosen: (Opened) -> Unit = { found ->
@@ -847,7 +863,7 @@ object TransferQueue {
         }
         if (family != null) {
             return FamilyUploads.waitingOutKeyChanges(since = { record.keyChangeSince }, mark = mark, now = now, pause = pause, waiting = waiting) {
-                FamilyUploads.upload(vault, family.groupId, family.workspaceId, file, name, mime, folder, replacingId, job, chosen, onBegun, progress)
+                FamilyUploads.upload(vault, family.groupId, family.workspaceId, file, name, mime, folder, replacingId, job, chosen, onBegun, thumbnail, progress)
             }
         }
         // The account's own: a key change that hasn't reached the folder or the file yet (409 `rotating`, while another device or
@@ -858,7 +874,7 @@ object TransferQueue {
             val waited = record.keyChangeSince != null
             if (replacingId == null) return@waitingOutKeyChanges try {
                 if (waited) vault.list(folder, fresh = true) else if (vault.item(folder) == null) vault.resolve(folder)
-                vault.upload(file, name, mime, folder, null, vault.makeThumbnail(file, mime), job = job, progress = progress, onBegun = onBegun)
+                vault.upload(file, name, mime, folder, null, thumbnail, job = job, progress = progress, onBegun = onBegun)
             } catch (error: Exception) {
                 throw (vault.item(folder)?.node?.workspaceId ?: vault.ownWorkspaceId)?.let { vault.intoFolder(error, it, folder) } ?: error
             }
@@ -874,7 +890,7 @@ object TransferQueue {
                 if (held != null && !waited && over != null && held.node.currentVersion?.id == over) held
                 else FamilyUploads.served(vault, held?.node?.workspaceId ?: vault.workspaceOf(within!!), id, within)
             }.also(chosen)
-            vault.upload(file, name, mime, folder, replacing, vault.makeThumbnail(file, mime), job = job, progress = progress, onBegun = onBegun)
+            vault.upload(file, name, mime, folder, replacing, thumbnail, job = job, progress = progress, onBegun = onBegun)
         }
     }
 
@@ -1072,24 +1088,25 @@ object TransferQueue {
     /* Stops a kept item's job (it was taken off the phone). */
     fun stopKeep(context: Context, nodeId: String, family: Family?) { WorkManager.getInstance(context).cancelUniqueWork(keepWork(nodeId, family)) }
 
-    /* `family`: the item is in that family folder, and its job opens the family itself (FamilyKeeps). */
-    fun keep(context: Context, nodeId: String, name: String, folder: Boolean = false, again: Boolean = false, shareRoot: String? = null, family: Family? = null) {
-        val request = keepRequest(nodeId, folder, shareRoot, Shared.session(context)?.let(::accountTag), family)
+    /* `family`: the item is in that family folder, and its job opens the family itself (FamilyKeeps). `workspaceId`: any other's drive (GivenUp). */
+    fun keep(context: Context, nodeId: String, name: String, folder: Boolean = false, again: Boolean = false, shareRoot: String? = null, family: Family? = null, workspaceId: String? = null) {
+        val request = keepRequest(nodeId, folder, shareRoot, Shared.session(context)?.let(::accountTag), family, workspaceId)
         // Kept by the app, never in WorkManager's database, which sign-out can't empty (JobNames).
         JobNames.of(context).put(request.id.toString(), name)
         WorkManager.getInstance(context).enqueueUniqueWork(keepWork(nodeId, family), if (again) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP, request)
     }
 
     /* A keep's job as WorkManager keeps it: the item's id, never its name. */
-    internal fun keepRequest(nodeId: String, folder: Boolean, shareRoot: String?, session: String? = null, family: Family? = null) =
+    internal fun keepRequest(nodeId: String, folder: Boolean, shareRoot: String?, session: String? = null, family: Family? = null, workspaceId: String? = null) =
         OneTimeWorkRequestBuilder<KeepWorker>()
             .setConstraints(constraints())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .setInputData(workDataOf("kind" to KEEP, "node" to nodeId, "folder" to folder, "share" to shareRoot,
-                "family" to family?.groupId?.lowercase(), "familyWorkspace" to family?.workspaceId?.lowercase()))
+                "family" to family?.groupId?.lowercase(), "familyWorkspace" to family?.workspaceId?.lowercase(), "workspace" to workspaceId?.lowercase()))
             .addTag(TAG).addTag("kind:$KEEP").addTag("node:$nodeId")
             // Its own tags, never an upload's "family:": endFamily settles uploads, endKeeps ends these.
             .apply { if (family != null) addTag(KEPT_FAMILY + family.groupId.lowercase()).addTag(KEPT_WORKSPACE + family.workspaceId.lowercase()) }
+            .apply { if (family == null && workspaceId != null) addTag(KEPT_DRIVE + workspaceId.lowercase()) }
             .apply { if (session != null) addTag(session) }
             .apply { if (folder) addTag("folder") }
             .build()
@@ -1098,6 +1115,32 @@ object TransferQueue {
     @Volatile internal var beforeKeepsEnd: (() -> Unit)? = null
     private const val KEPT_FAMILY = "kept-family:"
     private const val KEPT_WORKSPACE = "kept-workspace:"
+    internal const val KEPT_DRIVE = "kept-drive:"
+
+    /* A keep the person gave up, by the very place it kept in. None for one an earlier HushOS queued, which didn't say its drive: what it left goes with the month. */
+    internal class GivenUp private constructor(val nodeId: String, val folder: Boolean, val groupId: String?, val workspaceId: String) {
+        companion object {
+            fun of(tags: Set<String>): GivenUp? {
+                fun said(prefix: String) = tags.firstOrNull { it.startsWith(prefix) }?.removePrefix(prefix)
+                return if ("kind:$KEEP" !in tags) null else of(said("node:"), "folder" in tags, said(KEPT_FAMILY), said(KEPT_WORKSPACE) ?: said(KEPT_DRIVE))
+            }
+            fun of(failed: FailedTransfer): GivenUp? = of(failed.node, failed.isFolder, failed.family, failed.familyWorkspace ?: failed.workspace)
+            private fun of(nodeId: String?, folder: Boolean, groupId: String?, workspaceId: String?) =
+                if (nodeId == null || workspaceId == null) null else GivenUp(nodeId.lowercase(), folder, groupId?.lowercase(), workspaceId.lowercase())
+        }
+    }
+
+    /*
+     * The person gave a keep up: what had come down of the file it was at goes, once its job has stopped writing. A folder's
+     * job doesn't say which file that was: there it is whatever is unfinished in that folder's drive, once no other keep waits
+     * (or it goes with the month, KeptStore.PART_DAYS), but for a file whose own row can still be tried again.
+     */
+    internal fun dropCutOff(context: Context, keep: GivenUp) {
+        if (!keep.folder) return Offline.dropUnfinished(context, com.hushos.app.data.drive.KeptPlace.Item(keep.groupId, keep.workspaceId, keep.nodeId))
+        if (WorkManager.getInstance(context).getWorkInfosByTag("kind:$KEEP").get().any { !it.state.isFinished }) return
+        val waiting = FailedTransfers.of(context).all().filter { it.kind == KEEP }.mapNotNullTo(HashSet()) { it.node?.lowercase() }
+        Offline.dropUnfinished(context, keep.groupId, keep.workspaceId, waiting)
+    }
 
     /*
      * This account isn't in the family any more, or the family no longer has `workspaceIds`: the keeps `session`'s account
@@ -1136,7 +1179,9 @@ object TransferQueue {
         val dir = file?.let { File(it).parentFile }
         val queue = File(context.filesDir, "queue")
         if (dir == null || dir.parentFile != queue || !WriteBacks.isSlot(dir.name)) {
-            WorkManager.getInstance(context).cancelWorkById(id)
+            // Asked for before the job ends: the app clears an ended job's row as soon as it sees it.
+            val row = WorkManager.getInstance(context).getWorkInfoById(id)
+            val cancelled = WorkManager.getInstance(context).cancelWorkById(id)
             com.hushos.app.data.platform.WriteMarks.ended(com.hushos.app.data.platform.WriteMarks.UPLOAD, "cancelled", id.toString())
             val generation = Reservations.generation
             val done = dir?.let(WaitingCopies::retire)
@@ -1148,6 +1193,10 @@ object TransferQueue {
                     WaitingCopies.letGo(File(dir, WaitingCopies.COPY))
                     if (stillHere(context, dir, generation)) WaitingCopies.release(dir)
                 }
+                runCatching {
+                    cancelled.result.get()
+                    GivenUp.of(row.get()?.tags.orEmpty())?.let { dropCutOff(context, it) }
+                }.onFailure { android.util.Log.w("HushOS", "a cancelled keep's part stayed: ${it.javaClass.name}") }
             }
         }
         // A file's slot: the save it holds as Cancel is pressed is what is cancelled (read now, without its lock); a save
@@ -1328,7 +1377,7 @@ object TransferQueue {
     @Volatile internal var beforeSlotFails: (() -> Unit)? = null
 
     /* Where a cancel's copies go: one thread, in the order the cancels came. */
-    private val cleanups = java.util.concurrent.Executors.newSingleThreadExecutor()
+    internal val cleanups = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     /*
      * The ongoing notification Android requires while a job runs: the up arrow for uploads,
@@ -1446,7 +1495,7 @@ private fun CoroutineWorker.recordFailure(kind: String, message: String, file: S
         file = file ?: inputData.getString("file"), mime = inputData.getString("mime"), folder = inputData.getString("folder"), replacing = inputData.getString("replacing"),
         node = inputData.getString("node"), isFolder = kind == TransferQueue.KEEP && inputData.getBoolean("folder", false), shareRoot = inputData.getString("share"),
         family = inputData.getString("family"), familyWorkspace = inputData.getString("familyWorkspace"), ledger = inputData.getString("ledger"),
-        slot = inputData.getString("slot"), waits = waits,
+        slot = inputData.getString("slot"), workspace = inputData.getString("workspace"), waits = waits,
     ))
     // Waiting for an update of the app isn't an end (TransferQueue.goOn), nor is a kept item's look meanwhile: the app's screen says so, no notification.
     if (waits || kind == TransferQueue.KEEP && updateOwed()) TransferNotices.settled(applicationContext, id.toString())
@@ -1803,7 +1852,15 @@ class KeepWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                         Result.success()
                     }
                 }
-                JobEnd.Stopped -> Result.retry()
+                JobEnd.Stopped -> {
+                    // Stopped by its own cancel: until here it was writing. Any other stop goes on where it was, and keeps its row
+                    // for that; a cancelled job's may be cleared by now, so none says cancelled too.
+                    runCatching {
+                        if (WorkManager.getInstance(applicationContext).getWorkInfoById(id).get().let { it == null || it.state == androidx.work.WorkInfo.State.CANCELLED })
+                            TransferQueue.GivenUp.of(tags)?.let { TransferQueue.dropCutOff(applicationContext, it) }
+                    }.onFailure { android.util.Log.w("HushOS", "a cancelled keep's part stayed: ${it.javaClass.name}") }
+                    Result.retry()
+                }
                 is JobEnd.Failed -> when {
                     // Not in the family any more: the check that said so deleted what was kept, and this and its other keeps
                     // end without a row (the removal's own notice says what left the phone).
@@ -1814,6 +1871,9 @@ class KeepWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                     // A family that can't be checked now (its keys changed, refused, let go of meanwhile): the keep waits and
                     // asks again; it never takes another way to the bytes, and what is kept stays.
                     family != null && end.error is FamilyFailure -> Result.retry()
+                    // What left the family couldn't be deleted here, which no connection changes: it is still kept, and goes when the
+                    // app next looks at its families' files (DriveViewModel.refreshKeptFamilies).
+                    end.error is StillKept -> Result.success()
                     else -> outcome(end.error, generation = generation)
                 }
             }

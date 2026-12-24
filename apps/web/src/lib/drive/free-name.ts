@@ -1,4 +1,4 @@
-import { NAME_MAX_CODE_POINTS } from '@hushos/drive/protocol';
+import { NAME_MAX_CODE_POINTS, nameKey } from '@hushos/drive/protocol';
 
 /* A name before its ending, and the ending with its dot. */
 export function splitName(name: string): [string, string] {
@@ -11,26 +11,34 @@ export function splitName(name: string): [string, string] {
 type Mark = { first: number; of: (n: number) => string };
 const COPY: Mark = { first: 1, of: (n) => (n > 1 ? ` (copy ${n})` : ' (copy)') };
 const NEXT: Mark = { first: 2, of: (n) => ` (${n})` };
-const lowered = (taken: Iterable<string>) => {
+
+const keys = (names: Iterable<string>) => {
     const held = new Set<string>();
-    for (const name of taken) held.add(name.toLowerCase());
+    for (const name of names) held.add(nameKey(name));
     return held;
 };
 
+/* How long a name with its mark may be, before the longest of these endings. */
+const roomFor = (endings: string[]) =>
+    NAME_MAX_CODE_POINTS -
+    endings.reduce((most, ending) => Math.max(most, Array.from(ending).length), 0);
+/* `base` with the mark for `n`, cut to fit. 0 stands for the name as it is. */
+function marked(base: string, mark: Mark, n: number, room: number) {
+    if (!n) return base;
+    const end = mark.of(n);
+    return `${Array.from(base)
+        .slice(0, room - end.length)
+        .join('')}${end}`;
+}
 /*
- * `name` with a mark before its ending, for the first number from `from` on that is free: the name itself
- * is cut where the two would be longer than a name may be. `held`: what is taken, in lower case. Taken with
- * one of `endings` is taken with all of them. 0 stands for the name as it is.
+ * The first number from `from` on whose name is free. `held`: the keys of what is taken. Taken with one of
+ * `endings` is taken with all of them.
  */
-function free(name: string, held: ReadonlySet<string>, endings: string[], mark: Mark, from = 0) {
-    const [base, ending] = splitName(name);
-    const letters = Array.from(base);
-    const room = NAME_MAX_CODE_POINTS - Array.from(ending).length;
+function free(base: string, endings: string[], held: ReadonlySet<string>, mark: Mark, from = 0) {
+    const room = roomFor(endings);
     for (let n = from; ; n = Math.max(n + 1, mark.first)) {
-        const end = n ? mark.of(n) : '';
-        const stem = n ? `${letters.slice(0, room - end.length).join('')}${end}` : base;
-        const lower = stem.toLowerCase();
-        if (!endings.some((other) => held.has(lower + other))) return { name: stem + ending, n };
+        const stem = marked(base, mark, n, room);
+        if (!endings.some((ending) => held.has(nameKey(stem + ending)))) return n;
     }
 }
 
@@ -41,32 +49,53 @@ function free(name: string, held: ReadonlySet<string>, endings: string[], mark: 
  * is gone through once, and a number that was taken isn't tried again.
  */
 export function copyNames(names: readonly string[], taken: Iterable<string>) {
-    const held = lowered(taken);
+    const held = keys(taken);
     const reached = new Map<string, number>();
     const given: string[] = [];
     while (given.length < names.length) {
-        const [base, ending] = splitName(names[given.length]!.toLowerCase());
-        const endings = [ending];
-        for (;;) {
-            const next = names[given.length + endings.length];
-            const [stem, end] = next === undefined ? [] : splitName(next.toLowerCase());
-            if (stem !== base || endings.includes(end!)) break;
-            endings.push(end!);
+        const base = nameKey(splitName(names[given.length]!)[0]);
+        const seen = new Set<string>();
+        const run: [string, string][] = [];
+        for (let at = given.length; at < names.length; at++) {
+            const [stem, ending] = splitName(names[at]!);
+            if (nameKey(stem) !== base || seen.has(nameKey(ending))) break;
+            seen.add(nameKey(ending));
+            run.push([stem, ending]);
         }
-        // Each by what was taken before them all.
-        const run = names.slice(given.length, given.length + endings.length).map((name) => {
-            const key = [name.toLowerCase(), ...endings].join('/');
-            const found = free(name, held, endings, COPY, reached.get(key));
-            reached.set(key, found.n);
-            return found.name;
-        });
-        for (const name of run) {
+        const endings = run.map(([, ending]) => ending);
+        // One number, and one cut, for all of them.
+        const key = nameKey([base, ...endings].join('/'));
+        const n = free(run[0]![0], endings, held, COPY, reached.get(key));
+        reached.set(key, n);
+        const room = roomFor(endings);
+        for (const [stem, ending] of run) {
+            const name = marked(stem, COPY, n, room) + ending;
             given.push(name);
-            held.add(name.toLowerCase());
+            held.add(nameKey(name));
         }
     }
     return given;
 }
-/* The name a second upload takes beside an existing one: "name (2).ext", "name (3).ext", and so on. */
-export const nextName = (name: string, taken: Iterable<string>) =>
-    free(name, lowered(taken), [splitName(name)[1].toLowerCase()], NEXT).name;
+/*
+ * The names in a folder that things go into one after another, each beside what is there: "name (2).ext",
+ * "name (3).ext", and so on. What is taken is gone through once, however many come.
+ */
+export function freeNames(taken: Iterable<string>) {
+    const held = keys(taken);
+    const reached = new Map<string, number>();
+    return {
+        next(name: string) {
+            const [base, ending] = splitName(name);
+            const n = free(base, [ending], held, NEXT, reached.get(nameKey(name)));
+            reached.set(nameKey(name), n);
+            const given = marked(base, NEXT, n, roomFor([ending])) + ending;
+            held.add(nameKey(given));
+            return given;
+        },
+        hold(name: string) {
+            held.add(nameKey(name));
+        },
+    };
+}
+/* The same for one alone. */
+export const nextName = (name: string, taken: Iterable<string>) => freeNames(taken).next(name);

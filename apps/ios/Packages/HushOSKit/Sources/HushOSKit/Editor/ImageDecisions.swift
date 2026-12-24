@@ -35,9 +35,10 @@ import Observation
     /* `versions`: whether the list is needed. Throws when its session is refused: nothing is left to decide. */
     public typealias Ask = @MainActor (_ versions: Bool) async throws -> Now
 
-    /* What a save that met someone else's newer version was, for Save on top. */
+    /* What a save that met someone else's newer version, or its folder gone, was: for Save on top, and for a copy's name. */
     public enum Attempt: Equatable, Sendable {
         case version
+        case newFile(EditedMark)
         case replace(ImageEditing.Reason)
     }
 
@@ -58,10 +59,13 @@ import Observation
         case confirm(Question)
     }
 
-    /* Save, over the version the session is at: nothing while one is asked about or on its way. */
-    public func save(over current: String?, ask: @escaping Ask, go: @escaping @MainActor (Step) -> Void) {
+    /*
+     * Save, over the version the session is at: nothing while one is asked about or on its way. `mine`: into the person's own
+     * files, a new file always, so nothing is asked and its name says what a question would be about.
+     */
+    public func save(over current: String?, mine: Bool = false, ask: @escaping Ask, go: @escaping @MainActor (Step) -> Void) {
         guard !marking.list.frozen, state.changed(marking.edit) else { return }
-        decide(nil, over: current, onTopOf: nil, ask: ask, go: go)
+        decide(nil, over: current, onTopOf: nil, mine: mine, ask: ask, go: go)
     }
 
     /*
@@ -69,10 +73,11 @@ import Observation
      * have been shared while the choices were up.
      */
     public func saveOnTop(of theirs: String, after attempt: Attempt, ask: @escaping Ask, go: @escaping @MainActor (Step) -> Void) {
-        decide(attempt, over: theirs, onTopOf: theirs, ask: ask, go: go)
+        decide(attempt, over: theirs, onTopOf: theirs, mine: false, ask: ask, go: go)
     }
 
-    private func decide(_ attempt: Attempt?, over: String?, onTopOf: String?, ask: @escaping Ask, go: @escaping @MainActor (Step) -> Void) {
+    private func decide(_ attempt: Attempt?, over: String?, onTopOf: String?, mine: Bool, ask: @escaping Ask,
+                        go: @escaping @MainActor (Step) -> Void) {
         guard !asking else { return }
         // What is being typed or dragged is taken into it, and from here nothing changes it.
         let edit = marking.ask()
@@ -82,7 +87,7 @@ import Observation
                 let question = Question(reason: reason, who: now.audience.who, onTopOf: onTopOf, mayReplace: now.mayReplace)
                 return now.mayReplace ? .confirm(question) : .ask(question)
             }
-            switch state.plan(edit, shared: now.audience.shared, behind: state.behind(now.versions, over: over)) {
+            switch state.plan(edit, shared: now.audience.shared, behind: state.behind(now.versions, over: over), newFile: mine) {
             case .version: return .version(onTopOf: onTopOf)
             case .newFile(let mark): return .newFile(mark)
             case .ask(let reason): return .ask(Question(reason: reason, who: now.audience.who, onTopOf: onTopOf, mayReplace: now.mayReplace))
@@ -92,7 +97,7 @@ import Observation
         if attempt == nil || attempt == .version, !state.removes(edit) { return go(step(Now(audience: .unknown, versions: nil, mayReplace: false))) }
         asking = true
         // A new file leaves nothing behind it but the original it is beside, which its name speaks of.
-        let apart = state.apart
+        let apart = state.apart || mine
         task = Task {
             let now = try? await ask(!apart)
             guard !Task.isCancelled else { return }

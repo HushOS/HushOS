@@ -1,5 +1,7 @@
 import HushOSKit
+import ImageIO
 import PDFKit
+import Photos
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -15,7 +17,17 @@ import VisionKit
  * name already there, at every depth, and each file whose name is taken in its folder
  * gets the same question. Files with free names go at once, picked files and folders alike.
  */
-typealias StagedFile = (url: URL, name: String, type: UTType?)
+struct StagedFile: Sendable {
+    let url: URL
+    let name: String
+    let type: UTType?
+    /* A Live Photo's video, which goes with it; `videoLeft`: it has one that can't. */
+    var video: URL?
+    var videoLeft = false
+
+    var copies: [URL] { [url] + [video].compactMap { $0 } }
+    func discard() { for copy in copies { try? FileManager.default.removeItem(at: copy) } }
+}
 
 extension View {
     func uploadFlow(into folderId: String?, named folderName: String = "Files", importer: Binding<Bool>, folder: Binding<Bool> = .constant(false), photos: Binding<Bool>, camera: Binding<Bool> = .constant(false), scan: Binding<Bool> = .constant(false)) -> some View {
@@ -46,7 +58,8 @@ private struct UploadFlow: ViewModifier {
 
     func body(content: Self.Content) -> some View {
         content
-            .photosPicker(isPresented: $showingPhotos, selection: $photoItems, matching: .any(of: [.images, .videos]))
+            // As the phone keeps them: converted for the app, a photo is another file, and a video says it was made as it was picked.
+            .photosPicker(isPresented: $showingPhotos, selection: $photoItems, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
             // One picker for files and folders: a second .fileImporter on the same view never presents.
             .fileImporter(
                 isPresented: Binding(get: { showingImporter || showingFolder }, set: { if !$0 { showingImporter = false; showingFolder = false } }),
@@ -56,7 +69,13 @@ private struct UploadFlow: ViewModifier {
                 if importingFolder {
                     if let url = urls.first { queueFolder(url) }
                 } else {
-                    queue(urls.compactMap(Self.stage))
+                    var staged: [StagedFile] = []
+                    var full = false
+                    for url in urls {
+                        do { staged.append(try Self.stage(url)) } catch { if Self.outOfSpace(error) { full = true } }
+                    }
+                    queue(staged, in: store.queueSession)
+                    sayMissing(urls.count - staged.count, full: full)
                 }
             }
             .onChange(of: showingFolder) { _, on in if on { importingFolder = true } }
@@ -79,7 +98,7 @@ private struct UploadFlow: ViewModifier {
                 }
             }
             .fullScreenCover(isPresented: $showingCamera) {
-                CameraPicker { file in queue([file]) } failed: { store.notify(CameraPicker.noRoom) }.ignoresSafeArea()
+                CameraPicker { file in queue([file], in: store.queueSession) } failed: { store.notify(CameraPicker.noRoom) }.ignoresSafeArea()
             }
             .fullScreenCover(isPresented: $showingScanner) {
                 DocumentScanner { scan in queueScan(scan) } failed: { error in
@@ -92,8 +111,8 @@ private struct UploadFlow: ViewModifier {
             }
             .sheet(item: Binding(get: { questions.asking }, set: { questions.asking = $0 })) { asked in
                 ClashSheet(
-                    name: asked.file.name, folderName: asked.folderName,
-                    others: questions.clashes.filter { $0.id != asked.id && questions.answers[$0.id] == nil }.map(\.file.name),
+                    name: asked.there, video: asked.replaces == nil ? nil : asked.replacesVideo?.name, folderName: asked.folderName,
+                    others: questions.clashes.filter { $0.id != asked.id && questions.answers[$0.id] == nil }.map(\.there),
                     cancel: cancelQuestions
                 ) { choice, same in decide(asked, choice, same: same) }
                 // Each file starts from the defaults, not from the answer given for the one before.
@@ -102,10 +121,11 @@ private struct UploadFlow: ViewModifier {
                 .interactiveDismissDisabled()
             }
             .sheet(isPresented: Binding(get: { questions.naming }, set: { questions.naming = $0 })) {
-                KeepBothSheet(entries: questions.keeping, taken: questions.taken) { names in
+                KeepBothSheet(entries: questions.keeping, taken: questions.stillTaken) { names in
                     send(renamed: names)
                 } cancel: { cancelQuestions() }
             }
+            .onDisappear { leaveQuestions() }
             .onChange(of: photoItems) { _, items in
                 guard !items.isEmpty else { return }
                 photoItems = []
@@ -113,21 +133,27 @@ private struct UploadFlow: ViewModifier {
                 // only start while HushOS is on screen) says so from the moment the picker closes.
                 let ticket = store.begin(.upload, items.count == 1 ? "1 file from Photos" : "\(items.count) files from Photos")
                 store.markWaiting(ticket)
+                let session = store.queueSession
+                let place = placeNow()
                 Task {
                     var staged: [StagedFile] = []
+                    var full = false
                     for item in items {
-                        let type = item.supportedContentTypes.first
-                        let name = "\(Date().formatted(.iso8601.year().month().day().dateSeparator(.dash)))-\(UUID().uuidString.prefix(6)).\(type?.preferredFilenameExtension ?? "bin")"
-                        // Videos come as a file, not into memory: a long one is hundreds of megabytes.
-                        if type?.conforms(to: .movie) == true, let movie = try? await item.loadTransferable(type: PickedMovie.self) {
-                            if let file = Self.move(movie.url, named: name, type: type) { staged.append(file) }
-                            continue
+                        do {
+                            guard let file = try await PickedPhoto.read(item) else { continue }
+                            staged.append(file)
+                            guard session.stands else { break }
+                        } catch {
+                            // Not brought down from iCloud, or no room for it here: counted below, and the rest goes on.
+                            if Self.outOfSpace(error) { full = true }
                         }
-                        guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
-                        if let file = Self.write(data, named: name, type: type) { staged.append(file) }
                     }
+                    let picked = await place?.value
                     store.dismiss(ticket)
-                    queue(staged)
+                    // Signed out while a photo was on its way: what came goes, and nobody is told.
+                    guard session.keeps(staged.flatMap(\.copies)) else { return }
+                    queue(staged, picked: picked, in: session)
+                    sayMissing(items.count - staged.count, of: " from Photos", full: full)
                 }
             }
     }
@@ -141,20 +167,31 @@ private struct UploadFlow: ViewModifier {
         guard !pages.isEmpty else { return }
         let ticket = store.begin(.upload, pages.count == 1 ? "Scan, 1 page" : "Scan, \(pages.count) pages")
         store.markWaiting(ticket)
+        let session = store.queueSession
+        let place = placeNow()
         Task {
             let file = await Task.detached(priority: .userInitiated) { ScannedPDF.write(pages) }.value
+            let picked = await place?.value
             store.dismiss(ticket)
-            if let file { queue([file]) } else { store.notify("Couldn’t make a PDF of the scan. Try scanning again.") }
+            guard session.keeps(file?.copies ?? []) else { return }
+            if let file { queue([file], picked: picked, in: session) } else { store.notify("Couldn’t make a PDF of the scan. Try scanning again.") }
         }
     }
 
+    /* Where this folder is as something is picked for it: copying that can outlast the session (`DriveStore.closed`). */
+    private func placeNow() -> Task<DriveStore.UploadPlace, Never>? {
+        folderId.map { folder in Task { await store.uploadPlace(folder) } }
+    }
+
     /* Picked files for this folder: the free names go at once, each taken one is asked about. */
-    private func queue(_ files: [StagedFile]) {
+    private func queue(_ files: [StagedFile], picked: DriveStore.UploadPlace? = nil, in session: QueueSession) {
         guard !files.isEmpty, let folderId else { return }
         var taken = (store.folders[folderId] ?? []).map(\.name)
         let (free, clashing) = Self.sort(files, into: folderId, named: folderName, holding: store.folders[folderId] ?? [], taken: &taken)
-        if !free.isEmpty { Task { await store.upload(free, to: folderId) } }
-        questions.start(clashing, taken: [folderId: taken])
+        if !free.isEmpty { Task { await store.upload(free, to: folderId, picked: picked, in: session) } }
+        // The session ended while they were copied: there is no screen left to ask on.
+        if store.closed, !clashing.isEmpty { return store.sayStopped(dropping: clashing.flatMap(\.file.copies), in: session) }
+        questions.start(clashing, taken: [folderId: taken], in: session)
     }
 
     /*
@@ -164,7 +201,7 @@ private struct UploadFlow: ViewModifier {
      */
     private static func sort(_ files: [StagedFile], into folderId: String, named folderName: String, holding children: [Opened], taken: inout [String]) -> (free: [DriveStore.Outgoing], clashing: [UploadClash]) {
         let existing = children.filter { !$0.isFolder }
-        let placements = UploadNames.place(files.map(\.name), existingFiles: existing.map(\.name), taken: &taken)
+        let placements = UploadNames.place(files.map { ($0.name, $0.video != nil) }, existingFiles: existing.map(\.name), taken: &taken)
         var free: [DriveStore.Outgoing] = []
         var clashing: [UploadClash] = []
         for (file, placement) in zip(files, placements) {
@@ -172,8 +209,8 @@ private struct UploadFlow: ViewModifier {
             case .free(let name):
                 free.append(DriveStore.Outgoing(file: file, name: name))
             case .clash:
-                let replaces = existing.first { $0.name.caseInsensitiveCompare(file.name) == .orderedSame }
-                clashing.append(UploadClash(file: file, folderId: folderId, folderName: folderName, replaces: replaces))
+                let replaces = UploadNames.both(file.name, file.video != nil).map(UploadNames.key).map { key in existing.first { UploadNames.key($0.name) == key } }
+                clashing.append(UploadClash(file: file, folderId: folderId, folderName: folderName, replaces: replaces[0], replacesVideo: replaces.count > 1 ? replaces[1] : nil))
             }
         }
         return (free, clashing)
@@ -184,6 +221,8 @@ private struct UploadFlow: ViewModifier {
         let files: [(file: StagedFile, path: [String])]
         let folders: [[String]]
         let unread: Int
+        /* Whether the phone had no room for one of them. */
+        let full: Bool
     }
 
     /* A picked folder: copied out while a row says it is getting ready, then placed and uploaded. */
@@ -196,13 +235,14 @@ private struct UploadFlow: ViewModifier {
         }
         let ticket = store.begin(.upload, url.lastPathComponent)
         store.markWaiting(ticket)
+        let session = store.queueSession
+        let settled = placeNow()
         Task {
             let picked = await Task.detached { Self.stageFolder(url) }.value
+            guard session.keeps(picked?.files.flatMap(\.file.copies) ?? []) else { return store.dismiss(ticket) }
             if let picked {
-                await place(picked, into: folderId)
-                if picked.unread > 0 {
-                    store.notify(picked.unread == 1 ? "1 file in “\(url.lastPathComponent)” couldn’t be read, so it wasn’t added." : "\(picked.unread) files in “\(url.lastPathComponent)” couldn’t be read, so they weren’t added.")
-                }
+                await place(picked, into: folderId, settled: await settled?.value, in: session)
+                if session.stands { sayMissing(picked.unread, of: " in “\(url.lastPathComponent)”", full: picked.full) }
             } else {
                 store.notify("Couldn’t open “\(url.lastPathComponent)”. Try choosing it again.")
             }
@@ -215,7 +255,13 @@ private struct UploadFlow: ViewModifier {
      * that is already there; then the files with free names go at once, and each taken name is
      * asked about in turn. The listings read here are the ones the upload checks names against.
      */
-    private func place(_ picked: PickedFolder, into folderId: String) async {
+    private func place(_ picked: PickedFolder, into folderId: String, settled: DriveStore.UploadPlace?, in session: QueueSession) async {
+        // Nothing can be listed or made any more, once the session is over.
+        let discard = {
+            let copies = picked.files.flatMap(\.file.copies)
+            if store.closed { store.sayStopped(dropping: copies, in: session) } else { for copy in copies { try? FileManager.default.removeItem(at: copy) } }
+        }
+        if store.closed { return discard() }
         await store.sync()
         var listings: [String: [Opened]] = [:]
         var made: Set<String> = []
@@ -236,7 +282,6 @@ private struct UploadFlow: ViewModifier {
                 return nil
             }
         }
-        let discard = { for entry in picked.files { try? FileManager.default.removeItem(at: entry.file.url) } }
         var places: [[String]: (id: String, name: String)] = [[]: (folderId, folderName)]
         for path in FolderPick.plan(files: picked.files.map(\.path), folders: picked.folders) {
             guard let name = path.last, let parent = places[Array(path.dropLast())] else { continue }
@@ -254,7 +299,7 @@ private struct UploadFlow: ViewModifier {
         var groups: [String: (name: String, children: [Opened], files: [StagedFile])] = [:]
         for entry in picked.files {
             guard let place = places[entry.path], let children = await listing(place.id) else {
-                try? FileManager.default.removeItem(at: entry.file.url)
+                entry.file.discard()
                 continue
             }
             if groups[place.id] == nil {
@@ -274,8 +319,10 @@ private struct UploadFlow: ViewModifier {
             if !sorted.free.isEmpty { ready.append((id, sorted.free)) }
             clashing += sorted.clashing
         }
-        Task { for (id, items) in ready { await store.upload(items, to: id) } }
-        questions.start(clashing, taken: taken)
+        // Before the questions too: asked about, they would wait on the phone for an answer nobody gives.
+        guard session.stands, !store.closed else { return discard() }
+        Task { for (id, items) in ready { await store.upload(items, to: id, picked: settled, in: session) } }
+        questions.start(clashing, taken: taken, in: session)
     }
 
     /*
@@ -285,11 +332,14 @@ private struct UploadFlow: ViewModifier {
     private func decide(_ asked: UploadClash, _ choice: DriveStore.Conflict, same: Bool) {
         let questions = self.questions
         let answering = same ? questions.clashes.filter { $0.id == asked.id || questions.answers[$0.id] == nil } : [asked]
+        var free: [String: FreeNames] = [:]
         for clash in answering {
             var name = clash.file.name
             if choice == .keepBoth {
-                name = DriveStore.freeName(clash.file.name, among: questions.claimed[clash.folderId] ?? [])
-                questions.claimed[clash.folderId, default: []].append(name)
+                let taken = free[clash.folderId] ?? FreeNames(taken: questions.claimed[clash.folderId] ?? [])
+                free[clash.folderId] = taken
+                name = taken.next(name, live: clash.live)
+                questions.claimed[clash.folderId, default: []] += UploadNames.both(name, clash.live)
             }
             questions.answers[clash.id] = (choice, name)
         }
@@ -308,6 +358,7 @@ private struct UploadFlow: ViewModifier {
     private func send(renamed: [UUID: String]) {
         let answered = questions.clashes
         let answers = questions.answers
+        let session = questions.session ?? store.queueSession
         questions.reset()
         // Each file by its own answer, never by its name: two picks of one name can be answered differently.
         var order: [String] = []
@@ -316,19 +367,26 @@ private struct UploadFlow: ViewModifier {
             if outgoing[clash.folderId] == nil { order.append(clash.folderId); outgoing[clash.folderId] = [] }
             switch answers[clash.id]?.choice ?? .skip {
             case .skip:
-                try? FileManager.default.removeItem(at: clash.file.url)
+                clash.file.discard()
             case .replace:
-                outgoing[clash.folderId]?.append(DriveStore.Outgoing(file: clash.file, name: clash.file.name, replacing: clash.replaces))
+                outgoing[clash.folderId]?.append(DriveStore.Outgoing(file: clash.file, name: clash.file.name, replacing: clash.replaces, replacingVideo: clash.replacesVideo))
             case .keepBoth:
                 outgoing[clash.folderId]?.append(DriveStore.Outgoing(file: clash.file, name: renamed[clash.id] ?? answers[clash.id]?.name ?? clash.file.name))
             }
         }
-        Task { for id in order where !(outgoing[id] ?? []).isEmpty { await store.upload(outgoing[id] ?? [], to: id) } }
+        Task { for id in order where !(outgoing[id] ?? []).isEmpty { await store.upload(outgoing[id] ?? [], to: id, in: session) } }
+    }
+
+    /* The session ended by itself under an open question: its files can't be asked about any more. */
+    private func leaveQuestions() {
+        guard store.closed, let session = questions.session else { return }
+        store.sayStopped(dropping: questions.clashes.flatMap(\.file.copies), in: session)
+        questions.reset()
     }
 
     /* Cancel adds none of the files that were asked about; the ones with free names have gone already. */
     private func cancelQuestions() {
-        for clash in questions.clashes { try? FileManager.default.removeItem(at: clash.file.url) }
+        for clash in questions.clashes { clash.file.discard() }
         questions.reset()
     }
 
@@ -341,41 +399,52 @@ private struct UploadFlow: ViewModifier {
         NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &problem) { url in
             let found = FolderPick.read(url)
             var files: [(file: StagedFile, path: [String])] = []
+            var full = false
             for file in found.files {
-                if let staged = stage(file.url) { files.append((staged, file.path)) }
+                do { files.append((try stage(file.url), file.path)) } catch { if outOfSpace(error) { full = true } }
             }
-            picked = PickedFolder(files: files, folders: found.folders, unread: found.files.count - files.count)
+            picked = PickedFolder(files: files, folders: found.folders, unread: found.files.count - files.count, full: full)
         }
         return picked
     }
 
     /* A security-scoped file copied into our temp directory so the upload can read it at leisure. */
-    nonisolated static func stage(_ url: URL) -> StagedFile? {
+    nonisolated private static func stage(_ url: URL) throws -> StagedFile {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let name = url.lastPathComponent
-        let target = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent(name)
+        return try place(named: url.lastPathComponent, type: UTType(filenameExtension: url.pathExtension)) { try FileManager.default.copyItem(at: url, to: $0) }
+    }
+
+    /* A file of ours for an upload, in a folder of its own, filled by `fill`; a failure leaves nothing of it behind. */
+    nonisolated private static func place(named name: String, type: UTType?, _ fill: (URL) throws -> Void) throws -> StagedFile {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent(name)
         do {
-            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try FileManager.default.copyItem(at: url, to: target)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fill(url)
         } catch {
-            return nil
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+            throw error
         }
-        return (target, name, UTType(filenameExtension: url.pathExtension))
+        return StagedFile(url: url, name: name, type: type)
     }
 
-    static func move(_ file: URL, named name: String, type: UTType?) -> StagedFile? {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent(name)
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        guard (try? FileManager.default.moveItem(at: file, to: url)) != nil else { return nil }
-        return (url, name, type)
+    /* Whether `error`, or what it came from, is a full phone. */
+    nonisolated static func outOfSpace(_ error: Error) -> Bool {
+        let error = error as NSError
+        if error.domain == NSCocoaErrorDomain, error.code == NSFileWriteOutOfSpaceError { return true }
+        if error.domain == NSPOSIXErrorDomain, error.code == Int(ENOSPC) { return true }
+        return error.underlyingErrors.contains(where: outOfSpace)
     }
 
-    static func write(_ data: Data, named name: String, type: UTType?) -> StagedFile? {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent(name)
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        guard (try? data.write(to: url)) != nil else { return nil }
-        return (url, name, type)
+    /* Picked files that didn't come along, said until it is read: whoever picked them would take them for uploaded. */
+    private func sayMissing(_ count: Int, of source: String = "", full: Bool) {
+        guard count > 0 else { return }
+        let files = (count == 1 ? "1 file" : "\(count) files") + source
+        if full || !CameraPicker.hasRoom {
+            store.notify(count == 1 ? "\(files) wasn’t added. Free up some space, then add it again." : "\(files) weren’t added. Free up some space, then add them again.", untilRead: true)
+        } else {
+            store.notify("\(files) couldn’t be read, so \(count == 1 ? "it wasn’t" : "they weren’t") added.", untilRead: true)
+        }
     }
 }
 
@@ -391,10 +460,13 @@ private final class UploadQuestions {
     var asking: UploadClash?
     /* All answered, and some are kept both: their names are being chosen. */
     var naming = false
+    /* The session the files were picked in. */
+    var session: QueueSession?
 
-    func start(_ clashes: [UploadClash], taken: [String: [String]]) {
+    func start(_ clashes: [UploadClash], taken: [String: [String]], in session: QueueSession) {
         guard !clashes.isEmpty else { return }
         self.clashes = clashes
+        self.session = session
         answers = [:]
         self.taken = taken
         claimed = taken
@@ -406,8 +478,17 @@ private final class UploadQuestions {
     var keeping: [KeepBothSheet.Entry] {
         clashes.compactMap { clash in
             guard let answer = answers[clash.id], answer.choice == .keepBoth else { return nil }
-            return KeepBothSheet.Entry(id: clash.id, original: clash.file.name, folderId: clash.folderId, folderName: clash.folderName, suggested: answer.name)
+            return KeepBothSheet.Entry(id: clash.id, original: clash.there, folderId: clash.folderId, folderName: clash.folderName, suggested: answer.name, live: clash.live)
         }
+    }
+
+    /* What the new names are checked against: without a name that was held for a Live Photo which isn't going under it after all. */
+    var stillTaken: [String: [String]] {
+        var left = taken
+        for clash in clashes where answers[clash.id]?.choice != .replace {
+            for name in clash.held { if let at = left[clash.folderId]?.lastIndex(of: name) { left[clash.folderId]?.remove(at: at) } }
+        }
+        return left
     }
 
     func reset() {
@@ -417,6 +498,7 @@ private final class UploadQuestions {
         claimed = [:]
         asking = nil
         naming = false
+        session = nil
     }
 }
 
@@ -426,13 +508,23 @@ private struct UploadClash: Identifiable {
     let file: StagedFile
     let folderId: String
     let folderName: String
-    /* The file there whose name it has: Replace makes a new version of this one. */
+    /* The file there whose name it has: Replace makes a new version of this one. A Live Photo's video may have one too. */
     let replaces: Opened?
+    let replacesVideo: Opened?
+    var live: Bool { file.video != nil }
+    /* The names it would add there, held for it while it is asked about (`UploadNames.place`). */
+    var held: [String] {
+        live ? zip([replaces, replacesVideo], UploadNames.both(file.name, true)).compactMap { there, name in there == nil ? name : nil } : []
+    }
+    /* What is there already, by name: the video's when only that is. */
+    var there: String { replaces == nil ? replacesVideo?.name ?? file.name : file.name }
 }
 
 /* One clashing file: what should happen to the one being added, and whether the rest follow. */
 private struct ClashSheet: View {
     let name: String
+    /* A Live Photo's video that is there as well: the answer is for both. */
+    let video: String?
     let folderName: String
     let others: [String]
     let cancel: () -> Void
@@ -447,6 +539,8 @@ private struct ClashSheet: View {
                     option(.replace, "Replace")
                     option(.keepBoth, "Keep both")
                     option(.skip, "Skip")
+                } footer: {
+                    if let video { Text("\(DriveStore.names([video])) is already here too.") }
                 }
                 if !others.isEmpty {
                     Section {
@@ -494,6 +588,8 @@ struct KeepBothSheet: View {
         let folderId: String
         let folderName: String
         let suggested: String
+        /* A Live Photo: its video gets the name too. */
+        var live = false
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -515,8 +611,11 @@ struct KeepBothSheet: View {
     private func problem(_ entry: Entry) -> String? {
         let name = name(entry)
         if name.isEmpty { return "Enter a name." }
-        if (taken[entry.folderId] ?? []).contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) { return "“\(name)” is already here too. Try another name." }
-        let twice = entries.contains { $0.id != entry.id && $0.folderId == entry.folderId && self.name($0).caseInsensitiveCompare(name) == .orderedSame }
+        let keys = UploadNames.both(name, entry.live).map(UploadNames.key)
+        if let there = (taken[entry.folderId] ?? []).first(where: { keys.contains(UploadNames.key($0)) }) { return "“\(there)” is already here too. Try another name." }
+        let twice = entries.contains { other in
+            other.id != entry.id && other.folderId == entry.folderId && UploadNames.both(self.name(other), other.live).contains { keys.contains(UploadNames.key($0)) }
+        }
         return twice ? "Another file going here has this name." : nil
     }
 
@@ -555,7 +654,7 @@ struct KeepBothSheet: View {
     }
 }
 
-/* Take photo: the system camera, the picture saved as a JPEG named like the photo-library uploads. */
+/* Take photo: the system camera, the picture saved as a JPEG (`CameraPhoto`). */
 private struct CameraPicker: UIViewControllerRepresentable {
     let taken: (StagedFile) -> Void
     /* The photo couldn't be written here. */
@@ -585,11 +684,8 @@ private struct CameraPicker: UIViewControllerRepresentable {
         init(_ parent: CameraPicker) { self.parent = parent }
 
         func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-            if let image = info[.originalImage] as? UIImage, let data = image.jpegData(compressionQuality: 0.9) {
-                let name = "\(Date().formatted(.iso8601.year().month().day().dateSeparator(.dash)))-\(UUID().uuidString.prefix(6)).jpg"
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent(name)
-                try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                if (try? data.write(to: url)) != nil { parent.taken((url, name, .jpeg)) } else { parent.failed() }
+            if let image = info[.originalImage] as? UIImage {
+                if let photo = CameraPhoto.write(image, details: info[.mediaMetadata] as? [String: Any] ?? [:]) { parent.taken(photo) } else { parent.failed() }
             }
             parent.dismiss()
         }
@@ -647,34 +743,136 @@ enum ScannedPDF {
             document.insert(page, at: document.pageCount)
         }
         guard document.pageCount == pages.count, let data = document.dataRepresentation() else { return nil }
-        let name = "Scan \(stamp.string(from: Date())).pdf"
+        let name = "Scan \(DatedName.stamp(Date())).pdf"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent(name)
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: url)
         } catch { return nil }
-        return (url, name, .pdf)
-    }
-
-    private static var stamp: DateFormatter {
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.dateFormat = "yyyy-MM-dd HH.mm.ss"
-        return format
+        return StagedFile(url: url, name: name, type: .pdf)
     }
 }
 
-/* A video from Photos as a file on disk, copied out of the picker's temporary one before it goes. */
-struct PickedMovie: Transferable {
+/*
+ * A photo or video picked in Photos: the file as the phone keeps it, under its own name, and a Live Photo's video beside it.
+ * Always as files, never in memory: a long video is hundreds of megabytes.
+ */
+private struct PickedPhoto: Transferable {
     let url: URL
 
     static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(contentType: .movie) { movie in SentTransferredFile(movie.url) } importing: { received in
-            let copy = FileManager.default.temporaryDirectory.appendingPathComponent("picked-" + UUID().uuidString, isDirectory: true)
-                .appendingPathComponent(received.file.lastPathComponent)
-            try FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        FileRepresentation(importedContentType: .movie, importing: copied)
+        FileRepresentation(importedContentType: .image, importing: copied)
+    }
+
+    /* Out of the picker's temporary folder before it goes. */
+    private static func copied(_ received: ReceivedTransferredFile) throws -> PickedPhoto {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("picked-" + UUID().uuidString, isDirectory: true)
+        let copy = folder.appendingPathComponent(received.file.lastPathComponent)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try FileManager.default.copyItem(at: received.file, to: copy)
-            return PickedMovie(url: copy)
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw error
         }
+        return PickedPhoto(url: copy)
+    }
+
+    /* Nil when Photos has no file for it. */
+    static func read(_ item: PhotosPickerItem) async throws -> StagedFile? {
+        guard let picked = try await item.loadTransferable(type: PickedPhoto.self) else { return nil }
+        let type = UTType(filenameExtension: picked.url.pathExtension) ?? item.supportedContentTypes.first
+        var file = StagedFile(url: picked.url, name: picked.url.lastPathComponent, type: type)
+        guard type?.conforms(to: .image) == true else { return file }
+        do {
+            // Nil for any other photo.
+            guard let live = try await item.loadTransferable(type: PHLivePhoto.self) else { return file }
+            file.video = try await video(of: live, beside: file)
+        } catch {
+            // Not fetched, or no room for both: added again, it can still come whole.
+            guard !UploadFlow.outOfSpace(error), LivePhoto.isLost(error) else {
+                file.discard()
+                throw error
+            }
+        }
+        file.videoLeft = file.video == nil
+        return file
+    }
+
+    private static func video(of live: PHLivePhoto, beside picture: StagedFile) async throws -> URL? {
+        let resources = PHAssetResource.assetResources(for: live)
+        // An edited one's as it looks now, as its picture is.
+        guard let resource = resources.first(where: { $0.type == .fullSizePairedVideo }) ?? resources.first(where: { $0.type == .pairedVideo }) else { return nil }
+        let url = picture.url.deletingLastPathComponent().appendingPathComponent(LivePhoto.videoName(beside: picture.name))
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+        do {
+            try await PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options)
+            if await LivePhoto.videoMayGo(url, with: picture.url) {
+                // Its own is the day it came into the library; by the picture's the two stay side by side in a list.
+                if let date = try? FileManager.default.attributesOfItem(atPath: picture.url.path)[.modificationDate] {
+                    try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+                }
+                return url
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
+        }
+        try? FileManager.default.removeItem(at: url)
+        return nil
+    }
+}
+
+/* What the camera took, as a JPEG that keeps the camera's details: when it was taken, the lens, and no place, which HushOS doesn't ask for. */
+enum CameraPhoto {
+    static func write(_ image: UIImage, details: [String: Any]) -> StagedFile? {
+        guard let picture = image.cgImage else { return nil }
+        let now = Date()
+        var said = details
+        said[kCGImagePropertyGPSDictionary as String] = nil
+        said[kCGImagePropertyOrientation as String] = CGImagePropertyOrientation(image.imageOrientation).rawValue
+        said[kCGImageDestinationLossyCompressionQuality as String] = 0.9
+        var exif = said[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
+        // The camera's clock is the phone's: its zone goes with it, or the photo sorts hours off elsewhere.
+        for (key, format) in [(kCGImagePropertyExifDateTimeOriginal, "yyyy:MM:dd HH:mm:ss"), (kCGImagePropertyExifOffsetTimeOriginal, "xxx")] where exif[key as String] == nil {
+            exif[key as String] = DatedName.format(format).string(from: now)
+        }
+        said[kCGImagePropertyExifDictionary as String] = exif
+        let name = "Photo \(DatedName.stamp(now)).jpg"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent(name)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard let file = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(file, picture, said as CFDictionary)
+        return CGImageDestinationFinalize(file) ? StagedFile(url: url, name: name, type: .jpeg) : nil
+    }
+}
+
+private extension CGImagePropertyOrientation {
+    init(_ orientation: UIImage.Orientation) {
+        self = switch orientation {
+        case .up: .up
+        case .down: .down
+        case .left: .left
+        case .right: .right
+        case .upMirrored: .upMirrored
+        case .downMirrored: .downMirrored
+        case .leftMirrored: .leftMirrored
+        case .rightMirrored: .rightMirrored
+        @unknown default: .up
+        }
+    }
+}
+
+/* The day and time in the name of what is taken here, by the phone's own clock and zone. Android writes the same. */
+private enum DatedName {
+    static func stamp(_ date: Date) -> String { format("yyyy-MM-dd HH.mm.ss").string(from: date) }
+
+    static func format(_ pattern: String) -> DateFormatter {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = pattern
+        return format
     }
 }

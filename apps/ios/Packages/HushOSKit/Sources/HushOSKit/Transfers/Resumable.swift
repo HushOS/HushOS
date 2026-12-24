@@ -50,6 +50,8 @@ public enum Resumable {
         // Refused before it was prepared while the own drive caught up with the server (Vault.catchUpBeforeWriting): nothing
         // was sent, and it goes through once the server is reached. An upload's sealed parts are kept for it.
         case is CatchingUp: return true
+        // The session ended under it (Vault.close), and a write may have landed: the same person's next session goes on with it.
+        case is SessionOver: return true
         // Nor by a write that waited for a check of its family still running: it ends.
         case GuardError.late: return true
         case DriveAPIError.server(let status, _): return status == 0 || status == 403 || status == 408 || status == 429 || status >= 500
@@ -77,7 +79,7 @@ public enum Resumable {
             do {
                 return try await step()
             } catch {
-                if error is CancellationError || !retryable(error) { throw error }
+                if error is CancellationError || error is SessionOver || !retryable(error) { throw error }
                 if case DriveAPIError.server(403, _) = error { try await onExpired() }
                 if !online() {
                     // No network: wait for one without spending a try, up to a limit.
@@ -110,6 +112,10 @@ public enum Resumable {
         progress: (Double) -> Void = { _ in },
         /* Every write only while the session (and a family item's family) stands (FamilyCopyGate). */
         gate: FamilyCopyGate? = nil,
+        /* False leaves the whole file at its `.part`: whoever asked looks at it before it goes anywhere (KeptStore.place). */
+        finish: Bool = true,
+        /* How many whole chunks a `.part` holds; all of them means that nothing is missing, whatever its length. */
+        held: ((URL) throws -> UInt64)? = nil,
         fetch: (UInt64) async throws -> Data
     ) async throws {
         let files = FileManager.default
@@ -120,11 +126,11 @@ public enum Resumable {
             if !files.fileExists(atPath: partial.path) { files.createFile(atPath: partial.path, contents: nil) }
         }
         let existing = (try? files.attributesOfItem(atPath: partial.path)[.size] as? UInt64) ?? 0
-        let kept = min(existing / chunkBytes, count)
+        let kept = min(try held?(partial) ?? existing / chunkBytes, count)
         let handle = try FileHandle(forWritingTo: partial)
         do {
             // Whatever came after the last whole chunk may be cut short: drop it and fetch that chunk again.
-            try handle.truncate(atOffset: kept * chunkBytes)
+            if kept < count { try handle.truncate(atOffset: kept * chunkBytes) }
             try handle.seekToEnd()
             var index = kept
             while index < count {
@@ -140,10 +146,10 @@ public enum Resumable {
             try? handle.close()
             throw error
         }
-        try guarded {
+        if finish { try guarded {
             if files.fileExists(atPath: destination.path) { try files.removeItem(at: destination) }
             try files.moveItem(at: partial, to: destination)
-        }
+        } }
     }
 }
 

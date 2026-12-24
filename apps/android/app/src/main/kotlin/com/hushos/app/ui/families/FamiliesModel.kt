@@ -10,6 +10,7 @@ import com.hushos.app.data.families.LIST_WAIT_MS
 import com.hushos.app.data.families.createFolder
 import com.hushos.app.data.families.deleteFolder
 import com.hushos.app.data.families.letGoOfRemovals
+import com.hushos.app.data.families.newKeysDue
 import com.hushos.app.data.families.removeMember
 import com.hushos.app.data.families.runDue
 import com.hushos.app.data.families.FamilyState
@@ -27,14 +28,18 @@ import com.hushos.app.data.drive.olderThan
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.drainFamilyPurged
+import com.hushos.app.data.vault.drawn
 import com.hushos.app.data.vault.familyEpoch
 import com.hushos.app.data.vault.forgetFamilyCopies
 import com.hushos.app.data.families.walk
 import com.hushos.app.data.families.resumeOutbox
 import com.hushos.app.data.families.pending
 import com.hushos.app.data.families.invitations
+import com.hushos.app.data.families.accountsChanged
+import com.hushos.app.data.families.letBackIn
 import com.hushos.app.data.families.leftForUpdate
 import com.hushos.app.data.families.letIn
+import com.hushos.app.data.families.newKeysDue
 import com.hushos.app.data.families.invitedRoles
 import com.hushos.app.data.families.turnDown
 import com.hushos.app.data.families.cancelInvitation
@@ -55,6 +60,7 @@ import com.hushos.app.data.families.familyItemNamed
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.FamilyTags
 import com.hushos.app.data.drive.tags
+import com.hushos.app.data.drive.trashFromDevice
 import com.hushos.app.ui.drive.thumbnailItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -149,6 +155,8 @@ interface FamilyHost {
     val state: StateFlow<DriveState>
     val familyScope: CoroutineScope
     fun item(id: String): Opened?
+    /* A row of a workspace by its id, for what is drawn: none once the session is over. */
+    fun itemIn(workspaceId: String, id: String): Opened? = currentVault?.drawn { it.item(workspaceId, id) }
     fun updateState(change: (DriveState) -> DriveState)
     fun lostSession()
     /* This account isn't in `groupId` any more: what the drive queued into its folders ends (TransferQueue.endFamily). */
@@ -169,6 +177,8 @@ interface FamilyHost {
     fun accountChanged() {}
     /* Someone's account changed since this phone pinned them: the changed-account notice (ContactStep.Changed). */
     fun accountChangedFor(change: com.hushos.app.data.trust.AccountChange) {}
+    /* A pin moved: whom signatures count for is loaded again, and what was shared with them sealed again. */
+    fun trustMoved() {}
     /* A family's state was shown: the in-app viewer closes if what it read was overtaken by a proof or a forget. */
     fun recheckViewer() {}
 }
@@ -364,7 +374,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         var continuedAny = false
         val continued = { removal: com.hushos.app.data.families.FamilyOutbox.Removal, end: com.hushos.app.data.families.RemovalEnd ->
             if (end !is com.hushos.app.data.families.RemovalEnd.Pending) continuedAny = true
-            if (gate.current(s)) removalNotice(end, removal.first, summary.name, removal.userId)?.let { model.notice(it, untilRead = true) }
+            sayContinued(summary, s, removal, end)
         }
         // A handover the app stopped in the middle of, finished: said as the web's Make them the organizer says it, and the
         // family read again so its page shows who the organizer is now.
@@ -416,10 +426,13 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         is com.hushos.app.data.families.RemovalEnd.Held -> end.heldBy?.takeIf { !it.equals(targetId, ignoreCase = true) }?.let(::memberName)
             ?.let { "$it paused your changes in $family, so $who wasn’t removed. Ask $it, or try later." }
             ?: "Your changes in $family are paused, so $who wasn’t removed. Ask another manager, or try later."
-        is com.hushos.app.data.families.RemovalEnd.EndsLapsed -> "$who wasn’t removed: that would end a plan they pay for. Remove them again to confirm."
-        // Still in the family, not as confirmed: nothing was done, and the manager looks again.
-        com.hushos.app.data.families.RemovalEnd.Moved -> "$family changed while you were working on it. Try again."
+        is com.hushos.app.data.families.RemovalEnd.EndsLapsed -> com.hushos.app.data.families.endsLapsedWords(who)
         else -> null
+    }
+
+    /* A removal that went on by itself, said as it ended. */
+    private fun sayContinued(summary: GroupSummary, s: FamilySession, removal: com.hushos.app.data.families.FamilyOutbox.Removal, end: com.hushos.app.data.families.RemovalEnd) {
+        if (gate.current(s)) removalNotice(end, removal.first, summary.name, removal.userId)?.let { model.notice(it, untilRead = true) }
     }
 
     /*
@@ -459,20 +472,85 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     /* Families whose due work (the departed marked left, folders given new keys) runs on this phone now. */
     val dueRunning = mutableStateMapOf<String, Boolean>()
+    /* By family, members whose account changed with no signed link from the keys the member list names: the page offers Continue. */
+    val accountsChanged = mutableStateMapOf<String, Set<String>>()
+    var lettingBackIn by mutableStateOf(false)
+        private set
+
+    /*
+     * A member's standing for their row and for which check opens: while they wait for Continue, that their account changed,
+     * whatever this phone's pin says of the keys they had.
+     */
+    fun standing(groupId: String, userId: String, read: com.hushos.app.data.families.MemberStanding?): com.hushos.app.data.families.MemberStanding? =
+        if (accountsChanged[groupId]?.contains(userId.lowercase()) == true) com.hushos.app.data.families.MemberStanding.CHANGED else read
+
+    /*
+     * They match on the words of someone whose account changed (the web's backIn): they go back in as on Continue, over the
+     * keys just checked (`pin`), when nobody else waits for it. With others, everyone waits for Continue.
+     */
+    fun checkedBack(groupId: String, person: com.hushos.app.data.families.FamilyMemberRef, pin: com.hushos.app.data.trust.ContactPin) {
+        val me = model.currentVault?.api?.session?.userId?.lowercase()
+        if (manages(groupId) && accountsChanged[groupId]?.minus(listOfNotNull(me).toSet()) == setOf(person.userId.lowercase())) letBackIn(groupId, listOf(person), pin)
+    }
+
+    private suspend fun showAccountsChanged(groupId: String, s: FamilySession) {
+        val waiting = gate.run(s) { s.owner.families.accountsChanged(groupId) }?.getOrNull().orEmpty()
+        if (!gate.current(s)) return
+        if (waiting.isEmpty()) accountsChanged.remove(groupId) else accountsChanged[groupId] = waiting
+    }
+
+    /* Continue on "Sam’s account changed" (the web's ChangedMembers): all of them in one change (letBackIn). */
+    fun letBackIn(groupId: String, people: List<com.hushos.app.data.families.FamilyMemberRef>, checked: com.hushos.app.data.trust.ContactPin? = null) {
+        val summary = list?.firstOrNull { it.id == groupId } ?: return
+        if (lettingBackIn || people.isEmpty()) return
+        val s = begin() ?: return
+        lettingBackIn = true
+        model.familyScope.launch {
+            try {
+                val result = gate.run(s) { s.owner.families.letBackIn(summary, people, ::memberName, checked) { if (gate.current(s)) model.trustMoved() } } ?: return@launch
+                sayCleared(s)
+                val end = result.getOrElse { error ->
+                    error.rethrowIfCancelled()
+                    if (error is NotAuthenticated) { model.lostSession(); return@launch }
+                    model.notice(FamilyWords.error(error), untilRead = true)
+                    return@launch
+                }
+                showAccountsChanged(groupId, s)
+                if (end == com.hushos.app.data.families.LetBackIn.Wiped) return@launch refreshFamilies(force = true, session = s)
+                if (end !is com.hushos.app.data.families.LetBackIn.Said) {
+                    refreshFamily(summary, session = s)
+                    loadMembers(groupId, s)
+                }
+                // Each of those waits: names and words are only for the session that pressed it.
+                if (!gate.current(s)) return@launch
+                when (end) {
+                    is com.hushos.app.data.families.LetBackIn.Landed ->
+                        model.notice(letBackInWords(people - end.left.toSet(), end.lostRole, end.left), untilRead = false)
+                    is com.hushos.app.data.families.LetBackIn.Said -> model.notice(end.words, untilRead = true)
+                    // Their keys changed again since the check: the page's Continue says so.
+                    com.hushos.app.data.families.LetBackIn.OtherKeys -> {}
+                    else -> model.notice(LET_BACK_IN_UNCONFIRMED, untilRead = false)
+                }
+            } finally {
+                if (gate.current(s)) lettingBackIn = false
+            }
+        }
+    }
+
     /* When a family's due work last landed something here or was refused, and the refusals its checks said already (finishDue). */
     private val dueSettled = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val dueSaid = java.util.Collections.synchronizedSet(HashSet<Pair<String, String>>())
 
     /*
      * What route 3 says is due, done by this manager's phone after the outbox (the web's runDue): the departed marked left,
-     * folders owed new keys given them, a previous top-folder key repaired. Refusals are said; the family and its members
+     * members' new keys taken in, folders owed new keys given them, a previous top-folder key repaired. Refusals are said; the family and its members
      * are read again once anything landed, so the page's left-due notice goes.
      */
     private suspend fun runDue(summary: GroupSummary, names: (String) -> String?, s: FamilySession, sayAgain: Boolean = true) {
         if (dueRunning[summary.id] == true) return
         dueRunning[summary.id] = true
         val done = try {
-            gate.run(s) { s.owner.families.runDue(summary, names) } ?: return
+            gate.run(s) { s.owner.families.runDue(summary, names) { removal, end -> sayContinued(summary, s, removal, end) } } ?: return
         } finally {
             dueRunning.remove(summary.id)
         }
@@ -487,8 +565,9 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         }
         did.said.distinct().forEach { if (dueSaid.add(summary.id to it) || sayAgain) model.notice(it, untilRead = true) }
         sayCleared(s)
-        val landed = did.markedLeft || did.rotated > 0
-        if (landed || did.said.isNotEmpty()) dueSettled[summary.id] = now()
+        val landed = did.markedLeft || did.tookKeys || did.removed || did.rotated > 0
+        showAccountsChanged(summary.id, s)
+        if (landed || did.said.isNotEmpty() || summary.id in accountsChanged) dueSettled[summary.id] = now()
         if (landed) refreshFamily(summary, session = s)
         loadMembers(summary.id, s)
     }
@@ -503,7 +582,11 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         if (dueSettled[summary.id]?.let { now() - it < DUE_AGAIN_MS } == true) return
         val detail = gate.run(s) { s.owner.families.members(summary.id) }?.getOrNull() ?: return
         val due = detail.due ?: return
-        if (!gate.current(s) || (due.markLeft.isEmpty() && due.rotations.isEmpty())) return
+        // Not the keys of someone a removal kept here is about: that goes on when the family is opened.
+        val newKeys = gate.run(s) { s.owner.families.newKeysDue(summary.id, due) }?.getOrNull().orEmpty()
+        if (!gate.current(s)) return
+        showAccountsChanged(summary.id, s)
+        if (due.markLeft.isEmpty() && due.keyChanges.isEmpty() && newKeys.isEmpty()) return
         details[summary.id] = detail
         runDue(summary, ::memberName, s, sayAgain = false)
     }
@@ -654,7 +737,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /* A member's first name as route 3 or route 16 last named them, for a sentence about them. */
     internal fun memberName(userId: String): String? =
         (details.values.flatMap { it.members }.firstOrNull { it.userId.equals(userId, ignoreCase = true) }?.name
-            ?: waiting.values.flatten().firstOrNull { it.userId.equals(userId, ignoreCase = true) }?.name)?.let { com.hushos.app.data.trust.firstNameOf(it) }
+            ?: waiting.values.flatten().firstOrNull { it.userId.equals(userId, ignoreCase = true) }?.name)?.let { com.hushos.core.shownName(it) }?.let { com.hushos.app.data.trust.firstNameOf(it) }
 
     /* The confirmed change, in the families' scope: said once it lands, kept here when no answer came. */
     fun confirmRole() {
@@ -1345,6 +1428,14 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         return area.openable && area.write == com.hushos.app.data.families.AreaWrite.WRITABLE
     }
 
+    /* The same for an editor's save: false only where the family's accepted check says this device may only read; null where it can't be told now, a folder that didn't open among them. */
+    fun mayWriteNow(workspaceId: String): Boolean? {
+        if (writable(workspaceId)) return true
+        val view = (states[folders.groupOfWorkspace(workspaceId)] as? FamilyState.Accepted)?.view ?: return null
+        val area = view.areas.firstOrNull { it.workspaceId.equals(workspaceId, ignoreCase = true) } ?: return null
+        return if (area.openable && area.write == com.hushos.app.data.families.AreaWrite.READ_ONLY) false else null
+    }
+
     fun writable(item: Opened): Boolean = isFamilyItem(item) && writable(item.node.workspaceId)
 
     /*
@@ -1364,7 +1455,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
      */
     fun waiting(folder: Opened): Boolean {
         val groupId = folders.groupOfWorkspace(folder.node.workspaceId) ?: return false
-        val now = model.currentVault?.item(folder.node.workspaceId, folder.id) ?: folder
+        val now = model.itemIn(folder.node.workspaceId, folder.id) ?: folder
         val view = (states[groupId] as? FamilyState.Accepted)?.view ?: return false
         val rotation = view.areas.firstOrNull { it.workspaceId.equals(folder.node.workspaceId, ignoreCase = true) }?.rotation
         return com.hushos.app.ui.drive.waitsForKeyChange(rotation?.targetEpoch, now.node)
@@ -1437,7 +1528,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         model.updateState { st -> st.copy(familyTags = st.familyTags.filterKeys { it in places } + (places - st.familyTags.keys).associateWith { FamilyTags.Loading }) }
         for (ws in places) {
             val epoch = s.owner.familyEpoch(ws)
-            val result = gate.run(s) { s.owner.tags(ws).first } ?: return
+            val result = gate.run(s) { s.owner.tags(ws).registry } ?: return
             val value = result.fold({ FamilyTags.Ready(it) }) { error ->
                 error.rethrowIfCancelled()
                 if (error is NotAuthenticated) { model.lostSession(); return }
@@ -1565,15 +1656,39 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         return null
     }
 
-    /* My files' Trash read again, for the session it was asked in. */
+    /* My files' Trash from this phone's copy until the server's is read: rows to look at (TrashState.kept), so nothing is done to them. */
+    suspend fun showTrashFromDevice(session: FamilySession) {
+        val held = own(session, {}) { java.util.Optional.ofNullable(it.trashFromDevice()) }?.orElse(null) ?: return
+        val place = com.hushos.app.ui.drive.TrashPlace.Mine
+        model.updateState { st ->
+            val now = st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()
+            if (now.loaded || st.unloaded || session.owner.ownWorkspaceId == null) st else st.copy(trashes = st.trashes + (place to now.copy(kept = held)))
+        }
+    }
+
+    /* Each read of My files' Trash as it began, and the last one shown: one begun before that shows nothing any more. */
+    private var ownTrashReads = 0L
+    private var ownTrashShown = 0L
+
+    /* The server said that nothing is left in My files' Trash: read, and empty, over any list asked for before now. */
+    fun ownTrashEmptied() {
+        ownTrashShown = ++ownTrashReads
+        val place = com.hushos.app.ui.drive.TrashPlace.Mine
+        model.updateState { st -> st.copy(trashes = st.trashes + (place to (st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()).read(com.hushos.app.data.vault.TrashList()))) }
+    }
+
+    /* My files' Trash read again, for the session it was asked in, never over a later read. */
     suspend fun refreshOwnTrash(session: FamilySession, failed: (Throwable) -> Unit) {
-        val listed = own(session, failed) { it.ownTrash() } ?: return
+        val read = ++ownTrashReads
+        val listed = own(session, { if (read > ownTrashShown || it is com.hushos.app.data.drive.DriveRefused) failed(it) }) { it.ownTrash() } ?: return
+        if (read <= ownTrashShown) return
+        ownTrashShown = read
         // The drive was refused while its Trash was read (Vault.dropDrive): nothing of it is drawn after that.
         if (session.owner.ownWorkspaceId == null) return
         val place = com.hushos.app.ui.drive.TrashPlace.Mine
         model.updateState { st ->
             val now = st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()
-            st.copy(trashes = st.trashes + (place to now.copy(list = listed, loaded = true, problem = null)))
+            st.copy(trashes = st.trashes + (place to now.read(listed)))
         }
     }
 
@@ -1618,7 +1733,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         } ?: return
         if (!trashStands(mark, s) || read < trashShown) return
         trashShown = read
-        result.onSuccess { list -> update { it.copy(list = list, loaded = true, problem = null) }; model.updateState { it.copy(unreachable = false) } }
+        result.onSuccess { list -> update { it.read(list) }; model.updateState { it.copy(unreachable = false) } }
             .onFailure { error ->
                 error.rethrowIfCancelled()
                 if (error is NotAuthenticated) return model.lostSession()
@@ -1643,7 +1758,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     fun topFolder(workspaceId: String): Opened? {
         val groupId = folders.groupOfWorkspace(workspaceId) ?: return null
         val root = shown[groupId]?.areas?.firstOrNull { it.workspaceId.equals(workspaceId, ignoreCase = true) }?.root ?: return null
-        return model.currentVault?.item(workspaceId, root.id) ?: heldFolder(workspaceId, root.id)
+        return model.itemIn(workspaceId, root.id) ?: heldFolder(workspaceId, root.id)
     }
 
     /*
@@ -2312,7 +2427,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         saidEnds.clear()
         // A removal or deletion under way belongs to the session that ended: never left running, or asked, into the next one.
         removal = null; deletingFolder = null; creatingFolder = null; renamingFolder = null; renamingFamily = null; dueRunning.clear()
-        dueSettled.clear(); dueSaid.clear()
+        dueSettled.clear(); dueSaid.clear(); accountsChanged.clear(); lettingBackIn = false
     }
 
     /*

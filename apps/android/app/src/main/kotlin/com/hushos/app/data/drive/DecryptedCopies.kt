@@ -9,8 +9,9 @@ import java.io.File
  * (edits/), thumbnails from before they were piped (thumbnails/), files opened in another app
  * (opened/), from links (links/) or sent through the share sheet (share/), photos an earlier
  * version took for upload (camera/), and a copy across drives cut short (copy-*). They don't outlive a day: swept at every
- * process start, which is also when the Files app's provider first runs without the app. Kept files
- * (filesDir/offline) are not here. A family file's copy is under opened/family/<workspace>, so a removal
+ * process start, which is also when the Files app's provider first runs without the app. Those a file was opened from
+ * (opened/, files/) go sooner, once the app itself starts (`atStart`): a kept file is sealed, and a copy of it is not. Kept files
+ * are not here. A family file's copy is under opened/family/<workspace>, so a removal
  * deletes every copy of that family folder, those an earlier session opened included; a received share's is under
  * opened/share/<workspace>, so a proof that its folder is a family's deletes them all the same way. Only this account's
  * own drive's copies are under opened/<node>.
@@ -20,6 +21,28 @@ object DecryptedCopies {
     /* A copy across drives works in cache/copy-<uuid> and removes it when done; one a crash left is swept like the rest. */
     const val COPY_PREFIX = "copy-"
     const val MAX_AGE_MS = 86_400_000L
+
+    private val started = java.util.concurrent.atomic.AtomicBoolean()
+
+    /*
+     * The app was opened, for the first time in this process: what an earlier one left to open a file from goes. Not at every
+     * process start: Android also starts one to hand such a copy to the app it was sent to.
+     */
+    fun atStart(context: android.content.Context) {
+        if (!started.compareAndSet(false, true)) return
+        val since = System.currentTimeMillis() - (android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime())
+        val cache = context.cacheDir
+        Thread({ runCatching { dropOpened(cache, since) } }, "HushOSOpened").start()
+    }
+
+    /*
+     * Every such copy written before `since`, or in the future (the clock was set back): `now` is asked at each, after when it was
+     * written, since this process may be making one meanwhile.
+     */
+    fun dropOpened(cache: File, since: Long, now: () -> Long = System::currentTimeMillis) {
+        for (name in listOf("opened", "files")) for (copy in File(cache, name).walkBottomUp())
+            if (copy.isFile && copy.lastModified().let { it < since || it > now() }) copy.delete()
+    }
 
     /*
      * Removes every file under the folders older than a day, then the folders it leaves empty. A copy across drives a
@@ -74,6 +97,9 @@ object FamilyCopies {
     /*
      * Process-wide: every vault's cleanup of family copies and records, a session's close, and a download's writes take it,
      * so an old vault's late cleanup and a new one's writes never interleave.
+     *
+     * The order, everywhere: this one, then the account's (Reservations.whileAccount), then a slot's. Whoever holds the
+     * account's never asks for this one: two that took them the other way round would wait for each other for ever.
      */
     val LOCK = Any()
 

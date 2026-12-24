@@ -106,7 +106,7 @@ extension OnFakeDrive {
         }
 
         /*
-         * A file kept on this phone has come down, and the session is suspended before it is decrypted: no plaintext is written and
+         * A file kept on this phone has come down, and the session is suspended before it is put together: nothing of it is written and
          * nothing is recorded, though this process's vault was made while it was good and no request is left to make. Lifted, it
          * lands. Fails if only the keychain's token is compared (Files heard the refusal, the queue kept the file all the same).
          */
@@ -117,13 +117,22 @@ extension OnFakeDrive {
                     let server = try FakeDrive()
                     let vault = try await AttributesTests().readyVault(server)
                     let item = try #require(await vault.item(server.f))
-                    let plan = KeepPlan(nodeId: item.id, versionId: try #require(item.node.currentVersion?.id), name: item.name, chunkCount: 0, ranges: [:], url: "")
+                    let plan = KeepPlan(nodeId: item.id, versionId: try #require(item.node.currentVersion?.id), name: item.name, chunkCount: 1, ranges: [:], url: "")
+                    // What the background session left: the file's one piece.
+                    let words = Data("ten bytes.".utf8)
+                    try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+                    try chunkEncrypt(content: try await vault.openVersion(item).content, index: 0, plaintext: words).write(to: home.appendingPathComponent("chunk-0"))
+                    // Files were kept here before: the kept key is there, and no server is asked for it.
+                    let accountKey = try randomBytes(length: 32)
+                    await vault.adopt(accountKey: accountKey)
+                    _ = try KeptStore(userId: server.session.userId).makeKey(accountKey: accountKey, served: try settingsKeyCreate(userId: server.session.userId, accountKey: accountKey).envelope)
+                    try await vault.startKept()
                     SessionVerdicts.suspend(server.session)
-                    await #expect(throws: DriveAPIError.self) { try await vault.assembleKeep(plan, from: home) }
-                    #expect(Offline.entries().isEmpty && !FileManager.default.fileExists(atPath: Offline.root().path))
+                    await #expect(throws: DriveAPIError.self) { try await vault.assembleKeep(plan, from: home) { true } }
+                    #expect(Offline.entries().isEmpty && !FileManager.default.fileExists(atPath: KeptStore.root().appendingPathComponent("drives").path))
                     SessionVerdicts.lift(SessionVerdicts.suspensions(server.session), server.session)
-                    try await vault.assembleKeep(plan, from: home)
-                    #expect(Offline.entries().map(\.id) == [item.id])
+                    try await vault.assembleKeep(plan, from: home) { true }
+                    #expect(Offline.entries().map(\.id) == [item.id] && Offline.entries().first.flatMap(Offline.bytes) == words)
                 }
             }
         }

@@ -73,12 +73,14 @@ import Testing
         var made: [SharedKeychain.Session] = []
         var served: [AccountOwner?] = []
         var foreign: [AccountOwner] = []
+        var over: [String] = []
         lazy var gate = FilesGate<String>(
             owner: { [unowned self] in owner },
             session: { [unowned self] in session },
             account: CopyEpoch(),
             changed: { [unowned self] in served.append($0) },
             refusedForeign: { [unowned self] in foreign.append($0) },
+            over: { [unowned self] in over.append($0) },
             make: { [unowned self] in made.append($0); return "vault for \($0.userId)" }
         )
     }
@@ -119,6 +121,23 @@ import Testing
         }
     }
 
+    /*
+     * Files asks twice at once, as it does for a folder and a file in it. Fails if the second closes the vault the first is still
+     * downloading with: the extension's folder was claimed for the account in between, once.
+     */
+    @Test func theSecondOfTwoCallsLeavesTheFirstItsVault() throws {
+        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("twice-\(UUID().uuidString)", isDirectory: true)
+        let account = CopyEpoch()
+        let (owner, signedIn) = (alice, session(alice))
+        let gate = FilesGate<Vault>(owner: { owner }, session: { signedIn }, account: account,
+                                    changed: { TemporaryCopies.claim($0, in: temporary, account: account) }, over: { $0.close() },
+                                    make: { Vault(api: DriveAPI(session: $0), session: $0, account: account) })
+        let first = try gate.open()
+        #expect(try gate.open() === first && !first.isOver)
+        TemporaryCopies.endAccount(account)
+        #expect(try gate.open() !== first && first.isOver, "its session ended meanwhile")
+    }
+
     @Test func theExtensionRefusesAnotherAccountsLocation() {
         // Bob signed in while Alice's location, with her pending folders, is still there.
         let harness = Harness()
@@ -126,6 +145,29 @@ import Testing
         harness.session = session(bob)
         #expect(refused(harness))
         #expect(harness.made.isEmpty, "a vault was made for another account's location")
+    }
+
+    /*
+     * A file saved into Alice's location, while Bob signs in and it is replaced by his as the file's picture is made. Fails if
+     * the write is given his vault: the file would land in his drive. The same account signed in again goes on.
+     */
+    @Test func aWriteWhosePictureTakesAWhileStaysWithItsAccount() async throws {
+        let harness = Harness()
+        (harness.owner, harness.session) = (alice, session(alice))
+        await #expect(throws: NSFileProviderError.self) {
+            try await harness.gate.open {
+                (harness.owner, harness.session) = (self.bob, self.session(self.bob))
+                return Data()
+            }
+        }
+
+        (harness.owner, harness.session) = (alice, session(alice))
+        let again = SharedKeychain.Session(origin: alice.origin, token: "token-2", userId: alice.userId)
+        let write = try await harness.gate.open {
+            harness.session = again
+            return Data([1])
+        }
+        #expect(write.value == "vault for \(alice.userId)" && write.picture == Data([1]) && harness.made.last == again)
     }
 
     @Test func theExtensionRefusesTheSameUserIdOnAnotherServer() {
@@ -181,6 +223,8 @@ import Testing
         // From the Files sheet: Bob's session lands, Alice's location stays until the app replaces it.
         harness.session = session(bob)
         #expect(refused(harness), "Alice's vault was handed out under Bob's session")
+        // Closed then, not only left out: its keys don't wait in the extension for whatever still holds it.
+        #expect(harness.over == ["vault for \(alice.userId)"])
         // The app replaced the location for Bob: served again, by a vault made for Bob.
         harness.owner = bob
         #expect(try harness.gate.open() == "vault for \(bob.userId)")
@@ -278,4 +322,27 @@ import Testing
         TemporaryCopies.claim(alice, in: temporary, account: CopyEpoch())
         #expect(!FileManager.default.fileExists(atPath: copy.path))
     }
+
+    #if os(macOS)
+    /*
+     * What HushOS can't take leaves the list the window reads together with the file (seen on a Mac, 2026-12-23: its name stayed
+     * until the sign-out). Fails if a name outlives its file, or if one goes whose folder can't be looked into just now.
+     */
+    @Test func whatHushOSCantTakeLeavesTheListWithItsFile() async throws {
+        let top = base.appendingPathComponent("refused", isDirectory: true)
+        try FileManager.default.createDirectory(at: top.appendingPathComponent("Notes.rtfd"), withIntermediateDirectories: true)
+        let list = DiskRefusals(file: base.appendingPathComponent("refusals.json"))
+        list.note("a", name: "Notes.rtfd", folder: "top", why: "A folder of files.")
+        list.note("b", name: "Plan.rtfd", folder: "away", why: "A folder of files.")
+        let away = base.appendingPathComponent("not there", isDirectory: true)
+        func shown() async -> [String] {
+            await FilesDomain.refused(list) { $0.folder == "top" ? top : away }.map(\.name)
+        }
+        #expect(await shown() == ["Notes.rtfd"])
+        #expect(list.read().map(\.id) == ["a", "b"])
+        try FileManager.default.removeItem(at: top.appendingPathComponent("Notes.rtfd"))
+        #expect(await shown() == [])
+        #expect(list.read().map(\.id) == ["b"])
+    }
+    #endif
 }

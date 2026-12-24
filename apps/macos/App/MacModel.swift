@@ -88,8 +88,13 @@ final class MacModel {
                 await forgetRemoved()
                 return
             case let .open(session, user, device):
-                guard SharedKeychain.sessionInUse == session else { continue }
-                AccountStore.shared.adopt(AccountOwner(session))
+                switch await SessionLaunch.claim(session) {
+                case .changed: continue
+                case .refused:
+                    state = .signedOut
+                    return
+                case .mine: break
+                }
                 if let user, let device { Task { try? await Auth.registerDevice(if: device, as: session, email: user.email) } }
                 entered(user ?? SessionUser(id: session.userId, name: "", email: lastEmail, credentialVersion: 0, role: "member"))
                 return
@@ -108,7 +113,9 @@ final class MacModel {
                 // What Finder's extension heard meanwhile is final, whether or not this was answered.
                 if await over(session, answer) { return }
                 // In use again, and not only answered for: Finder may have been refused once more since it was asked.
-                if case .signedIn(let user, _) = answer, SharedKeychain.sessionInUse == session { return entered(user) }
+                guard case .signedIn(let user, _) = answer, await SessionLaunch.claim(session) == .mine else { continue }
+                // Someone may be signing in since.
+                if !Task.isCancelled, state == .signedOut, pendingStep == nil, !signingIn, SharedKeychain.sessionInUse == session { return entered(user) }
             }
         }
     }
@@ -335,7 +342,7 @@ final class MacModel {
             saving = 0
             return
         }
-        let found = await FilesDomain.refused()
+        let found = await FilesDomain.refused(DiskRefusals(of: session))
         guard state == .signedIn, SharedKeychain.sessionInUse == session, FilesDomainOwner.shared.read() == AccountOwner(session) else { return }
         if uploads == nil { uploads = FilesDomain.uploads() }
         let left = uploads.map { $0.isFinished ? 0 : max(0, ($0.fileTotalCount ?? 0) - ($0.fileCompletedCount ?? 0)) } ?? 0

@@ -30,7 +30,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -56,12 +55,14 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.hushos.app.data.account.Auth
 import com.hushos.app.data.transfers.Background
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.NameField
 import com.hushos.app.ui.Appearance
+import com.hushos.app.ui.SecondButton
 import com.hushos.app.ui.Subheader
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
@@ -83,12 +84,12 @@ internal const val OPEN_PHONE_SETTINGS = "Open phone settings"
 
 /* Rows that belong together, as Android's own Settings draws them: one rounded card, a hair of ground between its rows. */
 @Composable
-internal fun SettingsGroup(title: String? = null, rows: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsGroup(title: String? = null, below: Dp = AlpineSpace.S4, rows: @Composable ColumnScope.() -> Unit) {
     val alpine = Alpine.colors
     val shape = RoundedCornerShape(AlpineRadius.Sheet)
     title?.let { Subheader(it) }
     Column(
-        Modifier.padding(start = AlpineSpace.S4, end = AlpineSpace.S4, bottom = AlpineSpace.S4).fillMaxWidth().clip(shape)
+        Modifier.padding(start = AlpineSpace.S4, end = AlpineSpace.S4, bottom = below).fillMaxWidth().clip(shape)
             .then(if (alpine.high) Modifier.border(1.dp, alpine.edge, shape) else Modifier),
         verticalArrangement = Arrangement.spacedBy(2.dp), content = rows,
     )
@@ -140,7 +141,7 @@ internal fun SettingsNote(text: String, danger: Boolean = false) {
 internal fun NotRead(words: String, trying: Boolean, colour: Color = Alpine.colors.ink, onTry: () -> Unit) =
     Column(Modifier.fillMaxWidth().padding(AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
         Text(words, style = MaterialTheme.typography.bodyLarge, color = colour, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        OutlinedButton(enabled = !trying, onClick = onTry) { Text("Try again") }
+        SecondButton(enabled = !trying, onClick = onTry) { Text("Try again") }
     }
 
 /* Who you are, to HushOS: the name, the email, the account ID support may ask for, and deleting the account, last. */

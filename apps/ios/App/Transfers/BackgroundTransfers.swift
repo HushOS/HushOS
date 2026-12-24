@@ -2,6 +2,7 @@ import BackgroundTasks
 import Foundation
 import HushOSKit
 import Observation
+import os
 import UIKit
 
 /*
@@ -76,6 +77,8 @@ final class BackgroundTransfers {
         var groupName: String?
         /* Whose transfer it is: it runs only while that account is signed in, and is dropped once another is (TransferOwnership). */
         var owner: AccountOwner?
+        /* That `owner` is who picked the file. An older app wrote whoever was signed in as the queue took it (`settleOwners`). */
+        var ownerPicked: Bool?
         /* Into or from a family folder: which family and folder, and for an upload since when it has waited out a key change there. */
         typealias Family = FamilyUpload.Family
         var family: Family?
@@ -92,8 +95,14 @@ final class BackgroundTransfers {
         var restarts: Int?
         /* The server's upload it was last asked to finish: what an answer that never came may have made (UploadSetback.unsure). */
         var asked: String?
+        /* A keep that is no family's: the drive its file is in. */
+        var workspace: String?
         /* A family's keep: the family's mark as it was asked for, moved once what was kept from the family is let go of (Offline.mark). */
         var keepMark: String?
+        /* Which half of a Live Photo it is: both wait, fail, go again and go together (`LivePhoto`). */
+        var half: PhotoHalf?
+        /* A Live Photo's picture whose video was left behind: said once it is up. */
+        var videoLeft: Bool?
 
         var total: Int { sealed?.partCount ?? plan?.chunkCount ?? 0 }
         /* As its folder's pending row reads it, with whose it is. */
@@ -109,6 +118,14 @@ final class BackgroundTransfers {
                                 node: sealed.map { NodeRef(workspaceId: $0.workspaceId, nodeId: $0.nodeId) }, owner: owner)
         }
         var landed: Int { kind == .upload ? etags.count : fetched.count }
+        /* Where it goes, as HushOSKit decides about it. */
+        var goal: UploadGoal {
+            get { UploadGoal(folderId: folderId, family: family, name: name, replacingId: replacingId, replacingVersionId: replacingVersionId) }
+            set {
+                folderId = newValue.folderId; family = newValue.family; name = newValue.name
+                replacingId = newValue.replacingId; replacingVersionId = newValue.replacingVersionId
+            }
+        }
         /* Whether only another pass moves it on: a sending one's pieces go by themselves, but not one waiting for a new address. */
         var waitsForPass: Bool { state == .waiting || state == .finishing || (state == .sending && !expired.isEmpty) }
     }
@@ -146,6 +163,8 @@ final class BackgroundTransfers {
     /* What to tell the person then. */
     var outdated: String? { pause.words }
     private var networkToken: UUID?
+    /* What is picked or kept from now on comes in it (QueueSession). */
+    private var queueSession: QueueSession?
     /* Family uploads being sealed (or waiting out a key change) in a task of their own, a few at a time. */
     private var sealing: [UUID: Task<Void, Never>] = [:]
     /* Uploads whose version to go over isn't on disk yet (`goesOver`). */
@@ -156,6 +175,8 @@ final class BackgroundTransfers {
     private var familyWaits: [String: (attempts: Int, until: Date)] = [:]
     /* Files taken off this phone while a newer version of them may be landing: that one goes too. */
     private var removedKeeps: Set<Offline.KeptID> = []
+    /* The ids in `records`, for a keep being put together off the main thread: whether it still stands as it is recorded. */
+    private let queued = OSAllocatedUnfairLock(initialState: Set<UUID>())
 
     private init() {
         root = Unbacked.transfers
@@ -206,19 +227,43 @@ final class BackgroundTransfers {
 
     // MARK: - Queueing
 
-    /* Queues a file for upload into `folderId`; the file is copied into the queue, so the picker's copy can go. Returns its record's id. */
-    @discardableResult
-    func upload(fileURL: URL, name: String, mime: String?, folderId: String, replacingId: String?, family: Record.Family? = nil,
-                replacingVersionId: String? = nil) -> UUID {
-        var record = Record(id: UUID(), kind: .upload, name: name, folderId: folderId, mime: mime, replacingId: replacingId)
-        record.owner = AccountOwner.signedIn
+    /* A file to queue: what it is called there, and the file and version it goes over. */
+    struct Sent {
+        let url: URL
+        let name: String
+        let mime: String?
+        var replacing: Opened?
+    }
+
+    /*
+     * Queues a file for upload into `folderId`; the file is copied into the queue, so the picker's copy can go. Returns its
+     * record's id; nil once `session` ended, and the file goes. `video`: a Live Photo's, on disk in one write with its picture.
+     */
+    func upload(_ file: Sent, video: Sent? = nil, videoLeft: Bool = false, folderId: String, family: Record.Family? = nil, in session: QueueSession) -> UUID? {
+        guard session.keeps([file.url] + [video?.url].compactMap { $0 }) else { return nil }
+        let halves = video.map { _ in PhotoHalf.both() }
+        let id = add(file, folderId: folderId, family: family, half: halves?.picture, in: session)
+        if videoLeft { update(id) { $0.videoLeft = true } }
+        if let video { _ = add(video, folderId: folderId, family: family, half: halves?.video, in: session) }
+        save()
+        BackgroundAccess.shared.transferStarted()
+        Task { await pump() }
+        return id
+    }
+
+    private func add(_ file: Sent, folderId: String, family: Record.Family?, half: PhotoHalf?, in session: QueueSession) -> UUID {
+        var record = Record(id: UUID(), kind: .upload, name: file.name, folderId: folderId, mime: file.mime, replacingId: file.replacing?.id)
+        // Whose the files are, never whoever is signed in by now.
+        record.owner = session.owner
+        record.ownerPicked = true
         record.family = family
-        record.replacingVersionId = replacingVersionId
+        record.half = half
+        record.replacingVersionId = file.replacing?.node.currentVersion?.id
         let directory = folder(record.id)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let content = QueuedFile.url(in: directory)
-        if (try? FileManager.default.moveItem(at: fileURL, to: content)) == nil {
-            try? FileManager.default.copyItem(at: fileURL, to: content)
+        if (try? FileManager.default.moveItem(at: file.url, to: content)) == nil {
+            try? FileManager.default.copyItem(at: file.url, to: content)
         }
         // A moved file keeps the class it was made with: the plaintext takes the queue folder's.
         Unbacked.protectFile(content)
@@ -226,11 +271,11 @@ final class BackgroundTransfers {
         uploadMarks[record.id] = mark
         records.append(record)
         update(record.id) { $0.size = (try? FileManager.default.attributesOfItem(atPath: content.path)[.size] as? Int64) ?? nil }
-        save()
-        BackgroundAccess.shared.transferStarted()
-        Task { await pump() }
         return record.id
     }
+
+    /* The other half of a Live Photo, until it has landed. */
+    private func otherHalf(of record: Record) -> Record? { LivePhoto.other(of: record, in: records) }
 
     /* Its folder's pending row was added (DriveStore.upload): marked on its `Upload start`. */
     func rowAdded(_ id: UUID) {
@@ -243,11 +288,13 @@ final class BackgroundTransfers {
     }
 
     /* Queues a file to be kept downloaded; asking twice does not fetch it twice. `family`: the family folder it is in. */
-    func keep(_ item: Opened, family: Record.Family? = nil) {
+    func keep(_ item: Opened, family: Record.Family? = nil, in session: QueueSession) {
+        guard session.stands else { return }
         let at = Offline.KeptID(item, family: family?.groupId)
         guard !records.contains(where: { $0.keeps(at) && $0.state != .failed }) else { return }
         var record = Record(id: UUID(), kind: .keep, name: item.name, nodeId: item.id, size: item.size.map(Int64.init))
-        record.owner = AccountOwner.signedIn
+        record.owner = session.owner
+        record.workspace = item.node.workspaceId
         record.from(family)
         removedKeeps.remove(at)
         records.append(record)
@@ -261,7 +308,8 @@ final class BackgroundTransfers {
      * finishes with the app closed; the panel shows them as one row named after the folder.
      * A file already on its way is not queued twice; one that failed before goes again.
      */
-    func keep(_ files: [Opened], folder: String, named name: String, family: Record.Family? = nil) {
+    func keep(_ files: [Opened], folder: String, named name: String, family: Record.Family? = nil, in session: QueueSession) {
+        guard session.stands else { return }
         var added = false
         for item in files {
             let at = Offline.KeptID(item, family: family?.groupId)
@@ -270,7 +318,8 @@ final class BackgroundTransfers {
             var record = Record(id: UUID(), kind: .keep, name: item.name, nodeId: item.id, size: item.size.map(Int64.init))
             record.group = folder
             record.groupName = name
-            record.owner = AccountOwner.signedIn
+            record.owner = session.owner
+            record.workspace = item.node.workspaceId
             record.from(family)
             records.append(record)
             added = true
@@ -314,11 +363,40 @@ final class BackgroundTransfers {
         }
     }
 
-    /* Stops a transfer: its tasks go, an upload the server began is aborted, its files are removed. */
+    /* Stops a transfer: its tasks go, an upload the server began is aborted, its files are removed. A Live Photo's halves stop together. */
     func cancel(_ id: UUID) async {
-        guard let record = records.first(where: { $0.id == id }) else { return }
+        // A keep has nothing at the server. Its record goes before anything is waited for: one being put together asks for it.
+        if let record = record(id), record.kind == .keep {
+            let cancelled = cancelKeeps { $0.id == id }
+            inFlight[id] = nil
+            endMark(id)
+            await cancelled?.value
+            await dropUnfinished([record])?.value
+            return
+        }
+        // Off the disk in one write before anything is waited for: the app may end here, and half a Live Photo would go on alone.
+        let gone = LivePhoto.takeOut(id, of: &records)
+        guard !gone.isEmpty else { return }
+        sayLeftVideos()
+        await giveUp(gone)
+    }
+
+    /* What is left of uploads already off the queue. */
+    private func giveUp(_ gone: [Record]) async {
+        await LivePhoto.giveUp(gone, save: save, endHere: endHere, tellServer: tellServer)
+    }
+
+    private func endHere(_ record: Record) async {
+        let id = record.id
         sealing.removeValue(forKey: id)?.cancel()
+        inFlight[id] = nil
+        endMark(id)
+        try? FileManager.default.removeItem(at: folder(id))
         for task in await allTasks() where task.taskDescription?.hasPrefix(id.uuidString) == true { task.cancel() }
+    }
+
+    private func tellServer(_ record: Record) async {
+        let id = record.id
         // Aborted only under the session of the account that began it; another account's session never names its upload.
         if let upload = record.familyUpload, TransferOwnership.of(record.owner, signedIn: AccountOwner.signedIn) == .run, let vault = currentVault(),
            let families = FamilySync.shared(for: vault) {
@@ -327,19 +405,23 @@ final class BackgroundTransfers {
         } else if let sealed = record.sealed, TransferOwnership.of(record.owner, signedIn: AccountOwner.signedIn) == .run, let vault = currentVault() {
             await vault.abortUpload(sealed)
         }
+        // Again: a part may have been sealed into it meanwhile.
         try? FileManager.default.removeItem(at: folder(id))
-        records.removeAll { $0.id == id }
-        inFlight[id] = nil
-        endMark(id)
-        save()
-        // What a stop in the middle of it left decrypted in the family's folder.
-        if let at = record.familyKeep?.keptID { await Offline.apart { Offline.dropUnfinished(at) } }
+    }
+
+    /* What a stop left of keeps that were given up: the pieces put together so far, or a file no list names. One asked for again since keeps its own. */
+    @discardableResult
+    private func dropUnfinished(_ gone: [Record]) -> Task<Void, Never>? {
+        let files = gone.filter { $0.state != .done }.compactMap(\.kept).filter { file in !records.contains { $0.state != .done && $0.kept == file } }
+        guard !files.isEmpty else { return nil }
+        return Task { await Offline.apart { for file in files { Offline.dropUnfinished(file) } } }
     }
 
     /* Takes a failed transfer off the panel, and the file it kept for a retry. */
     func dismiss(_ id: UUID) {
         // A kept folder's finished files go off the panel with its row.
-        remove { $0.id == id && ($0.state == .failed || ($0.state == .done && $0.group != nil)) }
+        let ids = [id, record(id).flatMap(otherHalf)?.id]
+        remove { ids.contains($0.id) && ($0.state == .failed || ($0.state == .done && $0.group != nil)) }
     }
 
     /* Clear finished: done rows only. A failed one keeps its file and its action until it is retried or removed. */
@@ -353,10 +435,23 @@ final class BackgroundTransfers {
         for record in gone { try? FileManager.default.removeItem(at: folder(record.id)) }
         records.removeAll(where: which)
         save()
+        dropUnfinished(gone)
+    }
+
+    /* The session a drive on screen gives the queue its files in. */
+    func queueSession(of owner: AccountOwner) -> QueueSession {
+        let session = QueueSession.of(owner, after: queueSession)
+        queueSession = session
+        return session
     }
 
     /* Signing out: every transfer belongs to the account leaving, so all of them stop and their files go. */
     func cancelAll() async {
+        // First: files still being copied out for an upload are its too, and none of them comes in any more.
+        queueSession?.end()
+        // What was said of one that stopped (DriveStore.sayStopped) goes with them.
+        NoticeCenter.shared.clear()
+        try? FileManager.default.removeItem(at: leftVideosFile)
         for id in records.map(\.id) { await cancel(id) }
         // Save to HushOS uploads not adopted yet: their parts stop too (their files go with the account's).
         connectShare()
@@ -401,9 +496,12 @@ final class BackgroundTransfers {
         adoptHandoffs()
         dropOthers()
         await vault.buildCatalogue()
+        await settleOwners(vault)
         let running = Set(await allTasks().compactMap(\.taskDescription))
         for id in records.map(\.id) {
             takeLanded(id)
+            // Its session ended during the pass: what waits is the next one's (UploadSetback.left).
+            guard !vault.isOver else { pumpAgain = true; break }
             guard outdated == nil else { continue }
             guard let record = records.first(where: { $0.id == id }), runnable(record) else { continue }
             var asked = false
@@ -433,6 +531,7 @@ final class BackgroundTransfers {
                     start(id, skipping: running)
                 case (.upload, .finishing):
                     guard NetworkWatch.shared.online, let sealed = record.sealed else { continue }
+                    if let half = record.half, !LivePhoto.mayFinish(half.part, other: otherHalf(of: record)?.queued.stage) { continue }
                     if record.family != nil {
                         finishFamily(record, vault)
                         continue
@@ -447,7 +546,9 @@ final class BackgroundTransfers {
                         continue
                     }
                     guard let plan = record.plan else { continue }
-                    try await vault.assembleKeep(plan, from: folder(id), folder: record.group)
+                    try await placed(record, vault)
+                    listQueued()
+                    try await vault.assembleKeep(plan, from: folder(id), folder: record.group) { [queued] in queued.withLock { $0.contains(id) } }
                     land(id)
                 default:
                     continue
@@ -456,6 +557,7 @@ final class BackgroundTransfers {
                 // The server completed it; only its row didn't open in this process.
                 land(id, opened: false)
             } catch {
+                if vault.isOver { continue }
                 await refused(id, error, asked: asked, vault)
             }
         }
@@ -463,8 +565,18 @@ final class BackgroundTransfers {
         scheduleRetry()
     }
 
+    /*
+     * The vault of whoever just signed in: what waited for them goes at once, as it does when the app comes on screen, which
+     * a sign-in in the open app isn't. Another account's is dropped by the pass before anything is sent (`dropOthers`).
+     */
+    func signedIn(_ vault: Vault) {
+        self.vault = vault
+        Task { await look() }
+    }
+
     /* On screen again, or given time by iOS: the server is asked again, whatever it said before. */
     func look() async {
+        sayLeftVideos()
         pause.end()
         await pump()
     }
@@ -489,12 +601,20 @@ final class BackgroundTransfers {
         try versionKept(record.id)
         let directory = folder(record.id)
         let content = QueuedFile.url(in: directory)
+        let thumbnail = await Thumbnails.make(for: content, name: record.name, mime: record.mime)
+        // The next pass takes it, if it is still there.
+        guard stillWaits(record.id, vault) else { pumpAgain = true; return }
         let look = try await WriteMarks.$upload.withValue(uploadMarks[record.id]) {
             try await vault.sealQueued(
                 fileURL: content, name: record.name, mime: record.mime, in: record.folderId!, replacingId: record.replacingId,
                 replacingVersionId: record.replacingVersionId, goesOver: { try await BackgroundTransfers.shared.goesOver($0, record.id) },
-                thumbnail: Thumbnails.make(for: content, mime: record.mime), into: directory, since: record.keyChangeSince
+                thumbnail: thumbnail, half: record.half, into: directory, since: record.keyChangeSince
             )
+        }
+        // Cancelled, or stopped with its other half, while it was sealed.
+        guard self.record(record.id)?.state == .waiting else {
+            if case .sealed(let sealed) = look { await vault.abortUpload(sealed) }
+            return
         }
         switch look {
         case .waits(let since):
@@ -508,6 +628,12 @@ final class BackgroundTransfers {
             save()
             start(record.id, skipping: [])
         }
+    }
+
+    /* A video's picture can take half a minute. Asked after it: not cancelled, nor signed out or in again meanwhile. */
+    private func stillWaits(_ id: UUID, _ vault: Vault) -> Bool {
+        guard outdated == nil, let now = record(id), now.state == .waiting, runnable(now) else { return false }
+        return currentVault() === vault
     }
 
     /*
@@ -547,6 +673,8 @@ final class BackgroundTransfers {
         let setback = await vault.setback(of: error, on: sealed, restarts: record.restarts ?? 0, asked: asked, in: folder(id))
         // Cancelled, or sealed again, meanwhile.
         guard let now = self.record(id), now.sealed?.uploadId == sealed.uploadId else { return }
+        // Its session ended meanwhile, which says nothing of the upload: the record stays as the disk has it.
+        if setback == .left { return }
         // Refused before anything was done, and now it waits, maybe for days: nothing had landed by then.
         if !asked, refusedOutright(error) { update(id) { $0.asked = nil } }
         switch setback {
@@ -565,6 +693,8 @@ final class BackgroundTransfers {
             fail(id, error)
         case .fail:
             await end(id, error, vault)
+        case .left:
+            break
         }
     }
 
@@ -572,6 +702,7 @@ final class BackgroundTransfers {
     private func end(_ id: UUID, _ error: Error, _ vault: Vault) async {
         let refused = record(id)
         let stopped = await intoFolder(error, id, vault)
+        if vault.isOver { return }
         if let now = record(id), now.state != refused?.state || now.sealed?.uploadId != refused?.sealed?.uploadId { return }
         // Not in the family any more: its file goes with it, as in `endFamily`.
         if FamilyUploads.notInFamily(stopped) { try? FileManager.default.removeItem(at: folder(id)) }
@@ -581,9 +712,13 @@ final class BackgroundTransfers {
     /* What stopped a new file: `error`, or that its folder is gone (Vault.intoFolder, a family's beside its own top folder). */
     private func intoFolder(_ error: Error, _ id: UUID, _ vault: Vault) async -> Error {
         guard let record = record(id), record.kind == .upload, record.replacingId == nil, let folder = record.folderId else { return error }
+        // Whose file it is comes before where it could go instead (`settleOwners`).
+        guard runnable(record), record.family != nil || record.ownerPicked == true else { return error }
         if record.family != nil {
             guard let upload = record.familyUpload, let families = FamilySync.shared(for: vault) else { return error }
-            return await FamilyUploads(vault: vault, families: families).stopped(error, upload)
+            let stopped = await FamilyUploads(vault: vault, families: families).stopped(error, upload)
+            // A family folder can't settle whose an older app's was: Files is not offered for it.
+            return stopped is FolderGone && record.ownerPicked != true ? error : stopped
         }
         return await vault.intoFolder(error, folder)
     }
@@ -618,7 +753,11 @@ final class BackgroundTransfers {
         let directory = folder(id)
         sealing[id] = Task { @MainActor in
             defer { sealing[id] = nil }
-            let thumbnail = Thumbnails.make(for: FamilyUpload.content(in: directory), mime: upload.mime)
+            let thumbnail = await Thumbnails.make(for: FamilyUpload.content(in: directory), name: upload.name, mime: upload.mime)
+            guard !Task.isCancelled, stillWaits(id, vault) else {
+                Task { await BackgroundTransfers.shared.pump() }
+                return
+            }
             let step = await WriteMarks.$upload.withValue(uploadMarks[id]) {
                 await FamilyUploads(vault: vault, families: families)
                     .seal(&upload, in: directory, thumbnail: thumbnail, goesOver: { try await BackgroundTransfers.shared.goesOver($0, id) }) { began in
@@ -629,10 +768,11 @@ final class BackgroundTransfers {
                         }
                     }
             }
-            guard self.record(id) != nil, !Task.isCancelled else {
+            guard self.record(id)?.state == .waiting, !Task.isCancelled else {
                 if let sealed = upload.sealed { await vault.abortUpload(sealed) }
                 return
             }
+            if case .left = step { return goOn() }
             apply(step, upload, to: id)
             // A slot is free: the next family upload waiting for one goes.
             Task { await BackgroundTransfers.shared.pump() }
@@ -649,6 +789,7 @@ final class BackgroundTransfers {
             defer { sealing[id] = nil }
             let step = await FamilyUploads(vault: vault, families: families).finish(&upload, in: directory, asked: asked)
             guard self.record(id) != nil, !Task.isCancelled else { return }
+            if case .left = step { return goOn() }
             // Its answer came: nothing had landed by then.
             switch step {
             case .retry(let error) where !asked && (!Resumable.retryable(error) || refusedOutright(error)) && !(error is UploadLanded): update(id) { $0.asked = nil }
@@ -660,6 +801,9 @@ final class BackgroundTransfers {
     }
 
     /* What a family upload's step means for its row and its parts. */
+    /* A family's transfer whose session ended under it: looked at again from its record, once its turn here is over. */
+    private func goOn() { Task { await pump() } }
+
     private func apply(_ step: FamilyUploadStep, _ upload: FamilyUpload, to id: UUID) {
         update(id) { $0.take(upload) }
         switch step {
@@ -688,6 +832,8 @@ final class BackgroundTransfers {
         case .failed(let error):
             fail(id, error)
             save()
+        case .left:
+            break
         }
     }
 
@@ -736,6 +882,8 @@ final class BackgroundTransfers {
                     return
                 case .failed(let error):
                     fail(id, error)
+                case .left:
+                    return goOn()
                 }
                 familyWaits[groupId] = nil
                 save()
@@ -778,6 +926,14 @@ final class BackgroundTransfers {
         save()
     }
 
+    /* A keep an earlier HushOS queued learns its file's drive before anything of it is put there: one that is given up then is cleared from there. */
+    private func placed(_ record: Record, _ vault: Vault) async throws {
+        guard record.workspace == nil, let nodeId = record.nodeId else { return }
+        let workspace = try await vault.resolve(nodeId).node.workspaceId
+        update(record.id) { $0.workspace = workspace }
+        save()
+    }
+
     private func plan(_ record: Record, _ vault: Vault) async throws {
         let item = try await vault.resolve(record.nodeId!)
         let plan = try await vault.planKeep(item)
@@ -799,7 +955,7 @@ final class BackgroundTransfers {
 
     /* Hands every piece not landed and not already with the session to it; `after` holds a retry back. */
     private func start(_ id: UUID, skipping running: Set<String>, after delay: TimeInterval = 0) {
-        guard outdated == nil, let record = records.first(where: { $0.id == id }), runnable(record) else { return }
+        guard outdated == nil, let record = records.first(where: { $0.id == id }), record.state == .sending, runnable(record) else { return }
         let directory = folder(id)
         for piece in 0 ..< record.total {
             // An upload's parts name the server's upload too: a part of an upload since sealed again is told apart.
@@ -837,6 +993,8 @@ final class BackgroundTransfers {
         if let (id, _) = Self.parse(description), !records.contains(where: { $0.id == id }) { adoptHandoffs(force: id) }
         guard let (id, piece) = Self.parse(description), let record = records.first(where: { $0.id == id }) else { return }
         inFlight[id]?[piece] = nil
+        // Stopped meanwhile, by itself or with its other half: what is left of its tasks sends nothing again and says nothing more.
+        guard record.state == .sending else { return }
         // A part of an upload this record no longer is (aborted and sealed again): its ETag belongs to no upload here.
         if let upload = Self.upload(in: description), upload != record.sealed?.uploadId { return }
         if record.kind == .upload {
@@ -925,6 +1083,7 @@ final class BackgroundTransfers {
             }
             var record = Record(id: note.id, kind: .upload, name: note.name, folderId: note.folderId, mime: note.mime)
             record.owner = note.owner
+            record.ownerPicked = true
             // A family folder's: the queue's family upload, finished (or sealed again from its kept plaintext) through FamilyUploads.
             record.family = note.family
             record.state = .sending
@@ -962,6 +1121,31 @@ final class BackgroundTransfers {
         guard !gone.isEmpty else { return }
         records.removeAll { record in gone.contains { $0.id == record.id } }
         for record in gone {
+            inFlight[record.id] = nil
+            endMark(record.id)
+            drop(record.id)
+        }
+        save()
+    }
+
+    /*
+     * Uploads an older app queued, whose `owner` may not be who picked the file (`Vault.ownsOlderUpload`): one that certainly
+     * isn't this account's belongs to nobody here, and goes with its file. Without a certain answer the next pass asks again.
+     * This version no longer served: the queue waits for the update, as for any transfer.
+     */
+    private func settleOwners(_ vault: Vault) async {
+        let unsure = records.filter { $0.kind == .upload && $0.family == nil && $0.ownerPicked == nil && runnable($0) }
+        guard !unsure.isEmpty else { return }
+        for record in unsure {
+            var owns: Bool?
+            if let folder = record.folderId {
+                do { owns = try await vault.ownsOlderUpload(named: record.name, into: folder) } catch {
+                    if pause.failure(error, of: record.owner, signedIn: AccountOwner.signedIn) == .waits { TransferLive.shared.refresh(); break }
+                }
+            }
+            guard let owns, let now = self.record(record.id), runnable(now) else { continue }
+            if owns { update(record.id) { $0.ownerPicked = true }; continue }
+            records.removeAll { $0.id == record.id }
             inFlight[record.id] = nil
             endMark(record.id)
             drop(record.id)
@@ -1015,6 +1199,8 @@ final class BackgroundTransfers {
         save()
         let landed = record(id)
         if let record = landed {
+            // Counted before the end of the queue is told, which says it.
+            if record.videoLeft == true { leftVideo(of: record.owner) }
             ended(record, reason: nil)
             // Files reads the feed itself once told: told here, so an upload finished in a background launch, before any
             // screen (and its sync) exists, still reaches the folder Files has open (a family folder's, in its family's location).
@@ -1025,6 +1211,8 @@ final class BackgroundTransfers {
         if let landed, landed.kind == .upload {
             // Its owner travels with it: the drive told checks it against its own account.
             landings.land(.upload(landed.queued, opened: opened))
+            // Its video goes next.
+            if landed.half != nil { Task { await pump() } }
         } else {
             landings.land(.keep)
         }
@@ -1052,6 +1240,47 @@ final class BackgroundTransfers {
             update(id) { $0.failures = $0.state == .sending ? max($0.failures, 1) : $0.failures + 1 }
             return
         }
+        let other = otherHalf(of: failed)
+        // The video alone can't be sent, ever: the picture goes without it, now or already.
+        if let half = failed.half, half.part == .video, LivePhoto.isLost(error) {
+            records.removeAll { $0.id == id }
+            Task { await giveUp([failed]) }
+            if let other { update(other.id) { $0.half = nil; $0.videoLeft = true } } else { leftVideo(of: failed.owner) }
+            save()
+            drained()
+            pumpAgain = true
+            Task { await pump() }
+            return
+        }
+        stopped(id, error)
+        if let other, other.state != .failed {
+            stopped(other.id, error)
+            Task { for task in await allTasks() where task.taskDescription?.hasPrefix(other.id.uuidString) == true { task.cancel() } }
+        }
+    }
+
+    /*
+     * A Live Photo is up without its video. Counted on disk, in the queue's own folder, which goes with the account, until
+     * `sayLeftVideos` says it: once no other is on its way, of all of them at once, and only on screen.
+     */
+    func leftVideo(of owner: AccountOwner?) {
+        let left = leftVideos.flatMap { $0.owner == owner ? $0.count : nil } ?? 0
+        try? JSONEncoder().encode(LeftVideos(owner: owner, count: left + 1)).write(to: leftVideosFile, options: .atomic)
+    }
+
+    private struct LeftVideos: Codable { let owner: AccountOwner?, count: Int }
+    private var leftVideosFile: URL { queue.appendingPathComponent("left-videos.json") }
+    private var leftVideos: LeftVideos? { (try? Data(contentsOf: leftVideosFile)).flatMap { try? JSONDecoder().decode(LeftVideos.self, from: $0) } }
+
+    func sayLeftVideos() {
+        guard UIApplication.shared.applicationState == .active, !records.contains(where: { ($0.half != nil || $0.videoLeft == true) && $0.state != .done && $0.state != .failed }),
+              let left = leftVideos, TransferOwnership.of(left.owner, signedIn: AccountOwner.signedIn) == .run else { return }
+        try? FileManager.default.removeItem(at: leftVideosFile)
+        NoticeCenter.shared.show(LivePhoto.withoutVideo(left.count), untilRead: true)
+    }
+
+    /* A transfer that ends here, said on its row. */
+    private func stopped(_ id: UUID, _ error: Error) {
         let message = record(id)?.kind == .keep ? TransferWords.keepReason(error) : TransferWords.reason(error)
         // Another account may have signed in since (from the Files sheet, before the app followed it): nothing of this one's
         // is sent, or written down, under that one's session.
@@ -1084,6 +1313,11 @@ final class BackgroundTransfers {
         TransferNotices.shared.ended(.init(key: record.group ?? record.id.uuidString, name: record.groupName ?? record.name,
                                            upload: record.kind == .upload, reason: reason, folder: record.folderId,
                                            retryable: noticeRetries(record) ? [record.id] : []))
+        drained()
+    }
+
+    private func drained() {
+        sayLeftVideos()
         let running: Set<Record.State> = [.waiting, .sending, .finishing]
         if !records.contains(where: { running.contains($0.state) }) { Task { await TransferNotices.shared.queueDrained() } }
     }
@@ -1117,27 +1351,32 @@ final class BackgroundTransfers {
 
     /* One whose folder is gone goes into your own files, under a name free there. Without an answer from there, under its own. */
     private func retryInFiles(_ id: UUID) async {
+        guard let owned = record(id), runnable(owned), owned.ownerPicked == true else { return }
         guard let vault = currentVault(), let root = try? await vault.loadWorkspace().root?.id else {
             return NoticeCenter.shared.show("This didn’t finish. Try again.")
         }
         let there = ((try? await vault.children(of: root)) ?? []).map(\.name)
         // Nothing suspends from here on: two retried at once never settle on one name.
-        guard let record = record(id), canRetry(record), record.message == FolderGone.words else { return }
-        let coming = records.filter { $0.id != id && $0.kind == .upload && $0.folderId == root && $0.replacingId == nil && $0.state != .done }.map(\.name)
+        guard let record = record(id), canRetry(record), runnable(record), record.message == FolderGone.words else { return }
+        let video = record.half?.part == .video ? record : otherHalf(of: record), picture = video?.id == id ? otherHalf(of: record) : record
+        let coming = records.filter { ![id, video?.id, picture?.id].contains($0.id) && $0.kind == .upload && $0.folderId == root && $0.replacingId == nil && $0.state != .done }.map(\.name)
         let taken = there + coming
-        update(id) {
-            $0.folderId = root; $0.family = nil
-            if taken.contains(where: { $0.lowercased() == record.name.lowercased() }) { $0.name = UploadNames.freeName(record.name, among: taken) }
-        }
+        let halves = [picture, video].compactMap { $0 }
+        for (half, goal) in zip(halves, FolderGone.inFiles(halves.map(\.goal), root: root, among: taken)) { update(half.id) { $0.goal = goal } }
         sendAgain(id)
     }
 
+    /* A Live Photo's other half goes again with it. */
     private func sendAgain(_ id: UUID) {
+        for id in [id, record(id).flatMap(otherHalf)?.id].compactMap({ $0 }) { begin(again: id) }
+        save()
+        Task { await pump() }
+    }
+
+    private func begin(again id: UUID) {
         update(id) {
             $0.state = .waiting; $0.sealed = nil; $0.etags = [:]; $0.expired = []; $0.failures = 0; $0.message = nil; $0.noRoom = nil; $0.keyChangeSince = nil; $0.published = nil; $0.restarts = nil; $0.asked = nil
         }
-        save()
-        Task { await pump() }
     }
 
     private func update(_ id: UUID, _ change: (inout Record) -> Void) {
@@ -1156,9 +1395,15 @@ final class BackgroundTransfers {
     /* Whether the records reached the disk. */
     @discardableResult
     private func save() -> Bool {
+        listQueued()
         TransferLive.shared.refresh()
         guard let data = try? JSONEncoder().encode(records) else { return false }
         return (try? data.write(to: queue.appendingPathComponent("records.json"), options: .atomic)) != nil
+    }
+
+    private func listQueued() {
+        let ids = Set(records.map(\.id))
+        queued.withLock { $0 = ids }
     }
 
     private func folder(_ id: UUID) -> URL { queue.appendingPathComponent(id.uuidString, isDirectory: true) }
@@ -1166,7 +1411,7 @@ final class BackgroundTransfers {
     /* The signed-in account's vault: one held for an account that is no longer signed in is let go. */
     private func currentVault() -> Vault? {
         // And one whose session ended (signed out or in since): what it would copy or clean up is the next session's.
-        if let held = vault, held.api.session != SharedKeychain.sessionInUse || !held.copySession.stands { vault = nil }
+        if let held = vault, held.api.session != SharedKeychain.sessionInUse || !held.copySession.stands || held.isOver { vault = nil }
         if vault == nil { vault = Vault.fromKeychain() }
         return vault
     }
@@ -1262,17 +1507,26 @@ private final class SessionRelay: NSObject, URLSessionDataDelegate, URLSessionDo
 }
 
 /* The queue's record as HushOSKit's family upload, and back. */
-extension BackgroundTransfers.Record {
+extension BackgroundTransfers.Record: QueuedHalf {
+    var hasLanded: Bool { state == .done }
+
     var familyUpload: FamilyUpload? {
         guard let family, let folderId else { return nil }
         return FamilyUpload(family: family, folderId: folderId, name: name, mime: mime, replacingId: replacingId, replacingVersionId: replacingVersionId,
-                            sealed: sealed, etags: etags, keyChangeSince: keyChangeSince, published: published, restarts: restarts)
+                            sealed: sealed, etags: etags, keyChangeSince: keyChangeSince, published: published, restarts: restarts, half: half)
     }
 
     /* A family's keep, as HushOSKit decides about it. */
     var familyKeep: FamilyKeep? {
         guard kind == .keep, let family, let nodeId else { return nil }
         return FamilyKeep(family: family, nodeId: nodeId, folder: group, mark: keepMark ?? "", plan: plan)
+    }
+
+    /* The file a keep keeps, by its very place. One an earlier HushOS queued has no drive until it is looked up (`placed`). */
+    var kept: Offline.KeptID? {
+        if let familyKeep { return familyKeep.keptID }
+        guard kind == .keep, let nodeId, let workspace else { return nil }
+        return Offline.KeptID(id: nodeId, workspaceId: workspace)
     }
 
     /* Whether this is the keep of that very file. The queue's others are this account's own (a share's come down in the foreground). */

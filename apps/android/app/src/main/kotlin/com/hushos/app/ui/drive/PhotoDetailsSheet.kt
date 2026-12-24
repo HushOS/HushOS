@@ -19,7 +19,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Map
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -54,6 +53,7 @@ import com.hushos.app.data.drive.photoRefusal
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.EmptyState
 import com.hushos.app.ui.sensitiveClip
 import com.hushos.core.PhotoInfo

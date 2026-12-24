@@ -1,5 +1,6 @@
 package com.hushos.app.data.drive
 
+import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import kotlin.coroutines.coroutineContext
@@ -50,7 +51,7 @@ private fun refused(answer: BatchRefusal): Throwable =
     if (answer.reason == "not-found") NotFound(answer.message) else ApiError(409, answer.message, answer.reason)
 
 /* A failure every later request would share: no network (or no answer), or the session ended. */
-private fun stops(error: Throwable) = error is NotAuthenticated || Problems.offline(error)
+private fun stops(error: Throwable) = error is NotAuthenticated || error is SessionEnded || Problems.offline(error)
 
 /* The ids by workspace, in the order given, each workspace's in chunks of MAX_TRASH_BATCH. */
 private fun chunks(items: List<Pair<String, String>>): List<Pair<String, List<Int>>> {

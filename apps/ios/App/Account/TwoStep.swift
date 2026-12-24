@@ -456,9 +456,9 @@ struct SignInStepView: View {
             }
             if pressable(method) {
                 Button(action: { submit() }) {
-                    Text(action).font(.body.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 52)
+                    Text(action).font(.body.weight(.semibold)).frame(maxWidth: .infinity)
                 }
-                .buttonStyle(PrimaryCapsuleStyle())
+                .buttonStyle(PrimaryCapsuleStyle(height: 52))
                 .disabled(busy)
             }
         } else {
@@ -1018,8 +1018,8 @@ struct RemoveMethodSheet: View {
                 Section {
                     Button { submit() } label: {
                         Text(action).font(.body.weight(.semibold))
-                            .foregroundStyle(pending ? Alpine.inkMuted : Alpine.onFill).frame(maxWidth: .infinity, minHeight: Theme.control)
-                            .background(pending ? Alpine.ink.opacity(0.08) : Alpine.dangerFill, in: Capsule())
+                            .foregroundStyle(pending ? Theme.offInk : Alpine.onFill).frame(maxWidth: .infinity, minHeight: Theme.control)
+                            .background(pending ? Theme.quiet : Alpine.dangerFill, in: Capsule())
                     }
                     .buttonStyle(.plain).disabled(pending)
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets())

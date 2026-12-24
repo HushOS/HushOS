@@ -4,7 +4,9 @@ import android.content.Context
 import com.hushos.app.data.drive.CLIENT_HEADER
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.RangeCall
+import com.hushos.app.data.drive.SessionCalls
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.text
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -31,10 +33,11 @@ object AppUpdate {
 
     /*
      * The server's own 426 to one request. It may be about that request alone (restoring a version sealed with an old key, say),
-     * so the server is asked whether it still serves this version at all. Blocks; `guard` may cut the question off.
+     * so the server is asked whether it still serves this version at all. Blocks; `guard` may cut the question off, and so does
+     * the end of the session whose `calls` heard it, which then says nothing.
      */
-    fun heard(origin: String, code: String?, guard: Guard = { _, request -> request() }) {
-        if (!owed(origin) && refuses(426, code) && serves(origin, guard) == false) keep { it + (origin to CLIENT_HEADER) }
+    fun heard(origin: String, code: String?, calls: SessionCalls = SessionCalls(), guard: Guard = { _, request -> request() }) {
+        if (!owed(origin) && refuses(426, code) && serves(origin, calls, guard) == false && !calls.over) keep { it + (origin to CLIENT_HEADER) }
     }
 
     /* While an update is owed, whether that still holds: asked at a start and when the app comes to the front. Blocks. */
@@ -47,8 +50,8 @@ object AppUpdate {
      * about it: the server looks at the version first, and only a version it serves is told to sign in. Null for no answer, and
      * for one of something in front of the server.
      */
-    private fun serves(origin: String, guard: Guard = { _, request -> request() }): Boolean? = runCatching {
-        val connection = URL("$origin/api/drive/workspace").openConnection() as HttpURLConnection
+    private fun serves(origin: String, calls: SessionCalls = SessionCalls(), guard: Guard = { _, request -> request() }): Boolean? = runCatching {
+        val connection = calls.begun(URL("$origin/api/drive/workspace").openConnection() as HttpURLConnection)
         connection.setRequestProperty("HushOS-Client", CLIENT_HEADER)
         connection.connectTimeout = 20_000
         connection.readTimeout = 20_000
@@ -56,7 +59,7 @@ object AppUpdate {
         var status = 0
         val code = guard(call) {
             status = connection.responseCode
-            connection.errorStream?.use { JSONObject(call.text(it, DriveApi.CUT_BODY_MAX)) } ?: JSONObject()
+            connection.errorStream?.use { JSONObject(it.text(status, DriveApi.CUT_BODY_MAX) { if (call.isCut || calls.over) calls.noAnswer() else null }) } ?: JSONObject()
         }.optString("code")
         when {
             refuses(status, code) -> false

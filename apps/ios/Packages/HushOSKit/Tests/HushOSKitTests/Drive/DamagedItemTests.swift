@@ -288,10 +288,7 @@ extension OnFakeDrive {
         try await Offline.$home.withValue(FileManager.default.temporaryDirectory.appendingPathComponent("kept-\(UUID().uuidString)", isDirectory: true)) {
             for id in ids {
                 let item = try #require(await vault.item(id))
-                let file = try #require(Offline.file(for: item))
-                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try Data("kept".utf8).write(to: file)
-                #expect(Offline.remember(item, folder: folder))
+                try Offline.keepEarly(Offline.early(item, folder: folder), Data("kept".utf8))
             }
             try await body()
         }
@@ -391,10 +388,14 @@ extension OnFakeDrive {
         return try JSONSerialization.jsonObject(with: JSONEncoder().encode(CatalogueFeedTests.view(server, grant)))
     }
 
-    /* What a server answers a kept folder's three questions: the drive, the shares, and the folder. `foreign`: something in front of it says 404. */
+    /* The drive's feed, with nothing new in it. */
+    private static var quietFeed: [String: Any] { ["changes": [Any](), "nextCursor": 1, "hasMore": false, "resync": false] }
+
+    /* What a server answers a kept folder's questions: the drive, its feed, the shares, and the folder. `foreign`: something in front of it says 404. */
     private struct Answers: Sendable {
         enum Answer: Sendable { case refuses, serves, foreign, none }
         var drive = Answer.serves
+        var feed = Answer.serves
         var shares = Answer.serves
         var folder = Answer.refuses
         /* The folder's answer until the drive was asked for, if another. */
@@ -416,14 +417,16 @@ extension OnFakeDrive {
      */
     @Test(arguments: [false, true]) func aKeptFolderIsGoneOnlyByItsOwnAnswer(shared: Bool) async throws {
         let server = try FakeDrive()
-        let vault = try await vault(server)
         let theirs = UUID().uuidString.lowercased()
         let kept = Offline.KeptFolder(id: server.a, name: "A", workspaceId: shared ? theirs : server.workspace, keptAt: "", groupId: nil)
         nonisolated(unsafe) let workspace = try #require(try Self.served(server) as? [String: Any])
         let share = SharedWithMeView(id: "share-1", workspaceId: theirs, role: "viewer", keyEpoch: 1, shareEnvelope: "", prevShareEnvelope: nil, prevKeyEpoch: nil,
                                      createdAt: "", granter: .init(id: "eve", name: "Eve", email: "eve@example.com", encryptionPublicKey: ""), node: try #require(server.nodes[server.a]))
         let row = try JSONSerialization.jsonObject(with: JSONEncoder().encode(share))
-        func gone(_ answers: Answers) async -> Bool {
+        // Each time by a vault of its own: one that heard a refusal has let go of the drive.
+        func gone(_ answers: Answers) async throws -> Bool {
+            server.intercept = nil
+            let vault = try await vault(server)
             nonisolated(unsafe) var askedDrive = false
             server.intercept = { _, parts, _ in
                 func say(_ answer: Answers.Answer, _ body: Any) throws -> (Int, Any) {
@@ -441,6 +444,7 @@ extension OnFakeDrive {
                     if answers.another { said["workspaceId"] = UUID().uuidString.lowercased() }
                     if answers.grant == nil { said["grant"] = nil } else if answers.grant == "null" { said["grant"] = NSNull() }
                     return try say(answers.drive, said)
+                case "changes": return try say(answers.feed, Self.quietFeed)
                 case "shares": return try say(answers.shares, ["shares": answers.listed ? [row] : []])
                 case "children":
                     let answer = askedDrive ? answers.folder : answers.first ?? answers.folder
@@ -450,24 +454,90 @@ extension OnFakeDrive {
             }
             return await vault.keptFolderGone(kept)
         }
-        #expect(await gone(Answers()), "a folder deleted for good stayed")
-        #expect(await !gone(Answers(drive: .refuses)), "the drive refused took it")
-        #expect(await !gone(Answers(drive: .none)))
-        #expect(await !gone(Answers(folder: .serves, first: .refuses)), "a folder that is back went")
-        #expect(await !gone(Answers(folder: .none, first: .refuses)))
-        #expect(await !gone(Answers(folder: .foreign, first: .refuses)), "a proxy's 404 took it")
-        #expect(await !gone(Answers(first: .serves)), "one 404 of its own took it")
-        #expect(await !gone(Answers(first: .foreign)), "a proxy's 404 counted as the first")
-        #expect(await !gone(Answers(listed: false, another: true)), "the drive opened here went as a share that ended")
-        #expect(await !gone(Answers(drive: .foreign)))
-        #expect(await !gone(Answers(grant: "null")), "a drive without a key for this account counted as served")
-        #expect(await !gone(Answers(grant: nil)), "an answer that isn't the drive's counted as served")
+        #expect(try await gone(Answers()), "a folder deleted for good stayed")
+        #expect(try await !gone(Answers(drive: .refuses)), "the drive refused took it")
+        #expect(try await !gone(Answers(drive: .none)))
+        #expect(try await !gone(Answers(feed: .refuses)), "the drive's feed refused took it")
+        #expect(try await !gone(Answers(folder: .serves, first: .refuses)), "a folder that is back went")
+        #expect(try await !gone(Answers(folder: .none, first: .refuses)))
+        #expect(try await !gone(Answers(folder: .foreign, first: .refuses)), "a proxy's 404 took it")
+        #expect(try await !gone(Answers(first: .serves)), "one 404 of its own took it")
+        #expect(try await !gone(Answers(first: .foreign)), "a proxy's 404 counted as the first")
+        #expect(try await !gone(Answers(listed: false, another: true)), "the drive opened here went as a share that ended")
+        #expect(try await !gone(Answers(drive: .foreign)))
+        #expect(try await !gone(Answers(grant: "null")), "a drive without a key for this account counted as served")
+        #expect(try await !gone(Answers(grant: nil)), "an answer that isn't the drive's counted as served")
         if shared {
-            #expect(await !gone(Answers(shares: .refuses)), "the shares refused took it")
-            #expect(await !gone(Answers(shares: .none)))
-            #expect(await !gone(Answers(shares: .foreign)))
-            #expect(await gone(Answers(folder: .none, first: .refuses, listed: false)), "a share that ended left its copies")
+            #expect(try await !gone(Answers(shares: .refuses)), "the shares refused took it")
+            #expect(try await !gone(Answers(shares: .none)))
+            #expect(try await !gone(Answers(shares: .foreign)))
+            #expect(try await gone(Answers(folder: .none, first: .refuses, listed: false)), "a share that ended left its copies")
         }
+    }
+
+    /*
+     * An upload queued by an app before 2.0 may name the wrong owner. Its folder tells.
+     * Fails if a file into another account's folder passes for this one's (it would be offered this drive), or if one of the
+     * account's own goes: into a folder it has, has in the Trash or deleted for good, by a name the camera or a scan gives, or while a drive
+     * refused as a whole, a proxy's 404, silence or a copy still filling is all there is to go by. Fails too if a folder somebody shares with
+     * this account passes for its own, or if one found in the Trash only once the drive is served again takes the file.
+     */
+    @Test func anOlderUploadGoesOnlyWhenItsFolderWasNeverThisDrives() async throws {
+        let feed = try FeedServer(sibling: true)
+        let server = feed.drive
+        // Deleted for good before this phone's copy was filled: it knows the folder by its marker alone.
+        feed.bury(server.b, at: 8)
+        let vault = try await CatalogueFeedTests().vault(feed)
+        nonisolated(unsafe) let workspace = try Self.served(server)
+        let theirs = UUID().uuidString.lowercased()
+        func owns(_ folder: String, _ answer: (Int, [String: String])?, then: (Int, [String: String])? = nil, drive: Int = 200, named name: String = "2026-12-20-0A1B2C.jpeg") async throws -> Bool? {
+            nonisolated(unsafe) var answer = answer
+            server.intercept = { _, parts, _ in
+                switch parts.last {
+                case "workspace":
+                    if let then { answer = then }
+                    return drive == 200 ? (200, workspace) : (drive, ["message": "Not here.", "code": "not-found"])
+                case "children":
+                    guard let answer else { throw URLError(.networkConnectionLost) }
+                    return answer
+                default: return nil
+                }
+            }
+            return try await vault.ownsOlderUpload(named: name, into: folder)
+        }
+        let refused = (404, ["message": "Not here.", "code": "not-found"])
+        #expect(try await owns(theirs, refused) == nil, "a copy not filled yet decided it")
+        #expect(await vault.buildCatalogue())
+
+        // This account's: a folder it has, one it deleted for good, one in the Trash.
+        #expect(try await owns(server.a, refused) == true)
+        #expect(try await owns(server.b, refused) == true, "a folder deleted for good took its owner's file")
+        #expect(try await owns(theirs, (409, ["message": "In the Trash.", "code": "trashed"])) == true)
+
+        // Named as the camera or a scan names it: perhaps the only copy, perhaps another account's. It stays, and isn't offered.
+        #expect(try await owns(theirs, refused, named: "2026-12-20-0A1B2C.jpg") == nil, "a photo taken here went, or was handed over")
+        #expect(try await owns(theirs, refused, named: "Scan 2026-12-20 09.41.00.pdf") == nil, "a scan went, or was handed over")
+        #expect(try await owns(server.b, refused, named: "2026-12-20-0A1B2C.jpg") == true, "the own drive's photo isn't offered Files")
+
+        // Nobody's here.
+        #expect(try await owns(theirs, refused) == false, "another account's file passed for this one's")
+        #expect(try await owns(theirs, (404, ["message": "Not found."])) == nil, "a proxy's 404 decided it")
+        #expect(try await owns(theirs, nil) == nil)
+
+        // Refused with its whole drive at first, then found in the Trash.
+        #expect(try await owns(theirs, refused, then: (409, ["message": "In the Trash.", "code": "trashed"])) == true, "a folder in the Trash took its owner's file")
+
+        // Somebody shares it with this account, whose phone has listed it: its row and the folder it is in are here, and it is in their drive still.
+        let sams = UUID().uuidString.lowercased()
+        await vault.draw(Self.keptFolder(theirs, in: sams))
+        #expect(try await owns(theirs, refused) == false, "a folder of somebody's share passed for this drive's")
+        let inside = UUID().uuidString.lowercased()
+        await vault.rememberParent(inside, parent: theirs)
+        #expect(try await owns(inside, refused) == false, "a folder seen in somebody's share passed for this drive's")
+
+        // Last, as a refusal takes the phone's copy with it: then nothing here says whose the folder is.
+        #expect(try await owns(theirs, refused, drive: 404) == nil, "a drive refused as a whole decided it")
+        #expect(try await owns(theirs, refused) == nil, "a file went without a copy to go by")
     }
 
     /*
@@ -518,6 +588,7 @@ extension OnFakeDrive {
         server.intercept = { _, parts, _ in
             switch parts.last {
             case "workspace": return served ? (200, workspace) : (404, ["code": "not-found", "message": "x"])
+            case "changes": return (200, Self.quietFeed)
             case "shares": return (200, ["shares": [row]])
             case "versions", "children":
                 asked.append(parts[parts.count - 2])
@@ -590,6 +661,8 @@ extension OnFakeDrive {
     @Test func aFormerFoldersTrashNeverDeletesTheFileThatLeftIt() async throws {
         let feed = try FeedServer()
         let server = feed.drive
+        nonisolated(unsafe) let workspace = try Self.served(server)
+        server.intercept = { _, parts, _ in parts.last == "workspace" ? (200, workspace) : nil }
         let vault = try await CatalogueFeedTests().vault(feed)
         #expect(await vault.buildCatalogue())
         _ = try await vault.listChildren(of: server.a)
@@ -848,6 +921,7 @@ extension OnFakeDrive {
     @Test func aFamilysFolderIsListedAndItsFeedGoesOnPastWhatIsDamaged() async throws {
         let s = try await FamilyFilesSourceTests.source()
         defer { s.phone.done() }
+        s.server.lock.withLock { s.server.rotations.feedBySequence = true }
         _ = try await s.source.folders()
         let f = s.family
         let bytes = base64urlEncode(bytes: Data(repeating: 1, count: 312))
@@ -887,4 +961,8 @@ extension Vault {
 
     /* As a vault that has no row of it at all, opened or not. */
     func forgetClosed(_ id: String) { catalogueClosed = catalogueClosed.filter { $0.key.nodeId != id } }
+}
+
+private extension Vault {
+    func draw(_ row: Opened) { opened[row.node.ref] = row }
 }

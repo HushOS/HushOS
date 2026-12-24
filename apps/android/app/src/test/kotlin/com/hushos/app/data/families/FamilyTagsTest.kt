@@ -108,7 +108,7 @@ class FamilyTagsTest {
     fun afterAKeyChangeTheReSealedListOpensAndTheReplacedKeyIsRefused() {
         family.documents["tags"] = 1 to family.sealedTags(1, samsTags("Holiday"))
         val phone = opened()
-        assertEquals(listOf("Holiday"), phone.vault.tags(family.workspaceId).first.tags.map { it.name })
+        assertEquals(listOf("Holiday"), phone.vault.tags(family.workspaceId).registry.tags.map { it.name })
         family.replaceKeys(resealDocuments = true)
         assertEquals(2, family.documents.getValue("tags").first)
         assertThrows(TagKeysMoved::class.java) { phone.vault.tags(family.workspaceId) }

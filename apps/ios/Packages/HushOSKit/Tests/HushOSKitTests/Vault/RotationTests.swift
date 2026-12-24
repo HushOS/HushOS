@@ -605,6 +605,23 @@ final class FakeDrive: @unchecked Sendable {
         }
     }
 
+    /* So many more empty folders in `parent`, for a drive that opens in several batches. */
+    func more(_ count: Int, in parent: String) throws -> [String] {
+        try locked {
+            try (0 ..< count).map { number in
+                let id = UUID().uuidString.lowercased(), key = try randomBytes(length: 32)
+                let envelope = try nodeWrap(ctx: NodeKeyContext(workspaceId: workspace, nodeId: id, parentId: parent, parentKeyEpoch: 1, keyEpoch: 1), parentKey: keys[parent]!, nodeKey: key)
+                let metadata = try metadataSeal(ctx: MetadataContext(workspaceId: workspace, nodeId: id, metadataVersion: 1), nodeKey: key,
+                                                metadata: NodeMetadata(name: "folder \(number)", mime: nil, size: nil, modified: nil, attributes: [:]))
+                keys[id] = key
+                nodes[id] = NodeView(id: id, workspaceId: workspace, parentId: parent, kind: "folder", keyEpoch: 1, parentKeyEpoch: 1,
+                                     keyEnvelope: base64urlEncode(bytes: envelope), metadataVersion: 1, metadataEnvelope: base64urlEncode(bytes: metadata),
+                                     currentVersion: nil, trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil)
+                return id
+            }
+        }
+    }
+
     /*
      * Another device of the owner, walking the run from `id` (its top), re-keys it first, as its own batch would: a fresh
      * key wrapped under its parent's, its name sealed again under it and signed by the owner. What it holds stays where it
@@ -962,7 +979,7 @@ final class FakeDrive: @unchecked Sendable {
             completed.append(rest[1])
             var version = VersionView(id: versionId, objectId: objectId, contentKeyEnvelope: begun["contentKeyEnvelope"] as? String ?? "", status: "ready",
                                       contentSuite: (begun["contentSuite"] as? NSNumber)?.uint32Value ?? 0, chunkCount: (begun["chunkCount"] as? Int) ?? 1,
-                                      contentNonce: begun["contentNonce"] as? String ?? "", plaintextSize: nil, ciphertextSize: nil, readyAt: nil)
+                                      contentNonce: begun["contentNonce"] as? String ?? "", plaintextSize: nil, ciphertextSize: begun["ciphertextSize"] as? String, readyAt: nil)
             version.signer = writer
             version.signature = begun["versionSignature"] as? String
             if wire["existing"] as? Bool == true, let old = nodes[nodeId] {

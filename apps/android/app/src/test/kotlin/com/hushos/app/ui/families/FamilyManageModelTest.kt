@@ -69,6 +69,8 @@ class FamilyManageModelTest {
         override fun item(id: String): Opened? = vault.item(id)
         override fun updateState(change: (DriveState) -> DriveState) = state.update(change)
         @Volatile var lostSessions = 0
+        @Volatile var trustMoves = 0
+        override fun trustMoved() { trustMoves++ }
         override fun lostSession() { lostSessions++ }
         override fun notice(text: String, untilRead: Boolean) {
             val notice = Notice(System.nanoTime(), text, {}, if (untilRead) "OK" else "Undo")
@@ -661,5 +663,89 @@ class FamilyManageModelTest {
         until("the removal ended") { model.removal?.phase is RemovalPhase.Done }
         assertEquals(com.hushos.app.data.families.RemovalEnd.Removed, (model.removal!!.phase as RemovalPhase.Done).end)
         assertEquals("plan-1", JSONObject(family.rotatingCalls.last { it.first == "remove" }.second).getJSONArray("endsLapsed").getString(0))
+    }
+
+    /*
+     * A member whose account changed: the page offers Continue after the family's check, and only a landed one takes the
+     * notice away. Meanwhile their row says so, whatever was checked over the keys they had. Fails if the notice never comes
+     * (the member stays out of every folder with nothing to press), if it goes while they are still out, if their old check
+     * is shown for the new keys, or if a pin moved and nothing is judged again because the list was refused.
+     */
+    @Test
+    fun continueIsOfferedUntilTheyAreBackIn() {
+        family.samLetsIn(server.grace)
+        family.graceStartsOver()
+        ahead += 60 * 60_000L
+        runBlocking { model.refreshPage(family.groupId) }
+        val grace = com.hushos.app.data.families.FamilyMemberRef(server.grace.id.lowercase(), "grace@example.org", "Grace Hopper")
+        settled()
+        assertEquals(setOf(grace.userId), model.accountsChanged[family.groupId])
+        val verified = com.hushos.app.data.families.MemberStanding.VERIFIED
+        assertEquals(com.hushos.app.data.families.MemberStanding.CHANGED, model.standing(family.groupId, grace.userId.uppercase(), verified))
+        family.rotatingAnswers.add { _, _ -> 400 to JSONObject().put("code", "invalid").put("message", "The change was refused.") }
+        model.letBackIn(family.groupId, listOf(grace))
+        settled()
+        assertEquals(setOf(grace.userId), model.accountsChanged[family.groupId])
+        assertEquals(1, host.trustMoves)
+        host.read()
+        // They match: she goes back in, but not by herself while Ada waits too.
+        model.accountsChanged[family.groupId] = setOf(grace.userId, "ada")
+        val checked = server.settings().pinOf(grace.userId)!!
+        model.checkedBack(family.groupId, grace, checked)
+        settled()
+        assertEquals(1, family.rotatingCalls.size)
+        model.accountsChanged[family.groupId] = setOf(grace.userId)
+        // Nor over other keys than the ones checked: nothing is said, and Continue is still offered.
+        model.checkedBack(family.groupId, grace, checked.copy(signingPublicKey = checked.encryptionPublicKey))
+        settled()
+        assertEquals(1, family.rotatingCalls.size)
+        assertEquals(setOf(grace.userId), model.accountsChanged[family.groupId])
+        assertEquals(emptyList<String>(), host.read())
+        model.checkedBack(family.groupId, grace, checked)
+        settled()
+        assertEquals(null, model.accountsChanged[family.groupId])
+        assertEquals(verified, model.standing(family.groupId, grace.userId, verified))
+        assertFalse(model.lettingBackIn)
+        assertEquals("the pin was right already", 1, host.trustMoves)
+        assertEquals(listOf("Grace has the family folders again"), host.read())
+    }
+
+    /*
+     * The account changes while the family is read again after Continue landed: the next session gets no notice of it, and
+     * its Continue isn't held. Fails if somebody's name from the old account shows in the new one.
+     */
+    @Test
+    fun continuesNoticeStaysWithItsSession() {
+        family.samLetsIn(server.grace)
+        family.graceStartsOver()
+        host.read()
+        val served = server.extraRoutes
+        var ended = false
+        model.accountsChanged[family.groupId] = setOf(server.grace.id.lowercase())
+        server.extraRoutes = { method, segments, query, body ->
+            // Nobody waits any more: Continue itself is done, and the page reads the family again.
+            if (!ended && method == "GET" && segments == listOf("groups", family.groupId) && model.accountsChanged[family.groupId] == null) {
+                ended = true
+                model.reset()
+                assertFalse(model.lettingBackIn)
+            }
+            served?.invoke(method, segments, query, body)
+        }
+        model.letBackIn(family.groupId, listOf(com.hushos.app.data.families.FamilyMemberRef(server.grace.id.lowercase(), "grace@example.org", "Grace Hopper")))
+        settled()
+        assertTrue(ended)
+        assertEquals(emptyList<String>(), host.read())
+    }
+
+    /* A name from HushOS is cleaned before it is said. Fails if one can turn the sentence around or say nothing. */
+    @Test
+    fun whoIsBackIsSaidWithACleanName() {
+        fun named(name: String) = letBackInWords(listOf(com.hushos.app.data.families.FamilyMemberRef("g", "g@example.org", name)), emptyList())
+        assertEquals("Grace has the family folders again", named("\u202EGrace\u200B Hopper"))
+        assertEquals("Someone has the family folders again", named("\u200B"))
+    }
+
+    private fun settled() = runBlocking {
+        kotlinx.coroutines.withTimeout(20_000) { host.familyScope.coroutineContext[kotlinx.coroutines.Job]!!.children.forEach { it.join() } }
     }
 }

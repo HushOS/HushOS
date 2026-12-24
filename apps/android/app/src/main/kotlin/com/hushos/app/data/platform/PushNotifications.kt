@@ -565,29 +565,33 @@ object PushNotices {
  * What a tapped notice opens (iOS's PushOpening), written into its intent with the notice (PushService, the catch-up) and
  * read back on the tap (MainActivity): Devices, Settings, Shared, the family in Settings, the app as it was, or for a
  * `family-waiting` event its family's page with Let them in open for whoever it names (`waiting`), or, on an event from
- * before it named anyone, for whoever has waited longest (letInTarget).
+ * before it named anyone, for whoever has waited longest (letInTarget). What a link brought opens the folder it is on.
  */
 sealed interface PushOpening {
     /* Where the notice says: `devices`, `account`, `shared:false`, `families` or `app` (MainActivity's request). */
     data class Plain(val open: String) : PushOpening
     /* The family's page, Let them in open for `waiting` (null: whoever has waited longest). */
     data class LetIn(val groupId: String, val waiting: String?) : PushOpening
+    data class Folder(val id: String) : PushOpening
 
     /* As the intent carries it: the action `OPEN:<open>`, and for Let them in the family (`group`) and who waits (`waiting`). */
     fun into(intent: Intent): Intent = when (this) {
         is Plain -> intent.setAction("${PushNotices.OPEN}:$open")
         is LetIn -> intent.setAction("${PushNotices.OPEN}:families").putExtra(GROUP, groupId).apply { waiting?.let { putExtra(WAITING, it) } }
+        is Folder -> intent.setAction("${PushNotices.OPEN}:folder").putExtra(FOLDER, id)
     }
 
-    /* The screen's request for it (DriveViewModel.openRequest): `letin:<group>:<waiting or nothing>` for Let them in. */
+    /* The screen's request for it (DriveViewModel.openRequest): `letin:<group>:<waiting or nothing>` for Let them in, `node:<id>` for a folder. */
     val request: String? get() = when (this) {
         is Plain -> open.takeIf { it in PLAIN && it != "app" }
         is LetIn -> "letin:$groupId:${waiting.orEmpty()}"
+        is Folder -> "node:$id"
     }
 
     companion object {
         private const val GROUP = "com.hushos.app.push.GROUP"
         private const val WAITING = "com.hushos.app.push.WAITING"
+        private const val FOLDER = "com.hushos.app.push.FOLDER"
         private val PLAIN = setOf("devices", "account", "shared:false", "families", "app")
 
         /* Where `notice` goes, from the event it was written from (none for the fallback). */
@@ -596,6 +600,7 @@ sealed interface PushOpening {
             PushOpen.ACCOUNT -> Plain("account")
             PushOpen.SHARED -> Plain("shared:false")
             PushOpen.APP -> Plain("app")
+            PushOpen.FOLDER -> event?.nodeId?.lowercase()?.takeIf(::isId)?.let(::Folder) ?: Plain("app")
             PushOpen.FAMILIES -> event?.takeIf { it.kind == PushEventKind.FAMILY_WAITING }?.groupId?.lowercase()?.takeIf(::isId)
                 ?.let { LetIn(it, event.waitingUserId?.lowercase()?.takeIf(::isId)) } ?: Plain("families")
         }
@@ -609,6 +614,7 @@ sealed interface PushOpening {
             if (open == "families") intent.getStringExtra(GROUP)?.takeIf(::isId)?.let { group ->
                 return LetIn(group, intent.getStringExtra(WAITING)?.takeIf(::isId))
             }
+            if (open == "folder") intent.getStringExtra(FOLDER)?.takeIf(::isId)?.let { return Folder(it) }
             return Plain(open.takeIf { it in PLAIN } ?: "app")
         }
 

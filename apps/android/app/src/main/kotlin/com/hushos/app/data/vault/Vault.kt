@@ -1,5 +1,6 @@
 package com.hushos.app.data.vault
 
+import com.hushos.app.data.drive.ItemKind
 import com.hushos.app.data.platform.Problems
 import android.content.Context
 import android.graphics.Bitmap
@@ -9,15 +10,17 @@ import com.hushos.app.data.account.Auth
 import com.hushos.app.data.account.AuthFailure
 import com.hushos.app.data.account.IdentityMoved
 import com.hushos.app.data.account.MarksKey
+import com.hushos.app.data.account.EarlierIdentity
 import com.hushos.app.data.account.OpenedIdentities
 import com.hushos.app.data.account.SettingsMark
 import com.hushos.app.data.account.openOwnIdentity
 import com.hushos.app.data.account.ownFingerprint
 import com.hushos.app.data.account.succeedOwnIdentity
 import com.hushos.app.data.drive.AlreadyEnded
+import com.hushos.app.data.drive.ThumbnailAddresses
+import com.hushos.app.data.drive.ThumbnailStore
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.CatalogueState
-import com.hushos.app.data.drive.DecryptedCopies
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.ENVELOPE_SUITE
 import com.hushos.app.data.drive.EmptyTrashResult
@@ -27,6 +30,11 @@ import com.hushos.app.data.drive.FolderGone
 import com.hushos.app.data.drive.IdField
 import com.hushos.app.data.drive.ItemUnreadable
 import com.hushos.app.data.drive.KeepRules
+import com.hushos.app.data.drive.KeptDoubt
+import com.hushos.app.data.drive.KeptLists
+import com.hushos.app.data.drive.KeptPlace
+import com.hushos.app.data.drive.KeptStore
+import com.hushos.app.data.drive.KeptUnsure
 import com.hushos.app.data.drive.KeyChangeConflict
 import com.hushos.app.data.drive.LinkKdf
 import com.hushos.app.data.drive.LinkView
@@ -90,6 +98,9 @@ import com.hushos.app.data.families.FamilySync
 import com.hushos.app.data.families.FamilyUnavailable
 import com.hushos.app.data.families.acceptedChainOf
 import com.hushos.app.data.families.json
+import com.hushos.core.CopyCard
+import com.hushos.core.CoreException
+import com.hushos.core.RunControl
 import com.hushos.core.linkGrantee
 import com.hushos.app.data.families.familyRecordHolds
 import com.hushos.app.data.families.noteFamilyShare
@@ -399,6 +410,8 @@ class GrantUnrecorded(val granted: Any, cause: Throwable) : Exception(
 /* The metadata version every file is made with. */
 private const val MADE_AT = 1L
 
+/* What sealing adds to each piece of an object. */
+
 /* What became of a copy nobody was given: gone, kept because someone changed or shared it, or still there. */
 enum class CopyRemoval { REMOVED, CHANGED, LEFT }
 
@@ -407,16 +420,45 @@ class Vault(internal val context: Context, val api: DriveApi) {
     // account's, after its wipe. First, before anything here reads or writes.
     init { if (api.session.generation != Reservations.generation) throw NotAuthenticated() }
 
-    private var accountKey: ByteArray? = null
+    /*
+     * What this vault holds while its session lasts, a key most of all; `none` until it has one. Once that ended it is refused,
+     * also to a call under way that has just opened it, and let go of. A key is never written over with zeroes: a seal still
+     * running on it would go on under those.
+     */
+    private inner class Held<T>(private val none: T) : kotlin.properties.ReadWriteProperty<Any?, T> {
+        @Volatile private var held: T = none
+        init { allHeld += this }
+        override fun getValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>): T { standing(); return held }
+        override fun setValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>, value: T) {
+            held = value
+            if (closed) { drop(); throw SessionEnded() }
+        }
+        fun drop() { held = none }
+    }
+    private val allHeld = ArrayList<Held<*>>()
+    private var accountKey: ByteArray? by Held(null)
     private var workspace: WorkspaceView? = null
-    private var workspaceKey: ByteArray? = null
+    private var workspaceKey: ByteArray? by Held(null)
     /* The tree mirror on disk and the catalogue built from it (see Catalogue.kt); nothing is written once the account left (Mirror.write). */
-    internal val mirror = Mirror.forAccount(context, api.session.generation)
+    internal val mirror = Mirror.forAccount(context, api.session.generation) { closed }
+    internal val thumbnails = ThumbnailStore.forAccount(context, api.session.generation) { closed }
+    private val thumbnailAddresses = ThumbnailAddresses(ask = api::thumbnailUrls)
+    /* The family folders' part of the mirror. */
+    internal val familyMirror = com.hushos.app.data.drive.FamilyMirror(mirror)
+    /* Family folders let go of whose sealed rows or small pictures couldn't be deleted yet (`rowsGone`). Under `familyCopiesLock`. */
+    internal val rowsOwed = HashSet<String>()
     @Volatile internal var catalogueState: CatalogueState = CatalogueState.IDLE
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
     internal var rotationPartBytes = ROTATION_REQUEST_BYTES
-    /* The catalogue holds what the server sent this session, not only what the phone had: a node missing from it is gone. */
+    /*
+     * Set while the catalogue holds everything the feed brought, read to its head in this session: null from the moment a
+     * page brings a change until that is filed, and another object after each filing, so a list read across one is told.
+     */
+    @Volatile internal var catalogueFiled: Any? = null
+    /* The feed was read to its head once in this session. What came since may not be filed yet (`catalogueFiled`). */
     @Volatile internal var cataloguePulled = false
+    /* Batches of the Trash the server was asked to empty: what one took is in the catalogue until a pull begun after it is filed. */
+    internal val emptyings = java.util.concurrent.atomic.AtomicInteger()
     /* Where this vault's catalogue stands in the feed: its own, since other vaults in this process share the mirror. */
     @Volatile internal var catalogueCursor = 0
     /* The mirror generation that cursor was taken under (Mirror.FeedState): 0, none, until the catalogue is built. */
@@ -475,8 +517,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /* The drive a refusal took out of this vault (`dropDrive`), by its id alone: what lands of it late goes too. */
     @Volatile private var droppedDrive: String? = null
-    /* A refused drive the disk didn't let go of: tried again before the copy is read (`refusedCopyGone`). */
-    @Volatile private var refusedCopy: Pair<String?, Exception>? = null
+    /* A refused drive the disk didn't let go of, with `Mirror.forgets` as it was: tried again before the copy is read (`refusedCopyGone`). */
+    @Volatile private var refusedCopy: Triple<String?, Exception, Int>? = null
     /* Told once a refusal took the drive out of this vault, with its id and its items': the screens let go of its rows. */
     @Volatile internal var onDriveRefused: ((workspaceId: String, items: Set<String>) -> Unit)? = null
 
@@ -529,10 +571,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
             )
         },
         // Each opened under the account key, which proves it is this account's own, not one the server added.
-        history = { Auth.identityHistory(context, api.session).mapNotNull { runCatching { identityOpen(api.session.userId, unlockAccount(), it) }.getOrNull() }.reversed() },
+        history = {
+            val accountKey = unlockAccount()
+            Auth.identityHistory(context, api.session).map { EarlierIdentity(it, runCatching { identityOpen(api.session.userId, accountKey, it) }) }.reversed()
+        },
     )
+    /* Files sent through a link whose sizes were proven, and those the server was asked to take in without saying what came of it, by object (VaultTakingIn.kt). */
+    internal val sentProven: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    internal val sentAsked = ConcurrentHashMap<String, TakenAsk>()
     /* The settings key, opened under the account key once the server served it (or this device made it). */
-    private var settingsKey: ByteArray? = null
+    private var settingsKey: ByteArray? by Held(null)
     /* The envelope `settingsKey` came out of, as the server keeps it: kept beside the rollback marks. */
     private var settingsKeyEnvelope: com.hushos.core.SettingsKeyEnvelope? = null
     /* Lookups kept for display, people found changed, the trust generation, the tests' hooks (ContactTrust.kt). */
@@ -576,6 +624,17 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val familyCopiesLock: Any get() = FamilyCopies.LOCK
     /* Set once this vault's session ended (close, by this vault or another of the session): nothing it downloads is written after. */
     internal val closed: Boolean get() = familyState.closed
+    /* Tells whoever this vault serves that its session ended, whoever ended it (at once, if it has already): on that thread, so it only passes it on. */
+    @Volatile internal var onEnded: (() -> Unit)? = null
+        private set
+    internal fun whenEnded(tell: () -> Unit) { onEnded = tell; if (closed) tell() }
+    /* Refuses once the session ended: an error, never an answer that reads as nothing here or gone. */
+    internal fun standing() { if (closed) throw SessionEnded() }
+    /* What a call opened, put where it is held: refused once the session ended, and let go of when it ended as it was put there. */
+    internal fun <T> holding(put: () -> T): T {
+        standing()
+        return put().also { if (closed) { letGo(); throw SessionEnded() } }
+    }
     /* What this phone keeps of its family folders' lists, for as long as this vault's session lasts (made with the vault). */
     internal val familyShares = com.hushos.app.data.families.FamilySharesStore.of(context) { !closed }
     /* Families with a guard owed (an acceptance's, in any vault of the session): nothing is written into them meanwhile (the write barrier). */
@@ -698,6 +757,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         saveIndex()
     }
 
+    /* Never from what the phone remembers now once this session ended: that may be the next person's. */
     internal fun unlockAccount(): ByteArray {
         accountKey?.let { return it }
         val device = Shared.device(context) ?: throw NotAuthenticated()
@@ -828,23 +888,27 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * The server refused this account's drive: the copy kept here goes off the disk, then out of this vault, then off the
      * screens. Left on disk, the next build, or the next start without a network, would show it again. The disk first, in one
      * step, so a process stopped in between starts without it. Files kept on this phone aren't of this copy: they go by their
-     * own rules (`keptGone`). Never called holding this vault's own lock (`dropDrive`).
+     * own rules (`keptGone`). Never called holding this vault's own lock (`dropDrive`). Heard as the session ended, it takes
+     * nothing: the copy is the next session's by then, which asks for itself.
      */
     private fun letGoOfRefused(workspaceId: String?, because: Exception) {
+        standing()
         forgetRefused(workspaceId, because)
         dropDrive(workspaceId)
     }
 
     private fun forgetRefused(workspaceId: String?, because: Exception) {
-        refusedCopy = workspaceId to because
+        refusedCopy = Triple(workspaceId, because, mirror.forgets)
         refusedCopyGone()
     }
 
     /* Whether nothing is left on disk of a drive the server refused, tried again here when the disk failed. */
     private fun refusedCopyGone(): Boolean {
-        val (workspaceId, because) = refusedCopy ?: return true
+        val (workspaceId, because, heard) = refusedCopy ?: return true
+        // Another vault of this app took it since: what is there is a newer copy.
+        if (mirror.forgets != heard) return true.also { refusedCopy = null }
         try {
-            mirror.forgetDrive(workspaceId, "workspace:${api.session.userId}", because)
+            mirror.forgetDrive(workspaceId, "workspace:${api.session.userId}", because, thumbnails)
         } catch (_: NotAuthenticated) {
             // The account left the phone, and its whole mirror with it.
         } catch (error: android.database.SQLException) {
@@ -886,6 +950,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                     workspaceConfirmed = false
                     catalogueState = CatalogueState.FAILED
                     // Nothing was served by this drive any more: a row missing here never reads as one that is gone.
+                    catalogueFiled = null
                     cataloguePulled = false
                     catalogueCursor = 0
                     catalogueGeneration = 0L
@@ -936,6 +1001,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     internal fun identityKeys(): IdentityKeys = ownIdentities.current()
 
+    /* The same as the server has it now: replaced on another device, the one in use is forgotten and the served one opened. */
+    internal fun servedIdentityKeys(): IdentityKeys = ownIdentities.current(Auth.identity(context, api.session))
+
     private fun forgetIdentity() = ownIdentities.forget()
 
     internal fun identities(strict: Boolean = false): List<IdentityKeys> = ownIdentities.all(strict)
@@ -952,14 +1020,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* The trust set for a write that re-signs what it copies or rotates: without it nothing is locked again. */
-    internal fun trustForWrite(): Trust = try {
+    internal fun trustForWrite(again: Boolean = false): Trust = try {
         trust()
     } catch (error: NotAuthenticated) {
         throw error
     } catch (error: Unreachable) {
         throw error
     } catch (error: Exception) {
-        throw TrustUnavailable(error)
+        throw TrustUnavailable(error, again)
     }
 
     /*
@@ -976,11 +1044,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
         base64urlEncode(versionSignature(identityKeys().signingSeed, VersionStatement(workspaceId, nodeId, versionId, objectId, suite), envelope, prior))
 
     /* A copy's signature over its new metadata envelope, by where it came from (Prior). */
-    private fun signCopiedMetadata(workspaceId: String, nodeId: String, kind: NodeKind, envelope: ByteArray, copy: Prior): String =
+    internal fun signCopiedMetadata(workspaceId: String, nodeId: String, kind: NodeKind, envelope: ByteArray, copy: Prior): String =
         base64urlEncode(copyMetadataSignature(identityKeys().signingSeed, MetadataStatement(workspaceId, nodeId, kind, 1uL), envelope, copy))
 
     /* A copy's signature over its new content-key envelope. */
-    private fun signCopiedVersion(workspaceId: String, nodeId: String, versionId: String, objectId: String, suite: UInt, envelope: ByteArray, copy: Prior): String =
+    internal fun signCopiedVersion(workspaceId: String, nodeId: String, versionId: String, objectId: String, suite: UInt, envelope: ByteArray, copy: Prior): String =
         base64urlEncode(copyVersionSignature(identityKeys().signingSeed, VersionStatement(workspaceId, nodeId, versionId, objectId, suite), envelope, copy))
 
     /* The links the owner made for this item. */
@@ -1176,9 +1244,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
         api.discardVersion(version.id, item.node.workspaceId, whileCurrent)
     }
 
-    /* Files a report on an item shared with this account; the session names the reporter. */
+    /* Files a report on an item shared with this account, or on a file somebody sent it through a link; the session names the reporter. */
     fun report(item: Opened, category: String, reason: String, email: String?): Boolean {
-        refuseFamilyWrite(item.node.workspaceId)
+        // Never for a family folder's own items: there is nobody's share to report through, and the item is the family's.
+        if (!item.mayReportSent) refuseFamilyWrite(item.node.workspaceId)
         val nodeKey = nodes.key(item) ?: throw ApiError(500, "Node not opened")
         val operators = PublicApi(api.session.origin).operators()
         return api.fileReport(Reports.body(operators, item, nodeKey, category, reason, email, JSONObject().put("share", true)))
@@ -1198,7 +1267,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * under the account key (it does until a master-key rotation), else the one this vault opened, else the server's
      * (`served` when the caller has just read it). With `create`, an account with none gets one; without, null.
      */
-    private fun marksKey(kept: com.hushos.core.SettingsKeyEnvelope?, create: Boolean, served: Auth.StoredSettings?): MarksKey? {
+    internal fun marksKey(kept: com.hushos.core.SettingsKeyEnvelope?, create: Boolean, served: Auth.StoredSettings?): MarksKey? {
         if (kept != null) runCatching { settingsKeyOpen(api.session.userId, unlockAccount(), kept) }.getOrNull()?.let { return MarksKey(it, kept) }
         val cached = settingsKey
         val cachedEnvelope = settingsKeyEnvelope
@@ -1296,7 +1365,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * and moves the generation, so the next read is fresh.
      */
     private class SettingsCopy(val generation: Long, val at: Long, val json: String, val version: ULong, val served: Auth.StoredSettings)
-    @Volatile private var settingsCopy: SettingsCopy? = null
+    private var settingsCopy: SettingsCopy? by Held(null)
 
     /*
      * The latest settings this vault read or saved, however long ago: what a read goes on with when its own answer comes
@@ -1307,7 +1376,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* Those settings, or these when they are as late or later. */
     private fun latest(settings: Settings, served: Auth.StoredSettings): Pair<Settings, Auth.StoredSettings> {
         val these = SettingsCopy(0, 0, settings.json.toString(), settings.version, served)
-        val held = latestSettings.updateAndGet { if (it != null && it.version > these.version) it else these }!!
+        val held = holding { latestSettings.updateAndGet { if (it != null && it.version > these.version) it else these }!! }
         return if (held === these) settings to served else Settings(JSONObject(held.json), held.version) to held.served
     }
 
@@ -1367,7 +1436,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * the words are those of the identity the server serves at this moment, re-derived from its private halves. It
      * needs the server: offline it fails rather than show words it can't confirm are current, and a 401 ends the session.
      */
-    fun currentOwnFingerprint(): String = ownFingerprint(ownIdentities.current(Auth.identity(context, api.session)))
+    fun currentOwnFingerprint(): String = ownFingerprint(servedIdentityKeys())
 
     fun shares(item: Opened): List<OwnedShare> = api.shares(item.id, item.node.workspaceId)
 
@@ -1490,14 +1559,20 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // From here the shares wait to be sealed again: a pass cut short is finished on the next Drive open, never by minting again.
         ShareSeals.of(context).pending = succession.identity.keyVersion
         forgetIdentity()
-        val keys = identityKeys()
-        if (keys.signingPublicKey != succession.identity.signingPublicKey) throw ApiError(502, "HushOS answered with other keys than the new ones. Try again.")
         // The keys are replaced from here on, whatever happens next: a failure below is said, not undone or retried by minting again.
+        val later = RotationResult(0, listOf("Some shares aren’t updated yet. HushOS tries again the next time you open it."))
+        val keys = try {
+            identityKeys()
+        } catch (error: Exception) {
+            if (!com.hushos.app.data.families.FamilySync.transient(error)) throw error
+            return later
+        }
+        if (keys.signingPublicKey != succession.identity.signingPublicKey) return later
         return try {
             resealLedgerShares(progress)
         } catch (error: Exception) {
             if (error is NotAuthenticated) throw error
-            RotationResult(0, listOf("Some shares aren’t updated yet. HushOS tries again the next time you open it."))
+            later
         }
     }
 
@@ -1861,7 +1936,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         familyTarget(held.node.workspaceId)
         val source = servedNow(held)
         // Under a name free where it lands (the web's nextName): two "Trips" side by side can't be told apart.
-        val taken = listedNow(parent.id, parent.node.workspaceId).rows.map { it.name.lowercase() }.toSet()
+        val taken = listedNow(parent.id, parent.node.workspaceId).rows.map { it.name }.toSet()
         moveTree(source, parent.id, UploadNames.freeName(source.name, taken), HashSet(), progress)
     }
 
@@ -2222,6 +2297,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // The family folder's invalidation count before anything was checked (a job's, before its check of the family: `epochAt`):
         // every record below is made only while it stands.
         val epoch = epochAt ?: familyEpoch(folder.node.workspaceId)
+        startKept()
         val family = keptFor(folder)
         val key = Offline.Key(folder.id, folder.node.workspaceId, family?.groupId)
         // A family's in the Trash leaves by its feed's word (familyFolderStale, FamilyKeeps.run), never by a row alone.
@@ -2330,12 +2406,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val family = keptFor(item)
         val key = Offline.Key(item.id, item.node.workspaceId, family?.groupId)
         val versionId = item.node.currentVersion?.id ?: throw ApiError(400, "Only files can be kept downloaded.")
-        val folder = Offline.versionFolder(context, key, versionId) ?: throw Refused("Couldn’t keep it", "This file can’t be kept on this phone.")
-        // Renamed elsewhere, its version is already here under its old name: recording it moves the copy, nothing comes down.
-        if (Offline.copy(context, key, item) == null) try {
-            val destination = File(folder, Offline.leaf(item.name))
-            if (family == null) download(item.id, destination, null, progress = progress)
-            else download(item.id, destination, expectedVersionId = versionId, workspaceId = item.node.workspaceId, familyEpochAt = epoch, sweptToo = false, progress = progress)
+        val place = KeptPlace.of(item.node.workspaceId, item.id, versionId, family?.groupId) ?: throw Refused("Couldn’t keep it", "This file can’t be kept on this phone.")
+        startKept()
+        // Renamed elsewhere, its version is already here under its old name: recording it is enough, nothing comes down.
+        if (!Offline.isHere(context, key, item)) try {
+            KeptLists.whileComing(place) { bringSealed(item, place, family, epoch, progress) }
         } catch (error: Exception) {
             // A first keep that failed is nobody's to resume: its partial goes. A kept file's stays for the next refresh.
             synchronized(familyCopiesLock) { if (!Offline.isKept(context, key)) Offline.dropUnrecorded(context, key, versionId) }
@@ -2343,10 +2418,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
         // The phone may have been wiped while this came down (signed out, or removed from the account):
         // a copy finished after that is not this phone's to keep any more, so it goes at once.
-        if (!stillThisAccount()) {
-            folder.parentFile?.deleteRecursively()
-            throw NotAuthenticated()
-        }
+        if (!stillThisAccount()) throw NotAuthenticated()
         beforeKeptRecorded?.invoke()
         // Recorded under the lock a family's proof purges kept copies under, and its removal deletes them under: a folder
         // proven a family's while this came down (a share's) keeps nothing of it, nor does a family let go of meanwhile, and
@@ -2363,15 +2435,61 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
     }
 
+    /* A file's object as the server has it, put in its place with the card that opens it. Nothing readable is written. */
+    private fun bringSealed(item: Opened, place: KeptPlace, family: Offline.Family?, epoch: Long, progress: (Float) -> Unit) {
+        val kept = KeptLists.sealed(context) ?: throw KeptUnsure(KeptDoubt.UNREADABLE)
+        var made: File? = null
+        val opened = download(item.id, kept.store.folder(place), expectedVersionId = place.versionId, workspaceId = item.node.workspaceId,
+            familyEpochAt = if (family == null) null else epoch, sweptToo = false, progress = progress,
+            sealed = { content -> kept.store.partial(place, content, coming = KeptLists::isComing).also { made = it } })
+        val control = RunControl(com.hushos.core.toolWatchdogMillis(), null)
+        try {
+            kept.store.place(CopyCard(opened.content, item.name, item.metadata.mime, item.metadata.modified, sealedHere = false), place, kept.key, control) { requireKeepStands(item, family, epoch) }
+        } catch (error: CoreException.Sealed) {
+            // Pieces of two tries that don't fit, or damage on the way: the next try starts from nothing.
+            made?.delete()
+            throw error
+        } finally { control.finish() }
+    }
+
+    /*
+     * What is kept is ready to be kept in: its key, the lists of earlier versions sealed, and what a stop left finished
+     * (KeptLists.start). Once per process and session; the first time in an account it asks the server.
+     */
+    internal fun startKept(): KeptStore.Recovered? = KeptLists.start(context, api.session.userId, api.session.token, ledgerGeneration, unlockAccount(), served = {
+        try {
+            // One gets made for an account that has none. Then as the server has it now, never the one held here.
+            settingsKeyForSave()
+            Auth.settings(context, api.session).key ?: throw AuthFailure("Your settings key is missing. Sign in again.")
+        } catch (error: Exception) {
+            // No answer: the keep waits for a connection, as for the file itself. The account's own calls say it their way.
+            if (error is java.io.IOException || error is com.hushos.app.data.account.AuthUnreachable) throw Unreachable()
+            throw error
+        }
+    })?.also { purgeKeptShares() }
+
+    /*
+     * What an earlier HushOS kept readable is sealed (KeptReadable), behind the first screen too, and one run of it at a time. The
+     * ids of those to be fetched again, as any missing one is.
+     */
+    internal fun sealKept(): Set<String> {
+        startKept()
+        val key = KeptLists.sealed(context)?.key ?: return emptySet()
+        if (!sealingKept.compareAndSet(false, true)) return emptySet()
+        try { return com.hushos.app.data.drive.KeptReadable.seal(context, KeptLists.store(context, api.session.userId, ledgerGeneration) { !closed }, key) } finally { sealingKept.set(false) }
+    }
+    private val sealingKept = java.util.concurrent.atomic.AtomicBoolean()
+
     /*
      * Where a copy of `item` opened for the viewer, another app or Send a copy goes: a family file's under its family
      * folder's, a received share's under its workspace's (both deleted whole by a removal or a proof, whatever this
      * process remembers), this account's own under opened/<node>. Null when the workspace id can't name a folder.
      */
-    fun openedCopyFolder(item: Opened): File? {
-        val ws = item.node.workspaceId
+    fun openedCopyFolder(item: Opened): File? = openedCopyFolder(item.node.workspaceId, isFamilyWorkspace(item.node.workspaceId))
+
+    internal fun openedCopyFolder(ws: String, family: Boolean): File? {
         return when {
-            isFamilyWorkspace(ws) -> FamilyCopies.folder(context.cacheDir, ws)
+            family -> FamilyCopies.folder(context.cacheDir, ws)
             ownWorkspaceId?.equals(ws, ignoreCase = true) == true -> File(context.cacheDir, "opened")
             else -> ShareCopies.folder(context.cacheDir, ws)
         }
@@ -2485,7 +2603,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private class Overtaken : Exception()
     private val sharesLock = Any()
     /* The newest list answered. Guarded by `sharesLock`. */
-    private var sharesTaken: Taking? = null
+    private var sharesTaken: Taking? by Held(null)
 
     fun mountShares(): List<ShareMount> = listShares().mounts
 
@@ -2565,13 +2683,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
                     try {
                         familyRecordHolds(share, family, granter, pass, identities)
                     } catch (error: Exception) {
-                        if (error is NotAuthenticated || error is Unreachable) throw error
+                        if (error is NotAuthenticated || error is Unreachable || error is SessionEnded) throw error
                         false
                     }
                 }
                 ShareMount(share, kept, null, familyVerified = verified)
             }.getOrElse {
-                if (it is NotAuthenticated || it is Unreachable || it is Overtaken) throw it
+                if (it is NotAuthenticated || it is Unreachable || it is SessionEnded || it is Overtaken) throw it
                 ShareMount(share, null, it.message ?: "This share could not be opened.", it as? GranterTrust, explained = it is Refused)
             }
         }.also { mounts -> asNewest(mine) { shareRoles = mounts.mapNotNull { mount -> mount.root?.let { it to mount.share.role } }.sortedBy { it.second != "viewer" } } }
@@ -2756,7 +2874,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private fun NodeView.keepingVersionOf(held: Opened): NodeView =
         if (currentVersion != null || kind != "file") this else copy(currentVersion = held.node.currentVersion)
 
-    private fun adoptWritten(node: NodeView, key: ByteArray, metadata: NodeMetadata, workspaceId: String, nodeId: String): Opened {
+    internal fun adoptWritten(node: NodeView, key: ByteArray, metadata: NodeMetadata, workspaceId: String, nodeId: String): Opened {
         checkWritten(node, workspaceId, nodeId)
         return adopt(node, key, metadata)
     }
@@ -2908,7 +3026,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     private fun wholeFolders(error: Exception, ws: String, folderId: String, family: Boolean, epoch: Long) {
         error.rethrowIfCancelled()
-        if (error is NotAuthenticated || error is Unreachable) throw error
+        if (error is NotAuthenticated || error is SessionEnded || error is Unreachable) throw error
         if (closed) throw SessionEnded()
         if (family) requireFamilyEpoch(ws, epoch)
         if (isFamilyWorkspace(ws) != family) throw error
@@ -2918,7 +3036,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     fun resolve(id: String): Opened {
         nodes.find(id)?.let { return it }
         if (id == rootId) listChildren(id) else parents[id]?.let { listChildren(it) }
-            ?: throw ApiError(500, "Open this item again, then try again.")
+            ?: run { standing(); throw ApiError(500, "Open this item again, then try again.") }
         nodes.find(id)?.let { return it }
         // There, where it was looked for, and not opening here: never taken for gone.
         if (nodes.unread(parents[id]?.let { workspaceOf(it) } ?: workspaceId, id) != null) throw ItemUnreadable()
@@ -2948,10 +3066,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /*
      * Downloads and decrypts a file's version into `destination`, chunk by chunk, resuming a `.part` an earlier try left.
      * Every chunk is fetched, the padding of a suite 3 object included, so the store never learns where the file ends;
-     * the core returns only the file's own bytes.
+     * the core returns only the file's own bytes. `sealed`: the object as the server has it instead, thumbnail and all, each
+     * piece opened before it is written, left at the `.part` this names for the kept store to look at.
      */
     fun download(id: String, destination: File, version: VersionListView? = null, expectedVersionId: String? = null, workspaceId: String? = null,
-                 familyEpochAt: Long? = null, sweptToo: Boolean = true, progress: (Float) -> Unit = {}) {
+                 familyEpochAt: Long? = null, sweptToo: Boolean = true, sealed: ((Content) -> File)? = null, progress: (Float) -> Unit = {}): OpenedVersion {
         // A family file's folder may be let go of while this runs (a removal): what it was before anything is opened. Its
         // read copies may be swept meanwhile too (a cache clean): nothing is written after that either.
         val began = HashMap(familyEpochs)
@@ -2973,7 +3092,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // Its folder made, each chunk written and the file kept only while this vault's session lasts and, for a family
             // file, while its folder stands, under the lock a forget and a session's end take: either they come after a
             // write (and the forget or the account's wipe deletes it), or nothing more is written.
-            Resumable.download(destination, v.layout.chunkCount, v.layout.chunkBytes.toLong(),
+            val chunk = v.layout.chunkBytes.toLong()
+            val part = sealed?.invoke(v.content)
+            Resumable.download(part?.let { File(it.path.removeSuffix(KeptStore.PART)) } ?: destination, v.layout.chunkCount, if (part == null) chunk else chunk + v.layout.tagBytes.toLong(),
+                finish = part == null, held = { if (part == null) (it.length() / chunk).toULong() else KeptStore.pieces(it, v.content) },
                 online = { Resumable.online(context) }, progress = progress, fileSize = v.content.plaintextSize.toLong(),
                 onExpired = { url = api.versionUrl(v.versionId, item.node.workspaceId) },
                 lock = familyCopiesLock,
@@ -2991,7 +3113,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
                     // Proven a family's folder since this began (a share's): nothing more is written under the share's key.
                     else if (isFamilyWorkspace(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
                 },
-            ) { index -> chunkDecrypt(v.content, index, api.range(url, chunkRange(v.content.suite, v.content.plaintextSize, v.content.thumbnailBytes, index))) }
+            ) { index ->
+                val bytes = api.range(url, chunkRange(v.content.suite, v.content.plaintextSize, v.content.thumbnailBytes, index))
+                val plain = chunkDecrypt(v.content, index, bytes)
+                if (part == null) plain else { plain.fill(0); bytes }
+            }
+            return v
         } catch (error: Throwable) {
             // Let go of meanwhile: the family's words say why. Nothing is deleted here: what this download wrote went with
             // the forget (or the account's wipe), and whatever is at its paths now is a newer download's.
@@ -3001,19 +3128,70 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /*
-     * This vault's session ended (a sign-out, the account deleted, a lost session, another sign-in): no download of it
-     * writes again, and every family folder it knew is let go of. `deleteCopies` when the account's copies were wiped
-     * before this (deletion): what a download wrote between the wipe and now goes too.
+     * The contents of a file at the version the caller saw, handed over piece by piece to be looked at. Unlike a download's,
+     * nothing of them is written anywhere, so nothing can be left on the phone. For no longer than a download would go on: until
+     * this vault's session ends or, for a family's file, its folder is let go of. `before` each piece is fetched, and fetched
+     * again: throws to stop.
      */
-    fun close(deleteCopies: Boolean = false) {
+    internal fun readThrough(item: Opened, versionId: String, before: () -> Unit = {}, take: (ByteArray) -> Unit) {
+        val ws = item.node.workspaceId.lowercase()
+        val family = isFamilyWorkspace(ws) || familyEpochs.containsKey(ws)
+        val epoch = familyEpochs[ws]?.first ?: 0L
+        val v = openVersion(item)
+        if (!v.versionId.equals(versionId, ignoreCase = true)) throw Refused("Couldn’t open", "It changed meanwhile. Try again.")
+        var url = api.versionUrl(v.versionId, item.node.workspaceId)
+        for (index in 0uL until v.layout.chunkCount) {
+            val piece = Resumable.run(online = { Resumable.online(context) }, onExpired = { url = api.versionUrl(v.versionId, item.node.workspaceId) }) {
+                before()
+                val range = chunkRange(v.content.suite, v.content.plaintextSize, v.content.thumbnailBytes, index)
+                val sealed = api.range(url, range)
+                // An answer that was cut short doesn't open either, and would pass for a file whose bytes are broken.
+                if (sealed.size.toULong() != range.end - range.start + 1uL) throw Unreachable()
+                chunkDecrypt(v.content, index, sealed)
+            }
+            // Under the locks `download` writes under, and for its reasons: a forget, a session's end or an account's wipe comes
+            // after this piece, or nothing more is handed over.
+            synchronized(familyCopiesLock) {
+                if (closed) throw SessionEnded()
+                // Not under a key its family let go of, nor under a share's once the folder is proven a family's.
+                if (family) requireFamilyEpoch(ws, epoch) else if (isFamilyWorkspace(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
+                Reservations.whileAccount(ledgerGeneration) { take(piece) } ?: throw SessionEnded()
+            }
+        }
+    }
+
+    /*
+     * This vault's session ended (a sign-out, the account deleted, a lost session, another sign-in): no download of it
+     * writes again, and every family folder it knew is let go of.
+     */
+    fun close() {
         synchronized(familyCopiesLock) {
             // The session's end for every vault of it (the Files app's, a job's): the next vault of the session starts afresh.
-            familyState.closed = true
+            familyState.close()
             for (ws in familyAreas.keys + familyNodes.values.map { it.lowercase() } + familyEpochs.keys)
                 familyEpochs.compute(ws) { _, old -> ((old?.first ?: 0L) + 1) to FamilyWords.OPEN_AGAIN }
-            if (deleteCopies) for (folder in DecryptedCopies.FOLDERS) File(context.cacheDir, folder).deleteRecursively()
         }
         familyState.revoked()
+    }
+
+    /*
+     * The session is over (FamilySessionState.close), and everything here refuses already: no key and no name stays in this
+     * vault, whoever still holds it, and its requests end. What a call under way opened itself it finishes with, and files nowhere.
+     */
+    internal fun letGo() {
+        allHeld.forEach { it.drop() }
+        latestSettings.set(null)
+        sentAsked.clear()
+        sentProven.clear()
+        nodes.shut()
+        rotatedKeys.clear()
+        ownIdentities.shut()
+        areaLedger.clear()
+        areaIndexes.clear()
+        catalogueDevice = null
+        catalogueRecent = null
+        memory.letGo()
+        api.calls.end()
     }
 
     fun thumbnail(id: String, workspaceId: String? = null): ByteArray? {
@@ -3021,35 +3199,48 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val item = if (workspaceId == null) resolve(id) else nodes.row(workspaceId, id) ?: return null
         // The folder's invalidation count before anything is asked: a picture a removal overtook is not kept.
         val epoch = familyEpoch(item.node.workspaceId)
+        // The own drive's the same way: one a refusal overtook is neither kept nor shown.
+        val refusals = mirror.refusals.takeIf { !isFamilyWorkspace(item.node.workspaceId) }
+        fun stands() { if (refusals != null) mirror.refusalSince(refusals)?.let { throw it } }
         if (isFamilyWorkspace(item.node.workspaceId) && !nodes.viaLedger(item.node.workspaceId, item.id)) return null
         if (!item.hasThumbnail) return null
         val v = openVersion(item)
         if (v.content.thumbnailBytes == 0u) return null
-        val ciphertext = mirror.thumbnail(v.versionId) ?: run {
-            val url = api.thumbnailUrl(v.versionId, item.node.workspaceId) ?: return null
-            // The range is a fixed tail window (so the store never learns the trailer's length); keep only the trailer at its end.
-            val window = api.range(url, thumbnailRange(v.content.suite, v.content.plaintextSize, v.content.thumbnailBytes))
-            window.copyOfRange(maxOf(0, window.size - v.content.thumbnailBytes.toInt() - 16), window.size).also {
-                synchronized(familyCopiesLock) {
-                    requireFamilyEpoch(item.node.workspaceId, epoch)
-                    mirror.putThumbnail(v.versionId, item.node.workspaceId, it)
-                }
-            }
+        thumbnails.sealed(v.versionId)?.let { kept ->
+            runCatching { thumbnailDecrypt(v.content, kept) }.onSuccess { return it }
+            // Its bytes on the phone are damaged: fetched again.
+            thumbnails.forget(v.versionId)
         }
-        return thumbnailDecrypt(v.content, ciphertext)
+        val url = thumbnailAddresses.of(v.versionId, item.node.workspaceId) ?: return null
+        // The range is a fixed tail window (so the store never learns the trailer's length); keep only the trailer at its end.
+        val window = api.range(url, thumbnailRange(v.content.suite, v.content.plaintextSize, v.content.thumbnailBytes))
+        val trailer = window.copyOfRange(maxOf(0, window.size - v.content.thumbnailBytes.toInt() - 16), window.size)
+        val picture = thumbnailDecrypt(v.content, trailer)
+        synchronized(familyCopiesLock) {
+            requireFamilyEpoch(item.node.workspaceId, epoch)
+            thumbnails.keep(v.versionId, item.node.workspaceId, trailer, ::stands)
+        }
+        // Not kept (the disk refused it), or refused just after.
+        stands()
+        return picture
     }
 
     fun trash(): List<TrashItem> = ownTrash().rows
 
     /* This account's own Trash, with what in it doesn't open here said to be missing (`unread`), as a family's is. */
     fun ownTrash(): TrashList {
-        catalogueTrash()?.let { return TrashList(it, unread = catalogueUnreadTrash()) }
+        // Only once this vault read the feed to its end and filed what it brought, and only if nothing more came while the list
+        // was made: Empty Trash deletes everything the server holds, what was trashed on another device since among it.
+        catalogueFiled?.let { at ->
+            val list = catalogueTrash()?.let { TrashList(it, unread = catalogueUnreadTrash()) }
+            if (list != null && catalogueFiled === at) return list
+        }
         val ws = workspaceId
         var after: String? = null
         val result = ArrayList<TrashItem>()
         val unread = ArrayList<UnreadTrash>()
         do {
-            val page = api.trashListing(ws, after)
+            val page = askingDrive(ws) { api.trashListing(ws, after) }
             for (entry in page.items) {
                 // Another workspace's row is none of this Trash's, whatever the server lists: deleting it from here would
                 // delete it there (a family's file, for everyone in it).
@@ -3281,7 +3472,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* Each received share's root and role as last listed (`mountShares`); two on one item: the viewer's first, which the server has count. */
-    @Volatile private var shareRoles: List<Pair<Opened, String>> = emptyList()
+    private var shareRoles: List<Pair<Opened, String>> by Held(emptyList())
 
     /* Whether the share nearest `item` lets this person only look. */
     private fun looksOnly(item: Opened) = EditRights.nearestMount(item, shareRoles, { it.first }, { at -> at.node.parentId?.let { item(at.node.workspaceId, it) } })?.second == "viewer"
@@ -3446,6 +3637,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val node = api.move(id, item.node.workspaceId, parent.id, wrapped)
         // Both listings change: the folder it left and the one it entered.
         return adoptWritten(node.keepingVersionOf(item), key, item.metadata, item.node.workspaceId, id).also { foldersChanged(listOf(item.node.parentId, parent.id)) }
+    }
+
+    /* What copies of these are called in a folder, in that order: "name (copy)" where a name is taken there (`copy_names`). */
+    fun copyNames(names: List<String>, folderId: String): List<String> {
+        val folder = resolve(folderId)
+        return com.hushos.core.copyNames(names, listedNow(folder.id, folder.node.workspaceId).rows.map { it.name })
     }
 
     /*
@@ -3721,8 +3918,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
         remove(ws, item.id)
     }
 
-    /* One batch of this account's own Trash; `gate` as purge's. */
-    fun emptyTrash(gate: TrashGate): EmptyTrashResult = api.emptyTrash(workspaceId) { requireAllowed(gate) }
+    /* One batch of this account's own Trash; `gate` as purge's. The catalogue lists what went until the feed says so: the server is asked meanwhile. */
+    fun emptyTrash(gate: TrashGate): EmptyTrashResult = try { api.emptyTrash(workspaceId) { requireAllowed(gate) } } finally {
+        emptyings.incrementAndGet()
+        catalogueFiled = null
+    }
 
     /*
      * An earlier version made current again: one swap on the server, nothing sealed. In a family folder as the family's
@@ -3741,15 +3941,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return adoptWritten(api.restoreVersion(version.id, item.node.workspaceId), key, item.metadata, item.node.workspaceId, id).also { foldersChanged(listOf(it.node.parentId)) }
     }
 
-    /* A JPEG for the lists, the grid and the picker, 512px on the long edge as the web makes one at upload; null when not an image or too big. */
-    fun makeThumbnail(file: File, mime: String?): ByteArray? {
-        if (mime?.startsWith("image/") != true) return null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.path, bounds)
-        if (bounds.outWidth <= 0) return null
-        var sample = 1
-        while (bounds.outWidth / sample > 1024 || bounds.outHeight / sample > 1024) sample *= 2
-        val bitmap = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+    /* A JPEG for the lists, the grid and the picker, 512px on the long edge as the web makes one at upload; null when neither an image nor a video, or too big. */
+    fun makeThumbnail(file: File, name: String, mime: String?): ByteArray? {
+        // As the lists tell them: by its name where its type says nothing. A copy on its way has no name of its own.
+        val bitmap = when (ItemKind.file(name, mime)) {
+            ItemKind.IMAGE -> pictureOf(file)
+            ItemKind.VIDEO -> VideoFrame.of(file)
+            else -> null
+        } ?: return null
         // Size first, then quality, as the web does: a sharp picture a little smaller beats a large smeared one.
         for (edge in intArrayOf(512, 384, 256, 192, 128)) {
             val scale = minOf(1f, edge.toFloat() / maxOf(bitmap.width, bitmap.height))
@@ -3767,6 +3966,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
             }
         }
         return null
+    }
+
+    private fun pictureOf(file: File): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, bounds)
+        if (bounds.outWidth <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / sample > 1024 || bounds.outHeight / sample > 1024) sample *= 2
+        return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
     /*
@@ -3846,11 +4054,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * session's own version this save amends (docs/editing-design.md section 3).
      */
     fun uploadResult(bytes: ByteArray, name: String, mime: String?, parentId: String, replacing: Opened?, startedFrom: String?,
-                     copy: Prior?, thumbnail: ByteArray? = null, modified: Long = System.currentTimeMillis(),
+                     copy: Prior?, attributes: Map<String, String> = emptyMap(), thumbnail: ByteArray? = null, modified: Long = System.currentTimeMillis(),
                      onBegun: (BegunIds) -> Unit = {}, onCompleting: (String) -> Unit = {}, progress: (Float) -> Unit = {},
                      held: Opened? = null, editSession: EditSessionSave? = null): Opened =
-        uploadProduced(Plain.InMemory(bytes, modified), name, mime, parentId, replacing, startedFrom, copy, thumbnail, onBegun, onCompleting, progress, held,
-            editSession)
+        uploadProduced(Plain.InMemory(bytes, modified), name, mime, parentId, replacing, startedFrom, copy, attributes, thumbnail, onBegun, onCompleting, progress,
+            held, editSession)
 
     /*
      * A new file a tool streams as it makes it (an extracted file too large to hold, EntryStream), uploaded as a result is:
@@ -3859,21 +4067,21 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * never completed. It can't be sealed afresh once read: a key change that would need that fails it (EntryStreamFailure.Again).
      */
     fun uploadStreamed(stream: com.hushos.app.data.transfers.EntryStream, name: String, mime: String?, parentId: String, copy: Prior?,
-                       modified: Long = System.currentTimeMillis(), onBegun: (BegunIds) -> Unit = {}, onCompleting: (String) -> Unit = {},
+                       attributes: Map<String, String> = emptyMap(), modified: Long = System.currentTimeMillis(), onBegun: (BegunIds) -> Unit = {}, onCompleting: (String) -> Unit = {},
                        progress: (Float) -> Unit = {}, held: Opened? = null): Opened {
         if (stream.started) throw com.hushos.app.data.transfers.EntryStreamFailure.Again()
-        return uploadProduced(Plain.Streamed(stream, modified), name, mime, parentId, null, null, copy, null, onBegun, onCompleting, progress, held)
+        return uploadProduced(Plain.Streamed(stream, modified), name, mime, parentId, null, null, copy, attributes, null, onBegun, onCompleting, progress, held)
     }
 
     private fun uploadProduced(plain: Plain, name: String, mime: String?, parentId: String, replacing: Opened?, startedFrom: String?,
-                               copy: Prior?, thumbnail: ByteArray?, onBegun: (BegunIds) -> Unit, onCompleting: (String) -> Unit,
-                               progress: (Float) -> Unit, held: Opened?, editSession: EditSessionSave? = null): Opened {
+                               copy: Prior?, attributes: Map<String, String>, thumbnail: ByteArray?, onBegun: (BegunIds) -> Unit,
+                               onCompleting: (String) -> Unit, progress: (Float) -> Unit, held: Opened?, editSession: EditSessionSave? = null): Opened {
         // Whether `startedFrom` is still current is the server's to say, at begin and at completion: never this phone's row,
         // which may be behind a save it just made.
         try {
             return writing {
                 saying(plain, name, mime, null, "") { photo ->
-                    uploadInside(plain, photo, name, mime, parentId, replacing, thumbnail, copy, emptyMap(), "", null, progress,
+                    uploadInside(plain, photo, name, mime, parentId, replacing, thumbnail, copy, attributes, "", null, progress,
                         expected = replacing?.let { Expected(startedFrom) }, onBegun = onBegun, onCompleting = onCompleting, result = true, held = held,
                         editSession = if (replacing != null) editSession else null)
                 }
@@ -3933,7 +4141,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /* An abort of this vault's reservation, applied to the ledger: its record goes only when the answer settled it (true). */
     private fun abortReserved(uploadId: String, workspaceId: String): Boolean =
-        Reservations.aborted(context, uploadId, api.abortUpload(uploadId, workspaceId))
+        Reservations.aborted(context, uploadId, api.abortUpload(uploadId, workspaceId, afterTheEnd = true))
 
     /* A record put in with a version, and the metadata it seals. */
     private class LandingName(val sent: DriveApi.CompletedName, val metadata: NodeMetadata) {
@@ -4292,6 +4500,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
         SavedHere.note(now.node)
         return now
     }
+
+    // Last of all, once everything `letGo` touches is made: the session may end at any moment, and tells this vault from here on.
+    init { familyState.joined(this) }
 }
 
 /*
@@ -4430,6 +4641,13 @@ class CopiedInPart(name: String, count: Int) : Refused(
 
 /* A download whose session ended while it ran: nothing more of it is written. */
 class SessionEnded : java.io.IOException("You signed out.")
+
+/*
+ * What a screen reads of what this phone holds, as it is drawn: null once the session is over, as with no vault at all. The
+ * model leaves such a vault by itself (`Vault.whenEnded`). Only for what is shown: whoever writes, keeps or deletes by the answer
+ * takes the error.
+ */
+inline fun <T> Vault.drawn(read: (Vault) -> T): T? = try { read(this) } catch (_: SessionEnded) { null }
 
 /* A folder's row that didn't open as listed, in a strict listing (Vault.listChildren). */
 class ChildUnreadable : Exception("An item in this folder can’t be read here.")

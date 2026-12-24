@@ -15,6 +15,7 @@ import com.hushos.core.TextEncoding
 import com.hushos.core.TextFormat
 import com.hushos.core.deviceRemember
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -107,6 +108,114 @@ class DeviceFirstTest {
         assertEquals(listOf("newest.txt", "stays.txt"), names(vault, a))
         assertEquals(listOf("older.txt"), names(vault, b))
         assertNull("the deleted file is gone, not only unlisted", vault.item(gone))
+    }
+
+    /*
+     * The Trash as this phone last had it is there to look at with nothing asked, each row with the folder it was in, and it
+     * answers for good only once the feed was read: another device trashed a file meanwhile, and the start's own pull doesn't
+     * get through. Fails if the copy waits for the server, or if Empty Trash could be offered over a list without that file.
+     */
+    @Test
+    fun theTrashShowsFromThePhoneAndWaitsForTheFeedToAnswer() {
+        val a = server.folder(server.root, "A")
+        val kept = server.file(a, "kept.txt", "1".toByteArray())
+        val since = server.file(a, "since.txt", "2".toByteArray())
+        server.trash(kept)
+        lastStart()
+        server.trash(since)
+
+        val vault = vault()
+        assertNull("nothing opened yet", vault.trashFromDevice())
+        assertNotNull(vault.loadSavedWorkspace())
+        assertTrue(vault.openFromDevice(server.root))
+        val asked = server.requests.size
+        val shown = vault.trashFromDevice()
+        assertEquals(listOf("kept.txt" to "A"), shown?.rows?.map { it.item.name to it.wasIn })
+        assertEquals("nothing asked of the server to show it", emptyList<String>(), server.requests.drop(asked))
+
+        // The start's pull is cut off: the tree opens from the copy alone.
+        answering("changes", null)
+        runCatching { vault.buildCatalogue() }
+        answeringAgain()
+        assertEquals(listOf("kept.txt"), vault.trashFromDevice()?.rows?.map { it.item.name })
+        assertEquals("the server's own list", setOf("kept.txt", "since.txt"), vault.ownTrash().rows.map { it.item.name }.toSet())
+    }
+
+    /*
+     * Another device trashes a second file, and the Trash is listed while this phone is still filing what the feed said of it.
+     * Fails if the catalogue answers without that file: Empty Trash would ask about one item and delete two.
+     */
+    @Test
+    fun aTrashListedWhileAChangeIsFiledMissesNothing() {
+        val kept = server.file(server.root, "kept.txt", "1".toByteArray())
+        val since = server.file(server.root, "since.txt", "2".toByteArray())
+        server.trash(kept)
+        val vault = vault()
+        vault.buildCatalogue()
+        assertEquals(listOf("kept.txt"), vault.ownTrash().rows.map { it.item.name })
+        server.trash(since)
+        var listed: List<String>? = null
+        vault.whileBatchOpens = { vault.whileBatchOpens = null; listed = vault.ownTrash().rows.map { it.item.name } }
+        vault.sync()
+        assertEquals(setOf("kept.txt", "since.txt"), listed?.toSet())
+        // Filed: the catalogue answers again, with nothing asked.
+        val asked = server.requests.size
+        assertEquals(setOf("kept.txt", "since.txt"), vault.ownTrash().rows.map { it.item.name }.toSet())
+        assertEquals(emptyList<String>(), server.requests.drop(asked))
+    }
+
+    /*
+     * The server emptied the Trash, and the feed that says so hasn't come: a pull asked for before the emptying ends after it.
+     * Fails if what went is listed again, to be restored or counted.
+     */
+    @Test
+    fun whatWasEmptiedIsNotListedFromTheCatalogue() {
+        val gone = server.file(server.root, "gone.txt", "1".toByteArray())
+        server.trash(gone)
+        val vault = vault()
+        vault.buildCatalogue()
+        assertEquals(1, vault.ownTrash().rows.size)
+        server.extraRoutes = { method, parts, _, _ ->
+            if (method == "POST" && parts.takeLast(2) == listOf("trash", "empty")) 200 to org.json.JSONObject().put("purged", 1).put("remaining", 0) else null
+        }
+        // Emptied while the pull's page is on its way; the page says nothing of it.
+        server.beforeAnswer = { _, path ->
+            if (path.endsWith("/changes")) {
+                server.beforeAnswer = null
+                vault.emptyTrash(com.hushos.app.data.vault.TrashGate(null) { true })
+            }
+        }
+        vault.sync()
+        server.bury(gone)
+        assertEquals(emptyList<String>(), vault.ownTrash().rows.map { it.item.name })
+        vault.sync()
+        val asked = server.requests.size
+        assertEquals(emptyList<String>(), vault.ownTrash().rows.map { it.item.name })
+        assertEquals("filed by now", emptyList<String>(), server.requests.drop(asked))
+        server.extraRoutes = null
+    }
+
+    /*
+     * The tag list kept sealed on this phone, with nothing asked, and never another account's: it opens under this drive's key
+     * alone. Fails if it waits for the server.
+     */
+    @Test
+    fun theTagsKeptOnThePhoneShowWithNothingAsked() {
+        var stored: org.json.JSONObject? = null
+        server.extraRoutes = { method, parts, _, body ->
+            if (parts.takeLast(2) != listOf("documents", "tags")) null else {
+                if (method == "PUT") stored = org.json.JSONObject().put("kind", "tags").put("version", 1).put("envelope", body.getString("envelope")).put("updatedAt", "")
+                200 to org.json.JSONObject().put("document", stored ?: org.json.JSONObject.NULL)
+            }
+        }
+        lastStart()
+        vault().let { first -> first.tags(); assertNull("the server had none", first.tagsFromDevice()); first.saveTags { it.add("Recipes") }; first.tags() }
+
+        val vault = vault()
+        val asked = server.requests.size
+        assertEquals(listOf("Recipes"), vault.tagsFromDevice()?.tags?.map { it.name })
+        assertEquals(emptyList<String>(), server.requests.drop(asked))
+        server.extraRoutes = null
     }
 
     /*
@@ -261,6 +370,21 @@ class DeviceFirstTest {
         assertNull("nothing of the account written back", Mirror.shared(context).document("workspace:${server.userId}"))
     }
 
+    /* Fails if a picture that was damaged on the phone is never shown again, however good the network is. */
+    @Test
+    fun aPictureDamagedOnThePhoneIsFetchedAgain() {
+        val small = ByteArray(600) { (it % 199).toByte() }
+        val photo = server.file(server.root, "Dunes.jpg", ByteArray(2000) { it.toByte() }, mime = "image/jpeg", thumbnail = small)
+        val vault = vault()
+        val node = vault.listChildren(server.root).single { it.id == photo }.node
+        val kept = ThumbnailStore.shared(context)
+        kept.keep(node.currentVersion!!.id, node.workspaceId, ByteArray(616) { 3 })
+        assertArrayEquals(small, vault.thumbnail(photo))
+        assertArrayEquals(small, vault.thumbnail(photo))
+        server.beforeAnswer = { _, path -> if (path.startsWith("/store/objects/")) throw AssertionError("asked for again: $path") }
+        assertArrayEquals("kept as it came", small, vault.thumbnail(photo))
+    }
+
     /*
      * The account signs out (its session cleared, then the wipe) just as the session is read: the credentials were read
      * before the wipe. The snapshot never carries the generation after it with them: the read goes again and finds no
@@ -285,14 +409,14 @@ class DeviceFirstTest {
 
     /*
      * Another account signs in on this phone while a picture of the last one's is on its way from the store: nothing of it
-     * lands in the next account's mirror. Fails if a thumbnail is written whatever happened since it was asked for.
+     * is kept for the next account. Fails if a thumbnail is written whatever happened since it was asked for.
      */
     @Test
     fun aPictureStillOnItsWayWhenAnotherAccountSignsInIsNotKept() {
         val photo = server.file(server.root, "Dunes.jpg", ByteArray(2000) { it.toByte() }, mime = "image/jpeg", thumbnail = ByteArray(600) { (it % 199).toByte() })
         val vault = vault()
         val versionId = vault.listChildren(server.root).single { it.id == photo }.node.currentVersion!!.id
-        val store = AccountStore(context.filesDir, context.cacheDir, context.noBackupFilesDir) { Mirror.shared(context).clear() }
+        val store = AccountStore(context.filesDir, context.cacheDir, context.noBackupFilesDir) { ThumbnailStore.shared(context).clear() }
         store.adopt(server.userId)
         server.beforeAnswer = { _, path ->
             if (path.startsWith("/store/objects/")) {
@@ -302,29 +426,7 @@ class DeviceFirstTest {
         }
         val late = runCatching { vault.thumbnail(photo) }
         assertTrue("refused: $late", late.exceptionOrNull() is NotAuthenticated)
-        assertNull("the last account's thumbnail is in the next one's mirror", Mirror.shared(context).thumbnail(versionId))
-    }
-
-    /*
-     * A mirror an earlier version of the app wrote opens, its thumbnails still drawn; which family each was of was never
-     * said, so they go with the first one that goes. Fails if the update can't open the mirror, or if a family's picture
-     * kept before it outlives the family.
-     */
-    @Test
-    fun aMirrorFromBeforeThumbnailsSaidWhoseTheyAreKeepsThemUntilAFamilyGoes() {
-        context.openOrCreateDatabase("mirror.db", Context.MODE_PRIVATE, null).use { db ->
-            db.execSQL("CREATE TABLE nodes (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, json TEXT NOT NULL)")
-            db.execSQL("CREATE TABLE cursors (workspace_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL)")
-            db.execSQL("CREATE TABLE thumbnails (version_id TEXT PRIMARY KEY, bytes BLOB NOT NULL)")
-            db.execSQL("INSERT INTO thumbnails (version_id, bytes) VALUES ('old', x'01')")
-            db.version = 1
-        }
-        val mirror = Mirror.shared(context)
-        assertNotNull(mirror.thumbnail("old"))
-        mirror.putThumbnail("mine", "own-drive", byteArrayOf(2))
-        mirror.dropThumbnails(listOf("family-folder"))
-        assertNull(mirror.thumbnail("old"))
-        assertNotNull("another drive's stays", mirror.thumbnail("mine"))
+        assertNull("the last account's thumbnail is on the next one's phone", ThumbnailStore.shared(context).sealed(versionId))
     }
 
     /*
@@ -353,7 +455,7 @@ class DeviceFirstTest {
         runCatching { vault.list(folder, fresh = true) }
         val mirror = android.database.sqlite.SQLiteDatabase.openDatabase(context.getDatabasePath("mirror.db").path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
         val left = mirror.use { db ->
-            listOf("nodes", "cursors", "thumbnails", "documents", "purged", "resets").associateWith { table ->
+            listOf("nodes", "cursors", "documents", "purged", "resets").associateWith { table ->
                 db.rawQuery("SELECT COUNT(*) FROM $table", null).use { it.moveToFirst(); it.getInt(0) }
             }.filterValues { it > 0 }
         }
@@ -1214,5 +1316,61 @@ class DeviceFirstTest {
         assertNull(document())
         assertEquals(0, Mirror.shared(context).rows(server.workspace).size)
         answeringAgain()
+    }
+
+    /*
+     * The thumbnails and the tags kept of a refused drive go with its rows; what is kept of a family's folder stays, and an
+     * answer asked for before the refusal isn't kept after it. Fails if either is left behind, or the family's goes too.
+     */
+    @Test
+    fun thumbnailsAndTagsGoWithARefusedDrive() {
+        oneFolder()
+        drawn()
+        val mirror = Mirror.shared(context)
+        val pictures = ThumbnailStore.shared(context)
+        val since = mirror.refusals
+        pictures.keep("own", server.workspace, byteArrayOf(1))
+        pictures.keep("family", "a family's", byteArrayOf(2))
+        mirror.putDocument(Mirror.tagsKey(server.workspace), "own")
+        mirror.putDocument(Mirror.tagsKey("a family's"), "family")
+        mirror.forgetDrive(server.workspace, "workspace:${server.userId}", NotFound("refused", said = true), pictures)
+        assertNull(pictures.sealed("own"))
+        assertNull(mirror.document(Mirror.tagsKey(server.workspace)))
+        assertNotNull(pictures.sealed("family"))
+        assertNotNull(mirror.document(Mirror.tagsKey("a family's")))
+        assertTrue(runCatching { mirror.putDocument(Mirror.tagsKey(server.workspace), "late", since) }.isFailure)
+        assertNull(mirror.document(Mirror.tagsKey(server.workspace)))
+    }
+
+    /*
+     * The drive is refused while a picture of it is on its way, and the pictures' file doesn't let go of the others. Fails if
+     * the one on its way is kept or shown, if the rows go though the pictures stayed, or if they stay once it is tried again.
+     */
+    @Test
+    fun aPictureStillOnItsWayWhenTheDriveIsRefusedIsNeitherKeptNorShown() {
+        val photo = server.file(server.root, "Dunes.jpg", ByteArray(2000) { it.toByte() }, mime = "image/jpeg", thumbnail = ByteArray(600) { (it % 199).toByte() })
+        oneFolder()
+        // An earlier test's is still open, on a file of its own.
+        ThumbnailStore.reopen(context)
+        val vault = vault()
+        val versionId = vault.listChildren(server.root).single { it.id == photo }.node.currentVersion!!.id
+        val mirror = Mirror.shared(context)
+        val pictures = ThumbnailStore.shared(context)
+        pictures.keep("other", server.workspace, byteArrayOf(1))
+        val key = "workspace:${server.userId}"
+        assertNotNull(mirror.document(key))
+        fun aside(sql: String) = android.database.sqlite.SQLiteDatabase.openDatabase(context.getDatabasePath(ThumbnailStore.NAME).path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use { it.execSQL(sql) }
+        aside("CREATE TRIGGER stuck BEFORE DELETE ON sealed BEGIN SELECT RAISE(ABORT, 'stuck'); END")
+        fun refuse() = runCatching { mirror.forgetDrive(null, key, NotFound("refused", said = true), pictures) }
+        server.beforeAnswer = { _, path -> if (path.startsWith("/store/objects/")) assertTrue(refuse().isFailure) }
+        val late = runCatching { vault.thumbnail(photo) }
+        assertEquals("refused: $late", "refused", late.exceptionOrNull()?.message)
+        assertNull(pictures.sealed(versionId))
+        assertNotNull("whose the pictures are, for the next try", mirror.document(key))
+        assertNotNull(pictures.sealed("other"))
+        aside("DROP TRIGGER stuck")
+        assertTrue(refuse().isSuccess)
+        assertNull(pictures.sealed("other"))
+        assertNull(mirror.document(key))
     }
 }

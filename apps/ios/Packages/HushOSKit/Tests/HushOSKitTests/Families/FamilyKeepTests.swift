@@ -22,11 +22,23 @@ extension OnFakeDrive {
 
             var place: FamilyUpload.Family { .init(groupId: family.groupId, workspaceId: family.workspaceId) }
             var folder: URL { home.appendingPathComponent("offline/family/\(family.groupId)", isDirectory: true) }
-            /* Everything on disk under the kept files' folder, files only. */
-            var files: [String] {
-                let root = home.appendingPathComponent("offline", isDirectory: true)
+            /*
+             * Every kept file on the disk, readable ones by their name. A sealed one has none there: by the name its entry gives it,
+             * and one no entry is of, or an unfinished one, by where it is.
+             */
+            var files: [String] { Offline.$home.withValue(home) { readable + sealed }.sorted() }
+            private var readable: [String] { found("offline").map(\.lastPathComponent) }
+            private var sealed: [String] {
+                let named = Dictionary(Offline.allEntries().filter { $0.sealed == true }.map { ($0.versionId.lowercased(), $0.name) }, uniquingKeysWith: { first, _ in first })
+                return found("kept").filter { !["card", "kept-key", "list", "going"].contains($0.lastPathComponent) }.map { file in
+                    let version = file.deletingLastPathComponent().lastPathComponent
+                    return file.lastPathComponent == "object" ? named[version] ?? "\(version)/object" : "\(version)/\(file.lastPathComponent)"
+                }
+            }
+            private func found(_ folder: String) -> [URL] {
+                let root = home.appendingPathComponent(folder, isDirectory: true)
                 return (FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey])?.allObjects as? [URL] ?? [])
-                    .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }.map(\.lastPathComponent).sorted()
+                    .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
             }
         }
 
@@ -145,10 +157,7 @@ extension OnFakeDrive {
                 let item = Opened(node: NodeView(id: id, workspaceId: workspace, parentId: "p", kind: "file", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "",
                                                  metadataVersion: 1, metadataEnvelope: "", currentVersion: version, trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil),
                                   metadata: NodeMetadata(name: "\(name).txt", mime: nil, size: 3, modified: nil, attributes: [:]), nodeKey: nil)
-                let file = try #require(Offline.file(for: item))
-                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try Data("abc".utf8).write(to: file)
-                Offline.remember(item)
+                try Offline.keepEarly(Offline.early(item), Data("abc".utf8))
             }
         }
 
@@ -167,13 +176,13 @@ extension OnFakeDrive {
                 try await keepBoth(kit, phone)
                 let photo = try #require(Offline.entries().first { $0.id == kit.family.photo.id })
                 #expect(photo.groupId == kit.family.groupId && photo.workspaceId == kit.family.workspaceId && photo.folderId == nil)
-                #expect(try Data(contentsOf: Offline.file(for: photo)) == kit.family.photoBytes)
+                #expect(photo.sealed == true && Offline.bytes(photo) == kit.family.photoBytes)
                 let letter = try #require(Offline.entries().first { $0.id == kit.letter.id })
                 #expect(letter.folderId == kit.family.docs.id)
-                #expect(try Data(contentsOf: Offline.file(for: letter)) == kit.letterBytes)
+                #expect(Offline.bytes(letter) == kit.letterBytes)
                 let item = try #require(await phone.vault.item(kit.family.photo.ref))
-                #expect(Offline.localCopy(of: item, family: kit.family.groupId) == Offline.file(for: photo))
-                #expect(Offline.localCopy(of: item) == nil, "a share's or own lookup was answered with the family's copy")
+                #expect(Offline.isSealed(item, family: kit.family.groupId))
+                #expect(!Offline.isSealed(item), "a share's or own lookup was answered with the family's copy")
                 // Not shared with this account and not its own: still not a share's to drop.
                 #expect(Offline.forgetUnshared(own: "own-workspace", shared: []).isEmpty)
                 #expect(Offline.entries().count == 2 && Offline.keptFolders().count == 1)
@@ -220,8 +229,300 @@ extension OnFakeDrive {
                 #expect(Offline.keepFailures().keys.sorted() == ["other"])
                 #expect(Offline.takeRemovals().map(\.words) == ["2 files and folders were removed from this phone: you’re no longer in Lindqvist family."])
                 #expect(Offline.takeRemovals().isEmpty, "said twice")
-                let left = try String(contentsOf: kit.home.appendingPathComponent("state/\(Offline.familiesFile)"), encoding: .utf8)
+                let left = try String(contentsOf: kit.home.appendingPathComponent(Offline.FamiliesFile.path), encoding: .utf8)
                 #expect(!left.contains("Lindqvist"), "the family's name stayed on the phone")
+            }
+        }
+
+        /*
+         * The sealed list is lost, with a file still to be sealed only on it: what was sealed is on it again, and the other isn't kept
+         * any more, shown nowhere, and goes with the old folder. Fails if a file that nothing says whose it is comes on the list.
+         */
+        @Test func aLostListTakesBackOnlyWhatIsSealed() async throws {
+            let kit = try kit()
+            try await on(kit) { phone in
+                try await keep(kit.letter.id, kit, phone)
+                let row = try #require(await phone.vault.item(kit.family.photo.ref))
+                try Offline.keepEarly(Offline.early(row, family: kit.family.groupId), Data("readable".utf8))
+                try FileManager.default.removeItem(at: kit.home.appendingPathComponent("kept/list"))
+                KeptLists.clear()
+            }
+            try await on(kit) { phone in
+                try await phone.vault.startKept()
+                #expect(Offline.entries().map(\.id) == [kit.letter.id])
+                let row = try #require(await phone.vault.item(kit.family.photo.ref))
+                #expect(Offline.localCopy(of: row, family: kit.family.groupId) == nil && !Offline.isHere(row, family: kit.family.groupId))
+                #expect(await phone.vault.sealKept().isEmpty)
+                #expect(kit.files == ["Letter.txt"] && !FileManager.default.fileExists(atPath: kit.home.appendingPathComponent("offline").path))
+            }
+        }
+
+        /*
+         * The last account couldn't delete a file it had kept, one this account has too. Nothing is begun until it can go; till
+         * then it isn't opened for this account either. Then this account keeps its own. Fails if the other's is on this one's
+         * list, or opens as this one's.
+         */
+        @Test func whatTheAccountBeforeLeftNeverComesOnTheList() async throws {
+            let kit = try kit()
+            try await on(kit) { phone in
+                let row = try #require(await phone.vault.item(kit.letter.ref)), group = kit.family.groupId
+                let file = try Offline.keepEarly(Offline.early(row, family: group), Data("theirs".utf8)), folder = file.deletingLastPathComponent()
+                try #require(Offline.localCopy(of: row, family: group) != nil)
+                try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+                Offline.forgetAll()
+                await #expect(throws: KeptDoubt.unreadable) { try await phone.vault.startKept() }
+                #expect(Offline.entries().isEmpty && Offline.localCopy(of: row, family: group) == nil)
+                #expect(try Offline.keptFile(of: row, family: group) == nil)
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+
+                try await phone.vault.startKept()
+                #expect(!FileManager.default.fileExists(atPath: file.path))
+                #expect(Offline.entries().isEmpty && Offline.isKnown())
+            }
+        }
+
+        /*
+         * What a start finds that can't be opened here is said until the person removes it, one of a later HushOS apart, and Remove
+         * takes that and no other version. Fails if it is hidden, if a good file goes with it, or if one kept anew is still said to be shut.
+         */
+        @Test func whatDoesntOpenIsSaidAndGoesByItself() async throws {
+            let kit = try kit()
+            let (family, manager) = (kit.family, FileManager.default)
+            func folder(_ node: NodeView) throws -> URL {
+                kit.home.appendingPathComponent("kept/family/\(family.groupId)/\(family.workspaceId)/\(node.id)/\(try #require(node.currentVersion).id)")
+            }
+            func id(_ node: NodeView) -> Offline.KeptID { Offline.KeptID(id: node.id, workspaceId: family.workspaceId, family: family.groupId) }
+            let (letter, photo) = (try folder(kit.letter), try folder(family.photo))
+            // Its card says another version: it opens nowhere else, and no list names it.
+            let stray = photo.deletingLastPathComponent().appendingPathComponent(UUID().uuidString.lowercased())
+            try await on(kit) { phone in
+                try await keepBoth(kit, phone)
+                KeptLists.clear()
+            }
+            try manager.copyItem(at: photo, to: stray)
+            for (file, at, byte) in [(letter.appendingPathComponent("card"), 0, UInt8(2)), (photo.appendingPathComponent("card"), 9, UInt8(0))] {
+                var bytes = [UInt8](try Data(contentsOf: file))
+                bytes[at] = at == 0 ? byte : ~bytes[at]
+                try Data(bytes).write(to: file)
+            }
+            try await on(kit) { phone in
+                try await phone.vault.startKept()
+                let shut = Offline.unopened()
+                #expect(shut.isNewer(id(kit.letter)) == true && shut.isNewer(id(family.photo)) == false)
+                #expect(shut.unnamed.map(\.count) == [1] && shut.unnamed.first?.newer == false)
+                #expect(Offline.forget(try #require(shut.unnamed.first)))
+                #expect(!manager.fileExists(atPath: stray.path) && manager.fileExists(atPath: letter.path) && manager.fileExists(atPath: photo.path))
+                #expect(Offline.entries().count == 2)
+
+                #expect(Offline.forget(id(family.photo)))
+                try await keep(family.photo.id, kit, phone)
+                #expect(Offline.unopened().isNewer(id(family.photo)) == nil && Offline.unopened().isNewer(id(kit.letter)) == true)
+                #expect(Offline.forget(id(kit.letter)))
+                #expect(!manager.fileExists(atPath: letter.path) && Offline.unopened().isEmpty)
+            }
+        }
+
+        /*
+         * The kept key is gone or damaged: everything here is said to be shut, and stays with the key as it is. Once the person has
+         * removed it, files are kept again. Fails if nothing is shown, or if this phone never keeps a file again.
+         */
+        @Test(arguments: [nil, "damaged"]) func whereTheKeyDoesntOpenRemoveIsTheWayOut(key: String?) async throws {
+            let kit = try kit()
+            let file = kit.home.appendingPathComponent("kept/kept-key")
+            try await on(kit) { phone in
+                try await keepBoth(kit, phone)
+                KeptLists.clear()
+            }
+            try FileManager.default.removeItem(at: file)
+            if let key { try Data(key.utf8).write(to: file) }
+            try await on(kit) { phone in
+                for _ in 0 ..< 2 { await #expect(throws: KeptDoubt.self) { try await phone.vault.startKept() } }
+                #expect((try? Data(contentsOf: file)) == key.map { Data($0.utf8) })
+                let shut = Offline.unopened()
+                #expect(Offline.entries().isEmpty && shut.unnamed.map(\.count) == [2])
+                #expect(Offline.forget(try #require(shut.unnamed.first)))
+                #expect(kit.files.isEmpty && Offline.unopened().isEmpty)
+
+                try await phone.vault.startKept()
+                try await keep(kit.family.photo.id, kit, phone)
+                #expect(Offline.entries().first.flatMap(Offline.bytes) == kit.family.photoBytes)
+            }
+        }
+
+        /*
+         * The same, and the last file's removal was cut short once it was written down: the next start finishes it, and files are kept
+         * again. Fails if the card it left holds up a new key for ever.
+         */
+        @Test(arguments: [nil, "damaged"]) func aRemovalCutShortHoldsUpNoNewKey(key: String?) async throws {
+            struct Stopped: Error {}
+            let kit = try kit(), family = kit.family
+            let file = kit.home.appendingPathComponent("kept/kept-key")
+            try await on(kit) { phone in
+                try await keep(family.photo.id, kit, phone)
+                KeptLists.clear()
+                try FileManager.default.removeItem(at: file)
+                if let key { try Data(key.utf8).write(to: file) }
+                let version = try #require(family.photo.currentVersion).id, userId = await phone.vault.session.userId
+                let place = try #require(KeptPlace(workspace: family.workspaceId, node: family.photo.id, version: version, family: family.groupId))
+                let store = KeptStore(userId: userId, step: { if $0 == "delete card" { throw Stopped() } })
+                #expect(throws: Stopped.self) { try store.remove(place, nil) }
+                #expect(store.has(place))
+            }
+            try await on(kit) { phone in
+                try await phone.vault.startKept()
+                #expect(kit.files.isEmpty)
+                try await keep(family.photo.id, kit, phone)
+                #expect(Offline.entries().first.flatMap(Offline.bytes) == family.photoBytes)
+            }
+        }
+
+        /* A removal that a stop, or the disk, cut short, with the file off the list: the next start finishes it. Fails if the file stays readable. */
+        @Test func aRemovalCutShortIsFinishedByTheNextStart() async throws {
+            let kit = try kit()
+            try await on(kit) { phone in
+                try await phone.vault.startKept()
+                let entry = Offline.Entry(id: Self.mine, name: "mine.txt", versionId: Self.theirs, size: 3, mime: nil, keptAt: "2026-12-22T10:00:00Z",
+                                          workspaceId: kit.family.workspaceId, folderId: nil)
+                let file = Offline.file(for: entry), version = file.deletingLastPathComponent()
+                try FileManager.default.createDirectory(at: version, withIntermediateDirectories: true)
+                try Data("abc".utf8).write(to: file)
+                try #require(Offline.write([entry]))
+                try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: version.path)
+                #expect(!Offline.forget(entry))
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: version.path)
+                #expect(kit.files.contains("mine.txt"))
+            }
+            try await on(kit) { phone in
+                try await phone.vault.startKept()
+                #expect(Offline.entries().isEmpty)
+                _ = await phone.vault.sealKept()
+            }
+            #expect(kit.files.isEmpty)
+        }
+
+        /*
+         * What a stop left readable beside the sealed one that replaced it, of an older version or of the same: gone at the next start,
+         * whether the file is still kept or was removed, by itself or with its folder.
+         */
+        @Test(arguments: ["start", "file", "folder"]) func aReadableVersionAStopLeftGoes(with way: String) async throws {
+            let kit = try kit()
+            try await on(kit) { phone in
+                try await keepBoth(kit, phone)
+                let entry = try #require(Offline.entries().first { $0.id == kit.letter.id })
+                try #require(entry.sealed == true)
+                for (version, name) in [(UUID().uuidString.lowercased(), "before.txt"), (entry.versionId, "same.txt")] {
+                    let folder = Offline.folder(for: entry).appendingPathComponent(version, isDirectory: true)
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    try Data(name.utf8).write(to: folder.appendingPathComponent(name))
+                }
+                if way == "file" { Offline.forget(entry) }
+                if way == "folder" { Offline.forgetFolder(docsID(kit)) }
+            }
+            try await on(kit) { phone in _ = await phone.vault.sealKept() }
+            #expect(kit.files == (way == "start" ? ["Beach.jpg", "Letter.txt"] : ["Beach.jpg"]))
+        }
+
+        /*
+         * A folder is proven a family's while the list of what is kept can't be told: what was kept of it as a share's goes once
+         * it can, and the screens hear of it.
+         */
+        @Test func whatWasKeptAsAShareGoesOnceTheListCanBeTold() async throws {
+            let kit = try kit()
+            let photo = kit.family.photo
+            let entry = Offline.Entry(id: photo.id, name: "Beach.jpg", versionId: try #require(photo.currentVersion).id, size: 6, mime: nil, keptAt: "2026-12-22T10:00:00Z",
+                                      workspaceId: kit.family.workspaceId, folderId: nil)
+            let list = kit.home.appendingPathComponent("kept/list")
+            var good = Data()
+            try await Offline.$home.withValue(kit.home) {
+                let phone = try await kit.family.phone(kit.server)
+                defer { phone.done() }
+                try await phone.vault.startKept()
+                let file = Offline.file(for: entry)
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("before".utf8).write(to: file)
+                try #require(Offline.write([entry]))
+                good = try Data(contentsOf: list)
+                try Data(count: good.count).write(to: list)
+                KeptLists.clear()
+            }
+            try await on(kit) { phone in
+                #expect(!Offline.isKnown() && kit.files == ["Beach.jpg"])
+                try good.write(to: list)
+                try await phone.vault.startKept()
+                #expect(Offline.entries().isEmpty && kit.files.isEmpty)
+                #expect(await phone.vault.takeEvicted().contains(photo.id))
+            }
+        }
+
+        /*
+         * A start comes while a file's newer version is on its way: the older one, still readable, stays until that one is kept,
+         * and what came down is kept. And one that found its version readable, with nothing to name it, isn't recorded once the
+         * removal that had left it there is finished.
+         */
+        @Test func aStartTakesNothingFromAKeepUnderWay() async throws {
+            let kit = try kit()
+            try await on(kit) { phone in
+                try await phone.vault.startKept()
+                let row = try #require(await phone.vault.item(kit.letter.ref))
+                let file = try Offline.keepEarly(Offline.early(row, family: kit.family.groupId), Data("before".utf8))
+                change(kit, try sealed("Letter.txt", Data("after".utf8), in: kit.family, server: kit.server, over: (kit.letter, Data(repeating: 7, count: 32))))
+                try await phone.vault.pullFamily(kit.family.workspaceId)
+                let (keep, directory) = try await fetched(kit.letter.id, kit, phone)
+
+                let next = try await kit.family.phone(kit.server)
+                defer { next.done() }
+                try await next.vault.startKept()
+                #expect(FileManager.default.fileExists(atPath: file.path))
+                guard case .landed = await FamilyKeeps(vault: phone.vault, families: phone.sync).finish(keep, from: directory) else { Issue.record("not kept"); return }
+                #expect(Offline.entries().first.flatMap(Offline.bytes) == Data("after".utf8))
+
+                let node = NodeView(id: Self.mine, workspaceId: UUID().uuidString.lowercased(), parentId: "p", kind: "file", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "",
+                                    metadataVersion: 1, metadataEnvelope: "", currentVersion: row.node.currentVersion, trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil)
+                let mine = Opened(node: node, metadata: NodeMetadata(name: "mine.txt", mime: nil, size: 5, modified: nil, attributes: [:]), nodeKey: nil)
+                let gate = await phone.vault.copyGate(familyWorkspace: nil), entry = Offline.early(mine)
+                // Removed, and its bytes couldn't go yet: a keep finds nothing of them.
+                let found = try Offline.keepEarly(entry, Data("found".utf8))
+                try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: found.deletingLastPathComponent().path)
+                try #require(!Offline.forget(Offline.KeptID(mine, family: nil)))
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: found.deletingLastPathComponent().path)
+                try #require(FileManager.default.fileExists(atPath: found.path))
+                #expect(!Offline.isHere(mine))
+                await #expect(throws: DriveAPIError.self) { try await phone.vault.recordKept(mine, folder: nil, gate: gate) }
+                #expect(!Offline.isKept(Offline.KeptID(mine, family: nil)))
+            }
+        }
+
+        /*
+         * The list of what is kept can't be opened as the family goes: the family's files go all the same, nobody else's do,
+         * and the removal stays noted until the list names none of them. Fails if the files wait for the list, or if one that
+         * is read again later names what is gone.
+         */
+        @Test func aRemovalNeedsNoListThatOpensAndIsFinishedOnceOneDoes() async throws {
+            let kit = try kit()
+            try await on(kit) { phone in
+                try await keepBoth(kit, phone)
+                try keepOthers()
+                let list = kit.home.appendingPathComponent("kept/list")
+                let good = try Data(contentsOf: list)
+                let key = try #require(KeptLists.sealed).key, userId = await phone.vault.session.userId
+                let next = {
+                    KeptLists.clear()
+                    KeptLists.opened(key, userId: userId)
+                }
+                try Data(count: good.count).write(to: list)
+                next()
+                #expect(!Offline.isKnown())
+                kit.server.notMember = true
+                #expect(await phone.sync.sync(kit.family.summary) == .wiped)
+                #expect(!FileManager.default.fileExists(atPath: kit.home.appendingPathComponent("kept/family/\(kit.family.groupId.lowercased())").path))
+                #expect(Offline.families().going.count == 1)
+
+                try good.write(to: list)
+                next()
+                Offline.finishRemovals(for: await phone.vault.session)
+                #expect(Offline.entries().map(\.id).sorted() == [Self.mine, Self.theirs])
+                #expect(kit.files == ["mine.txt", "theirs.txt"])
+                #expect(Offline.families().going.isEmpty)
             }
         }
 
@@ -297,7 +598,7 @@ extension OnFakeDrive {
                 kit.server.rotations.tombstones = [(kit.family.photo.id, 90), (kit.family.docs.id, 91)]
                 #expect(await phone.sync.followKept(kit.family.groupId, pulling: true).fetch.isEmpty)
                 unchanged("refused, and its feed asked")
-                #expect(try Data(contentsOf: Offline.file(for: try #require(Offline.entries().first { $0.id == kit.family.photo.id }))) == kit.family.photoBytes)
+                #expect(Offline.bytes(try #require(Offline.entries().first { $0.id == kit.family.photo.id })) == kit.family.photoBytes)
                 #expect(Offline.takeRemovals().isEmpty)
             }
         }
@@ -483,7 +784,7 @@ extension OnFakeDrive {
                 #expect(look.fetch.allSatisfy { $0.folder?.id == kit.family.docs.id })
                 for item in look.fetch.map(\.item) { try await keep(item.id, kit, phone, folder: kit.family.docs.id) }
                 #expect(kit.files == ["Letter.txt", "Map.txt", "Shore.jpg"], "an earlier version or name stayed")
-                #expect(try Data(contentsOf: Offline.file(for: try #require(Offline.entries().first { $0.id == kit.letter.id }))) == bytes)
+                #expect(Offline.bytes(try #require(Offline.entries().first { $0.id == kit.letter.id })) == bytes)
                 let again = await phone.sync.followKept(kit.family.groupId, pulling: true)
                 #expect(again.fetch.isEmpty && !again.changed, "asked for again what is here")
             }
@@ -572,6 +873,53 @@ extension OnFakeDrive {
             }
         }
 
+        /*
+         * A share's file, kept by the app's own path and cut off with two of its three pieces here. HushOS opened again asks for
+         * the third alone; with a newer version in its place, for all of it, and nothing of the old one stays. Fails if what came
+         * down goes with the try that was cut off, or is taken for another version's.
+         */
+        @Test func aKeepCutOffAsksOnlyForTheRestOnceOpenedAgain() async throws {
+            let kit = try kit()
+            func keep(_ node: NodeView, cutOffAt stop: UInt64? = nil) async throws -> [UInt64] {
+                let phone = try await kit.family.phone(kit.server)
+                defer { phone.done() }
+                let share = SharedWithMeView(id: "share-1", workspaceId: node.workspaceId, role: "editor", keyEpoch: 1, shareEnvelope: "", prevShareEnvelope: nil, prevKeyEpoch: nil,
+                                             createdAt: "", granter: .init(id: "eve", name: "Eve", email: "eve@example.com", encryptionPublicKey: ""), node: node)
+                try await phone.vault.admitShare(share)
+                let item = try await phone.vault.adopt(node, nodeKey: Data(repeating: 7, count: 32), metadata: NodeMetadata(name: "Long.bin", mime: nil, size: nil, modified: nil, attributes: [:]),
+                                                       in: node.workspaceId, fromShare: true)
+                let asked = OSAllocatedUnfairLock(initialState: [UInt64]())
+                let (server, version) = (kit.server, try #require(node.currentVersion).id)
+                let object = server.objects[version]
+                await phone.vault.setBeforeChunk { index in
+                    asked.withLock { $0.append(index) }
+                    if index == stop { server.lock.withLock { server.objects[version] = nil } }
+                }
+                defer { server.lock.withLock { server.objects[version] = object } }
+                if stop == nil { try await phone.vault.keepDownloaded(item) } else { await #expect(throws: (any Error).self) { try await phone.vault.keepDownloaded(item) } }
+                return asked.withLock { $0 }
+            }
+            try await Offline.$home.withValue(kit.home) {
+                let first = try sealed("Long.bin", KeptStoreTests.long, in: kit.family, server: kit.server)
+                kit.server.put(first)
+                #expect(Set(try await keep(first, cutOffAt: 2)) == [0, 1, 2])
+                #expect(Offline.entries().isEmpty)
+                #expect(Set(try await keep(first)) == [2])
+                #expect(Offline.entries().first.flatMap(Offline.bytes) == KeptStoreTests.long)
+
+                let newer = Data(KeptStoreTests.long.reversed())
+                let second = try sealed("", KeptStoreTests.long, in: kit.family, server: kit.server, over: (first, Data(repeating: 7, count: 32)))
+                kit.server.put(second)
+                _ = try await keep(second, cutOffAt: 2)
+                #expect(Offline.entries().first.flatMap(Offline.bytes) == KeptStoreTests.long, "a newer version cut off took the one that is here")
+                let third = try sealed("", newer, in: kit.family, server: kit.server, over: (second, Data(repeating: 7, count: 32)))
+                kit.server.put(third)
+                #expect(Set(try await keep(third)) == [0, 1, 2])
+                #expect(Offline.entries().first.flatMap(Offline.bytes) == newer)
+                #expect(kit.files == ["Long.bin"], "something of an earlier version stayed")
+            }
+        }
+
         /* This account's own path never takes a family's file, whoever asks; and a file that went fails its keep. */
         @Test func theOwnPathRefusesAFamilysFileAndAFileThatWentFails() async throws {
             let kit = try kit()
@@ -580,7 +928,7 @@ extension OnFakeDrive {
                 await #expect(throws: FamilyWriteError.unavailable) { _ = try await phone.vault.planKeep(item) }
                 await #expect(throws: FamilyWriteError.unavailable) { try await phone.vault.keepDownloaded(item) }
                 let (keep, directory) = try await fetched(kit.letter.id, kit, phone)
-                await #expect(throws: (any Error).self) { try await phone.vault.assembleKeep(try #require(keep.plan), from: directory) }
+                await #expect(throws: (any Error).self) { try await phone.vault.assembleKeep(try #require(keep.plan), from: directory) { true } }
                 change(kit, kit.letter.with(trashedAt: "2026-12-01T00:00:00.000Z"))
                 try await phone.vault.pullFamily(kit.family.workspaceId)
                 guard case .failed = await FamilyKeeps(vault: phone.vault, families: phone.sync).finish(keep, from: directory) else { Issue.record("a trashed file was kept"); return }
@@ -590,29 +938,45 @@ extension OnFakeDrive {
 
         // MARK: Zips
 
+        /* A family's zip on the phone: kept now, sealed, or as an earlier version kept it, readable. */
+        private func keptZip(_ kit: Kit, _ phone: FamilyFixture.Phone, sealed isSealed: Bool) async throws -> Offline.Entry {
+            let fixture = ArchiveSessionsTests.fixtures.appendingPathComponent("aes.zip")
+            if isSealed {
+                let zip = try sealed("kept.zip", try Data(contentsOf: fixture), in: kit.family, server: kit.server)
+                change(kit, zip)
+                try await phone.vault.pullFamily(kit.family.workspaceId)
+                try await keep(zip.id, kit, phone)
+                let entry = try #require(Offline.entries().first)
+                try #require(entry.sealed == true)
+                return entry
+            }
+            let entry = Offline.Entry(id: Self.mine, name: "kept.zip", versionId: Self.theirs, size: 1, mime: nil, keptAt: "2026-12-01T00:00:00Z", workspaceId: kit.family.workspaceId,
+                                      folderId: nil, groupId: kit.family.groupId)
+            let file = Offline.file(for: entry)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: fixture, to: file)
+            Offline.write([entry])
+            return entry
+        }
+
         /*
          * A zip kept as a family's opens from its record while the family is refused (its folder let go of),
          * as any kept file does, and closes when what was kept from the family goes.
          */
-        @Test(arguments: [false, true]) func aKeptFamilyZipOpensThroughARefusalAndClosesWithTheFamilyOrItsFolder(folder: Bool) async throws {
+        @Test(arguments: [false, true], [false, true]) func aKeptFamilyZipOpensThroughARefusalAndClosesWithTheFamilyOrItsFolder(folder: Bool, sealed: Bool) async throws {
             let kit = try kit()
-            try await on(kit) { _ in
+            try await on(kit) { phone in
                 try await ArchiveSessions.$account.withValue(UUID().uuidString) {
                     let (group, workspace) = (kit.family.groupId, kit.family.workspaceId)
-                    let entry = Offline.Entry(id: Self.mine, name: "kept.zip", versionId: Self.theirs, size: 1, mime: nil, keptAt: "2026-12-01T00:00:00Z", workspaceId: workspace,
-                                              folderId: nil, groupId: group)
-                    let file = Offline.file(for: entry)
-                    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try FileManager.default.copyItem(at: ArchiveSessionsTests.fixtures.appendingPathComponent("aes.zip"), to: file)
-                    Offline.write([entry])
-                    let archive = try await OpenArchive.openKept(file, workspace: workspace, node: entry.id, family: group)
+                    let entry = try await keptZip(kit, phone, sealed: sealed)
+                    let archive = try await OpenArchive.openKept(entry)
                     // The same copy opened from its row, as its family's, before a removal only another process knows of.
-                    let row = try await OpenArchive.openKept(file)
+                    let row = try await OpenArchive.open(kept: try #require(try Offline.keptFile(entry)).0, watchdog: .seconds(30))
                     try row.mark(workspace, node: entry.id, family: true, kept: ArchiveSessions.hold(group, workspace))
                     #expect(archive.serves && row.serves && ArchiveSessions.keptMayLeave(entry))
                     ArchiveSessions.closeFamily([workspace], nodes: [entry.id])
                     #expect(archive.serves, "a refusal closed a kept copy")
-                    let again = try await OpenArchive.openKept(file)
+                    let again = try await OpenArchive.open(kept: try #require(try Offline.keptFile(entry)).0, watchdog: .seconds(30))
                     try again.mark(workspace, node: entry.id, family: true, kept: ArchiveSessions.hold(group, workspace))
                     try removeElsewhere(kit, folder: folder ? workspace : nil)
                     #expect(!archive.serves, "it read on from a file that is gone")
@@ -627,23 +991,18 @@ extension OnFakeDrive {
          * A zip opened once the removal is noted and before its file is deleted is refused (its handle would read
          * on after), from its record and from its row; and none is opened while another process holds the lists.
          */
-        @Test(arguments: [false, true]) func aZipOpenedWhileItsRemovalIsPendingIsRefused(folder: Bool) async throws {
+        @Test(arguments: [false, true], [false, true]) func aZipOpenedWhileItsRemovalIsPendingIsRefused(folder: Bool, sealed: Bool) async throws {
             let kit = try kit()
-            try await on(kit) { _ in
+            try await on(kit) { phone in
                 let (group, workspace) = (kit.family.groupId, kit.family.workspaceId)
-                let entry = Offline.Entry(id: Self.mine, name: "kept.zip", versionId: Self.theirs, size: 1, mime: nil, keptAt: "2026-12-01T00:00:00Z", workspaceId: workspace,
-                                          folderId: nil, groupId: group)
-                let file = Offline.file(for: entry)
-                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try FileManager.default.copyItem(at: ArchiveSessionsTests.fixtures.appendingPathComponent("aes.zip"), to: file)
-                Offline.write([entry])
+                let entry = try await keptZip(kit, phone, sealed: sealed)
                 try await locked {
-                    await #expect(throws: ArchiveFailure.self) { _ = try await OpenArchive.openKept(file, workspace: workspace, node: entry.id, family: group) }
+                    await #expect(throws: ArchiveFailure.self) { _ = try await OpenArchive.openKept(entry) }
                 }
                 try Offline.begin(group, folder: folder ? workspace : nil, for: try #require(Auth.testSession))
-                #expect(FileManager.default.fileExists(atPath: file.path))
-                await #expect(throws: ArchiveFailure.self) { _ = try await OpenArchive.openKept(file, workspace: workspace, node: entry.id, family: group) }
-                #expect(throws: Offline.KeepEnded.self) { _ = try ArchiveSessions.keptCopy(file, family: group, workspace: workspace) }
+                #expect(Offline.isHere(entry))
+                await #expect(throws: ArchiveFailure.self) { _ = try await OpenArchive.openKept(entry) }
+                #expect(throws: Offline.KeepEnded.self) { _ = try Offline.keptFile(entry) }
                 #expect(!ArchiveSessions.keptMayLeave(entry))
             }
         }
@@ -651,23 +1010,27 @@ extension OnFakeDrive {
         // MARK: Photos
 
         /* A family's photo with a place in it, kept on the phone as the family's, and its row. */
-        private func keptPhoto(_ kit: Kit, _ body: @escaping (FamilyFixture.Phone, Opened) async throws -> Void) async throws {
+        private func keptPhoto(_ kit: Kit, sealed isSealed: Bool, _ body: @escaping (FamilyFixture.Phone, Opened) async throws -> Void) async throws {
             let camera = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
                 .appendingPathComponent("../../../../../../../e2e/fixtures/images/edit/details/camera.jpg").standardizedFileURL
             let photo = try sealed("camera.jpg", try Data(contentsOf: camera), in: kit.family, server: kit.server)
             kit.server.put(photo)
             try await on(kit) { phone in
-                try await keep(photo.id, kit, phone)
                 let row = try #require(await phone.vault.item(photo.ref))
-                try #require(Offline.localCopy(of: row, family: kit.family.groupId) != nil)
+                if isSealed { try await keep(photo.id, kit, phone) } else {
+                    // As an earlier version kept it.
+                    try Offline.keepEarly(Offline.early(row, family: kit.family.groupId), try Data(contentsOf: camera))
+                }
+                try #require(Offline.isSealed(row, family: kit.family.groupId) == isSealed)
+                try #require((Offline.localCopy(of: row, family: kit.family.groupId) == nil) == isSealed)
                 try await ArchiveSessions.$account.withValue(UUID().uuidString) { try await body(phone, row) }
             }
         }
 
         /* With no server at all. Fails if a family's photo is only ever read from the store. */
-        @Test func aKeptFamilyPhotosDetailsAreReadOffline() async throws {
+        @Test(arguments: [false, true]) func aKeptFamilyPhotosDetailsAreReadOffline(sealed: Bool) async throws {
             let kit = try kit()
-            try await keptPhoto(kit) { phone, row in
+            try await keptPhoto(kit, sealed: sealed) { phone, row in
                 FamilyServer.current = nil
                 defer { FamilyServer.current = kit.server }
                 let hold = try await PhotoHold(row, vault: phone.vault)
@@ -682,9 +1045,9 @@ extension OnFakeDrive {
          * on), once it is read and before it is shown, and while it is shown: found by another process, which tells this
          * one's screens nothing, and then by this one, which does. Fails if the details outlive the copy they came from.
          */
-        @Test(arguments: [false, true]) func aKeptFamilyPhotosDetailsGoWithTheFamilyOrItsFolder(folder: Bool) async throws {
+        @Test(arguments: [false, true], [false, true]) func aKeptFamilyPhotosDetailsGoWithTheFamilyOrItsFolder(folder: Bool, sealed: Bool) async throws {
             let kit = try kit()
-            try await keptPhoto(kit) { phone, row in
+            try await keptPhoto(kit, sealed: sealed) { phone, row in
                 let gone = FamilyFailure(message: FamilyWords.openAgain)
                 let reading = try await PhotoHold(row, vault: phone.vault)
                 let shown = try await PhotoHold(row, vault: phone.vault)
@@ -843,7 +1206,7 @@ extension OnFakeDrive {
                 #expect(kit.files == ["Beach.jpg", "Letter.txt"], "deleted without the lock")
                 #expect(Offline.entries().isEmpty && Offline.families().going.count == 1)
                 #expect(throws: Offline.KeepLater.self) {
-                    _ = try Offline.stage(Offline.KeptID(id: kit.family.photo.id, workspaceId: kit.family.workspaceId, family: kit.family.groupId),
+                    try Offline.stillKept(Offline.KeptID(id: kit.family.photo.id, workspaceId: kit.family.workspaceId, family: kit.family.groupId),
                                           mark: Offline.mark(family: kit.family.groupId, workspace: kit.family.workspaceId), for: session)
                 }
                 kit.server.rostersFail = true
@@ -852,13 +1215,13 @@ extension OnFakeDrive {
             }
         }
 
-        /* A file that can't be deleted keeps its record, so plaintext is never on the phone with nothing that names it. */
+        /* A file that can't be deleted keeps its record, so it is never on the phone with nothing that names it. */
         @Test func aCopyThatCouldntBeDeletedIsStillListed() async throws {
             let kit = try kit()
             try await on(kit) { phone in
                 try await keep(kit.family.photo.id, kit, phone)
                 let entry = try #require(Offline.entries().first)
-                let version = Offline.file(for: entry).deletingLastPathComponent().path
+                let version = KeptStore(userId: "").folder(try #require(KeptPlace(entry))).path
                 try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: version)
                 Offline.forget(entry.keptID)
                 #expect(Offline.entries() == [entry], "its bytes are there and nothing names them")
@@ -893,7 +1256,7 @@ extension OnFakeDrive {
         }
 
         /*
-         * What is being decrypted sits in the family's own folder, so a removal takes it wherever it was stopped, and
+         * What has come down so far sits in the family's own folder, so a removal takes it wherever it was stopped, and
          * none is begun under the old mark after one. Fails if it is staged outside what a removal deletes.
          */
         @Test(arguments: [false, true]) func anUnfinishedCopyGoesWithTheFamilyOrItsFolder(folder: Bool) async throws {
@@ -902,12 +1265,15 @@ extension OnFakeDrive {
                 let at = Offline.KeptID(id: kit.family.photo.id, workspaceId: kit.family.workspaceId, family: kit.family.groupId)
                 let mark = Offline.mark(family: kit.family.groupId, workspace: kit.family.workspaceId)
                 let session = try #require(Auth.testSession)
-                let staged = try Offline.stage(at, mark: mark, for: session)
+                try Offline.stillKept(at, mark: mark, for: session)
+                let item = try #require(await phone.vault.item(kit.family.photo.ref))
+                let content = try await phone.vault.openVersion(item).content
+                let staged = try KeptStore(userId: session.userId).partial(try #require(KeptPlace(item, family: kit.family.groupId)), content)
                 try Data("half of it".utf8).write(to: staged)
                 #expect(kit.files.count == 1)
                 try removeElsewhere(kit, folder: folder ? kit.family.workspaceId : nil)
                 #expect(kit.files.isEmpty && !FileManager.default.fileExists(atPath: staged.path))
-                #expect(throws: Offline.KeepEnded.self) { _ = try Offline.stage(at, mark: mark, for: session) }
+                #expect(throws: Offline.KeepEnded.self) { try Offline.stillKept(at, mark: mark, for: session) }
                 // The queue's own folder never holds any of it.
                 let (keep, directory) = try await fetched(kit.family.photo.id, kit, phone)
                 try Data("not a chunk".utf8).write(to: directory.appendingPathComponent("chunk-0"))
@@ -933,9 +1299,8 @@ extension OnFakeDrive {
                            metadata: NodeMetadata(name: "other.txt", mime: nil, size: 3, modified: nil, attributes: [:]), nodeKey: nil)
                 }
                 for (node, version, workspace) in [(id, Self.mine, Self.mine), (Self.mine, id, Self.mine), (Self.mine, Self.mine, id)] {
-                    #expect(Offline.file(for: item(node, version, workspace), family: Self.theirs) == nil)
+                    #expect(KeptPlace(item(node, version, workspace), family: Self.theirs) == nil && KeptPlace(item(node, version, workspace), family: nil) == nil)
                 }
-                #expect(Offline.file(for: item(Self.mine, id, Self.mine)) == nil && Offline.file(for: item(id, Self.mine, Self.mine)) == nil)
                 let entry = Offline.Entry(id: id, name: "other.txt", versionId: id, size: 3, mime: nil, keptAt: "2026-12-03T00:00:00Z", workspaceId: id, groupId: id)
                 #expect(!Offline.file(for: entry).pathComponents.contains("..") && !FileManager.default.fileExists(atPath: Offline.file(for: entry).path))
                 Offline.write([entry])
@@ -959,14 +1324,14 @@ extension OnFakeDrive {
                 let (familys, shares) = (Offline.KeptID(photo, family: kit.family.groupId), Offline.KeptID(photo, family: nil))
                 #expect(!Offline.isKept(shares) && !Offline.isFolderKept(Offline.KeptID(docs, family: nil)))
                 Offline.rememberFolder(docs)
-                Offline.remember(photo, folder: docs.id)
+                try Offline.listEarly(photo, folder: docs.id)
                 #expect(Offline.keptFolders().count == 2)
                 #expect(Offline.keptBy(familys) == nil && Offline.keptBy(shares)?.groupId == nil)
                 Offline.forgetFolder(Offline.KeptID(docs, family: nil))
                 #expect(Offline.isFolderKept(docsID(kit)) && Offline.isKept(familys) && !Offline.isKept(shares))
                 #expect(kit.files == ["Beach.jpg", "Letter.txt"])
                 Offline.rememberFolder(docs)
-                Offline.remember(photo)
+                try Offline.listEarly(photo)
                 kit.server.notMember = true
                 #expect(await phone.sync.sync(kit.family.summary) == .wiped)
                 #expect(Offline.allFolders().allSatisfy { $0.groupId == nil } && Offline.allEntries().allSatisfy { $0.groupId == nil })

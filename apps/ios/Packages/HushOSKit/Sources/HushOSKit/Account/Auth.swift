@@ -255,6 +255,7 @@ public enum Auth {
     static func finishHalf(origin: String, email: String, attemptToken: String, request: String, exportKey: Data, by: SignInBy,
                            advertised: Bool, linkHost: String?, asksDevice: Bool) async throws -> Met {
         // The device key's proof, only for the account it was made for: the same device comes back.
+        await DeviceRegistrations.shared.settled(SharedKeychain.session)
         let identity = SharedKeychain.deviceIdentity
         let proof = deviceProof(identity: identity, email: email, attemptToken: attemptToken)
         // The methods this phone can answer with, named only to a server that said it reads them. A rolling update can
@@ -391,9 +392,11 @@ public enum Auth {
         }
         // After the claim above, which wipes another account's state: this is the new session's.
         if let advertised { adverts.remember(advertised, for: origin) }
-        // A device the proof did not bring back describes itself and gets a key; a failure waits for the next launch.
+        // A device the proof did not bring back describes itself and gets a key; a failure waits for the next launch. The
+        // drive opens meanwhile, but for an extension, which may be gone the moment its sign-in is done.
         if let device = SessionDevice(json: device) {
-            try? await registerDevice(if: device, as: session, email: user.email.isEmpty ? email : user.email, made: made)
+            let registering = await beginRegistering(device, as: session, email: user.email.isEmpty ? email : user.email, made: made)
+            if Bundle.main.bundleURL.pathExtension == "appex" { _ = await registering.result }
         }
         return user
     }
@@ -412,18 +415,19 @@ public enum Auth {
      * A sign-in claims the phone and stores its session (`store`) in one step under `SessionLock`: before a wipe's last look,
      * or after the wipe. Another account's data goes before this one's session exists, and that account's session first, so
      * nothing still at work for it (a rollback mark, in this process or an extension) writes after the wipe. `waits`: an
-     * extension (the Files sheet) that can't have the lock, or the last account's data gone, stores nothing (`SessionBusy`). The app goes on without it: its
-     * sign-ins wait for its own wipes (`AppModel.wiping`), and the extension's part of one (`AccountWipe.finishOwed`) is over
-     * long before the wait is. `by`: asked first, under the lock; a no stores nothing. `deleteAccount`: whether the last
-     * account's session and keys are gone. While the keychain keeps one, nobody signs in over it (`SessionBusy`), as the claim
-     * would take away the mark that says its wipe is owed, and that session would open again.
+     * extension (the Files sheet) that can't have the lock, or the last account's data gone, stores nothing (`SessionBusy`).
+     * The app goes on without it: its sign-ins wait for its own wipes (`AppModel.wiping`), and the extension's part of one
+     * (`AccountWipe.finishOwed`) is over long before the wait is. Neither signs in while what the last account kept is there
+     * and couldn't be marked as owed (`AccountStore.claim`). `by`: asked first, under the lock; a no stores nothing.
+     * `deleteAccount`: whether the last account's session and keys are gone. While the keychain keeps one, nobody signs in over
+     * it (`SessionBusy`), as the claim would take away the mark that says its wipe is owed, and that session would open again.
      */
     static func land(_ owner: AccountOwner, in phone: AccountStore = .shared, by: SignInBy, waits: Bool = Bundle.main.bundleURL.pathExtension == "appex",
                      patience: Duration = .seconds(15), deleteAccount: () -> Bool = { SharedKeychain.deleteAccount() },
                      store: () throws -> Void) async throws {
         func step() throws {
             try by.require()
-            if phone.wouldWipe(owner), !deleteAccount() { throw SessionBusy() }
+            if try phone.wouldWipe(owner), !deleteAccount() { throw SessionBusy() }
             try phone.claim(owner, whole: waits)
             // The session this one replaces (a re-sign-in after Change password or Rotate account key included) is closed first.
             SessionChange.closeLastSession()
@@ -464,7 +468,16 @@ public enum Auth {
      * the phone has. Without one, a new key.
      */
     /* `session`: the one the server said `device` of. It is described, and its key kept, under that session and no other. */
-    public static func registerDevice(if device: SessionDevice, as session: SharedKeychain.Session, email: String, made: DeviceSigningKey? = nil) async throws {
+    public static func registerDevice(if device: SessionDevice, as session: SharedKeychain.Session, email: String) async throws {
+        try await beginRegistering(device, as: session, email: email).value
+    }
+
+    /* The same, on its way when this returns: the only one out for its session (`DeviceRegistrations`). */
+    private static func beginRegistering(_ device: SessionDevice, as session: SharedKeychain.Session, email: String, made: DeviceSigningKey? = nil) async -> Task<Void, Error> {
+        await DeviceRegistrations.shared.begin(session.tag) { try await describe(device, as: session, email: email, made: made) }
+    }
+
+    private static func describe(_ device: SessionDevice, as session: SharedKeychain.Session, email: String, made: DeviceSigningKey?) async throws {
         #if os(macOS)
         // Described without a key: a device with one is offered as the one to approve a sign-in on, and the Mac app has
         // nowhere to answer that yet. The server knows no kind for a Mac either (web, ios, android); its name says it.

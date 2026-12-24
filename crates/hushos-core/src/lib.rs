@@ -33,14 +33,17 @@ pub use account::signup::*;
 pub use account::two_step::*;
 pub use account::typed_password::*;
 pub use drive::add_files::*;
+pub use drive::add_links::*;
 pub use drive::backup_photo::*;
 pub use drive::backup_record::*;
+pub use drive::backup_run::*;
 pub use drive::batch::*;
 pub use drive::colour::*;
 pub use drive::content_root::*;
 pub use drive::content_v4::*;
 pub use drive::device_copies::*;
 pub use drive::drive::*;
+pub use drive::free_name::*;
 pub use drive::history::*;
 pub use drive::kept::*;
 pub use drive::link_note::*;
@@ -48,6 +51,8 @@ pub use drive::links::*;
 pub use drive::look::*;
 pub use drive::made::*;
 pub use drive::photo::*;
+pub use drive::photo_index::*;
+pub use drive::photo_timeline::*;
 pub use drive::replaced::*;
 pub use drive::reports::*;
 pub use drive::reports_v3::*;
@@ -232,6 +237,11 @@ pub mod fuzzing {
         envelope: &[u8],
     ) -> Option<Vec<u8>> {
         crate::primitives::signatures::version_statement_as(form, statement, envelope)
+    }
+
+    /// What a photo index's bytes say, or none for one that is thrown away (photo_index.rs).
+    pub fn photo_index(body: &[u8]) -> Option<Value> {
+        crate::drive::photo_index::read_for_fuzzing(body)
     }
 
     /// A `photo` value whose body is these bytes, whatever they say (photo.rs).

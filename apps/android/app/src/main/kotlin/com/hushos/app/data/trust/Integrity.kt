@@ -1,5 +1,6 @@
 package com.hushos.app.data.trust
 
+import com.hushos.app.data.account.AccountPartUnopened
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.Unreachable
@@ -197,6 +198,23 @@ fun savedFromLinkOf(node: NodeView, trust: Trust?): Writer? {
     trust ?: return null
     val worst = worstOf(node, trust)
     return if (worst.integrity == Integrity.SAVED_FROM_LINK) worst.writer else null
+}
+
+/*
+ * Who made a file that a tool made from one sent through a link: this person or a contact they checked, by the content's
+ * writer. Its records say saved, as those of what it was made from do. Null where a mark speaks, and for one nobody checked
+ * (seenByOf).
+ */
+fun makerOf(node: NodeView, trust: Trust?): String? {
+    trust ?: return null
+    if (!unmarked(worstOf(node, trust).integrity)) return null
+    val verdict = versionVerdict(node, trust)
+    if (verdict != Integrity.VERIFIED && verdict != Integrity.SAVED_FROM_LINK) return null
+    return when (val writer = trust.writer(node.currentVersion?.signer?.id)) {
+        Writer.You -> "You"
+        is Writer.Contact -> writer.name
+        is Writer.Unknown -> null
+    }
 }
 
 /*
@@ -443,6 +461,8 @@ fun savedLineOf(node: NodeView, state: TrustState): String? = (state as? TrustSt
     runCatching { savedFromLinkOf(node, ready.trust) }.getOrNull()?.let(::savedFromLinkLine)
 }
 
+fun makerOf(node: NodeView, state: TrustState): String? = (state as? TrustState.Ready)?.let { runCatching { makerOf(node, it.trust) }.getOrNull() }
+
 /* Info's "Added by" under `state`: who added it, first seen and not verified; null until whom this person trusts loaded. */
 fun seenByOf(node: NodeView, state: TrustState): SeenBy? = (state as? TrustState.Ready)?.let { runCatching { seenByOf(node, it.trust) }.getOrNull() }
 
@@ -497,8 +517,12 @@ fun copyVersionSignature(seed: ByteArray, statement: VersionStatement, envelope:
     return versionCopySign(seed, prior.version, prior.fromLink, statement, envelope)
 }
 
-/* Thrown where a write must not go ahead without knowing whom this person trusts (a rotation, a copy). */
-class TrustUnavailable(cause: Throwable? = null) :
-    Refused("Nothing was changed", "HushOS couldn’t check who wrote it, so nothing was changed. It tries again later.") {
+/*
+ * Thrown where a write must not go ahead without knowing whom this person trusts (a rotation, a copy). `again`: it goes on by
+ * itself later, as a key change does; a rename is the person's to try again. A part of the account that doesn't open says so.
+ */
+class TrustUnavailable(cause: Throwable? = null, again: Boolean = false) :
+    Refused("Nothing was changed", (cause as? AccountPartUnopened)?.takeIf { it.lasting }?.message
+        ?: "HushOS couldn’t check who wrote it, so nothing was changed. ${if (again) "It tries" else "Try"} again later.") {
     init { cause?.let { initCause(it) } }
 }

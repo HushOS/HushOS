@@ -85,15 +85,21 @@ public struct OpenedVersion: Sendable {
  */
 public actor Vault {
     public nonisolated let api: DriveAPI
+    let thumbnailAddresses: ThumbnailAddresses
     let session: SharedKeychain.Session
-    private var accountKey: Data?
+    /* Its session is over and it holds nothing any more (`letGo`): what a call under way still files goes at once. */
+    private var emptied = false
+    private var accountKey: Data? { didSet { if emptied { accountKey = nil } } }
     /* What a waiting upload's file was found to say (`sealUpload`), by where the file is; dropped once it is sealed. */
-    var photosRead: [URL: PhotoSaid] = [:]
+    var photosRead: [URL: PhotoSaid] = [:] { didSet { if emptied { photosRead = [:] } } }
+    /* Files sent through a link whose sizes were proven, and those the server was asked to take in without saying what came of it, by object (Vault+TakingIn.swift). */
+    var sentProven: Set<String> = [] { didSet { if emptied { sentProven = [] } } }
+    var sentAsked: [String: TakenAsk] = [:] { didSet { if emptied { sentAsked = [:] } } }
     /* The workspace as the server last answered for it (or, out of reach at the start, as kept here): what writes and keys use. */
     var workspace: WorkspaceView? {
         didSet { nodeKeys.own = shownWorkspace?.workspaceId; opened.own = shownWorkspace?.workspaceId }
     }
-    private var workspaceKey: Data?
+    private var workspaceKey: Data? { didSet { if emptied { workspaceKey = nil } } }
     /*
      * The copy kept on this device, while the server hasn't answered for the workspace yet: for drawing the catalogue from
      * this device's copy and nothing else (`displayWorkspace`). Its grant may be older than the server's.
@@ -101,22 +107,22 @@ public actor Vault {
     var savedWorkspace: WorkspaceView? {
         didSet { nodeKeys.own = shownWorkspace?.workspaceId; opened.own = shownWorkspace?.workspaceId }
     }
-    private var savedWorkspaceKey: Data?
+    private var savedWorkspaceKey: Data? { didSet { if emptied { savedWorkspaceKey = nil } } }
     /* Moves on whenever the key the own drive's top folder opens under changes (`confirmed`). */
     var workspaceKeyChanges: UInt64 = 0
     /* The workspace the screens draw: the server's, or the copy kept here until the server answers. */
     var shownWorkspace: WorkspaceView? { workspace ?? savedWorkspace }
     /* By workspace and node (see NodeTable): a received share's key never answers for one of the account's own nodes. */
-    var nodeKeys = NodeTable<Data>()
+    var nodeKeys = NodeTable<Data>() { didSet { if emptied { nodeKeys = NodeTable() } } }
     var ownGrants = OwnGrants()
-    var opened = NodeTable<Opened>()
+    var opened = NodeTable<Opened>() { didSet { if emptied { opened = NodeTable() } } }
     /*
      * Nodes a rotation on this device re-keyed whose subtree it hasn't finished: the epoch the server
      * applied, and the key before it, which children the walk hasn't reached are still wrapped under.
      * Kept from the moment the server applies a batch until the rotation ends, so a retry (or a listing
      * meanwhile) opens what is left.
      */
-    var rotatedKeys = NodeTable<RotatedKey>()
+    var rotatedKeys = NodeTable<RotatedKey>() { didSet { if emptied { rotatedKeys = NodeTable() } } }
     /* Grants key changes listed that the ledger didn't hold, by id, with when this device first met each (Vault+Rotation). */
     var unknownGrants: [String: Date] = [:]
     var grantClock: @Sendable () -> Date = { Date() }
@@ -134,8 +140,10 @@ public actor Vault {
     /* Of those, the ones only a refill of a family folder's feed left out: off the screens, but no answer about what is kept of them. */
     var omittedRows = Set<NodeRef>()
     /* The identity in use, and the earlier ones (newest first) that shares sealed before a succession still need; see Vault+Identity. */
-    var identity: IdentityKeys?
-    var earlierIdentities: [IdentityKeys]?
+    var identity: IdentityKeys? { didSet { if emptied { identity = nil } } }
+    var earlierIdentities: [IdentityKeys]? { didSet { if emptied { earlierIdentities = nil } } }
+    /* What the last answer held of them that didn't open: the same again in the next one is there to stay. */
+    var unopenedIdentities: [IdentityEnvelope] = [] { didSet { if emptied { unopenedIdentities = [] } } }
     /* The envelope `identity` was opened from, as served: what a later serving is compared with (see signingSeed). */
     var identityEnvelope: IdentityEnvelope?
     /* When the identity in use was last compared with the one the server serves (see signingSeed). */
@@ -145,7 +153,7 @@ public actor Vault {
     /* Raised by `forgetIdentity`: an open that began before it neither caches nor returns what it opened. */
     var identityGeneration: UInt64 = 0
     /* The settings key, opened under the account key (see Settings). */
-    var settingsKey: Data?
+    var settingsKey: Data? { didSet { if emptied { settingsKey = nil } } }
     /* The envelope `settingsKey` came out of, as the server keeps it: kept beside the rollback marks. */
     var settingsKeyEnvelope: SettingsKeyEnvelope?
     /* The contact guard (ContactGuard.swift): the app group's for this session, or a test's own. */
@@ -153,7 +161,7 @@ public actor Vault {
     /* Tests: runs right after each guard commit, so a test can stop an act there as a crash would. */
     var afterGuardCommit: (@Sendable () throws -> Void)?
     /* The settings key the guard is sealed under, resolved at the start of each guard turn. */
-    var guardKey: MarksKey?
+    var guardKey: MarksKey? { didSet { if emptied { guardKey = nil } } }
     /* The family guard (FamilyGuard.swift): a test's own, else the app group's for this session. */
     var familyGuardOverride: FamilyGuardStore?
     /* Tests: runs right after each family guard write, so a test can stop there as a crash would. */
@@ -201,13 +209,13 @@ public actor Vault {
      */
     var upgradesWithoutRoom: [String: UInt64] = [:]
     /* Contacts looked up for display, by lowercased email, with when (`cachedLookup`). */
-    var lookedUp: [String: (contact: Contact, at: Date)] = [:]
+    var lookedUp: [String: (contact: Contact, at: Date)] = [:] { didSet { if emptied { lookedUp = [:] } } }
     /* People found changed this session (`accountChanges`), by lowercased id. */
-    var noticedChanges: [String: AccountChange] = [:]
+    var noticedChanges: [String: AccountChange] = [:] { didSet { if emptied { noticedChanges = [:] } } }
     /* The pins as the last settings read had them (see `knownPins`). */
-    var lastPins: [String: ContactPin] = [:]
+    var lastPins: [String: ContactPin] = [:] { didSet { if emptied { lastPins = [:] } } }
     /* Whose signatures this person can check, built from the identities and the verified pins (see Integrity); a load that fails is not kept. */
-    var trustedSigners: TrustedSigners?
+    var trustedSigners: TrustedSigners? { didSet { if emptied { trustedSigners = nil } } }
     /* Raised by `forgetSigners` (and so by `forgetIdentity`): a set built from what was forgotten meanwhile is not kept. */
     var signersGeneration: UInt64 = 0
     var parents: [String: String]
@@ -243,20 +251,20 @@ public actor Vault {
     /* Items set aside that a look here found nothing opens, at the change number each had then (Vault+Looks). */
     var shutHere: [NodeRef: UInt64] = [:]
     /* What this phone keeps of the backup record, as last read or written here (Vault+Backup). */
-    var backupHeld: BackupKept?
+    var backupHeld: BackupKept? { didSet { if emptied { backupHeld = nil } } }
     /* This device's id in the account, in place of the keychain's: a test's own. */
     var backupDeviceId: String?
     /* A yes is written right after the share it is for, so a look in between finds the share alone: the rest before the second. */
     var backupRest: Duration = .seconds(5)
     /* How long a walk rests when the server has had too many looks from this account (429). */
     var lookRest: Duration = .seconds(10)
-    var keptWalks: [String: KeptWalk] = [:]
+    var keptWalks: [String: KeptWalk] = [:] { didSet { if emptied { keptWalks = [:] } } }
     var keptRunning: Set<String> = []
     var keptLooks: KeptLooks { keptLooksStore ?? KeptLooks(session: copySession) }
     /* A test's own place for them. */
     var keptLooksStore: KeptLooks?
     /* What key changes replaced in family folders (Vault+Replaced): how far the passes are, and how often each item was put right here. */
-    var replacedWalks: [String: ReplacedWalk] = [:]
+    var replacedWalks: [String: ReplacedWalk] = [:] { didSet { if emptied { replacedWalks = [:] } } }
     var replacedTries: [NodeRef: Int] = [:]
     var replacedLooks: KeptLooks {
         var looks = keptLooks
@@ -294,7 +302,10 @@ public actor Vault {
     var lastRefusal: Error?
     /* The copy of a refused drive that the disk didn't let go of: tried again before the copy is read or written over. */
     private var refusedCopy: RefusedCopy?
-    private struct RefusedCopy { let workspaceId: String? }
+    /* `heard`: `Mirror.driveRefusals` as it was then. Moved since, another process took the copy, and what is there is a newer one. */
+    private struct RefusedCopy { let workspaceId: String?, heard: Int? }
+    /* `Mirror.driveRefusals` as the catalogue last read this device's copy: moved since, another process heard the drive refused. */
+    var refusalsRead: Int?
     /* Withdrawn since the catalogue was last ready: the next build that is owes the screens every row (`performBuild`). */
     var catalogueRedrawOwed = false
     /*
@@ -316,6 +327,8 @@ public actor Vault {
     var recentPicked: (ids: [String], all: Bool)?
     /* How many of those are picked: four times Recent's 60, as folders stand in for what they hold. A test picks fewer. */
     var recentPick = 4 * 60
+    /* The Trash was asked for from this device's copy (`trashFromDevice`): its rows open with the first ones. */
+    var trashWanted = false
     /*
      * The screens asked for a folder or Recent's rows since the last batch of rows opened (`want`): the next batch is what
      * they wait for, and opens on the performance cores, on the actor. Every other batch opens away from it, at utility
@@ -339,14 +352,16 @@ public actor Vault {
      * what another device trashed since. The Trash, which Empty Trash counts before the server deletes everything, waits for it.
      */
     var catalogueCaughtUp = false
+    /* Batches of the Trash the server was asked to empty, and how many of them the last pull that got to the end began after: what one took is in the catalogue until then (`catalogueTrash`). */
+    var emptyings = 0, emptyingsPulled = 0
     /* A feed session has rows out to open: lists may lack some of what it brought until it is done. */
     var catalogueOpening = false
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
     var rotationPartBytes = rotationRequestBytes
     /* Rows of the own drive that came and didn't open here: shown as such, and tried again when they or a key above changes. */
-    var catalogueClosed: [NodeRef: NodeView] = [:]
+    var catalogueClosed: [NodeRef: NodeView] = [:] { didSet { if emptied { catalogueClosed = [:] } } }
     /* The shared crate's feed for the own workspace (Vault+Catalogue `clientFeed`), and which workspace it is for. */
-    var feedClient: HushOSClient.Feed?
+    var feedClient: HushOSClient.Feed? { didSet { if emptied { feedClient = nil } } }
     var feedClientWorkspace: String?
     /* The crate's feed has built its tree: it answers for the own workspace from then on. */
     var feedHasTree = false
@@ -374,22 +389,26 @@ public actor Vault {
     var makingRoot: Task<WorkspaceView, Error>?
     /* The workspace being read, so callers that arrive meanwhile (the first list and the live sync at launch) share it. */
     var loadingWorkspace: Task<WorkspaceView, Error>?
+    /* What is kept made ready to be kept in (`startKept`), once for this vault. */
+    var keptStarted: Task<Void, Error>?
+    /* What an earlier HushOS kept readable is being sealed (`sealKept`). */
+    var sealingKept = false
     /* The server's read of the workspace while the copy kept here answers for the screens (`confirmWorkspace`). */
     var confirmingWorkspace: Task<Void, Never>?
 
     /* One settings read for the readers that only look (`settingsToLook`, Settings.swift), and what drops it. */
-    var settingsCopy: SettingsCopy?
+    var settingsCopy: SettingsCopy? { didSet { if emptied { settingsCopy = nil } } }
     var settingsWrites: UInt64 = 0
     /* The latest settings this vault read or saved, however long ago: what a read whose answer came after them goes on with. */
-    var latestSettings: Settings?
+    var latestSettings: Settings? { didSet { if emptied { latestSettings = nil } } }
     /* The clock the reuse window is measured on (tests move it). */
     var settingsNow: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     /* The clock a photo's owed record is given up by (tests move it). */
     var photoNow: @Sendable () -> Date = { Date() }
     /* Each received share's role by its root, by lowercased workspace, as last listed (`mountShares`). */
-    var shareRoles: [String: [String: String]] = [:]
+    var shareRoles: [String: [String: String]] = [:] { didSet { if emptied { shareRoles = [:] } } }
     /* The newest list of shares answered, taken in or being taken in, by its number (listShares). */
-    var sharesTaken: (number: Int, list: Task<[ShareMount], Error>)?
+    var sharesTaken: (number: Int, list: Task<[ShareMount], Error>)? { didSet { if emptied { sharesTaken = nil } } }
     /* GET /shares/mine on its way from the sharing listing, which the upgrade pass joins rather than asking again. */
     var sharedByMeRequest: Task<SharedByMeResponse, Error>?
 
@@ -401,8 +420,22 @@ public actor Vault {
     public nonisolated let areaLedger = AreaLedger()
     /* Every family folder route 25 named this session, lowercased: refused by the personal key path whatever the ledger holds. */
     var familyWorkspaces: Set<String> = []
-    /* Each family folder's index for search and Recent (Vault+FamilyIndex), by lowercased workspace: in memory, for the session. */
-    var areaIndexes: [String: AreaIndex] = [:]
+    /* Each family folder's index for search and Recent (Vault+FamilyIndex), by lowercased workspace: for the session; its rows are in the mirror. */
+    var areaIndexes: [String: AreaIndex] = [:] { didSet { if emptied { areaIndexes = [:] } } }
+    /* Family folders let go of whose sealed rows the mirror couldn't delete yet (`rowsGone`). */
+    var rowsOwed: Set<String> = []
+    /* Family folders refused whose count and mark the mirror couldn't move yet (`refusalsKept`): their sealed rows stay. */
+    var refusalsOwed: Set<String> = []
+    /* A pull of a family folder's feed under way, by workspace, with who waits for its turn. */
+    var areaTurns: [String: [CheckedContinuation<Void, Never>]] = [:]
+    /* The family folders' mirror where this phone has none on its disk. */
+    var areaMemory: Mirror?
+    /* Opens the mirror's file, whether or not it opened as this vault was made; nil where the phone has no place for one. */
+    var mirrorOnDisk: (@Sendable () -> Mirror?)?
+    /* Each family's last check that ended accepted (`familyChecked`), and what one under way began with (`familyChecking`). */
+    var familyChecks: [String: AcceptedCheck] = [:]
+    var checksBegun: [String: [String: Int]] = [:]
+    var familyCheckCount: UInt64 = 0
     /* Things kept from a family folder that its feed didn't name, asked about by themselves and still there (FamilyKeeps.swift). */
     var keptAsked: Set<NodeRef> = []
     /* Tests: runs after a listing page arrives, before it is opened (a forget landing there). */
@@ -428,6 +461,7 @@ public actor Vault {
     public init(api: DriveAPI, session: SharedKeychain.Session, account: CopyEpoch = .process, copies: CopySession? = nil) {
         self.api = api
         self.session = session
+        thumbnailAddresses = ThumbnailAddresses { try await api.thumbnails(workspaceId: $0, versionIds: $1) }
         copySession = copies ?? TemporaryCopies.session(account)
         serial = Self.made.next()
         defer { api.writeGate.set { [weak self] workspaceId in try await self?.finalGate(workspaceId) } }
@@ -439,7 +473,10 @@ public actor Vault {
         indexRead = index?.version()
         parents = index?.read() ?? [:]
         // Of a session no longer stored it writes nothing: its wipe may have been before the mirror was opened.
-        mirror = container.flatMap { Mirror(url: $0.appendingPathComponent("mirror.sqlite"), stands: { SharedKeychain.session == session }) }
+        if let file = container?.appendingPathComponent("mirror.sqlite") {
+            let open: @Sendable () -> Mirror? = { Mirror(url: file, stands: { SharedKeychain.session == session }) }
+            (mirrorOnDisk, mirror) = (open, open())
+        }
     }
 
     #if DEBUG
@@ -475,13 +512,26 @@ public actor Vault {
         func next() -> UInt64 { lock.withLock { value &+= 1; return value } }
     }
 
-    /* Sign-out, deletion, a removed device: the session's vault (and the keys it holds) is let go. */
+    /* Sign-out, deletion, a removed device: the session's vault is closed, and the keys it holds go. */
     public static func forgetCurrent() { current.forget() }
 
     static let current = Current()
 
     /* The vault of `session` in this process (`fromKeychain`'s), for a caller that already admitted the session. */
     public static func shared(for session: SharedKeychain.Session) -> Vault { current.vault(for: session) }
+
+    /*
+     * A Files location lets go of its family, whose `vault` is this process's shared one. Its session over (`signedIn`: the one
+     * open now), the vault closes and its families' sync goes; a location taken away under a session that stands leaves both to the
+     * locations that go on.
+     */
+    public static func letGo(ofShared vault: Vault, signedIn: SharedKeychain.Session?) { letGo(ofShared: vault, signedIn: signedIn, current: current) }
+
+    static func letGo(ofShared vault: Vault, signedIn: SharedKeychain.Session?, current: Current) {
+        guard signedIn != vault.session || !vault.copySession.stands else { return }
+        FamilySync.forget(vault)
+        current.forget(vault)
+    }
 
     final class Current: @unchecked Sendable {
         private let lock = NSLock()
@@ -502,14 +552,28 @@ public actor Vault {
         func vault(for session: SharedKeychain.Session, copies: CopySession? = nil) -> Vault {
             lock.withLock {
                 // A vault whose session ended (a sign-out or sign-in since) is never handed out again, whatever it holds.
-                if let held, held.session == session, held.copySession.stands { return held }
+                if let held, held.session == session, held.copySession.stands, !held.isOver { return held }
+                held?.close()
                 let made = Vault(api: DriveAPI(session: session), session: session, copies: copies)
                 held = made
                 return made
             }
         }
 
-        func forget() { lock.withLock { held = nil } }
+        func forget() {
+            lock.withLock {
+                held?.close()
+                held = nil
+            }
+        }
+
+        /* Closes `ended`, and lets go of it if it is still the one held: by now that may be the next session's. */
+        func forget(_ ended: Vault) {
+            lock.withLock {
+                if held === ended { held = nil }
+                ended.close()
+            }
+        }
     }
 
     private func seen(_ id: String, in parent: String) {
@@ -592,14 +656,39 @@ public actor Vault {
     }
 
     func unlockAccount() throws -> Data {
+        // Over, the device's bundle may be the next person's.
+        try standing()
         if let accountKey { return accountKey }
         guard let device = try SharedKeychain.device?.open() else { throw DriveAPIError.notAuthenticated(session: api.session.tag) }
         let key = try deviceRestore(bundle: device.bundle, deviceKey: device.key)
+        try standing()
         accountKey = key
         return key
     }
 
+    /*
+     * What the end of the session leaves in memory (`close`): nothing. The keys that are this account's own are overwritten
+     * (`Data.wipe`), the rest let go of.
+     */
+    func letGo() {
+        accountKey?.wipe()
+        workspaceKey?.wipe()
+        savedWorkspaceKey?.wipe()
+        settingsKey?.wipe()
+        nodeKeys.wipe()
+        emptied = true
+        (accountKey, workspaceKey, savedWorkspaceKey, settingsKey, guardKey) = (nil, nil, nil, nil, nil)
+        (nodeKeys, opened, rotatedKeys) = (NodeTable(), NodeTable(), NodeTable())
+        (identity, earlierIdentities, identityEnvelope, openingIdentity) = (nil, nil, nil, nil)
+        (workspace, savedWorkspace, settingsCopy, latestSettings) = (nil, nil, nil, nil)
+        (lookedUp, lastPins, trustedSigners, noticedChanges) = ([:], [:], nil, [:])
+        (feedClient, catalogueClosed, areaIndexes) = (nil, [:], [:])
+        (photosRead, keptWalks, replacedWalks, backupHeld) = ([:], [:], [:], nil)
+        (sentProven, sentAsked, shareRoles, sharesTaken, unopenedIdentities) = ([], [:], [:], nil, [])
+    }
+
     public func loadWorkspace() async throws -> WorkspaceView {
+        try standing()
         if let workspace { return workspace }
         // One read at a time: a caller arriving while it is under way (at launch, the first list and the live sync) waits
         // for it rather than fetching, opening and caching the workspace a second time.
@@ -618,30 +707,16 @@ public actor Vault {
         let refusals = driveRefusals
         // A copy still to go from an earlier refusal goes first: left for later, it would take what is saved here with it.
         _ = refusedCopyGone()
-        // As many refusals as every process heard before this was asked (`Mirror.putWorkspace`): Finder may hear one meanwhile.
+        // As many refusals as every process heard before this was asked (`Mirror.putDriveDocument`): Finder may hear one meanwhile.
         let asked = mirror?.driveRefusals
+        let grant: GrantView
         do {
-            view = try await api.workspace()
-        } catch let error where Self.ends(error) {
-            // Refused, or the session ended: what was drawn from the copy kept here goes, wherever the read came from (the
-            // screens' confirmation, a sync, a write); refused, the copy itself too, also where nothing was drawn from it.
-            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: error) } else { letGoOfRefused(nil, because: error) }
-            throw error
+            (view, grant) = try await askWorkspace()
         } catch DriveAPIError.transport(let message) {
             // Out of reach: the copy kept here answers for reading, as it did before, but isn't taken for the server's. Asked
             // again at the next read and sync (`confirmWorkspace`); writes wait for the server's (`catchUpBeforeWriting`).
             if let shown = savedWorkspace ?? savedCopy() { return shown }
             throw DriveAPIError.transport(message)
-        }
-        // An answer that lands after this account's session ended (signed out here, or suspended by a 401 anywhere) is nobody's.
-        if let ended = sessionEnded() {
-            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: ended) }
-            throw ended
-        }
-        guard let grant = view.grant else {
-            let refused = DriveAPIError.notFound(DriveAPIError.unloaded)
-            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: refused) } else { letGoOfRefused(nil, because: refused) }
-            throw refused
         }
         // Opened before anything is kept: a grant that doesn't open never replaces the copy that does.
         let opened = try workspaceOpen(userId: session.userId, accountKey: try unlockAccount(), grant: grant.grant)
@@ -662,12 +737,37 @@ public actor Vault {
     }
 
     /*
+     * The server's workspace, asked now. Refused, or the session ended: what was drawn from the copy kept here goes, wherever
+     * the read came from (the screens' confirmation, a sync, a write, Files); refused, the copy itself too, also where nothing
+     * was drawn from it.
+     */
+    func askWorkspace() async throws -> (view: WorkspaceView, grant: GrantView) {
+        let view: WorkspaceView
+        do { view = try await api.workspace() } catch let error where Self.ends(error) {
+            try standing()
+            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: error) } else { letGoOfRefused(nil, because: error) }
+            throw error
+        }
+        // An answer that lands after this account's session ended (signed out here, or suspended by a 401 anywhere) is nobody's.
+        if let ended = sessionEnded() {
+            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: ended) }
+            throw ended
+        }
+        guard let grant = view.grant else {
+            let refused = DriveAPIError.notFound(DriveAPIError.unloaded)
+            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: refused) } else { letGoOfRefused(nil, because: refused) }
+            throw refused
+        }
+        return (view, grant)
+    }
+
+    /*
      * Kept for the next start, only while this account's session stands and the drive wasn't refused since `asked`, here and in
      * every other process, and not beside a refused copy the disk still holds.
      */
     private func keepWorkspace(_ view: WorkspaceView, as key: String, asked: Int?) {
         guard refusedCopy == nil, let data = try? JSONEncoder().encode(view) else { return }
-        try? mirror?.putWorkspace(key, data, gate: copyGate(familyWorkspace: nil), asked: asked)
+        try? mirror?.putDriveDocument(key, data, gate: copyGate(familyWorkspace: nil), asked: asked)
     }
 
     /*
@@ -677,6 +777,7 @@ public actor Vault {
      * `loadWorkspace`, the server's. Never under a suspended session.
      */
     func displayWorkspace() async throws -> WorkspaceView {
+        try standing()
         if let workspace { return workspace }
         if let shown = savedWorkspace ?? savedCopy() {
             _ = confirmWorkspace()
@@ -694,11 +795,16 @@ public actor Vault {
      * Files kept offline are not of this copy, and go by their own rules (Offline).
      */
     func letGoOfRefused(_ workspaceId: String?, because error: Error) {
-        guard Self.failure(error) == .refused else { return }
+        guard !isOver, Self.failure(error) == .refused else { return }
+        refusedCopy = RefusedCopy(workspaceId: workspaceId, heard: mirror?.driveRefusals)
+        _ = refusedCopyGone()
+        letGoOfOpened(workspaceId, because: error)
+    }
+
+    /* The refused drive out of this vault: its workspace and key, and the tree. */
+    private func letGoOfOpened(_ workspaceId: String?, because error: Error) {
         driveRefusals &+= 1
         lastRefusal = error
-        refusedCopy = RefusedCopy(workspaceId: workspaceId)
-        _ = refusedCopyGone()
         func of(_ other: String?) -> Bool { workspaceId == nil || other?.lowercased() == workspaceId?.lowercased() }
         if of(savedWorkspace?.workspaceId) { (savedWorkspace, savedWorkspaceKey) = (nil, nil) }
         if of(workspace?.workspaceId) { (workspace, workspaceKey) = (nil, nil) }
@@ -708,13 +814,36 @@ public actor Vault {
         }
     }
 
+    /*
+     * Another process (Finder's or Files' extension) heard the drive refused, and took the copy, since the catalogue here was
+     * read from it: what is open here goes too, before it answers once more. Whether it did. A count that can't be read says
+     * nothing.
+     */
+    func refusedElsewhere() -> Bool {
+        guard let read = refusalsRead, let now = mirror?.driveRefusals, now != read else { return false }
+        refusalsRead = now
+        // A session under way ends as one that broke off, not as refused itself: that would take away what was fetched since.
+        letGoOfOpened(nil, because: DriveAPIError.transport("HushOS is catching up with a change. Try again."))
+        stopCatalogue(because: DriveAPIError.notFound(DriveAPIError.unloaded))
+        return true
+    }
+
     /* Whether nothing is left on disk of a drive the server refused, tried again here when the disk was busy. */
     func refusedCopyGone() -> Bool {
-        guard let refused = refusedCopy, let mirror else { return true }
-        guard copySession.whileOpen({ mirror.forgetDrive(refused.workspaceId, document: "workspace:\(session.userId)") }) != false else { return false }
+        guard let mirror else { return true }
+        let key = "workspace:\(session.userId)"
+        guard let refused = refusedCopy else { return true }
+        if let heard = refused.heard, let now = mirror.driveRefusals, now != heard {
+            // Gone already.
+        } else if copySession.whileOpen({ mirror.forgetDrive(refused.workspaceId, document: key) }) == false { return false }
+        // Its own, heard here already.
+        if refusalsRead != nil { refusalsRead = mirror.driveRefusals }
         refusedCopy = nil
         return true
     }
+
+    /* The workspace this vault holds, or the copy kept here, with nothing asked of the server; nil without either, and once the copy was withdrawn. */
+    func workspaceFromDevice() -> WorkspaceView? { catalogueWithdrawalTold ? nil : workspace ?? savedWorkspace ?? savedCopy() }
 
     /* The copy kept here, opened for reading (`savedWorkspace`); nil without one, under a suspended session, or when it doesn't open. */
     private func savedCopy() -> WorkspaceView? {
@@ -730,7 +859,7 @@ public actor Vault {
 
     /* The top folder's id for the screens, from `displayWorkspace`. */
     public func displayRootId() async throws -> String {
-        guard let root = try await displayWorkspace().root else { throw DriveAPIError.notFound("This drive has no root yet.") }
+        guard let root = try await displayWorkspace().root else { throw notThere("This drive has no root yet.") }
         return root.id
     }
 
@@ -813,7 +942,7 @@ public actor Vault {
     }
 
     public func rootId() async throws -> String {
-        guard let root = try await loadWorkspace().root else { throw DriveAPIError.notFound("This drive has no root yet.") }
+        guard let root = try await loadWorkspace().root else { throw notThere("This drive has no root yet.") }
         return root.id
     }
 
@@ -843,6 +972,7 @@ public actor Vault {
      */
     func identityKeys() async throws -> IdentityKeys {
         while true {
+            try standing()
             if let identity { return identity }
             let generation = identityGeneration
             let task: Task<IdentityKeys, Error>
@@ -871,6 +1001,7 @@ public actor Vault {
         identity = nil
         identityEnvelope = nil
         earlierIdentities = nil
+        unopenedIdentities = []
         forgetSigners()
     }
 
@@ -923,8 +1054,8 @@ public actor Vault {
     /* Tests: the account key, without this device's keychain. */
     func adopt(accountKey key: Data) { accountKey = key }
 
-    /* Tests: an identity already opened, without the account key from this device's keychain. */
-    func adopt(identity keys: IdentityKeys, earlier: [IdentityKeys] = [], envelope: IdentityEnvelope? = nil) {
+    /* Tests: an identity already opened, without the account key from this device's keychain. `earlier` nil: asked of the server. */
+    func adopt(identity keys: IdentityKeys, earlier: [IdentityKeys]? = [], envelope: IdentityEnvelope? = nil) {
         identity = keys
         identityEnvelope = envelope
         identityCheckedAt = Date()
@@ -970,7 +1101,7 @@ public actor Vault {
             // The saved copy's key only while it draws the catalogue: once the server answered, its key alone.
             guard let key = workspace == nil ? savedWorkspaceKey : workspaceKey,
                   node.workspaceId.lowercased() == shownWorkspace?.workspaceId.lowercased() else {
-                throw DriveAPIError.server(500, "Workspace not opened")
+                throw notOpened("Workspace not opened")
             }
             return key
         }
@@ -981,7 +1112,7 @@ public actor Vault {
             return kept.previousKey
         }
         guard let key = nodeKeys[parent] else {
-            throw DriveAPIError.server(500, "Open the containing folder first.")
+            throw notOpened("Open the containing folder first.")
         }
         return key
     }
@@ -1073,7 +1204,8 @@ public actor Vault {
 
     /* A row held for a family folder's item only when its ledger opened it; any other row (and the own drive's, a share's) as held. */
     func trustedRow(_ ref: NodeRef) -> Opened? {
-        guard let row = opened[ref] else { return nil }
+        // Over, nothing is handed out in the moment before it is let go of (`letGo`).
+        guard !isOver, let row = opened[ref] else { return nil }
         return !isFamilyWorkspace(ref.workspaceId) || ledgerOpened.contains(ref) ? row : nil
     }
 
@@ -1190,9 +1322,16 @@ public actor Vault {
     public func item(_ id: String) -> Opened? { opened.ref(for: id).flatMap(trustedRow) }
     /* Exactly this row, in its own workspace: never another workspace's row with the same id, nor a family's not from its ledger. */
     public func item(_ ref: NodeRef) -> Opened? { trustedRow(ref) }
-    public func nodeKey(_ id: String) -> Data? { nodeKeys[id] }
+
+    /* The same for whoever takes nil for "not there": once the session is over it's an error. Asked after the look, as the end can come within it. */
+    public func heldItem(_ id: String) throws -> Opened? {
+        let held = item(id)
+        try standing()
+        return held
+    }
+    public func nodeKey(_ id: String) -> Data? { isOver ? nil : nodeKeys[id] }
     /* The key of exactly this item, in its own workspace. */
-    func nodeKey(of item: Opened) -> Data? { nodeKeys[item.ref] }
+    func nodeKey(of item: Opened) -> Data? { isOver ? nil : nodeKeys[item.ref] }
 
     /*
      * A node the server just returned, opened with a key this process already holds, for a
@@ -1376,7 +1515,7 @@ public actor Vault {
             first = first ?? page
             after = page.nextCursor
         } while after != nil
-        guard let base = first else { throw DriveAPIError.notFound("This folder no longer exists.") }
+        guard let base = first else { throw notThere("This folder no longer exists.") }
         return OpenedListing(listing: Listing(folder: base.folder, ancestors: base.ancestors, children: all, nextCursor: nil), closed: closed)
     }
 
@@ -1419,6 +1558,7 @@ public actor Vault {
      * and without a row, the node's own envelope is what didn't open: its siblings' decide nothing about it.
      */
     func listedNow(_ nodeId: String) async throws -> (row: Opened?, listed: Bool) {
+        try standing()
         if let done = opened[nodeId] { return (done, true) }
         let workspace = try await loadWorkspace()
         let listing: Listing
@@ -1427,13 +1567,14 @@ public actor Vault {
         } else if let parent = lastSeen(nodeId) {
             listing = try await listChildren(of: parent)
         } else {
-            throw DriveAPIError.server(500, "Open this item again, then try again.")
+            throw notOpened("Open this item again, then try again.")
         }
         let listed = ([listing.folder] + listing.ancestors + listing.children).contains { $0.id == nodeId }
         return (opened[nodeId], listed)
     }
 
     public func resolve(_ nodeId: String) async throws -> Opened {
+        try standing()
         if let done = opened[nodeId] { return done }
         let workspace = try await loadWorkspace()
         let found: OpenedListing
@@ -1442,19 +1583,20 @@ public actor Vault {
         } else if let parent = lastSeen(nodeId) {
             found = try await openListing(of: parent)
         } else {
-            throw DriveAPIError.server(500, "Open this item again, then try again.")
+            throw notOpened("Open this item again, then try again.")
         }
         // There, and its own row doesn't open: said as that, never as gone (a keep or the Files app would let go of it).
         if opened[nodeId] == nil, let closed = found.closed.first(where: { $0.key.nodeId == nodeId.lowercased() }) { throw closed.value.error }
-        guard let done = opened[nodeId] else { throw DriveAPIError.notFound("This item no longer exists.") }
+        guard let done = opened[nodeId] else { throw notThere("This item no longer exists.") }
         return done
     }
 
     /* The content key and sizes of a file's version (the current one by default). */
     public func openVersion(_ item: Opened, version: VersionListView? = nil) throws -> OpenedVersion {
+        try standing()
         // A family's file decrypts only under the key its area ledger opened, never one a share mount left: refused first.
         if isFamilyWorkspace(item.node.workspaceId), !ledgerOpened.contains(item.ref) { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
-        guard let nodeKey = nodeKeys[item.ref] else { throw DriveAPIError.server(500, "Node not opened") }
+        guard let nodeKey = nodeKeys[item.ref] else { throw notOpened() }
         let id: String, objectId: String, envelope: String, suite: UInt32, nonce: String, rowSize: String?
         if let version {
             (id, objectId, envelope, suite, nonce, rowSize) = (version.id, version.objectId, version.contentKeyEnvelope, version.contentSuite, version.contentNonce, version.plaintextSize)
@@ -1535,6 +1677,15 @@ public actor Vault {
      */
     public func download(_ nodeId: String, ref: NodeRef? = nil, version: VersionListView? = nil, expectedVersionId: String? = nil, to destination: URL,
                          gate: FamilyCopyGate? = nil, progress: @Sendable (Double) -> Void = { _ in }) async throws {
+        _ = try await bring(nodeId, ref: ref, version: version, expectedVersionId: expectedVersionId, to: { _ in destination }, gate: gate, progress: progress)
+    }
+
+    /*
+     * The same into the file `to` names for the version. `sealed`: the object as the server has it instead, thumbnail and all,
+     * each piece opened before it is written, left at the `.part` `to` names for the kept store to look at.
+     */
+    func bring(_ nodeId: String, ref: NodeRef?, version: VersionListView? = nil, expectedVersionId: String?, sealed: Bool = false, to file: (Content) throws -> URL,
+               gate: FamilyCopyGate?, progress: @Sendable (Double) -> Void) async throws -> OpenedVersion {
         // Taken before anything is awaited: a session that ends while the address comes writes nothing.
         let gate = gate ?? copyGate(familyWorkspace: nil)
         let item: Opened
@@ -1559,17 +1710,51 @@ public actor Vault {
         // Every chunk, the padding's too, so the fetches never tell the store where the file ends;
         // the core hands back only the file's bytes (none for a chunk of padding alone).
         let layout = try opened.layout
+        let destination = sealed ? try file(opened.content).deletingPathExtension() : try file(opened.content)
         try await Resumable.download(
-            to: destination, count: layout.chunkCount, chunkBytes: layout.chunkBytes, size: opened.content.plaintextSize,
+            to: destination, count: layout.chunkCount, chunkBytes: layout.chunkBytes + (sealed ? layout.tagBytes : 0), size: opened.content.plaintextSize,
             onExpired: { if let fresh = URL(string: (try await api.versionURL(opened.versionId, workspaceId: item.node.workspaceId)).url) { objectURL = fresh } },
-            progress: progress, gate: gate
+            progress: progress, gate: gate, finish: !sealed, held: sealed ? { try KeptStore.pieces($0, opened.content) } : nil
         ) { index in
             #if DEBUG
             if let beforeChunk { await beforeChunk(index) }
             #endif
             if !beganFamily, isFamilyWorkspace(item.node.workspaceId) { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
             let ciphertext = try await api.range(objectURL, try opened.range(index))
-            return try chunkDecrypt(content: opened.content, index: index, ciphertext: ciphertext)
+            let plaintext = try chunkDecrypt(content: opened.content, index: index, ciphertext: ciphertext)
+            return sealed ? ciphertext : plaintext
+        }
+        return opened
+    }
+
+    /*
+     * The contents of a file at the version the caller saw, handed over piece by piece to be looked at. Unlike a download's,
+     * nothing of them is written anywhere, so nothing can be left on the phone. For no longer than a download would go on: until
+     * the session ends or, for a family's file, its folder is let go of. `before` each piece is fetched, and fetched again:
+     * throws to stop.
+     */
+    func readThrough(_ item: Opened, versionId: String, before: @Sendable () throws -> Void = {}, take: @Sendable (Data) throws -> Void) async throws {
+        let workspace = item.node.workspaceId
+        let beganFamily = isFamilyWorkspace(workspace)
+        let gate = copyGate(familyWorkspace: beganFamily ? workspace.lowercased() : nil)
+        let opened = try openVersion(item)
+        guard opened.versionId == versionId else { throw VersionChanged() }
+        guard var url = URL(string: try await api.versionURL(versionId, workspaceId: workspace, certain: true).url) else { throw DriveAPIError.server(500, "Bad object URL") }
+        for index in 0 ..< (try opened.layout).chunkCount {
+            let piece = try await Resumable.run(onExpired: { if let fresh = URL(string: (try await api.versionURL(versionId, workspaceId: workspace, certain: true)).url) { url = fresh } }) {
+                #if DEBUG
+                if let beforeChunk { await beforeChunk(index) }
+                #endif
+                try before()
+                let range = try opened.range(index)
+                let sealed = try await api.range(url, range)
+                // An answer that was cut short doesn't open either, and would pass for a file whose bytes are broken.
+                guard UInt64(sealed.count) == range.end - range.start + 1 else { throw DriveAPIError.transport(DriveAPIError.noReply) }
+                return try chunkDecrypt(content: opened.content, index: index, ciphertext: sealed)
+            }
+            // As `download`: not under a share's key once its folder is proven a family's.
+            if !beganFamily, isFamilyWorkspace(workspace) { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
+            try gate.perform { try take(piece) }
         }
     }
 
@@ -1597,8 +1782,7 @@ public actor Vault {
         guard item.hasThumbnail, item.node.currentVersion != nil else { return nil }
         let opened = try openVersion(item)
         guard opened.content.thumbnailBytes > 0 else { return nil }
-        guard let ciphertext = try await sealedThumbnail(for: item, opened: opened) else { return nil }
-        return try thumbnailDecrypt(content: opened.content, fetched: ciphertext)
+        return try await thumbnail(of: item, opened: opened)
     }
 
     /* Every page of the trash, opened; items whose parent is also trashed are marked. */
@@ -1613,7 +1797,8 @@ public actor Vault {
         var unread: [UnreadTrash] = []
         repeat {
             try refuseEndedSession()
-            let page = try await api.trashListing(workspaceId: workspace.workspaceId, after: after)
+            let from = after
+            let page = try await DriveAPIError.ofDrive { try await api.trashListing(workspaceId: workspace.workspaceId, after: from, certain: true) }
             try refuseEndedSession()
             // Another workspace's row is none of this Trash's, whatever the server lists: deleting it from here would delete
             // it there (a family's file, for everyone in it).
@@ -1630,15 +1815,18 @@ public actor Vault {
     /* This account's own Trash as its screen reads it: each row with the folders above it, and what doesn't open here said to be missing. */
     public func trashList() async throws -> TrashList {
         let read = try await trashRead()
-        return TrashList(rows: read.rows.map { entry in
-            var above: [Opened] = []
-            var cursor = entry.item.node.parentId
-            while let id = cursor, above.count < 256, let folder = item(id) {
-                above.append(folder)
-                cursor = folder.node.parentId
-            }
-            return TrashRow(item: entry.item, parentTrashed: entry.parentTrashed, above: above)
-        }, unread: read.unread)
+        return TrashList(rows: read.rows.map { trashRow($0.item, parentTrashed: $0.parentTrashed) }, unread: read.unread)
+    }
+
+    /* A row of this account's own Trash, with the folders above it as this device knows them. */
+    func trashRow(_ item: Opened, parentTrashed: Bool) -> TrashRow {
+        var above: [Opened] = []
+        var cursor = item.node.parentId
+        while let id = cursor, above.count < 256, let folder = self.item(id) {
+            above.append(folder)
+            cursor = folder.node.parentId
+        }
+        return TrashRow(item: item, parentTrashed: parentTrashed, above: above)
     }
 
     /*

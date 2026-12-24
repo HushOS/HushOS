@@ -563,7 +563,10 @@ impl AreaLedger {
     /// version (the personal workspace grant's `keyVersion`, as for
     /// [`AreaLedger::open_family_area`]), which each rotation's self-grant
     /// names: never the identity's key version, which a succession moves on its
-    /// own. Refused for a version outside 1 to 2^53 - 1, as
+    /// own. `also` goes onto the same list: `left` marked left, and the other
+    /// members' new keys taken in as [`AreaLedger::new_keys_body`] takes them
+    /// ([`RosterCall::NeedsCheck`] names whoever no link reaches, and nothing is
+    /// signed). Nobody who goes gets any key, so theirs are never judged. Refused for a version outside 1 to 2^53 - 1, as
     /// [`AreaLedger::roles_body`] up to the identity, then: someone not in the
     /// family now, rotations other than exactly the live folders
     /// ([`EVERY_FOLDER`]); a folder not open here answers
@@ -577,7 +580,7 @@ impl AreaLedger {
     /// let identity = identity_create(me.user_id.clone(), vec![7u8; 32], 1)?;
     /// let refused = ledger
     ///     .removal_body(me, identity, "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), 5,
-    ///         "00000002-abcd-4abc-8abc-abcdefabcdef".into(), vec![], vec![], 1, HashMap::new())
+    ///         "00000002-abcd-4abc-8abc-abcdefabcdef".into(), vec![], vec![], AlsoOnList::default(), 1, HashMap::new())
     ///     .unwrap_err();
     /// assert_eq!(refused.to_string(), "Unlock your account first.");
     /// # Ok::<(), hushos_core::CoreError>(())
@@ -592,11 +595,17 @@ impl AreaLedger {
         user_id: String,
         rotations: Vec<AreaRotation>,
         ends_lapsed: Vec<String>,
+        also: AlsoOnList,
         account_key_version: u64,
         kems: HashMap<String, String>,
     ) -> CoreResult<RosterCall> {
         let user_id = user_id.to_lowercase();
-        uuid(&user_id, "user id")?;
+        let left: Vec<String> =
+            also.left.iter().map(|id| id.to_lowercase()).filter(|id| *id != user_id).collect();
+        for id in [&user_id].into_iter().chain(&left) {
+            uuid(id, "user id")?;
+        }
+        let also = AlsoOnList { left, ..also };
         let account_key_version = account_key(account_key_version)?;
         let caller = match self.caller(me, identity, &group_id, true)? {
             Ok(caller) => caller,
@@ -606,7 +615,7 @@ impl AreaLedger {
             caller,
             &group_id,
             expected_revision,
-            Change::Remove { user_id, ends_lapsed, rotations, account_key_version },
+            Change::Remove { user_id, ends_lapsed, also, rotations, account_key_version },
             kems,
         )
     }
@@ -658,6 +667,77 @@ impl AreaLedger {
             &group_id,
             expected_revision,
             Change::MarkLeft { user_ids, rotations, account_key_version },
+            kems,
+        )
+    }
+
+    /// Members' new keys taken into the member list (route 7), the worker's
+    /// `groupStage` kind `foldIn`: `members` as route 6 serves them, any
+    /// number of the active ones. Each whose served identity a signed link
+    /// reaches from their entry gets an entry of those keys and every live
+    /// folder's key under them; the others in `members` stay as they are. In
+    /// the same roster `left`, the departed (route 3's `due.markLeft`), are
+    /// marked left, and every folder rotated with `rotations`, as
+    /// [`AreaLedger::mark_left_body`] does when nobody's keys are new, so
+    /// whoever stays gets the folders' new keys under the keys they have.
+    ///
+    /// `continued` are those of `members` a manager let back in with Continue
+    /// (docs/optional-verification.md 3.3): one no signed link reaches gets an
+    /// entry made from this account's own contact pin of the served keys,
+    /// checked or first-seen, and every folder new keys. Managing the family
+    /// stays theirs only over a checked pin. `rotations` may be empty when
+    /// nobody is continued or left.
+    ///
+    /// This account's own new keys are signed for with the identity its entry
+    /// names, opened from `history` (its envelopes before `identity`).
+    /// [`RosterCall::NeedsCheck`] names whoever no link reaches, when nothing
+    /// can be signed without them. [`crate::KEYS_UNCHANGED`] when there is
+    /// nothing to do. The call carries the family's key for each manager whose
+    /// new keys it takes.
+    /// Refused as [`AreaLedger::removal_body`].
+    ///
+    /// ```
+    /// use hushos_core::*;
+    /// use std::collections::HashMap;
+    /// let ledger = AreaLedger::new();
+    /// let me = OwnIdentities { user_id: "00000001-abcd-4abc-8abc-abcdefabcdef".into(), identities: vec![] };
+    /// let identity = identity_create(me.user_id.clone(), vec![7u8; 32], 1)?;
+    /// let refused = ledger
+    ///     .new_keys_body(me, identity, vec![], "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), 5, vec![], vec![], vec![], vec![], 1, HashMap::new())
+    ///     .unwrap_err();
+    /// assert_eq!(refused.to_string(), "Unlock your account first.");
+    /// # Ok::<(), hushos_core::CoreError>(())
+    /// ```
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_keys_body(
+        &self,
+        me: OwnIdentities,
+        identity: IdentityEnvelope,
+        history: Vec<IdentityEnvelope>,
+        group_id: String,
+        expected_revision: u64,
+        members: Vec<MemberKeys>,
+        continued: Vec<String>,
+        left: Vec<String>,
+        rotations: Vec<AreaRotation>,
+        account_key_version: u64,
+        kems: HashMap<String, String>,
+    ) -> CoreResult<RosterCall> {
+        let lower = |ids: Vec<String>| ids.into_iter().map(|id| id.to_lowercase()).collect::<Vec<_>>();
+        let (left, continued) = (lower(left), lower(continued));
+        for id in left.iter().chain(&continued).chain(members.iter().map(|member| &member.user_id)) {
+            uuid(&id.to_lowercase(), "user id")?;
+        }
+        let account_key_version = account_key(account_key_version)?;
+        let caller = match self.caller(me, identity, &group_id, true)? {
+            Ok(caller) => caller,
+            Err(first) => return Ok(first),
+        };
+        self.stage(
+            caller,
+            &group_id,
+            expected_revision,
+            Change::NewKeys { members, history, continued, left, rotations, account_key_version },
             kems,
         )
     }

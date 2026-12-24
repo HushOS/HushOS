@@ -1,8 +1,10 @@
 //! Drive: grants, nodes, metadata and version envelopes, content chunks, shares, links and their notes, links that take files, reports, folder colours, what a record says of its file, the files a phone keeps sealed, who may see what a phone backs up, what a clean-up made, kept keys and a file's past keys.
 
 pub(crate) mod add_files;
+pub(crate) mod add_links;
 pub(crate) mod backup_photo;
 pub(crate) mod backup_record;
+pub(crate) mod backup_run;
 pub(crate) mod batch;
 pub(crate) mod colour;
 pub(crate) mod content_root;
@@ -11,6 +13,7 @@ pub(crate) mod device_copies;
 // `drive::drive` on purpose: the group is named after the module it grew from.
 #[allow(clippy::module_inception)]
 pub(crate) mod drive;
+pub(crate) mod free_name;
 pub(crate) mod history;
 pub(crate) mod kept;
 pub(crate) mod link_note;
@@ -18,6 +21,8 @@ pub(crate) mod links;
 pub(crate) mod look;
 pub(crate) mod made;
 pub(crate) mod photo;
+pub(crate) mod photo_index;
+pub(crate) mod photo_timeline;
 pub(crate) mod replaced;
 pub(crate) mod reports;
 pub(crate) mod reports_v3;

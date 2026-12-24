@@ -57,7 +57,7 @@ struct ImagesPdfSheet: View {
                             FileMark(item: item, box: 40)
                             Text(item.name).lineLimit(1).truncationMode(.middle)
                         }
-                        .task { await store.thumbnail(for: item) }
+                        .task(id: store.thumbnailAsk(item)) { store.thumbnail(for: item) }
                         .accessibilityElement(children: .combine)
                         .accessibilityValue("\(index + 1) of \(order.count)")
                         .accessibilityAction(named: "Move earlier") { move(index, to: index - 1) }

@@ -88,6 +88,9 @@ extension DriveStore {
         listenedFamilies?.detach()
         listenedFamilies = nil
         sessionGate.reset()
+        // What was coming in through links, and what was said of it.
+        takingIn.forget()
+        runAgreed = RunAgreed()
         // A manager's lists, dialogs and notices are the ended session's.
         waitingToJoin = [:]
         familyInvitations = [:]
@@ -130,6 +133,8 @@ extension DriveStore {
         familyListAsked = nil
         familyListTurn.over()
         dueRunning = []
+        accountsChanged = [:]
+        lettingBackIn = false
         dueSaid = []
         familyBook.reset()
         familyCheckedAt = [:]
@@ -166,6 +171,12 @@ extension DriveStore {
     /* The area as the family's accepted check left it, when writable: never the view kept for reading after a check got no answer. */
     func familyWritableArea(workspace: String) -> FamilyArea? {
         familyAreaGroups[workspace.lowercased()].flatMap { familyStates[$0]?.writableArea(workspace) }
+    }
+
+    /* The folder's write verdict from the family's accepted check; nil without one, or where the folder didn't open. */
+    func familyWrite(workspace: String) -> AreaWrite? {
+        guard let group = familyAreaGroups[workspace.lowercased()], case .accepted(let view)? = familyStates[group] else { return nil }
+        return view.areas.first { $0.workspaceId.lowercased() == workspace.lowercased() && $0.openable }?.write
     }
 
     func familyWritable(_ item: Opened) -> Bool { familyWritable(workspace: item.node.workspaceId) }
@@ -613,6 +624,7 @@ extension DriveStore {
         // Its folders' tag lists go with the rest of what this phone opened of them.
         for area in areas { tagLists.drop(area) }
         trashes[.family(groupId)] = nil
+        takingIn.keepOnly { !areas.contains($0) }
         // Off search and Recent too: nothing of a family that isn't accepted is found or listed.
         dropFamilyIndexed(areas)
     }
@@ -1019,7 +1031,11 @@ extension DriveStore {
     private func finishDue(_ view: HushOSKit.FamilyView, summary: GroupSummary, session: Session) async -> Bool {
         let groupId = summary.id
         let detail = familyDetails[groupId]
-        guard (try? await inFamily(session) { await $0.dueNow(view, detail) }) == true, current(session) else { return false }
+        let due = try? await inFamily(session) { families in (now: await families.dueNow(view, detail), waiting: await families.accountsChanged(groupId)) }
+        guard let due, current(session) else { return false }
+        // Another manager may have let somebody back in meanwhile.
+        accountsChanged[groupId] = due.waiting
+        guard due.now else { return false }
         dueRunning.insert(groupId)
         defer { if current(session) { dueRunning.remove(groupId) } }
         var landed = false
@@ -1031,9 +1047,73 @@ extension DriveStore {
             if endsSession(error) { report(error) }
         }
         await sayKeptEnds(session)
+        if let waiting = try? await inFamily(session, { await $0.accountsChanged(groupId) }), current(session) { accountsChanged[groupId] = waiting }
         guard landed, current(session) else { return false }
         await refreshFamily(summary, session: session)
         return true
+    }
+
+    /* Continue on "Sam’s account changed" (the web's ChangedMembers): all of them in one change (FamilySync.letBackIn). */
+    func letBackIn(_ groupId: String, _ people: [FamilyMemberRef], checked: ContactPin? = nil) {
+        guard !lettingBackIn, !people.isEmpty, let summary = familyList?.first(where: { $0.id == groupId }), let session = beginSession() else { return }
+        lettingBackIn = true
+        Task {
+            defer { if current(session) { lettingBackIn = false } }
+            do {
+                guard let end = try await inFamily(session, { families in
+                    try await families.letBackIn(summary, people, checked: checked) { Task { @MainActor in if self.current(session) { await self.trustMoved() } } }
+                }), current(session) else { return }
+                await sayKeptEnds(session)
+                let waiting = try await inFamily(session) { await $0.accountsChanged(groupId) }
+                guard current(session) else { return }
+                accountsChanged[groupId] = waiting
+                switch end {
+                case .landed(let lostRole, let left):
+                    notify(Self.letBackInWords(people.filter { !left.contains($0) }, lostRole: lostRole, left: left))
+                    await refreshFamily(summary, session: session)
+                case .unconfirmed:
+                    notify("Saved. HushOS is still checking the family.")
+                    await refreshFamily(summary, session: session)
+                case .said(let words): manageNotices.untilRead(words)
+                // Their keys changed again since the check: the page's Continue says so.
+                case .otherKeys: await refreshFamily(summary, session: session)
+                case .wiped: await refreshFamilies(force: true, session: session)
+                }
+            } catch {
+                guard current(session) else { return }
+                if endsSession(error) { report(error) } else { manageNotices.untilRead(FamilyWords.error(error)) }
+            }
+        }
+    }
+
+    /* They match on someone whose account changed, begun on the family's page: back in over the keys just checked, when nobody else waits (goesBackIn). */
+    func checkedBack(_ groupId: String, _ person: FamilyMemberRef, _ pin: ContactPin) {
+        guard manages(groupId), let me = beginSession()?.owner.api.session.userId, goesBackIn(person.userId, waiting: accountsChanged[groupId], me: me) else { return }
+        letBackIn(groupId, [person], checked: pin)
+    }
+
+    /* A pin moved: what was shared with them sealed again, then whom signatures count for, families and shares judged again. */
+    func trustMoved() async {
+        guard let session = beginSession() else { return }
+        _ = try? await session.owner.upgradeShares()
+        guard current(session) else { return }
+        await refreshSigners()
+        await refreshMounts()
+    }
+
+    /* A name from HushOS as a sentence says it: cleaned as every name is (shownName), then its first word. */
+    static func shownFirst(_ name: String) -> String { HushOS.firstName(shownName(name: name) ?? "Someone") }
+
+    /* The web's title, and its line about whoever managed the family before. */
+    static func letBackInWords(_ people: [FamilyMemberRef], lostRole: [FamilyMemberRef], left: [FamilyMemberRef] = []) -> String {
+        let names = { (some: [FamilyMemberRef]) in namesInWords(some.map { shownFirst($0.name) }) }
+        if people.isEmpty { return "\(names(left)) left the family" }
+        let landed = "\(names(people)) \(people.count == 1 ? "has" : "have") the family folders again"
+        return lostRole.isEmpty ? landed : "\(landed). You can let \(names(lostRole)) manage again from their \(lostRole.count == 1 ? "row" : "rows")."
+    }
+
+    static func namesInWords(_ names: [String]) -> String {
+        names.count > 1 ? names.dropLast().joined(separator: ", ") + " and " + names.last! : names.first ?? ""
     }
 
     /* Why a walk stopped, in the web's words. */
@@ -1407,7 +1487,12 @@ struct FamilyPage: View {
         .sheet(item: $checking) { check in
             if let summary {
                 MemberCheckSheet(check: check, summary: summary, me: served(me).map { HushOS.firstName($0.name) } ?? "you", organizer: organizer,
-                                 checked: { checks += 1; Task { await store.refreshSigners(); await store.rejudgeFamilies(groupId) } },
+                                 checked: { pin in
+                                     checks += 1
+                                     // Their own words (`pin`): the check itself has their shares sealed again.
+                                     Task { await store.refreshSigners(); await store.rejudgeFamilies(groupId) }
+                                     if check.personal, let pin { store.checkedBack(groupId, check.member, pin) }
+                                 },
                                  done: { checking = nil })
                     .environment(store)
             }
@@ -1431,6 +1516,7 @@ struct FamilyPage: View {
             EmptyView()
         case .accepted(let view):
             departures
+            changedAccounts(view)
             keyChanges(view)
             if view.ownEntryWrong {
                 // The web's words (family-page.tsx), in the warning colours.
@@ -1465,11 +1551,30 @@ struct FamilyPage: View {
         let gone = detail?.due?.markLeft ?? []
         if store.manages(groupId), !gone.isEmpty {
             let who = gone.map { id in detail?.members.first { $0.userId.lowercased() == id.lowercased() }.map { firstName($0.name) } ?? "Someone" }
-            let names = who.count > 1 ? who.dropLast().joined(separator: ", ") + " and " + who.last! : who[0]
+            let names = DriveStore.namesInWords(who)
             notice(title: "\(names) left the family. A manager must finish that before anyone joins or roles change.",
                    message: store.dueRunning.contains(groupId) ? "HushOS is finishing it on this device now."
                        : "HushOS tries again by itself.",
                    danger: false) { EmptyView() }
+        }
+    }
+
+    /*
+     * "Sam’s account changed" (the web's ChangedMembers): one notice for everybody it happened to, since every folder's new
+     * keys go to every member. Continue lets them all back in; Check it’s Sam stays in their row's menu.
+     */
+    @ViewBuilder private func changedAccounts(_ view: Accepted) -> some View {
+        let waiting = store.accountsChanged[groupId] ?? []
+        let people = view.members.filter { waiting.contains($0.userId.lowercased()) && $0.userId.lowercased() != me }
+            .compactMap { member in served(member.userId).flatMap { who in who.email.map { FamilyMemberRef(userId: member.userId, email: $0, name: who.name) } } }
+        if store.manages(groupId), !people.isEmpty {
+            let firsts = people.map { DriveStore.shownFirst($0.name) }
+            notice(title: people.count == 1 ? "\(firsts[0])’s account changed" : "\(DriveStore.namesInWords(firsts.map { "\($0)’s" })) accounts changed",
+                   message: "This happens when someone starts their account over. Continue to give \(DriveStore.namesInWords(firsts)) the family folders again.",
+                   danger: false) {
+                Button(store.lettingBackIn ? "Continuing…" : "Continue") { store.letBackIn(groupId, people) }
+                    .buttonStyle(SecondaryCapsuleStyle()).disabled(store.lettingBackIn)
+            }
         }
     }
 
@@ -1643,7 +1748,7 @@ struct FamilyPage: View {
         }
         if store.manages(groupId) {
             Button("Delete family folder", systemImage: "trash", role: .destructive) {
-                store.deletingFolder = DeleteFolderAsk(groupId: groupId, workspaceId: area.workspaceId, name: area.name ?? "Family folder", family: name)
+                store.askDeleteFolder(DeleteFolderAsk(groupId: groupId, workspaceId: area.workspaceId, name: area.name ?? "Family folder", family: name))
             }
         }
     }
@@ -1763,7 +1868,7 @@ struct FamilyPage: View {
 
     /* A member's label as the list on screen and the trust loaded now stand: none while it is read again (MemberLabels). */
     private func label(_ member: FamilyMember, in view: Accepted) -> MemberStanding? {
-        labels?.label(of: member, in: view, trust: store.trustGeneration)
+        memberStanding(member.userId, read: labels?.label(of: member, in: view, trust: store.trustGeneration), waiting: store.accountsChanged[groupId])
     }
 
     private func memberRow(_ member: FamilyMember, you: Bool) -> some View {
@@ -1894,6 +1999,9 @@ private struct FamilyTechnicalSheet: View {
  */
 struct LeaveFamilySheet: View {
     @Environment(DriveStore.self) private var store
+    /* What was sent through their own links into its folders and isn't added yet: nobody else can open it. Nil until known. */
+    @State private var loss: WaitingLoss?
+    @State private var tries = 0
     let name: String
     /* Route 3's members, when read: only a list naming one active member says leaving ends the family. */
     let members: [GroupDetail.Member]?
@@ -1904,6 +2012,7 @@ struct LeaveFamilySheet: View {
         VStack(alignment: .leading, spacing: Alpine.Space.s3) {
             Text("Leave \(name)?").font(Theme.Text.headline).foregroundStyle(Alpine.ink)
             Text(FamilyLeave.body(family: name, members: members, kept: dialog.map { Offline.keeps(family: $0.groupId) } ?? false)).font(Theme.Text.callout).foregroundStyle(Alpine.ink)
+            WaitingLossLine(loss: loss, through: "your links") { tries += 1 }
             if let plans = dialog?.plans, !plans.isEmpty {
                 Text(FamilyLapsedPlan.endsWhenYouLeave(family: name, plans: plans)).font(Theme.Text.callout).foregroundStyle(Alpine.ink)
             }
@@ -1914,7 +2023,7 @@ struct LeaveFamilySheet: View {
             VStack(spacing: Alpine.Space.s2) {
                 Button { store.confirmLeave(name: name) } label: { Text(busy ? "Leaving" : "Leave family").frame(maxWidth: .infinity) }
                     .buttonStyle(DangerCapsuleStyle())
-                    .disabled(busy)
+                    .disabled(busy || loss == nil || loss == .failed)
                 Button { store.dismissLeave() } label: { Text("Cancel").frame(maxWidth: .infinity) }
                     .buttonStyle(SecondaryCapsuleStyle())
                     .disabled(busy)
@@ -1923,6 +2032,10 @@ struct LeaveFamilySheet: View {
         .padding(Alpine.Space.s4)
         .presentationDetents([.medium, .large])
         .interactiveDismissDisabled(busy)
+        .task(id: tries) {
+            loss = nil
+            if let groupId = store.leaving?.groupId { loss = await store.waitingLoss(family: groupId) }
+        }
     }
 }
 
@@ -1938,10 +2051,10 @@ struct DangerCapsuleStyle: ButtonStyle {
             configuration.label
                 .font(.body.weight(.semibold))
                 .multilineTextAlignment(.center)
-                .foregroundStyle(enabled ? Alpine.onPrimary : Alpine.inkMuted)
+                .foregroundStyle(enabled ? Alpine.onPrimary : Theme.offInk)
                 .padding(.horizontal, 20)
                 .frame(minHeight: Theme.control)
-                .background(enabled ? Alpine.danger.opacity(configuration.isPressed ? 0.85 : 1) : Alpine.ink.opacity(0.08), in: Capsule())
+                .background(enabled ? Alpine.danger.opacity(configuration.isPressed ? 0.85 : 1) : Theme.quiet, in: Capsule())
         }
     }
 }

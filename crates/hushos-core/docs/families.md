@@ -801,13 +801,13 @@ Twin of the worker's `groupStage` (admission, role changes), `groupOpenSeal`, `g
 ### Staging a call
 
 - `admit_body`, `roles_body` (`MembersRole::{Grant, Take}`) and `handover_body` (`Handover::{To, StepDown}`) answer `RosterCall`.
-    - `Staged`, `SyncFirst`, `OpenKeyFirst`, `OpenFoldersFirst`.
+    - `Staged`, `SyncFirst`, `OpenKeyFirst`, `OpenFoldersFirst`, `NeedsCheck` (only `new_keys_body`).
     - The person's refusals are errors.
 - `caller(.., manager)` checks, in order: the account, the chain, `members` (`NOT_MANAGER`), the seed, the identity.
 - `stage`:
     - Refuses `ALREADY_IN`, `NOT_CHECKED`, unchecked keys, `NOT_IN`, `UNCHANGED`, `SELF_TAKE`, `ORGANIZER_FIRST`.
     - Builds the roster (format 2).
-    - Checks the signer's entry.
+    - Checks the signer's entry (it must name the open identity; `new_keys_body` alone may sign with the earlier one it names).
     - Answers `OpenFoldersFirst` before signing.
     - Signs.
     - Adds the succession when a holder loses `members`.
@@ -830,6 +830,19 @@ Twin of the worker's `groupStage` (admission, role changes), `groupOpenSeal`, `g
 - `roles_body` asks for no check first (docs/optional-verification.md 3.6): `members` is given over a first-seen pin, or none, as over a verified one, and the family's key is sealed to their entry in the same call.
 - Nobody takes `members` from themselves, and someone active always keeps `billing`.
 - Test: `members_is_given_with_no_check_first_and_seals_the_familys_key_to_their_entry`.
+
+### Members' new keys
+
+- `new_keys_body(me, identity, history, group, revision, members, continued, left, rotations, account_key_version, kems)` is the worker's `groupStage` kind `foldIn` (docs/groups-server.md, route 7).
+    - `members` are route 6's identities and links. One a link reaches gets a new entry; the rest stay as they are.
+    - Without `left` or `continued` nothing rotates: each folded-in member gets every live folder's present key. More than 256 such grants are refused, never cut (route 3 names none of them), so an app sends five people a call.
+    - With `left` (route 3's `due.markLeft`) the same roster marks them left and rotates every live folder, and the new keys go to everyone under the keys the new list names. An app uses it for a departure whenever anyone who stays has new keys, and `mark_left_body` otherwise.
+    - `continued`: whom a manager let back in with Continue. One no link reaches gets an entry from this account's own pin of the served keys (`NOT_CHECKED` without one), and every folder rotates; `members` stays theirs only over a checked pin, so the roster may carry a succession.
+    - `removal_body` takes the same beside a removal (`AlsoOnList`). The new keys of whoever goes are never judged, since nobody makes them any: with new keys of theirs, an app marks a departure in the removal itself.
+    - `NeedsCheck`: someone else's keys no link reaches, when nothing can be signed without them.
+    - The family's key goes along (`seals`) to every manager whose new keys the list takes: one call, and no seal for their earlier keys stays in use (it would open too). A succession seals to everyone instead. This account gets none: its device holds the key. The worker seals after the call landed (`groupReseal`, route 9).
+    - This account's own new keys: the roster is signed with the identity its entry names, opened from `history` in the ledger, and only when the new list names the open one; the succession and the seals with the open one.
+    - Nothing to do: `KEYS_UNCHANGED`.
 
 ### Grants, outbox and join codes
 

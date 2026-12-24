@@ -267,7 +267,7 @@ private func word(_ ending: LineEnding) -> String {
 actor TextBench: SaveRunWriter {
     /* Never asked: nothing here streams. */
     func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
-                        onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                        attributes: [String: String], onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
                         onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
         throw DriveAPIError.transport("Not streamed here.")
     }
@@ -321,7 +321,7 @@ actor TextBench: SaveRunWriter {
         throw DriveAPIError.server(400, "not asked")
     }
     func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
-                      signing: (metadata: Signing, version: Signing), editSession: EditSessionSave?,
+                      signing: (metadata: Signing, version: Signing), attributes: [String: String], editSession: EditSessionSave?,
                       onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
                       onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
         count += 1
@@ -429,6 +429,22 @@ actor TextBench: SaveRunWriter {
         #expect(!TextEditing.speaksFor(theirs, versionId: mine, at: destination))
         #expect(!TextEditing.speaksFor(file, versionId: nil, at: destination))
         #expect(!TextEditing.speaksFor(file, versionId: mine, at: EditDestination(of: opened("x", parent: "elsewhere", version: "v", name: "x"))))
+    }
+
+    /*
+     * A copy that left a family's drive for My files is what later copies are signed as, so that one made after the family
+     * let its person go still can be. Fails if it stays the family's file, or if a copy beside the file (which gained
+     * nothing) or a row showing somebody's newer version is taken for it.
+     */
+    @Test func aCopyInMyFilesIsWhatLaterCopiesAreSignedAs() {
+        let family = opened("theirs", parent: "summer", version: "v0", workspace: "family")
+        let beside = opened("theirs", version: "v0")
+        let made = opened("made", version: "v1")
+        let newer = opened("made", version: "v2")
+        let destination = EditDestination(of: made)
+        #expect(TextEditing.signedAs(family, made: made, versionId: "v1", at: destination).id == "made")
+        #expect(TextEditing.signedAs(beside, made: made, versionId: "v1", at: destination).id == "theirs")
+        #expect(TextEditing.signedAs(family, made: newer, versionId: "v1", at: destination).id == "theirs")
     }
 
     /*
@@ -578,7 +594,7 @@ actor TextBench: SaveRunWriter {
         let file = await bench.add("notes.txt", "start\n")
         _ = await bench.add("notes (2).txt", "already here")
         _ = await bench.theirs(file.id, "theirs\n")
-        let sources = SaveSources.from([.file(metadata: .unknownSigner, version: .unknownSigner, fromLink: false)])
+        let sources = SaveSources.from([.file(metadata: .unknownSigner, version: .unknownSigner, fromLink: false, sent: [:])])
         let made = try await TextSave.copy(Data("mine\n".utf8), of: file, in: opened("f"), sources: sources, start: start(bench))
         #expect(await bench.names[made.file.id] == "notes (3).txt")
         #expect(await bench.text(made.file.id) == "mine\n")

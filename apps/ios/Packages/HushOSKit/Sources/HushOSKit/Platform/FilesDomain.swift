@@ -75,6 +75,8 @@ public final class FilesGate<Value>: @unchecked Sendable {
     private let changed: (AccountOwner?) -> Void
     /* A session of `owner` met a location recorded for someone else: that location alone is let go of. */
     private let refusedForeign: (AccountOwner) -> Void
+    /* What was made for a session is let go of, the session being over: nothing it holds stays in memory (Vault.close). */
+    private let over: (Value) -> Void
     private let account: CopyEpoch
     private let lock = NSLock()
     /* The value made for a session, at the copy epoch it was made in: one whose epoch moved since is made again. */
@@ -82,12 +84,14 @@ public final class FilesGate<Value>: @unchecked Sendable {
 
     public init(owner: @escaping () -> AccountOwner?, session: @escaping () -> SharedKeychain.Session?, account: CopyEpoch = .process,
                 changed: @escaping (AccountOwner?) -> Void = { _ in }, refusedForeign: @escaping (AccountOwner) -> Void = { _ in },
+                over: @escaping (Value) -> Void = { _ in },
                 make: @escaping (SharedKeychain.Session) -> Value?) {
         self.owner = owner
         self.session = session
         self.account = account
         self.changed = changed
         self.refusedForeign = refusedForeign
+        self.over = over
         self.make = make
     }
 
@@ -99,7 +103,7 @@ public final class FilesGate<Value>: @unchecked Sendable {
         for _ in 0 ..< 3 {
             let stored = session()
             guard let admitted = FilesDomainOwner.admit(recorded: owner(), session: stored) else {
-                if cached != nil { cached = nil }
+                letGo()
                 // Only nobody signed in clears what this process holds; a location of another account than the one signed in
                 // (one that outlived a switch) is refused alone, and the account signed in now keeps its copies and sessions.
                 if stored == nil { changed(nil) } else { refusedForeign(AccountOwner(stored!)) }
@@ -107,16 +111,36 @@ public final class FilesGate<Value>: @unchecked Sendable {
             }
             // A session that replaced the one served before (another token, the same account included) ends that one here first.
             guard TemporaryCopies.follow(admitted, account: account, current: session) else { continue }
-            let copy = TemporaryCopies.session(account)
             // Made for this session and still in the epoch it was made in: a token that came and went since moved the epoch.
             if let cached, cached.session == admitted, cached.copy.stands { return cached.value }
-            cached = nil
+            letGo()
             changed(AccountOwner(admitted))
+            // Once this process's copies are this account's: claiming them moves the epoch, and the next call would close what a
+            // download is still going on with.
+            let copy = TemporaryCopies.session(account)
             guard let value = make(admitted) else { throw NSFileProviderError(.notAuthenticated) }
             cached = (admitted, copy, value)
             return value
         }
         throw NSFileProviderError(.serverUnreachable)
+    }
+
+    private func letGo() {
+        if let cached { over(cached.value) }
+        cached = nil
+    }
+
+    /*
+     * For a write whose picture is made first, which can take half a minute: whose the location is and who is signed in is asked
+     * before it and again after. Another account by then gets nothing of a request that was made of this one's location.
+     */
+    public func open(making picture: () async -> Data?) async throws -> (value: Value, picture: Data?) {
+        let asked = owner()
+        _ = try open()
+        let made = await picture()
+        let value = try open()
+        guard owner() == asked else { throw NSFileProviderError(.notAuthenticated) }
+        return (value, made)
     }
 }
 
@@ -252,17 +276,37 @@ public enum FilesDomain {
         NSFileProviderManager(for: NSFileProviderDomain(identifier: identifier, displayName: name))?.globalProgress(for: .uploading)
     }
 
-    /* What HushOS can't take and is still in the folder. One taken away before it was ever saved is nobody's trouble, and the extension is never told of it. */
-    public static func refused(_ refusals: DiskRefusals = .shared) async -> [DiskRefusals.Refusal] {
-        var found: [DiskRefusals.Refusal] = []
-        for refusal in refusals.read() {
+    /* What HushOS can't take and is still in the folder. One taken away before it was ever saved is nobody's trouble, and leaves the list here: the extension is never told of it. */
+    public static func refused(_ refusals: DiskRefusals) async -> [DiskRefusals.Refusal] {
+        await refused(refusals) { refusal in
             let location = refusal.family.map { NSFileProviderDomainIdentifier(FamilyFileIds.domain($0)) } ?? identifier
-            guard let manager = NSFileProviderManager(for: NSFileProviderDomain(identifier: location, displayName: "")), let folder = try? await manager.getUserVisibleURL(for: NSFileProviderItemIdentifier(refusal.folder)) else { continue }
-            let held = folder.startAccessingSecurityScopedResource()
-            defer { if held { folder.stopAccessingSecurityScopedResource() } }
-            if FileManager.default.fileExists(atPath: folder.appendingPathComponent(refusal.name).path) { found.append(refusal) }
+            return try? await NSFileProviderManager(for: NSFileProviderDomain(identifier: location, displayName: ""))?.getUserVisibleURL(for: NSFileProviderItemIdentifier(refusal.folder))
         }
+    }
+
+    /* `folder`: where the system has the folder a refused file is in. One that can't be looked into says nothing of the file: not shown, and still noted. */
+    static func refused(_ refusals: DiskRefusals, in folder: (DiskRefusals.Refusal) async -> URL?) async -> [DiskRefusals.Refusal] {
+        var found: [DiskRefusals.Refusal] = []
+        var gone: [DiskRefusals.Refusal] = []
+        for refusal in refusals.read() {
+            guard let folder = await folder(refusal) else { continue }
+            switch seen(folder.appendingPathComponent(refusal.name), from: folder) {
+            case true?: found.append(refusal)
+            case false? where seen(folder, from: folder) == true: gone.append(refusal)
+            default: continue
+            }
+        }
+        refusals.gone(gone)
         return found
+    }
+
+    /* Whether something is at `url`; nil when that can't be seen. `scope`: what the system gave leave for. */
+    private static func seen(_ url: URL, from scope: URL) -> Bool? {
+        let held = scope.startAccessingSecurityScopedResource()
+        defer { if held { scope.stopAccessingSecurityScopedResource() } }
+        var there = stat()
+        if lstat(url.path, &there) == 0 { return true }
+        return errno == ENOENT ? false : nil
     }
 
     /*

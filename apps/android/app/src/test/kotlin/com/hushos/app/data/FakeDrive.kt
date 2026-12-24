@@ -89,13 +89,32 @@ class FakeDrive : AutoCloseable {
         return Person(id, envelope, identityOpen(id, root, envelope))
     }
 
-    val me = person(userId, accountKey)
+    var me = person(userId, accountKey)
+        private set
+    /* The account's identities before the one it has now (replaceMyKeys), as the history route serves them. */
+    private val myEarlier = ArrayList<IdentityEnvelope>()
+    /* Succession links by user id, as every route that serves a member's links gives them. */
+    val memberLinks = java.util.concurrent.ConcurrentHashMap<String, JSONArray>()
     /* Grace's identity as the server serves it now: `startOverGrace` replaces it with no signed chain. */
-    var grace = person(UUID.randomUUID().toString(), randomBytes(32u))
+    private var graceKey = randomBytes(32u)
+    var grace = person(UUID.randomUUID().toString(), graceKey)
         private set
 
+    /* "Replace keys", on Grace's device or the account's own: new keys the old ones signed for, and the link between them. */
+    fun replaceGraceKeys(): Person = synchronized(lock) { replaced(grace, graceKey).also { grace = it; owners[graceWorkspace] = it } }
+    fun replaceMyKeys(): Person = synchronized(lock) { myEarlier.add(me.envelope); replaced(me, accountKey).also { me = it } }
+    private fun replaced(from: Person, root: ByteArray): Person {
+        val next = com.hushos.core.identitySucceed(from.id, root, from.envelope)
+        val (old, new) = from.keys to identityOpen(from.id, root, next.identity)
+        memberLinks.getOrPut(from.id.lowercase()) { JSONArray() }.put(JSONObject().put("oldKeyVersion", old.keyVersion.toLong()).put("newKeyVersion", new.keyVersion.toLong())
+            .put("oldEncryptionPublicKey", old.encryptionPublicKey).put("oldSigningPublicKey", old.signingPublicKey).put("oldMlDsaPublicKey", old.mlDsaPublicKey)
+            .put("newEncryptionPublicKey", new.encryptionPublicKey).put("newSigningPublicKey", new.signingPublicKey).put("newMlDsaPublicKey", new.mlDsaPublicKey)
+            .put("newKemPublicKey", new.kemPublicKey).put("signature", next.signature).put("consent", next.consent))
+        return Person(from.id, next.identity, new)
+    }
+
     /* Grace starts her account over (docs/devices-design.md 3): new keys the old ones never signed. */
-    fun startOverGrace() = synchronized(lock) { grace = person(grace.id, randomBytes(32u)); owners[graceWorkspace] = grace }
+    fun startOverGrace() = synchronized(lock) { graceKey = randomBytes(32u); grace = person(grace.id, graceKey); owners[graceWorkspace] = grace }
 
     /* `lookup` answers for Grace's address; `lookups` counts them, `failLookups` makes each one a 500. */
     var lookups = 0
@@ -130,7 +149,22 @@ class FakeDrive : AutoCloseable {
     @Volatile var settingsReadAnswer: Pair<Int, JSONObject>? = null
     /* People besides Grace that `lookup` answers for, by address (lowercase): their keys and name. */
     val others = java.util.concurrent.ConcurrentHashMap<String, Pair<Person, String>>()
-    fun another(email: String, name: String): Person = person(UUID.randomUUID().toString(), randomBytes(32u)).also { others[email.lowercase()] = it to name }
+    fun another(email: String, name: String): Person {
+        val key = randomBytes(32u)
+        return person(UUID.randomUUID().toString(), key).also { others[email.lowercase()] = it to name; otherKeys[it.id] = key }
+    }
+    private val otherKeys = HashMap<String, ByteArray>()
+    /* `another`'s account started over: new keys the old ones never signed. */
+    fun startOver(email: String): Person = synchronized(lock) {
+        val (before, name) = others.getValue(email.lowercase())
+        val key = randomBytes(32u)
+        person(before.id, key).also { others[email.lowercase()] = it to name; otherKeys[it.id] = key }
+    }
+    /* `another`'s, on their own device. */
+    fun replaceKeysOf(email: String): Person = synchronized(lock) {
+        val (before, name) = others.getValue(email.lowercase())
+        replaced(before, otherKeys.getValue(before.id)).also { others[email.lowercase()] = it to name }
+    }
     /* Runs once, as the next settings read is answered (another process acting right after it). */
     var onNextSettingsGet: (() -> Unit)? = null
     /*
@@ -184,6 +218,8 @@ class FakeDrive : AutoCloseable {
     /* What the Trash and versions listings say of rows as `mayDelete`, by id; nothing of the others, as a server from before it. */
     @Volatile var mayDelete: Map<String, Boolean> = emptyMap()
     fun trash(id: String) = synchronized(lock) { node(id).trashedAt = "2026-10-30T00:00:00Z"; bump(node(id)) }
+    /* `id` put back from the Trash by another device. */
+    fun putBack(id: String) = synchronized(lock) { node(id).trashedAt = null; bump(node(id)) }
     /* `id` purged by another device: gone from the server, its feed included. */
     fun purgeAs(id: String) = synchronized(lock) { nodes.remove(id); Unit }
     /*
@@ -233,9 +269,12 @@ class FakeDrive : AutoCloseable {
         /* A key change took it along as it was: nothing opened it. */
         var unopened: Boolean = false,
     ) {
+        /* How many bytes the store has of it; not served where nobody said. */
+        var stored: Int? = null
         fun json(): JSONObject = JSONObject().put("id", id).put("objectId", objectId).put("contentKeyEnvelope", contentKeyEnvelope).put("status", "ready")
             .put("contentSuite", suite.toInt()).put("chunkCount", chunkCount).put("contentNonce", contentNonce).put("plaintextSize", JSONObject.NULL)
             .put("signer", JSONObject().put("id", signer)).put("signature", signature.ifEmpty { null } ?: JSONObject.NULL).put("rekey", rekey ?: JSONObject.NULL)
+            .apply { stored?.let { put("ciphertextSize", "$it") } }
     }
 
     class Node(
@@ -289,6 +328,8 @@ class FakeDrive : AutoCloseable {
 
     /* The object store's answer to a request, when this gives one (a status with no body): a download refused for good. */
     @Volatile var storeStatus: ((method: String, path: String) -> Int?)? = null
+    /* What the store sends of the bytes it was asked for, when set: an answer something on the way cut short. */
+    @Volatile var storeSends: ((ByteArray) -> ByteArray)? = null
     /* Runs after a request was handled, before its reply: true drops the reply (the work is done, the answer lost). */
     @Volatile var dropReply: ((method: String, path: String) -> Boolean)? = null
     private val workers = java.util.concurrent.Executors.newCachedThreadPool()
@@ -467,7 +508,7 @@ class FakeDrive : AutoCloseable {
         objects[objectId] = out.toByteArray()
         val signature = versionSign(owners.getValue(ws).keys.signingSeed, VersionStatement(ws, id, versionId, objectId, suite), sealed.envelope)
         node.version = Version(versionId, objectId, base64urlEncode(sealed.envelope), suite, sealed.layout.chunkCount.toLong(), base64urlEncode(nonce),
-            owners.getValue(ws).id, base64urlEncode(signature))
+            owners.getValue(ws).id, base64urlEncode(signature)).also { it.stored = out.size() }
         if (bumped) bump(node)
     }
 
@@ -824,7 +865,9 @@ class FakeDrive : AutoCloseable {
         val parts = path.removePrefix("/store/").split("/")
         when {
             method == "PUT" && parts[0] == "parts" -> {
-                uploads.getValue(parts[1]).parts[parts[2].toInt()] = raw
+                // A part on its way as its upload was given up comes to a store that no longer has it.
+                val upload = uploads[parts[1]] ?: run { exchange.sendResponseHeaders(404, -1); exchange.close(); return }
+                upload.parts[parts[2].toInt()] = raw
                 exchange.responseHeaders.add("ETag", "\"part-${parts[2]}\"")
                 exchange.sendResponseHeaders(200, -1)
                 exchange.close()
@@ -832,7 +875,7 @@ class FakeDrive : AutoCloseable {
             method == "GET" && parts[0] == "objects" -> {
                 val bytes = objects.getValue(parts[1])
                 val (start, end) = exchange.requestHeaders.getFirst("Range")!!.removePrefix("bytes=").split("-").map { it.toInt() }
-                val slice = bytes.copyOfRange(start, minOf(end + 1, bytes.size))
+                val slice = bytes.copyOfRange(start, minOf(end + 1, bytes.size)).let { storeSends?.invoke(it) ?: it }
                 exchange.sendResponseHeaders(206, slice.size.toLong())
                 exchange.responseBody.use { it.write(slice) }
             }
@@ -857,7 +900,8 @@ class FakeDrive : AutoCloseable {
     /* `id`'s metadata envelope replaced by bytes no key opens, as an editor who may write it there can leave it. */
     fun damage(id: String) = synchronized(lock) { node(id).metadataEnvelope = base64urlEncode(randomBytes(96u)); bump(node(id)) }
     private fun objectUrl(objectId: String) = "$origin/store/objects/$objectId"
-    private fun versionById(id: String): Pair<Node, Version>? = nodes.values.firstNotNullOfOrNull { n -> n.version?.takeIf { it.id == id }?.let { n to it } }
+    /* Any of a file's versions still here, the earlier ones too. */
+    private fun versionById(id: String): Pair<Node, Version>? = nodes.values.firstNotNullOfOrNull { n -> n.versions.find { it.id == id }?.let { n to it } }
     private fun bump(node: Node) { node.changeSeq = changeSeq++ }
 
     /* Keeps what others' moves and renames replace, as the server does (KeptShelf.kt), from when it is set. */
@@ -947,7 +991,7 @@ class FakeDrive : AutoCloseable {
             get && at("groups") -> ok(JSONObject().put("groups", JSONArray()))
             // The account's own routes (Auth.call).
             get && at("auth", "identity") -> ok(JSONObject().put("identity", Auth.json(me.envelope)))
-            get && at("auth", "identity", "history") -> ok(JSONObject().put("identities", JSONArray()))
+            get && at("auth", "identity", "history") -> ok(JSONObject().put("identities", JSONArray(myEarlier.map { Auth.json(it) })))
             get && at("auth", "settings") -> {
                 if (failSettingsOnceWorkListed && workListed) return 500 to JSONObject().put("message", "Settings are unavailable")
                 if (failSettingsReads) return 503 to JSONObject().put("message", "Drive is temporarily unavailable. Please try again.")
@@ -1041,11 +1085,15 @@ class FakeDrive : AutoCloseable {
                         .map { (id, at) -> at.first to JSONObject().put("kind", "tombstone").put("changeSeq", at.first).put("nodeId", id).put("parentId", JSONObject.NULL) })
                     .filter { it.first > since }.sortedBy { it.first }
                 val page = changed.take(limit)
+                val more = changed.size > page.size
+                // Where the workspace stands: its last page ends there, one with more to come before it.
+                val stands = maxOf(since, changed.lastOrNull()?.first ?: 0, if (shelf != null || replaced != null) head else 0)
                 ok(JSONObject().put("changes", JSONArray(page.map { it.second }))
-                    .put("nextCursor", page.maxOfOrNull { it.first } ?: since).put("hasMore", changed.size > page.size)
+                    .put("nextCursor", if (more) page.last().first else stands).put("hasMore", more)
+                    .put("head", stands).put("droppedThrough", minOf(tombstonesDroppedThrough, stands))
                     // As the server answers a cursor older than the newest tombstone it dropped; zero is starting over already.
                     .put("resync", since in 1 until tombstonesDroppedThrough)
-                    .apply { shelf?.let { put("kept", !it.isEmpty).put("head", head) }; replaced?.let { put("replaced", !it.isEmpty).put("head", head) } })
+                    .apply { shelf?.let { put("kept", !it.isEmpty) }; replaced?.let { put("replaced", !it.isEmpty) } })
             }
             // A server that keeps nothing has no such route (packages/drive answers 501 for a Drive route it doesn't define).
             get && at("drive", "workspaces", "*", "replaced") -> replaced?.let { ok(it.page(nodes::get, ::above)) }
@@ -1162,7 +1210,7 @@ class FakeDrive : AutoCloseable {
                 val copy = Node(n.getString("id"), body.getString("workspaceId"), n.getString("parentId"), "file", n.getLong("keyEpoch"), n.getLong("parentKeyEpoch"),
                     n.getString("keyEnvelope"), 1L, n.getString("metadataEnvelope"), userId, n.getString("metadataSignature"), changeSeq = changeSeq++)
                 copy.version = Version(body.getString("versionId"), from.objectId, body.getString("contentKeyEnvelope"), from.suite, from.chunkCount, from.contentNonce,
-                    userId, body.getString("versionSignature"))
+                    userId, body.getString("versionSignature")).also { it.stored = from.stored }
                 nodes[copy.id] = copy
                 ok(JSONObject().put("node", copy.json()))
             }
@@ -1205,7 +1253,7 @@ class FakeDrive : AutoCloseable {
                         return 409 to JSONObject().put("code", "stale").put("message", "This file changed while it was being moved, so it stayed where it was. Nothing was copied.")
                             .put("data", JSONObject().put("move", true))
                     if (moveSourceChangesAfterBegin) source.version = source.version!!.let { v ->
-                        Version(UUID.randomUUID().toString(), v.objectId, v.contentKeyEnvelope, v.suite, v.chunkCount, v.contentNonce, v.signer, v.signature)
+                        Version(UUID.randomUUID().toString(), v.objectId, v.contentKeyEnvelope, v.suite, v.chunkCount, v.contentNonce, v.signer, v.signature).also { it.stored = v.stored }
                     }
                 }
                 begins.add(JSONObject(body.toString()))
@@ -1247,7 +1295,7 @@ class FakeDrive : AutoCloseable {
                 val objectId = b.getString("objectId")
                 objects[objectId] = bytes.toByteArray()
                 val version = Version(b.getString("versionId"), objectId, b.getString("contentKeyEnvelope"), b.getInt("contentSuite").toUInt(), b.getLong("chunkCount"),
-                    b.getString("contentNonce"), userId, b.getString("versionSignature"))
+                    b.getString("contentNonce"), userId, b.getString("versionSignature")).also { it.stored = bytes.size() }
                 val node = if (n.getBoolean("existing")) {
                     val existing = node(n.getString("id"))
                     val expected = if (n.isNull("expectedVersionId")) null else n.getString("expectedVersionId")
@@ -1475,7 +1523,10 @@ class FakeDrive : AutoCloseable {
  */
 fun freshMirror() {
     com.hushos.app.data.drive.Mirror::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
-    org.robolectric.RuntimeEnvironment.getApplication().deleteDatabase("mirror.db")
+    val app = org.robolectric.RuntimeEnvironment.getApplication()
+    app.deleteDatabase("mirror.db")
+    com.hushos.app.data.drive.ThumbnailStore.reopen(app)
+    app.deleteDatabase(com.hushos.app.data.drive.ThumbnailStore.NAME)
 }
 
 /*

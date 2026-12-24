@@ -2,6 +2,7 @@ package com.hushos.app.data.families
 
 import com.hushos.app.data.drive.FamilyCopies
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.vault.Vault
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.update
 
@@ -47,6 +48,8 @@ class FamilySessionState internal constructor(val userId: String) {
     /* Route 2 itself got no answer: no family was checked. */
     internal fun noneChecked() = accepted.clear()
     internal fun acceptedCheck(groupId: String): Long? = accepted[groupId.lowercase()]
+    /* Family folders refused whose count and mark the mirror couldn't move yet (`refusalsKept`): their sealed rows stay. Under FamilyCopies.LOCK. */
+    internal val refusalsOwed = HashSet<String>()
     /* Families this account is leaving now: a check that still finds it a member says nothing about a leave on its way. */
     internal val leaving: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /* Ids whose copies a family's proof deleted, until the screens drop them. */
@@ -55,7 +58,21 @@ class FamilySessionState internal constructor(val userId: String) {
     val archivePurged: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /* The session ended (a sign-out, a lost session, another sign-in): nothing of it is written again, by any of its vaults. */
     @Volatile var closed = false
-        internal set
+        private set
+    /* The vaults of the session in this process, each told of its end (`Vault.letGo`); one nobody holds any more goes by itself. */
+    private val vaults = java.util.Collections.newSetFromMap(java.util.WeakHashMap<Vault, Boolean>())
+    /* A vault of the session, made now. One made just as it ended is told at once. */
+    internal fun joined(vault: Vault) {
+        synchronized(vaults) { vaults.add(vault) }
+        if (closed) vault.letGo()
+    }
+    /* The end, under FamilyCopies.LOCK: every vault refuses first, then lets go of what it opened. */
+    internal fun close() {
+        closed = true
+        val told = synchronized(vaults) { vaults.toList() }
+        told.forEach(Vault::letGo)
+        told.forEach { it.onEnded?.invoke() }
+    }
     /*
      * Moves with every revocation any vault of the session records (a proof, a forget, the session's end), after it is
      * recorded: what shows decrypted content without a vault call of its own to fail (the in-app viewer) listens.

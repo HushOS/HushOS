@@ -443,7 +443,7 @@ class ImageEditingTest {
         override fun names(folder: Opened): List<String> = names.values.toList()
         override fun makeFolder(folder: Opened, name: String, copy: Prior?, minted: (String) -> Unit): Opened = error("not asked")
         override fun uploadResult(bytes: ByteArray, name: String, mime: String?, folder: Opened, replacing: Opened?, startedFrom: String?, copy: Prior?,
-                                  thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit,
+                                  attributes: Map<String, String>, thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit,
                                   editSession: EditSessionSave?): Opened {
             val n = ++count
             copies += copy
@@ -565,7 +565,7 @@ class ImageEditingTest {
         bench.add("photo (redacted).png", "already here")
         val before = bench.versions.getValue(file.id).map { it.first to it.second.copyOf() }
         val name = ImageEditing.name(file.name, ImageEditing.Kind.PNG, EditedMark.REDACTED)!!
-        val sources = SaveSources.From(listOf(SaveSource.OfFile(Integrity.UNKNOWN_SIGNER, Integrity.UNKNOWN_SIGNER)))
+        val sources = SaveSources.From(listOf(SaveSource.OfFile(Integrity.UNKNOWN_SIGNER, Integrity.UNKNOWN_SIGNER, fromLink = false, sent = emptyMap())))
         val made = ImageSave.newFile(png, thumb, name, "image/png", folder, sources, start(bench))
         assertEquals("photo (redacted) (2).png", bench.names[made.file.id])
         assertEquals(listOf("edited"), bench.contents(made.file.id))
@@ -586,7 +586,7 @@ class ImageEditingTest {
         val plan = ImageEditing.plan(mode, null, false) as ImageEditing.Plan.NewFile
         val name = ImageEditing.name(heic.name, ImageEditing.Kind.HEIC, plan.mark)!!
         val made = ImageSave.newFile(png, thumb, name, ImageEditing.mime(ImageEditing.Kind.HEIC), folder,
-            SaveSources.From(listOf(SaveSource.OfFile(Integrity.UNKNOWN_SIGNER, Integrity.UNKNOWN_SIGNER))), start(bench))
+            SaveSources.From(listOf(SaveSource.OfFile(Integrity.UNKNOWN_SIGNER, Integrity.UNKNOWN_SIGNER, fromLink = false, sent = emptyMap()))), start(bench))
         assertEquals("IMG_0001.jpg", bench.names[made.file.id])
         assertEquals("image/jpeg", bench.mimes[made.file.id])
         assertEquals(listOf("heic bytes"), bench.contents(heic.id))
@@ -771,6 +771,26 @@ class ImageEditingTest {
         val adopted = bench.file(read.id)
         assertEquals("renamed.png" to adopted, ImageEditing.copyName(read, adopted, ImageEditing.Kind.PNG, EditedMark.NONE))
         assertEquals("photo (redacted).png" to read, ImageEditing.copyName(read, adopted, ImageEditing.Kind.PNG, EditedMark.REDACTED))
+        // Signed as the copy in My files by now: the name is still made from the opened photo's, never "(redacted) (redacted)".
+        val made = bench.add("photo (redacted).png", "copy")
+        assertEquals("photo (redacted).png" to made, ImageEditing.copyName(made, made, ImageEditing.Kind.PNG, EditedMark.REDACTED, "photo.png"))
+    }
+
+    /*
+     * A HEIC's copies are JPEGs, whichever of them this is, and an unmarked copy of the redacted one says so still. Fails if a
+     * later one were named ".heic", or lost its "(redacted)", whether the first stayed beside the photo or went to My files.
+     */
+    @Test fun everyCopyOfAHeicIsNamedAsTheJpegItIs() {
+        val bench = Bench()
+        val photo = bench.add("IMG_1.heic", "original")
+        val made = bench.add("IMG_1 (redacted).jpg", "copy")
+        fun name(source: Opened, target: Opened, mark: EditedMark) =
+            ImageEditing.copyName(source, target, ImageEditing.Kind.HEIC, mark, photo.name).first
+        assertEquals("IMG_1.jpg", name(photo, photo, EditedMark.NONE))
+        for (source in listOf(photo, made)) {
+            assertEquals("IMG_1 (redacted).jpg", name(source, made, EditedMark.REDACTED))
+            assertEquals("IMG_1 (redacted).jpg", name(source, made, EditedMark.NONE))
+        }
     }
 
     /*

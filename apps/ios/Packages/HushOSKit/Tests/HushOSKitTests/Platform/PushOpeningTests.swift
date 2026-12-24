@@ -56,6 +56,16 @@ import Testing
         #expect(PushOpening(userInfo: [:]) == .app)
     }
 
+    /* A link's notice opens the folder it names. Fails on a tap that opens another place, or one whose userInfo names no folder. */
+    @Test func aLinksNoticeOpensItsFolder() throws {
+        for kind in ["link-files", "link-quarter", "link-half", "link-full"] {
+            let opening = try Self.opening(kind, #"{"workspaceId":"\#(Self.family)","nodeId":"\#(Self.sam)"}"#)
+            #expect(Self.tapped(opening) == .folder(id: Self.sam), "\(kind)")
+        }
+        #expect(PushOpening(userInfo: ["push": "folder", "folder": "../etc"]) == .app)
+        #expect(PushOpening(userInfo: ["push": "folder"]) == .app)
+    }
+
     static func summary(_ id: String, state: String = "active") -> GroupSummary {
         GroupSummary(id: id, kind: "family", name: "Lindqvist family", roles: ["members"], state: state, rosterVersion: 3, groupKeyVersion: 1)
     }

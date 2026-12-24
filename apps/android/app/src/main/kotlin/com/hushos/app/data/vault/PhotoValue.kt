@@ -96,8 +96,7 @@ private fun readWhole(plain: Plain, name: String, mime: String?, unread: PhotoDe
         error.rethrowIfCancelled()
         return unread
     }
-    if (unread.kind != PhotoKind.PICTURE) return unread.copy(fingerprint = hash)
-    // A picture that can't be read has its hash all the same.
+    // A picture or a video that can't be read has its hash all the same.
     val control = RunControl(toolWatchdogMillis(), null)
     return try { com.hushos.core.photoRead(name, mime, bytes, control) } catch (error: Exception) { error.rethrowIfCancelled(); unread } finally {
         control.finish()

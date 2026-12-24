@@ -444,6 +444,16 @@ extension ImageEditing {
         case ask(Reason)
     }
 
+    /*
+     * A new file's name: of the photo opened (`photo`), marked as the save says and ending as what it holds, a HEIC's a JPEG.
+     * An unmarked copy goes by the file written now (`target`) unless it is the `first` of a file saved apart: a copy of a copy
+     * keeps the name that one has, its "(redacted)" too. The web's `newFileName`, Android's `copyName`.
+     */
+    public static func copyName(photo: String, target: String, kind: Kind, mark: EditedMark, first: Bool) -> String {
+        if mark == .none, !first { return target }
+        return imageEditedName(source: photo, heic: kind == .heic, mark: mark) ?? target
+    }
+
     public static func mark(_ reason: Reason) -> EditedMark { reason == .redaction ? .redacted : .noLocation }
 
     public static func askTitle(_ reason: Reason) -> String {
@@ -614,16 +624,16 @@ public struct ImageSaveState: Equatable, Sendable {
 
     /*
      * How the next save of `edit` goes over what is `behind` it. `shared`: the file this save writes is shared now (people, a
-     * link, someone else's place, a family).
+     * link, someone else's place, a family). `newFile`: it makes a new file whatever it does, as a file saved apart always does.
      */
-    func plan(_ edit: ImageEdit, shared: Bool, behind: [ImageShown]) -> ImageEditing.Plan {
+    func plan(_ edit: ImageEdit, shared: Bool, behind: [ImageShown], newFile: Bool = false) -> ImageEditing.Plan {
         let inks = edit.operations.map(ImageMarks.ink)
         let redacts = behind.contains { shown in
             imageEditHidesMore(width: width, height: height, saved: shown.operations, now: edit.operations,
                                savedInks: shown.operations.map(ImageMarks.ink), nowInks: inks)
         }
         let location = edit.removeDetails && behind.contains(where: \.location) && shared
-        if apart { return .newFile(redacts ? .redacted : location ? .noLocation : .none) }
+        if apart || newFile { return .newFile(redacts ? .redacted : location ? .noLocation : .none) }
         if redacts { return .ask(.redaction) }
         if location { return .ask(.location) }
         return .version

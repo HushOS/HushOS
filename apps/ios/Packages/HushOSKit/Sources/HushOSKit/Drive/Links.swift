@@ -19,6 +19,8 @@ public struct LinkView: Codable, Sendable, Identifiable, Hashable {
     public var recordDigest: String? = nil
     /* In a family folder: its record as served, which an end derives the digest from. */
     public var record: SharedWithMeView.Record? = nil
+    /* Past its end by the server's clock: it opens nothing any more. */
+    public var ended: Bool? = nil
 }
 
 /*
@@ -196,7 +198,7 @@ extension Vault {
 
     private func createOwnLink(for item: Opened, password: String?, expiresAt: Date?, expectedVersionId: String? = nil) async throws -> (link: LinkView, url: URL) {
         try refuseFamilyWrite(item.node.workspaceId)
-        guard let nodeKey = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+        guard let nodeKey = nodeKey(of: item) else { throw notOpened() }
         let made = try mint(.link, in: item.node.workspaceId)
         let ctx = LinkContext(workspaceId: item.node.workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, linkId: made.id)
         let created = try linkCreate(ctx: ctx, nodeKey: nodeKey, password: password)

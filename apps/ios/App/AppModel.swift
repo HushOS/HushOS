@@ -117,7 +117,16 @@ final class AppModel {
                 case .replaced: continue
                 }
             case let .open(session, user, device):
-                guard SharedKeychain.session == session else { continue }
+                switch await SessionLaunch.claim(session) {
+                case .changed: continue
+                // Nothing opens beside what another account left, or while whose it is can't be told: sign-in, and the
+                // stored session's drive is tried again on coming back to the front or at the next launch.
+                case .refused:
+                    lastOwner = AccountOwner(session)
+                    state = .signedOut
+                    return
+                case .mine: break
+                }
                 guard let user else {
                     guard openDrive(as: SessionUser(id: session.userId, name: "", email: LastEmail.placeholder(for: session, verdict: SessionVerdicts.of(session)), credentialVersion: 0, role: "member")) else { continue }
                     if SessionVerdicts.of(session) == .good { Task { await sessionWatch.ask(session) } } else { sessionWatch.keep(session) }
@@ -132,8 +141,6 @@ final class AppModel {
     /* `session` as the server just said it is: its drive. False, and nothing done, when it isn't the stored one in use any more. */
     private func enter(_ session: SharedKeychain.Session, _ user: SessionUser, _ device: SessionDevice?) -> Bool {
         guard SharedKeychain.sessionInUse == session else { return false }
-        // Signed in before the store recorded owners: what is on the phone is this account's (another's goes).
-        AccountStore.shared.adopt(AccountOwner(session))
         guard signedIn(user) else { return false }
         // A session from before devices describes this phone and gets its key.
         if let device { Task { try? await Auth.registerDevice(if: device, as: session, email: user.email) } }
@@ -173,18 +180,24 @@ final class AppModel {
      */
     private func stands(_ session: SharedKeychain.Session, _ user: SessionUser, _ device: SessionDevice?) {
         guard SharedKeychain.sessionInUse == session else { return }
+        let signIns = signInGeneration
         if state == .signedIn, vault?.api.session == session {
-            AccountStore.shared.adopt(AccountOwner(session))
             confirmed(user, at: session.origin, of: session)
             if let device { Task { try? await Auth.registerDevice(if: device, as: session, email: user.email) } }
             if driveStore?.error == DriveStore.sessionEnded { driveStore?.error = nil }
             sessionCheck = .none
-        } else if state == .signedOut, wiping == nil, pendingStep == nil, !recovering, !signingUp, !creatingAccount {
-            declinedToken = nil
-            _ = enter(session, user, device)
         }
-        Task { await BackgroundTransfers.shared.pump() }
+        Task {
+            if nobodyComesIn, await SessionLaunch.claim(session) == .mine, nobodyComesIn, signIns == signInGeneration {
+                declinedToken = nil
+                _ = enter(session, user, device)
+            }
+            await BackgroundTransfers.shared.pump()
+        }
     }
+
+    /* Sign-in shows, and nobody is on their way through it. */
+    private var nobodyComesIn: Bool { state == .signedOut && wiping == nil && pendingStep == nil && !recovering && !signingUp && !creatingAccount }
 
     /* A sign-up link that arrived while `start` was still checking the stored session. */
     private var deferredSignup: URL?
@@ -324,8 +337,12 @@ final class AppModel {
         return true
     }
 
-    /* The stored session's drive on screen, for `user` as far as they are known: only with a vault for it in hand. */
+    /*
+     * The stored session's drive on screen, for `user` as far as they are known: only with a vault for it in hand, and with what is
+     * on the phone already claimed for it, by its sign-in (`Auth.land`) or by the look at what was stored (`SessionLaunch.claim`).
+     */
     private func openDrive(as user: SessionUser) -> Bool {
+        guard let session = SharedKeychain.sessionInUse, AccountStore.shared.owner() == AccountOwner(session) else { return false }
         // A step left waiting (answered now, or passed over by a sign-in from the Files sheet) is done with.
         pendingStep = nil
         stepNotice = ""
@@ -452,11 +469,16 @@ final class AppModel {
         // An open editor's text, held for a rebuild of the screens (DriveStore.editorWork), goes with the session.
         driveStore?.editorWork.drop()?.box.forget()
         driveStore?.imageWork.drop()?.box.forget()
+        driveStore?.close()
         driveStore?.resetFamilies()
         // What was said of its files and people, notices that stay until read included.
         NoticeCenter.shared.clear()
         // What lands from here on waits for the next drive on screen.
         if let driveStore { BackgroundTransfers.shared.landings.leave(driveStore) }
+        // Last, whoever still holds them: the vault answers nobody any more, and the store keeps no name.
+        driveStore?.vault.close()
+        vault?.close()
+        driveStore?.empty()
         driveStore = nil
         signedUpHere = false
     }
@@ -514,7 +536,9 @@ final class AppModel {
             return
         }
         if state != .signedOut {
+            let unsent = driveStore?.dropUnsent() == true
             sessionClosed()
+            if unsent { NoticeCenter.shared.show(DriveStore.stopped, untilRead: true) }
             if let email = user?.email, !email.isEmpty { lastEmail = email }
             lastOwner = owner ?? lastOwner
             user = nil

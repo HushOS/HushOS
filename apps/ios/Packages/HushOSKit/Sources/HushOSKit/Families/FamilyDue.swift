@@ -6,8 +6,8 @@ private let dueLog = Logger(subsystem: "com.hushos.app", category: "family")
 
 /*
  * What route 3 says is due in a family, done by a manager's device (the web's lib/groups/removal.ts runDue, Android's
- * FamilyRemoval.runDue): the departed marked left with every folder's keys replaced, folders owed new keys given them, and
- * a previous top-folder key put again. Someone who left can open nothing new from the moment they leave (the server's);
+ * FamilyRemoval.runDue): the departed marked left with every folder's keys replaced, members' new keys taken into the
+ * member list, folders owed new keys given them, and a previous top-folder key put again. Someone who left can open nothing new from the moment they leave (the server's);
  * until a manager's device has done this, the server takes no other change to the member list (409 `left-due`).
  */
 extension FamilySync {
@@ -41,7 +41,7 @@ extension FamilySync {
      */
     public func hasDue(_ view: FamilyView, _ detail: GroupDetail?) -> Bool {
         guard manages(view) else { return false }
-        if !Self.gone(detail?.due).isEmpty || !(detail?.due?.rotations ?? []).isEmpty { return true }
+        if !Self.gone(detail?.due).isEmpty || !(detail?.due?.keyChanges ?? []).isEmpty || !newKeysDue(view.groupId, detail?.due).isEmpty { return true }
         return view.areas.contains { repair(groupId: view.groupId, $0) != nil }
     }
 
@@ -49,6 +49,10 @@ extension FamilySync {
      * The due work, in the family's turn. Changes kept here go first, as they were signed: one of them may be this very
      * work, stopped before its answer. Each step reads route 3 again, since the one before may have cleared it. Whoever
      * else did it meanwhile did it: nothing is said.
+     *
+     * A removal confirmed on this phone comes before the keys of whoever it is about: with new ones waiting, it goes on first
+     * (how it ended is kept to be said), and as long as it waits, nothing here takes them in. A folder's own key change waits
+     * for members' new keys: it goes to the keys the member list names.
      */
     public func runDue(_ summary: GroupSummary) async throws -> DueDone {
         try await exclusive(summary.id) {
@@ -62,16 +66,24 @@ extension FamilySync {
     }
 
     private func dueInTurn(_ summary: GroupSummary) async throws -> DueDone {
-        let done = try await dueSteps(summary)
+        var landed = DueDone()
+        let done: DueDone
+        do {
+            done = try await dueSteps(summary, &landed)
+        } catch {
+            // What landed before it shows all the same; the rest goes on at the next check.
+            guard landed.changed, !endsSession(error), !ErrorWords.isCancellation(error), (error as? GroupsAPIError)?.isNotMember != true else { throw error }
+            done = landed
+        }
         if done.changed || done.refused { dueSettled[summary.id] = Self.clock() }
         return done
     }
 
-    private func dueSteps(_ summary: GroupSummary) async throws -> DueDone {
+    /* `done` as it goes: what landed is known also where a later step throws. */
+    private func dueSteps(_ summary: GroupSummary, _ done: inout DueDone) async throws -> DueDone {
         let groupId = summary.id
         summaries[groupId] = summary
         families[groupId] = summary.name
-        var done = DueDone()
         var overtaken: Set<String> = []
         for kept in try records.outboxList(userId: userId, groupId: groupId) {
             switch try await sendKept(groupId, outboxId: kept.outboxId, entry: kept.entry, only: nil, saysLater: true) {
@@ -83,11 +95,25 @@ extension FamilySync {
         }
         // Nothing is signed over a change still kept: the next check goes on.
         guard try records.outboxList(userId: userId, groupId: groupId).isEmpty else { return done }
-        if !Self.gone(try await api.group(groupId).due).isEmpty {
-            switch try await finishDepartures(groupId) {
-            case nil: done.changed = true
+        let detail = try await api.group(groupId)
+        // Nobody who doesn't manage the family is told who left and whose keys are other ones, and the rest is a manager's.
+        guard detail.due?.whole == true else { return done }
+        if try !removing(groupId).isDisjoint(with: Self.changedKeys(detail.due)) {
+            let names = Dictionary(detail.members.map { ($0.userId.lowercased(), FamilyLines.firstName($0.name)) }, uniquingKeysWith: { a, _ in a })
+            let ends = try await continueRemovals(groupId, names: names)
+            if ends.values.contains(.wiped) { return DueDone(wiped: true) }
+            if !ends.isEmpty { done.changed = true }
+        }
+        if !Self.gone(try await api.managersDue(groupId)).isEmpty {
+            let marked: CallEnd?
+            do { marked = try await finishDepartures(groupId) } catch is RemovalFirst { return done }
+            switch marked {
+            case nil, .landed?: done.changed = true
             case .refused(let words)?:
                 done.refused = true
+                // One that waits for somebody's Continue isn't said: the page offers it, and until then the server takes no
+                // other member list.
+                if case .continueFirst? = refusals[groupId] { return done }
                 // A change kept here that the leaving held up is already told to be made again: one notice, not two. The
                 // refusal is said at a later check, if it stands.
                 if try !records.unsaidList(userId: userId).contains(where: { overtaken.contains($0.end.outboxId) }) { done.said.append(words) }
@@ -95,7 +121,8 @@ extension FamilySync {
             default: return done
             }
         }
-        for workspaceId in try await api.group(groupId).due?.rotations ?? [] where FamilyRecords.valid(workspaceId.lowercased()) {
+        if let stop = try await takeNewKeys(summary, newKeysDue(groupId, try await api.managersDue(groupId)), &done) { return stop }
+        for workspaceId in try await api.managersDue(groupId).keyChanges where FamilyRecords.valid(workspaceId.lowercased()) {
             switch try await replaceKeysInTurn(summary, workspaceId: workspaceId.lowercased()) {
             case .landed: done.changed = true
             case .refused(let words):
@@ -122,22 +149,30 @@ extension FamilySync {
 
     /*
      * Everyone who left marked left on the next member list (route 7), every live folder's keys replaced in the same call,
-     * with the succession when one of them managed the family. Nil once nobody is due any more, whoever did it: another
+     * with the succession when one of them managed the family. Members' new keys are taken in on the same list, so everyone
+     * who stays gets the folders' new keys under the keys they have. Nil once nobody is due any more, whoever did it: another
      * manager's change landing first is read again and, if someone is still due, built over. Otherwise what it stopped at.
-     * Runs in the family's turn. `check` hears each call before it is kept.
+     * Runs in the family's turn. `check` hears each call before it is kept. `landed` at once when a list did, with nothing asked
+     * after it; for a removal, when one that marks `person` left did. Throws `RemovalFirst` where the list would take
+     * in the keys of someone a removal kept here is about.
      */
-    func finishDepartures(_ groupId: String, check: ((StagedCall) throws -> Void)? = nil) async throws -> CallEnd? {
+    func finishDepartures(_ groupId: String, of person: String? = nil, check: ((StagedCall) throws -> Void)? = nil) async throws -> CallEnd? {
         guard let summary = summaries[groupId] else { return .refused(ManageWords.couldntCheck(families[groupId] ?? "this family")) }
         finishing.insert(groupId)
         defer { finishing.remove(groupId) }
         for _ in 0 ..< 3 {
-            let gone = Self.gone(try await api.group(groupId).due)
+            let gone = Self.gone(try await api.managersDue(groupId))
             if gone.isEmpty { return nil }
-            let staged = try await stageCall(summary, check: check) { view, revision, kems in
+            var waitsForContinue = false
+            let staged = try await stageOver(summary, check: check) { view, revision, identities in
                 guard self.manages(view) else { throw StageRefused(words: PolicyWords.managersOnly) }
-                return try self.ledger.markLeftBody(me: try await self.vault.ownIdentities(), identity: try await self.vault.currentIdentityEnvelope(),
-                                                    groupId: groupId, expectedRevision: revision, userIds: gone, rotations: try await self.liveRotations(groupId),
-                                                    accountKeyVersion: try await self.vault.accountKeyVersion(), kems: kems)
+                let call = try await self.newKeysCall(groupId, view, revision, identities, some: nil, left: gone)
+                if case .needsCheck(let people) = call {
+                    let ask = try await self.asksFirst(groupId, view, people)
+                    waitsForContinue = true
+                    throw ask
+                }
+                return call
             }
             switch staged {
             case .wiped: return .wiped
@@ -145,21 +180,384 @@ extension FamilySync {
             case .waiting: return .pending(ManageWords.earlierWaiting(summary.name))
             case .refused(let words):
                 // Refused because someone else marked them left since: done, and nothing to say.
-                if Self.gone(try await api.group(groupId).due) == gone { return .refused(words) }
+                if Self.gone(try await api.managersDue(groupId)) == gone {
+                    if waitsForContinue { refusals[groupId] = .continueFirst }
+                    return .refused(words)
+                }
             case .call(let call):
                 switch try await sendKept(groupId, outboxId: call.outboxId, entry: call.entry, only: nil) {
-                case .landed, .stale: continue
+                case .landed:
+                    if person.map(gone.contains) ?? true { return .landed }
+                case .stale: continue
                 case .pending(let words): return .pending(words)
                 case .refused(let words):
-                    if Self.gone(try await api.group(groupId).due) == gone { return .refused(words) }
+                    if Self.gone(try await api.managersDue(groupId)) == gone { return .refused(words) }
                 case .wiped: return .wiped
                 case .otherKeys, .other: return .refused(ManageWords.keepsChanging(summary.name))
                 }
             }
         }
-        if Self.gone(try await api.group(groupId).due).isEmpty { return nil }
+        if Self.gone(try await api.managersDue(groupId)).isEmpty { return nil }
         refusals[groupId] = .notYet
         return .refused(ManageWords.keepsChanging(summary.name))
+    }
+
+    /*
+     * The new keys of whoever is `due` (route 7, the web's foldIn), each taken only where the member's own signed link leads
+     * from the keys the member list names; the same call has the family's key for the managers among them. One that didn't
+     * land ends them. What the due work stops at, else nil. `check` hears each call before it is kept.
+     */
+    func takeNewKeys(_ summary: GroupSummary, _ due: [String], _ done: inout DueDone, check: ((StagedCall) throws -> Void)? = nil) async throws -> DueDone? {
+        let groupId = summary.id
+        for some in Self.newKeysCalls(due, me: userId.lowercased()) {
+            var unlinked = false
+            let staged = try await stageOver(summary, check: check) { view, revision, identities in
+                let call = try await self.newKeysCall(groupId, view, revision, identities, some: some, left: [])
+                if case .needsCheck(let people) = call {
+                    self.keepForContinue(groupId, view, people)
+                    unlinked = true
+                }
+                return call
+            }
+            if unlinked { continue }
+            switch staged {
+            case .wiped: return DueDone(wiped: true)
+            // Everyone's keys are the listed ones by now: another manager's phone took them.
+            case .unchanged: continue
+            case .waiting: return done
+            case .refused(let words):
+                done.refused = true
+                done.said.append(words)
+                return nil
+            case .call(let call):
+                switch try await sendKept(groupId, outboxId: call.outboxId, entry: call.entry, only: nil) {
+                case .landed:
+                    done.changed = true
+                case .wiped: return DueDone(wiped: true)
+                case .refused(let words):
+                    done.refused = true
+                    done.said.append(words)
+                    return nil
+                case .stale, .otherKeys, .other: return nil
+                case .pending: return done
+                }
+            }
+        }
+        return nil
+    }
+
+    /* The most people whose new keys one call takes: each is owed every folder's key in it (256 grants a call, 50 folders at most), as on the web. */
+    private static let newKeysPerCall = 5
+
+    /* Whose new keys each call takes: this account's own in the first, since a later one is signed with the keys that one names. */
+    static func newKeysCalls(_ due: [String], me: String) -> [[String]] {
+        let ordered = due.filter { $0 == me } + due.filter { $0 != me }
+        return stride(from: 0, to: ordered.count, by: newKeysPerCall).map { Array(ordered[$0..<min($0 + newKeysPerCall, ordered.count)]) }
+    }
+
+    /*
+     * The call that takes the new keys of `some`, or of everyone who stays, into the member list, `continued` of them over this
+     * account's own pin of the keys served where no link leads there (Continue), and marks `left` on it.
+     */
+    private func newKeysCall(_ groupId: String, _ view: FamilyView, _ revision: UInt64, _ identities: [String: MemberIdentity],
+                             some: [String]?, continued: [String] = [], left: [String]) async throws -> RosterCall {
+        let kems = Self.kems(identities)
+        return try await takingKeys(groupId, view, identities, going: left, some: some, continued: continued) { members, history in
+            if members.isEmpty, !left.isEmpty {
+                return try self.ledger.markLeftBody(me: try await self.vault.ownIdentities(), identity: try await self.vault.currentIdentityEnvelope(),
+                                                    groupId: groupId, expectedRevision: revision, userIds: left, rotations: try await self.liveRotations(groupId),
+                                                    accountKeyVersion: try await self.vault.accountKeyVersion(), kems: kems)
+            }
+            return try self.ledger.newKeysBody(me: try await self.vault.ownIdentities(), identity: try await self.vault.currentIdentityEnvelope(), history: history,
+                                        groupId: groupId, expectedRevision: revision, members: members, continued: continued, left: left,
+                                        rotations: left.isEmpty && continued.isEmpty ? [] : try await self.liveRotations(groupId),
+                                        accountKeyVersion: try await self.vault.accountKeyVersion(), kems: kems)
+        }
+    }
+
+    /*
+     * As `newKeysCall`, for whatever call takes them: `build` gets the members and this account's earlier identities.
+     * `identities` is the one answer of route 6 the call is made from: whose keys are other ones than `view` names, those keys,
+     * their signature and the ML-KEM keys are all of the same moment. Of whoever stays once `going` are off the list, `some`,
+     * or by default everyone, since a list that gives the folders new keys needs them all, and `continued`. Someone asked for
+     * and missing in it is no answer.
+     */
+    func takingKeys(_ groupId: String, _ view: FamilyView, _ identities: [String: MemberIdentity], going: [String], some: [String]? = nil,
+                    continued: [String] = [], build: ([MemberKeys], [IdentityEnvelope]) async throws -> RosterCall) async throws -> RosterCall {
+        let unanswered = GroupsAPIError(status: 0, code: nil, message: FamilyWords.noAnswer)
+        let staying = view.members.filter { !going.contains($0.userId.lowercased()) }
+        var wanted: Set<String>
+        if let some {
+            wanted = Set(some).intersection(staying.map { $0.userId.lowercased() })
+        } else {
+            wanted = Set(try staying.filter { member in
+                guard let served = identities[member.userId.lowercased()], served.identity != nil else { throw unanswered }
+                return member.commitment == nil || member.commitment != served.commitment
+            }.map { $0.userId.lowercased() })
+        }
+        wanted.formUnion(Set(continued).intersection(staying.map { $0.userId.lowercased() }))
+        let first = try removing(groupId).intersection(wanted)
+        guard first.isEmpty else { throw RemovalFirst(people: first) }
+        let members = try wanted.sorted().map { id in
+            guard let keys = identities[id]?.memberKeys else { throw unanswered }
+            return keys
+        }
+        // This account's own: the list names its earlier keys, which sign the one that takes the new ones. Replaced on
+        // another device, they are opened here first, and the ledger with them: this phone may still hold the earlier ones.
+        var history: [IdentityEnvelope] = []
+        if wanted.contains(userId.lowercased()) {
+            guard try await vault.servedIdentityKeys().kemPublicKey == identities[userId.lowercased()]?.identity?.kemPublicKey else { throw unanswered }
+            try await vault.prepareLedger()
+            history = try await Auth.identityHistory(as: vault.session)
+        }
+        return try await build(members, history)
+    }
+
+    /* What Continue on "Sam's account changed" came to; `lostRole`: whoever managed the family and doesn't now; `left`: who had left meanwhile. */
+    public enum LetBackIn: Sendable, Equatable {
+        case landed(lostRole: [FamilyMemberRef], left: [FamilyMemberRef])
+        /* The list has their keys, and no answer to the read after it says who is on it. */
+        case unconfirmed
+        /* Saved here, or refused, with why. */
+        case said(String)
+        /* HushOS serves other keys by now than the ones checked: nothing moved, and Continue is still offered. */
+        case otherKeys
+        case wiped
+    }
+
+    /*
+     * Continue on the family page (the web's continueMembers): the keys HushOS serves for each of `people` now become this
+     * account's own pin of them, unless it has those already, checked or not; then one member list takes them back in over
+     * those pins, every folder's keys replaced. Everyone else's new keys that a signed link leads to go on it too, and
+     * whoever left. A manager keeps the family only over a checked pin (the core's rule). `trustMoved` once a pin did,
+     * whatever the list comes to.
+     *
+     * `checked`: the pin They match just made of the only one of them. They come back over those keys and no others, and no pin moves.
+     */
+    public func letBackIn(_ summary: GroupSummary, _ people: [FamilyMemberRef], checked: ContactPin? = nil,
+                          trustMoved: @Sendable () -> Void = {}) async throws -> LetBackIn {
+        families[summary.id] = summary.name
+        summaries[summary.id] = summary
+        let back: [FamilyMemberRef]
+        switch try await inTurn(summary.id, wiped: .stopped(.wiped), { try await self.comingBack(summary, people) }) {
+        case .stopped(let end): return end
+        case .people(let some): back = some
+        }
+        // Outside the family's turn: it saves the settings. A pin that can't be moved, in the settings and on this phone, stops all of it.
+        var failed: [FailedLookup] = []
+        let trust = await vault.signersGeneration
+        do {
+            if checked == nil {
+                for person in back {
+                    if let lookup = try await pinServed(person) { failed.append(lookup) }
+                }
+            }
+        } catch {
+            if await vault.signersGeneration != trust { trustMoved() }
+            throw error
+        }
+        // Every pin written moves it.
+        if await vault.signersGeneration != trust { trustMoved() }
+        return try await inTurn(summary.id, wiped: .wiped) { [failed] in try await self.letBackInTurn(summary, people, failed: failed, checked: checked) }
+    }
+
+    /* A lookup that failed, with the commitment of the pin this account keeps of that person: nil for none. */
+    struct FailedLookup: Sendable {
+        let id: String
+        let error: Error
+        let pinned: String?
+    }
+
+    /* Whether a pin is of the keys served: both as key commitments, nil for none. */
+    private static func fits(_ pinned: String?, _ served: String?) -> Bool { pinned != nil && pinned == served }
+
+    /*
+     * The failed lookup to say in place of the core's `refusal`: the one that left a pin which isn't of the keys `served` (the
+     * reason the list was refused). Nil for any other refusal, which is said in its own words.
+     */
+    static func lookupToSay(_ refusal: String, _ failed: [FailedLookup], served: (String) -> String?) -> Error? {
+        guard ManageWords.pinRefused.contains(refusal) else { return nil }
+        return failed.first { !fits($0.pinned, served($0.id)) }?.error
+    }
+
+    /* HushOS serves other keys for them than the ones just checked. */
+    private struct NotTheCheckedKeys: Error {}
+
+    private func inTurn<T: Sendable>(_ groupId: String, wiped: T, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await exclusive(groupId) {
+            do {
+                return try await work()
+            } catch let error as GroupsAPIError where error.isNotMember {
+                _ = await self.removedInTurn(groupId)
+                return wiped
+            }
+        }
+    }
+
+    private enum ComingBack: Sendable { case people([FamilyMemberRef]), stopped(LetBackIn) }
+
+    /*
+     * Whom Continue can let back in, looked at before anybody's pin moves, or what it says instead: only a manager's Continue
+     * does, a removal waiting on this phone goes first, and whoever is out of the family keeps the pin this account has of
+     * them. The turn after it looks again, for what changed meanwhile.
+     */
+    private func comingBack(_ summary: GroupSummary, _ people: [FamilyMemberRef]) async throws -> ComingBack {
+        for _ in 0 ..< 4 {
+            let state = await syncInTurn(summary.id)
+            if state == .wiped { return .stopped(.wiped) }
+            try lostSession(state)
+            guard case .accepted(let view)? = state else { return .stopped(.said(Self.couldntCheck(summary, state))) }
+            guard manages(view) else { return .stopped(.said(PolicyWords.managersOnly)) }
+            let read = try await api.group(summary.id)
+            // Who left is told for the very list accepted here: one marked left between the two reads would be in neither.
+            guard read.head.flatMap({ UInt64(exactly: $0.version) }) == view.rosterVersion else { continue }
+            let due = try read.managersDue()
+            let here = Set(view.members.map { $0.userId.lowercased() }).subtracting(Self.gone(due))
+            let back = people.filter { here.contains($0.userId.lowercased()) }
+            // The list takes everybody's new keys, so a removal of anybody who has some stops it.
+            let taken = Set(back.map { $0.userId.lowercased() }).union(Self.changedKeys(due))
+            guard try removing(summary.id).isDisjoint(with: taken) else { return .stopped(.said(ManageWords.earlierWaiting(summary.name))) }
+            return .people(back)
+        }
+        return .stopped(.said(ManageWords.keepsChanging(summary.name)))
+    }
+
+    private static func couldntCheck(_ summary: GroupSummary, _ state: FamilyState?) -> String {
+        if case .failed(let words)? = state { return words }
+        return ManageWords.couldntCheck(summary.name)
+    }
+
+    /*
+     * The keys HushOS serves for `person` now as this account's own pin of them, unless it has those already, checked or not.
+     * A lookup that failed comes back and the pin stays, unless this phone holds other keys for them than that pin names: that
+     * is thrown, and so is whatever stops the pin's move.
+     */
+    private func pinServed(_ person: FamilyMemberRef) async throws -> FailedLookup? {
+        let contact: Contact
+        do {
+            contact = try await Auth.lookupContact(email: person.email, as: vault.session)
+            guard contact.userId.lowercased() == person.userId.lowercased() else { throw ContactError.changed }
+        } catch {
+            if endsSession(error) || ErrorWords.isCancellation(error) { throw error }
+            let standing = try await vault.guardedStandings()[person.userId.lowercased()]
+            if standing?.changed == true { throw error }
+            return FailedLookup(id: person.userId.lowercased(), error: error, pinned: standing?.pin.commitment)
+        }
+        let found = try await vault.standingWith(contact)
+        if found.changed {
+            _ = try await vault.continueWith(AccountChange(contactId: found.contact.userId, name: person.name, email: person.email))
+        } else if found.pinned == nil,
+                  case .changed(let change) = try await vault.addContact(email: person.email, writer: person.userId, firstSeen: "family") {
+            _ = try await vault.continueWith(change)
+        }
+        return nil
+    }
+
+    private func letBackInTurn(_ summary: GroupSummary, _ people: [FamilyMemberRef], failed: [FailedLookup], checked: ContactPin?) async throws -> LetBackIn {
+        let groupId = summary.id
+        let ids = people.map { $0.userId.lowercased() }
+        for _ in 0 ..< 3 {
+            if case .accepted(let view)? = await syncInTurn(groupId), !manages(view) { return .said(PolicyWords.managersOnly) }
+            let left = Self.gone(try await api.managersDue(groupId))
+            var managed: Set<String> = []
+            let staged: Staged
+            do {
+                staged = try await stageOver(summary) { view, revision, identities in
+                    managed = Self.managers(view)
+                    if let checked, case let id = checked.userId.lowercased(), !left.contains(id), view.members.contains(where: { $0.userId.lowercased() == id }),
+                       identities[id]?.identity != nil, !Self.fits(checked.commitment, identities[id]?.commitment) { throw NotTheCheckedKeys() }
+                    let call: RosterCall
+                    do {
+                        call = try await self.newKeysCall(groupId, view, revision, identities, some: nil, continued: ids, left: left)
+                    } catch let refused as CoreError {
+                        guard let why = Self.lookupToSay(FamilyWords.message(of: refused), failed, served: { identities[$0]?.commitment }) else { throw refused }
+                        throw StageRefused(words: FamilyWords.error(why))
+                    }
+                    if case .needsCheck(let others) = call { throw try await self.asksFirst(groupId, view, others) }
+                    return call
+                }
+            } catch is RemovalFirst {
+                return .said(ManageWords.earlierWaiting(summary.name))
+            } catch is NotTheCheckedKeys {
+                return .otherKeys
+            }
+            // Said by the list as it is then, and by nothing else: another manager may have changed it meanwhile.
+            func landed() async -> LetBackIn {
+                for id in ids { unlinkedKeys[groupId]?.removeValue(forKey: id) }
+                let state = await syncInTurn(groupId)
+                if state == .wiped { return .wiped }
+                guard case .accepted(let view)? = state else { return .unconfirmed }
+                let active = Set(view.members.map { $0.userId.lowercased() })
+                let lost = managed.subtracting(Self.managers(view)).intersection(active)
+                return .landed(lostRole: people.filter { lost.contains($0.userId.lowercased()) }, left: people.filter { !active.contains($0.userId.lowercased()) })
+            }
+            switch staged {
+            case .wiped: return .wiped
+            case .waiting: return .said(ManageWords.earlierWaiting(summary.name))
+            case .refused(let words): return .said(words)
+            // Nobody's keys are other ones than the list names by now.
+            case .unchanged: return await landed()
+            case .call(let call):
+                switch try await sendKept(groupId, outboxId: call.outboxId, entry: call.entry, only: nil) {
+                case .landed: return await landed()
+                case .stale, .otherKeys, .other: continue
+                case .pending(let words): return .said("Saved on this device. \(words)")
+                case .refused(let words): return .said(words)
+                case .wiped: return .wiped
+                }
+            }
+        }
+        return .said(ManageWords.keepsChanging(summary.name))
+    }
+
+    private static func managers(_ view: FamilyView) -> Set<String> {
+        Set(view.members.filter { $0.roles.contains("members") }.map { $0.userId.lowercased() })
+    }
+
+    /*
+     * Members whose account changed with no signed link from the keys the member list names: the page offers Continue. Not
+     * somebody a removal kept here is about, which goes first, and nobody while the kept removals can't be read.
+     */
+    public func accountsChanged(_ groupId: String) -> Set<String> {
+        guard let waiting = unlinkedKeys[groupId], let removing = try? removing(groupId) else { return [] }
+        return Set(waiting.keys).subtracting(removing)
+    }
+
+    /*
+     * The members whose new keys this phone can take in by itself: route 3's `due.foldIn`, less whoever a removal kept here is
+     * about, and those it found no signed link for. Those wait for a manager's Continue (letBackIn), and are forgotten here
+     * once the server no longer names them, or the member list has another entry for them. None while the kept removals can't
+     * be read.
+     */
+    func newKeysDue(_ groupId: String, _ due: GroupDetail.Due?) -> [String] {
+        let changed = Self.changedKeys(due)
+        if let unlinked = unlinkedKeys[groupId] {
+            let members = acceptedChain(groupId)?.roster().members ?? []
+            let listed: [String: String?] = Dictionary(members.map { ($0.userId.lowercased(), Self.commitment(of: $0)) }, uniquingKeysWith: { a, _ in a })
+            unlinkedKeys[groupId] = unlinked.filter { id, entry in changed.contains(id) && listed[id] == .some(entry) }
+        }
+        guard let removing = try? removing(groupId) else { return [] }
+        return changed.filter { unlinkedKeys[groupId]?[$0] == nil && !removing.contains($0) }
+    }
+
+    /* No signed link leads to the keys these members have now: kept for Continue, each with the entry `view` has for them. */
+    private func keepForContinue(_ groupId: String, _ view: FamilyView, _ people: [String]) {
+        for id in people.map({ $0.lowercased() }) {
+            unlinkedKeys[groupId, default: [:]].updateValue(view.members.first { $0.userId.lowercased() == id }?.commitment, forKey: id)
+        }
+    }
+
+    /* Why nothing is signed: no link leads to these people's keys. The page offers Continue for them, named when there is one (route 3's name). */
+    func asksFirst(_ groupId: String, _ view: FamilyView, _ people: [String]) async throws -> StageRefused {
+        keepForContinue(groupId, view, people)
+        guard people.count == 1 else { return StageRefused(words: ManageWords.accountChanged(nil)) }
+        let name = try await api.group(groupId).members.first { $0.userId.lowercased() == people[0] }?.name
+        return StageRefused(words: ManageWords.accountChanged(name.flatMap { shownName(name: $0) }.map(FamilyLines.firstName)))
+    }
+
+    /* Whose keys aren't the ones the member list names, lowercase and in order. */
+    static func changedKeys(_ due: GroupDetail.Due?) -> [String] {
+        (due?.foldIn ?? []).map { $0.lowercased() }.filter(FamilyRecords.valid).sorted()
     }
 
     /* Every live folder gathered for new keys: what marking someone left and removing someone replace. */

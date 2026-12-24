@@ -44,7 +44,6 @@ import androidx.compose.material.icons.outlined.PhotoSizeSelectLarge
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -106,6 +105,7 @@ import com.hushos.app.data.transfers.VaultSaveWriter
 import com.hushos.app.data.transfers.toolReader
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.sharing.sharingNow
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.DestinationBar
@@ -250,11 +250,19 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     var target by mutableStateOf(item); private set
     /* The row whose verdict the header shows: the one read, moved on only by a row listing the version a save published. */
     var marked by mutableStateOf(item); private set
-    private val destination = TextEditing.Destination.of(item)
+    private var destination = TextEditing.Destination.of(item)
+    /* Save makes a new file at the top of the person's own files, as the text editor's does then (TextEdit.toMine). */
+    val toMine: Boolean get() = folderGone || unchangeable != null
+    private var folderGone by mutableStateOf(false)
+    /* Why the file can't be changed where it is, by what the server listed last; null `may` leaves it as it was (it can't be told now). */
+    var unchangeable by mutableStateOf<String?>(null); private set
+    fun mayChange(may: Boolean?, why: String?) { if (may != null) unchangeable = why.takeIf { !may } }
     private var startedFrom: String? = item.node.currentVersion?.id
     private var saveSession = SaveSession()
     /* The row the bytes were read from: a new file is signed as it is. */
     private var source: Opened = item
+    /* The opened photo's name: a new file's is made from it, whatever `source` became since. */
+    private var photo: String = item.name
 
     /* The source's bytes, in memory only, for the whole session (a save renders from them); zeroed at the end. */
     @Volatile private var bytes: ByteArray? = null
@@ -414,6 +422,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
             target = loaded.file
             marked = loaded.file
             source = loaded.file
+            photo = loaded.file.name
             startedFrom = loaded.file.node.currentVersion?.id
             saveSession = SaveSession()
             kind = loaded.kind
@@ -561,25 +570,27 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     }
 
     fun save() {
-        if (edited && marking?.list?.held == null) decide()
+        if (!edited || marking?.list?.held != null) return
+        decide(mine = toMine)
     }
 
     /*
      * How the edit (`again`: the one a stale save was of) is saved (ImageEditing.mode): the only way from an edit to a save or its question. Where the edit takes
      * something away, the server is asked first, every time: who can open the file this save writes (the one opened, or a
      * copy made since; `sharing`) and which versions it has now. The edit is held meanwhile, and what can't be told is taken
-     * for a shared file, and for a version that shows everything. `onTopOf`: Save on top's version.
+     * for a shared file, and for a version that shows everything. `onTopOf`: Save on top's version. `mine`: into the person's own
+     * files, a new file always, so nothing is asked and its name says what a question would be about.
      */
-    private fun decide(again: PictureEdit? = null, onTopOf: String? = null) {
+    private fun decide(again: PictureEdit? = null, onTopOf: String? = null, mine: Boolean = false) {
         if (phase != Phase.Editing || busy) return
-        val apart = apart
+        val apart = apart || mine
         val marking = marking ?: return
         val token = session.take() ?: return
         // What was typed or dragged is in it, and from here nothing changes it: the question and the save are about this very edit.
         val edit = again ?: marking.hold()
         val most = ImageEditing.mode(apart, edit, record, listOf(ImageEditing.Shown.UNREAD), shared = true)
         if (most == ImageEditing.SaveMode.Version || most == ImageEditing.SaveMode.NewFile(EditedMark.NONE)) {
-            ImageEditing.plan(most, null, false)?.let { perform(it, onTopOf, edit) }
+            ImageEditing.plan(most, null, false)?.let { perform(it, onTopOf, edit, mine) }
             return
         }
         deciding = true
@@ -615,7 +626,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                 is ImageEditing.SaveMode.Ask -> question = Question(mode, who.copy(purges = who.purges && mayReplace), edit, onTopOf)
                 else -> {
                     marking.release()
-                    ImageEditing.plan(mode, null, false)?.let { perform(it, onTopOf, edit) }
+                    ImageEditing.plan(mode, null, false)?.let { perform(it, onTopOf, edit, mine) }
                 }
             }
         }
@@ -668,7 +679,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
             is ImageEditing.Plan.ReplaceAndPurge -> plan.mark
             ImageEditing.Plan.Version -> EditedMark.NONE
         }
-        perform(ImageEditing.Plan.NewFile(mark), edit = was.edit)
+        perform(ImageEditing.Plan.NewFile(mark), edit = was.edit, mine = toMine)
     }
 
     private class Result(val saved: ImageSaved, val name: String?, val made: Opened?)
@@ -679,7 +690,8 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         marking?.release()
     }
 
-    private fun perform(plan: ImageEditing.Plan, onTopOf: String? = null, edit: PictureEdit) {
+    /* `mine`: a new file goes to the person's own files, not beside this one. Settled by the button pressed, whatever is found out while it saves. */
+    private fun perform(plan: ImageEditing.Plan, onTopOf: String? = null, edit: PictureEdit, mine: Boolean = false) {
         if (phase != Phase.Editing || busy) return
         val token = session.take() ?: return
         val vault = token.owner
@@ -690,6 +702,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         val (using, send) = saveSession.save(from, System.currentTimeMillis())
         val (deviceMemory, heap) = memory
         val signedBy = this.source
+        val photo = this.photo
         saving = true
         // The list this save has been given: nothing changes it until it settles.
         marking?.hold()
@@ -697,6 +710,8 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         status = EditorWords.SAVING
         saveJob?.cancel()
         saveJob = scope.launch {
+            var gone = false
+            var into: Opened? = null
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val refusal = AtomicReference<ImageRender.Refused?>(null)
@@ -719,7 +734,9 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                         }
                         val stillOn = { session.live(token) }
                         val writer = writer(vault)
-                        val (folder, listed) = writer.editTarget(file, destination)
+                        val found = if (mine && plan is ImageEditing.Plan.NewFile) writer.myFiles().also { into = it } to null
+                            else writer.editTargetIfThere(file, destination).also { gone = it == null }
+                        val (folder, listed) = found ?: return@runCatching Result(ImageSaved(TextSaved.Stale(null)), null, null)
                         val start = TextSave.runs(writer, SaveRunJournal.of(context))
                         val mime = ImageEditing.mime(kind)
                         when (plan) {
@@ -728,7 +745,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                                     else ImageSave.version(rendered.bytes, rendered.thumbnail, mime, listed, folder, from, start, stillOn, session = send)), null, null)
                             is ImageEditing.Plan.NewFile -> {
                                 // Signed as the row read and the row its name comes from (a renamed row a save adopted).
-                                val (name, namer) = ImageEditing.copyName(signedBy, file, kind, plan.mark)
+                                val (name, namer) = ImageEditing.copyName(signedBy, file, kind, plan.mark, photo)
                                 val made = ImageSave.newFile(rendered.bytes, rendered.thumbnail, name, mime, folder,
                                     writer.copySources(signedBy, named = namer), start, stillOn)
                                 Result(ImageSaved(TextSaved.Saved(made.file, made.versionId)), made.file.name, made.file)
@@ -750,6 +767,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                 return@launch
             }
             if (!session.live(token)) return@launch
+            if (gone) folderGone = true
             result.onSuccess { done ->
                 when (val saved = done.saved.saved) {
                     is TextSaved.Stale -> {
@@ -760,8 +778,14 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                         // A new file is the session's only where the editor can write to it from here on (in its folder);
                         // one that landed elsewhere, or can't be told, stays unsaved here, so the next save asks again
                         // rather than writing over the original.
-                        val located = done.made?.let { destination?.holds(it) == true }
+                        val place = into?.let(TextEditing.Destination::into) ?: destination
+                        val located = done.made?.let { place?.holds(it) == true }
                         if (done.made != null && located == true) {
+                            // Its place, its right to write and its file move on together.
+                            destination = place
+                            folderGone = false
+                            unchangeable = null
+                            this@ImageEdit.source = TextEditing.signedAs(signedBy, done.made, saved.versionId, place)
                             target = done.made
                             startedFrom = saved.versionId
                             saveSession = SaveSession()
@@ -808,7 +832,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
 
     private fun failureWords(error: Throwable): String = when {
         error is ImageRender.Refused && (error.code == "too-many-pixels" || error.code == "too-large-here") -> ImageEditing.TOO_LARGE
-        else -> SaveRuns.reason(error) ?: EditorWords.SAVE_FAILED
+        else -> EditorWords.saveFailure(error)
     }
 
     /* Their version, read in place of this edit (after the person confirmed). */
@@ -898,7 +922,7 @@ fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, marks: @Composable (Op
                             if (edit.busy) CircularProgressIndicator(Modifier.padding(horizontal = AlpineSpace.S4).size(22.dp), color = alpine.primary, strokeWidth = 2.5.dp)
                             // Return is a line break: Done is how a text is finished, Save again once it is.
                             else if (edit.marking?.typing != null) TextButton(onClick = { edit.marking?.finishTyping() }) { Text(ImageEditorWords.DONE) }
-                            else TextButton(enabled = edit.edited && !edit.cropping, onClick = edit::save) { Text(EditorWords.SAVE) }
+                            else TextButton(enabled = edit.edited && !edit.cropping, onClick = edit::save) { Text(if (edit.toMine) EditorWords.TO_MINE else EditorWords.SAVE) }
                         }
                     }
                     marks(edit.marked)
@@ -951,10 +975,10 @@ fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, marks: @Composable (Op
                         color = alpine.inkMuted, modifier = Modifier.padding(top = AlpineSpace.S2, bottom = AlpineSpace.S2))
                 }
                 // On top of theirs only for a plain version: a replacement's deletion was confirmed against the file as it was.
-                if (stale.plan == ImageEditing.Plan.Version) stale.currentVersionId?.let { current ->
+                if (stale.plan == ImageEditing.Plan.Version && !edit.toMine) stale.currentVersionId?.let { current ->
                     SheetRow(EditorWords.ON_TOP, Icons.Outlined.Save, action = true) { edit.saveOnTop(current) }
                 }
-                SheetRow(EditorWords.COPY, Icons.Outlined.ContentCopy) { edit.saveAsCopy() }
+                SheetRow(if (edit.toMine) EditorWords.TO_MINE else EditorWords.COPY, Icons.Outlined.ContentCopy) { edit.saveAsCopy() }
                 if (stale.currentVersionId != null) SheetRow(EditorWords.THEIRS, Icons.Outlined.History, danger = true) { confirmTheirs = true }
                 Spacer(Modifier.height(AlpineSpace.S4))
             }
@@ -1042,7 +1066,7 @@ private fun Tools(edit: ImageEdit, wide: Boolean) {
     Box(Modifier.fillMaxWidth().background(alpine.surface).windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).let { if (edit.cropping) it.union(WindowInsets.ime) else it }.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
         val low = androidx.compose.ui.platform.LocalWindowInfo.current.containerDpSize.height < 480.dp
         Column {
-            val said = edit.failure ?: edit.status
+            val said = edit.failure ?: edit.status ?: edit.unchangeable
             if (!low || said != null) Note(said ?: "", failed = edit.failure != null)
             Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
                 val marking = edit.marking

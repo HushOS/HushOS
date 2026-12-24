@@ -211,6 +211,16 @@ It needs an approved device and the password, and it is a security notice. It is
 
 **When the old identity cannot sign.** If the identity's ML-DSA seed cannot be opened (a bug past the upgrade's check, `docs/identity-pq-design.md` 2), no succession can be signed. Start over then writes the new identity with no succession, authorised by the recovery phrase's reset signature instead of the old keys; contacts see the changed-key warning and compare words again. This is the only path that writes an identity without a succession, and it needs the phrase.
 
+**In a family**, an identity without a succession can't be taken into the member list by any signed link: a manager lets the person back in with Continue. Before this way of starting over is offered, these must hold, on the server and in every app:
+
+- A removal, a departure and a new family folder go through while somebody waits for Continue. That person is given no key of a folder or of the family until the list takes their new ones.
+- Only somebody whose current keys differ from their entry and whom no signed link reaches is passed over. The server decides that from the identities it has recorded, never from what an app says. Everybody else gets every key, or nothing lands.
+- Nothing is sealed to the keys an entry names once the account has others, and the server refuses such a seal or grant from any app. The released apps must take that refusal without stopping their other work or asking again without end.
+- It ends by itself: once the list names the person's current keys, by a link or by Continue, every folder key they lack is owed to them and any member's app that may fills it. The family's key is owed to a manager the same way, which needs a list of owed seals beside the one of owed grants.
+- Somebody whose keys change between a manager's read and the landing is taken in the same way. No change stays stuck on it.
+- A family always keeps a manager who can open its key. For the rule that the last manager can't leave, another manager counts only with a seal to keys they still have.
+- The family page says that the person waits for Continue.
+
 ## 4. Policies
 
 A group can require a level for its members:

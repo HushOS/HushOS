@@ -36,6 +36,9 @@ object FamilyUploads {
     private const val OLDER_WORKSPACE_KEY = "This folder was wrapped under an older workspace key."
     private const val OLDER_FOLDER_KEY = "This item was wrapped under an older folder key."
 
+    /* Whether `message` is one of the ledger's own sentences for a key change this device hasn't followed yet. */
+    fun keyChange(message: String?): Boolean = message == KEY_CHANGE_PENDING || message == OLDER_WORKSPACE_KEY || message == OLDER_FOLDER_KEY
+
     /*
      * Whether `error` is a key change not finished yet rather than a failure (iOS's KeyChangeWait.meets): the ledger's
      * key-change refusals (said or raw), the server's 409 `rotating`, a completion refused because a key change reached the
@@ -45,8 +48,7 @@ object FamilyUploads {
     fun waits(error: Throwable, waited: Boolean): Boolean {
         val message = error.message.orEmpty()
         if (error is FamilyFailure || error is com.hushos.core.CoreException) {
-            return message == FamilyWords.keyChangeWords(KEY_CHANGE_PENDING) || message == KEY_CHANGE_PENDING ||
-                message == OLDER_WORKSPACE_KEY || message == OLDER_FOLDER_KEY
+            return message == FamilyWords.keyChangeWords(KEY_CHANGE_PENDING) || keyChange(message)
         }
         if (error is KeyChangeConflict) return true
         // Its row doesn't open as the server lists it while a key change is on its way through.
@@ -107,11 +109,11 @@ object FamilyUploads {
      * `chosen` hears the file found before anything is sent (`notMoved`).
      */
     fun upload(vault: Vault, groupId: String, workspaceId: String, file: File, name: String, mime: String?, folderId: String, replacingId: String?,
-               job: String, chosen: (Opened) -> Unit = {}, onBegun: (String) -> Unit = {}, progress: (Float) -> Unit): Opened {
+               job: String, chosen: (Opened) -> Unit = {}, onBegun: (String) -> Unit = {}, thumbnail: ByteArray? = null, progress: (Float) -> Unit): Opened {
         val root = openFamily(vault, groupId, workspaceId)
         if (replacingId == null) return try {
             vault.listChildren(folderId, workspaceId)
-            vault.upload(file, name, mime, folderId, null, vault.makeThumbnail(file, mime), job = job, progress = progress, onBegun = onBegun)
+            vault.upload(file, name, mime, folderId, null, thumbnail, job = job, progress = progress, onBegun = onBegun)
         } catch (error: Exception) {
             // Not asked without its top folder, or of it: nothing served would tell one folder gone from the whole drive refused.
             throw if (root == null || root.equals(folderId, ignoreCase = true)) error else vault.intoFolder(error, workspaceId, folderId, root)
@@ -121,7 +123,7 @@ object FamilyUploads {
             listedIn(vault, workspaceId, last, id) ?: listedIn(vault, workspaceId, folderId.takeIf { it != last }, id)
                 ?: relocated(vault, workspaceId, id) ?: throw NotFound("This item no longer exists.")
         }.also(chosen)
-        return vault.upload(file, name, mime, folderId, replacing, vault.makeThumbnail(file, mime), job = job, progress = progress, onBegun = onBegun)
+        return vault.upload(file, name, mime, folderId, replacing, thumbnail, job = job, progress = progress, onBegun = onBegun)
     }
 
     /*

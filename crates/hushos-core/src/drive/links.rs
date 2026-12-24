@@ -39,7 +39,7 @@ pub fn link_kdf_version() -> u32 {
     LINK_KDF_VERSION
 }
 
-fn check_link_password(password: &Option<String>) -> CoreResult<()> {
+pub(crate) fn check_link_password(password: &Option<String>) -> CoreResult<()> {
     match password {
         Some(p) if p.nfc().count() < LINK_PASSWORD_MIN_LENGTH => {
             Err(input(format!("A link password needs at least {LINK_PASSWORD_MIN_LENGTH} characters.")))

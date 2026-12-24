@@ -14,6 +14,9 @@ import android.provider.DocumentsContract.Document
 import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
 import android.webkit.MimeTypeMap
+import com.hushos.app.data.drive.copyKept
+import com.hushos.app.data.drive.inPlace
+import com.hushos.app.data.drive.KeptFile
 import com.hushos.app.data.drive.FilesRoots
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.keptCopy
@@ -65,7 +68,9 @@ class HushOSDocumentsProvider : DocumentsProvider() {
      * new session after a password change or a key reset drops the one held here, so the
      * Files app never answers from an account (or a token) that is gone.
      */
-    private fun requireVault(): Vault {
+    private fun requireVault(): Vault = openVault().also(served::set)
+
+    private fun openVault(): Vault {
         val ctx = context ?: throw FileNotFoundException("no context")
         val session = Shared.session(ctx)
         // One whose session ended (the app's vault closed it: a sign-out, another sign-in) is replaced, never answered from.
@@ -83,6 +88,8 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             // The tree on the phone first: listings answer from it, and without a network they still answer.
             runCatching { created.buildCatalogue() }
             trustLoad.reset(created)
+            // Whoever ends its session: the vault and its families, with their names, don't stay until Files asks for something.
+            created.whenEnded { background.execute { dropVault(created) } }
             // Its own area ledger, filled by its own family sync: one per session, never the app's.
             families = ProviderFamilies(created)
             vault = created
@@ -90,12 +97,16 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         }
     }
 
-    /* The session is gone: the vault goes, and nothing loaded for it lands. */
-    private fun dropVault() = synchronized(vaultLock) {
+    /* The session of `from` is gone: it goes, and nothing loaded for it lands. By now the next session's may be here, which stays. */
+    private fun dropVault(from: Vault?) = synchronized(vaultLock) {
+        if (from == null || vault !== from) return@synchronized
         vault = null
         families = null
         trustLoad.reset(null) { trust = TrustState.Loading }
     }
+
+    /* The vault the request on this thread asked last, whose session it is that a refusal speaks of. */
+    private val served = ThreadLocal<Vault?>()
 
     /*
      * The picker starts this for a result, in its own task, so no FLAG_ACTIVITY_NEW_TASK (a new task answers
@@ -113,8 +124,12 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     private fun <T> guarded(block: () -> T): T = try {
         block()
     } catch (e: NotAuthenticated) {
-        dropVault()
+        dropVault(served.get())
         throw authenticationRequired()
+    } catch (e: com.hushos.app.data.vault.SessionEnded) {
+        // It ended under this request: never an answer, and the next one opens the session signed in then.
+        dropVault(served.get())
+        throw if (Shared.session(context!!) == null) authenticationRequired() else FileNotFoundException(e.message)
     } catch (e: AuthenticationRequiredException) {
         throw e
     } catch (e: FileNotFoundException) {
@@ -123,6 +138,8 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         // The message can carry a decrypted name or path: only the exception's type goes to the log.
         android.util.Log.w("HushOSFiles", "provider request failed: ${e.javaClass.name}")
         throw FileNotFoundException(e.message ?: e.toString())
+    } finally {
+        served.remove()
     }
 
     /* Whom this account trusts, for the rows' Unverified label, and when it was last asked. */
@@ -201,7 +218,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         if (!familyLoadQueued.compareAndSet(false, true)) return
         val load = Runnable {
             try {
-                runCatching { requireVault(); families?.load() }
+                runCatching { openVault(); families?.load() }
             } finally {
                 familyLoadQueued.set(false)
             }
@@ -440,13 +457,14 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     /* Tests: runs as a download for the cache is about to start. */
     @Volatile internal var beforeCacheDownload: (() -> Unit)? = null
 
-    private fun cached(vault: Vault, id: String, versionId: String?): File {
+    private fun cached(vault: Vault, id: String, versionId: String?, kept: KeptFile? = null, workspaceId: String? = null): File {
         val file = cacheFile(id, versionId)
         if (file.isFile) return file
+        vault.inPlace(kept)?.let { return it }
         val incoming = File(context!!.cacheDir, "$INCOMING/${java.util.UUID.randomUUID()}")
         try {
             beforeCacheDownload?.invoke()
-            vault.download(id, incoming)
+            if (!vault.copyKept(kept, incoming, workspaceId)) vault.download(id, incoming)
             com.hushos.app.data.transfers.Reservations.whileAccount(vault.ledgerGeneration) {
                 file.parentFile?.mkdirs()
                 check(incoming.renameTo(file) || file.isFile) { "The file couldn't be kept." }
@@ -488,8 +506,8 @@ class HushOSDocumentsProvider : DocumentsProvider() {
                 }
             }
             // A kept file opens from the phone, network or not; anything else comes down once per version.
-            vault.keptCopy(item)?.let { return@guarded ParcelFileDescriptor.open(it, ParcelFileDescriptor.MODE_READ_ONLY) }
-            return@guarded ParcelFileDescriptor.open(cached(vault, id, item.node.currentVersion?.id), ParcelFileDescriptor.MODE_READ_ONLY)
+            val kept = vault.keptCopy(item)
+            return@guarded ParcelFileDescriptor.open(cached(vault, id, item.node.currentVersion?.id, kept, item.node.workspaceId), ParcelFileDescriptor.MODE_READ_ONLY)
         }
         val edit = personalEdit(vault, id, mode)
         // Opened only while the account it was made for is still here (under the wipe's lock): a mode that creates would

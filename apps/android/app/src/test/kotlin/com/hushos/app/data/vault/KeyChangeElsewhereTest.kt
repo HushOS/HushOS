@@ -300,7 +300,7 @@ class KeyChangeElsewhereTest {
         server.extraRoutes = { method, segments, _, _ -> if (method == "POST" && segments == listOf("drive", "uploads")) { begun++; rotating } else null }
         assertThrows(JobStopped::class.java) {
             TransferQueue.runUpload(context, vault, "job", File(context.cacheDir, "late.txt").apply { writeText("marker-late") }, "late.txt", "text/plain", plansId, null, null, record("job"),
-                pause = { clock += 60_000L }, waiting = {}, progress = {}, now = { clock }, keeping = { false })
+                pause = { clock += 60_000L }, waiting = {}, progress = {}, now = { clock }, keeping = { write -> (begun == 0).also { if (it) write() } })
         }
         assertNull(record("job").keyChangeSince)
         assertEquals(1, begun)

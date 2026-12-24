@@ -32,6 +32,8 @@ actor FakeWriter: SaveRunWriter {
     var finished = Set<String>()
     var aborted: [String] = []
     var uploads: [(name: String, folder: String, replacing: String?, keyEpoch: UInt64?, startedFrom: String?, signing: (metadata: Signing, version: Signing))] = []
+    /* What each upload's record was given beside its name, in order. */
+    var said: [[String: String]] = []
     /* The editing session each upload of a result named, in order. */
     var sessions: [EditSessionSave?] = []
     /* The destination's key epoch each upload and folder was sealed under, and each folder refresh. */
@@ -132,12 +134,13 @@ actor FakeWriter: SaveRunWriter {
     func set(landsIn: String?) { self.landsIn = landsIn }
     func set(landedAs: String?) { self.landedAs = landedAs }
     func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
-                      signing: (metadata: Signing, version: Signing), editSession: EditSessionSave?,
+                      signing: (metadata: Signing, version: Signing), attributes: [String: String], editSession: EditSessionSave?,
                       onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
                       onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
         count += 1
         let n = count
         uploads.append((name, folder.id, replacing?.id, replacing?.node.keyEpoch, startedFrom, signing))
+        said.append(attributes)
         sessions.append(editSession)
         folderEpochs.append(folder.node.keyEpoch)
         let nodeId = replacing?.id ?? "node-\(n)"
@@ -181,11 +184,12 @@ actor FakeWriter: SaveRunWriter {
     var streamed: [Data] = []
     /* As the vault streams one: begun, read a chunk at a time, aborted if the stream fails, completed only once it all came. */
     func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
-                        onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                        attributes: [String: String], onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
                         onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
         count += 1
         let n = count
         uploads.append((name, folder.id, nil, nil, nil, signing))
+        said.append(attributes)
         let nodeId = "node-\(n)"
         open.insert("up-\(n)")
         var bytes = Data()
@@ -410,6 +414,19 @@ let own = SaveSources.ownWriting
         #expect(uploads.allSatisfy { $0.replacing == nil })
     }
 
+    /* Both list the folder before either has its name: the second reads a list the first one's name isn't in. */
+    @Test func twoResultsAtOnceNeverTakeOneName() async throws {
+        let writer = FakeWriter()
+        await writer.set(names: ["report.pdf"])
+        let both = Meeting(of: 2)
+        await writer.set(listing: { await both.arrive() })
+        let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: journal())
+        async let one = run.file(Data([1]), name: "report.pdf", mime: nil, sources: own)
+        async let other = run.file(Data([2]), name: "report.pdf", mime: nil, sources: own)
+        _ = try await (one, other)
+        #expect(Set(await writer.uploads.map(\.name)) == ["report (2).pdf", "report (3).pdf"])
+    }
+
     @Test func aStreamedResultLandsAsItCameAndOneWhoseStreamFailsLandsNothing() async throws {
         let writer = FakeWriter()
         let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [.known(size: 10, thumbnail: false)], journal: journal())
@@ -444,12 +461,12 @@ let own = SaveSources.ownWriting
     @Test func eachResultIsSignedByItsOwnSourcesTheWeakestOfThem() async throws {
         let writer = FakeWriter()
         let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: journal())
-        _ = try await run.file(Data([1]), name: "a", mime: nil, sources: .from([.file(metadata: .verified, version: .verified, fromLink: false)]))
+        _ = try await run.file(Data([1]), name: "a", mime: nil, sources: .from([.file(metadata: .verified, version: .verified, fromLink: false, sent: [:])]))
         _ = try await run.file(Data([1]), name: "b", mime: nil, sources: .from([
-            .file(metadata: .verified, version: .verified, fromLink: false),
-            .folder(metadata: .verified, fromLink: false, within: [.file(metadata: .verified, version: .unknownSigner, fromLink: false)]),
+            .file(metadata: .verified, version: .verified, fromLink: false, sent: [:]),
+            .folder(metadata: .verified, fromLink: false, within: [.file(metadata: .verified, version: .unknownSigner, fromLink: false, sent: [:])]),
         ]))
-        _ = try await run.file(Data([1]), name: "c", mime: nil, sources: .from([.file(metadata: .verified, version: .verified, fromLink: true)]))
+        _ = try await run.file(Data([1]), name: "c", mime: nil, sources: .from([.file(metadata: .verified, version: .verified, fromLink: true, sent: [:])]))
         _ = try await run.file(Data([1]), name: "d", mime: nil, sources: own)
         let signed = await writer.uploads.map(\.signing)
         #expect(signed[0].metadata == .copy(.verified) && signed[0].version == .copy(.verified))
@@ -457,6 +474,42 @@ let own = SaveSources.ownWriting
         #expect(signed[2].metadata == .copy(.savedFromLink) && signed[2].version == .copy(.savedFromLink))
         #expect(signed[3].metadata == .own && signed[3].version == .own)
         await #expect(throws: (any Error).self) { _ = try await run.file(Data([1]), name: "e", mime: nil, sources: .from([])) }
+    }
+
+    /* The web's cases (packages/drive/src/save-runs.test.ts). */
+    @Test func whatIsMadeFromAFileThatCameThroughALinkSaysSoToo() async throws {
+        let writer = FakeWriter()
+        let doc = opened("doc", parent: "f", version: "v1")
+        let run = try await SaveRun.start(writer: writer, targets: [opened("f"), doc], results: [], journal: journal())
+        func of(_ attributes: [String: String]) -> SaveSource {
+            .file(metadata: .verified, version: .verified, fromLink: false, sent: SentBy.carried(attributes.merging(["x-other": "1"]) { one, _ in one }))
+        }
+        func inside(_ within: SaveSource...) -> SaveSource { .folder(metadata: .verified, fromLink: false, within: within) }
+        let mine = of([:]), again = of(["sent-link": "l2", "sent-name": "Erik"])
+        let erik = of(["sent-link": "l1", "sent-name": "Erik"]), mia = of(["sent-link": "l1", "sent-name": "Mia"])
+        let (zip, pdf) = ("application/zip", "application/pdf")
+        let nameless = ["sent-link": "l1", "sent-made": "1"], whole = nameless.merging(["sent-name": "Erik"]) { one, _ in one }
+        let cases: [(sources: [SaveSource], mime: String?, said: [String: String])] = [
+            // Out of a marked archive, whatever it is; and out of one that was made itself.
+            ([erik], nil, whole),
+            ([of(whole)], nil, whole),
+            ([mine], nil, [:]),
+            // A zip can hold a program: one marked file in it is enough, however deep.
+            ([mine, erik], zip, nameless),
+            ([inside(mine, erik)], zip, nameless),
+            ([inside(erik), erik], zip, whole),
+            ([erik, again], zip, nameless),
+            ([inside()], zip, [:]),
+            // A PDF of somebody's own photos and one that was sent is theirs.
+            ([erik, mine], pdf, [:]),
+            ([erik, mia], pdf, nameless),
+            // Of two links neither is the one it came through.
+            ([erik, again], pdf, [:]),
+        ]
+        for each in cases { _ = try await run.file(Data([1]), name: "a", mime: each.mime, sources: .from(each.sources)) }
+        // A new version keeps its file's own.
+        _ = try await run.version(Data([1]), of: doc, in: opened("f"), startedFrom: "v1", sources: .from([erik]))
+        #expect(await writer.said == cases.map(\.said) + [[:]])
     }
 
     /* A stale version gives back its thumbnail's room: Save on top or Save as a copy may carry the same thumbnail. */
@@ -2050,8 +2103,8 @@ let own = SaveSources.ownWriting
     }
 
     @Test func aResultOfSeveralSourcesIsSignedAsTheirWeakestUncheckedResealed() throws {
-        let signing = try SaveRuns.signing(.from([.file(metadata: .verified, version: .verified, fromLink: false),
-                                                   .file(metadata: .verified, version: .unchecked, fromLink: false)]))
+        let signing = try SaveRuns.signing(.from([.file(metadata: .verified, version: .verified, fromLink: false, sent: [:]),
+                                                   .file(metadata: .verified, version: .unchecked, fromLink: false, sent: [:])]))
         #expect(signing.version == .copy(.resealed))
         // Re-sealed, never refused: as the web signs a source nobody could check.
         let seed = try randomBytes(length: 32)
@@ -2079,6 +2132,23 @@ final class SignedInBox: @unchecked Sendable {
     var value: AccountOwner? {
         get { lock.withLock { held } }
         set { lock.withLock { held = newValue } }
+    }
+}
+
+/* Nobody goes on before all of them are there. */
+private actor Meeting {
+    private var missing: Int
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    init(of people: Int) { missing = people }
+
+    func arrive() async {
+        missing -= 1
+        guard missing > 0 else {
+            waiting.forEach { $0.resume() }
+            waiting = []
+            return
+        }
+        await withCheckedContinuation { waiting.append($0) }
     }
 }
 
@@ -2151,7 +2221,7 @@ extension OnFakeDrive {
             let f = try await vault.children(of: server.a).first { $0.id == server.f }!
             let g = try await vault.children(of: server.b).first { $0.id == server.g }!
             let trusted = try server.ownerTrusts()
-            let source = { (item: Opened) in SaveSource.file(metadata: trusted.metadata(of: item.node), version: trusted.version(item.node.currentVersion!, of: item.node), fromLink: false) }
+            let source = { (item: Opened) in SaveSource.file(metadata: trusted.metadata(of: item.node), version: trusted.version(item.node.currentVersion!, of: item.node), fromLink: false, sent: [:]) }
 
             let bytes = Data("tool output \(UUID().uuidString), never on disk".utf8)
             let onDisk = Locked<[String]?>(nil)
@@ -2300,6 +2370,34 @@ extension OnFakeDrive {
             let both = try SaveRuns.signing(try await vault.copySources(of: g, named: renamed))
             #expect(both.metadata != .copy(.verified))
             #expect(both.version == alone.version)
+        }
+
+        /* Whole: from the record a link's file was taken in with to the records the server is given. */
+        @Test func aFileOutOfASentArchiveIsMarkedOnTheServerAndAZipWithOneIsToo() async throws {
+            let server = try FakeDrive(attributed: true)
+            let vault = try await vault(server)
+            let sent = ["sent-link": "l1", "sent-name": "Erik"]
+            let folder = try #require(try await vault.children(of: server.root).first { $0.id == server.b })
+            _ = try await vault.children(of: server.b)
+            let archive = try await vault.uploadResult(Data("zip".utf8), name: "Tools.zip", mime: "application/zip", in: server.b, replacing: nil,
+                                                       startedFrom: nil, signing: (.own, .own), attributes: sent.merging(["x-other": "1"]) { one, _ in one })
+            let run = try await SaveRun.start(writer: vault, targets: [folder], results: [], journal: journal())
+            func stream() throws -> EntryStream {
+                let stream = EntryStream(size: 3)
+                try stream.write(chunk: Data("exe".utf8))
+                stream.finish()
+                return stream
+            }
+            _ = try await run.file(Data("exe".utf8), name: "Setup.exe", mime: nil, sources: try await vault.copySources(of: archive))
+            _ = try await run.file(streaming: try stream(), name: "Large.exe", mime: nil, sources: try await vault.copySources(of: archive))
+            _ = try await run.file(streaming: try stream(), name: "Inbox.zip", mime: "application/zip",
+                                   sources: .from(try await Compress.walk(vault: vault, items: [folder]).sources))
+            let listed = try await vault.children(of: server.b)
+            // Beside the photo value every new file has.
+            let marks = ["Setup.exe", "Large.exe", "Inbox.zip"].map { name in listed.first { $0.name == name }?.metadata.attributes.filter { $0.key != photoAttribute() } }
+            let made = sent.merging(["sent-made": "1"]) { one, _ in one }
+            #expect(marks == [made, made, ["sent-link": "l1", "sent-made": "1"]])
+            #expect(listed.first { $0.name == "Setup.exe" }?.sentBy?.line == "From Erik, by link")
         }
 
         func moveG(_ server: FakeDrive, to parent: String) {
@@ -2614,7 +2712,7 @@ extension OnFakeDrive {
             }
             await #expect(throws: IdCollision.self) {
                 _ = try await vault.uploadResult(Data([1]), name: "a", mime: nil, in: shared, replacing: nil, startedFrom: nil, thumbnail: nil,
-                                                 signing: (.own, .own), onBegun: { _ in }, onCompleting: { _ in })
+                                                 signing: (.own, .own), attributes: [:], onBegun: { _ in }, onCompleting: { _ in })
             }
             #expect(writes.value == 0)
             server.intercept = nil

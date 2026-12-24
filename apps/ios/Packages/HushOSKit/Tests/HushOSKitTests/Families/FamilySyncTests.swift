@@ -954,7 +954,7 @@ extension OnFakeDrive {
 }
 
 /* Base64url of SHA-256, as rosters name ML-DSA and ML-KEM keys. */
-private func digest(_ value: String) throws -> String {
+func digest(_ value: String) throws -> String {
     base64urlEncode(bytes: Data(SHA256.hash(data: try base64urlDecode(value: value))))
 }
 
@@ -977,6 +977,22 @@ struct FamilyPerson {
     }
 
     var own: OwnIdentities { OwnIdentities(userId: userId, identities: [served]) }
+
+    private init(userId: String, root: Data, envelope: IdentityEnvelope) throws {
+        (self.userId, self.root, self.envelope) = (userId, root, envelope)
+        keys = try identityOpen(userId: userId, accountKey: root, envelope: envelope)
+    }
+
+    /* "Replace keys" on their own device: their next identity, and the link their keys signed to it, as route 6 serves it. */
+    func replacingKeys() throws -> (person: FamilyPerson, link: [String: Any]) {
+        let next = try identitySucceed(userId: userId, accountKey: root, current: envelope)
+        let person = try FamilyPerson(userId: userId, root: root, envelope: next.identity)
+        return (person, ["oldKeyVersion": keys.keyVersion, "newKeyVersion": person.keys.keyVersion,
+                         "oldEncryptionPublicKey": keys.encryptionPublicKey, "oldSigningPublicKey": keys.signingPublicKey, "oldMlDsaPublicKey": keys.mlDsaPublicKey!,
+                         "newEncryptionPublicKey": person.keys.encryptionPublicKey, "newSigningPublicKey": person.keys.signingPublicKey,
+                         "newMlDsaPublicKey": person.keys.mlDsaPublicKey!, "newKemPublicKey": person.keys.kemPublicKey!,
+                         "signature": next.signature, "consent": next.consent])
+    }
 
     func entry(_ roles: [GroupRole], since: UInt64) throws -> RosterMember {
         RosterMember(userId: userId, keyVersion: keys.keyVersion, encryptionPublicKey: keys.encryptionPublicKey, signingPublicKey: keys.signingPublicKey,
@@ -1178,7 +1194,8 @@ struct FamilyFixture {
 
     /* The member's phone: a vault with their keys and drive, its own ledger, and FamilySync over the stub. */
     /* `account`: the session epoch its vault and sync are kept to (a test's own, so ending it touches no other test). */
-    func phone(_ server: FamilyServer, records: FamilyRecords? = nil, guards: FamilyGuardStore? = nil, account: CopyEpoch = CopyEpoch(),
+    /* `renewed`: the account's keys as it replaced them on another device, which this phone unlocked with. */
+    func phone(_ server: FamilyServer, renewed: FamilyPerson? = nil, records: FamilyRecords? = nil, guards: FamilyGuardStore? = nil, account: CopyEpoch = CopyEpoch(),
                filesDomains: FamilyFilesDomains = TestFamilyDomains.throwaway()) async throws -> Phone {
         let session = SharedKeychain.Session(origin: "https://family.test", token: "t", userId: member.userId)
         let configuration = URLSessionConfiguration.ephemeral
@@ -1189,7 +1206,7 @@ struct FamilyFixture {
         let api = DriveAPI(session: session, configuration: configuration)
         let vault = Vault(api: api, session: session, account: account)
         await vault.adopt(accountKey: member.root)
-        await vault.adopt(identity: member.keys, envelope: member.envelope)
+        await vault.adopt(identity: (renewed ?? member).keys, earlier: renewed == nil ? [] : nil, envelope: (renewed ?? member).envelope)
         // The personal workspace's grant names the account key's version, which a self-grant names too.
         let grant = GrantView(version: 1, workspaceId: personal, keyVersion: 1, workspaceKeyVersion: 1, wrappingSalt: "", wrappingNonce: "", encryptedKey: "")
         await vault.adopt(workspace: WorkspaceView(workspaceId: personal, changeSeq: nil, grant: grant, root: personalRoot), key: personalKey)
@@ -1265,12 +1282,24 @@ final class FamilyServer: @unchecked Sendable {
     var dueMarkLeft: [String] = []
     /* The folders a manager owes new keys (route 3's `due.rotations`). */
     var dueRotations: [String] = []
+    /* The members whose keys aren't the ones the member list names (route 3's `due.foldIn`). */
+    var dueFoldIn: [String] = []
     /* People who left, whom route 3 no longer lists as active whatever the member list still says. */
     var departed: Set<String> = []
     /* Runs as route 3 is asked (counted from 1), before it answers; and one that gets no answer. */
     var beforeDetail: (@Sendable (Int) -> Void)?
     var details = 0
     var detailFails = false
+    /* Route 3's answer before it leaves: a server that leaves something out, or another page's. */
+    var detailRow: (@Sendable (inout [String: Any]) -> Void)?
+    /* What the history of the account's identities answers instead of it; status 0: the connection is lost. */
+    var historyAnswer: (Int, [String: Any])?
+    /* The same for the identity it has now. */
+    var identityAnswer: (Int, [String: Any])?
+    /* Runs once, as that identity is next asked for. */
+    var beforeIdentity: (@Sendable () -> Void)?
+    /* Each member's row of route 6 before it leaves: a server that leaves something out. */
+    var memberRow: (@Sendable (inout [String: Any]) -> Void)?
     /* The member list version route 3 says, where it isn't the one it serves. */
     var headVersion: Int?
     /* The one request this picks waits, once, for `heldRelease` before the server answers it; `heldArrived` says it came. */
@@ -1287,8 +1316,9 @@ final class FamilyServer: @unchecked Sendable {
     }
     /* Route 3's members where a test sets none: whoever the member list says is in the family and hasn't left. Under the lock. */
     private var activeMembers: [[String: Any]] {
-        ((try? creatorChain())?.roster().members ?? []).filter { $0.status == .active && !departed.contains($0.userId.lowercased()) }
-            .map { ["userId": $0.userId, "name": "", "email": NSNull(), "state": "active", "roles": [String]()] }
+        let names = Dictionary(manage.people.values.map { ($0.person.userId.lowercased(), $0.name) }, uniquingKeysWith: { a, _ in a })
+        return ((try? creatorChain())?.roster().members ?? []).filter { $0.status == .active && !departed.contains($0.userId.lowercased()) }
+            .map { ["userId": $0.userId, "name": names[$0.userId.lowercased()] ?? "", "email": NSNull(), "state": "active", "roles": [String]()] }
     }
     /* Route 25 lists the family's folder (false: it was deleted, and the family's space lists no folder). */
     var areaListed = true
@@ -1375,6 +1405,8 @@ final class FamilyServer: @unchecked Sendable {
     /* Canned answers, taken one per request before the route's own: begins, completions, name records. */
     var beginAnswers: [(Int, [String: Any])] = []
     var completeAnswers: [(Int, [String: Any])] = []
+    /* What another page answers every completion with, and a 200, in the server's place. */
+    var completePage: Data?
     var metadataAnswers: [(Int, [String: Any])] = []
     /* The app is below the server's minimum: the Drive and family routes answer 426, the account's (its settings) still serve it. */
     var outdated = false
@@ -1383,6 +1415,8 @@ final class FamilyServer: @unchecked Sendable {
     /* Uploads completed: a second completion answers `completed` with the node as it is, as the server's startCompleting. */
     private var completed: Set<String> = []
     private var nextEpoch: UInt64 = 10
+    /* Every epoch drawn from now on is past `epoch`, as past a running key change's. */
+    func epochsPast(_ epoch: UInt64) { lock.withLock { nextEpoch = max(nextEpoch, epoch + 1) } }
     private var requests: [(method: String, path: String)] = []
     private let settingsKey: Data
     private let settingsKeyEnvelope: SettingsKeyEnvelope
@@ -1565,16 +1599,16 @@ final class FamilyServer: @unchecked Sendable {
 
     private func identity(_ person: FamilyPerson) -> [String: Any] {
         let keys = person.keys
-        return ["userId": person.userId, "links": [Any](),
+        return ["userId": person.userId, "links": lock.withLock { manage.links[person.userId.lowercased()] } ?? [Any](),
                 "identity": ["keyVersion": keys.keyVersion, "encryptionPublicKey": keys.encryptionPublicKey, "signingPublicKey": keys.signingPublicKey,
-                             "mlDsaPublicKey": keys.mlDsaPublicKey!, "kemPublicKey": keys.kemPublicKey!, "keysSignature": ""]]
+                             "mlDsaPublicKey": keys.mlDsaPublicKey!, "kemPublicKey": keys.kemPublicKey!, "keysSignature": person.envelope.keysSignature ?? ""]]
     }
 
     /*
      * A folder's listing from the tree: its ancestors top first, and its children not in the trash.
      * Asked in another workspace than the folder's, none, as the server answers (no such node there).
      */
-    private func listing(_ id: String, in workspaceId: String) -> (Int, Any) {
+    func listing(_ id: String, in workspaceId: String) -> (Int, Any) {
         lock.withLock {
             guard let folder = tree[id], workspaceId.isEmpty || folder.workspaceId.lowercased() == workspaceId.lowercased() else {
                 return (404, ["message": "This item no longer exists."])
@@ -1665,7 +1699,7 @@ final class FamilyServer: @unchecked Sendable {
                 let rosters = chain.enumerated().filter { ignoringAfter || $0.offset + 1 > after }.map { wire($0.element, version: $0.offset + 1) }
                 return (200, ["rosters": rosters, "successions": manage.successions.map(Self.wire),
                               "firstKeys": ["ed25519PublicKey": (try? f.firstKeys.ed25519PublicKey) ?? "", "mlDsaPublicKey": (try? f.firstKeys.mlDsaPublicKey) ?? ""],
-                              "signerKeys": (try? f.signerKeys) ?? [:], "head": ["version": chain.count, "digest": ""], "next": NSNull()])
+                              "signerKeys": (try? signerKeys()) ?? [:], "head": ["version": chain.count, "digest": ""], "next": NSNull()])
             }
             let next = lock.withLock { () -> (@Sendable () -> Void)? in defer { afterRosters = nil }; return afterRosters }
             next?()
@@ -1684,10 +1718,20 @@ final class FamilyServer: @unchecked Sendable {
             let looked = lock.withLock { () -> (Int, (@Sendable (Int) -> Void)?) in details += 1; return (details, beforeDetail) }
             looked.1?(looked.0)
             if lock.withLock({ detailFails }) { return (503, ["message": "HushOS is temporarily unavailable."]) }
-            return (200, ["members": lock.withLock { members.isEmpty ? activeMembers : members }, "seats": ["used": 2, "limit": 6],
+            var detail: [String: Any] = ["members": lock.withLock { members.isEmpty ? activeMembers : members }, "seats": ["used": 2, "limit": 6],
                           "head": lock.withLock { ["version": headVersion ?? chain.count, "revision": chain.count] },
-                          "due": ["grants": lock.withLock { dueGrants }, "markLeft": lock.withLock { dueMarkLeft }, "rotations": lock.withLock { dueRotations },
-                                  "holds": lock.withLock { manage.holds }]])
+                          "due": ["grants": lock.withLock { dueGrants }, "markLeft": lock.withLock { dueMarkLeft }, "rotations": lock.withLock { dueRotations }, "foldIn": lock.withLock { dueFoldIn },
+                                  "holds": lock.withLock { manage.holds }]]
+            lock.withLock { detailRow }?(&detail)
+            return (200, detail)
+        case ("GET", "/api/auth/identity"):
+            lock.withLock { () -> (@Sendable () -> Void)? in defer { beforeIdentity = nil }; return beforeIdentity }?()
+            if let answer = lock.withLock({ identityAnswer }) { return answer }
+            return (200, ["identity": Auth.json((lock.withLock { manage.renewed } ?? f.member).envelope)])
+        // The account's identities before the one it has (replaceOwnKeys), as the history route serves them.
+        case ("GET", "/api/auth/identity/history"):
+            if let answer = lock.withLock({ historyAnswer }) { return answer }
+            return (200, ["identities": lock.withLock { manage.renewed == nil ? [] : ([f.member] + manage.between).map { Auth.json($0.envelope) } }])
         case ("GET", "/api/groups/\(f.groupId)/identities"):
             var creator = identity(f.creator)
             if lock.withLock({ granterGone }) { creator["identity"] = NSNull() }
@@ -1696,8 +1740,15 @@ final class FamilyServer: @unchecked Sendable {
                 keys["mlDsaPublicKey"] = "not base64url!"
                 creator["identity"] = keys
             }
-            let others = lock.withLock { manage.people.values.map { identity($0.person) } }
-            return (200, ["identities": ([creator, identity(f.member)] + others).sorted { ($0["userId"] as! String) < ($1["userId"] as! String) }, "next": NSNull()])
+            // Each asks for the lock itself.
+            let people = lock.withLock { manage.people.values.map(\.person) }
+            let edit = lock.withLock { memberRow }
+            let others = people.map { person in
+                var row = identity(person)
+                edit?(&row)
+                return row
+            }
+            return (200, ["identities": ([creator, identity(lock.withLock { manage.renewed } ?? f.member)] + others).sorted { ($0["userId"] as! String) < ($1["userId"] as! String) }, "next": NSNull()])
         case ("PUT", "/api/groups/\(f.groupId)/areas/\(f.workspaceId)/self-grant"):
             return lock.withLock {
                 guard let grant = sent["grant"] as? [String: Any], (grant["workspaceKeyVersion"] as? NSNumber)?.uint64Value == areaVersion else {
@@ -1885,6 +1936,7 @@ final class FamilyServer: @unchecked Sendable {
             }
         case ("POST", let rest) where rest.count == 3 && rest[0] == "uploads" && rest[2] == "complete":
             return lock.withLock {
+                if let completePage { return (200, completePage) }
                 guard let begun = begins.first(where: { $0.id == rest[1] })?.body, let node = begun["node"] as? [String: Any] else { return (404, ["message": "No upload."]) }
                 if !completeAnswers.isEmpty { return completeAnswers.removeFirst() }
                 if completed.contains(rest[1]) { return (200, ["status": "completed", "node": json(tree[node["id"] as? String ?? ""]!)]) }
@@ -1906,11 +1958,12 @@ final class FamilyServer: @unchecked Sendable {
                         return (409, ["code": "stale", "message": "This file changed while it was being moved, so it stayed where it was. Nothing was copied."])
                     }
                 }
-                let version = VersionView(id: begun["versionId"] as? String ?? "", objectId: begun["objectId"] as? String ?? "",
+                var version = VersionView(id: begun["versionId"] as? String ?? "", objectId: begun["objectId"] as? String ?? "",
                                           contentKeyEnvelope: begun["contentKeyEnvelope"] as? String ?? "", status: "ready",
                                           contentSuite: UInt32((begun["contentSuite"] as? NSNumber)?.intValue ?? 3), chunkCount: (begun["chunkCount"] as? NSNumber)?.intValue ?? 1,
                                           contentNonce: begun["contentNonce"] as? String ?? "", plaintextSize: nil, ciphertextSize: begun["ciphertextSize"] as? String,
                                           readyAt: "2026-10-19T10:00:00.000Z")
+                (version.signer, version.signature) = (Signer(id: family.member.userId), begun["versionSignature"] as? String)
                 // As the server keeps it: a save over a file leaves the version it replaced among its earlier ones.
                 if existing, keepsReplaced, let replaced = tree[id]?.currentVersion { earlier[id] = [replaced] + (earlier[id] ?? []) }
                 var landed = existing ? tree[id]!.with(version: version) : made(node, workspaceId: begun["workspaceId"] as? String ?? "", kind: "file", version: version)
@@ -2083,6 +2136,10 @@ final class FamilyServerProtocol: URLProtocol {
     }
 
     private func deliver(_ status: Int, _ json: Any) {
+        if status == 0 {
+            client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+            return
+        }
         var headers = ["Content-Type": json is Data ? "application/octet-stream" : "application/json"]
         // The store answers a part PUT with its ETag.
         if request.url?.host == "store.test", request.httpMethod == "PUT" { headers["ETag"] = "\"etag-\(request.url?.lastPathComponent ?? "")\"" }

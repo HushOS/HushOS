@@ -9,10 +9,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,6 +41,8 @@ import com.hushos.app.data.families.checkMatch
 import com.hushos.app.data.trust.firstNameOf
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.Button
+import com.hushos.app.ui.SecondButton
 import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.sharing.ContactStep
@@ -179,7 +179,7 @@ private fun FamilyCheckContent(model: DriveViewModel, check: MemberCheck, done: 
                         saving = false
                     }
                 }) { Text(if (saving) "Saving…" else "They match") }
-                OutlinedButton(enabled = !saving, onClick = { mismatch = true }, modifier = buttons) { Text("They don’t match") }
+                SecondButton(enabled = !saving, onClick = { mismatch = true }, modifier = buttons) { Text("They don’t match") }
             }
         }
     }

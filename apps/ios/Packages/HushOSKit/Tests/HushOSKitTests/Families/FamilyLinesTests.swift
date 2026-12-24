@@ -38,6 +38,9 @@ import Testing
         // A mark speaks instead: no "Added by" beside it.
         let marked = FamilySync.verdict([judged(.seen, by: sam), judged(.formerMember, by: maya, .version)], names: names, groupId: group)
         #expect(marked.mark != nil && marked.seen == nil)
+        // Nor a maker, whom only a content that checked names: this account's own as a file made of a sent one is signed, too.
+        #expect(marked.maker == nil && added.maker == nil)
+        #expect(FamilySync.verdict([judged(.savedFromLink, by: me), judged(.savedFromLink, by: me, .version)], names: names, groupId: group).maker == "You")
         // Vouched for by the family, this account's own, a re-key, or someone nobody can name: none.
         #expect(FamilySync.verdict([judged(.verified, by: sam, via: group)], names: names, groupId: group).seen == nil)
         #expect(FamilySync.verdict([judged(.seen, by: me)], names: names, groupId: group).seen == nil)

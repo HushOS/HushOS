@@ -317,7 +317,7 @@ extension Vault {
         let current = family
             ? try await familyPrior(FamilySync.versionRecord(version, of: item.node), in: item.node.workspaceId, copying: true)
             : trusted.version(version, of: item.node)
-        return .file(metadata: metadata, version: current, fromLink: false)
+        return .file(metadata: metadata, version: current, fromLink: false, sent: SentBy.carried(item.metadata.attributes))
     }
 }
 

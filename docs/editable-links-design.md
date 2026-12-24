@@ -162,6 +162,8 @@ A new verdict, `by-link`:
 - **Always with its mark:** "Erik, by link". The mark isn't cut off when the name is long, and there is no picture, no contact's card and no link to a person. If it happens to be a contact's or a family member's name, it reads the same: "Maya, by link". Without one: "Someone with the link".
 - **Limited:** 60 characters, after the ends are trimmed. Control characters, line breaks and characters that change the direction of text are refused by the page, and again by the device that takes the file in, since a changed page can send anything. A name that breaks the rules is left out, and the file is added.
 - **Seen by whoever can open the file,** now or later. The page says so (section 10).
+- **Kept by what is made from the file.** A new file made in HushOS from one that came through a link, taken out of an archive or converted, say, carries the link and the name too, whatever its kind, and a third attribute that says it was made. Info then says who made it, and "From: Erik, by link"; its row says "From Erik, by link". A copy in the drive is still the sent file and says what that one does. Made from several files, it is marked when all of them came through the same link, with the name when that is the same too. Of a mix only a zip is marked, since it can hold a program, and without a name. A folder that unpacking makes isn't marked. To the server these are the maker's own files: undo, reports and the count go by its rows, never by the attributes.
+    - **Limits.** The mark is lost when a file leaves HushOS and comes back, or is unpacked in Files or Finder. Of a tool that takes several PDFs at once, every result is judged by all of them: a page that came from the sent one alone may have no mark.
 - **Gone when the page is closed,** unless they tick "Remember my name", which is off. It is then kept in that browser, for these pages only, and never sent to us in the clear.
 - Two people on one link can type the same name, and an editor of the folder can write one into a file's attributes. It is evidence of nothing, and no wording may suggest it is.
 
@@ -436,7 +438,7 @@ Then the note, "Who is it for?", with "Only you can see this" under it; the end 
 
 A link's row: the note if there is one, its kind, its end date, when it was last used, how much was added. Its menu: Copy link, Change, Turn off. Changing view to edit asks: "Everyone with this link will be able to change these files." The button is **Allow editing**. Turning off a link that writes offers **Turn off** and **Turn off and undo** (section 8).
 
-Downloading a file that came through a link and can run asks: "Someone with the link added this. Open it only if you expected it." It comes with the first release of "Can add files", since that is when strangers' files first arrive.
+Downloading a file that came through a link and can run asks: "This came through a link. Open it only if you expected it." It comes with the first release of "Can add files", since that is when strangers' files first arrive.
 
 All of these follow the rules for text in the apps: one idea, and nothing about keys.
 
@@ -589,7 +591,7 @@ Each fails on something a person, an operator or an attacker would notice.
     - Up to 50 files a request, each in its own transaction, so one that is refused holds up none beside it. The server asks again, as the file goes in: that the link is this maker's, that they may still write there, that the folder is there, outside the Trash, not frozen or in a key change, and has the key the device sealed under. Whatever the refusal, the file goes on waiting. The device names a folder, so it can name another one in the same drive.
     - Both records are signed as saved from a link, and the server takes no other form, so nobody in the folder reads the file as the maker's own writing. Nor can a copy of it, a move to another drive, a new name or a key change be signed as somebody's own, nor a copy of that copy (docs/integrity-design.md, "What the server enforces").
     - **Who can open the folder** is part of the request, as for an upload. If somebody the device didn't know of can, it is refused with the list, and the device asks its person.
-    - Of two devices the second hears `gone`. The first, asking again because the answer was lost, sends the same request as before and hears what it was told then, known by the version's id.
+    - Of two devices the second hears `gone`. The first, asking again because the answer was lost, sends the same request as before and hears what it was told then, known by the version's id. Where the person chose another folder meanwhile, the device reads the drive to its head first. If nothing came of the first request, it makes a new one for that folder.
     - No byte moves and none is charged: they have counted since the file was sent. So a full drive can still take in what waits.
     - `file_versions.writer_link` says which link a version came through. The account beside it is the maker's, whose device signed. A copy of the file, and what a person saves on top, is a person's and has none.
     - **The link's space and its 1,000 files count everything it brought that is stored**: on its way, waiting, taken in, an earlier version, in the Trash. Only deleting it for good gives room again.
@@ -610,7 +612,7 @@ Each fails on something a person, an operator or an attacker would notice.
     - A quarter and a half count what came whole, waiting or taken in, not what is on its way. A file that takes a link past both says half alone.
     - "A day" is 24 hours from the notice, and the files that came within it are not told of later.
     - A push has an event's id. The device fetches the rest: the kind, and the ids of the drive, the folder and the link. No notice goes by e-mail.
-    - A phone from before A5 says "New activity in HushOS", as for any kind it doesn't know, and lists the others.
+    - A phone app from before A5 says "New activity in HushOS", as for any kind it doesn't know, and lists the others.
 
     **Reports**, as built, for operators; what a report says and what is removed don't wait for the switch.
     - A snapshot says of each file whether a link wrote what it held then, and whether anybody had renamed, moved or shared it since, or shared a folder it was in (`link_wrote`, `link_alone`). The review page and the evidence file say "Came through a link. Sender unknown."
@@ -654,6 +656,15 @@ Each fails on something a person, an operator or an attacker would notice.
 
     - **A4, switching on.** The security page, terms and roadmap, a browser spec from making a link to the file in the folder, and `DRIVE_ADD_LINKS_ENABLED` on by default. It goes out on the day of the release whose apps have A5, with everything else that is new in it. From then on older apps are told to update.
     - **A5, iPhone and Android** in one PR: making and managing, taking in, and the rest of A2 and A3. The Mac app as far as it shows these.
+
+        As built, where it differs from the web:
+        - An app looks for what waits once a minute while it is in front and unlocked. Nothing is taken in in the background.
+        - In a family folder, a link is turned off or undone only while the folder can be changed from that phone.
+        - On the iPhone, a long name that is already taken gets its number without being cut, as any upload's does there.
+        - The question before a file that can run is asked where HushOS itself opens it elsewhere, saves it or sends a copy. An app that reads it through Files asks nothing. It is about the file as it leaves: the name and version that came down, or that were kept. A copy kept offline notes how it came; one kept before that was noted asks when its name can run.
+        - Which names can run is one list in the core for both phones, held to the web's by `crates/hushos-core/fixtures/can-run-cases.json`.
+        - A notice on a phone names neither the link nor the folder, and a tap opens the folder.
+        - The Mac app has no screen where any of this would show. What was taken in is a file in Finder like any other.
 
     A phone app from before A5 can't show such a link or turn it off, and asks nothing before a file that can run. Accepted: it holds only until that app is updated.
 
@@ -710,7 +721,7 @@ Each fails on something a person, an operator or an attacker would notice.
 | **Drop: the key**               | Report suite 3's seal of 32 random bytes to the public keys, with info `"hushos/drive/request-drop/v1"` and fields `["hushos/drive/request-drop", 1, "ml-kem-1024", workspaceId, linkId, dropId, objectId]`, which are also hashed beside the key inside                                                                                                                                                                                       | 1,704                  | The server, given only to the maker        |
 | **A report: the title's key**   | The title's key, `KDF(linkKey, "title", 32)`, sealed to each operator as any report's key: suite 3 with info `"hushos/drive/page-report-key/v3"` and fields `["hushos/drive/page-report", 3, "ml-kem-1024", workspaceId, linkId, reportId, operatorUserId, keyVersion]`; to one still on version 2 keys suite 2, with `"hushos/drive/page-report-key/v2"` and `["hushos/drive/page-report", 2, workspaceId, linkId, reportId, operatorUserId]` | 1,704 or 1,224         | The server, given only to that operator    |
 | **Drop: what it holds**         | `Seal(drop key, ["hushos/drive/request-drop/body", 1, workspaceId, linkId, dropId, objectId], version record, details)`. The version record is the 44 bytes of today (content key, exact size, thumbnail length). The details are JSON, padded in steps of 256 to at most 4,096: `name`, `mime`, `modified`, and `from`, the sender's name                                                                                                     | 340 to 4,180           | The same                                   |
-| **In the taken-in file**        | Two sealed attributes beside its name: `sent-link`, the link's id, and `sent-name`, what the sender typed. Released apps carry attributes they don't know                                                                                                                                                                                                                                                                                      |                        | The file's own record                      |
+| **In the taken-in file**        | Two sealed attributes beside its name: `sent-link`, the link's id, and `sent-name`, what the sender typed. In a file made from one, `sent-made` (`1`) too. Released apps carry attributes they don't know                                                                                                                                                                                                                                      |                        | The file's own record                      |
 | **The maker's note**            | `Seal(HKDF-SHA-256(settings key, salt 32 zero bytes, info "hushos/drive/link-note/v1"), ["hushos/drive/link-note", 1, userId, workspaceId, nodeId, linkId], text)`, the text laid out as a title's. One format for all three kinds of link                                                                                                                                                                                                     | 442                    | The server, given only to the maker        |
 | **The note in a taken-in file** | A third sealed attribute, `sent-note`, base64url: `Seal(the note's key, ["hushos/drive/link-note/file", 1, userId, nodeId, linkId], text)`, with the file's own `nodeId` and the text laid out as the note's. Left out when the link has none, and when the file's details would grow past their limit with it. A copy of the file is another item, so there it doesn't open and reads as none                                                 | 442, as 590 characters | The file's own record                      |
 

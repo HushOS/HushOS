@@ -3,6 +3,9 @@ package com.hushos.app.data.families
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.drive.sync
+import com.hushos.app.data.trust.lookup
+import com.hushos.app.data.trust.theyMatch
+import com.hushos.core.GroupRole
 import com.hushos.core.MemberStatus
 import com.hushos.core.MembersRole
 import com.hushos.core.base64urlDecode
@@ -84,6 +87,12 @@ class FamilyRemovalTest {
     private fun grantees(body: JSONObject): Set<String> = body.optJSONArray("grants")?.let { list ->
         (0 until list.length()).map { list.getJSONObject(it).getString("granteeUserId").lowercase() }.toSet()
     }.orEmpty()
+    /* Someone left before the call was answered: it is refused, and route 3 lists them from then on. */
+    private fun leftDue(userId: String): Pair<Int, JSONObject> {
+        family.dueMarkLeft = listOf(userId)
+        return refuse("left-due", JSONObject().put("userIds", JSONArray().put(userId)))
+    }
+
     private fun refuse(code: String, data: JSONObject = JSONObject()) = 409 to JSONObject().put("code", code).put("message", "Refused.").put("data", data)
 
     /*
@@ -244,7 +253,7 @@ class FamilyRemovalTest {
         family.waiting(ada, "ada@example.org", "Ada Lovelace")
         assertEquals(LetIn.Landed, phone.sync.letIn(summary, family.pendingRows.map(PendingPerson::from).single()))
         val adaId = ada.id.lowercase()
-        family.rotatingAnswers.add { _, _ -> refuse("left-due", JSONObject().put("userIds", JSONArray().put(adaId))) }
+        family.rotatingAnswers.add { _, _ -> leftDue(adaId) }
         assertEquals(RemovalEnd.Removed, remove(phone))
         assertEquals(listOf("remove", "rosters", "remove"), family.rotatingCalls.map { it.first })
         val marked = roster(bodies("rosters").single())
@@ -269,6 +278,1364 @@ class FamilyRemovalTest {
         assertEquals(setOf(samId, mayaId), grantees(body))
         assertTrue(family.dueMarkLeft.isEmpty())
         assertEquals(DueDone(), phone.sync.runDue(summary))
+    }
+
+    /*
+     * Grace replaced her keys on another device: a manager's phone takes them into the member list at the next open, along
+     * the link her old keys signed, and gives her every folder's key under them; nobody else gets anything, and no folder new
+     * keys. Fails if she is left out of the family's folders until somebody opens the web, or her old keys stay on the list.
+     */
+    @Test
+    fun aManagersPhoneTakesAMembersNewKeysAtTheNextOpen() {
+        val phone = phone()
+        family.graceReplacesHerKeys()
+        val done = phone.sync.runDue(summary)
+        assertTrue(done.tookKeys)
+        val body = bodies("rosters").single()
+        val entry = roster(body).members.single { it.userId == graceId }
+        assertEquals(server.grace.keys.signingPublicKey, entry.signingPublicKey)
+        assertEquals(MemberStatus.ACTIVE, entry.status)
+        assertEquals(setOf(graceId), grantees(body))
+        assertEquals(server.grace.keys.keyVersion.toLong(), body.getJSONArray("grants").getJSONObject(0).getLong("granteeKeyVersion"))
+        assertFalse(body.has("rotations"))
+        assertFalse("she doesn’t manage the family", body.has("seals"))
+        assertEquals(DueDone(), phone.sync.runDue(summary))
+    }
+
+    /*
+     * Grace manages the family too: the call that puts her new keys on the list has the family's key sealed to them. Fails if
+     * a manager who replaced their keys holds no seal under them.
+     */
+    @Test
+    fun aManagersNewKeysGetTheFamilysKey() {
+        val phone = phone()
+        family.samContinuesWith(server.grace, listOf(GroupRole.MEMBERS))
+        family.graceReplacesHerKeys()
+        assertTrue(phone.sync.runDue(summary).tookKeys)
+        val seals = bodies("rosters").single().getJSONArray("seals")
+        assertEquals(1, seals.length())
+        assertEquals(graceId, seals.getJSONObject(0).getString("holderUserId"))
+        assertEquals(server.grace.keys.keyVersion.toLong(), seals.getJSONObject(0).getLong("holderKeyVersion"))
+    }
+
+    /*
+     * Grace, a manager, left, and Maya has new keys of her own: her phone marks Grace left and takes Maya's keys on one member
+     * list, with a new family key sealed to them, and the folder opens after. Fails if the phone can't sign that list, the
+     * folder's new key goes to Maya's old keys, or the family's key is sealed to her a second time.
+     */
+    @Test
+    fun aDepartureAndTheManagersOwnNewKeysAreOneMemberList() {
+        phone()
+        family.samContinuesWith(server.grace, listOf(GroupRole.MEMBERS))
+        family.mayaReplacedHerKeys()
+        family.dueMarkLeft = listOf(graceId)
+        val phone = family.phone()
+        assertTrue(phone.sync.runDue(summary).markedLeft)
+        val body = bodies("rosters").single()
+        val members = roster(body).members
+        assertEquals(MemberStatus.LEFT, members.single { it.userId == graceId }.status)
+        assertEquals(server.me.keys.signingPublicKey, members.single { it.userId == mayaId }.signingPublicKey)
+        assertEquals(setOf(samId, mayaId), grantees(body))
+        assertTrue(body.has("succession"))
+        val seals = body.getJSONArray("seals")
+        assertEquals("sealed once to each who manages it", listOf(samId, mayaId).sorted(), (0 until seals.length()).map { seals.getJSONObject(it).getString("holderUserId").lowercase() }.sorted())
+        val now = view(phone)
+        assertTrue("the folder opens at its new key", now.areas.single().opened && now.areas.single().rootListed)
+        assertEquals(DueDone(), phone.sync.runDue(summary))
+    }
+
+    /*
+     * Maya's keys were replaced on another device while this phone stayed unlocked with the earlier ones: it opens the new
+     * ones and takes them into the member list. Fails if it signs with what it had open, or needs unlocking again.
+     */
+    @Test
+    fun anOpenPhoneTakesTheAccountsOwnNewKeys() {
+        val phone = phone()
+        family.mayaReplacedHerKeys()
+        assertTrue(phone.sync.runDue(summary).tookKeys)
+        assertEquals(server.me.keys.signingPublicKey, roster(bodies("rosters").single()).members.single { it.userId == mayaId }.signingPublicKey)
+        assertTrue(view(phone).areas.single().opened)
+        assertEquals(DueDone(), phone.sync.runDue(summary))
+    }
+
+    /*
+     * Maya's own new keys, and the question for the ones before them fails: no answer, a server error, or a page that isn't
+     * HushOS's (a Wi-Fi's). Nothing is sent, and the check after the server is back takes the keys. Fails if any of these is
+     * read as "there were none", or is still remembered as that once the server answers.
+     */
+    private fun earlierKeysAsked(answer: () -> Pair<Int, JSONObject>) {
+        phone()
+        family.mayaReplacedHerKeys()
+        val phone = family.phone()
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments == listOf("auth", "identity", "history")) answer() else served?.invoke(method, segments, query, body)
+        }
+        assertFalse("checked without them", phone.sync.sync(summary) is FamilyState.Accepted)
+        runCatching { phone.sync.runDue(summary) }
+        assertTrue(bodies("rosters").isEmpty())
+        server.extraRoutes = served
+        assertTrue(view(phone).let { it.areas.single().opened && !it.ownEntryWrong })
+        assertTrue(phone.sync.runDue(summary).tookKeys)
+        assertEquals(server.me.keys.signingPublicKey, roster(bodies("rosters").single()).members.single { it.userId == mayaId }.signingPublicKey)
+        assertFalse(view(phone).ownEntryWrong)
+    }
+    @Test fun earlierKeysWaitForTheConnection() = earlierKeysAsked { throw java.io.IOException("lost") }
+    @Test fun earlierKeysWaitForTheServer() = earlierKeysAsked { 503 to JSONObject() }
+    @Test fun earlierKeysAreNeverNoneForAnotherPage() = earlierKeysAsked { 200 to JSONObject() }
+
+    /*
+     * An earlier key of Maya's comes back damaged once, and opens the next time: the family opens as before, and its page
+     * says nothing is wrong, then and after the app is started again. Fails if a look at the member list without that key
+     * leaves this phone saying that the list has her account wrong.
+     */
+    @Test
+    fun anEarlierKeyDamagedOnceLeavesNothingBehind() {
+        phone()
+        family.mayaReplacedHerKeys()
+        val phone = family.phone()
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            // Sealed under another account key: well formed, and not hers to open.
+            if (method == "GET" && segments == listOf("auth", "identity", "history")) 200 to JSONObject().put("identities", org.json.JSONArray().put(
+                com.hushos.app.data.account.Auth.json(com.hushos.core.identityCreate(server.userId, com.hushos.core.randomBytes(32u), 1uL))))
+            else served?.invoke(method, segments, query, body)
+        }
+        phone.sync.sync(summary)
+        server.extraRoutes = served
+        assertTrue(view(phone).areas.single().opened)
+        val wrong = listOf(view(phone).ownEntryWrong, view(family.phone(phone.folder)).ownEntryWrong)
+        assertEquals("the list is said to have her account wrong, now and after a restart", listOf(false, false), wrong)
+    }
+
+    /*
+     * The same damaged key in every answer: the family's page says that part of the account couldn't be opened, from the
+     * second answer on, in words of ours both times. Fails if it shows the core's sentence, or keeps saying to try again.
+     */
+    @Test
+    fun aFamilySaysWhenPartOfTheAccountStaysShut() {
+        phone()
+        family.mayaReplacedHerKeys()
+        val phone = family.phone()
+        val damaged = JSONObject().put("identities", org.json.JSONArray().put(
+            com.hushos.app.data.account.Auth.json(com.hushos.core.identityCreate(server.userId, com.hushos.core.randomBytes(32u), 1uL))))
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments == listOf("auth", "identity", "history")) 200 to damaged else served?.invoke(method, segments, query, body)
+        }
+        fun said() = (phone.sync.sync(summary) as FamilyState.Failed).words
+        assertEquals("Something went wrong. Try again.", said())
+        assertEquals("Part of your account couldn’t be opened. If this stays, contact support.", said())
+    }
+
+    /*
+     * Six people's new keys, this account's last on the server's list: five a call, its own in the first. Fails if they go
+     * in one call, whose folder keys wouldn't fit, or if its own wait for a call it can't sign without them.
+     */
+    @Test
+    fun onesOwnNewKeysGoInTheFirstCall() {
+        val others = (1..5).map { "00000000-0000-4000-8000-00000000000$it" }
+        val calls = newKeysCalls(others + mayaId, mayaId.uppercase())
+        assertEquals(listOf(listOf(mayaId) + others.take(4), others.drop(4)), calls)
+    }
+
+    /*
+     * Grace started her account over: no link leads to her keys, so the phone never puts them on the list, and doesn't try at
+     * every check. A departure beside it waits too, and nothing says so: the page offers Continue. Nothing else is sent before
+     * it, not Maya's own new keys either. Fails if the server's word alone changes an entry, or a list goes out that doesn't
+     * mark who left.
+     */
+    @Test
+    fun keysNoLinkLeadsToAreNeverTaken() {
+        val phone = phone()
+        val ada = server.another("ada@example.org", "Ada Lovelace")
+        family.samLetsIn(ada)
+        family.graceStartsOver()
+        assertEquals(DueDone(), phone.sync.runDue(summary))
+        assertTrue(family.rotatingCalls.isEmpty())
+        val due = phone.sync.members(summary.id).due!!
+        assertEquals(listOf(graceId), due.foldIn)
+        assertEquals(emptyList<String>(), phone.sync.newKeysDue(summary.id, due))
+        family.mayaReplacedHerKeys()
+        family.dueMarkLeft = listOf(ada.id.lowercase())
+        val done = phone.sync.runDue(summary, { if (it.equals(graceId, ignoreCase = true)) "Grace" else null })
+        assertEquals(emptyList<String>(), done.said)
+        assertEquals(setOf(graceId), phone.sync.accountsChanged(summary.id))
+        // A removal says why it can't go on.
+        assertEquals(RemovalEnd.Failed("Grace’s account changed. Press Continue first, then try again."),
+            phone.sync.removeMember(summary, ada.id, "Ada", view(phone).members.single { it.userId.equals(ada.id, ignoreCase = true) },
+                names = { if (it.equals(graceId, ignoreCase = true)) "Grace" else null }))
+        assertTrue(family.rotatingCalls.isEmpty())
+    }
+
+    private val grace get() = FamilyMemberRef(graceId, "grace@example.org", "Grace Hopper")
+    /* The signing key of this account's own pin of Grace, or null. */
+    private fun pinned(): String? = server.settings().pinOf(graceId)?.signingPublicKey
+    /* Route `lookup` of the address answers `status` from now on; the count of times it was asked. */
+    private fun noLookup(email: String, status: Int): () -> Int {
+        val served = server.extraRoutes
+        var asked = 0
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments == listOf("auth", "contacts", "lookup") && body.optString("email") == email) { asked++; status to JSONObject().put("message", "No.") }
+            else served?.invoke(method, segments, query, body)
+        }
+        return { asked }
+    }
+
+    /*
+     * Ada left and her account is gone: she isn't looked up, and Grace comes back. Grace's keys can't be looked up while this
+     * account has checked them already: she comes back too. Without that, nothing is sent, and it says why. Fails if one
+     * person's lookup keeps out everybody, or a failed one passes for a change of keys that Continue is offered for again.
+     */
+    @Test
+    fun onePersonsLookupKeepsNobodyElseOut() {
+        val phone = phone()
+        val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
+        val adas = FamilyMemberRef(ada.id.lowercase(), "ada@example.org", "Ada Lovelace")
+        family.graceStartsOver()
+        family.dueMarkLeft = listOf(adas.userId)
+        val asked = noLookup("ada@example.org", 404)
+        assertEquals(LetBackIn.Landed(emptyList(), listOf(adas)), phone.sync.letBackIn(summary, listOf(adas, grace)))
+        assertEquals(0, asked())
+        family.graceStartsOver()
+        noLookup("grace@example.org", 503)
+        assertEquals(LetBackIn.Said("Something went wrong. Try again."), phone.sync.letBackIn(summary, listOf(grace)))
+        assertEquals(1, bodies("rosters").size)
+        theyMatch(phone)
+        assertEquals(LetBackIn.Landed(emptyList()), phone.sync.letBackIn(summary, listOf(grace)))
+        assertEquals(2, bodies("rosters").size)
+    }
+
+    /* They match, on the words of the keys HushOS serves for Grace now, whatever `noLookup` answers. */
+    private fun theyMatch(phone: FamilyFixture.Phone): com.hushos.app.data.trust.ContactPin {
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments == listOf("auth", "contacts", "lookup")) null else served?.invoke(method, segments, query, body)
+        }
+        return phone.vault.theyMatch(phone.vault.lookup("grace@example.org")).also { server.extraRoutes = served }
+    }
+
+    /*
+     * Ada started over too, and Continue is pressed for Grace alone, whose keys this account has checked: that is why nothing
+     * is sent, whatever became of Grace's lookup. Fails if her lookup is said to be the reason.
+     */
+    @Test
+    fun whatStopsTheListIsSaidInItsOwnWords() {
+        val phone = phone()
+        val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
+        family.graceStartsOver()
+        family.startsOver("ada@example.org")
+        theyMatch(phone)
+        noLookup("grace@example.org", 503)
+        assertEquals(LetBackIn.Said("Ada’s account changed. Press Continue first, then try again."),
+            phone.sync.letBackIn(summary, listOf(grace), { if (it == ada.id.lowercase()) "Ada" else null }))
+        assertTrue(family.rotatingCalls.isEmpty())
+    }
+
+    /*
+     * Which reason is said when a list can't be signed: a failed lookup only when the core refused for a pin and that
+     * person's isn't of the keys served. Fails if a failed lookup hides another reason, or somebody else's pin.
+     */
+    @Test
+    fun aFailedLookupIsSaidOnlyWhereItIsTheReason() {
+        val ada = IllegalStateException("Ada's")
+        val graces = IllegalStateException("Grace's")
+        val failed = linkedMapOf("ada" to FailedLookup(ada, "a1"), "grace" to FailedLookup(graces, "g1"))
+        val refusal = "These are not the keys whose words were checked."
+        assertEquals(graces, lookupToSay(refusal, failed) { if (it == "ada") "a1" else "g2" })
+        assertEquals(ada, lookupToSay("Check their words first.", failed) { "g1" })
+        assertEquals(null, lookupToSay(refusal, failed) { if (it == "ada") "a1" else "g1" })
+        assertEquals(null, lookupToSay("Only a manager can.", failed) { null })
+        assertEquals(graces, lookupToSay(refusal, mapOf("grace" to FailedLookup(graces, null))) { null })
+    }
+
+    /*
+     * Grace's new keys are saved as hers and this phone can't note it: Continue stops there, nothing is sent, and the next
+     * press goes on. Nor is a list signed over a pin of keys this phone hasn't taken for hers, saved on another device, while
+     * hers can't be looked up. Fails if either passes for a lookup that may be left out.
+     */
+    @Test
+    fun aPinThisPhoneDoesNotHoldStopsContinue() {
+        val phone = phone()
+        val guard = java.io.File(org.robolectric.RuntimeEnvironment.getApplication().noBackupFilesDir, com.hushos.app.data.trust.ContactGuard.FOLDER)
+        family.graceStartsOver()
+        server.onSettingsPut = { assertTrue(guard.setWritable(false)) }
+        var moves = 0
+        try {
+            val stopped = runCatching { phone.sync.letBackIn(summary, listOf(grace)) { moves++ } }
+            assertTrue("$stopped", stopped.exceptionOrNull() is com.hushos.app.data.trust.GuardUnsaved)
+        } finally {
+            server.onSettingsPut = null
+            assertTrue(guard.setWritable(true))
+        }
+        assertEquals(1, moves)
+        assertTrue(family.rotatingCalls.isEmpty())
+        assertEquals(LetBackIn.Landed(emptyList()), phone.sync.letBackIn(summary, listOf(grace)))
+        family.graceStartsOver()
+        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        noLookup("grace@example.org", 503)
+        assertTrue(runCatching { phone.sync.letBackIn(summary, listOf(grace)) }.isFailure)
+        assertEquals(1, bodies("rosters").size)
+    }
+
+    /*
+     * They match on Grace's words, and she starts over again before the list is signed: nothing moves and nothing is sent, also
+     * when another device's Continue has made the newer keys this account's. Served the checked ones, she comes back without
+     * another lookup. Fails if keys nobody looked at come in under a check of other ones.
+     */
+    @Test
+    fun aCheckLetsBackInOnlyTheKeysChecked() {
+        val phone = phone()
+        family.graceStartsOver()
+        val checked = theyMatch(phone)
+        val before = pinned()
+        family.graceStartsOver()
+        var moves = 0
+        fun back(pin: com.hushos.app.data.trust.ContactPin) = phone.sync.letBackIn(summary, listOf(grace), checked = pin) { moves++ }
+        assertEquals(LetBackIn.OtherKeys, back(checked))
+        assertEquals(before, pinned())
+        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        assertEquals(LetBackIn.OtherKeys, back(checked))
+        assertTrue(family.rotatingCalls.isEmpty())
+        val asked = noLookup("grace@example.org", 503)
+        assertEquals(LetBackIn.Landed(emptyList()), back(server.settings().pinOf(graceId)!!))
+        assertEquals(0 to 0, asked() to moves)
+    }
+
+    /*
+     * Another manager's list marks Grace left between this phone's read of the list and what is due: read again, she is out
+     * and keeps the pin she had. Fails if the two are taken for one state, in which she is neither.
+     */
+    @Test
+    fun whoLeftIsReadForTheListAccepted() {
+        val phone = phone()
+        family.graceStartsOver()
+        val before = pinned()
+        var out = false
+        familyRead { answered ->
+            // The list moved on before this answer: she isn't due to be marked any more.
+            if (out) answered else { out = true; family.samMarksLeft(server.grace); family.dueFoldIn = emptyList(); answered.first to headAt(answered.second, family.chain.size) }
+        }
+        assertEquals(LetBackIn.Landed(emptyList(), listOf(grace)), phone.sync.letBackIn(summary, listOf(grace)))
+        assertEquals(before, pinned())
+        assertTrue(family.rotatingCalls.isEmpty())
+    }
+    private fun headAt(detail: JSONObject, version: Int) = JSONObject(detail.toString()).apply { getJSONObject("head").put("version", version) }
+
+    /*
+     * The list landed and the family can't be read after it: nobody is said to be back, or to have left. Fails if the answer
+     * is guessed from what was asked for.
+     */
+    @Test
+    fun whoIsBackIsNeverGuessed() {
+        val phone = phone()
+        family.graceStartsOver()
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments.first() == "groups" && family.rotatingCalls.isNotEmpty()) 503 to JSONObject().put("message", "Unavailable.")
+            else served?.invoke(method, segments, query, body)
+        }
+        assertEquals(LetBackIn.Unconfirmed, phone.sync.letBackIn(summary, listOf(grace)))
+        assertEquals(1, bodies("rosters").size)
+    }
+
+    /*
+     * Continue on "Grace's account changed": she is back on the list under the keys she has now, everybody gets the folder's
+     * new key, and somebody who had left is marked so on the same list. She managed the family: with keys nobody checked she
+     * doesn't any more, and the family's own key is replaced. Fails if one of them is left for a second change, which the
+     * server refuses, or if her unchecked keys get the family's key.
+     */
+    @Test
+    fun continueLetsSomeoneBackInOnOneMemberList() {
+        val phone = phone()
+        family.samContinuesWith(server.grace, listOf(GroupRole.MEMBERS))
+        val ada = server.another("ada@example.org", "Ada Lovelace")
+        family.samLetsIn(ada)
+        family.graceStartsOver()
+        family.dueMarkLeft = listOf(ada.id.lowercase())
+        assertEquals(DueDone(), phone.sync.runDue(summary))
+        assertEquals(LetBackIn.Landed(listOf(grace)), phone.sync.letBackIn(summary, listOf(grace)))
+        val body = bodies("rosters").single()
+        val members = roster(body).members
+        val entry = members.single { it.userId == graceId }
+        assertEquals(server.grace.keys.signingPublicKey, entry.signingPublicKey)
+        assertEquals(emptyList<GroupRole>(), entry.roles)
+        assertEquals(MemberStatus.LEFT, members.single { it.userId == ada.id.lowercase() }.status)
+        assertEquals(setOf(samId, mayaId, graceId), grantees(body))
+        assertTrue(body.has("rotations") && body.has("succession"))
+        assertFalse("not in the family's key", body.getJSONArray("seals").toString().contains(graceId))
+        assertTrue(phone.sync.unlinkedKeys[summary.id].isNullOrEmpty())
+        assertEquals(DueDone(), phone.sync.runDue(summary))
+        // Pressed for her again after she left: she is marked left, not let back in.
+        family.graceStartsOver()
+        family.dueMarkLeft = listOf(graceId)
+        val before = pinned()
+        assertEquals(LetBackIn.Landed(emptyList(), listOf(grace)), phone.sync.letBackIn(summary, listOf(grace)))
+        assertEquals("her new keys were taken for hers", before, pinned())
+        val gone = roster(bodies("rosters").last()).members.single { it.userId == graceId }
+        assertEquals(MemberStatus.LEFT, gone.status)
+        assertEquals("her entry keeps the keys it had", entry.signingPublicKey, gone.signingPublicKey)
+        assertEquals("Grace left the family", com.hushos.app.ui.families.letBackInWords(emptyList(), emptyList(), listOf(grace)))
+    }
+
+    /*
+     * Grace started her account over, and a manager confirmed her removal, which got no answer: she isn't offered Continue
+     * while it waits, one pressed before that changes nothing, and the removal then goes on. Fails if Continue takes her keys
+     * in, which ends the removal without a word, or moves this account's own pin of her.
+     */
+    @Test
+    fun aWaitingRemovalComesBeforeContinue() {
+        val phone = phone()
+        family.graceStartsOver()
+        assertEquals(DueDone(), phone.sync.runDue(summary))
+        assertEquals(setOf(graceId), phone.sync.accountsChanged(summary.id))
+        keptUnsigned(phone)
+        val before = pinned()
+        assertEquals(emptySet<String>(), phone.sync.accountsChanged(summary.id))
+        assertEquals(LetBackIn.Said("An earlier change is still being sent. Try again soon."), unanswered { phone.sync.letBackIn(summary, listOf(grace)) })
+        assertTrue(family.rotatingCalls.isEmpty())
+        assertEquals(before, pinned())
+        assertEquals(listOf(graceId), intents(phone).map { it.userId })
+        assertTrue(phone.sync.runDue(summary).removed)
+        assertEquals(listOf("remove"), family.rotatingCalls.map { it.first })
+    }
+
+    /*
+     * Another manager took Grace out before Continue was pressed for her and Ada, whose keys are the listed ones: nothing is
+     * sent, and only Ada is said to have the folders. Fails if Grace is said to be back, or she keeps Ada out.
+     */
+    @Test
+    fun whoeverIsOutByThenIsNotSaidToBeBack() {
+        val phone = phone()
+        val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
+        family.graceStartsOver()
+        assertEquals(DueDone(), phone.sync.runDue(summary))
+        family.samMarksLeft(server.grace)
+        family.dueFoldIn = emptyList()
+        assertEquals(LetBackIn.Landed(emptyList(), listOf(grace)),
+            phone.sync.letBackIn(summary, listOf(FamilyMemberRef(ada.id.lowercase(), "ada@example.org", "Ada Lovelace"), grace)))
+        assertTrue(family.rotatingCalls.isEmpty())
+        assertTrue(phone.sync.accountsChanged(summary.id).isEmpty())
+    }
+
+    /*
+     * Continue goes by one whole answer of who left, and only for a manager. Fails if a list goes out that may leave a
+     * departure off, or whoever manages the family no more is told to look at their connection.
+     */
+    @Test
+    fun continueWaitsForAWholeAnswerAndAManager() {
+        val phone = phone()
+        val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
+        family.graceStartsOver()
+        family.dueMarkLeft = listOf(ada.id.lowercase())
+        val back = familyRead(withoutDue("markLeft"))
+        assertEquals(GroupsApiError.NO_ANSWER, runCatching { phone.sync.letBackIn(summary, listOf(grace)) }.exceptionOrNull()?.message)
+        assertTrue(family.rotatingCalls.isEmpty())
+        back()
+        family.samTakesManaging()
+        familyRead(withoutDue("markLeft", "foldIn"))
+        val before = pinned()
+        assertEquals(LetBackIn.Said("Only someone who manages the family can change this."), phone.sync.letBackIn(summary, listOf(grace)))
+        assertTrue(family.rotatingCalls.isEmpty())
+        assertEquals(before, pinned())
+    }
+
+    /*
+     * Maya compared Grace's words over the new keys first: Continue then keeps Grace a manager, and the same call has the
+     * family's key for her new keys. Fails if a check counts for nothing, Continue takes it away again, or the
+     * seal for her earlier keys stays in use.
+     */
+    @Test
+    fun someoneCheckedStaysAManager() {
+        val phone = phone()
+        family.samContinuesWith(server.grace, listOf(GroupRole.MEMBERS))
+        family.graceStartsOver()
+        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        assertEquals(LetBackIn.Landed(emptyList()), phone.sync.letBackIn(summary, listOf(grace)))
+        val body = bodies("rosters").single()
+        assertEquals(listOf(GroupRole.MEMBERS), roster(body).members.single { it.userId == graceId }.roles)
+        assertFalse(body.has("succession"))
+        assertEquals(graceId, body.getJSONArray("seals").getJSONObject(0).getString("holderUserId"))
+    }
+
+    /*
+     * Grace started her account over, and Ada left: Grace is removed in one call, which marks Ada left too, with nobody asked
+     * about Grace's new keys and no key made for them. Fails if her new keys have to be accepted before she can be removed.
+     */
+    @Test
+    fun nobodysNewKeysAreAskedAboutToRemoveThem() {
+        val phone = phone()
+        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        assertEquals(RoleEnd.Landed, phone.sync.changeRole(summary, graceId, "Grace", MembersRole.GRANT))
+        val ada = server.another("ada@example.org", "Ada Lovelace")
+        family.samLetsIn(ada)
+        family.graceStartsOver()
+        family.dueMarkLeft = listOf(ada.id.lowercase())
+        val steps = ArrayList<RemovalStep>()
+        assertEquals(RemovalEnd.Removed, phone.sync.removeMember(summary, graceId, "Grace", graceEntry(phone), demoteFirst = true) { steps.add(it) })
+        assertEquals(listOf(RemovalStep.HOLD, RemovalStep.REMOVE), steps)
+        assertEquals(listOf("remove"), family.rotatingCalls.map { it.first })
+        val body = bodies("remove").single()
+        assertEquals(setOf(samId, mayaId), grantees(body))
+        val stay = view(phone).members.map { it.userId.lowercase() }
+        assertEquals(setOf(samId, mayaId), stay.toSet())
+        assertTrue(family.dueMarkLeft.isEmpty())
+    }
+
+    /* Ada in the family, with Grace managing it. */
+    private fun adaBesideGrace(): FakeDrive.Person {
+        val ada = server.another("ada@example.org", "Ada Lovelace")
+        family.samLetsIn(ada)
+        family.samContinuesWith(server.grace, listOf(GroupRole.MEMBERS))
+        return ada
+    }
+
+    /*
+     * Ada left, and who left isn't answered as Grace is removed: nothing is sent and the removal waits, then both go. Fails if
+     * no answer passes for nobody having left.
+     */
+    @Test
+    fun noAnswerAboutWhoLeftKeepsTheRemoval() {
+        val first = phone()
+        val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
+        family.dueMarkLeft = listOf(ada.id.lowercase())
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            // From the first pause to the second.
+            if (method == "GET" && segments == listOf("groups", family.groupId) && family.holdsAsked.size == 1) 503 to JSONObject().put("message", "Unavailable.")
+            else served?.invoke(method, segments, query, body)
+        }
+        val end = remove(first)
+        assertTrue("$end", end is RemovalEnd.Pending)
+        assertTrue(family.rotatingCalls.isEmpty())
+        assertEquals(listOf(graceId), intents(first).map { it.userId })
+        server.extraRoutes = served
+        val (next, ended) = reopened(first)
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), ended)
+        assertEquals(setOf(samId, mayaId), view(next).members.map { it.userId.lowercase() }.toSet())
+    }
+
+    /*
+     * Grace manages the family, paused Maya and started her account over, and Ada left: taking managing from Grace can't land
+     * while Ada's leaving waits, so it isn't offered. Fails if a step is offered that leads back to itself.
+     */
+    @Test
+    fun nothingIsOfferedThatCannotLandWhilePaused() {
+        val phone = phone()
+        val ada = adaBesideGrace()
+        family.holdAnswer = refuse("held")
+        family.holdRows.add(JSONObject().put("userId", mayaId).put("heldBy", graceId).put("expiresAt", "2026-11-03T12:00:00.000Z"))
+        assertEquals(RemovalEnd.Held(graceId, targetManages = true), remove(phone))
+        family.graceStartsOver()
+        family.dueMarkLeft = listOf(ada.id.lowercase())
+        assertEquals(RemovalEnd.Held(graceId, targetManages = false), remove(phone))
+        assertTrue(family.rotatingCalls.isEmpty())
+    }
+
+    /*
+     * Ada is removed while Grace has new keys. A link leads to them: they go onto the same list, and the family's key to her
+     * as she manages it. She started over: nothing is sent, and it says why. Fails if a removal is stopped by keys a link
+     * vouches for, or gives a folder's new key to ones nobody vouched for.
+     */
+    @Test
+    fun aRemovalTakesOnlyTheNewKeysALinkLeadsTo() {
+        val phone = phone()
+        val (ada, ben) = server.another("ada@example.org", "Ada Lovelace") to server.another("ben@example.org", "Ben Okri")
+        family.samLetsIn(ada)
+        family.samLetsIn(ben)
+        family.samContinuesWith(server.grace, listOf(GroupRole.MEMBERS))
+        fun removed(who: String) = phone.sync.removeMember(summary, who, "Them", view(phone).members.single { it.userId.equals(who, ignoreCase = true) })
+        family.graceReplacesHerKeys()
+        assertEquals(RemovalEnd.Removed, removed(ada.id))
+        assertEquals(server.grace.keys.signingPublicKey, roster(bodies("remove").single()).members.single { it.userId == graceId }.signingPublicKey)
+        assertEquals(graceId, bodies("remove").single().getJSONArray("seals").getJSONObject(0).getString("holderUserId"))
+        family.graceStartsOver()
+        assertEquals(RemovalEnd.Failed("Someone’s account changed. Press Continue first, then try again."), removed(ben.id))
+        assertEquals(1, family.rotatingCalls.size)
+        assertEquals("Continue isn't offered", setOf(graceId), phone.sync.accountsChanged(summary.id))
+    }
+
+    /* Every answer of route 6 about `person` from now on, as `edit` leaves it. */
+    private fun rowsOf(person: String, edit: (JSONObject) -> Unit) {
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            served?.invoke(method, segments, query, body)?.also { (status, json) ->
+                if (method == "GET" && segments == listOf("groups", family.groupId, "identities") && status == 200) {
+                    val rows = json.getJSONArray("identities")
+                    (0 until rows.length()).map(rows::getJSONObject).filter { it.getString("userId").equals(person, ignoreCase = true) }.forEach(edit)
+                }
+            }
+        }
+    }
+    /* `then` once, as route 6 is next asked. */
+    private fun asIdentitiesAreAsked(then: () -> Unit) {
+        val served = server.extraRoutes
+        var once = true
+        server.extraRoutes = { method, segments, query, body ->
+            if (once && method == "GET" && segments == listOf("groups", family.groupId, "identities")) { once = false; then() }
+            served?.invoke(method, segments, query, body)
+        }
+    }
+
+    /*
+     * Removing Grace got no answer, nothing of it is signed, and she replaced her keys: as long as the removal waits, neither
+     * her keys go on the list nor Ada, who left, is marked left on one that would take them. Once the server answers, the due
+     * work goes on with the removal first, on the list that marks Ada. Fails if her keys are taken in, which changes the entry
+     * the removal was confirmed over and ends it.
+     */
+    @Test
+    fun aWaitingRemovalComesBeforeNewKeys() {
+        val phone = phone()
+        val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
+        keptUnsigned(phone)
+        family.graceReplacesHerKeys()
+        unanswered {
+            assertEquals(DueDone(), phone.sync.runDue(summary))
+            assertEquals(emptyList<String>(), phone.sync.newKeysDue(summary.id, phone.sync.members(summary.id).due!!))
+            family.dueMarkLeft = listOf(ada.id.lowercase())
+            assertTrue(phone.sync.runDue(summary).deferred)
+        }
+        assertTrue(family.rotatingCalls.isEmpty())
+        assertEquals(listOf(graceId), intents(phone).map { it.userId })
+        val ended = ArrayList<RemovalEnd>()
+        assertTrue(phone.sync.runDue(summary) { _, end -> ended.add(end) }.removed)
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), ended)
+        assertEquals(listOf("remove"), family.rotatingCalls.map { it.first })
+        assertEquals(setOf(samId, mayaId), view(phone).members.map { it.userId.lowercase() }.toSet())
+    }
+
+    /*
+     * Two removals wait, and the second one's person has new keys: hers goes first, since a list without only the other would
+     * have to take them in, also when the first is pressed again. Fails if either is refused, or if her keys go on a list.
+     */
+    @Test
+    fun ofTwoRemovalsTheOneWithNewKeysGoesFirst() {
+        val phone = phone()
+        val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
+        unanswered {
+            assertTrue(phone.sync.removeMember(summary, ada.id, "Ada", view(phone).members.single { it.userId.equals(ada.id, ignoreCase = true) }) is RemovalEnd.Pending)
+            assertTrue(remove(phone) is RemovalEnd.Pending)
+        }
+        family.graceReplacesHerKeys()
+        val again = phone.sync.removeMember(summary, ada.id, "Ada", view(phone).members.single { it.userId.equals(ada.id, ignoreCase = true) })
+        assertTrue("$again", again is RemovalEnd.Pending && family.rotatingCalls.isEmpty())
+        // Pressing puts one last: Ada's is the first kept again.
+        keptUnsigned(phone)
+        assertEquals(listOf(ada.id.lowercase(), graceId), intents(phone).map { it.userId })
+        val ended = ArrayList<Pair<String, RemovalEnd>>()
+        phone.sync.resumeOutbox(summary, continued = { removal, end -> ended.add(removal.userId to end) })
+        assertEquals(listOf(graceId to RemovalEnd.Removed, ada.id.lowercase() to RemovalEnd.Removed), ended)
+        assertEquals(listOf("remove", "remove"), family.rotatingCalls.map { it.first })
+    }
+
+    /*
+     * Grace and Ada are both being removed and both have new keys, so each waits for the other. After three days both are let
+     * go of and said; removed again, one after the other, both go. Fails if the second try runs into the same wait.
+     */
+    @Test
+    fun twoWhoWaitedForEachOtherCanBeRemovedAgain() {
+        val first = phone()
+        val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
+        fun adas(phone: FamilyFixture.Phone) = phone.sync.removeMember(summary, ada.id, "Ada", view(phone).members.single { it.userId.equals(ada.id, ignoreCase = true) })
+        unanswered { assertTrue(remove(first) is RemovalEnd.Pending && adas(first) is RemovalEnd.Pending) }
+        family.graceReplacesHerKeys()
+        family.replacesTheirKeys("ada@example.org")
+        val (waiting, none) = reopened(first)
+        assertTrue("$none", none.all { it is RemovalEnd.Pending } && intents(waiting).size == 2 && family.rotatingCalls.isEmpty())
+        intents(waiting).forEach { waiting.sync.outbox.keepRemoval(family.member.id, family.groupId, it.copy(at = it.at!! - 3 * 24 * 60 * 60_000L - 1_000)) }
+        val (next, ended) = reopened(waiting)
+        assertEquals(setOf("Grace", "Ada").map { RemovalEnd.Failed("$it wasn’t removed from ${summary.name}. Remove them again if you still want to.") }.toSet(), ended.toSet())
+        assertEquals(RemovalEnd.Removed, remove(next))
+        assertEquals(RemovalEnd.Removed, adas(next))
+        assertEquals(setOf(samId, mayaId), view(next).members.map { it.userId.lowercase() }.toSet())
+    }
+
+    /*
+     * The same, with only Ada's kept too long, after Grace's in the file: hers is let go of first, and Grace goes in the same
+     * open. Fails if Grace waits for one that isn't made any more.
+     */
+    @Test
+    fun ofTwoThatWaitTheOneKeptTooLongMakesWay() {
+        val phone = phone()
+        val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
+        unanswered {
+            assertTrue(remove(phone) is RemovalEnd.Pending)
+            assertTrue(phone.sync.removeMember(summary, ada.id, "Ada", view(phone).members.single { it.userId.equals(ada.id, ignoreCase = true) }) is RemovalEnd.Pending)
+        }
+        family.graceReplacesHerKeys()
+        family.replacesTheirKeys("ada@example.org")
+        val adas = intents(phone).last()
+        phone.sync.outbox.keepRemoval(family.member.id, family.groupId, adas.copy(at = adas.at!! - 3 * 24 * 60 * 60_000L - 1_000))
+        assertEquals(listOf(graceId, ada.id.lowercase()), intents(phone).map { it.userId })
+        val (_, ended) = reopened(phone)
+        assertEquals(listOf(RemovalEnd.Failed("Ada wasn’t removed from ${summary.name}. Remove them again if you still want to."), RemovalEnd.Removed), ended)
+    }
+
+    /*
+     * Maya's own keys are new since the member list was made, and Grace manages the family: Maya's go on the list first,
+     * Grace's never do, and she is stopped managing and removed. Where taking Maya's in gets no answer it goes on at the next
+     * open. Fails if a change of roles her listed keys can't sign ends the removal.
+     */
+    @Test
+    fun onesOwnNewKeysGoBeforeStoppingSomeoneManaging() {
+        val phone = phone()
+        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        assertEquals(RoleEnd.Landed, phone.sync.changeRole(summary, graceId, "Grace", MembersRole.GRANT))
+        family.mayaReplacedHerKeys()
+        family.graceReplacesHerKeys()
+        repeat(4) { family.rotatingAnswers.add { _, _ -> 503 to JSONObject().put("message", "Unavailable.") } }
+        val first = phone.sync.removeMember(summary, graceId, "Grace", graceEntry(phone), demoteFirst = true)
+        family.rotatingAnswers.clear()
+        assertTrue("$first", first is RemovalEnd.Pending)
+        assertEquals(listOf(graceId), intents(phone).map { it.userId })
+        val (next, ended) = reopened(phone)
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), ended)
+        assertEquals(setOf(samId, mayaId), view(next).members.map { it.userId.lowercase() }.toSet())
+    }
+
+    /* The server's no to that call ends it, pressed or going on by itself. Fails if it is said to go on for ever. */
+    @Test
+    fun aNoToOnesOwnNewKeysEndsTheRemoval() {
+        val phone = phone()
+        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        assertEquals(RoleEnd.Landed, phone.sync.changeRole(summary, graceId, "Grace", MembersRole.GRANT))
+        family.mayaReplacedHerKeys()
+        fun pressed() = phone.sync.removeMember(summary, graceId, "Grace", graceEntry(phone), demoteFirst = true)
+        val no = { _: String, _: JSONObject -> 403 to JSONObject().put("code", "forbidden").put("message", "Managers only.") }
+        family.rotatingAnswers.add(no)
+        assertEquals(RemovalEnd.Failed("Only someone who manages the family can do that."), pressed())
+        assertTrue(intents(phone).isEmpty())
+        unanswered { assertTrue(pressed() is RemovalEnd.Pending) }
+        family.rotatingAnswers.add(no)
+        val (next, ended) = reopened(phone)
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Failed("Grace wasn’t removed from ${summary.name}.")), ended)
+        assertTrue(intents(next).isEmpty())
+        // One that somebody else has to finish first is said on the sheet too, never as going on.
+        family.rotatingAnswers.add { _, _ -> 409 to JSONObject().put("code", "succession-due").put("message", "No.") }
+        assertEquals(RemovalEnd.Failed("A manager needs to finish an earlier change first. Try again later."), pressed())
+        assertTrue(intents(next).isEmpty())
+        // Whatever route 3 names by then.
+        family.rotatingAnswers.add { kind, body -> family.dueFoldIn = emptyList(); no(kind, body) }
+        assertEquals(RemovalEnd.Failed("Only someone who manages the family can do that."), pressed())
+        assertTrue(intents(next).isEmpty() && bodies("remove").isEmpty())
+    }
+
+    /*
+     * A page answers in the server's place (a Wi-Fi sign-in, with a 200): nothing landed, so nobody is said to be out, and
+     * the same call goes again at the next open. Fails if the page counts as the server's yes.
+     */
+    @Test
+    fun aPageInTheServersPlaceTakesNobodyOut() {
+        val phone = phone()
+        val page = object : JSONObject() { override fun toString() = "<!doctype html><title>Sign in</title>" }
+        repeat(8) { family.rotatingAnswers.add { _, _ -> 200 to page } }
+        assertTrue(remove(phone) is RemovalEnd.Pending)
+        family.rotatingAnswers.clear()
+        assertTrue(view(phone).members.any { it.userId.equals(graceId, ignoreCase = true) })
+        assertEquals(1, kept(phone).size)
+        val (next, _) = reopened(phone)
+        assertEquals(listOf("Grace is no longer in ${summary.name}."), said(next))
+        assertEquals("the same call, never one signed again", 1, bodies("remove").map { it.toString() }.toSet().size)
+    }
+
+    /*
+     * That call goes unanswered, pressed once or twice, and the no comes when it is sent again at the next open: Grace's
+     * removal is over and said once. Fails if it goes on over that no, since nothing says the call was the removal's.
+     */
+    private fun ownNewKeysRefusedLater(presses: Int) {
+        val phone = phone()
+        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        assertEquals(RoleEnd.Landed, phone.sync.changeRole(summary, graceId, "Grace", MembersRole.GRANT))
+        family.mayaReplacedHerKeys()
+        repeat(8) { family.rotatingAnswers.add { _, _ -> 503 to JSONObject().put("message", "Unavailable.") } }
+        repeat(presses) { assertTrue(phone.sync.removeMember(summary, graceId, "Grace", graceEntry(phone), demoteFirst = true) is RemovalEnd.Pending) }
+        family.rotatingAnswers.clear()
+        assertEquals(1, kept(phone).size)
+        family.rotatingAnswers.add { _, _ -> 403 to JSONObject().put("code", "forbidden").put("message", "Managers only.") }
+        val told = ArrayList<CallEnd>()
+        val (next, ended) = reopened(phone) { told.add(it) }
+        assertEquals(emptyList<RemovalEnd>(), ended)
+        assertEquals(listOf("Grace wasn’t removed from ${summary.name}."), told.map { (it as CallEnd.Refused).words })
+        assertTrue(intents(next).isEmpty() && kept(next).isEmpty())
+        val (after, again) = reopened(next) { told.add(it) }
+        assertEquals("said once", 1, told.size)
+        assertEquals(emptyList<RemovalEnd>(), again)
+        assertEquals(emptyList<String>(), said(next) + said(after))
+        assertTrue(view(after).members.any { it.userId.equals(graceId, ignoreCase = true) })
+    }
+
+    @Test fun aNoToOnesOwnNewKeysHeardLaterEndsTheRemoval() = ownNewKeysRefusedLater(presses = 1)
+
+    @Test fun aNoToOnesOwnNewKeysHeardLaterEndsARemovalPressedTwice() = ownNewKeysRefusedLater(presses = 2)
+
+    /*
+     * That call lands with nobody waiting, and the family can't be read right after: it is a step of the removal, which goes
+     * on at the next open. Fails if a step passes for the removal itself.
+     */
+    @Test
+    fun onesOwnNewKeysThatLandedUnheardAreAStep() {
+        val phone = phone()
+        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        assertEquals(RoleEnd.Landed, phone.sync.changeRole(summary, graceId, "Grace", MembersRole.GRANT))
+        family.mayaReplacedHerKeys()
+        repeat(4) { family.rotatingAnswers.add { _, _ -> 503 to JSONObject().put("message", "Unavailable.") } }
+        assertTrue(phone.sync.removeMember(summary, graceId, "Grace", graceEntry(phone), demoteFirst = true) is RemovalEnd.Pending)
+        family.rotatingAnswers.clear()
+        landsUnread(phone.folder)
+        assertEquals(false, intents(phone).single().landed)
+        val (next, ended) = reopened(phone)
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), ended)
+        assertFalse(view(next).members.any { it.userId.equals(graceId, ignoreCase = true) })
+    }
+
+    /* The same with an answer at once: her own keys alone go on the list before it. */
+    @Test
+    fun onlyOnesOwnNewKeysGoBeforeStoppingSomeoneManaging() {
+        val phone = phone()
+        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        assertEquals(RoleEnd.Landed, phone.sync.changeRole(summary, graceId, "Grace", MembersRole.GRANT))
+        family.mayaReplacedHerKeys()
+        family.graceReplacesHerKeys()
+        val listed = family.creatorChain().roster().members.single { it.userId.equals(graceId, ignoreCase = true) }
+        assertEquals(RemovalEnd.Removed, phone.sync.removeMember(summary, graceId, "Grace", graceEntry(phone), demoteFirst = true))
+        assertEquals(listOf("rosters", "remove"), family.rotatingCalls.map { it.first })
+        val after = roster(bodies("rosters").single()).members.single { it.userId.equals(graceId, ignoreCase = true) }
+        assertEquals(listed.keyVersion, after.keyVersion)
+        assertEquals(listOf(listed.kemPublicKeyDigest), listOf(after.kemPublicKeyDigest))
+    }
+
+    /*
+     * Both have new keys, and Ada's entry isn't the one her removal was confirmed over any more: hers is let go of first, and
+     * Grace is removed at the same open. Fails if Grace waits for one that isn't made any more.
+     */
+    @Test
+    fun ofTwoThatWaitTheOneNobodyConfirmedMakesWay() {
+        val phone = phone()
+        val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
+        unanswered {
+            assertTrue(remove(phone) is RemovalEnd.Pending)
+            assertTrue(phone.sync.removeMember(summary, ada.id, "Ada", view(phone).members.single { it.userId.equals(ada.id, ignoreCase = true) }) is RemovalEnd.Pending)
+        }
+        family.samGivesBilling(ada.id)
+        family.graceReplacesHerKeys()
+        family.replacesTheirKeys("ada@example.org")
+        assertEquals(listOf(graceId, ada.id.lowercase()), intents(phone).map { it.userId })
+        val (next, ended) = reopened(phone)
+        assertEquals(listOf(RemovalEnd.Failed("Ada wasn’t removed from ${summary.name}. Remove them again if you still want to."), RemovalEnd.Removed), ended)
+        assertEquals(setOf(samId, mayaId, ada.id.lowercase()), view(next).members.map { it.userId.lowercase() }.toSet())
+    }
+
+    /*
+     * Grace leaves by herself while her removal waits: marking her left is the removal, and she is said to be out. A leave the
+     * hold meets first is marked at the next look. Fails if the manager is told to try again for something done.
+     */
+    @Test
+    fun whoeverLeavesWhileTheirRemovalWaitsIsOut() {
+        val phone = phone()
+        keptUnsigned(phone)
+        family.dueMarkLeft = listOf(graceId)
+        family.holdAnswer = refuse("members-changed")
+        val (next, ended) = reopened(phone)
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), ended)
+        assertEquals("said twice", emptyList<String>(), said(next))
+        assertEquals(listOf("rosters"), family.rotatingCalls.map { it.first })
+        assertTrue(intents(phone).isEmpty())
+    }
+
+    /*
+     * The list marking her left lands with its answer lost, and the next open hears of it: she is said to be out, once. Fails if
+     * the removal is let go of with nobody told.
+     */
+    @Test
+    fun aLeavingThatLandedUnheardIsSaidOnce() {
+        val phone = phone()
+        keptUnsigned(phone)
+        family.dueMarkLeft = listOf(graceId)
+        repeat(3) { family.rotatingAnswers.add { _, _ -> 503 to JSONObject().put("message", "Unavailable.") } }
+        val (looked, waits) = reopened(phone)
+        assertTrue("$waits", waits.single() is RemovalEnd.Pending)
+        assertEquals(emptyList<String>(), said(looked))
+        assertEquals(1, kept(looked).size)
+        // Heard of by the next change of the family, before any open goes on with removals: it is over at once.
+        val changing = phone(looked.folder)
+        runCatching { changing.sync.replaceKeys(summary, family.workspaceId) }
+        assertTrue(intents(changing).isEmpty())
+        val (next, ended) = reopened(changing)
+        assertEquals(emptyList<RemovalEnd>(), ended)
+        assertEquals(listOf("Grace is no longer in ${summary.name}."), said(next))
+        assertTrue(intents(next).isEmpty())
+    }
+
+    /* An open that can't read the family once a call was sent, or (`known`) from its first look on: that look tells it what landed. */
+    private fun landsUnread(folder: java.io.File, known: Boolean = false) {
+        val served = server.extraRoutes
+        var fails = false
+        server.extraRoutes = { method, segments, query, body ->
+            val asked = segments.any { it.equals(family.groupId, ignoreCase = true) }
+            if (method == "GET" && asked && fails) 503 to JSONObject().put("message", "Unavailable.")
+            else {
+                if (method != "GET" && asked) fails = true
+                served?.invoke(method, segments, query, body)
+            }
+        }
+        val phone = phone(folder)
+        view(phone)
+        fails = known
+        runCatching { phone.sync.resumeOutbox(summary) }
+        server.extraRoutes = served
+        assertTrue(kept(phone).isEmpty())
+        assertEquals(1, intents(phone).size)
+        assertEquals(emptyList<String>(), said(phone))
+    }
+
+    /*
+     * Her removal, or a list marking her left, lands with nobody waiting, and the family can't be read right after: what became
+     * of it is said at the next open that reads it, once. Fails if it is let go of before.
+     */
+    @Test
+    fun aRemovalThatLandedIsSaidOnceTheFamilyIsRead() {
+        for (byItsOwnCall in listOf(true, false)) {
+            family = FamilyFixture(server)
+            val first = phone()
+            if (byItsOwnCall) {
+                repeat(3) { family.rotatingAnswers.add { _, _ -> 503 to JSONObject().put("message", "Unavailable.") } }
+                assertTrue(remove(first) is RemovalEnd.Pending)
+            } else {
+                keptUnsigned(first)
+                family.dueMarkLeft = listOf(graceId)
+                repeat(3) { family.rotatingAnswers.add { _, _ -> 503 to JSONObject().put("message", "Unavailable.") } }
+                reopened(first)
+            }
+            assertEquals(1, kept(first).size)
+            landsUnread(first.folder)
+            val (next, ended) = reopened(first)
+            assertEquals("$byItsOwnCall", listOf<RemovalEnd>(RemovalEnd.Removed), ended)
+            assertEquals("said twice", emptyList<String>(), said(next))
+            assertEquals(emptyList<RemovalEnd>(), reopened(first).second)
+            assertTrue(intents(next).isEmpty())
+        }
+    }
+
+    /* The same where Sam let her in again since, and days went by. Fails if she is removed again, or is said to be out or still in. */
+    @Test
+    fun nothingIsSaidOfSomebodyLetInAgainSinceTheirRemovalLanded() {
+        val first = phone()
+        family.repliesLost = 4
+        assertTrue(remove(first) is RemovalEnd.Pending)
+        family.samLetsInAgain(server.grace)
+        landsUnread(first.folder, known = true)
+        age(first, 4.0)
+        val removes = bodies("remove").size
+        val (next, ended) = reopened(first)
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Changed), ended)
+        assertEquals(emptyList<String>(), said(next))
+        assertEquals(removes, bodies("remove").size)
+        assertTrue(intents(next).isEmpty())
+    }
+
+    @Test
+    fun aNoOnlySomebodyElseCanMendSaysWhy() {
+        for ((code, why) in listOf("last-holder" to "Let someone else manage the family first.", "organizer" to "Make someone else the organizer first.",
+            "root-mid-rotation" to "A family folder is stuck in a key change. Contact the server’s operator.", "too-large" to "That change is too large for this server.")) {
+            family = FamilyFixture(server)
+            val first = phone()
+            keptUnsigned(first)
+            family.rotatingAnswers.add { _, _ -> 409 to JSONObject().put("code", code).put("message", "No.") }
+            assertEquals(listOf<RemovalEnd>(RemovalEnd.Failed("Grace wasn’t removed from ${summary.name}. $why")), reopened(first).second)
+        }
+    }
+
+    @Test
+    fun whoeverLeavesRightBeforeTheHoldIsMarkedAtTheNextLook() {
+        val phone = phone()
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments.lastOrNull() == "hold") refuse("members-changed").also { family.dueMarkLeft = listOf(graceId) } else served?.invoke(method, segments, query, body)
+        }
+        val end = remove(phone)
+        assertTrue("$end", end is RemovalEnd.Pending)
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), reopened(phone).second)
+    }
+
+    /*
+     * A removal goes on with the due work, and what is due after it gets no answer: the family is read again all the same.
+     * Fails if the page keeps showing her.
+     */
+    @Test
+    fun aRemovalShowsWhateverBecomesOfTheRest() {
+        val phone = phone()
+        keptUnsigned(phone)
+        family.graceReplacesHerKeys()
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments == listOf("groups", family.groupId) && family.rotatingCalls.isNotEmpty()) 503 to JSONObject().put("message", "Unavailable.")
+            else served?.invoke(method, segments, query, body)
+        }
+        assertTrue(phone.sync.runDue(summary).removed)
+    }
+
+    /*
+     * The due work marks Ada left, or takes Grace's new keys in, and the next look at what is due gets no answer: what landed
+     * is told, so the family is read again. Fails if the page keeps the members as they were.
+     */
+    @Test
+    fun whatLandedShowsWhateverBecomesOfTheRest() {
+        for (leaving in listOf(true, false)) {
+            family = FamilyFixture(server)
+            val phone = phone()
+            if (leaving) family.dueMarkLeft = listOf(server.another("ada$leaving@example.org", "Ada Lovelace").also(family::samLetsIn).id.lowercase())
+            else family.graceReplacesHerKeys()
+            familyRead { answered -> if (family.rotatingCalls.isEmpty()) answered else 503 to JSONObject().put("message", "Unavailable.") }
+            val done = phone.sync.runDue(summary)
+            assertEquals(1, family.rotatingCalls.size)
+            assertEquals(leaving to !leaving, done.markedLeft to done.tookKeys)
+        }
+    }
+
+    /* Every answer of route 3 from now on, as `edit` gives it back; returns how it was answered before. */
+    private fun familyRead(edit: (Pair<Int, JSONObject>) -> Pair<Int, JSONObject>): () -> Unit {
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            val answered = served?.invoke(method, segments, query, body)
+            if (method == "GET" && segments == listOf("groups", family.groupId) && answered != null) edit(answered) else answered
+        }
+        return { server.extraRoutes = served }
+    }
+    private fun withoutDue(vararg keys: String) = { (status, json): Pair<Int, JSONObject> ->
+        val left = JSONObject(json.toString())
+        if (keys.isEmpty()) left.remove("due") else keys.forEach { left.getJSONObject("due").remove(it) }
+        status to left
+    }
+
+    /*
+     * Ada left, and Grace is removed, pressed just now. What the server says of the family leaves out who left, whose keys are
+     * other ones, or all that is due, or is another page's answer: the removal waits with nothing sent, and lands once the
+     * server says it. Fails if it is read as "nobody left", or a removal just confirmed is given up over it.
+     */
+    @Test
+    fun whoLeftIsNeverNobodyUnlessTheServerSaysSo() {
+        val answers = listOf(withoutDue("markLeft"), withoutDue("foldIn"), withoutDue(), { _: Pair<Int, JSONObject> -> 200 to JSONObject() },
+            { (status, json): Pair<Int, JSONObject> -> status to JSONObject(json.toString()).also { it.getJSONObject("due").put("markLeft", JSONArray().put(7)) } })
+        for ((index, answer) in answers.withIndex()) {
+            family = FamilyFixture(server)
+            val phone = phone()
+            val ada = server.another("ada$index@example.org", "Ada Lovelace").also(family::samLetsIn)
+            val entry = graceEntry(phone)
+            family.dueMarkLeft = listOf(ada.id.lowercase())
+            val back = familyRead(answer)
+            val end = phone.sync.removeMember(summary, graceId, "Grace", entry)
+            assertTrue("$index: $end", end is RemovalEnd.Pending)
+            assertEquals("$index", 0, family.rotatingCalls.size)
+            back()
+            val (next, ended) = reopened(phone)
+            assertEquals("$index", listOf<RemovalEnd>(RemovalEnd.Removed), ended)
+            assertEquals(setOf(samId, mayaId), view(next).members.map { it.userId.lowercase() }.toSet())
+        }
+    }
+
+    /*
+     * Maya manages the family no more and presses Remove on a page from before: refused in the server's words, and over. Fails if
+     * it is said to go on by itself, because nobody but a manager is told who left.
+     */
+    @Test
+    fun whoeverManagesNoMoreIsRefusedAtOnce() {
+        val phone = phone()
+        val entry = graceEntry(phone)
+        family.samTakesManaging()
+        familyRead(withoutDue("markLeft", "foldIn"))
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments.lastOrNull() == "remove-preview") 403 to JSONObject().put("code", "forbidden").put("message", "Managers only.")
+            else served?.invoke(method, segments, query, body)
+        }
+        val end = phone.sync.removeMember(summary, graceId, "Grace", entry)
+        assertTrue("$end", end is RemovalEnd.Failed)
+        assertTrue(intents(phone).isEmpty() && family.rotatingCalls.isEmpty())
+    }
+
+    /*
+     * A folder is owed a new key, and what the server says leaves out that Grace's own keys are new: the folder waits. Fails if
+     * its new key goes out under the keys she had.
+     */
+    @Test
+    fun aFolderWaitsWhereWhoseKeysAreNewIsLeftOut() {
+        val phone = phone()
+        family.graceReplacesHerKeys()
+        family.dueRotations = listOf(family.workspaceId)
+        val back = familyRead(withoutDue("foldIn"))
+        assertEquals(DueDone(), phone.sync.runDue(summary))
+        assertTrue(family.rotatingCalls.isEmpty())
+        back()
+        assertTrue(phone.sync.runDue(summary).tookKeys)
+    }
+
+    /*
+     * Sam is owed the folder's key, and the folder a new one; once his is sent, the server's next answer leaves out what is due.
+     * Fails if the rest goes on as the answer before it said.
+     */
+    @Test
+    fun anAnswerWithoutWhatIsDueEndsThePass() {
+        val phone = phone()
+        family.dueGrants = listOf(family.workspaceId to samId)
+        family.dueRotations = listOf(family.workspaceId)
+        val left = withoutDue()
+        familyRead { answered -> if (family.grantPosts.isEmpty()) answered else left(answered) }
+        assertEquals(DueDone(), phone.sync.runDue(summary))
+        assertEquals(1 to 0, family.grantPosts.size to family.rotatingCalls.size)
+    }
+
+    /* Grace's removal and Ada's, both kept with nothing signed. */
+    private fun twoKept(): FamilyFixture.Phone {
+        val phone = phone()
+        val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
+        keptUnsigned(phone)
+        val entry = view(phone).members.single { it.userId.equals(ada.id, ignoreCase = true) }
+        unanswered { assertTrue(phone.sync.removeMember(summary, ada.id, "Ada", entry) is RemovalEnd.Pending) }
+        return phone
+    }
+
+    /*
+     * Two removals wait, and Maya manages the family no more: both end, and are said, though nobody tells her whose keys are
+     * new. Fails if they stay, and go on by themselves should she manage it again.
+     */
+    @Test
+    fun removalsOfWhoeverManagesNoMoreAllEnd() {
+        val phone = twoKept()
+        family.samTakesManaging()
+        familyRead(withoutDue("markLeft", "foldIn"))
+        val (next, ended) = reopened(phone)
+        assertEquals(setOf("Grace", "Ada").map { RemovalEnd.Failed("$it wasn’t removed from ${summary.name}.") }.toSet<RemovalEnd>(), ended.toSet())
+        assertTrue(intents(next).isEmpty() && family.rotatingCalls.isEmpty())
+    }
+
+    /*
+     * Two removals wait, and whose keys are new can't be learnt: both wait on, and the opening goes on with the rest. Fails if
+     * the whole opening fails over it, or one goes without knowing who comes first.
+     */
+    @Test
+    fun removalsWaitWhereWhoComesFirstIsLeftOut() {
+        val phone = twoKept()
+        val back = familyRead(withoutDue("foldIn"))
+        val (next, ended) = reopened(phone)
+        assertTrue(ended.isEmpty() && family.rotatingCalls.isEmpty())
+        assertEquals(2, intents(next).size)
+        back()
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed, RemovalEnd.Removed), reopened(next).second)
+    }
+
+    /*
+     * Maya's keys are new since the list was made, and the question for them is answered by another page (a Wi-Fi's) as she
+     * removes Grace: it waits and goes on once HushOS answers. Fails if a removal just confirmed is given up over it.
+     */
+    @Test
+    fun aRemovalWaitsWhereAnotherPageAnswersForOnesKeys() {
+        phone()
+        family.mayaReplacedHerKeys()
+        val phone = family.phone()
+        val entry = graceEntry(phone)
+        val served = server.extraRoutes
+        var asked = 0
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments == listOf("auth", "identity")) 200 to JSONObject().also { asked++ } else served?.invoke(method, segments, query, body)
+        }
+        val end = phone.sync.removeMember(summary, graceId, "Grace", entry)
+        assertTrue("$end", end is RemovalEnd.Pending && asked > 0)
+        assertTrue(family.rotatingCalls.isEmpty())
+        server.extraRoutes = served
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), reopened(phone).second)
+    }
+
+    /*
+     * Grace left by herself while her removal waits; the list marking her left lands, and nothing of the family can be read
+     * after it: she is out, and said to be. Fails if the next open lets go of it in silence.
+     */
+    @Test
+    fun aLeavingThatLandedIsSaidWhateverCanBeReadAfter() {
+        val phone = phone()
+        keptUnsigned(phone)
+        family.dueMarkLeft = listOf(graceId)
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && family.rotatingCalls.isNotEmpty() && segments.any { it.equals(family.groupId, ignoreCase = true) }) 503 to JSONObject().put("message", "Unavailable.")
+            else served?.invoke(method, segments, query, body)
+        }
+        val (looked, ended) = reopened(phone)
+        server.extraRoutes = served
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), ended + reopened(looked).second)
+    }
+
+    /*
+     * A removal landed with nobody waiting and the family unread, and Maya manages it no more by the next look: Grace is said to
+     * be out, or, let in again since, nothing is. Fails if the first is let go of in silence, or the second said not to have
+     * been removed.
+     */
+    @Test
+    fun aRemovalThatLandedIsSaidByWhoeverManagesNoMore() {
+        for (again in listOf(false, true)) {
+            family = FamilyFixture(server)
+            val first = phone()
+            family.repliesLost = 4
+            assertTrue(remove(first) is RemovalEnd.Pending)
+            if (again) family.samLetsInAgain(server.grace)
+            landsUnread(first.folder, known = true)
+            assertEquals(true, intents(first).single().landed)
+            family.samTakesManaging()
+            val next = phone(first.folder)
+            next.sync.letGoOfRemovals(summary)
+            assertEquals(if (again) emptyList() else listOf("Grace is no longer in ${summary.name}."), said(next))
+            assertTrue(intents(next).isEmpty())
+        }
+    }
+
+    /*
+     * Ada's removal goes on by itself, and Grace started her account over; so too where Ben left and has to be marked first.
+     * It ends, and says what to do about it. Fails if it says to remove Ada again, which can't help.
+     */
+    private fun stoppedBySomeonesNewAccount(leaving: Boolean) {
+        val phone = phone()
+        val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
+        val ben = server.another("ben@example.org", "Ben Okri").also(family::samLetsIn)
+        unanswered { assertTrue(phone.sync.removeMember(summary, ada.id, "Ada", view(phone).members.single { it.userId.equals(ada.id, ignoreCase = true) }) is RemovalEnd.Pending) }
+        family.graceStartsOver()
+        if (leaving) family.dueMarkLeft = listOf(ben.id.lowercase())
+        val (next, ended) = reopened(phone)
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Failed("Ada wasn’t removed from ${summary.name}. Someone’s account changed. Press Continue first, then try again.")), ended)
+        assertTrue(intents(next).isEmpty() && family.rotatingCalls.isEmpty())
+    }
+    @Test fun aRemovalStoppedBySomeonesNewAccountSaysWhatToDo() = stoppedBySomeonesNewAccount(leaving = false)
+    @Test fun aRemovalStoppedAfterSomeoneLeftSaysWhatToDo() = stoppedBySomeonesNewAccount(leaving = true)
+
+    /*
+     * Ada left, and Grace's keys change while Ada is being marked left before Grace is removed, with a link and without one:
+     * both go on one list, also where the server names her among the changed no more. Fails if the later look takes Grace's
+     * keys in, gives them the folder's new key, or stops the removal over them.
+     */
+    private fun keysChangeAsTheDepartedAreMarked(change: () -> Unit) {
+        val phone = phone()
+        val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
+        val entry = graceEntry(phone)
+        family.dueMarkLeft = listOf(ada.id.lowercase())
+        asIdentitiesAreAsked(change)
+        assertEquals(RemovalEnd.Removed, phone.sync.removeMember(summary, graceId, "Grace", entry))
+        assertEquals(listOf("remove"), family.rotatingCalls.map { it.first })
+        assertEquals(setOf(samId, mayaId), grantees(bodies("remove").single()))
+        assertEquals(setOf(samId, mayaId), view(phone).members.map { it.userId.lowercase() }.toSet())
+    }
+    @Test fun linkedKeysChangedAsTheDepartedAreMarkedChangeNothing() = keysChangeAsTheDepartedAreMarked { family.graceReplacesHerKeys() }
+    @Test fun otherKeysChangedAsTheDepartedAreMarkedChangeNothing() = keysChangeAsTheDepartedAreMarked {
+        family.graceStartsOver()
+        family.dueFoldIn = emptyList()
+    }
+
+    /*
+     * Ada is removed while Grace has new keys, and what the server says of Grace is missing something: her signature over
+     * them, or all of it. That's no answer, so the removal waits, and lands once it is there. Fails if the call goes out
+     * without her, or the removal is given up.
+     */
+    private fun anAnswerWithout(edit: (JSONObject) -> Unit) {
+        val phone = phone()
+        val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
+        val entry = view(phone).members.single { it.userId.equals(ada.id, ignoreCase = true) }
+        family.graceReplacesHerKeys()
+        val served = server.extraRoutes
+        rowsOf(graceId, edit)
+        val end = phone.sync.removeMember(summary, ada.id, "Ada", entry)
+        assertTrue("$end", end is RemovalEnd.Pending)
+        assertTrue(family.rotatingCalls.isEmpty())
+        server.extraRoutes = served
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), reopened(phone).second)
+        assertEquals(server.grace.keys.signingPublicKey, roster(bodies("remove").single()).members.single { it.userId == graceId }.signingPublicKey)
+    }
+    @Test fun keysWithoutTheirSignatureAreNoAnswer() = anAnswerWithout { it.getJSONObject("identity").remove("keysSignature") }
+    @Test fun someoneMissingInTheAnswerIsNoAnswer() = anAnswerWithout { it.remove("identity") }
+
+    /*
+     * Maya's own keys were replaced elsewhere, and once more between what the server says of the members and of her account:
+     * the removal waits, and lands on the next look. Fails if one call is made from two answers that differ, which the core
+     * refuses for good.
+     */
+    @Test
+    fun twoAnswersThatDifferAreNoAnswer() {
+        val phone = phone()
+        val entry = graceEntry(phone)
+        family.mayaReplacedHerKeys()
+        val served = server.extraRoutes
+        // At every look at the account's own, so whatever was said of the members before it differs.
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments == listOf("auth", "identity")) family.mayaReplacedHerKeys()
+            served?.invoke(method, segments, query, body)
+        }
+        val end = phone.sync.removeMember(summary, graceId, "Grace", entry)
+        server.extraRoutes = served
+        assertTrue("$end", end is RemovalEnd.Pending)
+        assertTrue(family.rotatingCalls.isEmpty())
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), reopened(phone).second)
+    }
+
+    /*
+     * Maya's own keys were replaced elsewhere, and the server is too busy to say which she has, or which she had, as she
+     * removes Grace: the removal waits, and lands once it answers. A session that ended is one. Fails if a busy moment gives
+     * up a removal somebody confirmed.
+     */
+    @Test
+    fun aBusyMomentAboutOnesOwnKeysKeepsTheRemoval() {
+        val phone = phone()
+        val entry = graceEntry(phone)
+        family.mayaReplacedHerKeys()
+        val served = server.extraRoutes
+        for (route in listOf(listOf("auth", "identity"), listOf("auth", "identity", "history"))) for (status in listOf(408, 429, 503, 401)) {
+            server.extraRoutes = { method, segments, query, body ->
+                if (method == "GET" && segments == route) status to JSONObject().put("message", "No.") else served?.invoke(method, segments, query, body)
+            }
+            val end = runCatching { phone.sync.removeMember(summary, graceId, "Grace", entry) }
+            if (status == 401) assertTrue("$route: $end", end.exceptionOrNull() is com.hushos.app.data.drive.NotAuthenticated)
+            else assertTrue("$route $status: $end", end.getOrThrow() is RemovalEnd.Pending)
+        }
+        assertTrue(family.rotatingCalls.isEmpty())
+        server.extraRoutes = served
+        assertEquals(RemovalEnd.Removed, phone.sync.removeMember(summary, graceId, "Grace", entry))
+    }
+
+    /*
+     * Maya's keys were replaced on another device, and Sam took them into the member list before this phone, open with the
+     * earlier ones, looked again: the page never says her account is wrong there, now or after the app is started again. With
+     * no answer about her keys nothing is accepted. Fails if the list is judged, for good, by the keys the phone happened to
+     * have open.
+     */
+    @Test
+    fun aListNamingOnesOwnNewKeysIsRightFromTheStart() {
+        val phone = phone()
+        family.mayaReplacedHerKeys()
+        family.samContinuesWith(server.me, listOf(GroupRole.MEMBERS))
+        family.dueFoldIn = emptyList()
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments == listOf("auth", "identity")) 503 to JSONObject().put("message", "No.") else served?.invoke(method, segments, query, body)
+        }
+        val unsure = phone.sync.sync(summary)
+        assertTrue("$unsure", unsure is FamilyState.Failed && unsure.transient)
+        server.extraRoutes = served
+        assertEquals(listOf(false, false), listOf(view(phone).ownEntryWrong, view(family.phone(phone.folder)).ownEntryWrong))
+    }
+
+    /*
+     * Grace started over, and this phone found no link to her keys. A manager let her back in on the web, and she then
+     * replaced those keys, which this phone never saw in between: they are taken in. Fails if what was found about one entry
+     * is held against the next.
+     */
+    @Test
+    fun anotherEntryIsLookedAtAnew() {
+        val phone = phone()
+        family.graceStartsOver()
+        assertEquals(DueDone(), phone.sync.runDue(summary))
+        assertEquals(emptyList<String>(), phone.sync.newKeysDue(summary.id, phone.sync.members(summary.id).due!!))
+        family.samContinuesWith(server.grace, emptyList())
+        family.dueFoldIn = emptyList()
+        server.memberLinks.clear()
+        family.graceReplacesHerKeys()
+        view(phone)
+        assertEquals(listOf(graceId), phone.sync.newKeysDue(summary.id, phone.sync.members(summary.id).due!!))
+        assertTrue(phone.sync.runDue(summary).tookKeys)
     }
 
     /*
@@ -325,6 +1692,33 @@ class FamilyRemovalTest {
         assertEquals(setOf(samId, mayaId, graceId), grantees(body))
         assertEquals(2, body.getJSONObject("rotation").getInt("toVersion"))
         assertTrue(view(phone).areas.single().opened)
+    }
+
+    /*
+     * The same while Grace started her account over: the folder's keys would go to the keys the member list names, which she
+     * doesn't have, so the folder waits. Fails if a phone tries all the same, and says so at every open.
+     */
+    @Test
+    fun aFolderOwedNewKeysWaitsForMembersOwn() {
+        val phone = phone()
+        family.graceStartsOver()
+        family.dueRotations = listOf(family.workspaceId)
+        repeat(2) { assertEquals(DueDone(), phone.sync.runDue(summary)) }
+        assertTrue(family.rotatingCalls.isEmpty())
+    }
+
+    /*
+     * The same while Grace, with new keys, is being removed: that goes first and gives the folder its new keys. Fails if the
+     * folder is tried before it, or once more after.
+     */
+    @Test
+    fun aRemovalGoesBeforeAFoldersOwnNewKeys() {
+        val phone = phone()
+        keptUnsigned(phone)
+        family.graceReplacesHerKeys()
+        family.dueRotations = listOf(family.workspaceId)
+        assertEquals(DueDone(removed = true), phone.sync.runDue(summary))
+        assertEquals(listOf("remove"), family.rotatingCalls.map { it.first })
     }
 
     /*
@@ -423,7 +1817,7 @@ class FamilyRemovalTest {
         family.waiting(ada, "ada@example.org", "Ada Lovelace")
         assertEquals(LetIn.Landed, first.sync.letIn(summary, family.pendingRows.map(PendingPerson::from).single()))
         val adaId = ada.id.lowercase()
-        family.rotatingAnswers.add { _, _ -> refuse("left-due", JSONObject().put("userIds", JSONArray().put(adaId))) }
+        family.rotatingAnswers.add { _, _ -> leftDue(adaId) }
         repeat(3) { family.rotatingAnswers.add { _, _ -> 503 to JSONObject().put("message", "Unavailable.") } }
         assertTrue(remove(first) is RemovalEnd.Pending)
         assertEquals(listOf(graceId), first.sync.outbox.removals(family.member.id, family.groupId).map { it.userId })
@@ -614,7 +2008,7 @@ class FamilyRemovalTest {
         val next = phone(first.folder)
         val continued = ArrayList<RemovalEnd>()
         next.sync.resumeOutbox(summary, continued = { _, end -> continued.add(end) })
-        assertEquals("still in, so never said as gone", listOf<RemovalEnd>(RemovalEnd.Moved), continued)
+        assertEquals("still in, so never said as gone", listOf<RemovalEnd>(RemovalEnd.Failed("Grace wasn’t removed from ${summary.name}. Remove them again if you still want to.")), continued)
         assertTrue("nothing staged", family.rotatingCalls.isEmpty())
         assertTrue(family.holdsAsked.isEmpty())
         assertTrue(next.sync.outbox.removals(family.member.id, family.groupId).isEmpty())
@@ -845,7 +2239,7 @@ class FamilyRemovalTest {
         assertTrue("members" !in now.roles)
         val continued = ArrayList<RemovalEnd>()
         next.sync.resumeOutbox(summary, continued = { _, it -> continued.add(it) })
-        assertEquals(listOf<RemovalEnd>(RemovalEnd.Moved), continued)
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Failed("Grace wasn’t removed from ${summary.name}. Remove them again if you still want to.")), continued)
         assertTrue("nothing staged", bodies("remove").isEmpty())
         assertTrue(view(next).members.any { it.userId.equals(graceId, ignoreCase = true) })
         assertTrue(next.sync.outbox.removals(family.member.id, family.groupId).isEmpty())
@@ -866,9 +2260,7 @@ class FamilyRemovalTest {
         val adaId = ada.id.lowercase()
         repeat(3) { family.rotatingAnswers.add { _, _ -> 503 to JSONObject().put("message", "Unavailable.") } }
         assertTrue(remove(first) is RemovalEnd.Pending)
-        family.rotatingAnswers.add { _, _ -> refuse("left-due", JSONObject().put("userIds", JSONArray().put(adaId))) }
-        // The continuation's own removal meets it too: Ada marked left first, then Grace removed.
-        family.rotatingAnswers.add { _, _ -> refuse("left-due", JSONObject().put("userIds", JSONArray().put(adaId))) }
+        family.rotatingAnswers.add { _, _ -> leftDue(adaId) }
         val next = phone(first.folder)
         val continued = ArrayList<RemovalEnd>()
         next.sync.resumeOutbox(summary, continued = { _, end -> continued.add(end) })
@@ -921,10 +2313,10 @@ class FamilyRemovalTest {
         return 409 to JSONObject().put("code", "stale").put("message", "Another change to the family landed first.")
     }
     /* The next process opens the family's page: what the removals kept there came to. */
-    private fun reopened(first: FamilyFixture.Phone): Pair<FamilyFixture.Phone, List<RemovalEnd>> {
+    private fun reopened(first: FamilyFixture.Phone, told: (CallEnd) -> Unit = {}): Pair<FamilyFixture.Phone, List<RemovalEnd>> {
         val next = phone(first.folder)
         val ended = ArrayList<RemovalEnd>()
-        next.sync.resumeOutbox(summary, continued = { _, end -> ended.add(end) })
+        next.sync.resumeOutbox(summary, told = { _, end -> told(end) }, continued = { _, end -> ended.add(end) })
         return next to ended
     }
 
@@ -962,6 +2354,159 @@ class FamilyRemovalTest {
         keptUnsigned(next)
         age(next, 2.9)
         assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), reopened(next).second)
+    }
+
+    /* A route's answer to a removal, until `run` is over: `place` is its last part (`remove-preview`, `hold`). */
+    private fun <T> answering(place: String, status: Int, code: String?, run: () -> T): T {
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments.lastOrNull() == place) status to JSONObject().put("message", "Something else first.").also { if (code != null) it.put("code", code) }
+            else served?.invoke(method, segments, query, body)
+        }
+        return run().also { server.extraRoutes = served }
+    }
+
+    /*
+     * Going on by itself, it meets something that isn't the server's no to it, at its first question, its pause or its call: a
+     * wanted update, an answer with nothing definite in it, a folder or somebody else's change to finish first. Nothing is
+     * said, and the next open removes her; so it does where a wanted update met the press. Fails if she stays with nobody told.
+     */
+    @Test
+    fun aRemovalGoingOnWaitsForWhateverIsNotANo() {
+        val answers = listOf(426 to "unsupported", 404 to null, 409 to "rotating", 409 to "succession-due", 409 to "members-changed")
+        for (place in listOf("remove-preview", "hold", "remove")) for ((status, code) in answers) {
+            val at = "$place: $status $code"
+            family = FamilyFixture(server)
+            val first = phone()
+            keptUnsigned(first)
+            val said = if (place == "remove") {
+                repeat(4) { family.rotatingAnswers.add { _, _ -> status to JSONObject().put("message", "Something else first.").also { if (code != null) it.put("code", code) } } }
+                reopened(first).also { family.rotatingAnswers.clear() }
+            } else answering(place, status, code) { reopened(first) }
+            assertTrue("$at: ${said.second}", said.second.all { it is RemovalEnd.Pending })
+            assertEquals(at, 1, intents(said.first).size)
+            assertEquals(at, emptyList<String>(), said(said.first))
+            val (next, ended) = reopened(said.first)
+            assertFalse("$at: $ended", view(next).members.any { it.userId.equals(graceId, ignoreCase = true) })
+        }
+    }
+
+    @Test
+    fun aPressedRemovalWaitsForAnUpdate() {
+        val first = phone()
+        val end = answering("remove-preview", 426, "unsupported") { remove(first) }
+        assertTrue("$end", end is RemovalEnd.Pending)
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), reopened(first).second)
+    }
+
+    /*
+     * A folder's key change has to end before her removal, and only a newer HushOS finishes it: pressed or going on by itself, the
+     * removal waits with nothing said, and once the key change can end she is removed. Fails if it is let go of there.
+     */
+    @Test fun aPressedRemovalWaitsForAKeyChangeOnlyAnUpdateFinishes() = waitsForTheUpdate(pressed = true)
+    @Test fun soDoesOneGoingOn() = waitsForTheUpdate(pressed = false)
+    private fun waitsForTheUpdate(pressed: Boolean) {
+        val first = phone()
+        family.replaceKeys()
+        // The server's epochs are drawn past every running change's.
+        server.epochsPast(server.node(family.rootId).keyEpoch)
+        server.untaken[family.fileId] = Int.MAX_VALUE
+        if (pressed) assertTrue(remove(first) is RemovalEnd.Pending) else keptUnsigned(first)
+        val looked = if (pressed) first else reopened(first).also { assertTrue("${it.second}", it.second.single() is RemovalEnd.Pending) }.first
+        assertEquals(1, intents(looked).size)
+        assertTrue(server.running(family.rootId) && bodies("remove").isEmpty())
+        assertEquals(emptyList<String>(), said(looked))
+        server.untaken.clear()
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), reopened(looked).second)
+    }
+
+    /*
+     * The server's no does end one that goes on by itself, wherever it says it, and what is said then names her: no sheet is
+     * open that does. Fails if only the family, or a rule, is named, or the removal is tried for ever.
+     */
+    @Test
+    fun aNoEndsARemovalGoingOnAndNamesThem() {
+        val no = { 409 to JSONObject().put("code", "invalid").put("message", "Couldn’t save that change.") }
+        for (place in listOf("remove-preview", "hold", "remove")) {
+            family = FamilyFixture(server)
+            val first = phone()
+            keptUnsigned(first)
+            if (place == "remove") family.rotatingAnswers.add { _, _ -> no() }
+            val (next, ended) = answering(if (place == "remove") "nothing" else place, 409, "invalid") { reopened(first) }
+            assertEquals(place, listOf<RemovalEnd>(RemovalEnd.Failed("Grace wasn’t removed from ${summary.name}. Remove them again if you still want to.")), ended)
+            assertTrue(place, intents(next).isEmpty())
+        }
+    }
+
+    /*
+     * This phone refuses to sign it (the server drew an epoch the folder is past), which is no answer about her: nothing is
+     * said, and the next open removes her. Fails if the removal ends there.
+     */
+    @Test
+    fun whatThisPhoneWontSignIsNoAnswer() {
+        val first = phone()
+        keptUnsigned(first)
+        family.replaceKeys()
+        val (looked, waits) = reopened(first)
+        assertTrue("$waits", waits.single() is RemovalEnd.Pending)
+        assertTrue(bodies("remove").isEmpty())
+        assertEquals(1, intents(looked).size)
+        server.epochsPast(server.node(family.rootId).keyEpoch)
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), reopened(looked).second)
+    }
+
+    /*
+     * She pays for a plan, and the server says what to do about it: at the first question, at the call, or to the kept call.
+     * Fails if the manager is only told to remove her again.
+     */
+    @Test
+    fun aPayersReasonIsSaidWithHerName() {
+        val words = "They paid for the family’s Plus plan this period. Contact support."
+        val no = 409 to JSONObject().put("code", "payer").put("message", words)
+        val said = "Grace wasn’t removed from ${summary.name}. $words"
+        for (place in listOf("remove-preview", "remove")) {
+            family = FamilyFixture(server)
+            val first = phone()
+            keptUnsigned(first)
+            val served = server.extraRoutes
+            if (place == "remove") family.rotatingAnswers.add { _, _ -> no }
+            else server.extraRoutes = { method, segments, query, body -> if (segments.lastOrNull() == place) no else served?.invoke(method, segments, query, body) }
+            val (_, ended) = reopened(first).also { server.extraRoutes = served }
+            assertEquals(place, listOf<RemovalEnd>(RemovalEnd.Failed(said)), ended)
+        }
+        family = FamilyFixture(server)
+        val first = phone()
+        repeat(3) { family.rotatingAnswers.add { _, _ -> 503 to JSONObject().put("message", "Unavailable.") } }
+        assertTrue(remove(first) is RemovalEnd.Pending)
+        family.rotatingAnswers.add { _, _ -> no }
+        val told = ArrayList<CallEnd>()
+        phone(first.folder).sync.resumeOutbox(summary, told = { _, end -> told.add(end) })
+        assertEquals(listOf(said), told.filterIsInstance<CallEnd.Refused>().map { it.words })
+    }
+
+    /*
+     * The kept call itself, sent again with nobody waiting: another change that landed first ends the call and the removal goes
+     * on; the server's no ends both, and names her. Fails if a removal ends with only the family named.
+     */
+    @Test
+    fun aKeptCallRefusedNamesThemAndOneOvertakenGoesOn() {
+        for (code in listOf("stale", "members-changed", "unsupported", "forbidden")) {
+            family = FamilyFixture(server)
+            val first = phone()
+            repeat(3) { family.rotatingAnswers.add { _, _ -> 503 to JSONObject().put("message", "Unavailable.") } }
+            assertTrue(code, remove(first) is RemovalEnd.Pending)
+            family.rotatingAnswers.clear()
+            family.rotatingAnswers.add { _, _ -> 409 to JSONObject().put("code", code).put("message", "Not now.") }
+            val next = phone(first.folder)
+            val told = ArrayList<CallEnd>()
+            val ended = ArrayList<RemovalEnd>()
+            next.sync.resumeOutbox(summary, told = { _, end -> told.add(end) }, continued = { _, end -> ended.add(end) })
+            val stays = view(next).members.any { it.userId.equals(graceId, ignoreCase = true) }
+            assertEquals(code, code == "forbidden", stays)
+            assertEquals(code, if (stays) listOf("Grace wasn’t removed from ${summary.name}.") else emptyList(), told.filterIsInstance<CallEnd.Refused>().map { it.words })
+            assertEquals(code, if (stays) emptyList() else listOf<RemovalEnd>(RemovalEnd.Removed), ended)
+            assertTrue(code, intents(next).isEmpty())
+        }
     }
 
     /* A signed removal without an answer is asked about however old it is. Fails if it is given up on while it may have landed. */

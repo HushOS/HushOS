@@ -31,6 +31,8 @@ object Resumable {
     }
 
     fun retryable(error: Throwable): Boolean = when (error) {
+        // What a later HushOS sealed waits for an update, and what is damaged for the person: no connection changes either.
+        is com.hushos.app.data.drive.KeptUnsure -> error.doubt != com.hushos.app.data.drive.KeptDoubt.NEWER && error.doubt != com.hushos.app.data.drive.KeptDoubt.DAMAGED
         is Unreachable, is IOException -> true
         // Nothing was sent: a check of the family was still running, and it ends.
         is GuardLate -> true
@@ -63,7 +65,8 @@ object Resumable {
             try {
                 return step()
             } catch (error: Exception) {
-                if (!retryable(error)) throw error
+                // The session of the vault that is asked is over: it never answers again, and the next run asks another (outcome).
+                if (error is com.hushos.app.data.vault.SessionEnded || !retryable(error)) throw error
                 if (error is ApiError && error.status == 403) onExpired()
                 if (!online()) {
                     // No network: wait for one without spending a try, up to a limit.
@@ -103,6 +106,10 @@ object Resumable {
         // With a lock, every step that touches the disk runs under it after `check` (a family file whose folder may be let go of).
         lock: Any? = null,
         check: () -> Unit = {},
+        // False leaves the whole file at its `.part`: whoever asked looks at it before it goes anywhere (KeptStore.place).
+        finish: Boolean = true,
+        // How many whole chunks a `.part` holds; all of them means that nothing is missing, whatever its length.
+        held: (File) -> ULong = { part -> (part.length() / chunkBytes).toULong() },
         // With a guard, every step that touches the disk runs inside it too, after `lock` (the account's own lock, say, so a
         // step either comes before an account's wipe, which deletes what it wrote, or not at all: the guard throws).
         guard: ((() -> Any) -> Any)? = null,
@@ -116,20 +123,20 @@ object Resumable {
         val partial = File(destination.path + ".part")
         val opened = disk {
             destination.parentFile?.mkdirs()
-            val kept = if (partial.exists()) (partial.length() / chunkBytes).toULong().coerceAtMost(count) else 0uL
+            val kept = if (partial.exists()) held(partial).coerceAtMost(count) else 0uL
             kept to RandomAccessFile(partial, "rw")
         }
         val kept = opened.first
         opened.second.use { file ->
             // Whatever came after the last whole chunk may be cut short: drop it and fetch that chunk again.
-            disk { file.setLength(kept.toLong() * chunkBytes); file.seek(file.length()) }
+            if (kept < count) disk { file.setLength(kept.toLong() * chunkBytes); file.seek(file.length()) }
             for (index in kept until count) {
                 val chunk = run(online, sleep, onExpired) { fetch(index) }
                 disk { file.write(chunk) }
                 progress(fraction(index + 1uL, count, chunkBytes, fileSize))
             }
         }
-        disk {
+        if (finish) disk {
             if (destination.exists()) destination.delete()
             if (!partial.renameTo(destination)) throw IOException("Could not keep ${destination.name}")
         }

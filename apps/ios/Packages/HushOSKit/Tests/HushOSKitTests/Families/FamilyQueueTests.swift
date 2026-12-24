@@ -50,6 +50,37 @@ extension OnFakeDrive {
         }
 
         /*
+         * The session ends while a family's upload is to be sealed, while a finished one is to be completed, and while a file is
+         * to be kept. Each is left as it was for the same person's next session, which finishes the upload. Fails if a closed
+         * vault judges any of them: the upload would be sealed again or given up with its only copy, the kept file dropped.
+         */
+        @Test func aSessionsEndLeavesTheQueueAsItWas() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let first = try await family.phone(server)
+            guard case .accepted = await first.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let place = FamilyUpload.Family(groupId: family.groupId, workspaceId: family.workspaceId)
+            let directory = try queued(Data("Rye bread, the long way.".utf8))
+            var upload = FamilyUpload(family: place, folderId: family.rootId, name: "New.txt", mime: "text/plain", replacingId: nil, replacingVersionId: nil)
+            guard case .send = await queue(first).seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed"); return }
+            try await send(&upload, from: directory, with: first.vault)
+            let waiting = try queued(Data("Later.".utf8))
+            var later = FamilyUpload(family: place, folderId: family.rootId, name: "Later.txt", mime: "text/plain", replacingId: nil, replacingVersionId: nil)
+
+            first.vault.close()
+            guard case .left = await queue(first).finish(&upload, in: directory, asked: false) else { Issue.record("the completion was judged"); return }
+            guard case .left = await queue(first).seal(&later, in: waiting, thumbnail: nil, goesOver: { _ in }) else { Issue.record("the seal was judged"); return }
+            let keep = FamilyKeep(family: place, nodeId: family.fileId, folder: nil, mark: "")
+            guard case .left = await FamilyKeeps(vault: first.vault, families: first.sync).plan(keep) else { Issue.record("the keep was judged"); return }
+            #expect(upload.sealed != nil && upload.restarts == nil && QueuedFile.isKept(in: directory) && QueuedFile.isKept(in: waiting))
+            first.done()
+
+            let next = try await family.phone(server, records: first.records)
+            defer { next.done() }
+            guard case .landed = await queue(next).finish(&upload, in: directory, asked: false) else { Issue.record("not finished in the next session"); return }
+        }
+
+        /*
          * The parts of an upload into Docs are in flight when the family folder's key is replaced
          * and the walk re-keys Docs. The completion is refused (409 conflicted): the upload is
          * aborted, its parts and addresses dropped with only the plaintext kept, and sealed again
@@ -384,6 +415,32 @@ extension OnFakeDrive {
                 #expect(upload.sealed != nil && upload.keyChangeSince == nil)
                 #expect(server.allBegins.count == begun)
             }
+        }
+
+        /*
+         * Another page answers the completion (a Wi-Fi sign-in, with a 200), or nothing does: the upload waits for the
+         * connection, says so, and lands when it goes on. Fails if it is taken for done, or ends as a failure.
+         */
+        @Test(arguments: ["<!doctype html><title>Sign in</title>", ""]) func aCompletionAnsweredByAnotherPageGoesOnByItself(answered: String) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            _ = try await phone.vault.children(of: family.rootId)
+            let directory = try queued(Data("boarding pass".utf8))
+            var upload = FamilyUpload(family: .init(groupId: family.groupId, workspaceId: family.workspaceId), folderId: family.rootId,
+                                      name: "boarding.txt", mime: "text/plain", replacingId: nil, replacingVersionId: nil)
+            let uploads = queue(phone)
+            guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed"); return }
+            try await send(&upload, from: directory, with: phone.vault)
+            server.lock.withLock { server.completePage = Data(answered.utf8) }
+            guard case .retry(let waits) = await uploads.finish(&upload, in: directory, asked: false) else { Issue.record("doesn't wait"); return }
+            #expect(waits.localizedDescription == AuthError.unreachable)
+            #expect(FileManager.default.fileExists(atPath: FamilyUpload.content(in: directory).path))
+            server.lock.withLock { server.completePage = nil }
+            guard case .landed = await uploads.finish(&upload, in: directory, asked: false) else { Issue.record("not landed"); return }
+            #expect(server.allBegins.count == 1)
         }
 
         /*

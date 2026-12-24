@@ -33,6 +33,8 @@ object Problems {
         val raw = error.message?.takeIf { it.isNotBlank() }
         return when {
             refusedAsOld(error) -> OUTDATED
+            // A kept file's own, a later HushOS's or this phone's disk: no connection of theirs.
+            error is com.hushos.app.data.drive.KeptUnsure -> raw?.let { Problem("That didn’t work", it) } ?: GENERIC
             offline(error) || error is java.io.IOException -> Problem("You’re offline", OFFLINE)
             error is NotAuthenticated -> Problem("You’ve been signed out", "Sign in again to carry on.")
             // Account calls fail with the app's own sentence (a sign-in refused, a reply missing a field).

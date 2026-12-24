@@ -97,6 +97,7 @@ import com.hushos.app.ui.sharing.ContactStep
 import com.hushos.app.ui.sharing.PersonAvatar
 import com.hushos.app.ui.sharing.TechnicalDetails
 import com.hushos.app.ui.sharing.VerifiedLabel
+import com.hushos.core.shownName
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.launch
 
@@ -260,7 +261,7 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
      * own twelve words (6.10); otherwise the family check.
      */
     fun startCheck(ref: FamilyMemberRef, standing: MemberStanding?) {
-        if (personalCheck(ref.userId, standing, checkedWith)) model.contactStep = ContactStep.Check(ref.email, ref.name)
+        if (personalCheck(ref.userId, standing, checkedWith)) model.contactStep = ContactStep.Check(ref.email, ref.name, resolved = { pin -> families.checkedBack(groupId, ref, pin) })
         else if (summary != null) families.checking = MemberCheck(summary, ref, served(me)?.name?.let(::firstNameOf) ?: "you", organizer)
     }
     // A manager's page: what the outbox kept sent again, who waits and the open invitations read, at each open.
@@ -358,6 +359,8 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
                                 if (families.dueRunning[groupId] == true) "HushOS is finishing it on this device now."
                                 else "HushOS tries again by itself.")
                         }
+                        if (manages) AccountsChanged(model, groupId, view.members.filter { member -> families.accountsChanged[groupId]?.contains(member.userId.lowercase()) == true && !member.userId.equals(me, ignoreCase = true) }
+                            .mapNotNull { member -> served(member.userId)?.let { who -> FamilyMemberRef(member.userId, who.email ?: return@let null, who.name) } })
                         KeyChanges(model, groupId, view)
                         // What a key change did with the folders' shares and links, for the managers to look over.
                         if (manages) for ((_, report) in families.carryReports.filterValues { it.first == groupId }) {
@@ -384,7 +387,7 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
                                     for (member in view.members.sortedBy { "billing" !in it.roles }) key(member.userId) {
                                         val who = served(member.userId)
                                         val you = member.userId.equals(me, ignoreCase = true)
-                                        val standing = standings?.get(member.userId.lowercase())
+                                        val standing = families.standing(groupId, member.userId, standings?.get(member.userId.lowercase()))
                                         val ref = FamilyMemberRef(member.userId, who?.email.orEmpty(), who?.name ?: "Someone")
                                         // A manager's role changes (the web's MemberList menu): managing the family, and the handover.
                                         // Confirmed once each, never after a check first (the manager rule was dropped 2026-12-01).
@@ -422,6 +425,21 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
                 }
             }
         }
+    }
+}
+
+/*
+ * "Sam’s account changed" on the family page (the web's ChangedMembers): one notice for everybody it happened to, since every
+ * folder's new keys go to every member. Continue lets them all back in; Check it’s Sam stays in their row's menu.
+ */
+@Composable
+private fun AccountsChanged(model: DriveViewModel, groupId: String, people: List<FamilyMemberRef>) {
+    if (people.isEmpty()) return
+    val firsts = people.map { shownFirst(it.name) }
+    Notice(if (people.size == 1) "${firsts[0]}’s account changed" else "${namesInWords(firsts.map { "$it’s" })} accounts changed",
+        "This happens when someone starts their account over. Continue to give ${namesInWords(firsts)} the family folders again.") {
+        val busy = model.families.lettingBackIn
+        TextButton(onClick = { model.families.letBackIn(groupId, people) }, enabled = !busy) { Text(if (busy) "Continuing…" else "Continue") }
     }
 }
 
@@ -516,6 +534,8 @@ private fun LeaveDialog(model: DriveViewModel, ask: LeaveAsk, family: String) {
     val alone = families.details[ask.groupId]?.members?.count { it.state == "active" } == 1
     val busy = ask.busy
     val plans = ask.plans
+    // What was sent through their own links into its folders and isn't added yet: nobody else can open it.
+    val loss = com.hushos.app.ui.sharing.rememberLoss(ask.groupId) { model.addLinks.lossOfFamily(ask.groupId) }
     val error = ask.error
     androidx.compose.material3.AlertDialog(
         onDismissRequest = { families.dismissLeave() },
@@ -525,11 +545,12 @@ private fun LeaveDialog(model: DriveViewModel, ask: LeaveAsk, family: String) {
                 Text(if (alone) "Nobody else is in $family, so leaving ends it. You lose the family folders, not your own files."
                     else "You’ll lose the family folders. Your own files stay yours.")
                 if (kept) Text("Files from $family kept on this phone are removed.")
+                com.hushos.app.ui.sharing.LossLine(loss, "your links")
                 if (plans.isNotEmpty()) Text(com.hushos.app.data.families.FamilyLapsedPlan.endsWhenYouLeave(family, plans))
                 error?.let { Text(it, color = alpine.danger) }
             }
         },
-        confirmButton = { TextButton(onClick = { families.confirmLeave(family) }, enabled = !busy) { Text(if (busy) "Leaving" else "Leave family", color = alpine.danger) } },
+        confirmButton = { TextButton(onClick = { families.confirmLeave(family) }, enabled = !busy && loss.known) { Text(if (busy) "Leaving" else "Leave family", color = if (loss.known) alpine.danger else alpine.inkMuted) } },
         dismissButton = { TextButton(onClick = { families.dismissLeave() }, enabled = !busy) { Text("Cancel") } },
     )
 }
@@ -572,18 +593,18 @@ private fun Waiting(model: DriveViewModel, groupId: String) {
                 if (row.keptOther) Column(Modifier.fillMaxWidth().background(alpine.warningSoft, RoundedCornerShape(12.dp)).padding(AlpineSpace.S3), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
                     Text("$first’s account changed before this was sent. Drop it and let $first in again.",
                         style = MaterialTheme.typography.bodyMedium, color = alpine.ink)
-                    androidx.compose.material3.OutlinedButton(onClick = { families.dropAndLetIn(groupId, person) }, enabled = row.busy == null, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)) {
+                    com.hushos.app.ui.SecondButton(onClick = { families.dropAndLetIn(groupId, person) }, enabled = row.busy == null, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)) {
                         Text("Drop it and let them in")
                     }
                 }
                 if (!person.inFamily) {
                     val notNow = @Composable { wide: Modifier ->
-                        androidx.compose.material3.OutlinedButton(onClick = { families.askTurnDown(groupId, person) }, enabled = row.busy == null, modifier = wide.heightIn(min = 44.dp)) {
+                        com.hushos.app.ui.SecondButton(onClick = { families.askTurnDown(groupId, person) }, enabled = row.busy == null, modifier = wide.heightIn(min = 44.dp)) {
                             Text(if (row.busy == "decline") "Turning down" else "Not now", textAlign = TextAlign.Center)
                         }
                     }
                     val letIn = @Composable { wide: Modifier ->
-                        androidx.compose.material3.Button(onClick = { families.askLetIn(groupId, person) }, enabled = row.busy == null && !row.keptOther, modifier = wide.heightIn(min = 44.dp)) {
+                        com.hushos.app.ui.Button(onClick = { families.askLetIn(groupId, person) }, enabled = row.busy == null && !row.keptOther, modifier = wide.heightIn(min = 44.dp)) {
                             Text(if (row.busy == "send") "Letting them in" else "Let them in", textAlign = TextAlign.Center)
                         }
                     }
@@ -672,7 +693,7 @@ private fun FinishHandover(model: DriveViewModel, groupId: String, member: Famil
     val who = firstNameOf(member.name)
     Column(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
         Text("$who is an organizer now, and so are you still.", style = MaterialTheme.typography.bodyMedium)
-        androidx.compose.material3.Button(onClick = { model.families.finishHandingOver(groupId, member) }, enabled = model.families.roleBusy == null,
+        com.hushos.app.ui.Button(onClick = { model.families.finishHandingOver(groupId, member) }, enabled = model.families.roleBusy == null,
             modifier = Modifier.heightIn(min = 44.dp)) { Text("Finish handing over to $who") }
     }
 }
@@ -842,7 +863,7 @@ private fun KeepFolderItem(model: DriveViewModel, top: com.hushos.app.data.vault
         (state.queued + state.transfers).any { it.kind == "keep" && it.node == top.id && !it.done } ->
             DropdownMenuItem(text = { Text("Keeping on this phone…") }, enabled = false, onClick = {})
         state.keptFolders.any(model.keepKey(top)::names) -> DropdownMenuItem(text = { Text("Remove from this phone") }, onClick = {
-            close(); model.setKeptDownloaded(top, false); model.notify("Off this phone, still in HushOS.")
+            close(); model.setKeptDownloaded(top, false)
         })
         else -> DropdownMenuItem(text = { Text("Keep on this phone") }, onClick = { close(); model.setKeptDownloaded(top, true) })
     }
@@ -913,6 +934,20 @@ private fun removeBlocker(targetId: String, who: String, members: List<com.husho
     if ("billing" !in target.roles) return null
     if (active.any { it !== target && "billing" in it.roles }) return null
     return "$who is the family’s only organizer. They need to make someone else one first."
+}
+
+/* The list landed, and what the family is now got no answer: nobody is said to be back on a guess. */
+internal const val LET_BACK_IN_UNCONFIRMED = "Saved. HushOS is still checking the family."
+
+/* A name from HushOS as a sentence says it: cleaned as every name is (shownName), then its first word. */
+private fun shownFirst(name: String) = firstNameOf(shownName(name) ?: "Someone")
+
+/* The web's title, and its line about whoever managed the family before. */
+internal fun letBackInWords(people: List<FamilyMemberRef>, lostRole: List<FamilyMemberRef>, left: List<FamilyMemberRef> = emptyList()): String {
+    fun names(some: List<FamilyMemberRef>) = namesInWords(some.map { shownFirst(it.name) })
+    if (people.isEmpty()) return "${names(left)} left the family"
+    val landed = "${names(people)} ${if (people.size == 1) "has" else "have"} the family folders again"
+    return if (lostRole.isEmpty()) landed else "$landed. You can let ${names(lostRole)} manage again from their ${if (lostRole.size == 1) "row" else "rows"}."
 }
 
 /* The web's namesInWords: "Sam", "Sam and Maya", "Sam, Maya and Lea". */
@@ -1022,16 +1057,19 @@ private fun RemovalOutcome(end: com.hushos.app.data.families.RemovalEnd, who: St
 private fun DeleteFolderDialog(model: DriveViewModel, ask: FolderAsk, family: String) {
     val alpine = Alpine.colors
     val families = model.families
+    // What was sent through this person's links into it and isn't added yet.
+    val loss = com.hushos.app.ui.sharing.rememberLoss(ask.workspaceId) { model.addLinks.lossOfFolder(ask.workspaceId) }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = { families.dismissDeleteFolder() },
         title = { Text("Delete “${ask.name}”?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
                 Text("Everyone in $family loses it now, and it can’t be restored. Copies people kept stay with them.")
+                com.hushos.app.ui.sharing.LossLine(loss, "your links")
                 ask.error?.let { Text(it, color = alpine.danger) }
             }
         },
-        confirmButton = { TextButton(onClick = { families.confirmDeleteFolder() }, enabled = !ask.busy) { Text("Delete", color = if (ask.busy) alpine.inkMuted else alpine.danger) } },
+        confirmButton = { TextButton(onClick = { families.confirmDeleteFolder() }, enabled = !ask.busy && loss.known) { Text("Delete", color = if (ask.busy || !loss.known) alpine.inkMuted else alpine.danger) } },
         dismissButton = { TextButton(onClick = { families.dismissDeleteFolder() }, enabled = !ask.busy) { Text("Cancel") } },
     )
 }
@@ -1139,7 +1177,7 @@ fun FamilyFolderScreen(model: DriveViewModel, state: DriveState, groupId: String
     // The top folder as last opened here, held by the families beside the drive so a rotation or a fold keeps it: a
     // removal or a refusal forgets its row, and the folder stays on screen saying so (BrowseScreen's family problem).
     // This family's own top folder: its workspace's row of the id, never another's (an older route without one checks again).
-    val live = workspaceId?.let { model.currentVault?.item(it, rootId) }
+    val live = workspaceId?.let { model.itemIn(it, rootId) }
     if (live != null) androidx.compose.runtime.SideEffect { model.families.hold(live) }
     val root = live ?: workspaceId?.let { model.families.held(it, rootId) }
     if (root == null) {

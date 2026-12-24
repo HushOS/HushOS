@@ -2,6 +2,7 @@ package com.hushos.app.ui.drive
 
 import com.hushos.app.data.editor.EditRights
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.ui.viewers.EditorWords
 
 /*
  * Where an item is, as far as what may be done with it goes (docs/folder-capabilities.md). My files, a family folder and
@@ -178,6 +179,25 @@ fun placeOf(model: DriveViewModel, state: DriveState, item: Opened, inside: Bool
     val besideIt = EditRights.mayEdit(item, own, mounts) { it.node.parentId?.let { id -> model.itemIn(it.node.workspaceId, id) } }
     return FolderPlace.Shared(receivedVia(model, state, item)?.share?.role == "editor", besideIt)
 }
+
+/*
+ * Whether a file open in an editor may be changed where it is, by what the server listed last: what an editor's Save goes by
+ * (TextEdit.toMine). Null where that can't be told now: no list yet, a share of its drive that didn't open, a family without
+ * an accepted check or waiting for its new keys.
+ */
+fun mayChangeNow(model: DriveViewModel, state: DriveState, item: Opened): Boolean? {
+    if (model.families.isFamilyItem(item)) return model.families.mayWriteNow(item.node.workspaceId)
+    val own = model.currentVault?.ownWorkspaceId ?: return null
+    if (item.node.workspaceId.equals(own, ignoreCase = true)) return true
+    val here = state.shares?.filter { it.share.workspaceId.equals(item.node.workspaceId, ignoreCase = true) } ?: return null
+    val mounts = here.mapNotNull { mount -> mount.root?.let { it to mount.share.role } }
+    val may = EditRights.mayEdit(item, own, mounts) { it.node.parentId?.let { id -> model.itemIn(it.node.workspaceId, id) } }
+    return may.takeIf { it || mounts.size == here.size }
+}
+
+/* Why it may not (`mayChangeNow` said no), as the editor says it over the text: it is still shared, to look at only, or no longer. */
+fun whyUnchangeable(model: DriveViewModel, state: DriveState, item: Opened): String =
+    if (model.families.isFamilyItem(item) || receivedVia(model, state, item) != null) EditorWords.viewOnly(item.name) else EditorWords.noLongerShared(item.name)
 
 /*
  * Whether Move may put items into the folder `place` is: where files may be added, and, for folders from another drive (made

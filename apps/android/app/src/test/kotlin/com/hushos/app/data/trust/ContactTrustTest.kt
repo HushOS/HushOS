@@ -15,6 +15,7 @@ import com.hushos.app.data.servedKeys
 import com.hushos.app.data.vault.PendingRotations
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.granteeSealer
+import com.hushos.core.Integrity
 import com.hushos.core.PinTrust
 import com.hushos.core.deviceRemember
 import com.hushos.core.keyCommitment
@@ -66,6 +67,55 @@ class ContactTrustTest {
     fun close() {
         server.close()
         assertEquals("routes the fake does not serve", emptyList<String>(), server.unknown)
+    }
+
+    /*
+     * A folder this account named before it replaced its keys, and the earlier identity comes back damaged: whom to trust
+     * isn't known, and a rename is refused in words. Once it opens, the name reads as signed with replaced keys, and the
+     * rename goes through. Fails if the name reads as one whose signature doesn't hold.
+     */
+    @Test
+    fun whomToTrustWaitsForEveryEarlierKey() {
+        val id = server.folder(server.root, "Letters")
+        server.replaceMyKeys()
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            // Sealed under another account key: well formed, and not this account's to open.
+            if (method == "GET" && segments == listOf("auth", "identity", "history")) 200 to JSONObject().put("identities", org.json.JSONArray().put(
+                Auth.json(com.hushos.core.identityCreate(server.userId, com.hushos.core.randomBytes(32u), 1uL))))
+            else served?.invoke(method, segments, query, body)
+        }
+        val phone = Vault(context, DriveApi(Shared.session(context)!!))
+        val row = phone.listChildren(server.root).single { it.id == id }.node
+        assertNull(runCatching { phone.trust() }.getOrNull()?.let { metadataVerdict(row, it) })
+        val refused = assertThrows(TrustUnavailable::class.java) { phone.rename(id, "Old letters") }
+        assertEquals("HushOS couldn’t check who wrote it, so nothing was changed. Try again later.", refused.message)
+        assertEquals("Letters", server.record(id).name)
+        server.extraRoutes = served
+        assertEquals(Integrity.RETIRED_KEY, metadataVerdict(row, phone.trust()))
+        phone.rename(id, "Old letters")
+        assertEquals("Old letters", server.record(id).name)
+    }
+
+    /*
+     * The same damaged key in every answer: a refused rename sends the person to support, and "try again later", which would
+     * never come true, isn't said. Fails if the reason is lost on the way to the screen.
+     */
+    @Test
+    fun aRenameSaysWhenPartOfTheAccountStaysShut() {
+        val id = server.folder(server.root, "Letters")
+        server.replaceMyKeys()
+        val damaged = JSONObject().put("identities", org.json.JSONArray().put(Auth.json(com.hushos.core.identityCreate(server.userId, com.hushos.core.randomBytes(32u), 1uL))))
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments == listOf("auth", "identity", "history")) 200 to damaged else served?.invoke(method, segments, query, body)
+        }
+        val phone = Vault(context, DriveApi(Shared.session(context)!!))
+        phone.listChildren(server.root)
+        assertThrows(TrustUnavailable::class.java) { phone.rename(id, "Old letters") }
+        val refused = assertThrows(TrustUnavailable::class.java) { phone.rename(id, "Old letters") }
+        assertEquals("Part of your account couldn’t be opened. If this stays, contact support.", refused.message)
+        assertEquals("Letters", server.record(id).name)
     }
 
     private fun grace() = Auth.lookupContact(context, email, vault.api.session)
@@ -378,6 +428,32 @@ class ContactTrustTest {
         assertTrue(server.node(notes).keyEpoch > epoch && server.node(file).keyEpoch > epoch)
         assertEquals("plan.md", server.record(file).name)
         assertEquals("Notes", server.record(notes).name)
+    }
+
+    /*
+     * The keys are replaced, and the next question gets no answer: that is done, with work left for the next open. Fails if it
+     * is said as a failure, after which the person replaces them again.
+     */
+    @Test
+    fun aReplacementThatLandedIsDoneWhateverCanBeReadAfter() {
+        vault.identityKeys()
+        val served = server.extraRoutes
+        var landed = 0
+        var unanswered = true
+        server.extraRoutes = { method, segments, query, body ->
+            when {
+                method == "POST" && segments == listOf("auth", "identity", "succession") -> { landed++; 200 to JSONObject() }
+                unanswered && landed > 0 && method == "GET" && segments == listOf("auth", "identity") -> 503 to JSONObject().put("message", "Unavailable.")
+                else -> served?.invoke(method, segments, query, body)
+            }
+        }
+        val done = vault.replaceSharingKeys()
+        assertEquals(listOf("Some shares aren’t updated yet. HushOS tries again the next time you open it."), done.skipped)
+        assertEquals(1, landed)
+        assertEquals(server.me.keys.keyVersion + 1uL, ShareSeals.of(context).pending)
+        // The keys from before are what the server gives back.
+        unanswered = false
+        assertEquals(done.skipped, vault.replaceSharingKeys().skipped)
     }
 
     @Test

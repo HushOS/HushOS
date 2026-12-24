@@ -28,11 +28,10 @@ for slice in "$@"; do
 done
 GENERATED=$(mktemp -d)
 cargo run -q -p hushos-bindgen -- generate --library "${LIBRARIES[0]}" --language swift --out-dir "$GENERATED"
-rm -rf "$OUT/Sources" "$OUT/HushOSNative.xcframework" "$OUT/HushOSCoreFFI.xcframework"
 mkdir -p "$GENERATED/include"
 for module in HushOSCore HushOSClient; do
-    mkdir -p "$OUT/Sources/$module"
-    mv "$GENERATED/$module.swift" "$OUT/Sources/$module/"
+    mkdir -p "$GENERATED/Sources/$module"
+    mv "$GENERATED/$module.swift" "$GENERATED/Sources/$module/"
     mv "$GENERATED/${module}FFI.h" "$GENERATED/include/"
     # One module map, the file an xcframework is read by, with a module for each crate's functions.
     cat "$GENERATED/${module}FFI.modulemap" >> "$GENERATED/include/module.modulemap"
@@ -40,6 +39,16 @@ for module in HushOSCore HushOSClient; do
 done
 SLICES=()
 for library in "${LIBRARIES[@]}"; do SLICES+=(-library "$library" -headers "$GENERATED/include"); done
-xcodebuild -quiet -create-xcframework "${SLICES[@]}" -output "$OUT/HushOSNative.xcframework"
+xcodebuild -quiet -create-xcframework "${SLICES[@]}" -output "$GENERATED/HushOSNative.xcframework"
+# Only what is different is replaced: Swift goes by a file's date, and builds the kit and the apps again over a new one.
+# Info.plist, which only lists the slices, isn't looked at: it lists them in any order.
+rm -rf "$OUT/HushOSCoreFFI.xcframework"
+mkdir -p "$OUT"
+for made in Sources HushOSNative.xcframework; do
+    if ! diff -rq -x Info.plist "$GENERATED/$made" "$OUT/$made" > /dev/null 2>&1; then
+        rm -rf "${OUT:?}/$made"
+        mv "$GENERATED/$made" "$OUT/$made"
+    fi
+done
 rm -rf "$GENERATED"
 echo "HushOSCore: $(cd "$OUT/Sources" && echo */*.swift) + HushOSNative.xcframework ($*)"

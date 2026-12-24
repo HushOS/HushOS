@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,7 +54,7 @@ fun UpdateScreen(model: DriveViewModel, state: DriveState) {
         if (waiting > 0) Text(if (waiting == 1) "1 upload waits for the update." else "$waiting uploads wait for the update.",
             style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted, modifier = Modifier.padding(top = AlpineSpace.S1))
         Button(onClick = model::openStore, modifier = Modifier.padding(top = AlpineSpace.S6).fillMaxWidth().height(48.dp)) { Text("Update") }
-        if (state.offline.isNotEmpty() || state.keptFolders.isNotEmpty())
+        if (state.offline.isNotEmpty() || state.keptFolders.isNotEmpty() || state.unopened.unnamed.isNotEmpty())
             TextButton(onClick = { phone = true }, modifier = Modifier.padding(top = AlpineSpace.S1).fillMaxWidth().height(48.dp)) { Text("On this phone") }
         TextButton(onClick = { signingOut = true }, modifier = Modifier.padding(top = AlpineSpace.S1).fillMaxWidth().height(48.dp)) { Text("Sign out") }
     }

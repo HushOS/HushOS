@@ -29,12 +29,15 @@ public enum AppUpdate {
     /* Posted when `owed` changed in this process. */
     public static let changed = Notification.Name("com.hushos.app.update-owed")
 
+    /* How a request is sent: a session's own calls end with it. */
+    typealias Asking = (URLRequest) async throws -> (Data, URLResponse)
+
     /*
      * The server's own 426 to one request. It may be about that request alone (restoring a version sealed with an old key, say),
      * so the server is asked whether it still serves this version at all.
      */
-    static func heard(_ body: Data, _ origin: String, transport: URLSessionConfiguration) async {
-        guard !owed(origin), refuses(426, answer(body)), await serves(origin, transport) == false else { return }
+    static func heard(_ body: Data, _ origin: String, asking: Asking) async {
+        guard !owed(origin), refuses(426, answer(body)), await serves(origin, asking) == false else { return }
         keep { $0.merging([origin: DriveAPI.clientHeader]) { $1 } }
     }
 
@@ -42,7 +45,7 @@ public enum AppUpdate {
     public static func ask(_ origin: String, transport: URLSessionConfiguration = .ephemeral) async {
         if !owed(origin) {
             keep { $0 }
-        } else if await serves(origin, transport) == true {
+        } else if await serves(origin, { try await URLSession(configuration: transport).data(for: $0) }) == true {
             keep { $0.filter { $0.key != origin } }
         }
     }
@@ -52,13 +55,13 @@ public enum AppUpdate {
      * about it: the server looks at the version first, and only a version it serves is told to sign in. Nil for no answer, and
      * for one of something in front of the server.
      */
-    private static func serves(_ origin: String, _ transport: URLSessionConfiguration) async -> Bool? {
+    private static func serves(_ origin: String, _ asking: Asking) async -> Bool? {
         guard let url = URL(string: origin + "/api/drive/workspace") else { return nil }
         var request = URLRequest(url: url)
         request.httpShouldHandleCookies = false
         request.timeoutInterval = 20
         request.setValue(DriveAPI.clientHeader, forHTTPHeaderField: "HushOS-Client")
-        guard let (body, response) = try? await URLSession(configuration: transport).data(for: request) else { return nil }
+        guard let (body, response) = try? await asking(request) else { return nil }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let said = answer(body)
         if refuses(status, said) { return false }

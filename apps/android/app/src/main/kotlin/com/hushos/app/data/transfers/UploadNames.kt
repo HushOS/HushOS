@@ -1,5 +1,9 @@
 package com.hushos.app.data.transfers
 
+import com.hushos.core.FreeNames
+import com.hushos.core.nameKey
+import com.hushos.core.nextName
+
 /*
  * Where each picked file's name lands in its destination folder, worked out per pick in
  * pick order, never by name: two picked files can share a name (chosen from different
@@ -13,44 +17,35 @@ object UploadNames {
         data object Clash : Placement
     }
 
+    /* What two names are compared by: the core's `nameKey`, asked only where a name isn't plain ASCII. */
+    fun key(name: String): String = if (name.all { it.code < 128 }) name.lowercase() else nameKey(name)
+
     /*
      * For each picked name, in order: a clash when a file of that name is in the folder, else
      * free. A free name an earlier pick already took gets the next "(n)" name instead, so two
      * picked files never land under one name; there is nothing there to replace, so it isn't
-     * asked about. `taken` holds every name in the folder (files and folders, lower case) and
+     * asked about. `taken` holds every name in the folder (files and folders, by `key`) and
      * gains the free names, for the kept-both names suggested next.
      */
     fun place(names: List<String>, existingFiles: List<String>, taken: MutableSet<String>): List<Placement> {
-        val files = existingFiles.map { it.lowercase() }.toSet()
+        val files = existingFiles.mapTo(HashSet(), ::key)
         // Only another pick moves a name on: a file may still share its name with a folder there.
         val picked = HashSet<String>()
+        // Handed to the core once, at the first name that is another pick's.
+        var given: FreeNames? = null
         return names.map { name ->
-            if (name.lowercase() in files) return@map Placement.Clash
-            val free = if (name.lowercase() in picked) freeName(name, taken) else name
-            picked.add(free.lowercase())
-            taken.add(free.lowercase())
+            if (key(name) in files) return@map Placement.Clash
+            val free = if (key(name) in picked) (given ?: FreeNames(taken.toList()).also { given = it }).next(name)
+            else name.also { given?.hold(listOf(it)) }
+            picked.add(key(free))
+            taken.add(key(free))
             Placement.Free(free)
         }
     }
 
-    /* The most code points a name may have (the core's check_name). */
-    private const val MAX_NAME = 255
-
     /*
-     * "report.pdf" becomes "report (2).pdf", then "(3)", until the name is free; `taken` is lower case. The stem is cut, at a
-     * whole code point, so that the name with its suffix fits the limit.
+     * "report.pdf" becomes "report (2).pdf", then "(3)", until the name is free (whatever its case): one rule for every app.
+     * For one name; many into one folder ask the core's `FreeNames`, which has what is taken once.
      */
-    fun freeName(name: String, taken: Set<String>): String {
-        if (name.lowercase() !in taken) return name
-        val dot = name.lastIndexOf('.')
-        // An extension that leaves no room for a suffix is part of the stem.
-        val ext = if (dot > 0 && name.codePointCount(dot, name.length) <= MAX_NAME - 8) name.substring(dot) else ""
-        val stem = name.substring(0, name.length - ext.length)
-        fun fit(suffix: String): String {
-            val room = MAX_NAME - (suffix + ext).let { it.codePointCount(0, it.length) }
-            return (if (stem.codePointCount(0, stem.length) <= room) stem else stem.substring(0, stem.offsetByCodePoints(0, room))) + suffix + ext
-        }
-        for (n in 2..999) { val candidate = fit(" ($n)"); if (candidate.lowercase() !in taken) return candidate }
-        return fit(" ${System.nanoTime() % 100000}")
-    }
+    fun freeName(name: String, taken: Set<String>): String = nextName(name, taken.toList())
 }

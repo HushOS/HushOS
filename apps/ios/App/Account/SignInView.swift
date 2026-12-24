@@ -146,13 +146,13 @@ struct SignInView: View {
 
                     VStack(spacing: Alpine.Space.s3) {
                         Button(action: submit) {
-                            Text(pending ? "Signing in…" : "Sign in").frame(maxWidth: .infinity, minHeight: 52)
+                            Text(pending ? "Signing in…" : "Sign in").frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(PrimaryCapsuleStyle())
+                        .buttonStyle(PrimaryCapsuleStyle(height: 52))
                         .disabled(pending)
                         // Sign-up runs here in the app, against the server above (SignupView); nothing on the way names plans or prices.
-                        Button { model.startSignup() } label: { Text("Create an account").frame(maxWidth: .infinity, minHeight: 52) }
-                            .buttonStyle(SecondaryCapsuleStyle())
+                        Button { model.startSignup() } label: { Text("Create an account").frame(maxWidth: .infinity) }
+                            .buttonStyle(SecondaryCapsuleStyle(height: 52))
                         Button("Forgot your password?") { model.startRecovery(email: email) }
                             .font(.body.weight(.semibold)).foregroundStyle(Alpine.primary).frame(minHeight: Theme.control)
                     }

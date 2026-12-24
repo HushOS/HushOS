@@ -187,12 +187,15 @@ public struct FamilyVerdict: Sendable, Equatable {
     public let verifiedBy: String?
     /* Who wrote it, when nobody checked them (a family taken on first use) and no mark speaks instead: Info's "Added by". */
     public var seen: FamilySeen? = nil
+    /* Who wrote what it holds now, where that checked: Info's "Added by" of a file a tool made from one sent through a link. */
+    public var maker: String? = nil
 
     public var provenance: Provenance? { mark.map { .family($0) } }
 
     public static func == (a: FamilyVerdict, b: FamilyVerdict) -> Bool {
         a.mark == b.mark && a.changedBy?.label == b.changedBy?.label && a.changedBy?.words == b.changedBy?.words
             && a.writtenBy == b.writtenBy && a.replacedBy == b.replacedBy && a.verifiedBy == b.verifiedBy && a.seen == b.seen
+            && a.maker == b.maker
     }
 
     /* Everything unchecked: whom to judge by didn't load. */
@@ -266,10 +269,17 @@ public actor FamilySync: FamilyJudge {
     /* Families whose departures this device is marking left now (finishDepartures), in their turn. */
     var finishing: Set<String> = []
     /* Why the call or the staging that just came to `refused` did (set and read in the family's turn). */
-    enum Refusal { case answered(CallAnswer), notYet }
+    enum Refusal { case answered(CallAnswer), notYet, continueFirst }
     var refusals: [String: Refusal] = [:]
     /* When a family's due work last landed something here or was refused (dueNow). */
     var dueSettled: [String: Date] = [:]
+    /*
+     * Members whose new keys no signed link leads to, by family: not tried at every check (newKeysDue). Each with the entry
+     * the member list had for them then (its key commitment), since another entry is another question.
+     */
+    var unlinkedKeys: [String: [String: String?]] = [:]
+    /* The versions of each family's list that name none of this account's keys, judged with those the server has now (accept). */
+    private var wrongAsServed: [String: [UInt64]] = [:]
     /*
      * The family folders the chain this process last committed lists as live (every listed folder less its tombstones),
      * lowercase: what marking someone left gives new keys, as the core reads them.
@@ -332,6 +342,11 @@ public actor FamilySync: FamilyJudge {
         let spaces = try await api.spaces()
         current.keep(spaces, landings: at)
         return spaces
+    }
+    /* Every folder of a family's, as the server lists them now: one may not be open on this phone. */
+    public func folderWorkspaces(of groupId: String) async throws -> Set<String> {
+        Set(try await api.spaces().filter { $0.space.kind == "group" && $0.space.groupId?.lowercased() == groupId.lowercased() }
+            .flatMap(\.areas).map { $0.workspaceId.lowercased() })
     }
     /* Chain calls this sync saw land: each makes a pass's folder listing from before it stale. */
     var landings: UInt64 = 0
@@ -444,6 +459,8 @@ public actor FamilySync: FamilyJudge {
         Vault.forgetCurrent()
     }
 
+    static func forget(_ vault: Vault) { registry.forget(vault) }
+
     private final class Registry: @unchecked Sendable {
         private let lock = NSLock()
         private weak var vault: Vault?
@@ -452,8 +469,8 @@ public actor FamilySync: FamilyJudge {
         private var latest: UInt64 = 0
         func sync(for vault: Vault) -> FamilySync? {
             lock.withLock {
-                if let current, self.vault === vault, vault.copySession.stands { return current }
-                guard vault.serial >= latest, vault.copySession.stands else { return nil }
+                if let current, self.vault === vault, vault.copySession.stands, !vault.isOver { return current }
+                guard vault.serial >= latest, vault.copySession.stands, !vault.isOver else { return nil }
                 latest = vault.serial
                 let made = FamilySync(vault: vault)
                 self.vault = vault
@@ -461,8 +478,10 @@ public actor FamilySync: FamilyJudge {
                 return made
             }
         }
-        func forget() {
+        /* With `ended`, that vault's alone, once its session is over: the next one's sync may be here by now. */
+        func forget(_ ended: Vault? = nil) {
             let dropped = lock.withLock { () -> FamilySync? in
+                if let ended, vault !== ended { return nil }
                 defer { current = nil; vault = nil }
                 return current
             }
@@ -479,6 +498,7 @@ public actor FamilySync: FamilyJudge {
         do { groups = try await api.listGroups().filter { FamilyRecords.valid($0.id) } } catch {
             // No list, no check of any family in it: nothing kept is changed until one ends accepted again.
             checkedAccepted = []
+            await vault.familyChecked(nil, accepted: false)
             throw error
         }
         for group in groups {
@@ -517,6 +537,12 @@ public actor FamilySync: FamilyJudge {
         case .wiped: throw FamilyFailure.notInFamily
         default: throw FamilyFailure(message: FamilyWords.openAgain)
         }
+    }
+
+    /* Route 5 asked about a family the list leaves out: true only on the server's not-member; any answer but that and the family itself is thrown. */
+    func notMember(_ groupId: String) async throws -> Bool {
+        do { _ = try await api.rosters(groupId, after: 0) } catch let error as GroupsAPIError where error.isNotMember { return true }
+        return false
     }
 
     /*
@@ -595,6 +621,7 @@ public actor FamilySync: FamilyJudge {
         } catch {
             // No answer, a 5xx, any other refusal: nothing is taken away, and nothing kept from it is changed until a check is accepted.
             checkedAccepted.remove(groupId)
+            await vault.familyChecked(groupId, accepted: false)
             return .kept
         }
     }
@@ -747,10 +774,14 @@ public actor FamilySync: FamilyJudge {
         let groupId = summary.id
         guard FamilyRecords.valid(groupId) else { return .failed("Please try again.") }
         unlisted[groupId] = nil
+        await vault.familyChecking(groupId)
         let mark = FamilyMarks.marks.beginInterval("Check family", id: FamilyMarks.marks.makeSignpostID())
         let state = await check(summary)
         if case .accepted = state { FamilyMarks.marks.endInterval("Check family", mark, "accepted") } else { FamilyMarks.marks.endInterval("Check family", mark, "not accepted") }
-        if case .accepted = state { await endedAccepted(groupId) } else { checkedAccepted.remove(groupId.lowercased()) }
+        if case .accepted = state { await endedAccepted(groupId) } else {
+            checkedAccepted.remove(groupId.lowercased())
+            await vault.familyChecked(groupId, accepted: false)
+        }
         return state
     }
 
@@ -855,6 +886,7 @@ public actor FamilySync: FamilyJudge {
     func endedAccepted(_ groupId: String) async {
         let key = groupId.lowercased()
         checkedAccepted.insert(key)
+        await vault.familyChecked(key, accepted: true)
         // In it, as the server and its member list say: what goes with it next is news again.
         if !leavingNow.contains(key) { Offline.leaving(family: groupId, false) }
         guard let folders = unlisted.removeValue(forKey: key), !folders.isEmpty else { return }
@@ -892,12 +924,13 @@ public actor FamilySync: FamilyJudge {
     }
 
     /* A device record nothing opens any more: its folders' rows and keys first (the sweep takes their copies), then the record. */
-    func dropUnreadableRecord(_ groupId: String) async {
+    func dropUnreadableRecord(_ groupId: String) async throws {
         let areas = await knownAreas(groupId)
         // Its copies, and any zip of it still open, go now, as every revocation's do: the sweep below
         // only cleans copies.
         forgetCopies(Array(areas))
         await vault.forgetWorkspaces(areas)
+        guard await vault.rowsGone(areas) else { throw FamilyRecords.RecordsError.busy }
         records.delete(userId: userId, groupId: groupId)
         sweepCopies()
     }
@@ -917,6 +950,7 @@ public actor FamilySync: FamilyJudge {
         chains[groupId] = nil
         acceptedFamilies.remove(key)
         checkedAccepted.remove(key)
+        await vault.familyChecked(key, accepted: false)
         await forgetOpened(groupId)
         sweepCopies()
     }
@@ -947,14 +981,13 @@ public actor FamilySync: FamilyJudge {
 
     /* The family folders this process or the device record knows of. */
     /*
-     * Everything opened of a family on this phone goes (a not-member wipe, a fork, a refusal, a
-     * guard that couldn't be stored): its rows and keys, and the plaintext copies opened from it,
-     * by every folder of it this phone knows, the device record's included, not only those this
-     * session listed.
+     * Everything opened of a family goes (a fork, a refusal, a guard that couldn't be stored): its
+     * rows and keys, and the plaintext copies opened from it, by every folder of it this phone knows,
+     * the device record's included, not only those this session listed. The sealed rows in the mirror stay.
      */
     func forgetOpened(_ groupId: String) async {
         let areas = await knownAreas(groupId)
-        await vault.forgetWorkspaces(areas)
+        await vault.forgetWorkspaces(areas, rows: false)
         forgetCopies(areas)
     }
 
@@ -1030,7 +1063,9 @@ public actor FamilySync: FamilyJudge {
      * for every call), and the guard an acceptance hands back is stored before anything else of it
      * (docs/optional-verification.md 2.8): a crash after it leaves the guard at or above the record,
      * never below. The record is written only from a committed acceptance, after the guard, and
-     * never over one at a later roster version.
+     * never over one at a later roster version. A list that names keys of this account's the phone
+     * doesn't know is judged again with the ones the server has now, before anything of it is
+     * stored: they may be from another device, and the record keeps what it says of them.
      */
     func accept(_ groupId: String) async throws -> Acceptance {
         var overtaken = 0
@@ -1038,13 +1073,15 @@ public actor FamilySync: FamilyJudge {
             let pinned = try await vault.familyPin(groupId, look: true)
             let row = records.read(userId: userId, groupId: groupId)
             if row == nil && pinned == nil { return .unchecked }
-            let me = try await vault.ownIdentities()
+            var me = try await vault.ownIdentities()
             let checkedAt = Self.checkTime(now())
             var served = try await fetchServed(groupId, after: row?.rosterVersion ?? 0)
             // The write barrier (the web worker's guard owed): raised before the core commits, so no write into the
             // family seals under this acceptance until its guard is stored; let go of if nothing commits.
             let debt = await vault.oweFamilyGuard(groupId)
             let answer: ServedAcceptance
+            // The guard of what the core committed before a second look that failed: owed as after any other failure.
+            var committed: (guardPin: GroupPin, history: PinHistory)?
             do {
                 var first = try ledger.acceptServed(me: me, groupId: groupId, record: row?.envelope, served: served,
                                                     guard: await vault.heldFamilyGuard(groupId), checkedAt: checkedAt)
@@ -1053,9 +1090,18 @@ public actor FamilySync: FamilyJudge {
                     first = try ledger.acceptServed(me: me, groupId: groupId, record: row?.envelope, served: served,
                                                     guard: await vault.heldFamilyGuard(groupId), checkedAt: checkedAt)
                 }
+                if case .accepted(let chain, _, _, let guardPin) = first, !chain.ownEntryWrongAt().isEmpty, chain.ownEntryWrongAt() != wrongAsServed[groupId] {
+                    if let guardPin { committed = (guardPin, try chain.pinHistory()) }
+                    _ = try await vault.servedIdentityKeys()
+                    try await vault.prepareLedger()
+                    me = try await vault.ownIdentities()
+                    first = try ledger.acceptServed(me: me, groupId: groupId, record: row?.envelope, served: served,
+                                                    guard: await vault.heldFamilyGuard(groupId), checkedAt: checkedAt)
+                    if case .accepted(let chain, _, _, _) = first { wrongAsServed[groupId] = chain.ownEntryWrongAt() }
+                }
                 answer = first
             } catch {
-                await vault.familyGuardKept(debt)
+                if let committed { await vault.familyGuardLeft(debt, committed.guardPin, of: committed.history) } else { await vault.familyGuardKept(debt) }
                 throw error
             }
             if case .accepted = answer {} else { await vault.familyGuardKept(debt) }
@@ -1086,7 +1132,7 @@ public actor FamilySync: FamilyJudge {
             case .fork(let of, let version, let sides):
                 return .fork(Self.fork(of: of, version: version, sides: sides))
             case .recordUnreadable:
-                await dropUnreadableRecord(groupId)
+                try await dropUnreadableRecord(groupId)
                 return .recordReset
             case .overtaken(let split):
                 overtaken += 1
@@ -1165,7 +1211,8 @@ public actor FamilySync: FamilyJudge {
         var forgotten: Set<String> = []
         if !dropped.isEmpty {
             await vault.forgetWorkspaces(dropped)
-            if forgetCopies(dropped) { forgotten = Set(dropped) }
+            let rowsGone = await vault.rowsGone(dropped)
+            if forgetCopies(dropped), rowsGone { forgotten = Set(dropped) }
         }
         areasOf[groupId] = family.map(\.workspaceId)
         await note(family.map(\.workspaceId), of: groupId)
@@ -1370,6 +1417,7 @@ public actor FamilySync: FamilyJudge {
         await vault.forgetWorkspaces(areas)
         forgetCopies(areas)
         await vault.finishKeptRemovals()
+        guard await vault.rowsGone(areas) else { throw FamilyRecords.RecordsError.busy }
         // A manager's calls kept for the family go with it, before the record: nothing of it is sent again.
         try records.outboxDeleteAll(userId: userId, groupId: groupId)
         records.delete(userId: userId, groupId: groupId)
@@ -1380,6 +1428,7 @@ public actor FamilySync: FamilyJudge {
         forked.remove(groupId.lowercased())
         acceptedFamilies.remove(groupId.lowercased())
         checkedAccepted.remove(groupId.lowercased())
+        await vault.familyChecked(groupId, accepted: false)
         sweepCopies()
     }
 
@@ -1567,7 +1616,8 @@ public actor FamilySync: FamilyJudge {
             writtenBy: issues.isEmpty ? rekeyed.writtenBy : nil,
             replacedBy: rekeyed.replacedBy,
             verifiedBy: FamilyLines.vouched(judged, issues: issues, groupId: groupId) ? "Verified by \(names.family)" : nil,
-            seen: FamilyLines.seenWriter(judged, issues: issues, names: names)
+            seen: FamilyLines.seenWriter(judged, issues: issues, names: names),
+            maker: FamilyLines.maker(judged, issues: issues, names: names)
         )
     }
 

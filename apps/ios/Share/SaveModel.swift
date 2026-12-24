@@ -21,10 +21,12 @@ final class SaveModel {
         var name: String
         var size: Int64?
         var mime: String?
-        /* The copy in the app group; nil until it is read, or when it couldn't be. */
-        var copy: URL?
-        var unreadable = false
+        /* The copy in the app group. */
+        var copy = StagedSave.Copy.reading
     }
+
+    /* Every file read, or known not to be readable, and at least one to save. */
+    var canSave: Bool { StagedSave.ready(items.map(\.copy))?.isEmpty == false }
 
     var phase: Phase = .opening
     var items: [Item] = []
@@ -133,9 +135,8 @@ final class SaveModel {
                     group.addTask { await Self.copy(entry.0, type: entry.1, to: target).map { (index, $0.url, $0.size, $0.name) } ?? (index, nil, nil, nil) }
                 }
                 for await (index, url, size, name) in group {
-                    items[index].copy = url
+                    items[index].copy = url.map { .here($0) } ?? .unreadable
                     items[index].size = size
-                    items[index].unreadable = url == nil
                     // A file shared from Files keeps its own name; a photo's suggested name gets its type's extension.
                     if let name, items[index].name.hasPrefix("Shared file") { items[index].name = name }
                 }
@@ -151,32 +152,46 @@ final class SaveModel {
         guard let saved else { return }
         let target = staging.appendingPathComponent(UUID().uuidString)
         let written = (try? Data(saved.body.utf8).write(to: target)) != nil
-        items = [Item(name: saved.name, size: Int64(saved.body.utf8.count), mime: "text/plain", copy: written ? target : nil, unreadable: !written)]
+        items = [Item(name: saved.name, size: Int64(saved.body.utf8.count), mime: "text/plain", copy: written ? .here(target) : .unreadable)]
         note = saved.link ? "Saves the link as a file." : "Saves the text as a file."
     }
 
     /*
      * The richest file-like type a provider offers: not an address or the script's results.
      * Text counts as a file only when it comes with a file name (a .txt or .md from Files);
-     * a few lines shared from a note are saved as text instead.
+     * a few lines shared from a note are saved as text instead. Photos offers a JPEG made for the sheet before the HEIC it
+     * holds: the HEIC is taken. Both are the photo as edited there, and without its place when the sheet's Options leave it out.
      */
     private static func fileType(of provider: NSItemProvider) -> UTType? {
+        var first: UTType?
         let named = !((provider.suggestedName ?? "") as NSString).pathExtension.isEmpty
         for identifier in provider.registeredTypeIdentifiers {
             guard let type = UTType(identifier) else { continue }
             if type.conforms(to: .url) || type.conforms(to: .propertyList) { continue }
             if type.conforms(to: .plainText), !named { continue }
-            if type.conforms(to: .data) || type.conforms(to: .package) || type.conforms(to: .content) { return type }
+            guard type.conforms(to: .data) || type.conforms(to: .package) || type.conforms(to: .content) else { continue }
+            if first == nil {
+                first = type
+                if type != .jpeg { break }
+            } else if type.conforms(to: .heic) || type.conforms(to: .heif) {
+                return type
+            }
         }
-        return nil
+        return first
     }
 
     /* A name with the type's extension, as the drive shows it. */
     static func name(_ suggested: String?, type: UTType) -> String {
         let base = suggested?.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/", with: " ") ?? ""
         let stem = base.isEmpty ? "Shared file" : base
-        guard (stem as NSString).pathExtension.isEmpty, let ext = type.preferredFilenameExtension else { return stem }
-        return stem + "." + ext
+        guard let ext = type.preferredFilenameExtension else { return stem }
+        let said = (stem as NSString).pathExtension
+        if said.isEmpty { return stem + "." + ext }
+        // Named for the JPEG offered first, though the HEIC was taken.
+        if type.conforms(to: .heif) || type.conforms(to: .heic), UTType(filenameExtension: said)?.conforms(to: .jpeg) == true {
+            return (stem as NSString).deletingPathExtension + "." + ext
+        }
+        return stem
     }
 
     /* Copies the provider's file into the staging folder, on disk; nil when it couldn't be read. */
@@ -228,7 +243,7 @@ final class SaveModel {
      * the app, which shows them in the transfers list and finishes them.
      */
     func save() async {
-        guard let vault, let targets, let target = folder else { return }
+        guard canSave, let vault, let targets, let target = folder else { return }
         phase = .saving
         problem = nil
         // Signed out or another account mid-sheet: nothing is sealed, and nothing is offered.
@@ -246,19 +261,19 @@ final class SaveModel {
         } else {
             listed = (try? await targets.open(target)) ?? []
         }
-        var taken = Set(listed.filter { !$0.isFolder }.map { $0.name.lowercased() })
+        let taken = FreeNames(taken: listed.filter { !$0.isFolder }.map(\.name))
         var notes: [ShareHandoff] = []
         var sent: Set<UUID> = []
         let uploads = ShareUploads.shared
         for item in items {
-            guard let copy = item.copy else { continue }
-            let name = Self.freeName(item.name, taken: taken)
+            guard case .here(let copy) = item.copy else { continue }
+            let name = taken.next(name: item.name)
             let id = UUID()
             do {
                 Unbacked.folder(ShareHandoff.transfers)
                 // Failing or cancelled before the note is written, the sheet still has the copy for Try again (StagedSave).
                 let note = try await StagedSave.seal(copy, in: ShareHandoff.directory(id)) { content in
-                    let thumbnail = Thumbnails.make(for: content, mime: item.mime)
+                    let thumbnail = await Thumbnails.make(for: content, name: item.name, mime: item.mime)
                     let sealed: Vault.SealedUpload
                     if let family = target.family {
                         var upload = FamilyUpload(family: family, folderId: target.id, name: name, mime: item.mime, replacingId: nil, replacingVersionId: nil)
@@ -275,7 +290,6 @@ final class SaveModel {
                     try note.write()
                     return note
                 }
-                taken.insert(name.lowercased())
                 uploads.start(note)
                 notes.append(note)
                 sent.insert(item.id)
@@ -318,18 +332,6 @@ final class SaveModel {
         if problem != nil { phase = .ready; return }
         phase = .done
         saved?()
-    }
-
-    /* A name the folder already has gets " (2)", as an upload in the app does. */
-    static func freeName(_ name: String, taken: Set<String>) -> String {
-        guard taken.contains(name.lowercased()) else { return name }
-        let ext = (name as NSString).pathExtension
-        let stem = ext.isEmpty ? name : (name as NSString).deletingPathExtension
-        for n in 2 ... 999 {
-            let candidate = ext.isEmpty ? "\(stem) (\(n))" : "\(stem) (\(n)).\(ext)"
-            if !taken.contains(candidate.lowercased()) { return candidate }
-        }
-        return name
     }
 
     /* Closed or saved: the staged copies go (saved ones were moved into the queue already). */

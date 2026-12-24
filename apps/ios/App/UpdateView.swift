@@ -43,7 +43,7 @@ struct UpdateView: View {
     private var waiting: Int { BackgroundTransfers.shared.records.count { $0.kind == .upload && $0.state != .done && $0.state != .failed } }
     private var kept: Bool {
         _ = store.offlineVersion
-        return !Offline.entries().isEmpty || !Offline.keptFolders().isEmpty
+        return !Offline.entries().isEmpty || !Offline.keptFolders().isEmpty || !store.unopened.unnamed.isEmpty
     }
 
     var body: some View {

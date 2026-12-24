@@ -2,10 +2,14 @@ import Foundation
 import HushOSCore
 
 extension Auth {
-    /* The account's earlier identities, oldest first, still sealed under the account key. */
+    /*
+     * The account's earlier identities, oldest first, still sealed under the account key. An answer without the list (a
+     * Wi-Fi sign-in page's) isn't the server's, and never means there are none.
+     */
     static func identityHistory(as owner: SharedKeychain.Session? = nil) async throws -> [IdentityEnvelope] {
-        let reply = try await call("/api/auth/identity/history", as: owner)
-        return (reply["identities"] as? [[String: Any]] ?? []).map { identityEnvelope(from: $0) }
+        let reply = try await read("/api/auth/identity/history", as: owner)
+        guard let identities = reply["identities"] as? [[String: Any]] else { throw AuthError.message(AuthError.unreachable) }
+        return identities.map { identityEnvelope(from: $0) }
     }
 
     /*
@@ -60,6 +64,18 @@ public enum Signing: Sendable, Equatable {
  * them open only with them, and what they signed is still this account's), signing what
  * this account writes, the keys a reader trusts, and replacing the identity.
  */
+/*
+ * An earlier identity of this account came back and didn't open. `lasting`: it had come back the same before and didn't
+ * open then either, so asking again changes nothing, and support has to hear of it. A single bad answer says nothing.
+ */
+struct AccountPartUnopened: WordedError, Equatable {
+    let lasting: Bool
+    var errorDescription: String? { lasting ? "Part of your account couldn’t be opened. If this stays, contact support." : "Something went wrong. Try again." }
+
+    /* What a write that needs to know whom to trust says instead of its own words; nil for any other failure. */
+    static func words(_ error: Error) -> String? { (error as? Self).flatMap { $0.lasting ? $0.errorDescription : nil } }
+}
+
 extension Vault {
     /*
      * Every identity this account holds: the current one first, then the earlier ones, newest
@@ -73,10 +89,17 @@ extension Vault {
             if let earlierIdentities { return [current] + earlierIdentities }
             let accountKey = try unlockAccount()
             var earlier: [IdentityKeys] = []
+            var shut: [IdentityEnvelope] = []
             for envelope in try await Auth.identityHistory(as: session) {
                 // Opening proves each is this account's own (sealed under its root, its keys matching), not one the server added.
-                earlier.append(try identityOpen(userId: session.userId, accountKey: accountKey, envelope: envelope))
+                do { earlier.append(try identityOpen(userId: session.userId, accountKey: accountKey, envelope: envelope)) } catch { shut.append(envelope) }
             }
+            try standing()
+            // Forgotten while it was read: what didn't open belongs to the identity before, and says nothing of this one.
+            guard generation == identityGeneration else { continue }
+            let lasting = shut.contains { unopenedIdentities.contains($0) }
+            unopenedIdentities = shut
+            guard shut.isEmpty else { throw AccountPartUnopened(lasting: lasting) }
             // A settings mark an earlier version kept under any of these keys becomes the account's, so a
             // device that saw version 7 before a succession still refuses 6 (identityKeys covers the current key).
             try await RollbackMarkStore.shared(session: session.token).adopt(userId: session.userId, encryptionPublicKeys: earlier.map(\.encryptionPublicKey), keys: marksKeys())
@@ -198,8 +221,15 @@ extension Vault {
         // From here the keys are replaced: what is left is re-sealing, which the next Drive open finishes if this one can't.
         ResealPending.set(for: succession.identity.signingPublicKey)
         forgetIdentity()
-        _ = try await allIdentities()
-        return try await upgradeShares()
+        // Whatever happens next is said, never as a failure to try again: that would replace them once more.
+        do {
+            // Sealing takes the new keys only, so an earlier one that doesn't open holds nothing up.
+            do { _ = try await allIdentities() } catch is AccountPartUnopened {}
+            return try await upgradeShares()
+        } catch where Self.triesResealAgain(error) {
+            resealsOwed = true
+            return RotationOutcome(unfinished: true)
+        }
     }
 
     /*
@@ -291,7 +321,7 @@ extension Vault {
                 // A write like any other, each in its own turn: the item and its key are read once the rows are the server's.
                 try await inWriteTurn {
                     guard let item = await openAnywhere(share.node), let nodeKey = nodeKey(of: item) else {
-                        throw DriveAPIError.notFound("A shared item couldn’t be opened to seal it again.")
+                        throw notThere("A shared item couldn’t be opened to seal it again.")
                     }
                     let ctx = ShareContext(workspaceId: item.node.workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, granteeUserId: pin.userId, granterUserId: session.userId)
                     let envelope = try shareSeal(ctx: ctx, nodeKey: nodeKey, granter: keys, granteePublicKey: sealing.publicKey, granteeKemPublicKey: sealing.kem)

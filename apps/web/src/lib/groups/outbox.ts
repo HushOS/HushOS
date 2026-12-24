@@ -892,8 +892,8 @@ export type StageOutcome =
      * again): never resent from here. dropKeptAdmission, then letIn again.
      */
     | { status: 'kept-other-keys'; entry: OutboxEntry }
-    /* Nothing to sign (a fold-in where no chain reaches the served keys). */
-    | { status: 'nothing'; needsCheck: string[] }
+    /* Nothing to sign (a fold-in where no chain reaches the served keys), over the member list `view`. */
+    | { status: 'nothing'; needsCheck: string[]; view: GroupView }
     /*
      * An admission whose invitation now gives other roles than the ones the person was
      * shown (`expectRoles`): dropped before anything was kept or sent. `roles`: what it gives.
@@ -972,7 +972,7 @@ async function stageLocked(
     await openGroupKey(ctx, groupId, { seal: await sealRead, identities });
     await removal?.over(sync.view);
     const op = typeof change === 'function' ? await change(sync.view, identities) : change;
-    if (op === null) return { status: 'nothing', needsCheck: [] };
+    if (op === null) return { status: 'nothing', needsCheck: [], view: sync.view };
     const kems: Record<string, string> = {};
     for (const [userId, member] of identities)
         if (member.identity) kems[userId] = member.identity.kemPublicKey;
@@ -992,7 +992,8 @@ async function stageLocked(
         kems,
         ...(options.writers ? { writers: options.writers } : {}),
     });
-    if (staged.outboxId === null) return { status: 'nothing', needsCheck: staged.needsCheck };
+    if (staged.outboxId === null)
+        return { status: 'nothing', needsCheck: staged.needsCheck, view: sync.view };
     if (
         op.kind === 'admit' &&
         options.expectRoles &&
@@ -1217,7 +1218,8 @@ export async function takingKeys(
     return keys;
 }
 
-async function noneBeingRemoved(
+/* None of `members` is somebody a removal kept here is about (`RemovalFirst`, thrown). */
+export async function noneBeingRemoved(
     ctx: GroupContext,
     groupId: string,
     members: readonly { userId: string }[],
@@ -1249,7 +1251,9 @@ async function unanswered(ctx: GroupContext, groupId: string) {
  * `members` who still manage the family on the roster it made, under their
  * new keys. A manager let back in on a Continue over keys nobody checked has
  * lost the role on that roster (the worker's foldIn), so is sealed nothing.
- * Nor is anyone after a succession: the call itself carried its key's seals.
+ * Nor is anyone after a succession: the call itself carried its key's seals. Whose new keys
+ * nobody vouched for (`needsCheck`) kept their entry, so is left out. Best effort: the fold-in
+ * landed whatever stops this, and a manager it doesn't reach opens the seal they had.
  */
 export async function resealFolded(
     ctx: GroupContext,
@@ -1264,6 +1268,7 @@ export async function resealFolded(
     const holders = members.filter(
         (member) =>
             member.userId !== ctx.userId &&
+            !staged.needsCheck.includes(member.userId) &&
             sync.view.members.some(
                 (entry) =>
                     entry.userId === member.userId &&
@@ -1272,12 +1277,16 @@ export async function resealFolded(
             ),
     );
     if (holders.length === 0) return;
-    const { seals } = await ctx.rpc('groupReseal', {
-        groupId,
-        holders: holders.map(({ userId, served }) => ({
-            userId,
-            kemPublicKey: served.kemPublicKey,
-        })),
-    });
-    await ctx.api.putKeySeals(groupId, seals);
+    try {
+        const { seals } = await ctx.rpc('groupReseal', {
+            groupId,
+            holders: holders.map(({ userId, served }) => ({
+                userId,
+                kemPublicKey: served.kemPublicKey,
+            })),
+        });
+        await ctx.api.putKeySeals(groupId, seals);
+    } catch {
+        // It stays landed.
+    }
 }

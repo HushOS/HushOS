@@ -90,7 +90,7 @@ extension Vault {
      * ledger, never under a parent key it doesn't hold rooted at the folder's write version; in
      * any other drive under the parent's key as this process opened it.
      */
-    private func newKey(_ id: String, under parent: Opened, keyEpoch: UInt64, family: Bool) async throws -> (key: Data, envelope: Data) {
+    func newKey(_ id: String, under parent: Opened, keyEpoch: UInt64, family: Bool) async throws -> (key: Data, envelope: Data) {
         let workspaceId = parent.node.workspaceId
         if family {
             // Never under a key a walk's batch holds pending (the core wraps under a pending key first): waits for the batch's
@@ -103,7 +103,7 @@ extension Vault {
                 return (made.key, made.keyEnvelope)
             }
         }
-        guard let parentKey = nodeKey(of: parent) else { throw DriveAPIError.server(500, "Open the containing folder first.") }
+        guard let parentKey = nodeKey(of: parent) else { throw notOpened("Open the containing folder first.") }
         let key = try randomBytes(length: 32)
         let ctx = NodeKeyContext(workspaceId: workspaceId, nodeId: id, parentId: parent.id, parentKeyEpoch: parent.node.keyEpoch, keyEpoch: keyEpoch)
         return (key, try nodeWrap(ctx: ctx, parentKey: parentKey, nodeKey: key))
@@ -131,7 +131,7 @@ extension Vault {
     func exactRow(_ ref: NodeRef) async throws -> Opened {
         if let item = trustedRow(ref) { return item }
         let found = try await resolve(ref.nodeId)
-        guard found.ref == ref else { throw DriveAPIError.notFound("Open this item again, then try again.") }
+        guard found.ref == ref else { throw notThere("Open this item again, then try again.") }
         return found
     }
 
@@ -225,7 +225,7 @@ extension Vault {
         if family {
             key = try await writableKey(of: item)
         } else {
-            guard let opened = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+            guard let opened = nodeKey(of: item) else { throw notOpened() }
             key = opened
         }
         let name = try await sealedName(of: item, as: metadata, key: key, family: family, named: named)
@@ -276,7 +276,7 @@ extension Vault {
                                                          parentKeyEpoch: parent.node.keyEpoch, keyEpoch: item.node.keyEpoch))
             }
         }
-        guard let key = nodeKey(of: item), let parentKey = nodeKey(of: parent) else { throw DriveAPIError.server(500, "Node not opened") }
+        guard let key = nodeKey(of: item), let parentKey = nodeKey(of: parent) else { throw notOpened() }
         // The epochs sent are the rows', so each key has to be its row's: an older one named as the current one would pass the
         // server's check and replace the envelope of the key the item has now.
         guard item.node.opens(under: key), parent.node.opens(under: parentKey) else { throw DriveAPIError.stale(Self.changedSinceOpened) }
@@ -370,8 +370,7 @@ extension Vault {
                 source = now
             }
             // Under a name free where it lands (the web's nextName): two "Trips" side by side can't be told apart.
-            let taken = try await listChildren(of: parent.id, in: parent.node.workspaceId).children.compactMap { opened[$0.ref]?.name }
-            let name = UploadNames.freeName(source.name, among: taken)
+            let name = UploadNames.freeName(source.name, among: try await namesNow(in: parent))
             return (try await moveAcross(source, into: parent.id, name: name, moved: MovedFolders(), progress: progress), true)
         }
     }
@@ -522,13 +521,23 @@ extension Vault {
         // Within one family folder through the ledger (see `rewrap`); across spaces `relocate` moves through uploads instead.
         _ = try await familyTarget(item.node.workspaceId)
         _ = try await familyTarget(parent.node.workspaceId)
-        guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+        guard let key = nodeKey(of: item) else { throw notOpened() }
         try await sendingIntoFamily(item.node.workspaceId)
         try await sendingIntoFamily(parent.node.workspaceId)
         let node = try await api.move(
             nodeId: nodeId, workspaceId: item.node.workspaceId, parentId: parent.id, wrapped: try await rewrap(item, under: parent, named: named)
         )
         return try adopt(node.keeping(item.node.currentVersion), nodeKey: key, metadata: item.metadata, in: item.node.workspaceId)
+    }
+
+    /* What copies of these are called in a folder, in that order: "name (copy)" where a name is taken there (`copy_names`). */
+    public func copyNames(_ names: [String], in folderId: String) async throws -> [String] {
+        HushOSCore.copyNames(names: names, taken: try await namesNow(in: try await resolve(folderId)))
+    }
+
+    /* The names in a folder, as the server lists it now. */
+    private func namesNow(in folder: Opened) async throws -> [String] {
+        try await listChildren(of: folder.id, in: folder.node.workspaceId).children.compactMap { opened[$0.ref]?.name }
     }
 
     /*
@@ -782,7 +791,7 @@ extension Vault {
                 if parentTrashed, top == nil { throw FamilyWriteError.unavailable }
                 _ = try await familyTarget(item.node.workspaceId)
             }
-            guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+            guard let key = nodeKey(of: item) else { throw notOpened() }
             var toRoot: DriveAPI.Rewrapped? = nil
             if parentTrashed {
                 let root = family ? try await familyTop(top ?? "", in: item.node.workspaceId) : try await resolve(try rootId())
@@ -836,10 +845,11 @@ extension Vault {
         }
     }
 
-    /* One batch of this account's own Trash; `allowed` as purge's. */
+    /* One batch of this account's own Trash; `allowed` as purge's. The catalogue lists what went until the feed says so: the server is asked meanwhile. */
     public func emptyTrash(allowed: @escaping @Sendable () async -> Bool = { true }) async throws -> EmptyTrashResult {
         return try await writing {
             let own = try await workspaceId()
+            defer { emptyings += 1 }
             return try await SendPermit.$current.withValue(allowed) { try await api.emptyTrash(workspaceId: own) }
         }
     }
@@ -868,7 +878,7 @@ extension Vault {
         return try await writing {
             let item = try await exactRow(ref)
             _ = try await familyTarget(item.node.workspaceId)
-            guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+            guard let key = nodeKey(of: item) else { throw notOpened() }
             try await sendingIntoFamily(item.node.workspaceId)
             let node = try await api.restoreVersion(version.id, workspaceId: item.node.workspaceId)
             return try adopt(node, nodeKey: key, metadata: item.metadata, in: item.node.workspaceId)
@@ -1087,7 +1097,7 @@ extension Vault {
             // person's own drive, after waiting out a key change, which re-keyed them. A file replaced, in the folder it is in.
             try await lookAgain(given?.node.parentId ?? parentId, in: workspace.workspaceId)
             if let given {
-                guard let fresh = opened[given.ref] else { throw DriveAPIError.notFound("This item no longer exists.") }
+                guard let fresh = opened[given.ref] else { throw notThere("This item no longer exists.") }
                 // Looked up again, it is still the version the caller meant to replace, on the first try too: a newer one someone
                 // saved since is never overwritten. Where the caller names the version itself, the server compares that one.
                 if expected == nil, fresh.node.currentVersion?.id != given.node.currentVersion?.id { throw DriveAPIError.server(409, KeyChangeWait.versionMoved) }
@@ -1124,7 +1134,7 @@ extension Vault {
             if family {
                 nodeKey = try await writableKey(of: replacing)
             } else {
-                guard let key = self.nodeKey(of: replacing) else { throw DriveAPIError.server(500, "Node not opened") }
+                guard let key = self.nodeKey(of: replacing) else { throw notOpened() }
                 nodeKey = key
             }
             let expectedVersion = expected ?? replacing.node.currentVersion?.id
@@ -1288,7 +1298,7 @@ extension Vault {
                     if opened[ref] == nil { _ = try await resolve(nodeId) }
                     if let row = opened[ref], let key = familyName?.key ?? nodeKeys[ref] { held = (key, row.node.keyEpoch) }
                 }
-                guard let held else { throw DriveAPIError.server(500, "Node not opened") }
+                guard let held else { throw notOpened() }
                 // The name kept from the record as the server holds it now: vouched for again only if that verified.
                 let prior: Integrity
                 if let familyName { prior = familyName.prior } else { prior = try await priorMetadata(of: node, family: false) }
@@ -1340,14 +1350,16 @@ extension Vault {
      * A new version keeps the replaced file's attributes whatever is passed. Never the photo value: that is always the new bytes'.
      * `moveOf`: the file this upload moves here from another of this person's workspaces, which the
      * server deletes as the upload completes (see `relocate`).
+     * `ready`: waited for once every byte is at the server and nothing has landed; what it throws gives the upload up.
      */
     public func upload(
         fileURL: URL, name: String, mime: String?, in parentId: String, replacing: Opened?,
         thumbnail: Data? = nil, signing: (metadata: Signing, version: Signing) = (.own, .own), attributes: [String: String] = [:],
-        copied: PhotoSaid? = nil, moveOf: MoveSource? = nil, progress: @Sendable (Double) -> Void = { _ in }
+        copied: PhotoSaid? = nil, half: PhotoHalf? = nil, moveOf: MoveSource? = nil, progress: @Sendable (Double) -> Void = { _ in },
+        ready: LivePhoto.Ready? = nil
     ) async throws -> Opened {
         try await upload(source: .file(fileURL), name: name, mime: mime, in: parentId, replacing: replacing, thumbnail: thumbnail,
-                         signing: signing, attributes: attributes, copied: copied, moveOf: moveOf, progress: progress)
+                         signing: signing, attributes: attributes, copied: copied, half: half, moveOf: moveOf, ready: ready, progress: progress)
     }
 
     /* The ids a result's upload was begun under, for its run's row (SaveRuns.swift). */
@@ -1362,15 +1374,15 @@ extension Vault {
     /* `settles`: a completion no answer came to is asked again, as a move's is: the server answers it with the file as it landed. */
     func upload(
         source: PlainSource, name: String, mime: String?, in parentId: String, replacing: Opened?,
-        thumbnail: Data?, signing: (metadata: Signing, version: Signing), attributes: [String: String], copied: PhotoSaid? = nil,
+        thumbnail: Data?, signing: (metadata: Signing, version: Signing), attributes: [String: String], copied: PhotoSaid? = nil, half: PhotoHalf? = nil,
         moveOf: MoveSource?, expected: String?? = nil, keepName: Bool = false, onBegun: @Sendable (BegunIds) throws -> Void = { _ in },
-        onCompleting: @Sendable (String) throws -> Void = { _ in }, progress: @Sendable (Double) -> Void, held: NodeRef? = nil,
+        ready: LivePhoto.Ready? = nil, onCompleting: @Sendable (String) throws -> Void = { _ in }, progress: @Sendable (Double) -> Void, held: NodeRef? = nil,
         editSession: EditSessionSave? = nil, settles: Bool = false
     ) async throws -> Opened {
         return try await writing {
             func send(saying photo: PhotoSaid) async throws -> Opened {
-                try await uploadOnce(source: source, photo: photo, name: name, mime: mime, in: parentId, replacing: replacing, thumbnail: thumbnail, signing: signing,
-                                     attributes: attributes, moveOf: moveOf, expected: expected, keepName: keepName, onBegun: onBegun, onCompleting: onCompleting,
+                try await uploadOnce(source: source, photo: photo.as(half), name: name, mime: mime, in: parentId, replacing: replacing, thumbnail: thumbnail, signing: signing,
+                                     attributes: attributes, moveOf: moveOf, expected: expected, keepName: keepName, onBegun: onBegun, ready: ready, onCompleting: onCompleting,
                                      progress: progress, held: held, editSession: editSession, settles: settles)
             }
             let photo = try await photoRead(of: source, name: name, mime: mime, copied: copied)
@@ -1383,7 +1395,7 @@ extension Vault {
     private func uploadOnce(
         source: PlainSource, photo: PhotoSaid, name: String, mime: String?, in parentId: String, replacing: Opened?,
         thumbnail: Data?, signing: (metadata: Signing, version: Signing), attributes: [String: String],
-        moveOf: MoveSource?, expected: String??, keepName: Bool, onBegun: @Sendable (BegunIds) throws -> Void,
+        moveOf: MoveSource?, expected: String??, keepName: Bool, onBegun: @Sendable (BegunIds) throws -> Void, ready: LivePhoto.Ready?,
         onCompleting: @Sendable (String) throws -> Void, progress: @Sendable (Double) -> Void, held: NodeRef?,
         editSession: EditSessionSave?, settles: Bool
     ) async throws -> Opened {
@@ -1429,6 +1441,8 @@ extension Vault {
             }
             }
             if let read = photo.fingerprint, handle.fingerprint != read { throw SourceChanged() }
+            // Outside the turn too: what it waits for may be another upload of this vault.
+            if let ready { try await outsideWriteTurn { try await ready() } }
             // A sync that broke off meanwhile left the own drive's rows behind the server: brought up to date as patiently as
             // a part is sent, before the completion, which is refused otherwise with every byte already in the store.
             if begun.workspaceId.lowercased() == shownWorkspace?.workspaceId.lowercased() {
@@ -1491,13 +1505,13 @@ extension Vault {
      */
     public func uploadResult(
         _ bytes: Data, name: String, mime: String?, in parentId: String, replacing: Opened?, startedFrom: String?,
-        thumbnail: Data? = nil, signing: (metadata: Signing, version: Signing), modified: Date = Date(),
+        thumbnail: Data? = nil, signing: (metadata: Signing, version: Signing), attributes: [String: String] = [:], modified: Date = Date(),
         onBegun: @escaping @Sendable (BegunIds) throws -> Void = { _ in }, onCompleting: @escaping @Sendable (String) throws -> Void = { _ in },
         progress: @Sendable (Double) -> Void = { _ in }, held: NodeRef? = nil, editSession: EditSessionSave? = nil
     ) async throws -> Opened {
         try await uploadProduced(.memory(bytes, modified: modified), name: name, mime: mime, in: parentId, replacing: replacing, startedFrom: startedFrom,
-                                 thumbnail: thumbnail, signing: signing, onBegun: onBegun, onCompleting: onCompleting, progress: progress, held: held,
-                                 editSession: editSession)
+                                 thumbnail: thumbnail, signing: signing, attributes: attributes, onBegun: onBegun, onCompleting: onCompleting,
+                                 progress: progress, held: held, editSession: editSession)
     }
 
     /*
@@ -1508,17 +1522,18 @@ extension Vault {
      */
     public func uploadStreamed(
         _ stream: EntryStream, name: String, mime: String?, in parentId: String, signing: (metadata: Signing, version: Signing),
-        modified: Date = Date(), onBegun: @escaping @Sendable (BegunIds) throws -> Void = { _ in },
+        attributes: [String: String] = [:], modified: Date = Date(), onBegun: @escaping @Sendable (BegunIds) throws -> Void = { _ in },
         onCompleting: @escaping @Sendable (String) throws -> Void = { _ in }, progress: @Sendable (Double) -> Void = { _ in }, held: NodeRef? = nil
     ) async throws -> Opened {
         if stream.started { throw EntryStreamFailure.again }
         return try await uploadProduced(.stream(stream, modified: modified), name: name, mime: mime, in: parentId, replacing: nil, startedFrom: nil,
-                                        thumbnail: nil, signing: signing, onBegun: onBegun, onCompleting: onCompleting, progress: progress, held: held)
+                                        thumbnail: nil, signing: signing, attributes: attributes, onBegun: onBegun, onCompleting: onCompleting,
+                                        progress: progress, held: held)
     }
 
     private func uploadProduced(
         _ source: PlainSource, name: String, mime: String?, in parentId: String, replacing: Opened?, startedFrom: String?,
-        thumbnail: Data?, signing: (metadata: Signing, version: Signing),
+        thumbnail: Data?, signing: (metadata: Signing, version: Signing), attributes: [String: String],
         onBegun: @escaping @Sendable (BegunIds) throws -> Void, onCompleting: @escaping @Sendable (String) throws -> Void,
         progress: @Sendable (Double) -> Void, held: NodeRef?, editSession: EditSessionSave? = nil
     ) async throws -> Opened {
@@ -1527,7 +1542,7 @@ extension Vault {
         let begun = BegunBox()
         do {
             return try await upload(source: source, name: name, mime: mime, in: parentId, replacing: replacing,
-                                    thumbnail: thumbnail, signing: signing, attributes: [:], moveOf: nil,
+                                    thumbnail: thumbnail, signing: signing, attributes: attributes, moveOf: nil,
                                     expected: replacing == nil ? nil : .some(startedFrom), keepName: true,
                                     onBegun: { ids in begun.ids = ids; try onBegun(ids) }, onCompleting: onCompleting, progress: progress,
                                     held: held, editSession: replacing == nil ? nil : editSession)
@@ -1614,7 +1629,7 @@ extension Vault {
      * again: its envelopes were under keys the change replaces. Without it, the wait is an error.
      */
     public func sealUpload(fileURL: URL, name: String, mime: String?, in parentId: String, replacing: Opened?,
-                           thumbnail: Data?, into directory: URL, waiting: KeyChangeWait.Policy? = nil) async throws -> SealedUpload {
+                           thumbnail: Data?, half: PhotoHalf? = nil, into directory: URL, waiting: KeyChangeWait.Policy? = nil) async throws -> SealedUpload {
         return try await writing {
             let target: String
             if let replacing { target = replacing.node.workspaceId } else { target = try await resolve(parentId).node.workspaceId }
@@ -1626,7 +1641,7 @@ extension Vault {
             photosRead[fileURL] = photo
             while true {
                 do {
-                    let sealed = try await sealUploadOnce(fileURL: fileURL, photo: photo, name: name, mime: mime, in: parentId, replacing: replacing,
+                    let sealed = try await sealUploadOnce(fileURL: fileURL, photo: photo.as(half), name: name, mime: mime, in: parentId, replacing: replacing,
                                                           thumbnail: thumbnail, into: directory, waited: since != nil)
                     photosRead[fileURL] = nil
                     return sealed
@@ -1674,7 +1689,7 @@ extension Vault {
      * throws when it can't). A newer one refuses it.
      */
     public func sealQueued(fileURL: URL, name: String, mime: String?, in parentId: String, replacingId: String?, replacingVersionId version: String?,
-                           goesOver: @Sendable (String) async throws -> Void, thumbnail: Data?, into directory: URL, since: Date?,
+                           goesOver: @Sendable (String) async throws -> Void, thumbnail: Data?, half: PhotoHalf? = nil, into directory: URL, since: Date?,
                            now: @escaping @Sendable () -> Date = { Date() }) async throws -> QueuedSeal {
         struct NextPass: Error {}
         var replacing: Opened?
@@ -1709,7 +1724,7 @@ extension Vault {
         }
         let began = KeyChangeWait.Began(since)
         do {
-            return .sealed(try await sealUpload(fileURL: fileURL, name: name, mime: mime, in: parentId, replacing: replacing, thumbnail: thumbnail, into: directory,
+            return .sealed(try await sealUpload(fileURL: fileURL, name: name, mime: mime, in: parentId, replacing: replacing, thumbnail: thumbnail, half: half, into: directory,
                                                 waiting: .init(since: since, pause: { _ in throw NextPass() }, waiting: { began.set($0) }, now: now)))
         } catch is NextPass {
             return .waits(since: began.value ?? now())
@@ -1742,7 +1757,7 @@ extension Vault {
             if there.node.currentVersion?.id != moved.currentVersion?.id { throw DriveAPIError.server(409, KeyChangeWait.versionMoved) }
             return there
         }
-        throw DriveAPIError.notFound("This item no longer exists.")
+        throw notThere("This item no longer exists.")
     }
 
     private func sealUploadOnce(fileURL: URL, photo: PhotoSaid, name: String, mime: String?, in parentId: String, replacing: Opened?,
@@ -1851,7 +1866,7 @@ extension Vault {
         guard item.node.metadataVersion == published.metadataVersion, item.node.currentVersion?.id == published.versionId else { return false }
         let family = try await familyTarget(workspaceId)
         let ref = NodeRef(workspaceId: workspaceId, nodeId: nodeId)
-        guard let nodeKey = family ? try await writableKey(of: item) : nodeKeys[ref] else { throw DriveAPIError.server(500, "Node not opened") }
+        guard let nodeKey = family ? try await writableKey(of: item) : nodeKeys[ref] else { throw notOpened() }
         let prior = try await priorMetadata(of: item.node, family: family)
         _ = try await resignLanded(item.node, nodeKey: nodeKey, epoch: item.node.keyEpoch, prior: prior, final: final)
         return true
@@ -1902,6 +1917,8 @@ extension Vault {
         // this batch says the folder went, else only when the same row fails again on the retry.
         let goneHere = Self.goneHere(feed)
         var unsettled = false
+        // The folders known to be gone, not made sure of again for each row in them.
+        var went = goneHere
         for change in feed.changes {
             switch change.kind {
             case "node":
@@ -1912,14 +1929,16 @@ extension Vault {
                     continue
                 }
                 if let parent = node.parentId { rememberParent(node.id, parent: parent) }
+                let folder = (node.parentId ?? node.id).lowercased()
                 do {
-                    let found = try await listedNow(node.id)
+                    let found = went.contains(folder) ? try await listedNow(node.id) : try await surely(in: workspaceId) { try await listedNow(node.id) }
                     // Not in the folder the feed names (moved or trashed since the feed was read): no verdict, and the batch
                     // fails so Files asks again from the same cursor, where the node's newer row names where it is now.
                     guard found.listed else { throw Self.catchingUp }
                     // Listed without a row: itself no longer openable here, it leaves the Files location.
                     if let row = found.row { updated.append(row) } else { deleted.append(node.id) }
-                } catch DriveAPIError.notFound, DriveAPIError.trashed {
+                } catch where DiskSaver<Vault>.gone(error) {
+                    went.insert(folder)
                     if settles(node, goneHere) { deleted.append(node.id) } else { unsettled = true }
                 } catch where Damage.explains(error) {
                     // Its folder is what doesn't open, which says nothing about the node: nothing is answered for it. The folder's
@@ -1996,7 +2015,8 @@ extension Vault {
                 let folder = node.parentId ?? node.id
                 if listings[folder] == nil {
                     do {
-                        let listing = try await listChildren(of: folder, in: workspaceId)
+                        // As in `changes(since:)`: of a family folder it refuses, the server says of everything in it that it is gone.
+                        let listing = try await surely(inFamily: workspaceId, at: feed.nextCursor) { try await listChildren(of: folder, in: workspaceId) }
                         var rows = FolderRows()
                         for row in [listing.folder] + listing.ancestors + listing.children {
                             rows.listed.insert(row.ref)
@@ -2027,7 +2047,7 @@ extension Vault {
                     // A key change this device hasn't followed yet: no verdict on the node. The batch fails with its cursor
                     // where it was, and the family is checked again before Files asks again.
                     throw FamilyFilesError.keyChange
-                } catch DriveAPIError.notFound, DriveAPIError.trashed {
+                } catch where DiskSaver<Vault>.gone(error) {
                     if settles(node, goneHere) { deleted.append(node.id) } else { unsettled = true }
                 } catch where Damage.explains(error) && node.parentId != nil {
                     // Its folder is what doesn't open, as in `changes(since:)`: nothing is answered for the node, and the batch goes on.
@@ -2078,14 +2098,14 @@ extension Vault {
     /* Whom to trust for a copy's verdicts; a copy stops rather than sign records it couldn't check. */
     func copySigners() async throws -> TrustedSigners {
         do { return try await signers() } catch {
-            throw DriveAPIError.server(503, "HushOS couldn’t check who wrote this, so nothing was changed. Try again later.")
+            throw DriveAPIError.server(503, AccountPartUnopened.words(error) ?? "HushOS couldn’t check who wrote this, so nothing was changed. Try again later.")
         }
     }
 
     /* The same for a write that signs an existing record again (a rename, a replacement's name): it stops rather than vouch blind. */
     func changeSigners() async throws -> TrustedSigners {
         do { return try await signers() } catch {
-            throw DriveAPIError.server(503, "HushOS couldn’t check who wrote this, so nothing was changed. Try again later.")
+            throw DriveAPIError.server(503, AccountPartUnopened.words(error) ?? "HushOS couldn’t check who wrote this, so nothing was changed. Try again later.")
         }
     }
 

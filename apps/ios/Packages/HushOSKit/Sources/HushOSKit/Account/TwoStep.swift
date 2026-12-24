@@ -1192,13 +1192,16 @@ public enum TwoStep {
 
     /* The account's two-step settings; nil on a server that has two-step off (501), where Account shows nothing of it. */
     public static func status(as owner: SharedKeychain.Session? = nil) async throws -> TwoStepStatus? {
-        let reply = try await Auth.request(statusPath, as: owner)
-        if reply.status == 501 { return nil }
-        if reply.status == 401 { throw AuthError.sessionEnded(session: reply.session.tag) }
-        guard reply.status == 200, let status = TwoStepStatus(reply.body) else {
-            throw AuthError.message(reply.status == 200 ? "Two-step sign-in couldn’t be loaded." : reply.body["message"] as? String ?? "Two-step sign-in couldn’t be loaded.")
+        // Whether this phone can ask another device is read beside it.
+        try await DeviceRegistrations.shared.reading(as: owner) { session in
+            let reply = try await Auth.request(statusPath, as: session)
+            if reply.status == 501 { return nil }
+            if reply.status == 401 { throw AuthError.sessionEnded(session: reply.session.tag) }
+            guard reply.status == 200, let status = TwoStepStatus(reply.body) else {
+                throw AuthError.message(reply.status == 200 ? "Two-step sign-in couldn’t be loaded." : reply.body["message"] as? String ?? "Two-step sign-in couldn’t be loaded.")
+            }
+            return status
         }
-        return status
     }
 
     /* The last 90 days, newest first. */
@@ -1217,6 +1220,7 @@ public enum TwoStep {
     ) async throws -> StepChallenge? {
         // The session is read once: what this phone names, and what it remembers, are for that session's server.
         guard let session = Auth.currentSession else { throw AuthError.message("Sign in first.") }
+        await DeviceRegistrations.shared.settled(session)
         // Another device is named only by a phone that holds this account's device key: it asks with that key.
         let device = device ?? (DeviceApprovals.ownKey(for: session) != nil)
         // The methods are named to a server that said it reads them, and to one never heard either way (a session

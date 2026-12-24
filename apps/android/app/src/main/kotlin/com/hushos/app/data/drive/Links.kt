@@ -49,6 +49,8 @@ data class LinkView(
     val record: com.hushos.core.SignedShareRecord? = null,
     /* A family link just made whose digest the folder's list didn't take (never served). */
     val unlisted: Boolean = false,
+    /* Past its end by the server's clock: it opens nothing any more. */
+    val ended: Boolean = false,
 ) {
     /* Whether this app can show, open or reseal it: only a link made with the derivation the core speaks now. */
     val current: Boolean get() = LinkKdf.current(kdfVersion)
@@ -62,6 +64,7 @@ data class LinkView(
             if (json.isNull("kdfVersion")) null else json.getInt("kdfVersion"),
             json.optString("sharedById").takeIf { json.has("sharedById") && !json.isNull("sharedById") && it.isNotEmpty() },
             com.hushos.app.data.families.shareRecordOf(json.optJSONObject("record")),
+            ended = json.optBoolean("ended"),
         )
     }
 }
@@ -141,8 +144,6 @@ object Reports {
             .put("reporterEmail", if (trimmed.isEmpty()) JSONObject.NULL else trimmed).put("keys", keys)
     }
 }
-
-private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 
 /* One request to a public route, as built before it is sent: what a test can hold the token's place to. */
 data class PublicRequest(val method: String, val url: String, val headers: Map<String, String>, val body: String? = null)
@@ -374,7 +375,7 @@ private fun Vault.saveInside(link: LinkVault, item: Opened, parent: String, name
     try {
         val file = File(directory, name)
         link.download(item, file)
-        upload(file, name, item.metadata.mime, parent, null, makeThumbnail(file, item.metadata.mime), Prior.FROM_LINK, item.metadata.attributes)
+        upload(file, name, item.metadata.mime, parent, null, makeThumbnail(file, name, item.metadata.mime), Prior.FROM_LINK, item.metadata.attributes)
         return 0
     } finally {
         directory.deleteRecursively()

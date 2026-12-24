@@ -133,6 +133,7 @@ final class FaultWorld: @unchecked Sendable {
             return upload.nodeId
         }
     }
+    func finished(_ uploadId: String) -> Bool { lock.withLock { uploads[uploadId]?.status == "completed" } }
     func abort(_ uploadId: String) -> DriveAPI.AbortFate {
         lock.withLock {
             guard var upload = uploads[uploadId] else { return .gone }
@@ -240,7 +241,7 @@ struct FaultyDrive: SaveRunWriter {
         return opened(id, parent: folder.id)
     }
     func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
-                      signing: (metadata: Signing, version: Signing), editSession: EditSessionSave?,
+                      signing: (metadata: Signing, version: Signing), attributes: [String: String], editSession: EditSessionSave?,
                       onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
                       onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
         let nodeId = replacing?.id ?? "node-\(UUID().uuidString.prefix(8))"
@@ -261,7 +262,7 @@ struct FaultyDrive: SaveRunWriter {
     }
     /* As the vault streams one: begun and recorded, then read a piece at a time (each read a wait that may fail), then completed. */
     func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
-                        onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                        attributes: [String: String], onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
                         onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
         let nodeId = "node-\(UUID().uuidString.prefix(8))"
         let uploadId = try await call(.begin, { world.begin(nodeId, version: false, parent: folder.id) }, refused: refuse)
@@ -449,7 +450,10 @@ final class RunBox: @unchecked Sendable {
         var excused = false
         // What a stop left in the Trash, and said so, has no row: the person puts it back or empties the Trash.
         // Only where an answer or a row's write was lost, which can leave what the run knows it made short of what is there.
-        let forgets = plan.map { [.lost, .crash, .death, .full, .outage].contains($0.fault) } ?? false
+        // After a lock, only where the row still names an upload the server finished: its answer came after the stop had
+        // closed the row, and the lock kept the stop from asking.
+        let answeredLate = plan?.fault == .lock && rows.contains { $0.uploadIds.contains(where: world.finished) }
+        let forgets = answeredLate || (plan.map { [.lost, .crash, .death, .full, .outage].contains($0.fault) } ?? false)
         var inTrashSaid = false
         func said(_ id: String) -> Bool { excused || (inTrashSaid && world.inTrash(id)) }
         if case .stopped(let stopped) = played.outcome, !dead {

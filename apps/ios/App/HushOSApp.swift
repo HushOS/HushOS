@@ -12,8 +12,8 @@ struct HushOSApp: App {
         // Decrypted copies and the lists naming them stay out of backups; a restore can drop the mark, so set it again.
         Unbacked.apply()
         ShareHandoff.sweepStaging()
-        // A recovery kit left behind, and decrypted copies older than a day.
-        TemporaryCopies.sweep()
+        // A recovery kit left behind, and decrypted copies.
+        TemporaryCopies.sweep(launched: true)
         // Before launch finishes, or iOS will not run it.
         BackgroundTransfers.registerTask()
         FamilyWalkTasks.register()
@@ -100,7 +100,7 @@ struct AccountDeletedView: View {
         VStack(alignment: .leading, spacing: Alpine.Space.s3) {
             Spacer()
             Text("Your account is deleted").font(Theme.Text.titleLarge).foregroundStyle(Alpine.ink).accessibilityAddTraits(.isHeader)
-            Text("Your files, shares, links and account are gone.")
+            Text("Your account and your own files, shares and links are gone.")
                 .font(.body).foregroundStyle(Alpine.inkMuted)
             Spacer()
             Button { model.leaveDeleted() } label: { Text("Done").frame(maxWidth: .infinity) }

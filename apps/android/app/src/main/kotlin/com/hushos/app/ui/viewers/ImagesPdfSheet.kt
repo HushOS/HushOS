@@ -65,6 +65,7 @@ import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.Mark
 import com.hushos.app.ui.drive.SheetRow
 import com.hushos.app.ui.drive.formatBytes
+import com.hushos.app.ui.drive.AskThumbnail
 import com.hushos.app.ui.drive.thumbnailKey
 import com.hushos.core.PageSize
 import com.hushos.tokens.AlpineSpace
@@ -136,7 +137,7 @@ fun ImagesPdfSheet(model: DriveViewModel, state: DriveState, images: List<Opened
                             },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        LaunchedEffect(thumbnailKey(item)) { model.thumbnail(item) }
+                        AskThumbnail(model, state, item)
                         val thumbnail = state.thumbnails[thumbnailKey(item)]
                         // Decoded at the size it is drawn, not the stored 512 px.
                         val edge = with(LocalDensity.current) { 40.dp.roundToPx() }

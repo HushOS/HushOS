@@ -28,7 +28,7 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { toast } from '@/components/ui/toast';
-import { guardRevision, settingsQueryOptions } from '@/lib/trust/contacts';
+import { guardRevision, settingsQueryOptions, type Pin } from '@/lib/trust/contacts';
 import { formatDay } from '@/lib/drive/drive';
 import {
     afterFamilyChange,
@@ -46,6 +46,7 @@ import {
 } from '@/lib/families/families';
 import { removeBlocker } from '@/lib/families/family-leave';
 import {
+    continueChecked,
     continueMembers,
     invitedRolesFor,
     letInWithoutWords,
@@ -886,11 +887,11 @@ export function MemberList({
 
     /*
      * Check it's Sam from the row menu (6.9), They match, for someone whose account changed:
-     * checked over the keys they have now, they go back into the family folders as on the
-     * notice's Continue, when they're the only one. With others whose accounts changed too,
-     * everyone waits for Continue.
+     * they go back into the family folders as on the notice's Continue, over the keys just
+     * checked, when they're the only one. With others whose accounts changed too, or if theirs
+     * has changed again since, everyone waits for Continue.
      */
-    async function backIn(member: FamilyMember) {
+    async function backIn(member: FamilyMember, checked: Pin) {
         const alone =
             needsCheck.includes(member.userId) &&
             !active.some(
@@ -903,22 +904,18 @@ export function MemberList({
         const who = firstName(member.name);
         setBusy(true);
         try {
-            const staged = await continueMembers(
-                queryClient,
-                userId,
-                familyContext(userId),
-                groupId,
-                [refOf(member)],
-                names,
-            );
+            const staged = await continueChecked(familyContext(userId), groupId, checked, names);
+            if (!staged) return;
             const failed = stageFailure(staged, { family, person: who, names });
             if (failed) throw new Error(failed);
             cue('success');
             toast.add({
                 type: 'success',
-                title: hasLeft(staged, member.userId)
-                    ? `${who} left the family`
-                    : `${who} has the family folders again`,
+                title: !listAfter(staged)
+                    ? UNCONFIRMED
+                    : hasLeft(staged, member.userId)
+                      ? `${who} left the family`
+                      : `${who} has the family folders again`,
             });
         } catch (cause) {
             cue('error');
@@ -1175,10 +1172,10 @@ export function MemberList({
                         : null
                 }
                 onOpenChange={(open) => !open && setWords(null)}
-                onResolved={() => {
+                onResolved={(pin) => {
                     // They match: someone whose account changed, and the only one, goes back in
                     // as on Continue.
-                    if (words) void backIn(words);
+                    if (words) void backIn(words, pin);
                     else void afterFamilyChange(queryClient, userId);
                 }}
             />
@@ -1259,22 +1256,21 @@ export function ChangedMembers({
             );
             const failed = stageFailure(staged, { family, person: who });
             if (failed) throw new Error(failed);
-            const kept =
-                staged.status === 'sent' && staged.outcome.status === 'landed'
-                    ? staged.outcome.sync
-                    : null;
+            const kept = listAfter(staged);
+            if (!kept) {
+                cue('success');
+                toast.add({ type: 'success', title: UNCONFIRMED });
+                return;
+            }
             const back = list.filter((member) => !hasLeft(staged, member.userId));
             const theirs = namesInWords(back.map((member) => firstName(member.name)));
             const waiting = managed
                 .filter(
                     (member) =>
                         back.includes(member) &&
-                        !(
-                            kept?.status === 'accepted' &&
-                            kept.view.members
-                                .find((entry) => entry.userId === member.userId)
-                                ?.roles.includes('members')
-                        ),
+                        !kept.members
+                            .find((entry) => entry.userId === member.userId)
+                            ?.roles.includes('members'),
                 )
                 .map((member) => firstName(member.name));
             cue('success');
@@ -1333,14 +1329,24 @@ export function ChangedMembers({
     );
 }
 
-/* Whether they left before a change that landed, which marked them so. */
-const hasLeft = (staged: StageOutcome, userId: string) =>
-    staged.status === 'sent' &&
-    staged.outcome.status === 'landed' &&
-    staged.outcome.sync?.status === 'accepted' &&
-    staged.outcome.sync.view.members.some(
-        (entry) => entry.userId === userId && entry.status === 'left',
-    );
+/* A change landed, and the family read after it had no answer: nobody is said to be back, or to have left. */
+const UNCONFIRMED = 'Saved. HushOS is still checking the family.';
+
+/* The member list after a change that landed, once this device accepted it, or the one that needed none. */
+const listAfter = (staged: StageOutcome) => {
+    if (staged.status === 'nothing') return staged.view;
+    return staged.status === 'sent' &&
+        staged.outcome.status === 'landed' &&
+        staged.outcome.sync?.status === 'accepted'
+        ? staged.outcome.sync.view
+        : null;
+};
+
+/* Whether they have left: marked so by this change, or by another manager before it. */
+const hasLeft = (staged: StageOutcome, userId: string) => {
+    const list = listAfter(staged);
+    return list !== null && !activeEntry(list, userId);
+};
 
 /* What a stageChange gave, as a sentence when it did not land. */
 export function stageFailure(staged: StageOutcome, ctx: Parameters<typeof outcomeCopy>[1]) {
