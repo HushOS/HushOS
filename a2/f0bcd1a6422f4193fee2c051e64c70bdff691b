@@ -1,5 +1,6 @@
 apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
   s_4677cab5ae2f49::t_5056ce0550b98f 6211-6215,6220-6223
+  s_4677cab5ae2f49::t_cc714e2c140030 171,173,605,2441,5464
 apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyUploads.kt
   s_4677cab5ae2f49::t_1f09de412653bc 107,111,121
 apps/ios/Files/FileProviderExtension.swift
@@ -12,6 +13,8 @@ apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
   s_4677cab5ae2f49::t_3a7a6d35f66913 773-776,785,796,812
 apps/android/app/src/test/kotlin/com/hushos/app/data/vault/KeyChangeElsewhereTest.kt
   s_4677cab5ae2f49::t_3175ce3257be6d 303
+apps/android/app/src/main/kotlin/com/hushos/app/ui/NoticeQueue.kt
+  s_4677cab5ae2f49::t_3b051698a98f76 26,30
 ---
 {
   "schema_version": "authorship/3.0.0",
