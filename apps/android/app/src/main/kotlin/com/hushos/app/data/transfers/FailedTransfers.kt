@@ -28,7 +28,7 @@ data class FailedTransfer(
      * Target, as JSON), its edit kept at `file`. Its Retry keeps it in the slot again, then sends it.
      */
     val stage: String? = null,
-    /* A keep that is no family's: the drive its file or folder is in (TransferQueue.GivenUp). */
+    /* A keep that is no family's: the drive its file or folder is in (TransferQueue.GivenUp). An upload into somebody else's: theirs (TransferQueue.hold). */
     val workspace: String? = null,
     /* An upload that only waits for the app to be updated (TransferQueue.goOn): it goes on by itself. By this alone, never by the reason's words. */
     val waits: Boolean = false,
@@ -38,6 +38,9 @@ data class FailedTransfer(
 
     /* Which queued copy this row is about; none for a save another app made, which its slot settles, and for a keep. */
     internal val copyKey: String? get() = ledgerKey.takeIf { kind == TransferQueue.UPLOAD && slot == null && stage == null }
+
+    /* An upload into somebody else's drive: only the open app sends it (TransferQueue.sendHeld), never a job. */
+    val intoShare: Boolean get() = kind == TransferQueue.UPLOAD && workspace != null
 
     /* Cancelled by the person: it can only be removed. */
     val cancelled: Boolean get() = reason == TransferQueue.CANCELLED
