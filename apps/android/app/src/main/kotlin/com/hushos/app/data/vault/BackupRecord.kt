@@ -8,6 +8,7 @@ import com.hushos.core.BackupAsked
 import com.hushos.core.BackupMark
 import com.hushos.core.BackupPlace
 import com.hushos.core.BackupState
+import com.hushos.core.BackupStop
 import com.hushos.core.BackupViewer
 import java.time.Instant
 import org.json.JSONArray
@@ -79,6 +80,9 @@ sealed interface BackupSaved {
 
 /* This phone can't say who can open a folder. Never taken for "nobody". */
 class BackupUntold : Exception("HushOS couldn’t check who can open this folder.")
+
+/* The server itself says that the backup folder isn't there (`FOLDER_GONE`), or that it is in the Trash. */
+class BackupFolderAway(val place: BackupPlace, val why: BackupStop, said: Exception) : Exception(said.message, said)
 
 /*
  * A folder's sharing as it is now. `path`: the folder asked about first, the drive's top folder last. `known`: what this

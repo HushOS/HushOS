@@ -22,6 +22,7 @@ pub(crate) fn split_name(name: &str) -> (&str, &str) {
 struct Mark(usize, fn(usize) -> String);
 const COPY: Mark = Mark(1, |n| if n > 1 { format!(" (copy {n})") } else { " (copy)".into() });
 const NEXT: Mark = Mark(2, |n| format!(" ({n})"));
+const EDITED: Mark = Mark(1, |n| if n > 1 { format!(" (edited {n})") } else { " (edited)".into() });
 
 /// What two names in a folder are compared by, everywhere: no matter their case, nor whether "é" is written
 /// as one letter or, as Macs write it, as two. Of the whole name: a letter may be written another way at the
@@ -108,6 +109,30 @@ pub fn next_name(name: String, taken: Vec<String>) -> String {
     Names::of(taken).next(&name, None)
 }
 
+/// What an edit of a photo goes up as, beside the photo as it was: "IMG_4021 (edited).HEIC", then
+/// "(edited 2)". Taken with any ending is taken: what stands before the ending is the name of all files of one
+/// edit, a Live Photo's picture and video, and says which belong together.
+///
+/// ```
+/// use hushos_core::edited_name;
+/// let taken = vec!["IMG_4021.HEIC".into(), "img_4021 (Edited).mov".into()];
+/// assert_eq!(edited_name("IMG_4021.HEIC".into(), taken), "IMG_4021 (edited 2).HEIC");
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn edited_name(name: String, taken: Vec<String>) -> String {
+    let (base, ending) = split_name(&name);
+    let held: HashSet<String> = taken.iter().map(|name| name_key(split_name(name).0)).collect();
+    let room = room_for([ending].into_iter());
+    let mut n = EDITED.0;
+    loop {
+        let stem = marked(base, &EDITED, n, room);
+        if !held.contains(&name_key(&stem)) {
+            return stem + ending;
+        }
+        n += 1;
+    }
+}
+
 struct Names {
     held: HashSet<String>,
     /* The number each name got to: one that was taken isn't tried again. */
@@ -174,6 +199,24 @@ mod tests {
 
     fn texts(value: &Value) -> Vec<String> {
         serde_json::from_value(value.clone()).unwrap()
+    }
+
+    /* A name too long for "(edited 2)" is cut, and still each edit has a name no other file has, ending included. */
+    #[test]
+    fn every_edit_has_a_name_of_its_own() {
+        for base in ["IMG_4021", &"a long name ".repeat(40), "Ünï (edited)", &"é".repeat(200)] {
+            let name = format!("{base}.HEIC");
+            let mut taken = vec![next_name(name.clone(), Vec::new())];
+            for _ in 0..12 {
+                let edit = edited_name(name.clone(), taken.clone());
+                let stem = name_key(edit.strip_suffix(".HEIC").expect("its ending"));
+                assert!(taken.iter().all(|one| name_key(split_name(one).0) != stem), "{edit}");
+                assert!(edit.chars().count() <= NAME_MAX, "{edit}");
+                // The next one finds it with another ending and in other letters.
+                taken.push(format!("{}.MOV", stem.to_uppercase()));
+            }
+        }
+        assert_eq!(edited_name("a.HEIC".into(), vec!["b (edited).HEIC".into()]), "a (edited).HEIC");
     }
 
     #[test]

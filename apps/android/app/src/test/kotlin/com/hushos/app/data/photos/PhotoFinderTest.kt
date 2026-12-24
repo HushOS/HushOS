@@ -843,6 +843,29 @@ class PhotoFinderTest {
         assertEquals("still due", listOf(first.id), items(asked.single()).map { it.first })
     }
 
+    /*
+     * More are due than one question takes. Fails if it ends after the first while there is time for more, if it goes on when
+     * there is none, or if it asks for ever about one nobody can say anything of.
+     */
+    @Test
+    fun theMonthsQuestionGoesOnWhileThereIsTime() {
+        for (id in listOf("1", "2", "3", "4")) {
+            phone.take(id, "$id|home", "7")
+            val copy = back(PhotoStep.SEND, PhotoRef(id))
+            if (id == "2") said[copy.id] = "replaced" to true
+            clock++
+        }
+        clock += 31L * 24 * 60 * 60_000
+        asked.clear()
+        assertEquals(1, finder().recheck(most = 1, since = clock))
+        assertEquals(2, finder().recheck(most = 1, since = clock, more = { true }))
+        assertEquals(4, asked.size)
+        // Another month, by a caller that names no beginning.
+        clock += 31L * 24 * 60 * 60_000
+        assertEquals(3, finder().recheck(most = 1, more = { asked.size < 20 }))
+        assertEquals(8, asked.size)
+    }
+
     /* A lost file goes back where it was, not where somebody has moved it out of since. */
     @Test
     fun aLostFileIsJudgedWhereItIsNow() {

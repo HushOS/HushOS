@@ -10,13 +10,17 @@ import HushOSCore
  * Every photo goes up as a new file. Nothing here can replace, move or delete one.
  */
 
-/* One photo to send. `fingerprint`: what the caller found its bytes to be. With others it isn't sent (`BackupStop.again`). */
+/*
+ * One photo to send. `fingerprint`: what the caller found its bytes to be. With others it isn't sent (`BackupStop.again`).
+ * `half`: which one of a Live Photo it is; its sealed value says so.
+ */
 struct BackupFile: Sendable {
     let url: URL
     let name: String
     let mime: String?
     var thumbnail: Data? = nil
     var fingerprint: String? = nil
+    var half: PhotoHalf? = nil
 }
 
 /*
@@ -194,7 +198,7 @@ extension Vault {
         let content = Content(workspaceId: space, objectId: object.id, suite: contentSuite(), key: try randomBytes(length: 32), nonce: try randomBytes(length: 16),
                               plaintextSize: facts.size, thumbnailBytes: thumbnailBytes)
         let metadata = NodeMetadata(name: try checkName(name: file.name), mime: file.mime, size: facts.size, modified: ISO8601DateFormatter().string(from: facts.modified),
-                                    attributes: [photoAttribute(): try photoValue(photo, contentKey: content.key, workspaceId: space, objectId: object.id)])
+                                    attributes: [photoAttribute(): try photoValue(photo.as(file.half), contentKey: content.key, workspaceId: space, objectId: object.id)])
         let whole = WaitingPhoto(content: content, metadata: metadata)
         let kept = try waitingPhotoSeal(accountKey: try unlockAccount(), at: waitingPlace(space, version.id), photo: whole)
         let layout = try contentLayout(suite: content.suite, plaintextSize: facts.size, thumbnailBytes: thumbnailBytes)
@@ -243,6 +247,12 @@ extension Vault {
         // A long video takes its time, and the server isn't asked for a thing: the session may have ended meanwhile.
         try standing()
         return upload
+    }
+
+    /* What the files of these are named, as far as they open here. */
+    func backupNames(of uploads: [BackupUpload]) -> [String] {
+        guard !uploads.isEmpty, let key = try? unlockAccount() else { return [] }
+        return uploads.compactMap { try? waitingPhotoOpen(accountKey: key, at: waitingPlace($0.space, $0.versionId), sealed: $0.sealed).metadata.name }
     }
 
     /*

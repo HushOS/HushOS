@@ -88,6 +88,25 @@ extension OnFakeDrive {
         #expect(found == .settled(Self.one))
     }
 
+    /* A photo of hers is edited, and somebody else in the family has files in the folder. Fails if the edit could get the name of one of theirs. */
+    @Test func anothersFileHoldsItsName() async throws {
+        let here = try await Here()
+        defer { here.phone.done() }
+        try await here.sendFromOther()
+        #expect(try await here.look() == .settled(Self.one))
+        let theirs = try await here.sendFromOther()
+        here.change(theirs) { row in
+            var version = row["currentVersion"] as! [String: Any]
+            version["signer"] = ["id": here.family.creator.userId]
+            row["currentVersion"] = version
+        }
+        here.text = "an edit"
+        let finder = try await here.finder()
+        guard case .goes(let edit) = try await finder.find([Self.one], compareAll: true).first else { Issue.record("it goes up"); return }
+        #expect(edit.step == .edited)
+        #expect(await finder.names.filter { $0 == "IMG_1.jpg" }.count == 2)
+    }
+
     /*
      * A file of hers in the folder that doesn't open here, or lies in a folder this phone never heard of, may be the photo. Fails if
      * it goes up a second time, or if everything else waits with it.

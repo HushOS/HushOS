@@ -10,6 +10,7 @@ import com.hushos.app.data.transfers.Resumable
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.familyOf
 import com.hushos.core.PhotoLoss
+import com.hushos.core.PhotoStep
 import java.io.ByteArrayInputStream
 import org.json.JSONArray
 import org.json.JSONObject
@@ -92,6 +93,18 @@ class PhotoFamilyTest {
         assertEquals("nobody knows what is there", PhotoFound.Waits(one), look())
         server.changePagesLeft = null
         assertEquals(PhotoFound.Settled(one), look())
+    }
+
+    /* A photo of hers is edited, and somebody else in the family has files in the folder. Fails if the edit could get the name of one of theirs. */
+    @Test
+    fun anothersFileHoldsItsName() {
+        server.fileAs(server.me, family.rootId, "IMG_1.jpg", "a photo".toByteArray())
+        assertEquals(PhotoFound.Settled(one), look())
+        server.file(family.rootId, "IMG_1 (edited).jpg", "Sam's".toByteArray())
+        Phone.text = "an edit"
+        val finder = finder()
+        assertEquals(PhotoStep.EDITED, (finder.find(listOf(one), compareAll = true).single() as PhotoFound.Goes).step)
+        assertTrue("IMG_1 (edited).jpg" in finder.names)
     }
 
     /*

@@ -237,19 +237,6 @@ extension OnFakeDrive {
         #expect(here.phone.reads == reads && here.asked.count == questions)
     }
 
-    /* A photo saved twice on the phone is one file in HushOS, also when both are looked at at once. */
-    @Test func aPhotoTheLibraryHasTwiceGoesOnce() async throws {
-        let here = try await Here()
-        let two = PhotoRef(id: "2")
-        for photo in [Self.one, two] { here.phone.take(photo.id, "a|home", "7") }
-        let both = try await here.finder().find([Self.one, two])
-        #expect(both[1] == .waits(two))
-        let going = try here.goes(.send, both[0])
-        try await here.finder().landed(going, as: try await here.send(going))
-        #expect(try await here.look(two) == .settled(two))
-        #expect(here.files == 1)
-    }
-
     /*
      * A favourite moves the mark and not the picture; every edit is a photo of its own beside the others. Fails if one goes over
      * a file, or if the same picture goes up a second time: an edit undone, or made again, is what HushOS has already.
@@ -938,6 +925,29 @@ extension OnFakeDrive {
         here.asked = []
         _ = try await here.finder().recheck()
         #expect(here.asked.flatMap { $0["items"] as? [[String: String]] ?? [] }.map { $0["id"] } == [first.id], "still due")
+    }
+
+    /*
+     * More are due than one question takes. Fails if it ends after the first while there is time for more, if it goes on when
+     * there is none, or if it asks for ever about one nobody can say anything of.
+     */
+    @Test func theMonthsQuestionGoesOnWhileThereIsTime() async throws {
+        let here = try await Here()
+        for (at, id) in ["1", "2", "3", "4"].enumerated() {
+            here.phone.take(id, "\(id)|home", "7")
+            let copy = try await here.back(.send, PhotoRef(id: id))
+            if at == 1 { here.said = [copy.id: ("replaced", true)] }
+            here.clock += 1
+        }
+        here.clock += 31 * 24 * 60 * 60
+        here.asked = []
+        #expect(try await here.finder().recheck(most: 1, since: here.clock) == 1)
+        #expect(try await here.finder().recheck(most: 1, since: here.clock, more: { true }) == 2)
+        #expect(here.asked.count == 4)
+        // Another month, by a caller that names no beginning.
+        here.clock += 31 * 24 * 60 * 60
+        #expect(try await here.finder().recheck(most: 1, more: { here.asked.count < 20 }) == 3)
+        #expect(here.asked.count == 8)
     }
 
     /* A lost file goes back where it was, not where somebody has moved it out of since. */

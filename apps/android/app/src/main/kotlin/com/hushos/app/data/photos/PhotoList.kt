@@ -8,6 +8,7 @@ import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.vault.BackupSent
+import com.hushos.core.BackupPlace
 import com.hushos.core.PhotoLoss
 import com.hushos.core.PhotoOwed
 import com.hushos.core.PhotoSent
@@ -107,10 +108,13 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
         Unit
     }
 
-    /* The photos of this place the server said nothing of since `before`, those nobody asked about for longest first. */
-    fun toAsk(place: PhotoTarget, before: Long, most: Int): List<Pair<PhotoRef, ListedPhoto>> = mirror.photosRead { db ->
-        db.rawQuery("SELECT * FROM photos_sent WHERE space = ? AND folder = ? AND asked_at < ? ORDER BY MAX(asked_at, tried_at) LIMIT $most",
-            arrayOf(place.space.lowercase(), place.folder.lowercase(), before.toString())).use { rows ->
+    /*
+     * The photos of this place the server said nothing of since `before`, those nobody asked about for longest first; none that
+     * was asked about since `tried` without its being decided.
+     */
+    fun toAsk(place: PhotoTarget, before: Long, tried: Long, most: Int): List<Pair<PhotoRef, ListedPhoto>> = mirror.photosRead { db ->
+        db.rawQuery("SELECT * FROM photos_sent WHERE space = ? AND folder = ? AND asked_at < ? AND tried_at < ? ORDER BY MAX(asked_at, tried_at) LIMIT $most",
+            arrayOf(place.space.lowercase(), place.folder.lowercase(), before.toString(), tried.toString())).use { rows ->
             generateSequence { if (rows.moveToNext()) photo(rows) to listed(rows) else null }.toList()
         }
     }
@@ -177,10 +181,17 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
         // One that can't be read can't be finished either, and must not stop the others: the server lets go of it by itself.
         try { BackupSent.from(JSONObject(record)) } catch (_: JSONException) { null.also { waited(upload) } }
     }
+    /* One that was given up meanwhile stays given up, and so is one begun before its folder was last taken out, though nobody knew of it here then. */
     fun wait(photo: BackupSent) = mirror.photoRows { db ->
-        db.insertWithOnConflict("photos_waiting", null, ContentValues().apply { put("upload_id", photo.uploadId); put("record", photo.record().toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
+        val left = photo.left || photo.choice < choice(db, photo.space, photo.folder) || db.rawQuery("SELECT record FROM photos_waiting WHERE upload_id = ?", arrayOf(photo.uploadId)).use { it.moveToFirst() && left(it.getString(0)) }
+        db.insertWithOnConflict("photos_waiting", null, ContentValues().apply { put("upload_id", photo.uploadId); put("record", photo.copy(left = left).record().toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
         Unit
     }
+    /*
+     * Which choice of this folder it is: how often it was taken out of those the phone backs up to. Work of an earlier one never
+     * becomes a file, also once the folder is chosen again.
+     */
+    fun choice(place: BackupPlace): Int = mirror.photosRead { choice(it, place.space, place.folder) }
     fun waited(uploadId: String) = mirror.photoRows { db -> db.delete("photos_waiting", "upload_id = ?", arrayOf(uploadId)); Unit }
 
     /*
@@ -190,12 +201,6 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
     fun reading(place: PhotoTarget, source: String): Pair<Long, String?>? = mirror.photosRead { said(it, reads(place, source)) }?.split(" ", limit = 2)?.let { it[0].toLong() to it.getOrNull(1) }
     fun keepReading(place: PhotoTarget, source: String, ended: Long, upTo: String?) = mirror.photoRows { say(it, reads(place, source), listOfNotNull("$ended", upTo).joinToString(" ")) }
     private fun reads(place: PhotoTarget, source: String) = "reading ${place.space.lowercase()} ${place.folder.lowercase()} $source"
-
-    private fun said(db: SQLiteDatabase, name: String): String? =
-        db.rawQuery("SELECT value FROM photos_state WHERE name = ?", arrayOf(name)).use { if (it.moveToFirst()) it.getString(0) else null }
-    private fun say(db: SQLiteDatabase, name: String, value: String) {
-        db.insertWithOnConflict("photos_state", null, ContentValues().apply { put("name", name); put("value", value) }, SQLiteDatabase.CONFLICT_REPLACE)
-    }
 
     private fun one(place: PhotoTarget, photo: PhotoRef) = arrayOf(place.space.lowercase(), place.folder.lowercase(), photo.id, photo.role)
     private fun photo(row: Cursor) = PhotoRef(row.text("photo")!!, row.text("role")!!)
@@ -213,10 +218,32 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
     companion object {
         private const val ONE = "space = ? AND folder = ? AND photo = ? AND role = ?"
 
+        private fun said(db: SQLiteDatabase, name: String): String? =
+            db.rawQuery("SELECT value FROM photos_state WHERE name = ?", arrayOf(name)).use { if (it.moveToFirst()) it.getString(0) else null }
+        private fun say(db: SQLiteDatabase, name: String, value: String) {
+            db.insertWithOnConflict("photos_state", null, ContentValues().apply { put("name", name); put("value", value) }, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+
+        private fun leaving(space: String, folder: String) = "left ${space.lowercase()} ${folder.lowercase()}"
+        private fun choice(db: SQLiteDatabase, space: String, folder: String) = said(db, leaving(space, folder))?.toIntOrNull() ?: 0
+
+        private fun left(record: String) = runCatching { JSONObject(record).optBoolean("left") }.getOrDefault(false)
+
+        /* Nothing that waits for this folder is finished any more. */
+        fun leave(db: SQLiteDatabase, place: BackupPlace) {
+            say(db, leaving(place.space, place.folder), "${choice(db, place.space, place.folder) + 1}")
+            val some = db.rawQuery("SELECT upload_id, record FROM photos_waiting", null).use { rows -> generateSequence { if (rows.moveToNext()) rows.getString(0) to rows.getString(1) else null }.toList() }
+            for ((upload, text) in some) {
+                val record = runCatching { JSONObject(text) }.getOrNull() ?: continue
+                if (!record.optString("space").equals(place.space, ignoreCase = true) || !record.optString("folder").equals(place.folder, ignoreCase = true)) continue
+                db.update("photos_waiting", ContentValues().apply { put("record", record.put("left", true).toString()) }, "upload_id = ?", arrayOf(upload))
+            }
+        }
+
         /* The uploads of `waiting` that are still to be finished, whoever asks; throws where the phone can't say. */
         fun waitingUploads(context: Context): Set<String> = Mirror.shared(context).photosRead { db ->
             db.rawQuery("SELECT upload_id, record FROM photos_waiting", null).use { rows -> generateSequence { if (rows.moveToNext()) rows.getString(0) to rows.getString(1) else null }.toList() }
-                .filterNot { (_, record) -> runCatching { JSONObject(record).optBoolean("left") }.getOrDefault(false) }.mapTo(HashSet()) { it.first }
+                .filterNot { (_, record) -> left(record) }.mapTo(HashSet()) { it.first }
         }
 
         /*
