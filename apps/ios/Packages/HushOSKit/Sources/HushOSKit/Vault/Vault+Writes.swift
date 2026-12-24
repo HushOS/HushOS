@@ -2011,7 +2011,8 @@ extension Vault {
                 let folder = node.parentId ?? node.id
                 if listings[folder] == nil {
                     do {
-                        let listing = try await listChildren(of: folder, in: workspaceId)
+                        // As in `changes(since:)`: of a family folder it refuses, the server says of everything in it that it is gone.
+                        let listing = try await surely(inFamily: workspaceId, at: feed.nextCursor) { try await listChildren(of: folder, in: workspaceId) }
                         var rows = FolderRows()
                         for row in [listing.folder] + listing.ancestors + listing.children {
                             rows.listed.insert(row.ref)
@@ -2042,7 +2043,7 @@ extension Vault {
                     // A key change this device hasn't followed yet: no verdict on the node. The batch fails with its cursor
                     // where it was, and the family is checked again before Files asks again.
                     throw FamilyFilesError.keyChange
-                } catch DriveAPIError.notFound, DriveAPIError.trashed {
+                } catch where DiskSaver<Vault>.gone(error) {
                     if settles(node, goneHere) { deleted.append(node.id) } else { unsettled = true }
                 } catch where Damage.explains(error) && node.parentId != nil {
                     // Its folder is what doesn't open, as in `changes(since:)`: nothing is answered for the node, and the batch goes on.
