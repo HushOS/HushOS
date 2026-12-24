@@ -31,7 +31,7 @@ final class PhotosStore {
                 Task { @MainActor in if self?.keeper != nil { self?.progress = progress } }
             }
             // As this phone kept them, before the server is asked: that may take as long as it likes.
-            await show(try? vault.keptPhotos(told))
+            if let kept = try? await vault.keptPhotos(told) { await show(kept) }
             var answered = false
             do {
                 try await vault.keepPhotos(told)

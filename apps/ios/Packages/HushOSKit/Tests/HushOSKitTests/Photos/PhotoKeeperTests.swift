@@ -272,7 +272,7 @@ extension OnFakeDrive {
     }
 
     /* A tree that stops answering halfway through a walk has named only some of them: the rest aren't gone. */
-    @Test(arguments: ["stops answering", "lacks some of it"]) func aWalkBrokenOffTakesNothingAway(tree: String) async throws {
+    @Test func aWalkBrokenOffTakesNothingAway() async throws {
         let phone = try Phone()
         var all: [String] = []
         for n in 0 ..< 6 { all.append(try phone.picture("\(n).jpg", in: phone.drive.a, taken: Self.noon - Int64(n) * Self.day)) }
@@ -290,7 +290,7 @@ extension OnFakeDrive {
         let walked = AsyncStream<Void>.makeStream()
         let again = await keeper(second, phone, pace: Self.quick { pace in
             pace.between = { [weak second] in
-                if phone.isFirst() { await second?.stopAnswering(whole: tree == "stops answering") }
+                if phone.isFirst() { await second?.stopAnswering() }
                 walked.continuation.yield()
             }
         })
@@ -300,6 +300,38 @@ extension OnFakeDrive {
         #expect(await ids(again) == all)
         // It goes on: looked through again, and what isn't there goes.
         await second.answerAgain()
+        #expect(await settles(again, on: Array(all.dropLast())) == Array(all.dropLast()))
+    }
+
+    /* The drive was asked for anew, only its first page came, and the next start has no network: the photos on the others aren't gone. */
+    @Test func aDriveFetchedHalfwayTakesNothingAway() async throws {
+        let phone = try Phone()
+        var all: [String] = []
+        for n in 0 ..< 6 { all.append(try phone.picture("\(n).jpg", in: phone.drive.a, taken: Self.noon - Int64(n) * Self.day)) }
+        let first = try await phone.start()
+        let begun = await keeper(first, phone)
+        #expect(await first.buildCatalogue())
+        #expect(await settles(begun, on: all) == all)
+        await begun.keepNow()
+        #expect(await isKept(phone) != nil)
+        await begun.stop()
+
+        // The first request says to start over, the second brings the folders and three photos, the third never comes back.
+        phone.feed.purge(all[5], tombstone: phone.next())
+        phone.feed.failing = [phone.feed.asked.count + 3]
+        _ = await (try await phone.start(8)).buildCatalogue()
+        phone.feed.failing = Set(phone.feed.asked.count + 1 ... phone.feed.asked.count + 20)
+        let next = try await phone.start(8)
+        // Open from this phone alone.
+        #expect(await !next.buildCatalogue())
+        #expect(await next.catalogueState == .ready)
+        #expect(await next.photosInTheTree() == 3)
+        let again = await keeper(next, phone)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(await ids(again) == all)
+        // The rest came: only the one deleted meanwhile goes.
+        phone.feed.failing = []
+        try await next.sync()
         #expect(await settles(again, on: Array(all.dropLast())) == Array(all.dropLast()))
     }
 
@@ -587,6 +619,8 @@ extension Vault {
     func isAllPhotoNews() -> Bool { photoNews.take().all }
     func useTestDevice(_ id: String) { backupDeviceId = id }
     /* As a key change on this phone leaves the catalogue while it goes on, or a refill that didn't end; and as it is again after it. */
-    func stopAnswering(whole: Bool) { if whole { catalogueState = .idle } else { catalogueWhole = false } }
-    func answerAgain() { (catalogueState, catalogueWhole) = (.ready, true) }
+    /* As the tree has them now, whole or not. */
+    func photosInTheTree() -> Int { catalogueFeed?.all(standing: .live).filter { item($0)?.name.hasSuffix(".jpg") == true }.count ?? 0 }
+    func stopAnswering() { catalogueState = .idle }
+    func answerAgain() { catalogueState = .ready }
 }
